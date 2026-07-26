@@ -462,6 +462,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "c9watch-core",
+ "cc",
  "chrono",
  "clap",
  "ed25519-dalek",
