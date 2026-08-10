@@ -5,10 +5,11 @@
 
 import { invoke } from '@tauri-apps/api/core';
 import { get } from 'svelte/store';
-import type { Session, Conversation, HistoryEntry, DeepSearchHit, CostData, ProjectMemory, LogEntry } from './types';
+import type { Session, Conversation, SessionTimeline, HistoryEntry, DeepSearchHit, CostData, ProjectMemory, LogEntry } from './types';
 import { isDemoMode } from './demo/mode';
 import { getDemoSessions, getDemoHistoryEntries, getDemoCostData, demoConversations } from './demo/data';
 import { wsClient, useWebSocket } from './ws';
+import { timelineFromConversation } from './timeline';
 
 /**
  * Get all active Claude Code sessions
@@ -34,6 +35,19 @@ export async function getConversation(sessionId: string): Promise<Conversation> 
 		return await wsClient.request<Conversation>('getConversation', { sessionId });
 	}
 	return await invoke<Conversation>('get_conversation', { sessionId });
+}
+
+/** Get normalized, correlated activity events for a session timeline. */
+export async function getSessionTimeline(sessionId: string): Promise<SessionTimeline> {
+	if (get(isDemoMode)) {
+		const conversation = demoConversations[sessionId] ?? { sessionId, messages: [] };
+		return timelineFromConversation(sessionId, conversation);
+	}
+
+	if (useWebSocket()) {
+		return await wsClient.request<SessionTimeline>('getSessionTimeline', { sessionId });
+	}
+	return await invoke<SessionTimeline>('get_session_timeline', { sessionId });
 }
 
 /**

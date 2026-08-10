@@ -31,6 +31,8 @@ use session::conversation::Conversation;
 #[cfg(feature = "gui")]
 pub use session::conversation::get_conversation_data;
 #[cfg(feature = "gui")]
+pub use session::timeline::get_session_timeline_data;
+#[cfg(feature = "gui")]
 use std::sync::{Arc, Mutex};
 #[cfg(feature = "gui")]
 use std::time::Duration;
@@ -76,6 +78,12 @@ async fn get_sessions(
 #[tauri::command]
 async fn get_conversation(session_id: String) -> Result<Conversation, String> {
     get_conversation_data(&session_id)
+}
+
+#[cfg(all(not(mobile), feature = "gui"))]
+#[tauri::command]
+async fn get_session_timeline(session_id: String) -> Result<session::SessionTimeline, String> {
+    get_session_timeline_data(&session_id)
 }
 
 #[cfg(all(not(mobile), feature = "gui"))]
@@ -599,6 +607,7 @@ pub fn run() {
             greet,
             get_sessions,
             get_conversation,
+            get_session_timeline,
             get_session_history,
             deep_search_sessions,
             get_cost_data,

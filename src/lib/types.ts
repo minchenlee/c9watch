@@ -140,6 +140,38 @@ export interface Conversation {
   messages: Message[];
 }
 
+export type TimelineCategory = 'conversation' | 'command' | 'file' | 'agent' | 'attention';
+export type TimelineStatus = 'neutral' | 'running' | 'success' | 'error' | 'attention';
+export type TimelineSource = 'claudeTranscript' | 'codexRollout' | 'conversationFallback';
+
+/** A structured, correlated action reconstructed from the provider's local event log. */
+export interface TimelineEvent {
+  id: string;
+  sequence: number;
+  timestamp: string;
+  endTimestamp?: string;
+  category: TimelineCategory;
+  eventType: string;
+  title: string;
+  detail: string;
+  actorId: string;
+  actorLabel: string;
+  status: TimelineStatus;
+  toolName?: string;
+  callId?: string;
+  command?: string;
+  files?: string[];
+  conversationIndex?: number;
+  /** True when a field comes from recorded tool arguments, not observed filesystem state. */
+  inferred: boolean;
+}
+
+export interface SessionTimeline {
+  sessionId: string;
+  source: TimelineSource;
+  events: TimelineEvent[];
+}
+
 /**
  * A single result from the deep search command.
  * Contains the session ID and a short snippet from the matching message.

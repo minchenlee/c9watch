@@ -43,6 +43,12 @@ enum ClientMsg {
         session_id: String,
     },
 
+    #[serde(rename = "getSessionTimeline")]
+    GetSessionTimeline {
+        #[serde(rename = "sessionId")]
+        session_id: String,
+    },
+
     #[serde(rename = "stopSession")]
     StopSession { pid: u32 },
 
@@ -74,6 +80,9 @@ enum ServerMsg {
 
     #[serde(rename = "conversation")]
     Conversation { data: serde_json::Value },
+
+    #[serde(rename = "sessionTimeline")]
+    SessionTimeline { data: serde_json::Value },
 
     #[serde(rename = "sessionsUpdated")]
     SessionsUpdated { data: serde_json::Value },
@@ -262,6 +271,15 @@ async fn handle_message(msg: ClientMsg) -> ServerMsg {
             match crate::get_conversation_data(&session_id) {
                 Ok(conv) => ServerMsg::Conversation {
                     data: serde_json::to_value(&conv).unwrap_or_default(),
+                },
+                Err(e) => ServerMsg::Error { message: e },
+            }
+        }
+
+        ClientMsg::GetSessionTimeline { session_id } => {
+            match crate::get_session_timeline_data(&session_id) {
+                Ok(timeline) => ServerMsg::SessionTimeline {
+                    data: serde_json::to_value(&timeline).unwrap_or_default(),
                 },
                 Err(e) => ServerMsg::Error { message: e },
             }

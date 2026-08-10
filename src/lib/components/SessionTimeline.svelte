@@ -1,0 +1,958 @@
+<script lang="ts">
+	import { onDestroy, untrack } from 'svelte';
+	import type { Conversation, Session, SessionTimeline, TimelineCategory, TimelineEvent, TimelineStatus } from '$lib/types';
+	import type { SubagentInfo } from '$lib/stores/subagents';
+	import { SessionStatus } from '$lib/types';
+	import { getSessionTimeline } from '$lib/api';
+	import {
+		TIMELINE_CATEGORIES,
+		TIMELINE_TRACKS,
+		buildTimelineScale,
+		formatTimelineTime,
+		layoutTimelineTracks,
+		timelineFromConversation,
+		xForTimestamp,
+		timestampAtX
+	} from '$lib/timeline';
+
+	interface Props {
+		session: Session;
+		conversation: Conversation | null;
+		subagents?: SubagentInfo[];
+		workers?: Session[];
+		onOpenConversation?: (index: number) => void;
+	}
+
+	let {
+		session,
+		conversation,
+		subagents = [],
+		workers = [],
+		onOpenConversation
+	}: Props = $props();
+
+	let timeline = $state<SessionTimeline | null>(null);
+	let loading = $state(true);
+	let loadError = $state<string | null>(null);
+	let degradedReason = $state<string | null>(null);
+	let requestVersion = 0;
+
+	let selectedCategories = $state<TimelineCategory[]>([...TIMELINE_CATEGORIES]);
+	let errorsOnly = $state(false);
+	let searchQuery = $state('');
+	let actorFilter = $state('all');
+	let selectedEventId = $state<string | null>(null);
+	let playheadX = $state(0);
+	let followLive = $state(true);
+	let isPlaying = $state(false);
+	let playbackSpeed = $state(4);
+	let animationFrame: number | null = null;
+	let lastFrameAt = 0;
+
+	async function loadTimeline(sessionId: string, conversationSnapshot: Conversation | null) {
+		const version = ++requestVersion;
+		if (!timeline || timeline.sessionId !== sessionId) loading = true;
+		loadError = null;
+		degradedReason = null;
+		try {
+			const next = await getSessionTimeline(sessionId);
+			if (version !== requestVersion) return;
+			timeline = next;
+		} catch (error) {
+			if (version !== requestVersion) return;
+			if (conversationSnapshot) {
+				timeline = timelineFromConversation(sessionId, conversationSnapshot);
+				degradedReason = 'Structured events are unavailable for this session. Showing a partial timeline derived from the conversation.';
+			} else {
+				loadError = error instanceof Error ? error.message : String(error);
+			}
+		} finally {
+			if (version === requestVersion) loading = false;
+		}
+	}
+
+	$effect(() => {
+		const sessionId = session.id;
+		const conversationSnapshot = conversation;
+		const messageCount = conversationSnapshot?.messages.length ?? 0;
+		void messageCount;
+		untrack(() => void loadTimeline(sessionId, conversationSnapshot));
+	});
+
+	let events = $derived.by(() => {
+		const recorded = timeline?.events.map((event) => ({ ...event })) ?? [];
+		const knownAgentText = recorded
+			.filter((event) => event.category === 'agent')
+			.map((event) => `${event.title} ${event.detail}`.toLowerCase())
+			.join('\n');
+		const runtimeEvents: TimelineEvent[] = [];
+
+		for (const subagent of subagents) {
+			const description = subagent.description || subagent.agentType || 'Subagent';
+			if (knownAgentText.includes(description.toLowerCase()) || knownAgentText.includes(subagent.id.toLowerCase())) continue;
+			runtimeEvents.push({
+				id: `runtime-subagent-${subagent.id}`,
+				sequence: recorded.length + runtimeEvents.length,
+				timestamp: subagent.startedAt,
+				endTimestamp: subagent.completedAt ?? undefined,
+				category: 'agent',
+				eventType: 'agent_lifecycle',
+				title: description,
+				detail: `${subagent.agentType} subagent`,
+				actorId: subagent.id,
+				actorLabel: subagent.agentType || 'Subagent',
+				status: subagent.status === 'running' ? 'running' : 'success',
+				inferred: false
+			});
+		}
+
+		for (const worker of workers) {
+			const title = worker.customTitle || worker.summary || worker.sessionName || 'Worker';
+			if (knownAgentText.includes(title.toLowerCase()) || knownAgentText.includes(worker.id.toLowerCase())) continue;
+			const timestamp = worker.startedAtMs ? new Date(worker.startedAtMs).toISOString() : worker.modified;
+			runtimeEvents.push({
+				id: `runtime-worker-${worker.id}`,
+				sequence: recorded.length + runtimeEvents.length,
+				timestamp,
+				endTimestamp: worker.status === SessionStatus.Working ? undefined : worker.modified,
+				category: 'agent',
+				eventType: 'worker_lifecycle',
+				title,
+				detail: worker.firstPrompt || 'c9watch worker session',
+				actorId: worker.id,
+				actorLabel: 'Worker',
+				status: worker.status === SessionStatus.Working ? 'running' : 'success',
+				inferred: false
+			});
+		}
+
+		return [...recorded, ...runtimeEvents]
+			.filter((event) => Number.isFinite(Date.parse(event.timestamp)))
+			.sort((left, right) => Date.parse(left.timestamp) - Date.parse(right.timestamp) || left.sequence - right.sequence);
+	});
+
+	let actors = $derived.by(() => {
+		const map = new Map<string, string>();
+		for (const event of events) map.set(event.actorId, event.actorLabel);
+		return Array.from(map, ([id, label]) => ({ id, label }));
+	});
+
+	let filteredEvents = $derived.by(() => {
+		const query = searchQuery.trim().toLowerCase();
+		return events.filter((event) => {
+			if (!selectedCategories.includes(event.category)) return false;
+			if (errorsOnly && event.status !== 'error' && event.status !== 'attention') return false;
+			if (actorFilter !== 'all' && event.actorId !== actorFilter) return false;
+			if (!query) return true;
+			return [
+				event.title,
+				event.detail,
+				event.actorLabel,
+				event.toolName ?? '',
+				event.command ?? '',
+				...(event.files ?? [])
+			].some((value) => value.toLowerCase().includes(query));
+		});
+	});
+
+	let scale = $derived(buildTimelineScale(events));
+	let tracks = $derived(layoutTimelineTracks(filteredEvents, scale, selectedCategories));
+	let totalTrackHeight = $derived(tracks.reduce((total, track) => total + track.height, 0));
+	let isOverview = $derived(selectedCategories.length === TIMELINE_CATEGORIES.length && !errorsOnly);
+	let playheadTime = $derived(timestampAtX(playheadX, scale));
+	let inspectedEvent = $derived.by(() => {
+		const selected = events.find((event) => event.id === selectedEventId);
+		if (selected) return selected;
+		for (let index = events.length - 1; index >= 0; index -= 1) {
+			if (xForTimestamp(events[index].timestamp, scale) <= playheadX + 1) return events[index];
+		}
+		return events[0] ?? null;
+	});
+
+	$effect(() => {
+		const end = scale.width;
+		if ((followLive && playheadX !== end) || playheadX > end) playheadX = end;
+	});
+
+	function resetOverview() {
+		selectedCategories = [...TIMELINE_CATEGORIES];
+		errorsOnly = false;
+	}
+
+	function toggleCategory(category: TimelineCategory) {
+		errorsOnly = false;
+		selectedCategories = selectedCategories.includes(category)
+			? selectedCategories.filter((item) => item !== category)
+			: [...selectedCategories, category];
+	}
+
+	function showErrorsOnly() {
+		selectedCategories = [...TIMELINE_CATEGORIES];
+		errorsOnly = !errorsOnly;
+	}
+
+	function clearFilters() {
+		resetOverview();
+		searchQuery = '';
+		actorFilter = 'all';
+	}
+
+	function selectEvent(event: TimelineEvent) {
+		selectedEventId = event.id;
+		playheadX = xForTimestamp(event.timestamp, scale);
+		followLive = false;
+		stopPlayback();
+	}
+
+	function stopPlayback() {
+		isPlaying = false;
+		lastFrameAt = 0;
+		if (animationFrame !== null) cancelAnimationFrame(animationFrame);
+		animationFrame = null;
+	}
+
+	function playbackFrame(now: number) {
+		if (!isPlaying) return;
+		if (!lastFrameAt) lastFrameAt = now;
+		const elapsed = now - lastFrameAt;
+		lastFrameAt = now;
+		const pxPerMs = scale.width / scale.effectiveDurationMs;
+		playheadX = Math.min(scale.width, playheadX + elapsed * playbackSpeed * pxPerMs);
+		if (playheadX >= scale.width) {
+			stopPlayback();
+			return;
+		}
+		animationFrame = requestAnimationFrame(playbackFrame);
+	}
+
+	function togglePlayback() {
+		if (isPlaying) {
+			stopPlayback();
+			return;
+		}
+		if (playheadX >= scale.width - 1) playheadX = 0;
+		followLive = false;
+		isPlaying = true;
+		lastFrameAt = 0;
+		animationFrame = requestAnimationFrame(playbackFrame);
+	}
+
+	function cycleSpeed() {
+		const speeds = [1, 4, 16];
+		playbackSpeed = speeds[(speeds.indexOf(playbackSpeed) + 1) % speeds.length];
+	}
+
+	function jumpLive() {
+		stopPlayback();
+		playheadX = scale.width;
+		followLive = true;
+		selectedEventId = null;
+	}
+
+	function scrub(event: Event) {
+		const input = event.currentTarget as HTMLInputElement;
+		playheadX = Number(input.value);
+		followLive = playheadX >= scale.width - 1;
+		selectedEventId = null;
+		stopPlayback();
+	}
+
+	function statusLabel(status: TimelineStatus): string {
+		return status === 'neutral' ? 'Recorded' : status.charAt(0).toUpperCase() + status.slice(1);
+	}
+
+	function openInspectedConversation() {
+		const index = inspectedEvent?.conversationIndex;
+		if (index != null) onOpenConversation?.(index);
+	}
+
+	onDestroy(() => {
+		requestVersion += 1;
+		stopPlayback();
+	});
+</script>
+
+<div class="timeline-shell" aria-busy={loading}>
+	<div class="timeline-toolbar">
+		<div class="quick-filters" aria-label="Timeline event filters">
+			<button type="button" class:active={isOverview} aria-pressed={isOverview} onclick={resetOverview}>Overview</button>
+			{#each TIMELINE_TRACKS.filter((track) => track.category !== 'attention') as track}
+				<button
+					type="button"
+					class:active={selectedCategories.includes(track.category) && !isOverview && !errorsOnly}
+					aria-pressed={selectedCategories.includes(track.category) && !isOverview && !errorsOnly}
+					onclick={() => toggleCategory(track.category)}
+				>{track.shortLabel}</button>
+			{/each}
+			<button type="button" class:error-active={errorsOnly} aria-pressed={errorsOnly} onclick={showErrorsOnly}>Errors</button>
+		</div>
+		<div class="timeline-search-group">
+			<label class="search-field">
+				<span class="sr-only">Search timeline events</span>
+				<svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
+				<input bind:value={searchQuery} type="search" placeholder="Search events, commands, files…" />
+			</label>
+			<label class="actor-filter">
+				<span class="sr-only">Filter by actor</span>
+				<select bind:value={actorFilter} aria-label="Filter timeline by actor">
+					<option value="all">All actors</option>
+					{#each actors as actor}
+						<option value={actor.id}>{actor.label}</option>
+					{/each}
+				</select>
+			</label>
+		</div>
+	</div>
+
+	{#if degradedReason}
+		<div class="coverage-notice" role="status">
+			<span>Partial coverage</span>
+			<p>{degradedReason}</p>
+		</div>
+	{/if}
+
+	{#if loading && !timeline}
+		<div class="timeline-loading" aria-label="Building timeline">
+			<div class="loading-copy">Building timeline from recorded session events…</div>
+			{#each Array(5) as _}
+				<div class="skeleton-track"><span></span><i></i><i></i><i></i></div>
+			{/each}
+		</div>
+	{:else if loadError}
+		<div class="timeline-state" role="alert">
+			<div class="state-mark">!</div>
+			<h3>Timeline could not read this session</h3>
+			<p>{loadError}</p>
+			<button type="button" onclick={() => loadTimeline(session.id, conversation)}>Retry timeline</button>
+		</div>
+	{:else if events.length === 0}
+		<div class="timeline-state">
+			<div class="state-mark">◇</div>
+			<h3>No recorded actions yet</h3>
+			<p>Commands, file operations, and agent activity will appear here as the session runs.</p>
+		</div>
+	{:else}
+		<div class="timeline-workspace">
+			<section class="timeline-main" aria-label="Session activity timeline">
+				{#if filteredEvents.length === 0}
+					<div class="no-filter-results" role="status">
+						<span>No events match the current filters.</span>
+						<button type="button" onclick={clearFilters}>Clear filters</button>
+					</div>
+				{/if}
+				<div class="timeline-chart" style={`--tracks-height: ${totalTrackHeight}px`}>
+					<div class="track-labels" aria-hidden="true">
+						<div class="ruler-label"><span>{filteredEvents.length}</span> / {events.length} events</div>
+						{#each tracks as track}
+							<div class="track-label" style={`height:${track.height}px`}>
+								<span class={`track-dot ${track.category}`}></span>
+								<strong>{track.label}</strong>
+								<small>{track.events.length}</small>
+							</div>
+						{/each}
+					</div>
+					<div class="timeline-scroll">
+						<div class="timeline-surface" style={`width:${scale.width}px`}>
+							<div class="time-ruler">
+								{#each scale.ticks as tick}
+									<span class="ruler-tick" style={`left:${tick.x}px`}>
+										<i></i>{formatTimelineTime(tick.timestampMs, false)}
+									</span>
+								{/each}
+							</div>
+							<div class="event-field" style={`height:${totalTrackHeight}px`}>
+								{#each scale.gaps as gap}
+									<div class="idle-gap" style={`left:${xForTimestamp((gap.startMs + gap.endMs) / 2, scale)}px`}>
+										<span>{gap.label}</span>
+									</div>
+								{/each}
+								<div class="playhead" class:live={followLive} style={`left:${playheadX}px`} aria-hidden="true"><span></span></div>
+								{#each tracks as track}
+									<div class={`timeline-track ${track.category}`} style={`height:${track.height}px`}>
+										{#each track.events as event (event.id)}
+											<button
+												type="button"
+												class={`event-clip ${event.category} status-${event.status}`}
+												class:selected={selectedEventId === event.id}
+												class:future={event.x > playheadX + 1}
+												style={`left:${event.x}px;top:${10 + event.lane * 26}px;width:${event.width}px`}
+												onclick={() => selectEvent(event)}
+												aria-label={`${event.title}, ${event.actorLabel}, ${statusLabel(event.status)}, ${formatTimelineTime(event.timestamp)}`}
+												title={`${event.title}\n${formatTimelineTime(event.timestamp)}`}
+											>
+												<span class="clip-state"></span>
+												<span class="clip-title">{event.title}</span>
+												{#if event.status === 'error'}<span class="clip-error" aria-hidden="true">!</span>{/if}
+											</button>
+										{/each}
+									</div>
+								{/each}
+							</div>
+						</div>
+					</div>
+				</div>
+
+				<div class="playback-bar">
+					<button type="button" class="play-button" onclick={togglePlayback} aria-label={isPlaying ? 'Pause timeline replay' : 'Play timeline replay'}>
+						{#if isPlaying}
+							<svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><rect x="3" y="2" width="3" height="12"/><rect x="10" y="2" width="3" height="12"/></svg>
+						{:else}
+							<svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M3 2.5v11l10-5.5z"/></svg>
+						{/if}
+					</button>
+					<button type="button" class="speed-button" onclick={cycleSpeed} aria-label={`Playback speed ${playbackSpeed} times`}>{playbackSpeed}×</button>
+					<span class="playback-time">{formatTimelineTime(playheadTime)}</span>
+					<label class="scrubber">
+						<span class="sr-only">Timeline playhead</span>
+						<input type="range" min="0" max={scale.width} step="1" value={playheadX} oninput={scrub} />
+					</label>
+					<button type="button" class:active={followLive} class="live-button" onclick={jumpLive} aria-pressed={followLive}>
+						<span></span>Follow live
+					</button>
+				</div>
+			</section>
+
+			<aside class="event-inspector" aria-live="polite">
+				<div class="inspector-heading">
+					<div><span class="inspector-icon">⌁</span> Event detail</div>
+					<span class="source-badge">{timeline?.source === 'conversationFallback' ? 'Partial' : 'Recorded'}</span>
+				</div>
+				{#if inspectedEvent}
+					<div class="inspector-content">
+						<div class={`event-kind ${inspectedEvent.category}`}>{inspectedEvent.category}</div>
+						<h3>{inspectedEvent.title}</h3>
+						<dl>
+							<div><dt>Actor</dt><dd>{inspectedEvent.actorLabel}</dd></div>
+							<div><dt>Time</dt><dd>{formatTimelineTime(inspectedEvent.timestamp)}</dd></div>
+							<div><dt>Status</dt><dd class={`status-${inspectedEvent.status}`}><span></span>{statusLabel(inspectedEvent.status)}</dd></div>
+							{#if inspectedEvent.toolName}<div><dt>Tool</dt><dd>{inspectedEvent.toolName}</dd></div>{/if}
+						</dl>
+
+						{#if inspectedEvent.command}
+							<section class="inspector-section">
+								<h4>Command</h4>
+								<pre>{inspectedEvent.command}</pre>
+							</section>
+						{/if}
+
+						{#if inspectedEvent.files?.length}
+							<section class="inspector-section">
+								<h4>{inspectedEvent.inferred ? 'Recorded paths' : 'Files'}</h4>
+								<ul class="file-list">
+									{#each inspectedEvent.files as file}<li title={file}>{file}</li>{/each}
+								</ul>
+								{#if inspectedEvent.inferred}<p class="inference-note">From tool arguments; this does not prove the final filesystem state.</p>{/if}
+							</section>
+						{/if}
+
+						{#if inspectedEvent.detail && inspectedEvent.detail !== inspectedEvent.command}
+							<details class="inspector-section" open={inspectedEvent.status === 'error'}>
+								<summary>{inspectedEvent.status === 'error' ? 'Error output' : 'Recorded detail'}</summary>
+								<pre>{inspectedEvent.detail}</pre>
+							</details>
+						{/if}
+
+						{#if inspectedEvent.conversationIndex != null}
+							<button type="button" class="conversation-link" onclick={openInspectedConversation}>
+								Open in conversation <span aria-hidden="true">↗</span>
+							</button>
+						{/if}
+					</div>
+				{:else}
+					<div class="inspector-empty"><p>Play the timeline or select an event to inspect what happened.</p></div>
+				{/if}
+			</aside>
+		</div>
+	{/if}
+</div>
+
+<style>
+	.timeline-shell {
+		display: flex;
+		flex-direction: column;
+		min-height: 0;
+		height: 100%;
+		background: var(--bg-card);
+		color: var(--text-primary);
+	}
+
+	.sr-only {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		padding: 0;
+		margin: -1px;
+		overflow: hidden;
+		clip: rect(0, 0, 0, 0);
+		white-space: nowrap;
+		border: 0;
+	}
+
+	.timeline-toolbar {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-md);
+		padding: var(--space-md) var(--space-lg);
+		border-bottom: 1px solid var(--border-muted);
+		background: var(--bg-elevated);
+	}
+
+	.quick-filters,
+	.timeline-search-group {
+		display: flex;
+		align-items: center;
+		gap: var(--space-xs);
+	}
+
+	.quick-filters button,
+	.speed-button,
+	.live-button,
+	.conversation-link,
+	.timeline-state button,
+	.no-filter-results button {
+		min-height: 32px;
+		padding: 0 var(--space-md);
+		border: 1px solid var(--border-default);
+		font-family: var(--font-mono);
+		font-size: 0.7rem;
+		letter-spacing: 0.04em;
+		color: var(--text-secondary);
+		text-transform: uppercase;
+		transition: color 120ms linear, border-color 120ms linear, background 120ms linear;
+	}
+
+	.quick-filters button:hover,
+	.speed-button:hover,
+	.live-button:hover,
+	.conversation-link:hover,
+	.timeline-state button:hover,
+	.no-filter-results button:hover {
+		color: var(--text-primary);
+		border-color: var(--text-secondary);
+	}
+
+	.quick-filters button.active {
+		color: var(--text-primary);
+		border-color: var(--text-primary);
+		background: color-mix(in srgb, var(--text-primary) 7%, transparent);
+	}
+
+	.quick-filters button.error-active {
+		color: var(--accent-red);
+		border-color: var(--accent-red);
+		background: color-mix(in srgb, var(--accent-red) 8%, transparent);
+	}
+
+	.search-field {
+		display: flex;
+		align-items: center;
+		gap: var(--space-sm);
+		width: min(26vw, 300px);
+		height: 32px;
+		padding: 0 var(--space-md);
+		border: 1px solid var(--border-default);
+		color: var(--text-secondary);
+	}
+
+	.search-field:focus-within {
+		border-color: var(--border-focus);
+		color: var(--text-primary);
+	}
+
+	.search-field input {
+		width: 100%;
+		min-width: 0;
+		border: 0;
+		outline: 0;
+		font-family: var(--font-mono);
+		font-size: 0.75rem;
+	}
+
+	.search-field input::placeholder { color: #888; opacity: 1; }
+
+	.actor-filter select {
+		height: 32px;
+		max-width: 150px;
+		padding: 0 28px 0 var(--space-md);
+		border: 1px solid var(--border-default);
+		outline: 0;
+		font-family: var(--font-mono);
+		font-size: 0.7rem;
+		background: var(--bg-elevated);
+		color: var(--text-secondary);
+	}
+
+	.actor-filter select:focus-visible { border-color: var(--border-focus); }
+
+	.coverage-notice {
+		display: flex;
+		align-items: baseline;
+		gap: var(--space-md);
+		padding: var(--space-sm) var(--space-lg);
+		border-bottom: 1px solid color-mix(in srgb, var(--accent-amber) 35%, var(--border-muted));
+		background: color-mix(in srgb, var(--accent-amber) 5%, var(--bg-card));
+		font-family: var(--font-mono);
+		font-size: 0.7rem;
+		color: var(--text-secondary);
+	}
+
+	.coverage-notice span { color: var(--accent-amber); text-transform: uppercase; letter-spacing: 0.06em; }
+
+	.timeline-workspace {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) 280px;
+		min-height: 0;
+		flex: 1;
+	}
+
+	.timeline-main {
+		position: relative;
+		display: flex;
+		flex-direction: column;
+		min-width: 0;
+		min-height: 0;
+	}
+
+	.timeline-chart {
+		display: grid;
+		grid-template-columns: 136px minmax(0, 1fr);
+		min-height: 0;
+		flex: 1;
+		overflow-y: auto;
+		border-bottom: 1px solid var(--border-default);
+	}
+
+	.track-labels {
+		position: relative;
+		z-index: 3;
+		background: var(--bg-elevated);
+		border-right: 1px solid var(--border-default);
+	}
+
+	.ruler-label,
+	.time-ruler {
+		height: 42px;
+		border-bottom: 1px solid var(--border-default);
+	}
+
+	.ruler-label {
+		display: flex;
+		align-items: center;
+		padding: 0 var(--space-md);
+		font-family: var(--font-mono);
+		font-size: 0.66rem;
+		color: var(--text-muted);
+		white-space: nowrap;
+	}
+
+	.ruler-label span { color: var(--text-primary); }
+
+	.track-label {
+		display: grid;
+		grid-template-columns: 8px minmax(0, 1fr) auto;
+		align-items: center;
+		gap: var(--space-sm);
+		padding: 0 var(--space-md);
+		border-bottom: 1px solid var(--border-muted);
+		font-family: var(--font-mono);
+	}
+
+	.track-label strong {
+		min-width: 0;
+		font-size: 0.68rem;
+		font-weight: 500;
+		line-height: 1.2;
+		color: var(--text-secondary);
+		text-transform: uppercase;
+		letter-spacing: 0.04em;
+	}
+
+	.track-label small { font-size: 0.65rem; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+
+	.track-dot { width: 6px; height: 6px; background: var(--text-secondary); }
+	.track-dot.command { background: var(--accent-amber); }
+	.track-dot.file { background: var(--accent-green); }
+	.track-dot.agent { background: var(--accent-purple); }
+	.track-dot.attention { background: var(--accent-red); }
+
+	.timeline-scroll {
+		min-width: 0;
+		overflow-x: auto;
+		overflow-y: hidden;
+		background: #0d0d0d;
+	}
+
+	.timeline-surface { position: relative; min-height: calc(42px + var(--tracks-height)); }
+
+	.time-ruler {
+		position: relative;
+		background: var(--bg-elevated);
+		background-image: linear-gradient(to right, transparent calc(100% - 1px), var(--border-muted) calc(100% - 1px));
+		background-size: 20px 100%;
+	}
+
+	.ruler-tick {
+		position: absolute;
+		bottom: 6px;
+		transform: translateX(-1px);
+		font-family: var(--font-mono);
+		font-size: 0.66rem;
+		color: var(--text-muted);
+		white-space: nowrap;
+		font-variant-numeric: tabular-nums;
+	}
+
+	.ruler-tick i { display: block; width: 1px; height: 8px; margin-bottom: 3px; background: var(--text-muted); opacity: 0.7; }
+
+	.event-field { position: relative; }
+
+	.timeline-track {
+		position: relative;
+		border-bottom: 1px solid var(--border-muted);
+		background: color-mix(in srgb, var(--bg-card) 92%, transparent);
+	}
+
+	.timeline-track:nth-child(even) { background: var(--bg-elevated); }
+
+	.event-clip {
+		position: absolute;
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		height: 20px;
+		min-width: 20px;
+		padding: 0 7px;
+		overflow: hidden;
+		border: 1px solid var(--text-muted);
+		background: #161616;
+		font-family: var(--font-mono);
+		font-size: 0.68rem;
+		line-height: 1;
+		color: var(--text-secondary);
+		text-align: left;
+		transition: opacity 140ms linear, border-color 120ms linear, background 120ms linear, color 120ms linear;
+	}
+
+	.event-clip:hover { color: var(--text-primary); border-color: var(--text-primary); z-index: 3; }
+	.event-clip.future { opacity: 0.18; }
+	.event-clip.selected { outline: 1px solid var(--text-primary); outline-offset: 2px; color: var(--text-primary); z-index: 4; }
+	.event-clip.command { border-color: color-mix(in srgb, var(--accent-amber) 65%, var(--border-default)); color: #ff9a5c; background: color-mix(in srgb, var(--accent-amber) 7%, #111); }
+	.event-clip.file { border-color: color-mix(in srgb, var(--accent-green) 55%, var(--border-default)); color: #62dca0; background: color-mix(in srgb, var(--accent-green) 6%, #111); }
+	.event-clip.agent { border-color: color-mix(in srgb, var(--accent-purple) 70%, var(--border-default)); color: #b283de; background: color-mix(in srgb, var(--accent-purple) 9%, #111); }
+	.event-clip.attention,
+	.event-clip.status-error { border-color: var(--accent-red); color: #ff7373; background: color-mix(in srgb, var(--accent-red) 8%, #111); }
+
+	.clip-state { flex: 0 0 auto; width: 5px; height: 5px; background: currentColor; opacity: 0.9; }
+	.status-running .clip-state { animation: clip-pulse 1.4s linear infinite; }
+	.clip-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.clip-error { margin-left: auto; font-weight: 700; }
+
+	.idle-gap {
+		position: absolute;
+		z-index: 1;
+		top: 0;
+		bottom: 0;
+		width: 14px;
+		transform: translateX(-7px);
+		border-left: 1px dashed var(--border-default);
+		border-right: 1px dashed var(--border-default);
+		background: color-mix(in srgb, var(--text-muted) 3%, transparent);
+		pointer-events: none;
+	}
+
+	.idle-gap span {
+		position: absolute;
+		top: 5px;
+		left: 50%;
+		transform: translateX(-50%);
+		padding: 2px 5px;
+		border: 1px solid var(--border-default);
+		background: var(--bg-elevated);
+		font-family: var(--font-mono);
+		font-size: 0.62rem;
+		color: var(--text-muted);
+		white-space: nowrap;
+		text-transform: uppercase;
+	}
+
+	.playhead {
+		position: absolute;
+		z-index: 5;
+		top: 0;
+		bottom: 0;
+		width: 1px;
+		background: var(--text-primary);
+		pointer-events: none;
+	}
+
+	.playhead span { position: absolute; top: -1px; left: -4px; width: 9px; height: 6px; background: var(--text-primary); }
+	.playhead.live,
+	.playhead.live span { background: var(--accent-green); }
+
+	.playback-bar {
+		display: grid;
+		grid-template-columns: 36px 48px 92px minmax(120px, 1fr) auto;
+		align-items: center;
+		gap: var(--space-sm);
+		min-height: 54px;
+		padding: 0 var(--space-md);
+		background: var(--bg-elevated);
+	}
+
+	.play-button {
+		display: grid;
+		place-items: center;
+		width: 32px;
+		height: 32px;
+		border: 1px solid var(--border-default);
+		color: var(--text-primary);
+	}
+
+	.play-button:hover { border-color: var(--text-primary); }
+	.playback-time { font-family: var(--font-mono); font-size: 0.72rem; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+	.scrubber { display: flex; align-items: center; }
+	.scrubber input { width: 100%; accent-color: var(--accent-green); }
+	.live-button { display: flex; align-items: center; gap: var(--space-sm); }
+	.live-button span { width: 6px; height: 6px; background: var(--text-muted); }
+	.live-button.active { color: var(--accent-green); border-color: color-mix(in srgb, var(--accent-green) 55%, var(--border-default)); }
+	.live-button.active span { background: var(--accent-green); }
+
+	.event-inspector {
+		min-width: 0;
+		overflow-y: auto;
+		border-left: 1px solid var(--border-default);
+		background: var(--bg-elevated);
+	}
+
+	.inspector-heading {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		min-height: 48px;
+		padding: 0 var(--space-lg);
+		border-bottom: 1px solid var(--border-default);
+		font-family: var(--font-mono);
+		font-size: 0.7rem;
+		letter-spacing: 0.06em;
+		color: var(--text-secondary);
+		text-transform: uppercase;
+	}
+
+	.inspector-icon { color: var(--text-primary); }
+	.source-badge { padding: 2px 5px; border: 1px solid var(--border-default); font-size: 0.6rem; color: var(--text-muted); }
+	.inspector-content { padding: var(--space-lg); }
+	.event-kind { margin-bottom: var(--space-sm); font-family: var(--font-mono); font-size: 0.64rem; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.08em; }
+	.event-kind.command { color: var(--accent-amber); }
+	.event-kind.file { color: var(--accent-green); }
+	.event-kind.agent { color: #b283de; }
+	.event-kind.attention { color: var(--accent-red); }
+	.inspector-content h3 { margin-bottom: var(--space-lg); font-size: 0.96rem; line-height: 1.35; overflow-wrap: anywhere; }
+	.inspector-content dl { display: flex; flex-direction: column; gap: var(--space-md); }
+	.inspector-content dl div { display: grid; grid-template-columns: 58px minmax(0, 1fr); gap: var(--space-sm); }
+	.inspector-content dt,
+	.inspector-section h4,
+	.inspector-section summary { font-family: var(--font-mono); font-size: 0.64rem; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.06em; }
+	.inspector-content dd { min-width: 0; margin: 0; font-family: var(--font-mono); font-size: 0.72rem; color: var(--text-secondary); overflow-wrap: anywhere; }
+	.inspector-content dd[class^='status-'] { display: flex; align-items: center; gap: 6px; }
+	.inspector-content dd[class^='status-'] span { width: 5px; height: 5px; background: currentColor; }
+	.inspector-content dd.status-success { color: var(--accent-green); }
+	.inspector-content dd.status-running { color: #b283de; }
+	.inspector-content dd.status-error { color: var(--accent-red); }
+	.inspector-content dd.status-attention { color: var(--accent-amber); }
+	.inspector-section { margin-top: var(--space-xl); }
+	.inspector-section h4 { margin-bottom: var(--space-sm); }
+	.inspector-section summary { cursor: pointer; min-height: 32px; display: flex; align-items: center; }
+	.inspector-section pre {
+		max-height: 190px;
+		overflow: auto;
+		padding: var(--space-md);
+		border: 1px solid var(--border-muted);
+		background: var(--bg-base);
+		font-family: var(--font-mono);
+		font-size: 0.7rem;
+		line-height: 1.5;
+		color: var(--text-secondary);
+		white-space: pre-wrap;
+		word-break: break-word;
+	}
+	.file-list { display: flex; flex-direction: column; gap: 4px; list-style: none; }
+	.file-list li { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: 0.7rem; color: var(--text-secondary); }
+	.inference-note { margin-top: var(--space-sm); font-family: var(--font-mono); font-size: 0.64rem; line-height: 1.45; color: var(--text-muted); }
+	.conversation-link { width: 100%; margin-top: var(--space-xl); display: flex; align-items: center; justify-content: space-between; }
+	.inspector-empty { display: grid; place-items: center; min-height: 220px; padding: var(--space-xl); font-family: var(--font-mono); font-size: 0.75rem; line-height: 1.5; color: var(--text-muted); text-align: center; }
+
+	.no-filter-results {
+		position: absolute;
+		z-index: 8;
+		top: var(--space-md);
+		left: 50%;
+		transform: translateX(-50%);
+		display: flex;
+		align-items: center;
+		gap: var(--space-md);
+		padding: var(--space-sm) var(--space-md);
+		border: 1px solid var(--border-default);
+		background: var(--bg-elevated);
+		font-family: var(--font-mono);
+		font-size: 0.7rem;
+		color: var(--text-secondary);
+	}
+	.no-filter-results button { min-height: 28px; color: var(--text-primary); }
+
+	.timeline-loading { flex: 1; padding: var(--space-xl); }
+	.loading-copy { margin-bottom: var(--space-lg); font-family: var(--font-mono); font-size: 0.75rem; color: var(--text-secondary); }
+	.skeleton-track { display: flex; align-items: center; gap: var(--space-lg); height: 58px; border-bottom: 1px solid var(--border-muted); }
+	.skeleton-track span,
+	.skeleton-track i { display: block; height: 12px; background: #242424; animation: skeleton-pulse 1.2s linear infinite; }
+	.skeleton-track span { width: 110px; }
+	.skeleton-track i:nth-child(2) { width: 16%; }
+	.skeleton-track i:nth-child(3) { width: 26%; }
+	.skeleton-track i:nth-child(4) { width: 12%; }
+
+	.timeline-state { display: grid; place-items: center; align-content: center; gap: var(--space-md); flex: 1; padding: var(--space-xl); text-align: center; }
+	.timeline-state .state-mark { display: grid; place-items: center; width: 36px; height: 36px; border: 1px solid var(--border-default); font-family: var(--font-mono); color: var(--text-secondary); }
+	.timeline-state h3 { font-size: 1rem; }
+	.timeline-state p { max-width: 52ch; font-family: var(--font-mono); font-size: 0.75rem; line-height: 1.55; color: var(--text-secondary); }
+
+	@keyframes clip-pulse { 50% { opacity: 0.25; } }
+	@keyframes skeleton-pulse { 50% { background: #303030; } }
+
+	@media (max-width: 980px) {
+		.timeline-toolbar { align-items: stretch; flex-direction: column; }
+		.quick-filters { overflow-x: auto; }
+		.quick-filters button { flex: 0 0 auto; }
+		.timeline-search-group { width: 100%; }
+		.search-field { flex: 1; width: auto; }
+		.timeline-workspace { grid-template-columns: minmax(0, 1fr); overflow-y: auto; }
+		.timeline-main { min-height: 500px; }
+		.event-inspector { border-top: 1px solid var(--border-default); border-left: 0; max-height: 320px; }
+	}
+
+	@media (max-width: 640px) {
+		.timeline-toolbar { padding: var(--space-sm); }
+		.quick-filters button { min-height: 40px; padding: 0 var(--space-md); }
+		.timeline-search-group { align-items: stretch; }
+		.search-field,
+		.actor-filter select { height: 40px; }
+		.actor-filter select { max-width: 118px; }
+		.coverage-notice { align-items: flex-start; flex-direction: column; gap: 2px; }
+		.timeline-chart { grid-template-columns: 104px minmax(0, 1fr); }
+		.track-label { padding: 0 var(--space-sm); grid-template-columns: 6px minmax(0, 1fr); }
+		.track-label small { display: none; }
+		.track-label strong { font-size: 0.62rem; }
+		.ruler-label { padding: 0 var(--space-sm); font-size: 0.6rem; }
+		.playback-bar { grid-template-columns: 40px 48px 1fr auto; min-height: 64px; }
+		.playback-time { display: none; }
+		.live-button { min-height: 40px; padding: 0 var(--space-sm); }
+		.timeline-main { min-height: 430px; }
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.event-clip,
+		.quick-filters button,
+		.skeleton-track span,
+		.skeleton-track i,
+		.status-running .clip-state { animation: none; transition: none; }
+	}
+</style>

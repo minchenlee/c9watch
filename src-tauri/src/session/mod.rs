@@ -53,6 +53,12 @@ pub use sanitize::strip_system_tags;
 pub mod conversation;
 pub use conversation::{get_conversation_data, Conversation, ConversationMessage};
 
+pub mod timeline;
+pub use timeline::{
+    get_session_timeline_data, SessionTimeline, TimelineCategory, TimelineEvent, TimelineSource,
+    TimelineStatus,
+};
+
 pub mod subagents;
 pub use subagents::{
     active_subagents_for_path, all_subagents_by_session, get_subagent_transcript,

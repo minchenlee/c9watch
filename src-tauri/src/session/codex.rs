@@ -1223,10 +1223,7 @@ pub fn find_codex_conversation(thread_id: &str) -> Result<Vec<CodexMessage>, Str
     find_codex_conversation_under(&home.join(".codex").join("sessions"), thread_id)
 }
 
-fn find_codex_conversation_under(
-    sessions_root: &Path,
-    thread_id: &str,
-) -> Result<Vec<CodexMessage>, String> {
+pub(crate) fn find_codex_rollout_paths(sessions_root: &Path, thread_id: &str) -> Vec<PathBuf> {
     let suffix = format!("-{thread_id}.jsonl");
     let mut paths: Vec<_> = collect_rollout_paths(sessions_root)
         .into_iter()
@@ -1237,6 +1234,14 @@ fn find_codex_conversation_under(
         })
         .collect();
     paths.sort();
+    paths
+}
+
+fn find_codex_conversation_under(
+    sessions_root: &Path,
+    thread_id: &str,
+) -> Result<Vec<CodexMessage>, String> {
+    let paths = find_codex_rollout_paths(sessions_root, thread_id);
     if paths.is_empty() {
         return Err(format!("Codex session {thread_id} not found"));
     }

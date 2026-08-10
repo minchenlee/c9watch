@@ -25,9 +25,12 @@
 		error: string | null;
 	}
 
+	type PreviewView = 'conversation' | 'timeline';
+
 	// Per-parent-session preview state. Module-scoped so re-renders triggered
 	// by store updates (new JSONL events) don't reset what the user had open.
 	const previewStateBySession = new SvelteMap<string, PreviewState>();
+	const viewModeBySession = new SvelteMap<string, PreviewView>();
 </script>
 
 <script lang="ts">
@@ -40,6 +43,7 @@
 	import { SessionStatus } from '$lib/types';
 	import MessageBubble from './MessageBubble.svelte';
 	import MessageNavMap from './MessageNavMap.svelte';
+	import SessionTimeline from './SessionTimeline.svelte';
 	import TodoPanel from './TodoPanel.svelte';
 	import { createSlidingWindow, BATCH_SIZE } from '$lib/slidingWindow.svelte';
 	import { sessionCostMap, costMode } from '$lib/stores/cost';
@@ -76,9 +80,33 @@
 	let navCollapsed = $state(false);
 	let tasksCollapsed = $state(false);
 	let workersCollapsed = $state(false);
+	let viewSessionId = $state('');
+	let viewMode = $state<PreviewView>('conversation');
 	// Only stagger the first batch of messages when the overlay mounts;
 	// subsequent streaming/polling of new messages should NOT animate.
 	let initialStaggerDone = $state(false);
+
+	$effect(() => {
+		if (session.id !== viewSessionId) {
+			viewSessionId = session.id;
+			viewMode = viewModeBySession.get(session.id) ?? 'conversation';
+			navSheetOpen = false;
+		}
+	});
+
+	function selectView(next: PreviewView) {
+		viewMode = next;
+		viewModeBySession.set(session.id, next);
+		navSheetOpen = false;
+	}
+
+	function handleViewKeydown(event: KeyboardEvent) {
+		if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+		event.preventDefault();
+		selectView(viewMode === 'conversation' ? 'timeline' : 'conversation');
+		const nextId = viewMode === 'conversation' ? 'session-tab-conversation' : 'session-tab-timeline';
+		tick().then(() => document.getElementById(nextId)?.focus());
+	}
 
 	function tipEnter(text: string) { tooltipText = text; }
 	function tipLeave() { tooltipText = ''; }
@@ -130,7 +158,7 @@
 	});
 
 	function handleScroll() {
-		if (!messagesContainer || !conversation) return;
+		if (viewMode !== 'conversation' || !messagesContainer || !conversation) return;
 		sw.handleScroll(messagesContainer, conversation.messages.length);
 	}
 
@@ -140,7 +168,7 @@
 	}
 
 	$effect(() => {
-		if (conversation && conversation.messages.length > 0 && messagesContainer) {
+		if (viewMode === 'conversation' && conversation && conversation.messages.length > 0 && messagesContainer) {
 			if (!hasScrolledToBottom) {
 				sw.reset(conversation.messages.length);
 				tick().then(() => {
@@ -229,6 +257,7 @@
 			return;
 		}
 		const sid = session.id;
+		selectView('conversation');
 		const initialState: PreviewState = {
 			selection: sa,
 			transcript: null,
@@ -288,6 +317,12 @@
 		expandedSessionId.set(id);
 	}
 
+	async function handleTimelineOpenConversation(index: number) {
+		selectView('conversation');
+		await tick();
+		await onExpandToIndex(index);
+	}
+
 
 	async function handleClose() {
 		await sw.clearBeforeClose(conversation?.messages.length ?? 0);
@@ -321,7 +356,7 @@
 	tabindex="-1"
 	transition:fade={{ duration: 200 }}
 >
-	<div class="overlay-layout">
+	<div class="overlay-layout" class:timeline-mode={viewMode === 'timeline' && !previewedSubagent}>
 		<div
 			class="overlay-card"
 			class:permission={isPermission}
@@ -426,8 +461,9 @@
 						</svg>
 							</button>
 						{/if}
-					<div class="header-divider"></div>
-					<button
+					{#if viewMode === 'conversation'}
+						<div class="header-divider"></div>
+						<button
 						type="button"
 						class="header-button toggle-thinking"
 						class:active={showThinking}
@@ -435,8 +471,8 @@
 						title={showThinking ? "Hide Thinking" : "Show Thinking"}
 					>
 						<span>◇</span>
-					</button>
-					<button
+						</button>
+						<button
 						type="button"
 						class="header-button toggle-tools"
 						class:active={showTools}
@@ -444,7 +480,8 @@
 						title={showTools ? "Hide Tools" : "Show Tools"}
 					>
 						<span>⚙</span>
-					</button>
+						</button>
+					{/if}
 					<div class="header-divider"></div>
 					<button type="button" class="close-button" onclick={handleClose} aria-label="Close">
 						<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -455,6 +492,31 @@
 				</div>
 			</header>
 
+			{#if !previewedSubagent}
+				<div class="preview-tabs" role="tablist" aria-label="Session preview mode" tabindex="-1" onkeydown={handleViewKeydown}>
+					<button
+						id="session-tab-conversation"
+						type="button"
+						role="tab"
+						aria-selected={viewMode === 'conversation'}
+						aria-controls="session-preview-panel"
+						tabindex={viewMode === 'conversation' ? 0 : -1}
+						class:active={viewMode === 'conversation'}
+						onclick={() => selectView('conversation')}
+					>Conversation <span>{conversation?.messages.length ?? 0}</span></button>
+					<button
+						id="session-tab-timeline"
+						type="button"
+						role="tab"
+						aria-selected={viewMode === 'timeline'}
+						aria-controls="session-preview-panel"
+						tabindex={viewMode === 'timeline' ? 0 : -1}
+						class:active={viewMode === 'timeline'}
+						onclick={() => selectView('timeline')}
+					>Timeline</button>
+				</div>
+			{/if}
+
 			{#if tooltipText}
 				<div class="id-tooltip" style="left: {tooltipX}px; top: {tooltipY}px;">
 					{tooltipText}
@@ -462,8 +524,24 @@
 			{/if}
 
 			<!-- Conversation Area -->
-			<div class="conversation-area" bind:this={messagesContainer} onscroll={handleScroll}>
-				{#if previewedSubagent}
+			<div
+				id="session-preview-panel"
+				class="conversation-area"
+				class:timeline-area={viewMode === 'timeline' && !previewedSubagent}
+				role="tabpanel"
+				aria-labelledby={viewMode === 'timeline' ? 'session-tab-timeline' : 'session-tab-conversation'}
+				bind:this={messagesContainer}
+				onscroll={handleScroll}
+			>
+				{#if viewMode === 'timeline' && !previewedSubagent}
+					<SessionTimeline
+						{session}
+						{conversation}
+						subagents={mySubagents}
+						workers={resolvedWorkers}
+						onOpenConversation={handleTimelineOpenConversation}
+					/>
+				{:else if previewedSubagent}
 					<div class="subagent-preview">
 						<div class="subagent-preview-header">
 							<div class="subagent-preview-title">
@@ -556,6 +634,7 @@
 			</div>
 
 			<!-- Mobile: FAB to open nav sheet -->
+			{#if viewMode === 'conversation'}
 			<button
 				type="button"
 				class="nav-fab"
@@ -569,9 +648,11 @@
 					<line x1="3" y1="18" x2="21" y2="18" />
 				</svg>
 			</button>
+			{/if}
 		</div>
 
 		<!-- Desktop: right column (nav + workers stacked) -->
+		{#if viewMode === 'conversation'}
 		<div class="right-column nav-desktop">
 			<!-- Navigation panel -->
 			<div class="nav-map-side" class:collapsed={navCollapsed} in:flyInX|global={{ index: 0 }}>
@@ -683,8 +764,10 @@
 				</div>
 			{/if}
 		</div>
+		{/if}
 
 		<!-- Mobile: bottom sheet nav -->
+		{#if viewMode === 'conversation'}
 		<!-- svelte-ignore a11y_click_events_have_key_events -->
 		<!-- svelte-ignore a11y_no_static_element_interactions -->
 		<div class="nav-sheet-backdrop" class:open={navSheetOpen} onclick={() => navSheetOpen = false}></div>
@@ -696,6 +779,7 @@
 			</div>
 			<MessageNavMap {conversation} scrollContainer={messagesContainer} bind:showTools bind:showThinking {onExpandToIndex} />
 		</div>
+		{/if}
 	</div>
 </div>
 
@@ -720,6 +804,10 @@
 		height: 85vh;
 		max-height: 900px;
 		pointer-events: none; /* Allow clicks through empty layout area */
+	}
+
+	.overlay-layout.timeline-mode {
+		max-width: 1600px;
 	}
 
 	.overlay-card {
@@ -872,6 +960,45 @@
 		align-items: center;
 		padding: var(--space-lg) var(--space-xl);
 		border-bottom: 1px solid var(--border-default);
+	}
+
+	.preview-tabs {
+		display: flex;
+		align-items: stretch;
+		min-height: 38px;
+		padding: 0 var(--space-xl);
+		border-bottom: 1px solid var(--border-default);
+		background: var(--bg-card);
+	}
+
+	.preview-tabs button {
+		position: relative;
+		display: flex;
+		align-items: center;
+		gap: var(--space-sm);
+		padding: 0 var(--space-lg);
+		border-bottom: 2px solid transparent;
+		font-family: var(--font-mono);
+		font-size: 11px;
+		letter-spacing: 0.08em;
+		color: var(--text-muted);
+		text-transform: uppercase;
+		transition: color var(--transition-fast), border-color var(--transition-fast);
+	}
+
+	.preview-tabs button:hover {
+		color: var(--text-primary);
+	}
+
+	.preview-tabs button.active {
+		border-bottom-color: var(--text-primary);
+		color: var(--text-primary);
+	}
+
+	.preview-tabs button span {
+		font-size: 10px;
+		color: var(--text-muted);
+		font-variant-numeric: tabular-nums;
 	}
 
 	.header-left {
@@ -1325,6 +1452,12 @@
 		padding: var(--space-xl);
 	}
 
+	.conversation-area.timeline-area {
+		min-height: 0;
+		overflow: hidden;
+		padding: 0;
+	}
+
 	.messages {
 		display: flex;
 		flex-direction: column;
@@ -1394,6 +1527,15 @@
 			gap: var(--space-sm);
 		}
 
+		.preview-tabs {
+			padding: 0 var(--space-sm);
+		}
+
+		.preview-tabs button {
+			min-height: 42px;
+			padding: 0 var(--space-md);
+		}
+
 		.header-left {
 			min-width: 0;
 			flex: 1;
@@ -1431,6 +1573,11 @@
 		.conversation-area {
 			padding: var(--space-md);
 			padding-bottom: 72px; /* Space for FAB */
+		}
+
+		.conversation-area.timeline-area {
+			padding: 0;
+			padding-bottom: 0;
 		}
 
 		/* ── FAB (Floating Action Button) ────────────── */
