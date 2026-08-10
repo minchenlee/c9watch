@@ -445,43 +445,84 @@
 					</div>
 				</div>
 				<div class="header-actions">
-						{#if visibleCodexParentId}
-							<button type="button" class="header-button" onclick={() => expandedSessionId.set(visibleCodexParentId)} title="Back to parent session" aria-label="Back to parent session">←</button>
-						{/if}
-						{#if canSessionAction(session, 'stop')}
-							<button type="button" class="header-button" onclick={() => onstop?.()} title="Stop Session">
-						<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-							<rect x="6" y="6" width="12" height="12" rx="1" />
-						</svg>
+					{#if visibleCodexParentId}
+						<button type="button" class="header-button" onclick={() => expandedSessionId.set(visibleCodexParentId)} title="Back to parent session" aria-label="Back to parent session">←</button>
+					{/if}
+					{#if canSessionAction(session, 'stop')}
+						<button type="button" class="header-button" onclick={() => onstop?.()} title="Stop Session" aria-label="Stop Session">
+							<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+								<rect x="6" y="6" width="12" height="12" rx="1" />
+							</svg>
+						</button>
+					{/if}
+					{#if canSessionAction(session, 'open')}
+						<button type="button" class="header-button" onclick={() => onopen?.()} title="Open in IDE" aria-label="Open in IDE">
+							<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+								<polyline points="12 6 18 6 18 12" />
+								<line x1="7" y1="17" x2="18" y2="6" />
+							</svg>
+						</button>
+					{/if}
+					{#if !previewedSubagent}
+						<div
+							class="header-view-switcher"
+							role="tablist"
+							aria-label="Session preview mode"
+							aria-orientation="horizontal"
+							tabindex="-1"
+							onkeydown={handleViewKeydown}
+						>
+							<button
+								id="session-tab-conversation"
+								type="button"
+								role="tab"
+								aria-label={`Conversation, ${conversation?.messages.length ?? 0} messages`}
+								aria-selected={viewMode === 'conversation'}
+								aria-controls="session-preview-panel"
+								tabindex={viewMode === 'conversation' ? 0 : -1}
+								class:active={viewMode === 'conversation'}
+								onclick={() => selectView('conversation')}
+							>
+								<span class="view-label-full">Conversation</span>
+								<span class="view-label-compact" aria-hidden="true">Chat</span>
+								<span class="view-count" aria-hidden="true">{conversation?.messages.length ?? 0}</span>
 							</button>
-						{/if}
-						{#if canSessionAction(session, 'open')}
-							<button type="button" class="header-button" onclick={() => onopen?.()} title="Open in IDE">
-						<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-						<polyline points="12 6 18 6 18 12" />
-							<line x1="7" y1="17" x2="18" y2="6" />
-						</svg>
+							<button
+								id="session-tab-timeline"
+								type="button"
+								role="tab"
+								aria-label="Timeline"
+								aria-selected={viewMode === 'timeline'}
+								aria-controls="session-preview-panel"
+								tabindex={viewMode === 'timeline' ? 0 : -1}
+								class:active={viewMode === 'timeline'}
+								onclick={() => selectView('timeline')}
+							>
+								<span>Timeline</span>
 							</button>
-						{/if}
+						</div>
+					{/if}
 					{#if viewMode === 'conversation'}
 						<div class="header-divider"></div>
 						<button
-						type="button"
-						class="header-button toggle-thinking"
-						class:active={showThinking}
-						onclick={() => showThinking = !showThinking}
-						title={showThinking ? "Hide Thinking" : "Show Thinking"}
-					>
-						<span>◇</span>
+							type="button"
+							class="header-button toggle-thinking"
+							class:active={showThinking}
+							onclick={() => showThinking = !showThinking}
+							title={showThinking ? "Hide Thinking" : "Show Thinking"}
+							aria-label={showThinking ? "Hide Thinking" : "Show Thinking"}
+						>
+							<span>◇</span>
 						</button>
 						<button
-						type="button"
-						class="header-button toggle-tools"
-						class:active={showTools}
-						onclick={() => showTools = !showTools}
-						title={showTools ? "Hide Tools" : "Show Tools"}
-					>
-						<span>⚙</span>
+							type="button"
+							class="header-button toggle-tools"
+							class:active={showTools}
+							onclick={() => showTools = !showTools}
+							title={showTools ? "Hide Tools" : "Show Tools"}
+							aria-label={showTools ? "Hide Tools" : "Show Tools"}
+						>
+							<span>⚙</span>
 						</button>
 					{/if}
 					<div class="header-divider"></div>
@@ -494,31 +535,6 @@
 				</div>
 			</header>
 
-			{#if !previewedSubagent}
-				<div class="preview-tabs" role="tablist" aria-label="Session preview mode" tabindex="-1" onkeydown={handleViewKeydown}>
-					<button
-						id="session-tab-conversation"
-						type="button"
-						role="tab"
-						aria-selected={viewMode === 'conversation'}
-						aria-controls="session-preview-panel"
-						tabindex={viewMode === 'conversation' ? 0 : -1}
-						class:active={viewMode === 'conversation'}
-						onclick={() => selectView('conversation')}
-					>Conversation <span>{conversation?.messages.length ?? 0}</span></button>
-					<button
-						id="session-tab-timeline"
-						type="button"
-						role="tab"
-						aria-selected={viewMode === 'timeline'}
-						aria-controls="session-preview-panel"
-						tabindex={viewMode === 'timeline' ? 0 : -1}
-						class:active={viewMode === 'timeline'}
-						onclick={() => selectView('timeline')}
-					>Timeline</button>
-				</div>
-			{/if}
-
 			{#if tooltipText}
 				<div class="id-tooltip" style="left: {tooltipX}px; top: {tooltipY}px;">
 					{tooltipText}
@@ -530,8 +546,8 @@
 				id="session-preview-panel"
 				class="conversation-area"
 				class:timeline-area={viewMode === 'timeline' && !previewedSubagent}
-				role="tabpanel"
-				aria-labelledby={viewMode === 'timeline' ? 'session-tab-timeline' : 'session-tab-conversation'}
+				role={previewedSubagent ? 'region' : 'tabpanel'}
+				aria-labelledby={previewedSubagent ? 'overlay-title' : viewMode === 'timeline' ? 'session-tab-timeline' : 'session-tab-conversation'}
 				bind:this={messagesContainer}
 				onscroll={handleScroll}
 			>
@@ -960,52 +976,62 @@
 		display: flex;
 		justify-content: space-between;
 		align-items: center;
+		gap: var(--space-lg);
 		padding: var(--space-lg) var(--space-xl);
 		border-bottom: 1px solid var(--border-default);
 	}
 
-	.preview-tabs {
-		display: flex;
+	.header-view-switcher {
+		display: inline-flex;
 		align-items: stretch;
-		min-height: 38px;
-		padding: 0 var(--space-xl);
-		border-bottom: 1px solid var(--border-default);
-		background: var(--bg-card);
+		flex-shrink: 0;
+		gap: 2px;
+		padding: 2px;
+		border: 1px solid var(--border-muted);
+		background: var(--bg-base);
 	}
 
-	.preview-tabs button {
-		position: relative;
+	.header-view-switcher button {
 		display: flex;
 		align-items: center;
+		justify-content: center;
 		gap: var(--space-sm);
-		padding: 0 var(--space-lg);
-		border-bottom: 2px solid transparent;
+		min-height: 26px;
+		padding: 0 10px;
 		font-family: var(--font-mono);
-		font-size: 11px;
-		letter-spacing: 0.08em;
-		color: var(--text-muted);
-		text-transform: uppercase;
-		transition: color var(--transition-fast), border-color var(--transition-fast);
-	}
-
-	.preview-tabs button:hover {
-		color: var(--text-primary);
-	}
-
-	.preview-tabs button.active {
-		border-bottom-color: var(--text-primary);
-		color: var(--text-primary);
-	}
-
-	.preview-tabs button span {
 		font-size: 10px;
+		letter-spacing: 0.06em;
+		color: var(--text-secondary);
+		text-transform: uppercase;
+		white-space: nowrap;
+		transition: color var(--transition-fast), background var(--transition-fast), box-shadow var(--transition-fast);
+	}
+
+	.header-view-switcher button:hover {
+		color: var(--text-primary);
+	}
+
+	.header-view-switcher button.active {
+		color: var(--text-primary);
+		background: var(--bg-elevated);
+		box-shadow: inset 0 0 0 1px var(--border-default);
+	}
+
+	.header-view-switcher .view-count {
+		font-size: 9px;
 		color: var(--text-muted);
 		font-variant-numeric: tabular-nums;
+	}
+
+	.view-label-compact {
+		display: none;
 	}
 
 	.header-left {
 		display: flex;
 		align-items: center;
+		flex: 1;
+		min-width: 0;
 		gap: var(--space-md);
 	}
 
@@ -1397,6 +1423,8 @@
 	.header-actions {
 		display: flex;
 		align-items: center;
+		flex: 0 0 auto;
+		min-width: 0;
 		gap: var(--space-xs);
 	}
 
@@ -1504,6 +1532,27 @@
 		letter-spacing: 0.05em;
 	}
 
+	/* Keep the view switcher in the header without compressing session metadata. */
+	@media (max-width: 1100px) {
+		.overlay-header {
+			align-items: stretch;
+			flex-wrap: wrap;
+		}
+
+		.header-left {
+			flex: 1 1 100%;
+		}
+
+		.header-actions {
+			width: 100%;
+			justify-content: flex-end;
+		}
+
+		.header-view-switcher .view-count {
+			display: none;
+		}
+	}
+
 	/* ── Mobile Responsive ─────────────────────────────────────── */
 	@media (max-width: 768px) {
 		.overlay-backdrop {
@@ -1531,18 +1580,9 @@
 			gap: var(--space-sm);
 		}
 
-		.preview-tabs {
-			padding: 0 var(--space-sm);
-		}
-
-		.preview-tabs button {
-			min-height: 44px;
-			padding: 0 var(--space-md);
-		}
-
 		.header-left {
 			min-width: 0;
-			flex: 1;
+			flex: 1 1 100%;
 		}
 
 		.header-info,
@@ -1563,21 +1603,36 @@
 		}
 
 		.header-actions {
-			flex-shrink: 0;
+			width: 100%;
+			flex: 0 1 auto;
 		}
 
 		.header-divider {
 			display: none;
 		}
 
+		.header-view-switcher {
+			flex: 0 1 auto;
+			min-width: 0;
+		}
+
+		.header-view-switcher button {
+			flex: 0 1 auto;
+			min-width: 36px;
+			min-height: 36px;
+			padding: 0 6px;
+		}
+
 		.header-button {
-			width: 28px;
-			height: 28px;
+			flex: 0 0 36px;
+			width: 36px;
+			height: 36px;
 		}
 
 		.close-button {
-			width: 28px;
-			height: 28px;
+			flex: 0 0 36px;
+			width: 36px;
+			height: 36px;
 		}
 
 		.conversation-area {
@@ -1670,6 +1725,25 @@
 			height: 4px;
 			background: var(--border-default);
 			border-radius: 2px;
+		}
+	}
+
+	@media (max-width: 480px) {
+		.header-actions {
+			gap: 2px;
+		}
+
+		.header-view-switcher button {
+			font-size: 9px;
+			letter-spacing: 0.04em;
+		}
+
+		.view-label-full {
+			display: none;
+		}
+
+		.view-label-compact {
+			display: inline;
 		}
 	}
 
