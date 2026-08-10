@@ -150,7 +150,9 @@
 
 		const handleKeydown = (e: KeyboardEvent) => {
 			if (e.key === 'Escape') {
-				handleClose();
+				queueMicrotask(() => {
+					if (!e.defaultPrevented) handleClose();
+				});
 			}
 		};
 		window.addEventListener('keydown', handleKeydown);
@@ -1010,12 +1012,14 @@
 	.header-info {
 		display: flex;
 		flex-direction: column;
+		min-width: 0;
 		gap: 4px;
 	}
 
 	.header-title {
 		display: flex;
 		align-items: center;
+		min-width: 0;
 		gap: var(--space-sm);
 	}
 
@@ -1532,7 +1536,7 @@
 		}
 
 		.preview-tabs button {
-			min-height: 42px;
+			min-height: 44px;
 			padding: 0 var(--space-md);
 		}
 
@@ -1541,15 +1545,21 @@
 			flex: 1;
 		}
 
+		.header-info,
+		.header-title { width: 100%; overflow: hidden; }
+
 		.project-name {
 			font-size: 13px;
-			max-width: none;
+			max-width: 100%;
 		}
 
 		.header-meta {
-			flex-wrap: wrap;
+			min-width: 0;
+			overflow: hidden;
+			flex-wrap: nowrap;
 			font-size: 11px;
 			gap: var(--space-xs);
+			white-space: nowrap;
 		}
 
 		.header-actions {

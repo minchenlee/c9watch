@@ -69,6 +69,7 @@ const COMPRESSED_IDLE_GAP_MS = 30 * 1000;
 const MIN_EVENT_GAP_MS = 120;
 const TRACK_PADDING = 10;
 const CLIP_HEIGHT = 26;
+const EMPTY_TRACK_HEIGHT = 36;
 
 export function timelineFromConversation(sessionId: string, conversation: Conversation): SessionTimeline {
 	const events: TimelineEvent[] = [];
@@ -248,7 +249,7 @@ export function layoutTimelineTracks(
 		return {
 			...track,
 			laneCount,
-			height: TRACK_PADDING * 2 + laneCount * CLIP_HEIGHT,
+			height: positioned.length === 0 ? EMPTY_TRACK_HEIGHT : TRACK_PADDING * 2 + laneCount * CLIP_HEIGHT,
 			events: positioned
 		};
 	});

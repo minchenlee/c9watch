@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onDestroy, untrack } from 'svelte';
+	import { onDestroy, tick, untrack } from 'svelte';
 	import type { Conversation, Session, SessionTimeline, TimelineCategory, TimelineEvent, TimelineStatus } from '$lib/types';
 	import type { SubagentInfo } from '$lib/stores/subagents';
 	import { SessionStatus } from '$lib/types';
@@ -46,6 +46,11 @@
 	let followLive = $state(true);
 	let isPlaying = $state(false);
 	let playbackSpeed = $state(4);
+	let filterPanelOpen = $state(false);
+	let inspectorOpen = $state(false);
+	let timelineScroll = $state<HTMLDivElement>();
+	let canScrollLeft = $state(false);
+	let canScrollRight = $state(false);
 	let animationFrame: number | null = null;
 	let lastFrameAt = 0;
 
@@ -67,7 +72,10 @@
 				loadError = error instanceof Error ? error.message : String(error);
 			}
 		} finally {
-			if (version === requestVersion) loading = false;
+			if (version === requestVersion) {
+				loading = false;
+				if (followLive) scheduleTimelineReveal(scale.width, 0.8);
+			}
 		}
 	}
 
@@ -159,6 +167,9 @@
 	let tracks = $derived(layoutTimelineTracks(filteredEvents, scale, selectedCategories));
 	let totalTrackHeight = $derived(tracks.reduce((total, track) => total + track.height, 0));
 	let isOverview = $derived(selectedCategories.length === TIMELINE_CATEGORIES.length && !errorsOnly);
+	let activeFilterCount = $derived(
+		(isOverview ? 0 : errorsOnly ? 1 : selectedCategories.length) + (actorFilter === 'all' ? 0 : 1)
+	);
 	let playheadTime = $derived(timestampAtX(playheadX, scale));
 	let inspectedEvent = $derived.by(() => {
 		const selected = events.find((event) => event.id === selectedEventId);
@@ -171,7 +182,20 @@
 
 	$effect(() => {
 		const end = scale.width;
+		const scroller = timelineScroll;
+		const eventCount = events.length;
+		void eventCount;
 		if ((followLive && playheadX !== end) || playheadX > end) playheadX = end;
+		if (followLive && scroller) scheduleTimelineReveal(end, 0.8);
+	});
+
+	$effect(() => {
+		const scroller = timelineScroll;
+		const contentWidth = scale.width;
+		const visibleTracks = tracks.length;
+		void contentWidth;
+		void visibleTracks;
+		if (scroller) tick().then(updateScrollCues);
 	});
 
 	function resetOverview() {
@@ -181,9 +205,18 @@
 
 	function toggleCategory(category: TimelineCategory) {
 		errorsOnly = false;
-		selectedCategories = selectedCategories.includes(category)
-			? selectedCategories.filter((item) => item !== category)
-			: [...selectedCategories, category];
+		if (isOverview) {
+			selectedCategories = [category];
+			return;
+		}
+
+		if (selectedCategories.includes(category)) {
+			const remaining = selectedCategories.filter((item) => item !== category);
+			selectedCategories = remaining.length ? remaining : [...TIMELINE_CATEGORIES];
+			return;
+		}
+
+		selectedCategories = [...selectedCategories, category];
 	}
 
 	function showErrorsOnly() {
@@ -197,11 +230,35 @@
 		actorFilter = 'all';
 	}
 
+	function updateScrollCues() {
+		if (!timelineScroll) return;
+		const maxScroll = Math.max(0, timelineScroll.scrollWidth - timelineScroll.clientWidth);
+		canScrollLeft = timelineScroll.scrollLeft > 4;
+		canScrollRight = timelineScroll.scrollLeft < maxScroll - 4;
+	}
+
+	function revealTimelinePosition(x: number, align = 0.5) {
+		const scroller = timelineScroll;
+		if (!scroller) return;
+		const leftEdge = scroller.scrollLeft + 28;
+		const rightEdge = scroller.scrollLeft + scroller.clientWidth - 28;
+		if (x >= leftEdge && x <= rightEdge) return;
+		const target = Math.max(0, x - scroller.clientWidth * align);
+		const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+		scroller.scrollTo({ left: target, behavior: reduceMotion ? 'auto' : 'smooth' });
+	}
+
+	function scheduleTimelineReveal(x: number, align = 0.5) {
+		void tick().then(() => requestAnimationFrame(() => requestAnimationFrame(() => revealTimelinePosition(x, align))));
+	}
+
 	function selectEvent(event: TimelineEvent) {
 		selectedEventId = event.id;
 		playheadX = xForTimestamp(event.timestamp, scale);
 		followLive = false;
+		inspectorOpen = true;
 		stopPlayback();
+		scheduleTimelineReveal(playheadX);
 	}
 
 	function stopPlayback() {
@@ -237,16 +294,12 @@
 		animationFrame = requestAnimationFrame(playbackFrame);
 	}
 
-	function cycleSpeed() {
-		const speeds = [1, 4, 16];
-		playbackSpeed = speeds[(speeds.indexOf(playbackSpeed) + 1) % speeds.length];
-	}
-
 	function jumpLive() {
 		stopPlayback();
 		playheadX = scale.width;
 		followLive = true;
 		selectedEventId = null;
+		scheduleTimelineReveal(scale.width, 0.8);
 	}
 
 	function scrub(event: Event) {
@@ -255,6 +308,22 @@
 		followLive = playheadX >= scale.width - 1;
 		selectedEventId = null;
 		stopPlayback();
+		revealTimelinePosition(playheadX);
+	}
+
+	function handleTimelineKeydown(event: KeyboardEvent) {
+		if (event.key !== 'Escape') return;
+		if (filterPanelOpen) {
+			event.preventDefault();
+			event.stopPropagation();
+			filterPanelOpen = false;
+			return;
+		}
+		if (inspectorOpen) {
+			event.preventDefault();
+			event.stopPropagation();
+			inspectorOpen = false;
+		}
 	}
 
 	function statusLabel(status: TimelineStatus): string {
@@ -272,9 +341,17 @@
 	});
 </script>
 
+<svelte:window onkeydown={handleTimelineKeydown} />
+
 <div class="timeline-shell" aria-busy={loading}>
 	<div class="timeline-toolbar">
-		<div class="quick-filters" aria-label="Timeline event filters">
+		<div
+			id="timeline-category-filters"
+			class="quick-filters"
+			class:mobile-open={filterPanelOpen}
+			role="group"
+			aria-label="Timeline event filters"
+		>
 			<button type="button" class:active={isOverview} aria-pressed={isOverview} onclick={resetOverview}>Overview</button>
 			{#each TIMELINE_TRACKS.filter((track) => track.category !== 'attention') as track}
 				<button
@@ -285,15 +362,8 @@
 				>{track.shortLabel}</button>
 			{/each}
 			<button type="button" class:error-active={errorsOnly} aria-pressed={errorsOnly} onclick={showErrorsOnly}>Errors</button>
-		</div>
-		<div class="timeline-search-group">
-			<label class="search-field">
-				<span class="sr-only">Search timeline events</span>
-				<svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
-				<input bind:value={searchQuery} type="search" placeholder="Search events, commands, files…" />
-			</label>
-			<label class="actor-filter">
-				<span class="sr-only">Filter by actor</span>
+			<label class="actor-filter mobile-actor-filter">
+				<span>Actor</span>
 				<select bind:value={actorFilter} aria-label="Filter timeline by actor">
 					<option value="all">All actors</option>
 					{#each actors as actor}
@@ -302,12 +372,45 @@
 				</select>
 			</label>
 		</div>
+		<div class="timeline-search-group">
+			<label class="search-field">
+				<span class="sr-only">Search timeline events</span>
+				<svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
+				<input bind:value={searchQuery} type="search" placeholder="Search events, commands, files…" />
+			</label>
+			<label class="actor-filter desktop-actor-filter">
+				<span class="sr-only">Filter by actor</span>
+				<select bind:value={actorFilter} aria-label="Filter timeline by actor">
+					<option value="all">All actors</option>
+					{#each actors as actor}
+						<option value={actor.id}>{actor.label}</option>
+					{/each}
+				</select>
+			</label>
+			<button
+				type="button"
+				class="mobile-filter-toggle"
+				class:active={filterPanelOpen || activeFilterCount > 0}
+				aria-expanded={filterPanelOpen}
+				aria-controls="timeline-category-filters"
+				onclick={() => filterPanelOpen = !filterPanelOpen}
+			>
+				Filters
+				{#if activeFilterCount > 0}<span>{activeFilterCount}</span>{/if}
+			</button>
+		</div>
 	</div>
 
 	{#if degradedReason}
 		<div class="coverage-notice" role="status">
-			<span>Partial coverage</span>
-			<p>{degradedReason}</p>
+			<details>
+				<summary>
+					<span>Partial coverage</span>
+					<small>Conversation-derived</small>
+					<em>Details</em>
+				</summary>
+				<p>{degradedReason}</p>
+			</details>
 		</div>
 	{/if}
 
@@ -334,6 +437,9 @@
 	{:else}
 		<div class="timeline-workspace">
 			<section class="timeline-main" aria-label="Session activity timeline">
+				<div class="sr-only" role="status" aria-live="polite">
+					{filteredEvents.length} of {events.length} timeline events visible.
+				</div>
 				{#if filteredEvents.length === 0}
 					<div class="no-filter-results" role="status">
 						<span>No events match the current filters.</span>
@@ -342,17 +448,23 @@
 				{/if}
 				<div class="timeline-chart" style={`--tracks-height: ${totalTrackHeight}px`}>
 					<div class="track-labels" aria-hidden="true">
-						<div class="ruler-label"><span>{filteredEvents.length}</span> / {events.length} events</div>
+						<div class="ruler-label"><span>{filteredEvents.length}/{events.length}</span><small>events</small></div>
 						{#each tracks as track}
-							<div class="track-label" style={`height:${track.height}px`}>
+							<div class="track-label" class:active-track={inspectedEvent?.category === track.category} style={`height:${track.height}px`}>
 								<span class={`track-dot ${track.category}`}></span>
-								<strong>{track.label}</strong>
+								<strong><span class="track-label-full">{track.label}</span><span class="track-label-short">{track.shortLabel}</span></strong>
 								<small>{track.events.length}</small>
 							</div>
 						{/each}
 					</div>
-					<div class="timeline-scroll">
-						<div class="timeline-surface" style={`width:${scale.width}px`}>
+					<div class="timeline-scroll-frame" class:can-scroll-left={canScrollLeft} class:can-scroll-right={canScrollRight}>
+						<div
+							class="timeline-scroll"
+							bind:this={timelineScroll}
+							onscroll={updateScrollCues}
+							aria-label="Timeline canvas. Scroll horizontally to view all events."
+						>
+							<div class="timeline-surface" style={`width:${scale.width}px`}>
 							<div class="time-ruler">
 								{#each scale.ticks as tick}
 									<span class="ruler-tick" style={`left:${tick.x}px`}>
@@ -368,16 +480,17 @@
 								{/each}
 								<div class="playhead" class:live={followLive} style={`left:${playheadX}px`} aria-hidden="true"><span></span></div>
 								{#each tracks as track}
-									<div class={`timeline-track ${track.category}`} style={`height:${track.height}px`}>
+									<div class={`timeline-track ${track.category}`} class:active-track={inspectedEvent?.category === track.category} style={`height:${track.height}px`}>
 										{#each track.events as event (event.id)}
 											<button
 												type="button"
 												class={`event-clip ${event.category} status-${event.status}`}
 												class:selected={selectedEventId === event.id}
 												class:future={event.x > playheadX + 1}
+												aria-current={selectedEventId === event.id ? 'true' : undefined}
 												style={`left:${event.x}px;top:${10 + event.lane * 26}px;width:${event.width}px`}
 												onclick={() => selectEvent(event)}
-												aria-label={`${event.title}, ${event.actorLabel}, ${statusLabel(event.status)}, ${formatTimelineTime(event.timestamp)}`}
+												aria-label={`${track.label}: ${event.title}, ${event.actorLabel}, ${statusLabel(event.status)}, ${formatTimelineTime(event.timestamp)}`}
 												title={`${event.title}\n${formatTimelineTime(event.timestamp)}`}
 											>
 												<span class="clip-state"></span>
@@ -387,6 +500,7 @@
 										{/each}
 									</div>
 								{/each}
+							</div>
 							</div>
 						</div>
 					</div>
@@ -400,25 +514,43 @@
 							<svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M3 2.5v11l10-5.5z"/></svg>
 						{/if}
 					</button>
-					<button type="button" class="speed-button" onclick={cycleSpeed} aria-label={`Playback speed ${playbackSpeed} times`}>{playbackSpeed}×</button>
+					<label class="speed-control">
+						<span class="sr-only">Playback speed</span>
+						<select bind:value={playbackSpeed} aria-label="Playback speed">
+							<option value={1}>1×</option>
+							<option value={4}>4×</option>
+							<option value={16}>16×</option>
+						</select>
+					</label>
 					<span class="playback-time">{formatTimelineTime(playheadTime)}</span>
 					<label class="scrubber">
 						<span class="sr-only">Timeline playhead</span>
-						<input type="range" min="0" max={scale.width} step="1" value={playheadX} oninput={scrub} />
+						<input type="range" min="0" max={scale.width} step="1" value={playheadX} oninput={scrub} aria-label="Timeline position" aria-valuetext={formatTimelineTime(playheadTime)} />
 					</label>
-					<button type="button" class:active={followLive} class="live-button" onclick={jumpLive} aria-pressed={followLive}>
-						<span></span>Follow live
+					<button type="button" class:active={followLive} class="live-button" onclick={jumpLive} aria-pressed={followLive} aria-label="Follow live timeline">
+						<span></span><span class="live-label-full">Follow live</span><span class="live-label-short">Live</span>
 					</button>
 				</div>
 			</section>
 
-			<aside class="event-inspector" aria-live="polite">
+			<aside class="event-inspector" class:open={inspectorOpen} role="region" aria-labelledby="timeline-inspector-heading">
 				<div class="inspector-heading">
-					<div><span class="inspector-icon">⌁</span> Event detail</div>
-					<span class="source-badge">{timeline?.source === 'conversationFallback' ? 'Partial' : 'Recorded'}</span>
+					<div class="inspector-title"><span class="inspector-icon">⌁</span><h2 id="timeline-inspector-heading">Event detail</h2></div>
+					<div class="inspector-actions">
+						<span class="source-badge">{timeline?.source === 'conversationFallback' ? 'Partial' : 'Recorded'}</span>
+						<button
+							type="button"
+							class="inspector-toggle"
+							aria-expanded={inspectorOpen}
+							aria-controls="timeline-inspector-body"
+							aria-label={inspectorOpen ? 'Collapse event detail' : 'Expand event detail'}
+							onclick={() => inspectorOpen = !inspectorOpen}
+						><span aria-hidden="true">⌃</span></button>
+					</div>
 				</div>
-				{#if inspectedEvent}
-					<div class="inspector-content">
+				<div id="timeline-inspector-body" class="inspector-body">
+					{#if inspectedEvent}
+						<div class="inspector-content">
 						<div class={`event-kind ${inspectedEvent.category}`}>{inspectedEvent.category}</div>
 						<h3>{inspectedEvent.title}</h3>
 						<dl>
@@ -457,10 +589,11 @@
 								Open in conversation <span aria-hidden="true">↗</span>
 							</button>
 						{/if}
-					</div>
-				{:else}
-					<div class="inspector-empty"><p>Play the timeline or select an event to inspect what happened.</p></div>
-				{/if}
+						</div>
+					{:else}
+						<div class="inspector-empty"><p>Play the timeline or select an event to inspect what happened.</p></div>
+					{/if}
+				</div>
 			</aside>
 		</div>
 	{/if}
@@ -468,10 +601,14 @@
 
 <style>
 	.timeline-shell {
+		--timeline-control-height: 32px;
+		--timeline-inspector-peek: 40px;
+		position: relative;
 		display: flex;
 		flex-direction: column;
 		min-height: 0;
 		height: 100%;
+		overflow: hidden;
 		background: var(--bg-card);
 		color: var(--text-primary);
 	}
@@ -498,7 +635,15 @@
 		background: var(--bg-elevated);
 	}
 
-	.quick-filters,
+	.quick-filters {
+		display: inline-flex;
+		align-items: center;
+		gap: 2px;
+		padding: 2px;
+		border: 1px solid var(--border-muted);
+		background: var(--bg-base);
+	}
+
 	.timeline-search-group {
 		display: flex;
 		align-items: center;
@@ -506,12 +651,12 @@
 	}
 
 	.quick-filters button,
-	.speed-button,
+	.mobile-filter-toggle,
 	.live-button,
 	.conversation-link,
 	.timeline-state button,
 	.no-filter-results button {
-		min-height: 32px;
+		min-height: var(--timeline-control-height);
 		padding: 0 var(--space-md);
 		border: 1px solid var(--border-default);
 		font-family: var(--font-mono);
@@ -523,7 +668,7 @@
 	}
 
 	.quick-filters button:hover,
-	.speed-button:hover,
+	.mobile-filter-toggle:hover,
 	.live-button:hover,
 	.conversation-link:hover,
 	.timeline-state button:hover,
@@ -532,26 +677,37 @@
 		border-color: var(--text-secondary);
 	}
 
+	.quick-filters button {
+		min-height: calc(var(--timeline-control-height) - 6px);
+		border: 0;
+	}
+
 	.quick-filters button.active {
 		color: var(--text-primary);
-		border-color: var(--text-primary);
-		background: color-mix(in srgb, var(--text-primary) 7%, transparent);
+		background: var(--bg-elevated);
+		box-shadow: inset 0 0 0 1px var(--border-default);
 	}
 
 	.quick-filters button.error-active {
 		color: var(--accent-red);
-		border-color: var(--accent-red);
 		background: color-mix(in srgb, var(--accent-red) 8%, transparent);
+		box-shadow: inset 0 0 0 1px var(--accent-red);
 	}
+
+	.mobile-filter-toggle,
+	.mobile-actor-filter { display: none; }
+	.mobile-filter-toggle span { min-width: 16px; padding: 1px 4px; background: var(--text-primary); color: var(--bg-base); font-size: 0.625rem; text-align: center; }
+	.mobile-filter-toggle.active { color: var(--text-primary); border-color: var(--text-secondary); }
 
 	.search-field {
 		display: flex;
 		align-items: center;
 		gap: var(--space-sm);
 		width: min(26vw, 300px);
-		height: 32px;
+		height: var(--timeline-control-height);
 		padding: 0 var(--space-md);
 		border: 1px solid var(--border-default);
+		background: var(--bg-base);
 		color: var(--text-secondary);
 	}
 
@@ -569,10 +725,10 @@
 		font-size: 0.75rem;
 	}
 
-	.search-field input::placeholder { color: #888; opacity: 1; }
+	.search-field input::placeholder { color: var(--text-muted); opacity: 1; }
 
 	.actor-filter select {
-		height: 32px;
+		height: var(--timeline-control-height);
 		max-width: 150px;
 		padding: 0 28px 0 var(--space-md);
 		border: 1px solid var(--border-default);
@@ -586,10 +742,6 @@
 	.actor-filter select:focus-visible { border-color: var(--border-focus); }
 
 	.coverage-notice {
-		display: flex;
-		align-items: baseline;
-		gap: var(--space-md);
-		padding: var(--space-sm) var(--space-lg);
 		border-bottom: 1px solid color-mix(in srgb, var(--accent-amber) 35%, var(--border-muted));
 		background: color-mix(in srgb, var(--accent-amber) 5%, var(--bg-card));
 		font-family: var(--font-mono);
@@ -597,11 +749,26 @@
 		color: var(--text-secondary);
 	}
 
-	.coverage-notice span { color: var(--accent-amber); text-transform: uppercase; letter-spacing: 0.06em; }
+	.coverage-notice details { width: 100%; }
+	.coverage-notice summary {
+		display: flex;
+		align-items: center;
+		gap: var(--space-md);
+		min-height: 32px;
+		padding: 0 var(--space-lg);
+		cursor: pointer;
+		list-style: none;
+	}
+	.coverage-notice summary::-webkit-details-marker { display: none; }
+	.coverage-notice summary span { color: var(--accent-amber); text-transform: uppercase; letter-spacing: 0.06em; }
+	.coverage-notice summary small { color: var(--text-secondary); }
+	.coverage-notice summary em { margin-left: auto; color: var(--text-muted); font-size: 0.625rem; font-style: normal; text-transform: uppercase; letter-spacing: 0.06em; }
+	.coverage-notice details[open] summary em { color: var(--text-primary); }
+	.coverage-notice p { padding: 0 var(--space-lg) var(--space-sm); max-width: 80ch; line-height: 1.5; }
 
 	.timeline-workspace {
 		display: grid;
-		grid-template-columns: minmax(0, 1fr) 280px;
+		grid-template-columns: minmax(0, 1fr) clamp(240px, 20vw, 280px);
 		min-height: 0;
 		flex: 1;
 	}
@@ -616,11 +783,10 @@
 
 	.timeline-chart {
 		display: grid;
-		grid-template-columns: 136px minmax(0, 1fr);
+		grid-template-columns: clamp(140px, 16%, 176px) minmax(0, 1fr);
 		min-height: 0;
 		flex: 1;
 		overflow-y: auto;
-		border-bottom: 1px solid var(--border-default);
 	}
 
 	.track-labels {
@@ -639,14 +805,16 @@
 	.ruler-label {
 		display: flex;
 		align-items: center;
+		gap: var(--space-xs);
 		padding: 0 var(--space-md);
 		font-family: var(--font-mono);
-		font-size: 0.66rem;
+		font-size: 0.6875rem;
 		color: var(--text-muted);
 		white-space: nowrap;
 	}
 
 	.ruler-label span { color: var(--text-primary); }
+	.ruler-label small { font-size: 0.625rem; text-transform: uppercase; letter-spacing: 0.04em; }
 
 	.track-label {
 		display: grid;
@@ -656,17 +824,23 @@
 		padding: 0 var(--space-md);
 		border-bottom: 1px solid var(--border-muted);
 		font-family: var(--font-mono);
+		transition: color var(--transition-fast), background var(--transition-fast);
 	}
+	.track-label.active-track { background: color-mix(in srgb, var(--text-primary) 4%, var(--bg-elevated)); }
 
 	.track-label strong {
 		min-width: 0;
-		font-size: 0.68rem;
+		overflow: hidden;
+		font-size: 0.6875rem;
 		font-weight: 500;
 		line-height: 1.2;
 		color: var(--text-secondary);
 		text-transform: uppercase;
 		letter-spacing: 0.04em;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
+	.track-label-short { display: none; }
 
 	.track-label small { font-size: 0.65rem; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 
@@ -676,11 +850,37 @@
 	.track-dot.agent { background: var(--accent-purple); }
 	.track-dot.attention { background: var(--accent-red); }
 
-	.timeline-scroll {
+	.timeline-scroll-frame {
+		position: relative;
 		min-width: 0;
+		overflow: hidden;
+	}
+	.timeline-scroll-frame::before,
+	.timeline-scroll-frame::after {
+		content: '';
+		position: absolute;
+		z-index: 8;
+		top: 0;
+		bottom: 0;
+		width: 28px;
+		opacity: 0;
+		pointer-events: none;
+		transition: opacity var(--transition-fast);
+	}
+	.timeline-scroll-frame::before { left: 0; background: linear-gradient(to right, var(--bg-base), transparent); }
+	.timeline-scroll-frame::after { right: 0; background: linear-gradient(to left, var(--bg-base), transparent); }
+	.timeline-scroll-frame.can-scroll-left::before,
+	.timeline-scroll-frame.can-scroll-right::after { opacity: 0.88; }
+
+	.timeline-scroll {
+		width: 100%;
+		height: 100%;
 		overflow-x: auto;
 		overflow-y: hidden;
-		background: #0d0d0d;
+		overscroll-behavior-x: contain;
+		touch-action: pan-x;
+		-webkit-overflow-scrolling: touch;
+		background: var(--bg-base);
 	}
 
 	.timeline-surface { position: relative; min-height: calc(42px + var(--tracks-height)); }
@@ -711,9 +911,11 @@
 		position: relative;
 		border-bottom: 1px solid var(--border-muted);
 		background: color-mix(in srgb, var(--bg-card) 92%, transparent);
+		transition: background var(--transition-fast);
 	}
 
 	.timeline-track:nth-child(even) { background: var(--bg-elevated); }
+	.timeline-track.active-track { background: color-mix(in srgb, var(--text-primary) 4%, var(--bg-card)); }
 
 	.event-clip {
 		position: absolute;
@@ -725,9 +927,9 @@
 		padding: 0 7px;
 		overflow: hidden;
 		border: 1px solid var(--text-muted);
-		background: #161616;
+		background: var(--bg-card-hover);
 		font-family: var(--font-mono);
-		font-size: 0.68rem;
+		font-size: 0.6875rem;
 		line-height: 1;
 		color: var(--text-secondary);
 		text-align: left;
@@ -737,11 +939,11 @@
 	.event-clip:hover { color: var(--text-primary); border-color: var(--text-primary); z-index: 3; }
 	.event-clip.future { opacity: 0.18; }
 	.event-clip.selected { outline: 1px solid var(--text-primary); outline-offset: 2px; color: var(--text-primary); z-index: 4; }
-	.event-clip.command { border-color: color-mix(in srgb, var(--accent-amber) 65%, var(--border-default)); color: #ff9a5c; background: color-mix(in srgb, var(--accent-amber) 7%, #111); }
-	.event-clip.file { border-color: color-mix(in srgb, var(--accent-green) 55%, var(--border-default)); color: #62dca0; background: color-mix(in srgb, var(--accent-green) 6%, #111); }
-	.event-clip.agent { border-color: color-mix(in srgb, var(--accent-purple) 70%, var(--border-default)); color: #b283de; background: color-mix(in srgb, var(--accent-purple) 9%, #111); }
+	.event-clip.command { border-color: color-mix(in srgb, var(--accent-amber) 65%, var(--border-default)); color: color-mix(in srgb, var(--accent-amber) 72%, var(--text-primary)); background: color-mix(in srgb, var(--accent-amber) 7%, var(--bg-card)); }
+	.event-clip.file { border-color: color-mix(in srgb, var(--accent-green) 55%, var(--border-default)); color: color-mix(in srgb, var(--accent-green) 72%, var(--text-primary)); background: color-mix(in srgb, var(--accent-green) 6%, var(--bg-card)); }
+	.event-clip.agent { border-color: color-mix(in srgb, var(--accent-purple) 70%, var(--border-default)); color: color-mix(in srgb, var(--accent-purple) 72%, var(--text-primary)); background: color-mix(in srgb, var(--accent-purple) 9%, var(--bg-card)); }
 	.event-clip.attention,
-	.event-clip.status-error { border-color: var(--accent-red); color: #ff7373; background: color-mix(in srgb, var(--accent-red) 8%, #111); }
+	.event-clip.status-error { border-color: var(--accent-red); color: color-mix(in srgb, var(--accent-red) 72%, var(--text-primary)); background: color-mix(in srgb, var(--accent-red) 8%, var(--bg-card)); }
 
 	.clip-state { flex: 0 0 auto; width: 5px; height: 5px; background: currentColor; opacity: 0.9; }
 	.status-running .clip-state { animation: clip-pulse 1.4s linear infinite; }
@@ -792,11 +994,12 @@
 
 	.playback-bar {
 		display: grid;
-		grid-template-columns: 36px 48px 92px minmax(120px, 1fr) auto;
+		grid-template-columns: 32px 64px 88px minmax(120px, 1fr) auto;
 		align-items: center;
 		gap: var(--space-sm);
 		min-height: 54px;
 		padding: 0 var(--space-md);
+		border-top: 1px solid var(--border-muted);
 		background: var(--bg-elevated);
 	}
 
@@ -810,17 +1013,33 @@
 	}
 
 	.play-button:hover { border-color: var(--text-primary); }
+	.speed-control select {
+		width: 64px;
+		height: var(--timeline-control-height);
+		padding: 0 var(--space-sm);
+		border: 1px solid var(--border-default);
+		outline: 0;
+		background: var(--bg-elevated);
+		font-family: var(--font-mono);
+		font-size: 0.6875rem;
+		color: var(--text-secondary);
+	}
+	.speed-control select:hover,
+	.speed-control select:focus-visible { border-color: var(--text-primary); color: var(--text-primary); }
 	.playback-time { font-family: var(--font-mono); font-size: 0.72rem; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
-	.scrubber { display: flex; align-items: center; }
+	.scrubber { display: flex; align-items: center; min-width: 0; min-height: var(--timeline-control-height); }
 	.scrubber input { width: 100%; accent-color: var(--accent-green); }
 	.live-button { display: flex; align-items: center; gap: var(--space-sm); }
-	.live-button span { width: 6px; height: 6px; background: var(--text-muted); }
+	.live-button > span:first-child { flex: 0 0 auto; width: 6px; height: 6px; background: var(--text-muted); }
 	.live-button.active { color: var(--accent-green); border-color: color-mix(in srgb, var(--accent-green) 55%, var(--border-default)); }
-	.live-button.active span { background: var(--accent-green); }
+	.live-button.active > span:first-child { background: var(--accent-green); }
+	.live-label-short { display: none; }
 
 	.event-inspector {
+		display: flex;
+		flex-direction: column;
 		min-width: 0;
-		overflow-y: auto;
+		min-height: 0;
 		border-left: 1px solid var(--border-default);
 		background: var(--bg-elevated);
 	}
@@ -829,23 +1048,27 @@
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
-		min-height: 48px;
+		gap: var(--space-sm);
+		min-height: 36px;
 		padding: 0 var(--space-lg);
-		border-bottom: 1px solid var(--border-default);
-		font-family: var(--font-mono);
-		font-size: 0.7rem;
-		letter-spacing: 0.06em;
+		border-bottom: 1px solid var(--border-muted);
 		color: var(--text-secondary);
-		text-transform: uppercase;
 	}
 
+	.inspector-title,
+	.inspector-actions { display: flex; align-items: center; gap: var(--space-sm); min-width: 0; }
+	.inspector-title h2 { min-width: 0; font-family: var(--font-pixel); font-size: 0.75rem; font-weight: 500; letter-spacing: 0.1em; color: var(--text-muted); text-transform: uppercase; }
 	.inspector-icon { color: var(--text-primary); }
-	.source-badge { padding: 2px 5px; border: 1px solid var(--border-default); font-size: 0.6rem; color: var(--text-muted); }
+	.source-badge { padding: 2px 5px; border: 1px solid var(--border-default); font-family: var(--font-mono); font-size: 0.5625rem; line-height: 1.2; letter-spacing: 0.04em; color: var(--text-muted); text-transform: uppercase; }
+	.inspector-toggle { display: none; place-items: center; width: var(--timeline-inspector-peek); height: var(--timeline-inspector-peek); color: var(--text-secondary); }
+	.inspector-toggle span { transition: transform var(--transition-normal); }
+	.event-inspector.open .inspector-toggle span { transform: rotate(180deg); }
+	.inspector-body { min-height: 0; flex: 1; overflow-y: auto; }
 	.inspector-content { padding: var(--space-lg); }
 	.event-kind { margin-bottom: var(--space-sm); font-family: var(--font-mono); font-size: 0.64rem; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.08em; }
 	.event-kind.command { color: var(--accent-amber); }
 	.event-kind.file { color: var(--accent-green); }
-	.event-kind.agent { color: #b283de; }
+	.event-kind.agent { color: var(--accent-purple); }
 	.event-kind.attention { color: var(--accent-red); }
 	.inspector-content h3 { margin-bottom: var(--space-lg); font-size: 0.96rem; line-height: 1.35; overflow-wrap: anywhere; }
 	.inspector-content dl { display: flex; flex-direction: column; gap: var(--space-md); }
@@ -857,7 +1080,7 @@
 	.inspector-content dd[class^='status-'] { display: flex; align-items: center; gap: 6px; }
 	.inspector-content dd[class^='status-'] span { width: 5px; height: 5px; background: currentColor; }
 	.inspector-content dd.status-success { color: var(--accent-green); }
-	.inspector-content dd.status-running { color: #b283de; }
+	.inspector-content dd.status-running { color: var(--accent-purple); }
 	.inspector-content dd.status-error { color: var(--accent-red); }
 	.inspector-content dd.status-attention { color: var(--accent-amber); }
 	.inspector-section { margin-top: var(--space-xl); }
@@ -904,7 +1127,7 @@
 	.loading-copy { margin-bottom: var(--space-lg); font-family: var(--font-mono); font-size: 0.75rem; color: var(--text-secondary); }
 	.skeleton-track { display: flex; align-items: center; gap: var(--space-lg); height: 58px; border-bottom: 1px solid var(--border-muted); }
 	.skeleton-track span,
-	.skeleton-track i { display: block; height: 12px; background: #242424; animation: skeleton-pulse 1.2s linear infinite; }
+	.skeleton-track i { display: block; height: 12px; background: var(--border-muted); animation: skeleton-pulse 1.2s linear infinite; }
 	.skeleton-track span { width: 110px; }
 	.skeleton-track i:nth-child(2) { width: 16%; }
 	.skeleton-track i:nth-child(3) { width: 26%; }
@@ -916,39 +1139,109 @@
 	.timeline-state p { max-width: 52ch; font-family: var(--font-mono); font-size: 0.75rem; line-height: 1.55; color: var(--text-secondary); }
 
 	@keyframes clip-pulse { 50% { opacity: 0.25; } }
-	@keyframes skeleton-pulse { 50% { background: #303030; } }
+	@keyframes skeleton-pulse { 50% { background: var(--border-default); } }
 
-	@media (max-width: 980px) {
+	@media (max-width: 1100px) {
 		.timeline-toolbar { align-items: stretch; flex-direction: column; }
-		.quick-filters { overflow-x: auto; }
-		.quick-filters button { flex: 0 0 auto; }
+		.quick-filters { align-self: flex-start; }
 		.timeline-search-group { width: 100%; }
 		.search-field { flex: 1; width: auto; }
-		.timeline-workspace { grid-template-columns: minmax(0, 1fr); overflow-y: auto; }
-		.timeline-main { min-height: 500px; }
-		.event-inspector { border-top: 1px solid var(--border-default); border-left: 0; max-height: 320px; }
+		.timeline-workspace { grid-template-columns: minmax(0, 1fr) clamp(232px, 27vw, 260px); }
 	}
 
-	@media (max-width: 640px) {
-		.timeline-toolbar { padding: var(--space-sm); }
-		.quick-filters button { min-height: 40px; padding: 0 var(--space-md); }
-		.timeline-search-group { align-items: stretch; }
-		.search-field,
-		.actor-filter select { height: 40px; }
-		.actor-filter select { max-width: 118px; }
-		.coverage-notice { align-items: flex-start; flex-direction: column; gap: 2px; }
+	@media (max-width: 760px) {
+		.timeline-shell {
+			--timeline-control-height: 44px;
+			--timeline-inspector-peek: 44px;
+		}
+		.timeline-toolbar { gap: var(--space-sm); padding: var(--space-sm); }
+		.timeline-search-group { order: 1; align-items: stretch; }
+		.search-field { height: var(--timeline-control-height); }
+		.desktop-actor-filter { display: none; }
+		.mobile-filter-toggle { display: flex; align-items: center; justify-content: center; gap: var(--space-xs); flex: 0 0 auto; }
+		.quick-filters {
+			order: 2;
+			display: none;
+			grid-template-columns: repeat(3, minmax(0, 1fr));
+			align-self: stretch;
+			gap: 2px;
+		}
+		.quick-filters.mobile-open { display: grid; }
+		.quick-filters button { min-width: 0; min-height: var(--timeline-control-height); padding: 0 var(--space-sm); }
+		.mobile-actor-filter {
+			grid-column: 1 / -1;
+			display: grid;
+			grid-template-columns: auto minmax(0, 1fr);
+			align-items: center;
+			gap: var(--space-sm);
+			padding: 2px;
+			font-family: var(--font-mono);
+			font-size: 0.6875rem;
+			letter-spacing: 0.04em;
+			color: var(--text-muted);
+			text-transform: uppercase;
+		}
+		.mobile-actor-filter select { width: 100%; max-width: none; background: var(--bg-elevated); }
+		.coverage-notice summary { min-height: var(--timeline-control-height); padding: 0 var(--space-md); }
+		.coverage-notice p { padding-inline: var(--space-md); }
+		.timeline-workspace { position: relative; grid-template-columns: minmax(0, 1fr); overflow: hidden; }
+		.timeline-main { min-height: 0; padding-bottom: var(--timeline-inspector-peek); }
 		.timeline-chart { grid-template-columns: 104px minmax(0, 1fr); }
-		.track-label { padding: 0 var(--space-sm); grid-template-columns: 6px minmax(0, 1fr); }
-		.track-label small { display: none; }
-		.track-label strong { font-size: 0.62rem; }
-		.ruler-label { padding: 0 var(--space-sm); font-size: 0.6rem; }
-		.playback-bar { grid-template-columns: 40px 48px 1fr auto; min-height: 64px; }
+		.track-label { padding: 0 var(--space-sm); grid-template-columns: 6px minmax(0, 1fr) auto; }
+		.track-label-full { display: none; }
+		.track-label-short { display: inline; }
+		.playback-bar { grid-template-columns: 44px 64px minmax(72px, 1fr) auto; min-height: 64px; padding: 0 var(--space-sm); }
+		.play-button { width: 44px; height: 44px; }
+		.speed-control select { height: 44px; }
 		.playback-time { display: none; }
-		.live-button { min-height: 40px; padding: 0 var(--space-sm); }
-		.timeline-main { min-height: 430px; }
+		.scrubber { min-height: 44px; }
+		.live-button { min-height: 44px; padding: 0 var(--space-sm); }
+		.no-filter-results button { min-height: 44px; }
+		.event-inspector {
+			position: absolute;
+			z-index: 12;
+			left: 0;
+			right: 0;
+			bottom: 0;
+			max-height: min(58vh, 460px);
+			border-top: 1px solid var(--border-default);
+			border-left: 0;
+			transform: translateY(calc(100% - var(--timeline-inspector-peek)));
+			transition: transform var(--transition-normal);
+		}
+		.event-inspector.open { transform: translateY(0); }
+		.inspector-heading { min-height: var(--timeline-inspector-peek); padding-left: var(--space-md); padding-right: 0; background: var(--bg-elevated); }
+		.inspector-toggle { display: grid; flex: 0 0 auto; }
+		.inspector-body { max-height: calc(min(58vh, 460px) - var(--timeline-inspector-peek)); padding-bottom: env(safe-area-inset-bottom); }
+	}
+
+	@media (max-width: 480px) {
+		.timeline-chart { grid-template-columns: 88px minmax(0, 1fr); }
+		.track-label { grid-template-columns: 6px minmax(0, 1fr); }
+		.track-label > small { display: none; }
+		.track-label strong { font-size: 0.625rem; }
+		.ruler-label { padding: 0 var(--space-sm); }
+		.ruler-label small { display: none; }
+		.quick-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+		.live-label-full { display: none; }
+		.live-label-short { display: inline; }
+		.playback-bar { grid-template-columns: 44px 64px minmax(64px, 1fr) 64px; gap: 6px; }
+		.inspector-content { padding: var(--space-md); }
+	}
+
+	@media (pointer: coarse) {
+		.play-button,
+		.speed-control select,
+		.live-button,
+		.mobile-filter-toggle,
+		.inspector-toggle { min-height: 44px; }
 	}
 
 	@media (prefers-reduced-motion: reduce) {
+		.event-inspector,
+		.inspector-toggle span,
+		.timeline-scroll-frame::before,
+		.timeline-scroll-frame::after,
 		.event-clip,
 		.quick-filters button,
 		.skeleton-track span,
