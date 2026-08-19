@@ -210,36 +210,7 @@ impl TimelineBuilder {
             TimelineStatus::Success
         };
         if !output_text.trim().is_empty() {
-            event.result = Some(output_text.clone());
-        }
-
-        if is_error {
-            let tool_name = event
-                .tool_name
-                .clone()
-                .unwrap_or_else(|| "Tool".to_string());
-            let actor_id = event.actor_id.clone();
-            let actor_label = event.actor_label.clone();
-            self.push(TimelineEvent {
-                id: format!("attention:{call_id}"),
-                sequence: 0,
-                timestamp: timestamp.to_string(),
-                end_timestamp: None,
-                category: TimelineCategory::Attention,
-                event_type: "tool_error".to_string(),
-                title: format!("{} failed", compact_tool_name(&tool_name)),
-                detail: output_text.clone(),
-                actor_id,
-                actor_label,
-                status: TimelineStatus::Error,
-                tool_name: Some(tool_name),
-                call_id: Some(call_id.to_string()),
-                command: None,
-                result: Some(output_text),
-                files: Vec::new(),
-                conversation_index: None,
-                inferred: false,
-            });
+            event.result = Some(output_text);
         }
     }
 
@@ -876,7 +847,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn claude_tool_calls_are_correlated_and_file_errors_surface_attention() {
+    fn claude_tool_calls_are_correlated_and_file_errors_stay_on_the_clip() {
         let values = vec![
             json!({
                 "type":"user", "timestamp":"2026-08-05T00:00:00Z",
@@ -929,11 +900,12 @@ mod tests {
         assert!(file.detail.contains("src/session/timeline.rs"));
         assert_eq!(file.result.as_deref(), Some("permission denied"));
         assert_eq!(file.status, TimelineStatus::Error);
-        assert!(timeline
-            .events
-            .iter()
-            .any(|event| event.category == TimelineCategory::Attention
-                && event.status == TimelineStatus::Error));
+        assert!(
+            !timeline
+                .events
+                .iter()
+                .any(|event| event.event_type == "tool_error")
+        );
     }
 
     #[test]
@@ -961,10 +933,12 @@ mod tests {
             .any(|event| event.category == TimelineCategory::Agent
                 && event.title == "research"
                 && event.status == TimelineStatus::Error));
-        assert!(timeline
-            .events
-            .iter()
-            .any(|event| event.category == TimelineCategory::Attention));
+        assert!(
+            !timeline
+                .events
+                .iter()
+                .any(|event| event.event_type == "tool_error")
+        );
     }
 
     #[test]

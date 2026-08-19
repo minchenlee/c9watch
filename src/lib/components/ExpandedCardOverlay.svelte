@@ -82,6 +82,12 @@
 	let workersCollapsed = $state(false);
 	let viewSessionId = $state('');
 	let viewMode = $state<PreviewView>('conversation');
+	let timelineEventCount = $state(0);
+	let timelineErrorCount = $state(0);
+	let viewSwitcherEl = $state<HTMLDivElement>();
+	let conversationTabEl = $state<HTMLButtonElement>();
+	let timelineTabEl = $state<HTMLButtonElement>();
+	let viewHighlight = $state({ x: 2, w: 0 });
 	// Only stagger the first batch of messages when the overlay mounts;
 	// subsequent streaming/polling of new messages should NOT animate.
 	let initialStaggerDone = $state(false);
@@ -98,7 +104,38 @@
 		viewMode = next;
 		viewModeBySession.set(session.id, next);
 		navSheetOpen = false;
+		tick().then(updateViewHighlight);
 	}
+
+	function handleTimelineStats(stats: { eventCount: number; errorCount: number }) {
+		timelineEventCount = stats.eventCount;
+		timelineErrorCount = stats.errorCount;
+	}
+
+	function updateViewHighlight() {
+		const root = viewSwitcherEl;
+		const button = viewMode === 'timeline' ? timelineTabEl : conversationTabEl;
+		if (!root || !button) return;
+		const rootBox = root.getBoundingClientRect();
+		const buttonBox = button.getBoundingClientRect();
+		viewHighlight = { x: buttonBox.left - rootBox.left, w: buttonBox.width };
+	}
+
+	$effect(() => {
+		void viewMode;
+		void conversation?.messages.length;
+		void timelineEventCount;
+		void timelineErrorCount;
+		tick().then(updateViewHighlight);
+	});
+
+	$effect(() => {
+		const root = viewSwitcherEl;
+		if (!root || typeof ResizeObserver === 'undefined') return;
+		const observer = new ResizeObserver(() => updateViewHighlight());
+		observer.observe(root);
+		return () => observer.disconnect();
+	});
 
 	function handleViewKeydown(event: KeyboardEvent) {
 		if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
@@ -466,14 +503,17 @@
 					{#if !previewedSubagent}
 						<div
 							class="header-view-switcher"
+							bind:this={viewSwitcherEl}
 							role="tablist"
 							aria-label="Session preview mode"
 							aria-orientation="horizontal"
 							tabindex="-1"
 							onkeydown={handleViewKeydown}
 						>
+							<span class="view-highlight" style={`transform:translateX(${viewHighlight.x}px);width:${viewHighlight.w}px`} aria-hidden="true"></span>
 							<button
 								id="session-tab-conversation"
+								bind:this={conversationTabEl}
 								type="button"
 								role="tab"
 								aria-label={`Conversation, ${conversation?.messages.length ?? 0} messages`}
@@ -489,9 +529,10 @@
 							</button>
 							<button
 								id="session-tab-timeline"
+								bind:this={timelineTabEl}
 								type="button"
 								role="tab"
-								aria-label="Timeline"
+								aria-label={timelineErrorCount > 0 ? `Timeline, ${timelineErrorCount} errors` : `Timeline, ${timelineEventCount} events`}
 								aria-selected={viewMode === 'timeline'}
 								aria-controls="session-preview-panel"
 								tabindex={viewMode === 'timeline' ? 0 : -1}
@@ -499,10 +540,15 @@
 								onclick={() => selectView('timeline')}
 							>
 								<span>Timeline</span>
+								{#if timelineErrorCount > 0}
+									<span class="view-count error" aria-hidden="true">{timelineErrorCount}</span>
+								{:else if timelineEventCount > 0}
+									<span class="view-count" aria-hidden="true">{timelineEventCount}</span>
+								{/if}
 							</button>
 						</div>
 					{/if}
-					{#if viewMode === 'conversation'}
+					<div class="header-chat-tools" class:folded={viewMode === 'timeline'} inert={viewMode === 'timeline'}>
 						<div class="header-divider"></div>
 						<button
 							type="button"
@@ -524,7 +570,7 @@
 						>
 							<span>⚙</span>
 						</button>
-					{/if}
+					</div>
 					<div class="header-divider"></div>
 					<button type="button" class="close-button" onclick={handleClose} aria-label="Close">
 						<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -558,6 +604,7 @@
 						subagents={mySubagents}
 						workers={resolvedWorkers}
 						onOpenConversation={handleTimelineOpenConversation}
+						onTimelineStats={handleTimelineStats}
 					/>
 				{:else if previewedSubagent}
 					<div class="subagent-preview">
@@ -670,7 +717,6 @@
 		</div>
 
 		<!-- Desktop: right column (nav + workers stacked) -->
-		{#if viewMode === 'conversation'}
 		<div class="right-column nav-desktop">
 			<!-- Navigation panel -->
 			<div class="nav-map-side" class:collapsed={navCollapsed} in:flyInX|global={{ index: 0 }}>
@@ -782,7 +828,6 @@
 				</div>
 			{/if}
 		</div>
-		{/if}
 
 		<!-- Mobile: bottom sheet nav -->
 		{#if viewMode === 'conversation'}
@@ -814,24 +859,19 @@
 	}
 
 	.overlay-layout {
-		display: flex;
-		align-items: flex-start;
-		gap: var(--space-xl);
+		position: relative;
 		width: 100%;
-		max-width: 1400px;
+		max-width: 1600px;
 		height: 85vh;
 		max-height: 900px;
 		pointer-events: none; /* Allow clicks through empty layout area */
 	}
 
-	.overlay-layout.timeline-mode {
-		max-width: 1600px;
-	}
-
 	.overlay-card {
 		position: relative;
-		flex: 1; /* Take up remaining space */
-		min-width: 0; /* Allow flex to shrink below content width */
+		z-index: 2;
+		width: calc(100% - 264px); /* Reserve 240px nav + 24px gap on the right */
+		min-width: 0;
 		height: 100%;
 		background: var(--bg-card);
 		border: 1px solid var(--border-default);
@@ -840,11 +880,20 @@
 		overflow: hidden;
 		pointer-events: auto; /* Enable clicks on the card */
 		box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
+		transition: width 320ms cubic-bezier(0.16, 1, 0.3, 1);
 	}
 
-	/* Right column: nav + workers stacked */
+	.overlay-layout.timeline-mode .overlay-card {
+		width: 100%;
+	}
+
+	/* Right column: nav + workers stacked. Stays pinned to the 1600 slot
+	   so the card can grow rightward over it without recentering. */
 	.right-column.nav-desktop {
-		flex-shrink: 0;
+		position: absolute;
+		top: 0;
+		right: 0;
+		z-index: 1;
 		width: 240px;
 		height: 100%;
 		display: flex;
@@ -982,45 +1031,76 @@
 	}
 
 	.header-view-switcher {
+		position: relative;
 		display: inline-flex;
 		align-items: stretch;
 		flex-shrink: 0;
-		gap: 2px;
+		gap: 0;
 		padding: 2px;
 		border: 1px solid var(--border-muted);
 		background: var(--bg-base);
 	}
 
+	.view-highlight {
+		position: absolute;
+		top: 2px;
+		left: 0;
+		height: calc(100% - 4px);
+		background: var(--bg-elevated);
+		box-shadow: inset 0 0 0 1px var(--border-default);
+		pointer-events: none;
+		transition: transform 320ms cubic-bezier(0.16, 1, 0.3, 1), width 320ms cubic-bezier(0.16, 1, 0.3, 1);
+	}
+
 	.header-view-switcher button {
+		position: relative;
+		z-index: 1;
 		display: flex;
 		align-items: center;
 		justify-content: center;
 		gap: var(--space-sm);
 		min-height: 26px;
 		padding: 0 10px;
+		background: transparent;
 		font-family: var(--font-mono);
 		font-size: 10px;
 		letter-spacing: 0.06em;
 		color: var(--text-secondary);
 		text-transform: uppercase;
 		white-space: nowrap;
-		transition: color var(--transition-fast), background var(--transition-fast), box-shadow var(--transition-fast);
+		transition: color var(--transition-fast);
 	}
 
-	.header-view-switcher button:hover {
-		color: var(--text-primary);
-	}
-
+	.header-view-switcher button:hover,
 	.header-view-switcher button.active {
 		color: var(--text-primary);
-		background: var(--bg-elevated);
-		box-shadow: inset 0 0 0 1px var(--border-default);
 	}
 
 	.header-view-switcher .view-count {
 		font-size: 9px;
 		color: var(--text-muted);
 		font-variant-numeric: tabular-nums;
+	}
+
+	.header-view-switcher .view-count.error {
+		color: var(--accent-red);
+	}
+
+	.header-chat-tools {
+		display: flex;
+		align-items: center;
+		flex: 0 0 auto;
+		max-width: 140px;
+		opacity: 1;
+		overflow: hidden;
+		white-space: nowrap;
+		transition: max-width 320ms cubic-bezier(0.16, 1, 0.3, 1), opacity 220ms linear;
+	}
+
+	.header-chat-tools.folded {
+		max-width: 0;
+		opacity: 0;
+		pointer-events: none;
 	}
 
 	.view-label-compact {
@@ -1571,8 +1651,10 @@
 		}
 
 		.overlay-card {
+			width: 100%;
 			border: none;
 			box-shadow: none;
+			transition: none;
 		}
 
 		.overlay-header {
@@ -1744,6 +1826,14 @@
 
 		.view-label-compact {
 			display: inline;
+		}
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.overlay-card,
+		.view-highlight,
+		.header-chat-tools {
+			transition: none;
 		}
 	}
 

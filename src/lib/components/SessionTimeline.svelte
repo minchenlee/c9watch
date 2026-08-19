@@ -26,6 +26,7 @@
 		subagents?: SubagentInfo[];
 		workers?: Session[];
 		onOpenConversation?: (index: number) => void;
+		onTimelineStats?: (stats: { eventCount: number; errorCount: number }) => void;
 	}
 
 	let {
@@ -33,7 +34,8 @@
 		conversation,
 		subagents = [],
 		workers = [],
-		onOpenConversation
+		onOpenConversation,
+		onTimelineStats
 	}: Props = $props();
 
 	let timeline = $state<SessionTimeline | null>(null);
@@ -48,17 +50,23 @@
 	let actorFilter = $state('all');
 	let selectedEventId = $state<string | null>(null);
 	let playheadX = $state(0);
-	let followLive = $state(true);
+	let followLive = $state(untrack(() => session.status === SessionStatus.Working));
+	let followSessionId = $state(untrack(() => session.id));
 	let isPlaying = $state(false);
 	let playbackSpeed = $state(4);
+	let zoomLevel = $state(1);
 	let filterPanelOpen = $state(false);
 	let inspectorOpen = $state(false);
 	let inspectorTab = $state<InspectorTabId>('summary');
 	let timelineScroll = $state<HTMLDivElement>();
+	let timelineSurface = $state<HTMLDivElement>();
 	let canScrollLeft = $state(false);
 	let canScrollRight = $state(false);
 	let animationFrame: number | null = null;
 	let lastFrameAt = 0;
+	let seeking = false;
+	let zoomAnchor: { time: number; offset: number } | null = null;
+	let playheadReady = false;
 
 	async function loadTimeline(sessionId: string, conversationSnapshot: Conversation | null) {
 		const version = ++requestVersion;
@@ -169,10 +177,13 @@
 		});
 	});
 
-	let scale = $derived(buildTimelineScale(events));
-	let tracks = $derived(layoutTimelineTracks(filteredEvents, scale, selectedCategories));
+	let scale = $derived(buildTimelineScale(events, Math.min(2600, Math.max(820, events.length * 62 + 360)) * zoomLevel));
+	let tracks = $derived(layoutTimelineTracks(filteredEvents, scale, selectedCategories, zoomLevel));
 	let totalTrackHeight = $derived(tracks.reduce((total, track) => total + track.height, 0));
-	let isOverview = $derived(selectedCategories.length === TIMELINE_CATEGORIES.length && !errorsOnly);
+	let isOverview = $derived(selectedCategories.length === TIMELINE_CATEGORIES.length);
+	let showActorFilter = $derived(actors.length > 2);
+	let isLiveSession = $derived(session.status === SessionStatus.Working);
+	let clipLabelScale = $derived(0.82 + zoomLevel * 0.22);
 	let activeFilterCount = $derived(
 		(isOverview ? 0 : errorsOnly ? 1 : selectedCategories.length) + (actorFilter === 'all' ? 0 : 1)
 	);
@@ -198,11 +209,44 @@
 	});
 
 	$effect(() => {
+		if (session.id !== followSessionId) {
+			followSessionId = session.id;
+			followLive = session.status === SessionStatus.Working;
+			zoomLevel = 1;
+			playheadReady = false;
+		} else if (session.status !== SessionStatus.Working) {
+			followLive = false;
+		}
+	});
+
+	$effect(() => {
+		onTimelineStats?.({
+			eventCount: events.length,
+			errorCount: events.filter((event) => event.status === 'error' || event.status === 'attention').length
+		});
+	});
+
+	$effect(() => {
+		const scroller = timelineScroll;
+		const anchor = zoomAnchor;
+		void scale.width;
+		if (!scroller || !anchor) return;
+		zoomAnchor = null;
+		const x = xForTimestamp(anchor.time, scale);
+		scroller.scrollLeft = Math.max(0, x - anchor.offset);
+	});
+
+	$effect(() => {
 		const end = scale.width;
 		const scroller = timelineScroll;
 		const eventCount = events.length;
 		void eventCount;
-		if ((followLive && playheadX !== end) || playheadX > end) playheadX = end;
+		if (!playheadReady && end > 0 && eventCount > 0) {
+			playheadX = end;
+			playheadReady = true;
+		} else if ((followLive && playheadX !== end) || playheadX > end) {
+			playheadX = end;
+		}
 		if (followLive && scroller) scheduleTimelineReveal(end, 0.8);
 	});
 
@@ -215,29 +259,29 @@
 		if (scroller) tick().then(updateScrollCues);
 	});
 
+	$effect(() => {
+		const scroller = timelineScroll;
+		if (!scroller) return;
+		const handler = (event: WheelEvent) => onCanvasWheel(event);
+		scroller.addEventListener('wheel', handler, { passive: false });
+		return () => scroller.removeEventListener('wheel', handler);
+	});
+
 	function resetOverview() {
 		selectedCategories = [...TIMELINE_CATEGORIES];
 		errorsOnly = false;
 	}
 
 	function toggleCategory(category: TimelineCategory) {
-		errorsOnly = false;
-		if (isOverview) {
-			selectedCategories = [category];
-			return;
-		}
-
 		if (selectedCategories.includes(category)) {
-			const remaining = selectedCategories.filter((item) => item !== category);
-			selectedCategories = remaining.length ? remaining : [...TIMELINE_CATEGORIES];
+			if (selectedCategories.length === 1) return;
+			selectedCategories = selectedCategories.filter((item) => item !== category);
 			return;
 		}
-
 		selectedCategories = [...selectedCategories, category];
 	}
 
 	function showErrorsOnly() {
-		selectedCategories = [...TIMELINE_CATEGORIES];
 		errorsOnly = !errorsOnly;
 	}
 
@@ -312,6 +356,7 @@
 	}
 
 	function jumpLive() {
+		if (session.status !== SessionStatus.Working) return;
 		stopPlayback();
 		playheadX = scale.width;
 		followLive = true;
@@ -322,13 +367,65 @@
 	function scrub(event: Event) {
 		const input = event.currentTarget as HTMLInputElement;
 		playheadX = Number(input.value);
-		followLive = playheadX >= scale.width - 1;
+		followLive = session.status === SessionStatus.Working && playheadX >= scale.width - 1;
 		selectedEventId = null;
 		stopPlayback();
 		revealTimelinePosition(playheadX);
 	}
 
+	function canvasXFromPointer(event: PointerEvent): number {
+		const surface = timelineSurface;
+		if (!surface) return playheadX;
+		return event.clientX - surface.getBoundingClientRect().left;
+	}
+
+	function seekCanvas(event: PointerEvent) {
+		playheadX = Math.max(0, Math.min(scale.width, canvasXFromPointer(event)));
+		followLive = false;
+		selectedEventId = null;
+		stopPlayback();
+	}
+
+	function onCanvasPointerDown(event: PointerEvent) {
+		if ((event.target as HTMLElement | null)?.closest('.event-clip')) return;
+		seeking = true;
+		(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+		seekCanvas(event);
+	}
+
+	function onCanvasPointerMove(event: PointerEvent) {
+		if (!seeking) return;
+		seekCanvas(event);
+	}
+
+	function onCanvasPointerUp() {
+		seeking = false;
+	}
+
+	function onCanvasWheel(event: WheelEvent) {
+		const pinch = event.ctrlKey || event.metaKey;
+		const vertical = Math.abs(event.deltaY) >= Math.abs(event.deltaX);
+		if (!pinch && (!vertical || event.shiftKey)) return;
+		event.preventDefault();
+		const scroller = timelineScroll;
+		if (!scroller) return;
+		const offset = event.clientX - scroller.getBoundingClientRect().left;
+		const time = timestampAtX(scroller.scrollLeft + offset, scale);
+		const next = Math.min(8, Math.max(0.5, zoomLevel * Math.exp(-event.deltaY * 0.0018)));
+		if (Math.abs(next - zoomLevel) < 0.001) return;
+		zoomAnchor = { time, offset };
+		zoomLevel = next;
+	}
+
 	function handleTimelineKeydown(event: KeyboardEvent) {
+		if (event.key === ' ' || event.code === 'Space') {
+			const target = event.target as HTMLElement | null;
+			if (target && (target.closest('input, textarea, select') || target.isContentEditable)) return;
+			event.preventDefault();
+			event.stopPropagation();
+			togglePlayback();
+			return;
+		}
 		if (event.key !== 'Escape') return;
 		if (filterPanelOpen) {
 			event.preventDefault();
@@ -400,16 +497,17 @@
 			role="group"
 			aria-label="Timeline event filters"
 		>
-			<button type="button" class:active={isOverview} aria-pressed={isOverview} onclick={resetOverview}>Overview</button>
+			<button type="button" class:active={isOverview} aria-pressed={isOverview} onclick={resetOverview}>All</button>
 			{#each TIMELINE_TRACKS.filter((track) => track.category !== 'attention') as track}
 				<button
 					type="button"
-					class:active={selectedCategories.includes(track.category) && !isOverview && !errorsOnly}
-					aria-pressed={selectedCategories.includes(track.category) && !isOverview && !errorsOnly}
+					class:active={selectedCategories.includes(track.category)}
+					aria-pressed={selectedCategories.includes(track.category)}
 					onclick={() => toggleCategory(track.category)}
 				>{track.shortLabel}</button>
 			{/each}
 			<button type="button" class:error-active={errorsOnly} aria-pressed={errorsOnly} onclick={showErrorsOnly}>Errors</button>
+			{#if showActorFilter}
 			<label class="actor-filter mobile-actor-filter">
 				<span>Actor</span>
 				<select bind:value={actorFilter} aria-label="Filter timeline by actor">
@@ -419,6 +517,7 @@
 					{/each}
 				</select>
 			</label>
+			{/if}
 		</div>
 		<div class="timeline-search-group">
 			<label class="search-field">
@@ -426,6 +525,7 @@
 				<svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
 				<input bind:value={searchQuery} type="search" placeholder="Search events, commands, files…" />
 			</label>
+			{#if showActorFilter}
 			<label class="actor-filter desktop-actor-filter">
 				<span class="sr-only">Filter by actor</span>
 				<select bind:value={actorFilter} aria-label="Filter timeline by actor">
@@ -435,6 +535,7 @@
 					{/each}
 				</select>
 			</label>
+			{/if}
 			<button
 				type="button"
 				class="mobile-filter-toggle"
@@ -512,7 +613,16 @@
 							onscroll={updateScrollCues}
 							aria-label="Timeline canvas. Scroll horizontally to view all events."
 						>
-							<div class="timeline-surface" style={`width:${scale.width}px`}>
+							<!-- svelte-ignore a11y_no_static_element_interactions -->
+							<div
+								class="timeline-surface"
+								style={`width:${scale.width}px`}
+								bind:this={timelineSurface}
+								onpointerdown={onCanvasPointerDown}
+								onpointermove={onCanvasPointerMove}
+								onpointerup={onCanvasPointerUp}
+								onpointercancel={onCanvasPointerUp}
+							>
 							<div class="time-ruler">
 								{#each scale.ticks as tick}
 									<span class="ruler-tick" style={`left:${tick.x}px`}>
@@ -534,9 +644,8 @@
 												type="button"
 												class={`event-clip ${event.category} status-${event.status}`}
 												class:selected={selectedEventId === event.id}
-												class:future={event.x > playheadX + 1}
 												aria-current={selectedEventId === event.id ? 'true' : undefined}
-												style={`left:${event.x}px;top:${10 + event.lane * 26}px;width:${event.width}px`}
+												style={`left:${event.x}px;top:${10 + event.lane * 26}px;width:${event.width}px;font-size:${(0.6875 * clipLabelScale).toFixed(3)}rem`}
 												onclick={() => selectEvent(event)}
 												aria-label={`${track.label}: ${event.title}, ${event.actorLabel}, ${statusLabel(event.status)}, ${formatTimelineTime(event.timestamp)}`}
 												title={`${event.title}\n${formatTimelineTime(event.timestamp)}`}
@@ -554,7 +663,7 @@
 					</div>
 				</div>
 
-				<div class="playback-bar">
+				<div class="playback-bar" class:has-live={isLiveSession}>
 					<button type="button" class="play-button" onclick={togglePlayback} aria-label={isPlaying ? 'Pause timeline replay' : 'Play timeline replay'}>
 						{#if isPlaying}
 							<svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><rect x="3" y="2" width="3" height="12"/><rect x="10" y="2" width="3" height="12"/></svg>
@@ -575,9 +684,11 @@
 						<span class="sr-only">Timeline playhead</span>
 						<input type="range" min="0" max={scale.width} step="1" value={playheadX} oninput={scrub} aria-label="Timeline position" aria-valuetext={formatTimelineTime(playheadTime)} />
 					</label>
+					{#if isLiveSession}
 					<button type="button" class:active={followLive} class="live-button" onclick={jumpLive} aria-pressed={followLive} aria-label="Follow live timeline">
 						<span></span><span class="live-label-full">Follow live</span><span class="live-label-short">Live</span>
 					</button>
+					{/if}
 				</div>
 			</section>
 
@@ -653,7 +764,7 @@
 									{/if}
 
 									{#if inspected.resultText}
-										<details class="inspect-block" open={inspectedEvent.status === 'error' || !inspected.payloadText}>
+										<details class="inspect-block" open>
 											<summary>{inspectedEvent.status === 'error' ? 'Result · error' : 'Result'}</summary>
 											{@render structuredBlock(inspected.resultTree, inspected.resultText)}
 										</details>
@@ -801,8 +912,6 @@
 
 	.quick-filters button.error-active {
 		color: var(--accent-red);
-		background: color-mix(in srgb, var(--accent-red) 8%, transparent);
-		box-shadow: inset 0 0 0 1px var(--accent-red);
 	}
 
 	.mobile-filter-toggle,
@@ -994,7 +1103,7 @@
 		background: var(--bg-base);
 	}
 
-	.timeline-surface { position: relative; min-height: calc(42px + var(--tracks-height)); }
+	.timeline-surface { position: relative; min-height: calc(42px + var(--tracks-height)); cursor: ew-resize; }
 
 	.time-ruler {
 		position: relative;
@@ -1039,16 +1148,16 @@
 		overflow: hidden;
 		border: 1px solid var(--text-muted);
 		background: var(--bg-card-hover);
+		cursor: pointer;
 		font-family: var(--font-mono);
 		font-size: 0.6875rem;
 		line-height: 1;
 		color: var(--text-secondary);
 		text-align: left;
-		transition: opacity 140ms linear, border-color 120ms linear, background 120ms linear, color 120ms linear;
+		transition: border-color 120ms linear, background 120ms linear, color 120ms linear;
 	}
 
 	.event-clip:hover { color: var(--text-primary); border-color: var(--text-primary); z-index: 3; }
-	.event-clip.future { opacity: 0.18; }
 	.event-clip.selected { outline: 1px solid var(--text-primary); outline-offset: 2px; color: var(--text-primary); z-index: 4; }
 	.event-clip.command { border-color: color-mix(in srgb, var(--accent-amber) 65%, var(--border-default)); color: color-mix(in srgb, var(--accent-amber) 72%, var(--text-primary)); background: color-mix(in srgb, var(--accent-amber) 7%, var(--bg-card)); }
 	.event-clip.file { border-color: color-mix(in srgb, var(--accent-green) 55%, var(--border-default)); color: color-mix(in srgb, var(--accent-green) 72%, var(--text-primary)); background: color-mix(in srgb, var(--accent-green) 6%, var(--bg-card)); }
@@ -1105,13 +1214,17 @@
 
 	.playback-bar {
 		display: grid;
-		grid-template-columns: 32px 64px 88px minmax(120px, 1fr) auto;
+		grid-template-columns: 32px 64px 88px minmax(120px, 1fr);
 		align-items: center;
 		gap: var(--space-sm);
 		min-height: 54px;
 		padding: 0 var(--space-md);
 		border-top: 1px solid var(--border-muted);
 		background: var(--bg-elevated);
+	}
+
+	.playback-bar.has-live {
+		grid-template-columns: 32px 64px 88px minmax(120px, 1fr) auto;
 	}
 
 	.play-button {
@@ -1371,7 +1484,8 @@
 		.track-label { padding: 0 var(--space-sm); grid-template-columns: 6px minmax(0, 1fr) auto; }
 		.track-label-full { display: none; }
 		.track-label-short { display: inline; }
-		.playback-bar { grid-template-columns: 44px 64px minmax(72px, 1fr) auto; min-height: 64px; padding: 0 var(--space-sm); }
+		.playback-bar { grid-template-columns: 44px 64px minmax(72px, 1fr); min-height: 64px; padding: 0 var(--space-sm); }
+		.playback-bar.has-live { grid-template-columns: 44px 64px minmax(72px, 1fr) auto; }
 		.play-button { width: 44px; height: 44px; }
 		.speed-control select { height: 44px; }
 		.playback-time { display: none; }
@@ -1409,7 +1523,8 @@
 		.quick-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 		.live-label-full { display: none; }
 		.live-label-short { display: inline; }
-		.playback-bar { grid-template-columns: 44px 64px minmax(64px, 1fr) 64px; gap: 6px; }
+		.playback-bar { grid-template-columns: 44px 64px minmax(64px, 1fr); gap: 6px; }
+		.playback-bar.has-live { grid-template-columns: 44px 64px minmax(64px, 1fr) 64px; }
 		.inspector-content { padding: var(--space-md); }
 	}
 

@@ -69,7 +69,6 @@ const COMPRESSED_IDLE_GAP_MS = 30 * 1000;
 const MIN_EVENT_GAP_MS = 120;
 const TRACK_PADDING = 10;
 const CLIP_HEIGHT = 26;
-const EMPTY_TRACK_HEIGHT = 36;
 
 export function timelineFromConversation(sessionId: string, conversation: Conversation): SessionTimeline {
 	const events: TimelineEvent[] = [];
@@ -125,24 +124,6 @@ export function timelineFromConversation(sessionId: string, conversation: Conver
 				pending.endTimestamp = message.timestamp;
 				pending.status = /error|failed|denied/i.test(message.content) ? 'error' : 'success';
 				pending.result = message.content;
-				if (pending.status === 'error') {
-					events.push({
-						id: `fallback-error-${index}`,
-						sequence: events.length,
-						timestamp: message.timestamp,
-						category: 'attention',
-						eventType: 'tool_error',
-						title: `${pending.toolName ?? 'Tool'} failed`,
-						detail: message.content,
-						actorId: sessionId,
-						actorLabel: 'Agent',
-						status: 'error',
-						toolName: pending.toolName,
-						result: message.content,
-						conversationIndex: index,
-						inferred: true
-					});
-				}
 			}
 		}
 	});
@@ -225,9 +206,13 @@ export function timestampAtX(x: number, scale: TimelineScale): number {
 export function layoutTimelineTracks(
 	events: TimelineEvent[],
 	scale: TimelineScale,
-	categories: TimelineCategory[]
+	categories: TimelineCategory[],
+	zoom = 1
 ): TimelineTrackLayout[] {
-	return TIMELINE_TRACKS.filter((track) => categories.includes(track.category)).map((track) => {
+	const charPx = 6.2 * (0.85 + zoom * 0.28);
+	const maxLabel = Math.min(scale.width, 108 + zoom * 92);
+	const minLabel = 28 + zoom * 10;
+	return TIMELINE_TRACKS.filter((track) => categories.includes(track.category)).flatMap((track) => {
 		const lanes: number[] = [];
 		const positioned = events
 			.filter((event) => event.category === track.category)
@@ -237,7 +222,7 @@ export function layoutTimelineTracks(
 				const durationWidth = event.endTimestamp
 					? Math.max(0, xForTimestamp(event.endTimestamp, scale) - x)
 					: 0;
-				const labelWidth = Math.min(168, Math.max(30, event.title.length * 6.2 + 18));
+				const labelWidth = Math.min(maxLabel, Math.max(minLabel, event.title.length * charPx + 18));
 				const width = Math.min(scale.width - x, Math.max(durationWidth, labelWidth));
 				let lane = lanes.findIndex((end) => x > end + 6);
 				if (lane === -1) {
@@ -247,13 +232,14 @@ export function layoutTimelineTracks(
 				lanes[lane] = x + width;
 				return { ...event, x, width, lane };
 			});
+		if (positioned.length === 0) return [];
 		const laneCount = Math.max(1, lanes.length);
-		return {
+		return [{
 			...track,
 			laneCount,
-			height: positioned.length === 0 ? EMPTY_TRACK_HEIGHT : TRACK_PADDING * 2 + laneCount * CLIP_HEIGHT,
+			height: TRACK_PADDING * 2 + laneCount * CLIP_HEIGHT,
 			events: positioned
-		};
+		}];
 	});
 }
 

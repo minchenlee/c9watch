@@ -22,6 +22,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `src/lib/feature-flags.ts`.
 
 ### Improved
+- Timeline is an operations map, not a playback editor: click/drag the canvas
+  to seek, wheel/pinch zoom stays cursor-anchored, category filters are
+  additive, Follow live only appears while a session is working, and future
+  clips are no longer ghosted during play.
+- Overlay Chat/Timeline switching keeps a fixed 1600px frame so the card
+  grows rightward over Navigation instead of recentering; the tab highlight
+  slides, conversation tools fold, and the Timeline tab shows event or error
+  counts.
+- Tool errors stay on the originating clip (with conversationIndex) instead
+  of being duplicated onto the Attention track.
 - Timeline event inspector now classifies tool calls the way a request
   inspector does: Summary / Payload / Result / Schema / Timing tabs, with a
   JSON tree for structured arguments. Tool output is stored separately so
