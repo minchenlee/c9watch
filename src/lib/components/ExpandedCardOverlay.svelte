@@ -88,6 +88,9 @@
 	let conversationTabEl = $state<HTMLButtonElement>();
 	let timelineTabEl = $state<HTMLButtonElement>();
 	let viewHighlight = $state({ x: 2, w: 0 });
+	let highlightReady = $state(false);
+	let highlightAnimating = $state(false);
+	let highlightTimer = 0;
 	// Only stagger the first batch of messages when the overlay mounts;
 	// subsequent streaming/polling of new messages should NOT animate.
 	let initialStaggerDone = $state(false);
@@ -97,14 +100,18 @@
 			viewSessionId = session.id;
 			viewMode = viewModeBySession.get(session.id) ?? 'conversation';
 			navSheetOpen = false;
+			highlightReady = false;
+			highlightAnimating = false;
+			tick().then(() => moveViewHighlight(false));
 		}
 	});
 
 	function selectView(next: PreviewView) {
+		if (viewMode === next) return;
 		viewMode = next;
 		viewModeBySession.set(session.id, next);
 		navSheetOpen = false;
-		tick().then(updateViewHighlight);
+		tick().then(() => moveViewHighlight(true));
 	}
 
 	function handleTimelineStats(stats: { eventCount: number; errorCount: number }) {
@@ -112,27 +119,46 @@
 		timelineErrorCount = stats.errorCount;
 	}
 
-	function updateViewHighlight() {
+	function moveViewHighlight(animate: boolean) {
 		const root = viewSwitcherEl;
 		const button = viewMode === 'timeline' ? timelineTabEl : conversationTabEl;
 		if (!root || !button) return;
 		const rootBox = root.getBoundingClientRect();
 		const buttonBox = button.getBoundingClientRect();
-		viewHighlight = { x: buttonBox.left - rootBox.left, w: buttonBox.width };
+		const next = { x: buttonBox.left - rootBox.left, w: buttonBox.width };
+		if (!animate && highlightAnimating) return;
+		const shouldAnimate = animate && viewHighlight.w > 0 && highlightReady;
+		if (!highlightReady && next.w > 0) {
+			tick().then(() => {
+				highlightReady = true;
+			});
+		}
+		if (shouldAnimate) {
+			highlightAnimating = true;
+			requestAnimationFrame(() => {
+				viewHighlight = next;
+				clearTimeout(highlightTimer);
+				highlightTimer = window.setTimeout(() => {
+					highlightAnimating = false;
+				}, 340);
+			});
+			return;
+		}
+		highlightAnimating = false;
+		viewHighlight = next;
 	}
 
 	$effect(() => {
-		void viewMode;
 		void conversation?.messages.length;
 		void timelineEventCount;
 		void timelineErrorCount;
-		tick().then(updateViewHighlight);
+		tick().then(() => moveViewHighlight(false));
 	});
 
 	$effect(() => {
 		const root = viewSwitcherEl;
 		if (!root || typeof ResizeObserver === 'undefined') return;
-		const observer = new ResizeObserver(() => updateViewHighlight());
+		const observer = new ResizeObserver(() => moveViewHighlight(false));
 		observer.observe(root);
 		return () => observer.disconnect();
 	});
@@ -510,7 +536,12 @@
 							tabindex="-1"
 							onkeydown={handleViewKeydown}
 						>
-							<span class="view-highlight" style={`transform:translateX(${viewHighlight.x}px);width:${viewHighlight.w}px`} aria-hidden="true"></span>
+							<span
+								class="view-highlight"
+								class:is-animating={highlightAnimating}
+								style={`transform:translateX(${viewHighlight.x}px);width:${viewHighlight.w}px`}
+								aria-hidden="true"
+							></span>
 							<button
 								id="session-tab-conversation"
 								bind:this={conversationTabEl}
@@ -549,6 +580,7 @@
 						</div>
 					{/if}
 					<div class="header-chat-tools" class:folded={viewMode === 'timeline'} inert={viewMode === 'timeline'}>
+						<div class="header-chat-tools-inner">
 						<div class="header-divider"></div>
 						<button
 							type="button"
@@ -570,6 +602,7 @@
 						>
 							<span>⚙</span>
 						</button>
+						</div>
 					</div>
 					<div class="header-divider"></div>
 					<button type="button" class="close-button" onclick={handleClose} aria-label="Close">
@@ -587,26 +620,16 @@
 				</div>
 			{/if}
 
-			<!-- Conversation Area -->
+			<!-- Conversation / Timeline -->
 			<div
 				id="session-preview-panel"
-				class="conversation-area"
-				class:timeline-area={viewMode === 'timeline' && !previewedSubagent}
+				class="preview-stack"
+				class:timeline-open={viewMode === 'timeline' && !previewedSubagent}
 				role={previewedSubagent ? 'region' : 'tabpanel'}
 				aria-labelledby={previewedSubagent ? 'overlay-title' : viewMode === 'timeline' ? 'session-tab-timeline' : 'session-tab-conversation'}
-				bind:this={messagesContainer}
-				onscroll={handleScroll}
 			>
-				{#if viewMode === 'timeline' && !previewedSubagent}
-					<SessionTimeline
-						{session}
-						{conversation}
-						subagents={mySubagents}
-						workers={resolvedWorkers}
-						onOpenConversation={handleTimelineOpenConversation}
-						onTimelineStats={handleTimelineStats}
-					/>
-				{:else if previewedSubagent}
+				{#if previewedSubagent}
+					<div class="preview-pane chat active">
 					<div class="subagent-preview">
 						<div class="subagent-preview-header">
 							<div class="subagent-preview-title">
@@ -665,35 +688,60 @@
 							</div>
 						{/if}
 					</div>
-				{:else if !conversation}
-					<div class="loading-state">
-
-						<p>Loading conversation...</p>
-					</div>
-				{:else if conversation.messages.length === 0}
-					<div class="empty-state">
-						<div class="empty-icon">
-							<svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
-								<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-							</svg>
-						</div>
-						<p>No messages yet</p>
-						<p class="empty-hint">Send a message to start the conversation</p>
 					</div>
 				{:else}
-					<div class="messages">
-						{#if sw.startIndex > 0}
-							<div class="load-more-indicator">
-								{sw.startIndex} earlier messages
+					<div
+						class="preview-pane chat"
+						class:active={viewMode === 'conversation'}
+						aria-hidden={viewMode !== 'conversation'}
+						bind:this={messagesContainer}
+						onscroll={handleScroll}
+					>
+						{#if !conversation}
+							<div class="loading-state">
+								<p>Loading conversation...</p>
+							</div>
+						{:else if conversation.messages.length === 0}
+							<div class="empty-state">
+								<div class="empty-icon">
+									<svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+										<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+									</svg>
+								</div>
+								<p>No messages yet</p>
+								<p class="empty-hint">Send a message to start the conversation</p>
+							</div>
+						{:else}
+							<div class="messages">
+								{#if sw.startIndex > 0}
+									<div class="load-more-indicator">
+										{sw.startIndex} earlier messages
+									</div>
+								{/if}
+								{#each visibleMessages as message, i (sw.startIndex + i)}
+									{#if (showTools || (message.messageType !== 'ToolUse' && message.messageType !== 'ToolResult')) && (showThinking || message.messageType !== 'Thinking')}
+										<div data-msg-index={sw.startIndex + i} in:messageIn={{ index: Math.min(i, 15) }}>
+											<MessageBubble {message} />
+										</div>
+									{/if}
+								{/each}
 							</div>
 						{/if}
-						{#each visibleMessages as message, i (sw.startIndex + i)}
-							{#if (showTools || (message.messageType !== 'ToolUse' && message.messageType !== 'ToolResult')) && (showThinking || message.messageType !== 'Thinking')}
-								<div data-msg-index={sw.startIndex + i} in:messageIn={{ index: Math.min(i, 15) }}>
-									<MessageBubble {message} />
-								</div>
-							{/if}
-						{/each}
+					</div>
+					<div
+						class="preview-pane timeline"
+						class:active={viewMode === 'timeline'}
+						aria-hidden={viewMode !== 'timeline'}
+					>
+						<SessionTimeline
+							{session}
+							{conversation}
+							subagents={mySubagents}
+							workers={resolvedWorkers}
+							active={viewMode === 'timeline'}
+							onOpenConversation={handleTimelineOpenConversation}
+							onTimelineStats={handleTimelineStats}
+						/>
 					</div>
 				{/if}
 			</div>
@@ -901,6 +949,13 @@
 		gap: var(--space-md);
 		pointer-events: auto;
 		overflow-y: auto;
+		opacity: 1;
+		transition: opacity 280ms cubic-bezier(0.16, 1, 0.3, 1);
+	}
+
+	.overlay-layout.timeline-mode .right-column.nav-desktop {
+		opacity: 0;
+		pointer-events: none;
 	}
 
 	/* Shared panel card style */
@@ -1049,6 +1104,9 @@
 		background: var(--bg-elevated);
 		box-shadow: inset 0 0 0 1px var(--border-default);
 		pointer-events: none;
+	}
+
+	.view-highlight.is-animating {
 		transition: transform 320ms cubic-bezier(0.16, 1, 0.3, 1), width 320ms cubic-bezier(0.16, 1, 0.3, 1);
 	}
 
@@ -1087,20 +1145,24 @@
 	}
 
 	.header-chat-tools {
-		display: flex;
-		align-items: center;
-		flex: 0 0 auto;
-		max-width: 140px;
+		display: grid;
+		grid-template-columns: 1fr;
 		opacity: 1;
 		overflow: hidden;
-		white-space: nowrap;
-		transition: max-width 320ms cubic-bezier(0.16, 1, 0.3, 1), opacity 220ms linear;
+		transition: grid-template-columns 320ms cubic-bezier(0.16, 1, 0.3, 1), opacity 220ms linear;
 	}
 
 	.header-chat-tools.folded {
-		max-width: 0;
+		grid-template-columns: 0fr;
 		opacity: 0;
 		pointer-events: none;
+	}
+
+	.header-chat-tools-inner {
+		display: flex;
+		align-items: center;
+		min-width: 0;
+		overflow: hidden;
 	}
 
 	.view-label-compact {
@@ -1558,14 +1620,34 @@
 		color: var(--accent-red);
 	}
 
-	.conversation-area {
+	.preview-stack {
+		position: relative;
 		flex: 1;
+		min-height: 0;
+		overflow: hidden;
+	}
+
+	.preview-pane {
+		position: absolute;
+		inset: 0;
+		opacity: 0;
+		visibility: hidden;
+		pointer-events: none;
+		transition: opacity 180ms cubic-bezier(0.16, 1, 0.3, 1), visibility 180ms linear;
+	}
+
+	.preview-pane.active {
+		opacity: 1;
+		visibility: visible;
+		pointer-events: auto;
+	}
+
+	.preview-pane.chat {
 		overflow-y: auto;
 		padding: var(--space-xl);
 	}
 
-	.conversation-area.timeline-area {
-		min-height: 0;
+	.preview-pane.timeline {
 		overflow: hidden;
 		padding: 0;
 	}
@@ -1717,14 +1799,13 @@
 			height: 36px;
 		}
 
-		.conversation-area {
+		.preview-pane.chat {
 			padding: var(--space-md);
 			padding-bottom: 72px; /* Space for FAB */
 		}
 
-		.conversation-area.timeline-area {
+		.preview-pane.timeline {
 			padding: 0;
-			padding-bottom: 0;
 		}
 
 		/* ── FAB (Floating Action Button) ────────────── */
@@ -1832,7 +1913,10 @@
 	@media (prefers-reduced-motion: reduce) {
 		.overlay-card,
 		.view-highlight,
-		.header-chat-tools {
+		.view-highlight.is-animating,
+		.header-chat-tools,
+		.preview-pane,
+		.right-column.nav-desktop {
 			transition: none;
 		}
 	}

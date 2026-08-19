@@ -26,6 +26,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to seek, wheel/pinch zoom stays cursor-anchored, category filters are
   additive, Follow live only appears while a session is working, and future
   clips are no longer ghosted during play.
+- Timeline chrome now uses the same Vercel Noir widgets as History,
+  Cost, Navigation, and Debug Console: pixel filter groups, mono search,
+  underline inspector tabs, nav-style clips with a 2px category bar,
+  and console-density playback.
 - Overlay Chat/Timeline switching keeps a fixed 1600px frame so the card
   grows rightward over Navigation instead of recentering; the tab highlight
   slides, conversation tools fold, and the Timeline tab shows event or error
