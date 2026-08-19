@@ -14,11 +14,11 @@ export const TIMELINE_CATEGORIES: TimelineCategory[] = [
 ];
 
 export const TIMELINE_TRACKS: Array<{ category: TimelineCategory; label: string; shortLabel: string }> = [
-	{ category: 'conversation', label: 'Conversation', shortLabel: 'Messages' },
+	{ category: 'conversation', label: 'Conversation', shortLabel: 'Msgs' },
 	{ category: 'command', label: 'Commands & tools', shortLabel: 'Tools' },
 	{ category: 'file', label: 'Files', shortLabel: 'Files' },
 	{ category: 'agent', label: 'Agents', shortLabel: 'Agents' },
-	{ category: 'attention', label: 'Attention', shortLabel: 'Errors' }
+	{ category: 'attention', label: 'Attention', shortLabel: 'Attn' }
 ];
 
 export interface TimelineScalePoint {
@@ -67,8 +67,9 @@ export interface TimelineTrackLayout {
 const IDLE_GAP_THRESHOLD_MS = 2 * 60 * 1000;
 const COMPRESSED_IDLE_GAP_MS = 30 * 1000;
 const MIN_EVENT_GAP_MS = 120;
-const TRACK_PADDING = 10;
-const CLIP_HEIGHT = 26;
+export const TIMELINE_TRACK_PADDING = 12;
+export const TIMELINE_CLIP_HEIGHT = 28;
+const LANE_GAP_PX = 8;
 
 export function timelineFromConversation(sessionId: string, conversation: Conversation): SessionTimeline {
 	const events: TimelineEvent[] = [];
@@ -210,8 +211,8 @@ export function layoutTimelineTracks(
 	zoom = 1
 ): TimelineTrackLayout[] {
 	const charPx = 6.2 * (0.85 + zoom * 0.28);
-	const maxLabel = Math.min(scale.width, 108 + zoom * 92);
-	const minLabel = 28 + zoom * 10;
+	const maxLabel = Math.min(scale.width, 88 + zoom * 56);
+	const minLabel = 36 + zoom * 8;
 	return TIMELINE_TRACKS.filter((track) => categories.includes(track.category)).flatMap((track) => {
 		const lanes: number[] = [];
 		const positioned = events
@@ -222,9 +223,9 @@ export function layoutTimelineTracks(
 				const durationWidth = event.endTimestamp
 					? Math.max(0, xForTimestamp(event.endTimestamp, scale) - x)
 					: 0;
-				const labelWidth = Math.min(maxLabel, Math.max(minLabel, event.title.length * charPx + 18));
+				const labelWidth = Math.min(maxLabel, Math.max(minLabel, event.title.length * charPx + 22));
 				const width = Math.min(scale.width - x, Math.max(durationWidth, labelWidth));
-				let lane = lanes.findIndex((end) => x > end + 6);
+				let lane = lanes.findIndex((end) => x > end + LANE_GAP_PX);
 				if (lane === -1) {
 					lane = lanes.length;
 					lanes.push(0);
@@ -237,7 +238,7 @@ export function layoutTimelineTracks(
 		return [{
 			...track,
 			laneCount,
-			height: TRACK_PADDING * 2 + laneCount * CLIP_HEIGHT,
+			height: TIMELINE_TRACK_PADDING * 2 + laneCount * TIMELINE_CLIP_HEIGHT,
 			events: positioned
 		}];
 	});

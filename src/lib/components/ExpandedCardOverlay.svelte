@@ -35,15 +35,15 @@
 
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
-	import { fade, scale } from 'svelte/transition';
-	import { quintOut } from 'svelte/easing';
+	import { fade } from 'svelte/transition';
 	import { flyIn, flyInX, fadeIn } from '$lib/transitions';
 	import { invoke } from '@tauri-apps/api/core';
-	import type { Session, Conversation } from '$lib/types';
+	import type { Session, Conversation, TimelineEvent, TimelineSource } from '$lib/types';
 	import { SessionStatus } from '$lib/types';
 	import MessageBubble from './MessageBubble.svelte';
 	import MessageNavMap from './MessageNavMap.svelte';
 	import SessionTimeline from './SessionTimeline.svelte';
+	import TimelineEventInspector from './TimelineEventInspector.svelte';
 	import TodoPanel from './TodoPanel.svelte';
 	import { createSlidingWindow, BATCH_SIZE } from '$lib/slidingWindow.svelte';
 	import { sessionCostMap, costMode } from '$lib/stores/cost';
@@ -56,6 +56,7 @@
 	import { isTauri } from '$lib/ws';
 	import ProviderBadge from './ProviderBadge.svelte';
 	import { canSessionAction } from '$lib/provider';
+	import type { InspectorTabId, TimelineInspectorModel } from '$lib/timeline';
 
 	interface Props {
 		session: Session;
@@ -91,6 +92,91 @@
 	let highlightReady = $state(false);
 	let highlightAnimating = $state(false);
 	let highlightTimer = 0;
+	let dockInspector = $state(typeof window !== 'undefined' && window.matchMedia('(min-width: 769px)').matches);
+	let inspectorTab = $state<InspectorTabId>('summary');
+	let inspectorOpen = $state(false);
+	let inspectEvent = $state<TimelineEvent | null>(null);
+	let inspectModel = $state<TimelineInspectorModel | null>(null);
+	let inspectSource = $state<TimelineSource | undefined>(undefined);
+	let overlayLayout = $state<HTMLDivElement>();
+	const SIDE_STORAGE_KEY = 'c9watch.overlaySideWidth';
+	const SIDE_MIN = 240;
+	const SIDE_MAX = 560;
+	const SIDE_DEFAULT = 320;
+
+	function clampSideWidth(value: number): number {
+		const layoutWidth = overlayLayout?.clientWidth ?? 0;
+		const max = layoutWidth > 0 ? Math.min(SIDE_MAX, Math.max(SIDE_MIN, Math.floor(layoutWidth * 0.45))) : SIDE_MAX;
+		return Math.round(Math.min(max, Math.max(SIDE_MIN, value)));
+	}
+
+	function readSideWidth(): number {
+		try {
+			const raw = Number(localStorage.getItem(SIDE_STORAGE_KEY));
+			if (Number.isFinite(raw) && raw > 0) return clampSideWidth(raw);
+		} catch {
+			/* localStorage may be unavailable */
+		}
+		return SIDE_DEFAULT;
+	}
+
+	let sideWidth = $state(typeof window !== 'undefined' ? readSideWidth() : SIDE_DEFAULT);
+	let sideDragging = $state(false);
+	let sideDrag = { x: 0, width: SIDE_DEFAULT };
+
+	function persistSideWidth(width: number) {
+		sideWidth = clampSideWidth(width);
+		try {
+			localStorage.setItem(SIDE_STORAGE_KEY, String(sideWidth));
+		} catch {
+			/* ignore quota / private mode */
+		}
+	}
+
+	function onSidePointerDown(event: PointerEvent) {
+		if (event.button !== 0) return;
+		event.preventDefault();
+		event.stopPropagation();
+		sideDragging = true;
+		sideDrag = { x: event.clientX, width: sideWidth };
+		(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+	}
+
+	function onSidePointerMove(event: PointerEvent) {
+		if (!sideDragging) return;
+		sideWidth = clampSideWidth(sideDrag.width + (sideDrag.x - event.clientX));
+	}
+
+	function onSidePointerUp(event: PointerEvent) {
+		if (!sideDragging) return;
+		sideDragging = false;
+		persistSideWidth(sideWidth);
+		try {
+			(event.currentTarget as HTMLElement).releasePointerCapture(event.pointerId);
+		} catch {
+			/* already released */
+		}
+	}
+
+	function onSideDblClick() {
+		persistSideWidth(SIDE_DEFAULT);
+	}
+
+	function onSideKeydown(event: KeyboardEvent) {
+		if (event.key === 'ArrowLeft') {
+			event.preventDefault();
+			persistSideWidth(sideWidth + 16);
+		} else if (event.key === 'ArrowRight') {
+			event.preventDefault();
+			persistSideWidth(sideWidth - 16);
+		} else if (event.key === 'Home') {
+			event.preventDefault();
+			persistSideWidth(SIDE_MIN);
+		} else if (event.key === 'End') {
+			event.preventDefault();
+			persistSideWidth(SIDE_MAX);
+		}
+	}
 	// Only stagger the first batch of messages when the overlay mounts;
 	// subsequent streaming/polling of new messages should NOT animate.
 	let initialStaggerDone = $state(false);
@@ -102,6 +188,9 @@
 			navSheetOpen = false;
 			highlightReady = false;
 			highlightAnimating = false;
+			inspectEvent = null;
+			inspectModel = null;
+			inspectSource = undefined;
 			tick().then(() => moveViewHighlight(false));
 		}
 	});
@@ -117,6 +206,16 @@
 	function handleTimelineStats(stats: { eventCount: number; errorCount: number }) {
 		timelineEventCount = stats.eventCount;
 		timelineErrorCount = stats.errorCount;
+	}
+
+	function handleTimelineInspect(payload: {
+		event: TimelineEvent | null;
+		model: TimelineInspectorModel | null;
+		source: TimelineSource | undefined;
+	}) {
+		inspectEvent = payload.event;
+		inspectModel = payload.model;
+		inspectSource = payload.source;
 	}
 
 	function moveViewHighlight(animate: boolean) {
@@ -211,6 +310,13 @@
 		// then disable the animation so new streamed messages just appear.
 		setTimeout(() => { initialStaggerDone = true; }, 600);
 
+		const dockQuery = window.matchMedia('(min-width: 769px)');
+		const syncDockInspector = () => {
+			dockInspector = dockQuery.matches;
+		};
+		syncDockInspector();
+		dockQuery.addEventListener('change', syncDockInspector);
+
 		const handleKeydown = (e: KeyboardEvent) => {
 			if (e.key === 'Escape') {
 				queueMicrotask(() => {
@@ -219,7 +325,10 @@
 			}
 		};
 		window.addEventListener('keydown', handleKeydown);
-		return () => window.removeEventListener('keydown', handleKeydown);
+		return () => {
+			dockQuery.removeEventListener('change', syncDockInspector);
+			window.removeEventListener('keydown', handleKeydown);
+		};
 	});
 
 	function handleScroll() {
@@ -421,12 +530,17 @@
 	tabindex="-1"
 	transition:fade={{ duration: 200 }}
 >
-	<div class="overlay-layout" class:timeline-mode={viewMode === 'timeline' && !previewedSubagent}>
+	<div
+		class="overlay-layout"
+		class:timeline-mode={viewMode === 'timeline' && !previewedSubagent}
+		class:side-dragging={sideDragging}
+		bind:this={overlayLayout}
+		style={`--overlay-side-width: ${sideWidth}px`}
+	>
 		<div
 			class="overlay-card"
 			class:permission={isPermission}
 			class:waiting={isWaitingInput}
-			in:scale={{ start: 0.95, duration: 300, easing: quintOut }}
 		>
 			<!-- Header -->
 			<header class="overlay-header" data-tauri-drag-region>
@@ -739,8 +853,12 @@
 							subagents={mySubagents}
 							workers={resolvedWorkers}
 							active={viewMode === 'timeline'}
+							{dockInspector}
+							bind:inspectorTab
+							bind:inspectorOpen
 							onOpenConversation={handleTimelineOpenConversation}
 							onTimelineStats={handleTimelineStats}
+							onInspect={handleTimelineInspect}
 						/>
 					</div>
 				{/if}
@@ -766,6 +884,39 @@
 
 		<!-- Desktop: right column (nav + workers stacked) -->
 		<div class="right-column nav-desktop">
+			<button
+				type="button"
+				class="side-resizer"
+				class:dragging={sideDragging}
+				aria-label="Resize side panel"
+				aria-valuemin={SIDE_MIN}
+				aria-valuemax={SIDE_MAX}
+				aria-valuenow={sideWidth}
+				title="Drag to resize. Double-click to reset."
+				onpointerdown={onSidePointerDown}
+				onpointermove={onSidePointerMove}
+				onpointerup={onSidePointerUp}
+				onpointercancel={onSidePointerUp}
+				ondblclick={onSideDblClick}
+				onkeydown={onSideKeydown}
+			></button>
+			<!-- Timeline inspector occupies the Navigation slot in timeline mode. -->
+			{#if viewMode === 'timeline' && !previewedSubagent && dockInspector}
+				<div class="nav-map-side inspector-side">
+					<TimelineEventInspector
+						event={inspectEvent}
+						model={inspectModel}
+						source={inspectSource}
+						bind:tab={inspectorTab}
+						bind:open={inspectorOpen}
+						docked
+						onOpenConversation={() => {
+							const index = inspectEvent?.conversationIndex;
+							if (index != null) handleTimelineOpenConversation(index);
+						}}
+					/>
+				</div>
+			{:else}
 			<!-- Navigation panel -->
 			<div class="nav-map-side" class:collapsed={navCollapsed} in:flyInX|global={{ index: 0 }}>
 				<button
@@ -784,6 +935,7 @@
 					</div>
 				{/if}
 			</div>
+			{/if}
 
 			<!-- TODOs panel (only when the session has tasks) -->
 			<TodoPanel
@@ -898,71 +1050,92 @@
 	.overlay-backdrop {
 		position: fixed;
 		inset: 0;
-		background: var(--bg-overlay);
+		background: var(--bg-base);
 		display: flex;
-		align-items: center;
-		justify-content: center;
+		align-items: stretch;
+		justify-content: stretch;
 		z-index: 1000;
-		padding: var(--space-2xl);
+		padding: 0;
 	}
 
 	.overlay-layout {
 		position: relative;
 		width: 100%;
-		max-width: 1600px;
-		height: 85vh;
-		max-height: 900px;
+		height: 100%;
 		pointer-events: none; /* Allow clicks through empty layout area */
 	}
 
 	.overlay-card {
 		position: relative;
 		z-index: 2;
-		width: calc(100% - 264px); /* Reserve 240px nav + 24px gap on the right */
+		width: calc(100% - var(--overlay-side-width, 320px));
 		min-width: 0;
 		height: 100%;
 		background: var(--bg-card);
-		border: 1px solid var(--border-default);
+		border: 0;
 		display: flex;
 		flex-direction: column;
 		overflow: hidden;
 		pointer-events: auto; /* Enable clicks on the card */
-		box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
-		transition: width 320ms cubic-bezier(0.16, 1, 0.3, 1);
 	}
 
-	.overlay-layout.timeline-mode .overlay-card {
-		width: 100%;
+	.overlay-layout.side-dragging,
+	.overlay-layout.side-dragging * {
+		cursor: col-resize !important;
+		user-select: none !important;
 	}
 
-	/* Right column: nav + workers stacked. Stays pinned to the 1600 slot
-	   so the card can grow rightward over it without recentering. */
+	/* Right column: nav + workers stacked, flush to the card. */
 	.right-column.nav-desktop {
 		position: absolute;
 		top: 0;
 		right: 0;
-		z-index: 1;
-		width: 240px;
+		z-index: 3;
+		width: var(--overlay-side-width, 320px);
 		height: 100%;
 		display: flex;
 		flex-direction: column;
-		gap: var(--space-md);
+		gap: 0;
+		background: var(--bg-card);
+		border-left: 1px solid var(--border-default);
 		pointer-events: auto;
 		overflow-y: auto;
 		opacity: 1;
 		transition: opacity 280ms cubic-bezier(0.16, 1, 0.3, 1);
 	}
 
-	.overlay-layout.timeline-mode .right-column.nav-desktop {
-		opacity: 0;
-		pointer-events: none;
+	.side-resizer {
+		position: absolute;
+		top: 0;
+		bottom: 0;
+		left: -3px;
+		z-index: 4;
+		width: 7px;
+		padding: 0;
+		border: 0;
+		background: transparent;
+		cursor: col-resize;
+	}
+	.side-resizer::before {
+		content: '';
+		position: absolute;
+		top: 0;
+		bottom: 0;
+		left: 3px;
+		width: 1px;
+		background: transparent;
+	}
+	.side-resizer:hover::before,
+	.side-resizer:focus-visible::before,
+	.side-resizer.dragging::before {
+		background: var(--text-primary);
 	}
 
 	/* Shared panel card style */
 	.nav-map-side,
 	.workers-side-panel {
 		background: var(--bg-card);
-		border: 1px solid var(--border-default);
+		border: 0;
 		display: flex;
 		flex-direction: column;
 		flex-shrink: 0;
@@ -977,6 +1150,10 @@
 
 	.nav-map-side.collapsed {
 		flex: none;
+	}
+
+	.nav-map-side.inspector-side {
+		min-height: 0;
 	}
 
 	.nav-map-side .panel-body {
@@ -1040,6 +1217,10 @@
 	.workers-side-panel.collapsed .panel-header,
 	.subagents-side-panel.collapsed .panel-header {
 		border-bottom: none;
+	}
+
+	.workers-side-panel {
+		border-top: 1px solid var(--border-default);
 	}
 
 	.workers-side-panel .workers-list {
@@ -1345,7 +1526,8 @@
 
 	.subagents-side-panel {
 		background: var(--bg-card);
-		border: 1px solid var(--border-default);
+		border: 0;
+		border-top: 1px solid var(--border-default);
 		display: flex;
 		flex-direction: column;
 		flex-shrink: 0;
@@ -1731,6 +1913,8 @@
 		.right-column.nav-desktop {
 			display: none;
 		}
+
+		.side-resizer { display: none; }
 
 		.overlay-card {
 			width: 100%;

@@ -1,10 +1,9 @@
 <script lang="ts">
 	import { onDestroy, tick, untrack } from 'svelte';
-	import type { Conversation, Session, SessionTimeline, TimelineCategory, TimelineEvent, TimelineStatus } from '$lib/types';
+	import type { Conversation, Session, SessionTimeline, TimelineCategory, TimelineEvent, TimelineSource, TimelineStatus } from '$lib/types';
 	import type { SubagentInfo } from '$lib/stores/subagents';
 	import { SessionStatus } from '$lib/types';
 	import { getSessionTimeline } from '$lib/api';
-	import { formatDurationMs } from '$lib/time-utils';
 	import {
 		TIMELINE_CATEGORIES,
 		TIMELINE_TRACKS,
@@ -15,10 +14,12 @@
 		timelineFromConversation,
 		xForTimestamp,
 		timestampAtX,
+		TIMELINE_CLIP_HEIGHT,
+		TIMELINE_TRACK_PADDING,
 		type InspectorTabId,
-		type JsonRow,
 		type TimelineInspectorModel
 	} from '$lib/timeline';
+	import TimelineEventInspector from './TimelineEventInspector.svelte';
 
 	interface Props {
 		session: Session;
@@ -26,8 +27,16 @@
 		subagents?: SubagentInfo[];
 		workers?: Session[];
 		active?: boolean;
+		dockInspector?: boolean;
+		inspectorTab?: InspectorTabId;
+		inspectorOpen?: boolean;
 		onOpenConversation?: (index: number) => void;
 		onTimelineStats?: (stats: { eventCount: number; errorCount: number }) => void;
+		onInspect?: (payload: {
+			event: TimelineEvent | null;
+			model: TimelineInspectorModel | null;
+			source: TimelineSource | undefined;
+		}) => void;
 	}
 
 	let {
@@ -36,8 +45,12 @@
 		subagents = [],
 		workers = [],
 		active = true,
+		dockInspector = false,
+		inspectorTab = $bindable('summary'),
+		inspectorOpen = $bindable(false),
 		onOpenConversation,
-		onTimelineStats
+		onTimelineStats,
+		onInspect
 	}: Props = $props();
 
 	let timeline = $state<SessionTimeline | null>(null);
@@ -58,8 +71,6 @@
 	let playbackSpeed = $state(4);
 	let zoomLevel = $state(1);
 	let filterPanelOpen = $state(false);
-	let inspectorOpen = $state(false);
-	let inspectorTab = $state<InspectorTabId>('summary');
 	let timelineScroll = $state<HTMLDivElement>();
 	let timelineSurface = $state<HTMLDivElement>();
 	let canScrollLeft = $state(false);
@@ -204,15 +215,19 @@
 		return events[0] ?? null;
 	});
 	let inspected = $derived(inspectedEvent ? inspectTimelineEvent(inspectedEvent, timeline?.source) : null);
-	let activeInspectorTab = $derived.by((): InspectorTabId => {
-		if (!inspected) return 'summary';
-		return inspected.tabs.includes(inspectorTab) ? inspectorTab : 'summary';
-	});
 
 	$effect(() => {
 		const id = inspectedEvent?.id;
 		void id;
 		inspectorTab = 'summary';
+	});
+
+	$effect(() => {
+		onInspect?.({
+			event: inspectedEvent,
+			model: inspected,
+			source: timeline?.source
+		});
 	});
 
 	$effect(() => {
@@ -471,15 +486,6 @@
 		return status === 'neutral' ? 'Recorded' : status.charAt(0).toUpperCase() + status.slice(1);
 	}
 
-	function openInspectedConversation() {
-		const index = inspectedEvent?.conversationIndex;
-		if (index != null) onOpenConversation?.(index);
-	}
-
-	function selectInspectorTab(tab: InspectorTabId) {
-		inspectorTab = tab;
-	}
-
 	onDestroy(() => {
 		requestVersion += 1;
 		stopPlayback();
@@ -488,30 +494,7 @@
 
 <svelte:window onkeydown={handleTimelineKeydown} />
 
-{#snippet structuredBlock(tree: JsonRow[] | null, text: string)}
-	{#if tree}
-		<div class="json-tree">
-			{#each tree as row}
-				<div class="json-row" style="padding-left: {row.depth * 12}px">
-					{#if row.key}<span class="json-key">{row.key}</span>{/if}
-					<span class={`json-${row.kind}`}>{row.value}</span>
-				</div>
-			{/each}
-		</div>
-	{:else}
-		<pre>{text}</pre>
-	{/if}
-{/snippet}
-
-{#snippet timingBlock(model: TimelineInspectorModel)}
-	<dl>
-		<div><dt>Started</dt><dd>{model.startedLabel}</dd></div>
-		<div><dt>Duration</dt><dd>{model.durationMs != null ? formatDurationMs(model.durationMs) : inspectedEvent?.status === 'running' ? 'In progress' : '—'}</dd></div>
-		<div><dt>Source</dt><dd>{model.timingSource}</dd></div>
-	</dl>
-{/snippet}
-
-<div class="timeline-shell" aria-busy={loading}>
+<div class="timeline-shell" class:docked={dockInspector} aria-busy={loading}>
 	<div class="timeline-toolbar">
 		<div
 			id="timeline-category-filters"
@@ -664,7 +647,7 @@
 												class={`event-clip ${event.category} status-${event.status}`}
 												class:selected={selectedEventId === event.id}
 												aria-current={selectedEventId === event.id ? 'true' : undefined}
-												style={`left:${event.x}px;top:${14 + event.lane * 26}px;width:${event.width}px;font-size:${(0.625 * clipLabelScale).toFixed(3)}rem`}
+												style={`left:${event.x}px;top:${TIMELINE_TRACK_PADDING + event.lane * TIMELINE_CLIP_HEIGHT}px;width:${event.width}px;height:${TIMELINE_CLIP_HEIGHT - 8}px;font-size:${(0.625 * clipLabelScale).toFixed(3)}rem`}
 												onclick={() => selectEvent(event)}
 												aria-label={`${track.label}: ${event.title}, ${event.actorLabel}, ${statusLabel(event.status)}, ${formatTimelineTime(event.timestamp)}`}
 												title={`${event.title}\n${formatTimelineTime(event.timestamp)}`}
@@ -704,140 +687,30 @@
 				</div>
 			</section>
 
-			<aside class="event-inspector" class:open={inspectorOpen} role="region" aria-labelledby="timeline-inspector-heading">
-				<div class="inspector-heading">
-					<div class="inspector-title">
-						<h2 id="timeline-inspector-heading" class:is-chrome={!inspectedEvent}>
-							{#if inspectedEvent}
-								{inspectedEvent.title}
-							{:else}
-								Event
-							{/if}
-						</h2>
-						{#if inspectedEvent && inspected}
-							<span class={`event-kind ${inspectedEvent.category}`}>{inspected.kindLabel}</span>
-						{/if}
-					</div>
-					<div class="inspector-actions">
-						<span class="source-badge">{timeline?.source === 'conversationFallback' ? 'Partial' : 'Recorded'}</span>
-						<button
-							type="button"
-							class="inspector-toggle"
-							aria-expanded={inspectorOpen}
-							aria-controls="timeline-inspector-body"
-							aria-label={inspectorOpen ? 'Collapse event detail' : 'Expand event detail'}
-							onclick={() => inspectorOpen = !inspectorOpen}
-						><span aria-hidden="true">⌃</span></button>
-					</div>
-				</div>
-				{#if inspectedEvent && inspected}
-					<div class="inspector-tabs" role="tablist" aria-label="Event inspector sections">
-						{#each inspected.tabs as tab}
-							<button
-								type="button"
-								role="tab"
-								id={`inspector-tab-${tab}`}
-								aria-selected={activeInspectorTab === tab}
-								aria-controls={`inspector-panel-${tab}`}
-								tabindex={activeInspectorTab === tab ? 0 : -1}
-								class:active={activeInspectorTab === tab}
-								onclick={() => selectInspectorTab(tab)}
-							>{tab}</button>
-						{/each}
-					</div>
-				{/if}
-				<div id="timeline-inspector-body" class="inspector-body">
-					{#if inspectedEvent && inspected}
-						<div class="inspector-content">
-							{#if activeInspectorTab === 'summary'}
-								<div id="inspector-panel-summary" role="tabpanel" aria-labelledby="inspector-tab-summary">
-									<details class="inspect-block" open>
-										<summary>Metadata</summary>
-										<dl>
-											<div><dt>Kind</dt><dd><span class={`event-kind ${inspectedEvent.category} ${inspected.kindLabel.toLowerCase()}`}>{inspected.kindLabel}</span></dd></div>
-											<div><dt>Title</dt><dd>{inspectedEvent.title}</dd></div>
-											<div><dt>Hierarchy</dt><dd>{inspected.hierarchy}</dd></div>
-											<div><dt>Status</dt><dd class={`status-${inspectedEvent.status}`}><span></span>{statusLabel(inspectedEvent.status)}</dd></div>
-											<div><dt>Actor</dt><dd>{inspectedEvent.actorLabel}</dd></div>
-											{#if inspectedEvent.toolName}<div><dt>Tool</dt><dd>{inspectedEvent.toolName}</dd></div>{/if}
-										</dl>
-									</details>
-
-									{#if inspected.contentText}
-										<details class="inspect-block" open>
-											<summary>Content</summary>
-											<pre>{inspected.contentText}</pre>
-										</details>
-									{/if}
-
-									{#if inspected.payloadText}
-										<details class="inspect-block" open>
-											<summary>Payload</summary>
-											{@render structuredBlock(inspected.payloadTree, inspected.payloadText)}
-										</details>
-									{/if}
-
-									{#if inspected.resultText}
-										<details class="inspect-block" open>
-											<summary>{inspectedEvent.status === 'error' ? 'Result · error' : 'Result'}</summary>
-											{@render structuredBlock(inspected.resultTree, inspected.resultText)}
-										</details>
-									{/if}
-
-									<details class="inspect-block">
-										<summary>Timing</summary>
-										{@render timingBlock(inspected)}
-									</details>
-
-									{#if inspectedEvent.conversationIndex != null}
-										<button type="button" class="conversation-link" onclick={openInspectedConversation}>
-											Open in conversation <span aria-hidden="true">↗</span>
-										</button>
-									{/if}
-								</div>
-							{:else if activeInspectorTab === 'payload' && inspected.payloadText}
-								<div id="inspector-panel-payload" role="tabpanel" aria-labelledby="inspector-tab-payload">
-									{@render structuredBlock(inspected.payloadTree, inspected.payloadText)}
-									{#if inspectedEvent.files?.length}
-										<section class="inspect-files">
-											<h4>{inspectedEvent.inferred ? 'Recorded paths' : 'Files'}</h4>
-											<ul class="file-list">
-												{#each inspectedEvent.files as file}<li title={file}>{file}</li>{/each}
-											</ul>
-											{#if inspectedEvent.inferred}<p class="inference-note">From tool arguments; this does not prove the final filesystem state.</p>{/if}
-										</section>
-									{/if}
-								</div>
-							{:else if activeInspectorTab === 'result' && inspected.resultText}
-								<div id="inspector-panel-result" role="tabpanel" aria-labelledby="inspector-tab-result">
-									{@render structuredBlock(inspected.resultTree, inspected.resultText)}
-								</div>
-							{:else if activeInspectorTab === 'schema' && inspected.schema}
-								<div id="inspector-panel-schema" role="tabpanel" aria-labelledby="inspector-tab-schema">
-									<dl class="schema-meta">
-										<div><dt>Tool</dt><dd>{inspected.schema.name}</dd></div>
-									</dl>
-									<p class="schema-copy">{inspected.schema.description}</p>
-									<p class="inference-note">c9watch's short description of this tool, not a provider schema.</p>
-								</div>
-							{:else}
-								<div id="inspector-panel-timing" role="tabpanel" aria-labelledby="inspector-tab-timing">
-									{@render timingBlock(inspected)}
-								</div>
-							{/if}
-						</div>
-					{:else}
-						<div class="inspector-empty"><p class="state-msg">Select an event to inspect</p></div>
-					{/if}
-				</div>
-			</aside>
+			{#if !dockInspector}
+				<TimelineEventInspector
+					event={inspectedEvent}
+					model={inspected}
+					source={timeline?.source}
+					bind:tab={inspectorTab}
+					bind:open={inspectorOpen}
+					onOpenConversation={() => {
+						const index = inspectedEvent?.conversationIndex;
+						if (index != null) onOpenConversation?.(index);
+					}}
+				/>
+			{/if}
 		</div>
 	{/if}
 </div>
 
 <style>
 	.timeline-shell {
+		--timeline-inset: var(--space-xl);
+		--timeline-gutter-width: 220px;
 		--timeline-control-height: 26px;
+		--timeline-ruler-height: 32px;
+		--timeline-inspector-width: 240px;
 		--timeline-inspector-peek: 40px;
 		position: relative;
 		display: flex;
@@ -863,10 +736,10 @@
 
 	.timeline-toolbar {
 		display: flex;
-		align-items: center;
+		align-items: stretch;
 		justify-content: space-between;
 		gap: var(--space-md);
-		padding: var(--space-md) var(--space-lg);
+		padding: var(--space-sm) var(--timeline-inset);
 		border-bottom: 1px solid var(--border-default);
 		background: var(--bg-card);
 	}
@@ -886,7 +759,10 @@
 
 	.quick-filters button,
 	.speed-group button {
-		padding: 4px var(--space-sm);
+		display: flex;
+		align-items: center;
+		min-height: var(--timeline-control-height);
+		padding: 0 var(--space-sm);
 		border: 0;
 		background: transparent;
 		font-family: var(--font-pixel);
@@ -971,9 +847,10 @@
 		min-width: 0;
 		border: 0;
 		outline: 0;
-		padding: var(--space-sm) var(--space-md);
+		padding: 0 var(--space-md);
 		font-family: var(--font-mono);
 		font-size: 13px;
+		line-height: var(--timeline-control-height);
 		background: transparent;
 		color: var(--text-primary);
 	}
@@ -1004,8 +881,9 @@
 
 	.actor-filter select {
 		appearance: none;
+		height: 100%;
 		max-width: 160px;
-		padding: var(--space-sm) 28px var(--space-sm) var(--space-md);
+		padding: 0 28px 0 var(--space-md);
 		border: 1px solid var(--border-default);
 		outline: 0;
 		font-family: var(--font-mono);
@@ -1033,7 +911,7 @@
 		display: flex;
 		align-items: baseline;
 		gap: var(--space-md);
-		padding: var(--space-sm) var(--space-md);
+		padding: var(--space-sm) var(--timeline-inset);
 		cursor: pointer;
 		list-style: none;
 	}
@@ -1056,13 +934,17 @@
 		letter-spacing: 0.06em;
 	}
 	.coverage-notice details[open] summary em { color: var(--text-primary); }
-	.coverage-notice p { padding: 0 var(--space-md) var(--space-sm); max-width: 80ch; line-height: 1.5; }
+	.coverage-notice p { padding: 0 var(--timeline-inset) var(--space-sm); max-width: 80ch; line-height: 1.5; }
 
 	.timeline-workspace {
 		display: grid;
-		grid-template-columns: minmax(0, 1fr) clamp(240px, 20vw, 280px);
+		grid-template-columns: minmax(0, 1fr) var(--timeline-inspector-width);
 		min-height: 0;
 		flex: 1;
+	}
+
+	.timeline-shell.docked .timeline-workspace {
+		grid-template-columns: minmax(0, 1fr);
 	}
 
 	.timeline-main {
@@ -1075,7 +957,7 @@
 
 	.timeline-chart {
 		display: grid;
-		grid-template-columns: clamp(140px, 16%, 176px) minmax(0, 1fr);
+		grid-template-columns: var(--timeline-gutter-width) minmax(0, 1fr);
 		min-height: 0;
 		flex: 1;
 		overflow-y: auto;
@@ -1090,7 +972,7 @@
 
 	.ruler-label,
 	.time-ruler {
-		height: 32px;
+		height: var(--timeline-ruler-height);
 		border-bottom: 1px solid var(--border-default);
 	}
 
@@ -1098,7 +980,7 @@
 		display: flex;
 		align-items: center;
 		gap: var(--space-xs);
-		padding: 0 var(--space-md);
+		padding: 0 var(--space-lg);
 		font-family: var(--font-mono);
 		font-size: 11px;
 		color: var(--text-muted);
@@ -1120,7 +1002,7 @@
 		grid-template-columns: 2px minmax(0, 1fr) auto;
 		align-items: center;
 		gap: var(--space-sm);
-		padding: 0 var(--space-md);
+		padding: 0 var(--space-lg);
 		border-bottom: 1px solid var(--border-muted);
 		transition: background var(--transition-fast);
 	}
@@ -1129,23 +1011,24 @@
 	.track-label strong {
 		min-width: 0;
 		overflow: hidden;
-		font-family: var(--font-pixel);
-		font-size: 12px;
+		font-family: var(--font-mono);
+		font-size: 13px;
 		font-weight: 500;
-		line-height: 1.2;
-		color: var(--text-muted);
-		text-transform: uppercase;
-		letter-spacing: 0.1em;
+		line-height: 1.25;
+		letter-spacing: 0;
+		color: var(--text-secondary);
+		text-transform: none;
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
 	.track-label-short { display: none; }
 
 	.track-label small {
+		flex: 0 0 auto;
 		font-family: var(--font-mono);
 		font-size: 11px;
 		color: var(--text-muted);
-		opacity: 0.5;
+		opacity: 0.7;
 		font-variant-numeric: tabular-nums;
 	}
 
@@ -1175,7 +1058,7 @@
 
 	.timeline-surface {
 		position: relative;
-		min-height: calc(32px + var(--tracks-height));
+		min-height: calc(var(--timeline-ruler-height) + var(--tracks-height));
 		cursor: ew-resize;
 		user-select: none;
 		touch-action: none;
@@ -1203,6 +1086,7 @@
 
 	.timeline-track {
 		position: relative;
+		overflow: hidden;
 		border-bottom: 1px solid var(--border-muted);
 		background: var(--bg-base);
 	}
@@ -1214,9 +1098,8 @@
 		display: flex;
 		align-items: center;
 		gap: 6px;
-		height: 18px;
-		min-width: 18px;
-		padding: 0 8px 0 8px;
+		min-width: 22px;
+		padding: 0 8px 0 10px;
 		overflow: hidden;
 		border: 1px solid transparent;
 		background: var(--bg-card);
@@ -1318,9 +1201,9 @@
 
 	.playback-bar {
 		display: flex;
-		align-items: center;
+		align-items: stretch;
 		gap: var(--space-md);
-		padding: var(--space-sm) var(--space-lg);
+		padding: var(--space-sm) var(--timeline-inset);
 		border-top: 1px solid var(--border-default);
 		background: var(--bg-card);
 	}
@@ -1328,8 +1211,8 @@
 	.play-button {
 		display: grid;
 		place-items: center;
-		width: 26px;
-		height: 26px;
+		width: var(--timeline-control-height);
+		min-height: var(--timeline-control-height);
 		flex: 0 0 auto;
 		border: 1px solid var(--border-default);
 		color: var(--text-muted);
@@ -1343,13 +1226,15 @@
 		border-color: var(--text-muted);
 	}
 	.playback-time {
+		display: flex;
+		align-items: center;
 		flex: 0 0 auto;
 		font-family: var(--font-mono);
 		font-size: 11px;
 		color: var(--text-muted);
 		font-variant-numeric: tabular-nums;
 	}
-	.scrubber { display: flex; align-items: center; flex: 1; min-width: 0; min-height: 26px; }
+	.scrubber { display: flex; align-items: center; flex: 1; min-width: 0; }
 	.scrubber input {
 		width: 100%;
 		height: 8px;
@@ -1385,7 +1270,7 @@
 		border-radius: 0;
 		cursor: pointer;
 	}
-	.live-button { display: flex; align-items: center; gap: var(--space-sm); }
+	.live-button { display: flex; align-items: center; gap: var(--space-sm); min-height: var(--timeline-control-height); padding: 0 8px; }
 	.live-button > span:first-child { flex: 0 0 auto; width: 6px; height: 6px; background: var(--text-muted); }
 	.live-button.active { color: var(--status-working); border-color: var(--status-working); }
 	.live-button.active > span:first-child {
@@ -1393,180 +1278,6 @@
 		box-shadow: 0 0 4px var(--status-working-glow);
 	}
 	.live-label-short { display: none; }
-
-	.event-inspector {
-		display: flex;
-		flex-direction: column;
-		min-width: 0;
-		min-height: 0;
-		border-left: 1px solid var(--border-default);
-		background: var(--bg-card);
-	}
-
-	.inspector-heading {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: var(--space-sm);
-		min-height: 36px;
-		padding: var(--space-sm) var(--space-lg);
-		border-bottom: 1px solid var(--border-default);
-		color: var(--text-primary);
-	}
-
-	.inspector-title,
-	.inspector-actions { display: flex; align-items: center; gap: var(--space-sm); min-width: 0; }
-	.inspector-title h2 {
-		min-width: 0;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-		font-family: var(--font-mono);
-		font-size: 13px;
-		font-weight: 500;
-		letter-spacing: 0;
-		color: var(--text-primary);
-		text-transform: none;
-	}
-	.inspector-title h2.is-chrome {
-		font-family: var(--font-pixel);
-		font-size: 12px;
-		letter-spacing: 0.1em;
-		text-transform: uppercase;
-	}
-	.inspector-icon { color: var(--text-primary); }
-	.source-badge {
-		padding: 2px 6px;
-		border: 1px solid var(--border-default);
-		background: var(--bg-elevated);
-		font-family: var(--font-mono);
-		font-size: 11px;
-		font-weight: 500;
-		line-height: 1.2;
-		letter-spacing: 0.1em;
-		color: var(--text-muted);
-		text-transform: uppercase;
-		white-space: nowrap;
-	}
-	.inspector-toggle { display: none; place-items: center; width: var(--timeline-inspector-peek); height: var(--timeline-inspector-peek); color: var(--text-secondary); }
-	.inspector-toggle span { transition: transform var(--transition-normal); }
-	.event-inspector.open .inspector-toggle span { transform: rotate(180deg); }
-	.inspector-body { min-height: 0; flex: 1; overflow-y: auto; }
-	.inspector-tabs {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 0;
-		padding: 0 var(--space-lg);
-		border-bottom: 1px solid var(--border-default);
-	}
-	.inspector-tabs button {
-		height: 32px;
-		padding: 0 var(--space-md);
-		border: 0;
-		border-bottom: 2px solid transparent;
-		background: transparent;
-		font-family: var(--font-pixel);
-		font-size: 10px;
-		letter-spacing: 0.08em;
-		text-transform: uppercase;
-		color: var(--text-muted);
-		transition: color 80ms ease-out, border-bottom-color 80ms ease-out;
-	}
-	.inspector-tabs button:hover { color: var(--text-secondary); }
-	.inspector-tabs button.active {
-		color: var(--text-primary);
-		border-bottom-color: var(--text-primary);
-	}
-	.inspector-content { padding: var(--space-lg); }
-	.event-kind {
-		display: inline-block;
-		padding: 2px 6px;
-		border: 1px solid color-mix(in srgb, currentColor 40%, transparent);
-		background: color-mix(in srgb, currentColor 12%, transparent);
-		font-family: var(--font-pixel);
-		font-size: 10px;
-		font-weight: 500;
-		color: var(--text-muted);
-		text-transform: uppercase;
-		letter-spacing: 0.1em;
-		white-space: nowrap;
-	}
-	.event-kind.command,
-	.event-kind.tool { color: var(--status-input); }
-	.event-kind.file { color: var(--accent-blue); }
-	.event-kind.agent { color: var(--status-working); }
-	.event-kind.attention,
-	.event-kind.error,
-	.event-kind.attn { color: var(--accent-red); }
-	.event-kind.conversation,
-	.event-kind.user { color: var(--text-primary); }
-	.event-kind.assistant { color: var(--status-working); }
-	.inspector-content dl { display: flex; flex-direction: column; gap: var(--space-md); }
-	.inspector-content dl div { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: var(--space-sm); }
-	.inspector-content dt,
-	.inspect-block summary,
-	.inspect-files h4 {
-		font-family: var(--font-pixel);
-		font-size: 10px;
-		color: var(--text-muted);
-		text-transform: uppercase;
-		letter-spacing: 0.08em;
-	}
-	.inspector-content dd { min-width: 0; margin: 0; font-family: var(--font-mono); font-size: 12px; color: var(--text-secondary); overflow-wrap: anywhere; }
-	.inspector-content dd[class^='status-'] { display: flex; align-items: center; gap: 6px; }
-	.inspector-content dd[class^='status-'] span { width: 6px; height: 6px; background: currentColor; }
-	.inspector-content dd.status-success { color: var(--status-input); }
-	.inspector-content dd.status-running { color: var(--status-working); }
-	.inspector-content dd.status-error { color: var(--accent-red); }
-	.inspector-content dd.status-attention { color: var(--status-permission); }
-	.inspect-block { margin-top: var(--space-lg); }
-	.inspect-block:first-child { margin-top: 0; }
-	.inspect-block summary { cursor: pointer; min-height: 32px; display: flex; align-items: center; list-style: none; }
-	.inspect-block summary::-webkit-details-marker { display: none; }
-	.inspect-block summary::before {
-		content: '›';
-		margin-right: var(--space-sm);
-		color: var(--text-muted);
-	}
-	.inspect-block[open] > summary::before { content: '▾'; }
-	.inspect-block pre,
-	.json-tree {
-		max-height: 240px;
-		overflow: auto;
-		padding: var(--space-md);
-		border: 1px solid var(--border-default);
-		background: var(--bg-base);
-		font-family: var(--font-mono);
-		font-size: 11px;
-		line-height: 1.5;
-		color: var(--text-secondary);
-	}
-	.inspect-block pre {
-		white-space: pre-wrap;
-		word-break: break-word;
-	}
-	.json-row { display: grid; grid-template-columns: minmax(72px, max-content) minmax(0, 1fr); gap: var(--space-sm); align-items: start; }
-	.json-key { color: var(--text-muted); overflow-wrap: anywhere; }
-	.json-key::after { content: ':'; color: var(--text-muted); }
-	.json-string,
-	.json-number,
-	.json-boolean,
-	.json-null,
-	.json-empty { min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
-	.json-string { color: var(--text-secondary); }
-	.json-number { color: var(--text-primary); }
-	.json-boolean { color: var(--text-primary); }
-	.json-null,
-	.json-empty { color: var(--text-muted); }
-	.inspect-files { margin-top: var(--space-lg); }
-	.inspect-files h4 { margin-bottom: var(--space-sm); }
-	.schema-meta { margin-bottom: var(--space-lg); }
-	.schema-copy { font-family: var(--font-mono); font-size: 12px; line-height: 1.55; color: var(--text-secondary); }
-	.file-list { display: flex; flex-direction: column; gap: 4px; list-style: none; }
-	.file-list li { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: 12px; color: var(--text-secondary); }
-	.inference-note { margin-top: var(--space-sm); font-family: var(--font-mono); font-size: 10px; line-height: 1.45; color: var(--text-muted); }
-	.conversation-link { width: 100%; margin-top: var(--space-xl); display: flex; align-items: center; justify-content: space-between; }
-	.inspector-empty { display: grid; place-items: center; min-height: 220px; padding: var(--space-xl); text-align: center; }
 
 	.no-filter-results {
 		position: absolute;
@@ -1623,15 +1334,16 @@
 		.quick-filters { align-self: flex-start; }
 		.timeline-search-group { width: 100%; }
 		.search-field { flex: 1; width: auto; }
-		.timeline-workspace { grid-template-columns: minmax(0, 1fr) clamp(232px, 27vw, 260px); }
+		.timeline-workspace { grid-template-columns: minmax(0, 1fr) var(--timeline-inspector-width); }
+		.timeline-shell.docked .timeline-workspace { grid-template-columns: minmax(0, 1fr); }
 	}
 
-	@media (max-width: 760px) {
+	@media (max-width: 768px) {
 		.timeline-shell {
 			--timeline-control-height: 44px;
 			--timeline-inspector-peek: 44px;
 		}
-		.timeline-toolbar { gap: var(--space-sm); padding: var(--space-sm); }
+		.timeline-toolbar { gap: var(--space-sm); padding: var(--space-sm) var(--space-md); }
 		.timeline-search-group { order: 1; align-items: stretch; }
 		.search-field { min-height: var(--timeline-control-height); }
 		.desktop-actor-filter { display: none; }
@@ -1661,42 +1373,23 @@
 		.mobile-actor-filter select { width: 100%; max-width: none; background: var(--bg-elevated); }
 		.coverage-notice summary { min-height: var(--timeline-control-height); padding: 0 var(--space-md); }
 		.coverage-notice p { padding-inline: var(--space-md); }
-		.timeline-workspace { position: relative; grid-template-columns: minmax(0, 1fr); overflow: hidden; }
-		.timeline-main { min-height: 0; padding-bottom: var(--timeline-inspector-peek); }
-		.timeline-chart { grid-template-columns: 104px minmax(0, 1fr); }
+		.timeline-shell:not(.docked) .timeline-workspace { position: relative; grid-template-columns: minmax(0, 1fr); overflow: hidden; }
+		.timeline-shell:not(.docked) .timeline-main { min-height: 0; padding-bottom: var(--timeline-inspector-peek); }
+		.timeline-chart { grid-template-columns: 120px minmax(0, 1fr); }
 		.track-label { padding: 0 var(--space-sm); grid-template-columns: 2px minmax(0, 1fr) auto; }
 		.track-label-full { display: none; }
 		.track-label-short { display: inline; }
-		.playback-bar { min-height: 52px; padding: 0 var(--space-sm); gap: var(--space-sm); }
+		.playback-bar { min-height: 52px; padding: 0 var(--space-md); gap: var(--space-sm); }
 		.play-button { width: 44px; height: 44px; }
 		.speed-group button { min-height: 44px; padding: 0 var(--space-sm); }
 		.playback-time { display: none; }
 		.scrubber { min-height: 44px; }
 		.live-button { min-height: 44px; padding: 0 var(--space-sm); }
 		.no-filter-results button { min-height: 44px; }
-		.event-inspector {
-			position: absolute;
-			z-index: 12;
-			left: 0;
-			right: 0;
-			bottom: 0;
-			max-height: min(58vh, 460px);
-			border-top: 1px solid var(--border-default);
-			border-left: 0;
-			transform: translateY(calc(100% - var(--timeline-inspector-peek)));
-			transition: transform var(--transition-normal);
-		}
-		.event-inspector.open { transform: translateY(0); }
-		.inspector-heading { min-height: var(--timeline-inspector-peek); padding-left: var(--space-md); padding-right: 0; background: var(--bg-elevated); }
-		.inspector-toggle { display: grid; flex: 0 0 auto; }
-		.inspector-tabs { padding-inline: var(--space-md); overflow-x: auto; flex-wrap: nowrap; }
-		.inspector-tabs button { height: 44px; }
-		.inspect-block summary { min-height: 44px; }
-		.inspector-body { max-height: calc(min(58vh, 460px) - var(--timeline-inspector-peek) - 44px); padding-bottom: env(safe-area-inset-bottom); }
 	}
 
 	@media (max-width: 480px) {
-		.timeline-chart { grid-template-columns: 88px minmax(0, 1fr); }
+		.timeline-chart { grid-template-columns: 100px minmax(0, 1fr); }
 		.track-label { grid-template-columns: 2px minmax(0, 1fr); }
 		.track-label > small { display: none; }
 		.track-label strong { font-size: 10px; }
@@ -1706,21 +1399,16 @@
 		.live-label-full { display: none; }
 		.live-label-short { display: inline; }
 		.playback-bar { gap: 6px; }
-		.inspector-content { padding: var(--space-md); }
 	}
 
 	@media (pointer: coarse) {
 		.play-button,
 		.speed-group button,
 		.live-button,
-		.mobile-filter-toggle,
-		.inspector-toggle,
-		.inspector-tabs button { min-height: 44px; }
+		.mobile-filter-toggle { min-height: 44px; }
 	}
 
 	@media (prefers-reduced-motion: reduce) {
-		.event-inspector,
-		.inspector-toggle span,
 		.event-clip,
 		.quick-filters button,
 		.skeleton-track span,
