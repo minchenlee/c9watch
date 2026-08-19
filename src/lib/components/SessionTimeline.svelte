@@ -302,6 +302,10 @@
 	}
 
 	function toggleCategory(category: TimelineCategory) {
+		if (selectedCategories.length === TIMELINE_CATEGORIES.length) {
+			selectedCategories = [category];
+			return;
+		}
 		if (selectedCategories.includes(category)) {
 			if (selectedCategories.length === 1) return;
 			selectedCategories = selectedCategories.filter((item) => item !== category);
@@ -353,11 +357,7 @@
 
 	function selectEvent(event: TimelineEvent) {
 		selectedEventId = event.id;
-		setPlayheadFromX(xForTimestamp(event.timestamp, scale));
-		followLive = false;
 		inspectorOpen = true;
-		stopPlayback();
-		scheduleTimelineReveal(xForTimestamp(event.timestamp, scale));
 	}
 
 	function stopPlayback() {

@@ -92,7 +92,7 @@
 	let highlightReady = $state(false);
 	let highlightAnimating = $state(false);
 	let highlightTimer = 0;
-	let dockInspector = $state(typeof window !== 'undefined' && window.matchMedia('(min-width: 769px)').matches);
+	let isDesktopLayout = $state(typeof window !== 'undefined' && window.matchMedia('(min-width: 769px)').matches);
 	let inspectorTab = $state<InspectorTabId>('summary');
 	let inspectorOpen = $state(false);
 	let inspectEvent = $state<TimelineEvent | null>(null);
@@ -101,13 +101,23 @@
 	let overlayLayout = $state<HTMLDivElement>();
 	const SIDE_STORAGE_KEY = 'c9watch.overlaySideWidth';
 	const SIDE_MIN = 240;
+	const SIDE_MIN_NARROW = 160;
 	const SIDE_MAX = 560;
 	const SIDE_DEFAULT = 320;
 
-	function clampSideWidth(value: number): number {
+	function sideWidthBounds(): { min: number; max: number } {
 		const layoutWidth = overlayLayout?.clientWidth ?? 0;
-		const max = layoutWidth > 0 ? Math.min(SIDE_MAX, Math.max(SIDE_MIN, Math.floor(layoutWidth * 0.45))) : SIDE_MAX;
-		return Math.round(Math.min(max, Math.max(SIDE_MIN, value)));
+		if (layoutWidth <= 0) {
+			return { min: SIDE_MIN, max: SIDE_MAX };
+		}
+		const min = layoutWidth <= 768 ? SIDE_MIN_NARROW : SIDE_MIN;
+		const max = Math.min(SIDE_MAX, Math.floor(layoutWidth * 0.45));
+		return { min: Math.min(min, max), max };
+	}
+
+	function clampSideWidth(value: number): number {
+		const { min, max } = sideWidthBounds();
+		return Math.round(Math.min(max, Math.max(min, value)));
 	}
 
 	function readSideWidth(): number {
@@ -171,10 +181,10 @@
 			persistSideWidth(sideWidth - 16);
 		} else if (event.key === 'Home') {
 			event.preventDefault();
-			persistSideWidth(SIDE_MIN);
+			persistSideWidth(sideWidthBounds().min);
 		} else if (event.key === 'End') {
 			event.preventDefault();
-			persistSideWidth(SIDE_MAX);
+			persistSideWidth(sideWidthBounds().max);
 		}
 	}
 	// Only stagger the first batch of messages when the overlay mounts;
@@ -193,6 +203,18 @@
 			inspectSource = undefined;
 			tick().then(() => moveViewHighlight(false));
 		}
+	});
+
+	$effect(() => {
+		const el = overlayLayout;
+		if (!el) return;
+		const reclamp = () => {
+			sideWidth = clampSideWidth(sideWidth);
+		};
+		reclamp();
+		const ro = new ResizeObserver(reclamp);
+		ro.observe(el);
+		return () => ro.disconnect();
 	});
 
 	function selectView(next: PreviewView) {
@@ -311,11 +333,11 @@
 		setTimeout(() => { initialStaggerDone = true; }, 600);
 
 		const dockQuery = window.matchMedia('(min-width: 769px)');
-		const syncDockInspector = () => {
-			dockInspector = dockQuery.matches;
+		const syncDesktopLayout = () => {
+			isDesktopLayout = dockQuery.matches;
 		};
-		syncDockInspector();
-		dockQuery.addEventListener('change', syncDockInspector);
+		syncDesktopLayout();
+		dockQuery.addEventListener('change', syncDesktopLayout);
 
 		const handleKeydown = (e: KeyboardEvent) => {
 			if (e.key === 'Escape') {
@@ -326,7 +348,7 @@
 		};
 		window.addEventListener('keydown', handleKeydown);
 		return () => {
-			dockQuery.removeEventListener('change', syncDockInspector);
+			dockQuery.removeEventListener('change', syncDesktopLayout);
 			window.removeEventListener('keydown', handleKeydown);
 		};
 	});
@@ -421,6 +443,7 @@
 		}
 	);
 	let previewedSubagent = $derived(previewState.selection);
+	let dockInspector = $derived(isDesktopLayout || (viewMode === 'timeline' && !previewedSubagent));
 	let previewTranscript = $derived(previewState.transcript);
 	let previewLoading = $derived(previewState.loading);
 	let previewError = $derived(previewState.error);
@@ -889,9 +912,6 @@
 				class="side-resizer"
 				class:dragging={sideDragging}
 				aria-label="Resize side panel"
-				aria-valuemin={SIDE_MIN}
-				aria-valuemax={SIDE_MAX}
-				aria-valuenow={sideWidth}
 				title="Drag to resize. Double-click to reset."
 				onpointerdown={onSidePointerDown}
 				onpointermove={onSidePointerMove}
@@ -1891,10 +1911,6 @@
 			width: 100%;
 			justify-content: flex-end;
 		}
-
-		.header-view-switcher .view-count {
-			display: none;
-		}
 	}
 
 	/* ── Mobile Responsive ─────────────────────────────────────── */
@@ -1909,18 +1925,30 @@
 			max-height: 100vh;
 		}
 
-		/* Hide the desktop right column on mobile */
+		/* Hide the desktop right column on mobile (conversation uses nav FAB) */
 		.right-column.nav-desktop {
 			display: none;
 		}
 
 		.side-resizer { display: none; }
 
+		.overlay-layout.timeline-mode .right-column.nav-desktop {
+			display: flex;
+		}
+
+		.overlay-layout.timeline-mode .side-resizer {
+			display: block;
+		}
+
 		.overlay-card {
 			width: 100%;
 			border: none;
 			box-shadow: none;
 			transition: none;
+		}
+
+		.overlay-layout.timeline-mode .overlay-card {
+			width: calc(100% - var(--overlay-side-width, 320px));
 		}
 
 		.overlay-header {

@@ -25,6 +25,85 @@
 	let showThinking = $state(true);
 	let navSheetOpen = $state(false);
 	let copied = $state(false);
+	let overlayLayout = $state<HTMLDivElement>();
+	const SIDE_STORAGE_KEY = 'c9watch.overlaySideWidth';
+	const SIDE_MIN = 240;
+	const SIDE_MAX = 560;
+	const SIDE_DEFAULT = 320;
+
+	function clampSideWidth(value: number): number {
+		const layoutWidth = overlayLayout?.clientWidth ?? 0;
+		const max = layoutWidth > 0 ? Math.min(SIDE_MAX, Math.max(SIDE_MIN, Math.floor(layoutWidth * 0.45))) : SIDE_MAX;
+		return Math.round(Math.min(max, Math.max(SIDE_MIN, value)));
+	}
+
+	function readSideWidth(): number {
+		try {
+			const raw = Number(localStorage.getItem(SIDE_STORAGE_KEY));
+			if (Number.isFinite(raw) && raw > 0) return clampSideWidth(raw);
+		} catch {
+			/* localStorage may be unavailable */
+		}
+		return SIDE_DEFAULT;
+	}
+
+	let sideWidth = $state(typeof window !== 'undefined' ? readSideWidth() : SIDE_DEFAULT);
+	let sideDragging = $state(false);
+	let sideDrag = { x: 0, width: SIDE_DEFAULT };
+
+	function persistSideWidth(width: number) {
+		sideWidth = clampSideWidth(width);
+		try {
+			localStorage.setItem(SIDE_STORAGE_KEY, String(sideWidth));
+		} catch {
+			/* ignore quota / private mode */
+		}
+	}
+
+	function onSidePointerDown(event: PointerEvent) {
+		if (event.button !== 0) return;
+		event.preventDefault();
+		event.stopPropagation();
+		sideDragging = true;
+		sideDrag = { x: event.clientX, width: sideWidth };
+		(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+	}
+
+	function onSidePointerMove(event: PointerEvent) {
+		if (!sideDragging) return;
+		sideWidth = clampSideWidth(sideDrag.width + (sideDrag.x - event.clientX));
+	}
+
+	function onSidePointerUp(event: PointerEvent) {
+		if (!sideDragging) return;
+		sideDragging = false;
+		persistSideWidth(sideWidth);
+		try {
+			(event.currentTarget as HTMLElement).releasePointerCapture(event.pointerId);
+		} catch {
+			/* already released */
+		}
+	}
+
+	function onSideDblClick() {
+		persistSideWidth(SIDE_DEFAULT);
+	}
+
+	function onSideKeydown(event: KeyboardEvent) {
+		if (event.key === 'ArrowLeft') {
+			event.preventDefault();
+			persistSideWidth(sideWidth + 16);
+		} else if (event.key === 'ArrowRight') {
+			event.preventDefault();
+			persistSideWidth(sideWidth - 16);
+		} else if (event.key === 'Home') {
+			event.preventDefault();
+			persistSideWidth(SIDE_MIN);
+		} else if (event.key === 'End') {
+			event.preventDefault();
+			persistSideWidth(SIDE_MAX);
+		}
+	}
 
 	const sw = createSlidingWindow();
 
@@ -155,7 +234,12 @@
 	tabindex="-1"
 	transition:fade={{ duration: 200 }}
 >
-	<div class="overlay-layout">
+	<div
+		class="overlay-layout"
+		class:side-dragging={sideDragging}
+		bind:this={overlayLayout}
+		style={`--overlay-side-width: ${sideWidth}px`}
+	>
 		<div class="overlay-card">
 			<!-- Header -->
 			<header class="overlay-header" data-tauri-drag-region>
@@ -270,6 +354,19 @@
 
 		<!-- Desktop: sidebar nav -->
 		<div class="nav-map-side nav-desktop" in:scale={{ start: 0.95, duration: 300, easing: quintOut }}>
+			<button
+				type="button"
+				class="side-resizer"
+				class:dragging={sideDragging}
+				aria-label="Resize side panel"
+				title="Drag to resize. Double-click to reset."
+				onpointerdown={onSidePointerDown}
+				onpointermove={onSidePointerMove}
+				onpointerup={onSidePointerUp}
+				onpointercancel={onSidePointerUp}
+				ondblclick={onSideDblClick}
+				onkeydown={onSideKeydown}
+			></button>
 			<MessageNavMap {conversation} scrollContainer={messagesContainer} bind:showTools bind:showThinking {onExpandToIndex} embedded />
 		</div>
 
@@ -311,7 +408,9 @@
 
 	.overlay-card {
 		position: relative;
-		flex: 1; /* Take up remaining space */
+		z-index: 2;
+		flex: 1;
+		min-width: 0;
 		height: 100%;
 		background: var(--bg-card);
 		border: 0;
@@ -321,9 +420,17 @@
 		pointer-events: auto; /* Enable clicks on the card */
 	}
 
+	.overlay-layout.side-dragging,
+	.overlay-layout.side-dragging * {
+		cursor: col-resize !important;
+		user-select: none !important;
+	}
+
 	.nav-map-side.nav-desktop {
+		position: relative;
+		z-index: 3;
 		flex-shrink: 0;
-		width: 240px;
+		width: var(--overlay-side-width, 320px);
 		height: 100%;
 		display: flex;
 		flex-direction: column;
@@ -331,6 +438,33 @@
 		border: 0;
 		border-left: 1px solid var(--border-default);
 		pointer-events: auto;
+	}
+
+	.side-resizer {
+		position: absolute;
+		top: 0;
+		bottom: 0;
+		left: -3px;
+		z-index: 4;
+		width: 7px;
+		padding: 0;
+		border: 0;
+		background: transparent;
+		cursor: col-resize;
+	}
+	.side-resizer::before {
+		content: '';
+		position: absolute;
+		top: 0;
+		bottom: 0;
+		left: 3px;
+		width: 1px;
+		background: transparent;
+	}
+	.side-resizer:hover::before,
+	.side-resizer:focus-visible::before,
+	.side-resizer.dragging::before {
+		background: var(--text-primary);
 	}
 
 	/* Mobile bottom sheet elements — hidden on desktop */
@@ -587,6 +721,8 @@
 		.nav-map-side.nav-desktop {
 			display: none;
 		}
+
+		.side-resizer { display: none; }
 
 		.overlay-card {
 			border: none;

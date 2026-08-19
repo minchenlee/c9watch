@@ -29,14 +29,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Timeline chrome now uses the same Vercel Noir widgets as History,
   Cost, Navigation, and Debug Console: pixel filter groups, mono search,
   underline inspector tabs, nav-style clips with a 2px category bar,
-  and console-density playback. Overlay header, toolbar, tracks, and
-  inspector share one 24px inset. Track labels use a 220px gutter,
-  sized to the longest row name. The overlay right column (Navigation /
-  Event inspector) defaults to 320px and drags to resize (persisted).
+  and console-density playback. Overlay toolbar and playback use a 24px
+  inset (`--space-xl`); track labels use 16px (`--space-lg`) in a 220px
+  gutter, sized to the longest row name. The overlay right column
+  (Navigation / Event inspector) defaults to 320px, is user-resizable
+  (persisted), and is shared by Navigation and the Timeline inspector.
   Inspector heading matches Navigation when docked.
 - Session and history preview overlays fill the window. Chat sits
-  flush against Navigation with a 1px divider. Timeline inspector
-  occupies that same 240px right column. The tab highlight slides,
+  flush against Navigation with a 1px divider. The tab highlight slides,
   conversation tools fold, and the Timeline tab shows event or error
   counts.
 - Tool errors stay on the originating clip (with conversationIndex) instead
