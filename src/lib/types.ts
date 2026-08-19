@@ -160,6 +160,8 @@ export interface TimelineEvent {
   toolName?: string;
   callId?: string;
   command?: string;
+  /** Tool output. Kept separate from `detail`, which holds the recorded input/payload. */
+  result?: string;
   files?: string[];
   conversationIndex?: number;
   /** True when a field comes from recorded tool arguments, not observed filesystem state. */

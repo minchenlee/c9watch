@@ -56,6 +56,8 @@ pub struct TimelineEvent {
     pub call_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -147,6 +149,7 @@ impl TimelineBuilder {
             tool_name: None,
             call_id: None,
             command: None,
+            result: None,
             files: Vec::new(),
             conversation_index,
             inferred: false,
@@ -186,6 +189,7 @@ impl TimelineBuilder {
             tool_name: Some(spec.name.to_string()),
             call_id: Some(spec.call_id.to_string()),
             command,
+            result: None,
             files,
             conversation_index: spec.conversation_index,
             inferred: category == TimelineCategory::File,
@@ -197,7 +201,7 @@ impl TimelineBuilder {
         let Some(index) = self.tool_indices.get(call_id).copied() else {
             return;
         };
-        let detail = truncate(&value_text(output), MAX_DETAIL_CHARS);
+        let output_text = truncate(&value_text(output), MAX_DETAIL_CHARS);
         let event = &mut self.events[index];
         event.end_timestamp = Some(timestamp.to_string());
         event.status = if is_error {
@@ -205,8 +209,8 @@ impl TimelineBuilder {
         } else {
             TimelineStatus::Success
         };
-        if !detail.trim().is_empty() {
-            event.detail = detail.clone();
+        if !output_text.trim().is_empty() {
+            event.result = Some(output_text.clone());
         }
 
         if is_error {
@@ -224,13 +228,14 @@ impl TimelineBuilder {
                 category: TimelineCategory::Attention,
                 event_type: "tool_error".to_string(),
                 title: format!("{} failed", compact_tool_name(&tool_name)),
-                detail,
+                detail: output_text.clone(),
                 actor_id,
                 actor_label,
                 status: TimelineStatus::Error,
                 tool_name: Some(tool_name),
                 call_id: Some(call_id.to_string()),
                 command: None,
+                result: Some(output_text),
                 files: Vec::new(),
                 conversation_index: None,
                 inferred: false,
@@ -271,6 +276,7 @@ impl TimelineBuilder {
             tool_name: None,
             call_id: None,
             command: None,
+            result: None,
             files: Vec::new(),
             conversation_index: None,
             inferred: false,
@@ -903,6 +909,8 @@ mod tests {
             .unwrap();
         assert_eq!(command.category, TimelineCategory::Command);
         assert_eq!(command.command.as_deref(), Some("cargo test"));
+        assert!(command.detail.contains("cargo test"));
+        assert_eq!(command.result.as_deref(), Some("ok"));
         assert_eq!(command.status, TimelineStatus::Success);
         assert_eq!(
             command.end_timestamp.as_deref(),
@@ -918,6 +926,8 @@ mod tests {
             })
             .unwrap();
         assert_eq!(file.files, vec!["src/session/timeline.rs"]);
+        assert!(file.detail.contains("src/session/timeline.rs"));
+        assert_eq!(file.result.as_deref(), Some("permission denied"));
         assert_eq!(file.status, TimelineStatus::Error);
         assert!(timeline
             .events
@@ -943,6 +953,7 @@ mod tests {
             .iter()
             .any(|event| event.category == TimelineCategory::Command
                 && event.command.as_deref() == Some("rg --files")
+                && event.result.as_deref() == Some("README.md")
                 && event.status == TimelineStatus::Success));
         assert!(timeline
             .events

@@ -4,15 +4,20 @@
 	import type { SubagentInfo } from '$lib/stores/subagents';
 	import { SessionStatus } from '$lib/types';
 	import { getSessionTimeline } from '$lib/api';
+	import { formatDurationMs } from '$lib/time-utils';
 	import {
 		TIMELINE_CATEGORIES,
 		TIMELINE_TRACKS,
 		buildTimelineScale,
 		formatTimelineTime,
+		inspectTimelineEvent,
 		layoutTimelineTracks,
 		timelineFromConversation,
 		xForTimestamp,
-		timestampAtX
+		timestampAtX,
+		type InspectorTabId,
+		type JsonRow,
+		type TimelineInspectorModel
 	} from '$lib/timeline';
 
 	interface Props {
@@ -48,6 +53,7 @@
 	let playbackSpeed = $state(4);
 	let filterPanelOpen = $state(false);
 	let inspectorOpen = $state(false);
+	let inspectorTab = $state<InspectorTabId>('summary');
 	let timelineScroll = $state<HTMLDivElement>();
 	let canScrollLeft = $state(false);
 	let canScrollRight = $state(false);
@@ -178,6 +184,17 @@
 			if (xForTimestamp(events[index].timestamp, scale) <= playheadX + 1) return events[index];
 		}
 		return events[0] ?? null;
+	});
+	let inspected = $derived(inspectedEvent ? inspectTimelineEvent(inspectedEvent, timeline?.source) : null);
+	let activeInspectorTab = $derived.by((): InspectorTabId => {
+		if (!inspected) return 'summary';
+		return inspected.tabs.includes(inspectorTab) ? inspectorTab : 'summary';
+	});
+
+	$effect(() => {
+		const id = inspectedEvent?.id;
+		void id;
+		inspectorTab = 'summary';
 	});
 
 	$effect(() => {
@@ -335,6 +352,14 @@
 		if (index != null) onOpenConversation?.(index);
 	}
 
+	function selectInspectorTab(tab: InspectorTabId) {
+		inspectorTab = tab;
+	}
+
+	function inspectorHeading(event: TimelineEvent, kindLabel: string): string {
+		return `${kindLabel} · ${event.sequence + 1}`;
+	}
+
 	onDestroy(() => {
 		requestVersion += 1;
 		stopPlayback();
@@ -342,6 +367,29 @@
 </script>
 
 <svelte:window onkeydown={handleTimelineKeydown} />
+
+{#snippet structuredBlock(tree: JsonRow[] | null, text: string)}
+	{#if tree}
+		<div class="json-tree">
+			{#each tree as row}
+				<div class="json-row" style="padding-left: {row.depth * 12}px">
+					{#if row.key}<span class="json-key">{row.key}</span>{/if}
+					<span class={`json-${row.kind}`}>{row.value}</span>
+				</div>
+			{/each}
+		</div>
+	{:else}
+		<pre>{text}</pre>
+	{/if}
+{/snippet}
+
+{#snippet timingBlock(model: TimelineInspectorModel)}
+	<dl>
+		<div><dt>Started</dt><dd>{model.startedLabel}</dd></div>
+		<div><dt>Duration</dt><dd>{model.durationMs != null ? formatDurationMs(model.durationMs) : inspectedEvent?.status === 'running' ? 'In progress' : '—'}</dd></div>
+		<div><dt>Source</dt><dd>{model.timingSource}</dd></div>
+	</dl>
+{/snippet}
 
 <div class="timeline-shell" aria-busy={loading}>
 	<div class="timeline-toolbar">
@@ -535,7 +583,16 @@
 
 			<aside class="event-inspector" class:open={inspectorOpen} role="region" aria-labelledby="timeline-inspector-heading">
 				<div class="inspector-heading">
-					<div class="inspector-title"><span class="inspector-icon">⌁</span><h2 id="timeline-inspector-heading">Event detail</h2></div>
+					<div class="inspector-title">
+						<span class="inspector-icon">⌁</span>
+						<h2 id="timeline-inspector-heading">
+							{#if inspectedEvent && inspected}
+								{inspectorHeading(inspectedEvent, inspected.kindLabel)}
+							{:else}
+								Event detail
+							{/if}
+						</h2>
+					</div>
 					<div class="inspector-actions">
 						<span class="source-badge">{timeline?.source === 'conversationFallback' ? 'Partial' : 'Recorded'}</span>
 						<button
@@ -548,47 +605,101 @@
 						><span aria-hidden="true">⌃</span></button>
 					</div>
 				</div>
+				{#if inspectedEvent && inspected}
+					<div class="inspector-tabs" role="tablist" aria-label="Event inspector sections">
+						{#each inspected.tabs as tab}
+							<button
+								type="button"
+								role="tab"
+								id={`inspector-tab-${tab}`}
+								aria-selected={activeInspectorTab === tab}
+								aria-controls={`inspector-panel-${tab}`}
+								tabindex={activeInspectorTab === tab ? 0 : -1}
+								class:active={activeInspectorTab === tab}
+								onclick={() => selectInspectorTab(tab)}
+							>{tab}</button>
+						{/each}
+					</div>
+				{/if}
 				<div id="timeline-inspector-body" class="inspector-body">
-					{#if inspectedEvent}
+					{#if inspectedEvent && inspected}
 						<div class="inspector-content">
-						<div class={`event-kind ${inspectedEvent.category}`}>{inspectedEvent.category}</div>
-						<h3>{inspectedEvent.title}</h3>
-						<dl>
-							<div><dt>Actor</dt><dd>{inspectedEvent.actorLabel}</dd></div>
-							<div><dt>Time</dt><dd>{formatTimelineTime(inspectedEvent.timestamp)}</dd></div>
-							<div><dt>Status</dt><dd class={`status-${inspectedEvent.status}`}><span></span>{statusLabel(inspectedEvent.status)}</dd></div>
-							{#if inspectedEvent.toolName}<div><dt>Tool</dt><dd>{inspectedEvent.toolName}</dd></div>{/if}
-						</dl>
+							{#if activeInspectorTab === 'summary'}
+								<div id="inspector-panel-summary" role="tabpanel" aria-labelledby="inspector-tab-summary">
+									<details class="inspect-block" open>
+										<summary>Metadata</summary>
+										<dl>
+											<div><dt>Kind</dt><dd><span class={`event-kind ${inspectedEvent.category} ${inspected.kindLabel.toLowerCase()}`}>{inspected.kindLabel}</span></dd></div>
+											<div><dt>Title</dt><dd>{inspectedEvent.title}</dd></div>
+											<div><dt>Hierarchy</dt><dd>{inspected.hierarchy}</dd></div>
+											<div><dt>Status</dt><dd class={`status-${inspectedEvent.status}`}><span></span>{statusLabel(inspectedEvent.status)}</dd></div>
+											<div><dt>Actor</dt><dd>{inspectedEvent.actorLabel}</dd></div>
+											{#if inspectedEvent.toolName}<div><dt>Tool</dt><dd>{inspectedEvent.toolName}</dd></div>{/if}
+										</dl>
+									</details>
 
-						{#if inspectedEvent.command}
-							<section class="inspector-section">
-								<h4>Command</h4>
-								<pre>{inspectedEvent.command}</pre>
-							</section>
-						{/if}
+									{#if inspected.contentText}
+										<details class="inspect-block" open>
+											<summary>Content</summary>
+											<pre>{inspected.contentText}</pre>
+										</details>
+									{/if}
 
-						{#if inspectedEvent.files?.length}
-							<section class="inspector-section">
-								<h4>{inspectedEvent.inferred ? 'Recorded paths' : 'Files'}</h4>
-								<ul class="file-list">
-									{#each inspectedEvent.files as file}<li title={file}>{file}</li>{/each}
-								</ul>
-								{#if inspectedEvent.inferred}<p class="inference-note">From tool arguments; this does not prove the final filesystem state.</p>{/if}
-							</section>
-						{/if}
+									{#if inspected.payloadText}
+										<details class="inspect-block" open>
+											<summary>Payload</summary>
+											{@render structuredBlock(inspected.payloadTree, inspected.payloadText)}
+										</details>
+									{/if}
 
-						{#if inspectedEvent.detail && inspectedEvent.detail !== inspectedEvent.command}
-							<details class="inspector-section" open={inspectedEvent.status === 'error'}>
-								<summary>{inspectedEvent.status === 'error' ? 'Error output' : 'Recorded detail'}</summary>
-								<pre>{inspectedEvent.detail}</pre>
-							</details>
-						{/if}
+									{#if inspected.resultText}
+										<details class="inspect-block" open={inspectedEvent.status === 'error' || !inspected.payloadText}>
+											<summary>{inspectedEvent.status === 'error' ? 'Result · error' : 'Result'}</summary>
+											{@render structuredBlock(inspected.resultTree, inspected.resultText)}
+										</details>
+									{/if}
 
-						{#if inspectedEvent.conversationIndex != null}
-							<button type="button" class="conversation-link" onclick={openInspectedConversation}>
-								Open in conversation <span aria-hidden="true">↗</span>
-							</button>
-						{/if}
+									<details class="inspect-block">
+										<summary>Timing</summary>
+										{@render timingBlock(inspected)}
+									</details>
+
+									{#if inspectedEvent.conversationIndex != null}
+										<button type="button" class="conversation-link" onclick={openInspectedConversation}>
+											Open in conversation <span aria-hidden="true">↗</span>
+										</button>
+									{/if}
+								</div>
+							{:else if activeInspectorTab === 'payload' && inspected.payloadText}
+								<div id="inspector-panel-payload" role="tabpanel" aria-labelledby="inspector-tab-payload">
+									{@render structuredBlock(inspected.payloadTree, inspected.payloadText)}
+									{#if inspectedEvent.files?.length}
+										<section class="inspect-files">
+											<h4>{inspectedEvent.inferred ? 'Recorded paths' : 'Files'}</h4>
+											<ul class="file-list">
+												{#each inspectedEvent.files as file}<li title={file}>{file}</li>{/each}
+											</ul>
+											{#if inspectedEvent.inferred}<p class="inference-note">From tool arguments; this does not prove the final filesystem state.</p>{/if}
+										</section>
+									{/if}
+								</div>
+							{:else if activeInspectorTab === 'result' && inspected.resultText}
+								<div id="inspector-panel-result" role="tabpanel" aria-labelledby="inspector-tab-result">
+									{@render structuredBlock(inspected.resultTree, inspected.resultText)}
+								</div>
+							{:else if activeInspectorTab === 'schema' && inspected.schema}
+								<div id="inspector-panel-schema" role="tabpanel" aria-labelledby="inspector-tab-schema">
+									<dl class="schema-meta">
+										<div><dt>Tool</dt><dd>{inspected.schema.name}</dd></div>
+									</dl>
+									<p class="schema-copy">{inspected.schema.description}</p>
+									<p class="inference-note">c9watch's short description of this tool, not a provider schema.</p>
+								</div>
+							{:else}
+								<div id="inspector-panel-timing" role="tabpanel" aria-labelledby="inspector-tab-timing">
+									{@render timingBlock(inspected)}
+								</div>
+							{/if}
 						</div>
 					{:else}
 						<div class="inspector-empty"><p>Play the timeline or select an event to inspect what happened.</p></div>
@@ -1064,18 +1175,61 @@
 	.inspector-toggle span { transition: transform var(--transition-normal); }
 	.event-inspector.open .inspector-toggle span { transform: rotate(180deg); }
 	.inspector-body { min-height: 0; flex: 1; overflow-y: auto; }
+	.inspector-tabs {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0;
+		padding: 0 var(--space-lg);
+		border-bottom: 1px solid var(--border-muted);
+		background: var(--bg-elevated);
+	}
+	.inspector-tabs button {
+		height: 32px;
+		padding: 0 var(--space-md);
+		margin-bottom: -1px;
+		border: 0;
+		border-bottom: 1px solid transparent;
+		background: transparent;
+		font-family: var(--font-mono);
+		font-size: 0.625rem;
+		letter-spacing: 0.06em;
+		text-transform: uppercase;
+		color: var(--text-muted);
+	}
+	.inspector-tabs button:hover { color: var(--text-secondary); }
+	.inspector-tabs button.active {
+		color: var(--text-primary);
+		border-bottom-color: var(--text-primary);
+	}
 	.inspector-content { padding: var(--space-lg); }
-	.event-kind { margin-bottom: var(--space-sm); font-family: var(--font-mono); font-size: 0.64rem; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.08em; }
-	.event-kind.command { color: var(--accent-amber); }
+	.event-kind {
+		font-family: var(--font-mono);
+		font-size: 0.64rem;
+		color: var(--text-secondary);
+		text-transform: uppercase;
+		letter-spacing: 0.08em;
+	}
+	.event-kind.command,
+	.event-kind.tool { color: var(--accent-amber); }
 	.event-kind.file { color: var(--accent-green); }
 	.event-kind.agent { color: var(--accent-purple); }
-	.event-kind.attention { color: var(--accent-red); }
-	.inspector-content h3 { margin-bottom: var(--space-lg); font-size: 0.96rem; line-height: 1.35; overflow-wrap: anywhere; }
+	.event-kind.attention,
+	.event-kind.error,
+	.event-kind.attn { color: var(--accent-red); }
+	.event-kind.conversation,
+	.event-kind.user { color: var(--accent-blue); }
+	.event-kind.assistant { color: var(--accent-purple); }
 	.inspector-content dl { display: flex; flex-direction: column; gap: var(--space-md); }
-	.inspector-content dl div { display: grid; grid-template-columns: 58px minmax(0, 1fr); gap: var(--space-sm); }
+	.inspector-content dl div { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: var(--space-sm); }
 	.inspector-content dt,
-	.inspector-section h4,
-	.inspector-section summary { font-family: var(--font-mono); font-size: 0.64rem; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.06em; }
+	.inspect-block summary,
+	.inspect-files h4 {
+		font-family: var(--font-mono);
+		font-size: 0.64rem;
+		color: var(--text-muted);
+		text-transform: uppercase;
+		letter-spacing: 0.06em;
+	}
 	.inspector-content dd { min-width: 0; margin: 0; font-family: var(--font-mono); font-size: 0.72rem; color: var(--text-secondary); overflow-wrap: anywhere; }
 	.inspector-content dd[class^='status-'] { display: flex; align-items: center; gap: 6px; }
 	.inspector-content dd[class^='status-'] span { width: 5px; height: 5px; background: currentColor; }
@@ -1083,11 +1237,19 @@
 	.inspector-content dd.status-running { color: var(--accent-purple); }
 	.inspector-content dd.status-error { color: var(--accent-red); }
 	.inspector-content dd.status-attention { color: var(--accent-amber); }
-	.inspector-section { margin-top: var(--space-xl); }
-	.inspector-section h4 { margin-bottom: var(--space-sm); }
-	.inspector-section summary { cursor: pointer; min-height: 32px; display: flex; align-items: center; }
-	.inspector-section pre {
-		max-height: 190px;
+	.inspect-block { margin-top: var(--space-lg); }
+	.inspect-block:first-child { margin-top: 0; }
+	.inspect-block summary { cursor: pointer; min-height: 32px; display: flex; align-items: center; list-style: none; }
+	.inspect-block summary::-webkit-details-marker { display: none; }
+	.inspect-block summary::before {
+		content: '›';
+		margin-right: var(--space-sm);
+		color: var(--text-muted);
+	}
+	.inspect-block[open] > summary::before { content: '⌄'; }
+	.inspect-block pre,
+	.json-tree {
+		max-height: 240px;
 		overflow: auto;
 		padding: var(--space-md);
 		border: 1px solid var(--border-muted);
@@ -1096,9 +1258,28 @@
 		font-size: 0.7rem;
 		line-height: 1.5;
 		color: var(--text-secondary);
+	}
+	.inspect-block pre {
 		white-space: pre-wrap;
 		word-break: break-word;
 	}
+	.json-row { display: grid; grid-template-columns: minmax(72px, max-content) minmax(0, 1fr); gap: var(--space-sm); align-items: start; }
+	.json-key { color: var(--accent-blue); overflow-wrap: anywhere; }
+	.json-key::after { content: ':'; color: var(--text-muted); }
+	.json-string,
+	.json-number,
+	.json-boolean,
+	.json-null,
+	.json-empty { min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+	.json-string { color: var(--text-secondary); }
+	.json-number { color: var(--text-primary); }
+	.json-boolean { color: var(--accent-purple); }
+	.json-null,
+	.json-empty { color: var(--text-muted); }
+	.inspect-files { margin-top: var(--space-lg); }
+	.inspect-files h4 { margin-bottom: var(--space-sm); }
+	.schema-meta { margin-bottom: var(--space-lg); }
+	.schema-copy { font-family: var(--font-mono); font-size: 0.75rem; line-height: 1.55; color: var(--text-secondary); }
 	.file-list { display: flex; flex-direction: column; gap: 4px; list-style: none; }
 	.file-list li { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: 0.7rem; color: var(--text-secondary); }
 	.inference-note { margin-top: var(--space-sm); font-family: var(--font-mono); font-size: 0.64rem; line-height: 1.45; color: var(--text-muted); }
@@ -1212,7 +1393,10 @@
 		.event-inspector.open { transform: translateY(0); }
 		.inspector-heading { min-height: var(--timeline-inspector-peek); padding-left: var(--space-md); padding-right: 0; background: var(--bg-elevated); }
 		.inspector-toggle { display: grid; flex: 0 0 auto; }
-		.inspector-body { max-height: calc(min(58vh, 460px) - var(--timeline-inspector-peek)); padding-bottom: env(safe-area-inset-bottom); }
+		.inspector-tabs { padding-inline: var(--space-md); overflow-x: auto; flex-wrap: nowrap; }
+		.inspector-tabs button { height: 44px; }
+		.inspect-block summary { min-height: 44px; }
+		.inspector-body { max-height: calc(min(58vh, 460px) - var(--timeline-inspector-peek) - 44px); padding-bottom: env(safe-area-inset-bottom); }
 	}
 
 	@media (max-width: 480px) {
@@ -1234,7 +1418,8 @@
 		.speed-control select,
 		.live-button,
 		.mobile-filter-toggle,
-		.inspector-toggle { min-height: 44px; }
+		.inspector-toggle,
+		.inspector-tabs button { min-height: 44px; }
 	}
 
 	@media (prefers-reduced-motion: reduce) {

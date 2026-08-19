@@ -124,7 +124,7 @@ export function timelineFromConversation(sessionId: string, conversation: Conver
 			if (pending) {
 				pending.endTimestamp = message.timestamp;
 				pending.status = /error|failed|denied/i.test(message.content) ? 'error' : 'success';
-				pending.detail = message.content;
+				pending.result = message.content;
 				if (pending.status === 'error') {
 					events.push({
 						id: `fallback-error-${index}`,
@@ -137,6 +137,8 @@ export function timelineFromConversation(sessionId: string, conversation: Conver
 						actorId: sessionId,
 						actorLabel: 'Agent',
 						status: 'error',
+						toolName: pending.toolName,
+						result: message.content,
 						conversationIndex: index,
 						inferred: true
 					});
@@ -321,4 +323,198 @@ function formatCompactDuration(durationMs: number): string {
 	const hours = Math.floor(minutes / 60);
 	const remainder = minutes % 60;
 	return remainder ? `${hours}h ${remainder}m` : `${hours}h`;
+}
+
+export type InspectorTabId = 'summary' | 'payload' | 'result' | 'schema' | 'timing';
+
+export interface JsonRow {
+	depth: number;
+	key?: string;
+	value: string;
+	kind: 'string' | 'number' | 'boolean' | 'null' | 'empty';
+}
+
+export interface TimelineInspectorModel {
+	kindLabel: string;
+	hierarchy: string;
+	payloadText: string | null;
+	payloadTree: JsonRow[] | null;
+	resultText: string | null;
+	resultTree: JsonRow[] | null;
+	contentText: string | null;
+	schema: { name: string; description: string } | null;
+	startedLabel: string;
+	durationMs: number | null;
+	timingSource: string;
+	tabs: InspectorTabId[];
+}
+
+const TOOL_SCHEMA: Array<{ test: RegExp; description: string }> = [
+	{ test: /^(bash|shell|exec|exec_command)$/, description: 'Execute a shell command and return stdout/stderr. Each call starts a fresh shell.' },
+	{ test: /^read$/, description: 'Read a file from the workspace and return its contents.' },
+	{ test: /^write$/, description: 'Write file contents. The path comes from recorded tool arguments.' },
+	{ test: /^(edit|str_replace|strreplace|apply_patch)$/, description: 'Apply a patch to an existing file.' },
+	{ test: /^glob$/, description: 'Find files matching a glob pattern.' },
+	{ test: /^grep$/, description: 'Search file contents for a pattern.' }
+];
+
+export function formatInspectorClock(timestamp: string): string {
+	const date = new Date(timestamp);
+	if (Number.isNaN(date.getTime())) return timestamp || '—';
+	const pad = (value: number, width = 2) => String(value).padStart(width, '0');
+	return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}.${pad(date.getMilliseconds(), 3)}`;
+}
+
+export function inspectTimelineEvent(
+	event: TimelineEvent,
+	source?: SessionTimeline['source']
+): TimelineInspectorModel {
+	const kindLabel = inspectorKindLabel(event);
+	const reconstructed = reconstructPayload(event);
+	const explicitResult = event.result?.trim() || null;
+	const detail = event.detail.trim();
+	const isToolish =
+		Boolean(event.toolName || event.command || event.files?.length) ||
+		event.category === 'command' ||
+		event.category === 'file';
+
+	let payloadText: string | null = null;
+	let resultText: string | null = null;
+	let contentText: string | null = null;
+
+	if (isToolish) {
+		if (explicitResult) {
+			payloadText = detail || reconstructed;
+			resultText = explicitResult;
+		} else if (event.endTimestamp && (event.status === 'success' || event.status === 'error')) {
+			payloadText = reconstructed && reconstructed !== detail ? reconstructed : (tryParseJson(detail) ? detail : reconstructed);
+			resultText = detail || null;
+		} else {
+			payloadText = detail || reconstructed;
+		}
+		if (payloadText && resultText && payloadText === resultText) payloadText = null;
+	} else if (detail) {
+		contentText = detail;
+	}
+
+	const payloadTree = payloadText ? jsonRows(payloadText) : null;
+	const resultTree = resultText ? jsonRows(resultText) : null;
+	const schema = knownToolSchema(event.toolName);
+	const startMs = Date.parse(event.timestamp);
+	const endMs = event.endTimestamp ? Date.parse(event.endTimestamp) : NaN;
+	const durationMs = Number.isFinite(startMs) && Number.isFinite(endMs) && endMs >= startMs ? endMs - startMs : null;
+
+	const tabs: InspectorTabId[] = ['summary'];
+	if (payloadText) tabs.push('payload');
+	if (resultText) tabs.push('result');
+	if (schema) tabs.push('schema');
+	tabs.push('timing');
+
+	return {
+		kindLabel,
+		hierarchy: inspectorHierarchy(event),
+		payloadText,
+		payloadTree,
+		resultText,
+		resultTree,
+		contentText,
+		schema,
+		startedLabel: formatInspectorClock(event.timestamp),
+		durationMs,
+		timingSource: source === 'conversationFallback' ? 'Partial conversation' : 'Session timestamps',
+		tabs
+	};
+}
+
+function inspectorKindLabel(event: TimelineEvent): string {
+	if (event.category === 'command') return 'TOOL';
+	if (event.category === 'file') return 'FILE';
+	if (event.category === 'agent') return 'AGENT';
+	if (event.category === 'attention') return event.status === 'error' ? 'ERROR' : 'ATTN';
+	if (event.eventType === 'user_message' || event.actorLabel === 'You') return 'USER';
+	return 'ASSISTANT';
+}
+
+function inspectorHierarchy(event: TimelineEvent): string {
+	if (event.category === 'conversation') {
+		return event.eventType === 'user_message' || event.actorLabel === 'You' ? 'User message' : 'Assistant message';
+	}
+	if (event.category === 'command') return 'Assistant message › Tool';
+	if (event.category === 'file') return 'Assistant message › File';
+	if (event.category === 'agent') return 'Assistant message › Agent';
+	if (event.eventType === 'tool_error') return 'Tool › Error';
+	return 'Attention';
+}
+
+function reconstructPayload(event: TimelineEvent): string | null {
+	if (event.command && event.files?.length) {
+		return JSON.stringify({ command: event.command, files: event.files }, null, 2);
+	}
+	if (event.command) return event.command;
+	if (event.files?.length) return JSON.stringify({ files: event.files }, null, 2);
+	return null;
+}
+
+function knownToolSchema(toolName?: string): { name: string; description: string } | null {
+	if (!toolName) return null;
+	const compact = toolName.replace(/^mcp__/, '').split(/[:/]/).pop()?.split('__').pop() ?? toolName;
+	const key = compact.toLowerCase();
+	const match = TOOL_SCHEMA.find((entry) => entry.test.test(key));
+	return match ? { name: compact, description: match.description } : null;
+}
+
+function jsonRows(text: string): JsonRow[] | null {
+	const parsed = tryParseJson(text);
+	if (parsed === null || typeof parsed !== 'object') return null;
+	const rows: JsonRow[] = [];
+	flattenJson(parsed, 0, undefined, rows);
+	return rows.length ? rows.slice(0, 200) : null;
+}
+
+function tryParseJson(text: string): unknown | null {
+	const trimmed = text.trim();
+	if (!trimmed || (trimmed[0] !== '{' && trimmed[0] !== '[')) return null;
+	try {
+		return JSON.parse(trimmed);
+	} catch {
+		return null;
+	}
+}
+
+function flattenJson(value: unknown, depth: number, key: string | undefined, rows: JsonRow[]): void {
+	if (rows.length >= 200 || depth > 8) return;
+	if (value === null) {
+		rows.push({ depth, key, value: 'null', kind: 'null' });
+		return;
+	}
+	if (Array.isArray(value)) {
+		if (value.length === 0) {
+			rows.push({ depth, key, value: '[]', kind: 'empty' });
+			return;
+		}
+		if (key) rows.push({ depth, key, value: `[${value.length}]`, kind: 'empty' });
+		value.forEach((item, index) => flattenJson(item, depth + (key ? 1 : 0), String(index), rows));
+		return;
+	}
+	if (typeof value === 'object') {
+		const entries = Object.entries(value as Record<string, unknown>);
+		if (entries.length === 0) {
+			rows.push({ depth, key, value: '{}', kind: 'empty' });
+			return;
+		}
+		if (key) rows.push({ depth, key, value: `{${entries.length}}`, kind: 'empty' });
+		for (const [nextKey, nextValue] of entries) {
+			flattenJson(nextValue, depth + (key ? 1 : 0), nextKey, rows);
+		}
+		return;
+	}
+	if (typeof value === 'number') {
+		rows.push({ depth, key, value: String(value), kind: 'number' });
+		return;
+	}
+	if (typeof value === 'boolean') {
+		rows.push({ depth, key, value: String(value), kind: 'boolean' });
+		return;
+	}
+	rows.push({ depth, key, value: String(value), kind: 'string' });
 }

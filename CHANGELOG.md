@@ -22,6 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `src/lib/feature-flags.ts`.
 
 ### Improved
+- Timeline event inspector now classifies tool calls the way a request
+  inspector does: Summary / Payload / Result / Schema / Timing tabs, with a
+  JSON tree for structured arguments. Tool output is stored separately so
+  the original payload is not overwritten.
 - **Lower memory usage for Codex session monitoring.** Incremental rollout
   parsing and bounded monitor representations reduce peak RSS by 65.8% on a
   controlled workload while preserving full conversation and tool details.
