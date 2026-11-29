@@ -186,10 +186,12 @@ impl LegacySessionSource {
             // A registry row whose recorded start is older than this process
             // was left by a hard-killed process whose pid was reused; it
             // names that dead session, not this one's.
-            let named = self
+            let own_row = self
                 .read_session_metadata(proc.pid)
                 .filter(|meta| !pid_was_reused(&meta.recorded_start(), Some(proc.start_time)))
-                .map(|meta| meta.session_id)
+                .map(|meta| meta.session_id);
+            let named = own_row
+                .clone()
                 .into_iter()
                 .chain(proc.resumed_session_id.clone());
             let mut claimed_named = false;
@@ -218,6 +220,30 @@ impl LegacySessionSource {
                 }
             }
             if claimed_named {
+                continue;
+            }
+
+            // A process whose own registry row names a session that has no
+            // transcript yet (a fresh start, or just after `/clear`) owns
+            // that session, as the CLI backend reports it. It must not take
+            // the cwd fallback below: Claude Code removes its row on a
+            // graceful exit (SIGTERM), so a killed session's transcript is
+            // unowned and the fallback would show it as live (issue #131).
+            if let Some(session_id) = own_row.filter(|id| !used_session_ids.contains(id)) {
+                used_session_ids.insert(session_id.clone());
+                let project_dir = self
+                    .claude_projects_dir
+                    .join(encode_path_for_matching(&proc_cwd.to_string_lossy()));
+                sessions.push(DetectedSession {
+                    process_start_secs: Some(proc.start_time),
+                    ..DetectedSession::with_legacy_defaults(
+                        proc.pid,
+                        proc_cwd.clone(),
+                        project_dir,
+                        Some(session_id),
+                        super::project_name_from_path(&proc_cwd.to_string_lossy()),
+                    )
+                });
                 continue;
             }
 
@@ -845,6 +871,28 @@ mod tests {
         let sessions = source.find_active_sessions(&[live_without_row], &dirs);
 
         assert_eq!(claimed(&sessions), vec![]);
+    }
+
+    /// Issue #131, SIGTERM case: Claude Code removes its own registry row on
+    /// a graceful exit, so a killed `claude -p` leaves only its transcript.
+    /// A live process in the same cwd whose own registry row names a session
+    /// with no transcript yet (a fresh start, or just after `/clear`) must
+    /// not adopt that dead transcript through the cwd + mtime fallback: it
+    /// keeps the session its row names.
+    #[test]
+    fn process_with_its_own_row_does_not_adopt_an_unowned_dead_transcript() {
+        const FRESH: &str = "33333333-3333-3333-3333-333333333333";
+        let cwd = Path::new("/fixture/wma");
+        // KILLED's row is gone; only its transcript (written just now) is left.
+        let (tmp, source, dirs) = legacy_fixture(cwd, &[KILLED]);
+        write_timed_registry_row(tmp.path(), 5000, FRESH, 7200);
+        let live = process(5000, cwd, 7200);
+
+        let sessions = source.find_active_sessions(&[live], &dirs);
+
+        assert_eq!(claimed(&sessions), vec![(5000, FRESH.to_string())]);
+        assert_eq!(sessions[0].project_path, dirs[0]);
+        assert_eq!(sessions[0].project_name, "wma");
     }
 
     /// The owner of a registry row keeps its session even when a newer
