@@ -1093,33 +1093,158 @@ pub fn get_latest_message_from_entries(entries: &[crate::session::parser::Sessio
 /// Counts user/assistant messages among the given raw JSONL lines.
 /// Skips system-injected user messages (local commands, slash commands, etc.)
 fn count_messages_in_lines(lines: &[String]) -> u32 {
-    let mut count = 0u32;
-    for line in lines {
-        if let Ok(value) = serde_json::from_str::<serde_json::Value>(line) {
-            if let Some(msg_type) = value.get("type").and_then(|t| t.as_str()) {
-                match msg_type {
-                    "assistant" => count += 1,
-                    "user" => {
-                        // Skip system-injected user messages
-                        if let Some(content) = value
-                            .get("message")
-                            .and_then(|m| m.get("content"))
-                            .and_then(|c| c.as_str())
-                        {
-                            if !crate::session::parser::is_system_content(content) {
-                                count += 1;
-                            }
-                        } else {
-                            // Array content (tool results) — still count them
-                            count += 1;
+    lines.iter().filter(|line| line_is_message(line)).count() as u32
+}
+
+/// Whether one transcript line counts as a message: an `assistant` entry, or
+/// a `user` entry whose `message.content` is not system-injected text (a
+/// `user` entry with any other content shape, such as tool results, counts).
+///
+/// Reads only `type` and `message.content` and skips every other value
+/// without building it. A cold count reads every line of every live
+/// transcript (1.8 GB for 35 sessions), and building a `serde_json::Value`
+/// for each line was most of that time.
+fn line_is_message(line: &str) -> bool {
+    serde_json::from_str::<CountedLine>(line).is_ok_and(|line| line.0)
+}
+
+struct CountedLine(bool);
+
+impl<'de> serde::Deserialize<'de> for CountedLine {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct LineVisitor;
+        impl<'de> serde::de::Visitor<'de> for LineVisitor {
+            type Value = CountedLine;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a transcript entry object")
+            }
+
+            // The last duplicate of a key wins, as in `serde_json::Value`.
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut entry_type: Option<std::borrow::Cow<'de, str>> = None;
+                let mut content: Option<std::borrow::Cow<'de, str>> = None;
+                while let Some(key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
+                    match key.as_ref() {
+                        "type" => entry_type = map.next_value::<StrOrOther<'de>>()?.0,
+                        "message" => content = map.next_value::<MessageContentStr<'de>>()?.0,
+                        _ => {
+                            map.next_value::<serde::de::IgnoredAny>()?;
                         }
                     }
-                    _ => {}
                 }
+                Ok(CountedLine(match entry_type.as_deref() {
+                    Some("assistant") => true,
+                    Some("user") => !content
+                        .as_deref()
+                        .is_some_and(crate::session::parser::is_system_content),
+                    _ => false,
+                }))
             }
         }
+        deserializer.deserialize_map(LineVisitor)
     }
-    count
+}
+
+/// The methods of a visitor that accepts every JSON value and yields
+/// `$other` for all of them except the kinds the visitor handles itself.
+macro_rules! other_json_values {
+    ($other:expr; $($scalar:ident($ty:ty)),*) => {
+        $(fn $scalar<E: serde::de::Error>(self, _: $ty) -> Result<Self::Value, E> {
+            Ok($other)
+        })*
+
+        fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+            Ok($other)
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut seq: A,
+        ) -> Result<Self::Value, A::Error> {
+            while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+            Ok($other)
+        }
+    };
+}
+
+/// A JSON string, or `None` for a value of any other kind.
+struct StrOrOther<'a>(Option<std::borrow::Cow<'a, str>>);
+
+impl<'de> serde::Deserialize<'de> for StrOrOther<'de> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = StrOrOther<'de>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("any JSON value")
+            }
+
+            fn visit_borrowed_str<E: serde::de::Error>(
+                self,
+                v: &'de str,
+            ) -> Result<Self::Value, E> {
+                Ok(StrOrOther(Some(std::borrow::Cow::Borrowed(v))))
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(StrOrOther(Some(std::borrow::Cow::Owned(v.to_owned()))))
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                while map
+                    .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+                    .is_some()
+                {}
+                Ok(StrOrOther(None))
+            }
+
+            other_json_values!(StrOrOther(None); visit_bool(bool), visit_i64(i64), visit_u64(u64), visit_f64(f64));
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+/// The `content` of a `message` object when it is a string; `None` when
+/// `message` is not an object or its `content` is missing or not a string.
+struct MessageContentStr<'a>(Option<std::borrow::Cow<'a, str>>);
+
+impl<'de> serde::Deserialize<'de> for MessageContentStr<'de> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = MessageContentStr<'de>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("any JSON value")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut content = None;
+                while let Some(key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
+                    if key == "content" {
+                        content = map.next_value::<StrOrOther<'de>>()?.0;
+                    } else {
+                        map.next_value::<serde::de::IgnoredAny>()?;
+                    }
+                }
+                Ok(MessageContentStr(content))
+            }
+
+            other_json_values!(MessageContentStr(None); visit_bool(bool), visit_i64(i64), visit_u64(u64), visit_f64(f64), visit_str(&str));
+        }
+        deserializer.deserialize_any(V)
+    }
 }
 
 /// Cached message count for one file: the version stamp and byte offset the
@@ -2992,5 +3117,175 @@ mod repair_regressions {
             })
         );
         assert_eq!(preview.as_deref(), Some("pi assistant text"));
+    }
+}
+
+#[cfg(test)]
+mod message_count_tests {
+    use super::count_messages_in_lines;
+
+    /// The count as it was made before `line_is_message`: every line built
+    /// as a `serde_json::Value`. The reference for the test below.
+    fn count_messages_with_value(lines: &[String]) -> u32 {
+        let mut count = 0u32;
+        for line in lines {
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(line) {
+                if let Some(msg_type) = value.get("type").and_then(|t| t.as_str()) {
+                    match msg_type {
+                        "assistant" => count += 1,
+                        "user" => {
+                            // Skip system-injected user messages
+                            if let Some(content) = value
+                                .get("message")
+                                .and_then(|m| m.get("content"))
+                                .and_then(|c| c.as_str())
+                            {
+                                if !crate::session::parser::is_system_content(content) {
+                                    count += 1;
+                                }
+                            } else {
+                                // Array content (tool results) — still count them
+                                count += 1;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        count
+    }
+
+    #[test]
+    fn counts_match_the_value_based_count_line_by_line() {
+        let lines = [
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"hi"}]}}"#,
+            r#"{"type":"user","message":{"role":"user","content":"Hello"}}"#,
+            r#"{"type":"user","message":{"content":"<local-command-stdout>x</local-command-stdout>"}}"#,
+            r#"{"type":"user","message":{"content":"<command-name>/clear</command-name>"}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","content":"ok"}]}}"#,
+            r#"{"type":"user"}"#,
+            r#"{"type":"user","message":null}"#,
+            r#"{"type":"user","message":"text"}"#,
+            r#"{"type":"user","message":[1,2]}"#,
+            r#"{"type":"user","message":{"content":null}}"#,
+            r#"{"type":"user","message":{"content":7}}"#,
+            r#"{"type":"user","message":{"content":{"a":[1,{"b":2}]}}}"#,
+            r#"{"message":{"content":"Hello"},"type":"user"}"#,
+            r#"{"message":{"content":"<command-name>/x</command-name>"},"uuid":"u","type":"user"}"#,
+            // Escapes: the content is compared after unescaping.
+            r#"{"type":"user","message":{"content":"\u003ccommand-name\u003e/x"}}"#,
+            r#"{"type":"user","message":{"content":"line\nbreak \"quoted\" \ud83d\ude00"}}"#,
+            // Duplicate keys: the last one wins.
+            r#"{"type":"summary","type":"assistant"}"#,
+            r#"{"type":"assistant","type":"summary"}"#,
+            r#"{"type":"user","message":{"content":"Hello"},"message":{"content":"<command-name>/x</command-name>"}}"#,
+            r#"{"type":"user","message":{"content":"<command-name>/x</command-name>","content":"Hello"}}"#,
+            // Other entry types and other shapes.
+            r#"{"type":"summary","summary":"s"}"#,
+            r#"{"type":"system","content":"x"}"#,
+            r#"{"type":"custom-title","customTitle":"t"}"#,
+            r#"{"type":"file-history-snapshot","snapshot":{"a":{"b":[true,false,null,1.5,-2,3e4]}}}"#,
+            r#"{"type":7}"#,
+            r#"{"type":null}"#,
+            r#"{"type":["assistant"]}"#,
+            r#"{"type":{"assistant":1}}"#,
+            r#"{"Type":"assistant"}"#,
+            r#"{}"#,
+            r#"[]"#,
+            r#"["assistant"]"#,
+            r#""assistant""#,
+            r#"42"#,
+            r#"null"#,
+            r#"true"#,
+            // Not JSON, or not one complete JSON value.
+            r#""#,
+            r#"   "#,
+            r#"{"type":"assistant""#,
+            r#"{"type":"assistant"} trailing"#,
+            r#"{"type":"assistant"}{"type":"assistant"}"#,
+            r#"{"type":"assistant",}"#,
+            r#"{type:"assistant"}"#,
+            r#"{"type":"assistant","x":tru}"#,
+            r#"{"type":"assistant","x":"unterminated}"#,
+            r#"{"type":"assistant","x":[1,2}"#,
+            r#"  {"type" : "assistant" , "message" : { "content" : "a" } }  "#,
+        ];
+        for line in lines {
+            let one = [line.to_string()];
+            assert_eq!(
+                count_messages_in_lines(&one),
+                count_messages_with_value(&one),
+                "line: {line}"
+            );
+        }
+        let all: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+        assert_eq!(
+            count_messages_in_lines(&all),
+            count_messages_with_value(&all)
+        );
+        assert!(count_messages_in_lines(&all) > 5);
+    }
+}
+
+/// Timing of one enrichment pass over a transcript that grows between
+/// polls, as a working session's does. Not a test: it needs a real
+/// transcript and prints numbers.
+///
+/// ```text
+/// C9_BENCH_TRANSCRIPT=<path to a .jsonl> cargo test --release -p c9watch-core \
+///     --no-default-features --features cli growing_transcript_bench -- --ignored --nocapture
+/// ```
+#[cfg(test)]
+mod growing_transcript_bench {
+    use std::io::Write;
+    use std::time::Instant;
+
+    #[test]
+    #[ignore = "benchmark: set C9_BENCH_TRANSCRIPT to a transcript file"]
+    fn growing_transcript_bench() {
+        let Some(source) = std::env::var_os("C9_BENCH_TRANSCRIPT") else {
+            eprintln!("C9_BENCH_TRANSCRIPT is not set");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bench.jsonl");
+        std::fs::copy(&source, &path).unwrap();
+        let size_mb = std::fs::metadata(&path).unwrap().len() as f64 / 1e6;
+
+        let read = |path: &std::path::Path| {
+            let t = Instant::now();
+            let count = super::count_messages_in_jsonl(path);
+            let titles = super::get_cached_native_titles(path);
+            (t.elapsed().as_secs_f64() * 1000.0, count, titles)
+        };
+        let (cold_ms, count, titles) = read(&path);
+        println!("transcript {size_mb:.1} MB, {count} messages, titles {titles:?}");
+        println!("cold read: {cold_ms:.2} ms");
+        let (same_ms, ..) = read(&path);
+        println!("unchanged file: {same_ms:.3} ms");
+
+        let mut grown = Vec::new();
+        for i in 0..10 {
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap();
+            writeln!(
+                file,
+                r#"{{"type":"assistant","uuid":"bench-{i}","message":{{"content":[]}}}}"#
+            )
+            .unwrap();
+            drop(file);
+            let (ms, new_count, _) = read(&path);
+            assert_eq!(new_count, count + i + 1);
+            grown.push(ms);
+        }
+        grown.sort_by(|a, b| a.total_cmp(b));
+        println!(
+            "after one appended line: median {:.3} ms, max {:.3} ms",
+            grown[grown.len() / 2],
+            grown[grown.len() - 1]
+        );
     }
 }
