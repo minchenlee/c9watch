@@ -33,8 +33,18 @@ const OPEN_TARGET_TTL: Duration = Duration::from_secs(5 * 60);
 const OPEN_TARGET_TTL_SPREAD_SECS: u64 = 60;
 const OPEN_TARGET_CACHE_MAX_ENTRIES: usize = 512;
 
-struct CachedOpenTarget {
-    target: OpenTarget,
+/// What the process-tree walk of a session found. It can only change when a
+/// process in the chain exits, so it is what the cache keeps.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ProcessTreeFacts {
+    /// The GUI application the session runs in.
+    app: String,
+    /// Whether the session has a tty in Terminal or iTerm2.
+    exact_tty: bool,
+}
+
+struct CachedOpenTarget<T> {
+    target: T,
     /// Every pid the process-tree walks read. The target can only change
     /// when one of them exits (a parent that exits re-parents its child).
     chain: Vec<u32>,
@@ -44,26 +54,33 @@ struct CachedOpenTarget {
     computed_at: Instant,
 }
 
-/// Open targets by session pid.
+/// Process-tree facts by session pid, for the open target.
 ///
 /// Computing a target walks the process tree with one `ps` child per field
 /// per step (about 150 children per poll for 35 sessions). The session list
 /// asks for every session's target on every poll, so the result is kept
 /// while the processes it came from are alive.
-#[derive(Default)]
-struct OpenTargetCache {
-    entries: HashMap<u32, CachedOpenTarget>,
+struct OpenTargetCache<T = ProcessTreeFacts> {
+    entries: HashMap<u32, CachedOpenTarget<T>>,
 }
 
-impl OpenTargetCache {
+impl<T> Default for OpenTargetCache<T> {
+    fn default() -> Self {
+        Self {
+            entries: HashMap::new(),
+        }
+    }
+}
+
+impl<T: Clone> OpenTargetCache<T> {
     fn get_or_compute(
         &mut self,
         pid: u32,
         started: Option<u64>,
         now: Instant,
         alive: impl Fn(u32) -> bool,
-        compute: impl FnOnce(&mut Vec<u32>) -> Option<OpenTarget>,
-    ) -> Option<OpenTarget> {
+        compute: impl FnOnce(&mut Vec<u32>) -> Option<T>,
+    ) -> Option<T> {
         if let Some(entry) = self.entries.get(&pid) {
             let ttl =
                 OPEN_TARGET_TTL + Duration::from_secs(pid as u64 % OPEN_TARGET_TTL_SPREAD_SECS);
@@ -71,7 +88,7 @@ impl OpenTargetCache {
                 && now.saturating_duration_since(entry.computed_at) < ttl
                 && entry.chain.iter().all(|&p| alive(p))
             {
-                return Some(entry.target);
+                return Some(entry.target.clone());
             }
             self.entries.remove(&pid);
         }
@@ -91,7 +108,7 @@ impl OpenTargetCache {
         self.entries.insert(
             pid,
             CachedOpenTarget {
-                target,
+                target: target.clone(),
                 chain,
                 started,
                 computed_at: now,
@@ -128,18 +145,42 @@ pub fn session_open_target(
         Ok(cache) => cache,
         Err(poisoned) => poisoned.into_inner(),
     };
-    cache.get_or_compute(
+    open_target_with(
+        &mut cache,
         pid,
         process_start_secs,
         Instant::now(),
         crate::session::pid_check::pid_is_alive,
-        |chain| compute_session_open_target(pid, chain),
+        |chain| walk_process_tree(pid, chain),
+        |app| is_jetbrains_ide(app) || get_app_cli(app).is_some(),
     )
 }
 
-/// Walk the process tree for the open target of `pid`. Pushes every pid it
-/// reads onto `visited`.
-fn compute_session_open_target(pid: u32, visited: &mut Vec<u32>) -> Option<OpenTarget> {
+/// The open target from the cached process-tree walk (`walk` runs when the
+/// cache has no usable entry) and `has_project_opener`, which is asked on
+/// every call: an IDE launcher can be installed or removed while the
+/// session runs.
+fn open_target_with(
+    cache: &mut OpenTargetCache<ProcessTreeFacts>,
+    pid: u32,
+    process_start_secs: Option<u64>,
+    now: Instant,
+    alive: impl Fn(u32) -> bool,
+    walk: impl FnOnce(&mut Vec<u32>) -> Option<ProcessTreeFacts>,
+    has_project_opener: impl FnOnce(&str) -> bool,
+) -> Option<OpenTarget> {
+    let facts = cache.get_or_compute(pid, process_start_secs, now, alive, walk)?;
+    let project_opener = has_project_opener(&facts.app);
+    Some(open_target_for_app(
+        &facts.app,
+        facts.exact_tty,
+        project_opener,
+    ))
+}
+
+/// Walk the process tree of `pid` for its application and tty. Pushes every
+/// pid it reads onto `visited`.
+fn walk_process_tree(pid: u32, visited: &mut Vec<u32>) -> Option<ProcessTreeFacts> {
     let app = find_parent_app_visiting(pid, visited).ok()?;
     #[cfg(target_os = "macos")]
     let exact_tty = matches!(app.as_str(), "Terminal" | "iTerm" | "iTerm2")
@@ -148,8 +189,7 @@ fn compute_session_open_target(pid: u32, visited: &mut Vec<u32>) -> Option<OpenT
         && session_tty_walk(pid, visited, ps_field).ok()?.is_some();
     #[cfg(not(target_os = "macos"))]
     let exact_tty = false;
-    let project_opener = is_jetbrains_ide(&app) || get_app_cli(&app).is_some();
-    Some(open_target_for_app(&app, exact_tty, project_opener))
+    Some(ProcessTreeFacts { app, exact_tty })
 }
 
 /// Open the native target: exact tty for Terminal/iTerm2, project for IDE
@@ -1337,7 +1377,7 @@ mod tests {
     use super::*;
 
     fn cache_lookup(
-        cache: &mut OpenTargetCache,
+        cache: &mut OpenTargetCache<OpenTarget>,
         now: Instant,
         dead: &[u32],
         computes: &std::cell::Cell<u32>,
@@ -1421,7 +1461,7 @@ mod tests {
     fn open_target_is_not_reused_for_a_new_process_with_the_same_pid() {
         let mut cache = OpenTargetCache::default();
         let t0 = Instant::now();
-        let lookup = |cache: &mut OpenTargetCache, started, result| {
+        let lookup = |cache: &mut OpenTargetCache<OpenTarget>, started, result| {
             cache.get_or_compute(
                 100,
                 started,
@@ -1452,6 +1492,43 @@ mod tests {
             lookup(&mut cache, None, OpenTarget::Application),
             Some(OpenTarget::Application)
         );
+    }
+
+    /// Only the process-tree walk is cached. Whether the IDE has a project
+    /// launcher is a file on disk that can come and go while the session
+    /// runs, so it is looked up on every call.
+    #[test]
+    fn open_target_follows_the_ide_launcher_without_a_new_walk() {
+        let mut cache = OpenTargetCache::default();
+        let walks = std::cell::Cell::new(0);
+        let t0 = Instant::now();
+        let lookup = |cache: &mut OpenTargetCache<ProcessTreeFacts>, launcher: bool| {
+            open_target_with(
+                cache,
+                100,
+                Some(1000),
+                t0,
+                |_| true,
+                |chain| {
+                    walks.set(walks.get() + 1);
+                    chain.extend([100, 50]);
+                    Some(ProcessTreeFacts {
+                        app: "Visual Studio Code".to_string(),
+                        exact_tty: false,
+                    })
+                },
+                |app| {
+                    assert_eq!(app, "Visual Studio Code");
+                    launcher
+                },
+            )
+        };
+        assert_eq!(lookup(&mut cache, true), Some(OpenTarget::Project));
+        // The launcher was removed while the session runs.
+        assert_eq!(lookup(&mut cache, false), Some(OpenTarget::Application));
+        // And installed again.
+        assert_eq!(lookup(&mut cache, true), Some(OpenTarget::Project));
+        assert_eq!(walks.get(), 1);
     }
 
     #[test]
