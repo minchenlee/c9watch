@@ -225,8 +225,8 @@ c9watch status --provider cursor --provider pi
 A provider that is left out is not detected at all: c9watch does not read its
 processes, registries, transcripts or title stores. Without the flag every
 provider is read. An unknown name is an error that lists the valid names.
-`self` finds the calling Claude Code session, so it needs `claudeCode` in the
-list.
+`self` finds the calling Claude Code session, so `self --provider` without
+`claudeCode` is an error.
 
 ## Global Flags
 

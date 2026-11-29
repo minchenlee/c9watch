@@ -635,9 +635,18 @@ fn cmd_search_output(
     Ok(output)
 }
 
+const SELF_NEEDS_CLAUDE: &str =
+    "self finds the calling Claude Code session: include claudeCode in --provider";
+
 /// Identify the calling agent's own session by walking up the PID tree
 /// to find a parent claude process, then matching it to an active session.
 fn cmd_self(pretty: bool, detect: &DetectArgs) -> Result<(), String> {
+    // `self` finds the calling Claude Code session; without Claude Code in
+    // the filter it would scan Claude processes for nothing.
+    let filter = detect.filter();
+    if !filter.includes(session::SessionProvider::ClaudeCode) {
+        return Err(SELF_NEEDS_CLAUDE.to_string());
+    }
     let my_pid = std::process::id();
 
     // Walk up the process tree to find a claude ancestor
@@ -645,7 +654,7 @@ fn cmd_self(pretty: bool, detect: &DetectArgs) -> Result<(), String> {
         .ok_or("No claude parent process found — this command must be called from within a Claude Code session")?;
 
     // Find the matching session
-    let (sessions, _) = session::enrichment::detect_and_enrich_sessions_for(detect.filter())?;
+    let (sessions, _) = session::enrichment::detect_and_enrich_sessions_for(filter)?;
     let session = sessions
         .into_iter()
         .find(|s| s.pid == claude_pid)
@@ -1074,6 +1083,14 @@ mod dispatch_tests {
         assert_eq!(commas.providers, [Cursor, Pi, Opencode]);
         let filter = commas.filter();
         assert!(filter.includes(Pi) && !filter.includes(ClaudeCode) && !filter.includes(Codex));
+    }
+
+    /// `self --provider` without claudeCode fails before it reads any
+    /// process, instead of scanning Claude Code for a session it drops.
+    #[test]
+    fn self_without_claude_code_is_an_error() {
+        let detect = detect_of(&["c9watch", "self", "--provider", "codex"]);
+        assert_eq!(cmd_self(false, &detect), Err(SELF_NEEDS_CLAUDE.to_string()));
     }
 
     #[test]
