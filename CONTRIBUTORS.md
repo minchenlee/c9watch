@@ -53,6 +53,7 @@ We appreciate all contributions, big and small. Thank you to the following peopl
 - **Jamie Goodfellow** ([@boogle42](https://github.com/boogle42)) - Drop dead pids from `claude agents --json` before status inference ([#132](https://github.com/minchenlee/c9watch/pull/132))
 - **Jamie Goodfellow** ([@boogle42](https://github.com/boogle42)) - Find `claude` outside the launchd PATH and stop matching Claude Desktop helpers ([#139](https://github.com/minchenlee/c9watch/pull/139))
 - **Alex Popescu** ([@pax](https://github.com/pax)) - Fix the web dashboard getSessions reply ([#162](https://github.com/minchenlee/c9watch/pull/162))
+- **Mohammad Adineh** ([@Adineh55](https://github.com/Adineh55)) - Show running Agent SDK programs that write a transcript ([#257](https://github.com/minchenlee/c9watch/pull/257))
 
 ---
 
