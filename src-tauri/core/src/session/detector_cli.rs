@@ -81,6 +81,9 @@ struct AgentsCache {
 pub struct CliSessionSource {
     claude_bin: PathBuf,
     path_cache: HashMap<String, PathBuf>,
+    /// When each live SDK agent last missed a full transcript scan. See
+    /// `sdk_transcript_exists`.
+    sdk_scan_misses: HashMap<String, Instant>,
     agents_cache: Option<AgentsCache>,
     start_times: Box<dyn Fn(&[u32]) -> StartTimes + Send>,
     is_alive: fn(u32) -> bool,
@@ -100,6 +103,7 @@ impl CliSessionSource {
         Self {
             claude_bin: PathBuf::from("claude"),
             path_cache: HashMap::new(),
+            sdk_scan_misses: HashMap::new(),
             agents_cache: None,
             start_times: Box::new(process_start_times),
             is_alive: pid_is_alive,
@@ -407,34 +411,43 @@ impl SessionSource for CliSessionSource {
             (self.start_times)(&pids)
         };
 
-        // Filter out non-CLI entrypoints (e.g. sdk-ts from Zed/IDE integrations).
-        // `claude agents --json` lists every live agent including SDK-driven ones,
-        // but those don't write project JSONLs and aren't what c9watch monitors.
+        // Filter out SDK-driven agents that keep no transcript (e.g. sdk-ts from
+        // Zed/IDE integrations). `claude agents --json` lists every live agent,
+        // including programs built on the Agent SDK; those that do write a
+        // project JSONL (the SDK's default) are monitored like any CLI session.
         // The per-pid metadata at ~/.claude/sessions/<pid>.json carries `entrypoint`.
         // If the file is missing or unreadable, keep the agent (older CC versions).
         // Read once per agent and reuse for both the filter decision and the
         // DetectedSession field, instead of reading the file twice.
-        let mut sessions: Vec<DetectedSession> = agents
-            .into_iter()
-            .filter_map(|a| {
-                let meta = home
-                    .as_deref()
-                    .map(|home| pid_meta_under(home, a.pid))
-                    .unwrap_or_default();
-                // A live pid can still be a different process: after a hard
-                // kill the OS may hand the pid to a newer one.
-                let recorded = RecordedStart {
-                    started_at_ms: meta.start.started_at_ms.or(Some(a.started_at)),
-                    ..meta.start
-                };
-                let process_start = start_times.get(&a.pid).copied();
-                if pid_was_reused(&recorded, process_start) {
-                    return None;
-                }
-                is_monitored_entrypoint(meta.entrypoint.as_deref())
-                    .then(|| self.map_agent_to_session(a, meta, process_start))
-            })
-            .collect();
+        let now = Instant::now();
+        self.sdk_scan_misses
+            .retain(|id, _| agents.iter().any(|a| &a.session_id == id));
+        let mut sessions: Vec<DetectedSession> = Vec::with_capacity(agents.len());
+        for a in agents {
+            let meta = home
+                .as_deref()
+                .map(|home| pid_meta_under(home, a.pid))
+                .unwrap_or_default();
+            // A live pid can still be a different process: after a hard
+            // kill the OS may hand the pid to a newer one.
+            let recorded = RecordedStart {
+                started_at_ms: meta.start.started_at_ms.or(Some(a.started_at)),
+                ..meta.start
+            };
+            let process_start = start_times.get(&a.pid).copied();
+            if pid_was_reused(&recorded, process_start) {
+                continue;
+            }
+            let (path_cache, misses) = (&mut self.path_cache, &mut self.sdk_scan_misses);
+            let has_transcript = || {
+                home.as_deref().is_some_and(|home| {
+                    sdk_transcript_exists(home, path_cache, misses, &a.cwd, &a.session_id, now)
+                })
+            };
+            if is_monitored_entrypoint(meta.entrypoint.as_deref(), has_transcript) {
+                sessions.push(self.map_agent_to_session(a, meta, process_start));
+            }
+        }
 
         let hidden_claude_sessions = match (self.registry_dir(), home.as_deref()) {
             (Some(dir), Some(home)) => {
@@ -633,10 +646,11 @@ fn is_known_blocked_background(object: &Map<String, Value>) -> bool {
     is_background && state == Some("blocked")
 }
 
-/// `entrypoint` values known to be third-party SDK integrations (Zed/IDE)
-/// that never write project JSONLs — the thing the entrypoint filter actually
-/// needs to exclude. Everything else is kept, including CLI-launched
-/// entrypoints we don't recognize yet: CC has already added new ones without
+/// `entrypoint` values of Agent SDK programs. Some (Zed/IDE integrations,
+/// `persistSession: false`) never write project JSONLs — the thing the
+/// entrypoint filter actually needs to exclude — while most SDK programs do,
+/// so these are kept whenever their transcript exists. Everything else is
+/// kept, including CLI-launched entrypoints we don't recognize yet: CC has already added new ones without
 /// notice (e.g. "sdk-cli" for headless `claude -p`, alongside the interactive
 /// "cli", as of 2.1.278) and a real CLI process writes a real transcript
 /// regardless of which entrypoint label it gets, so failing open here is
@@ -696,11 +710,16 @@ fn reports_prompts_as_waiting(version: (u32, u32, u32)) -> bool {
 }
 
 /// Whether an agent with this resolved `entrypoint` should be monitored (kept
-/// in the detected list) — i.e. not one of `NON_MONITORED_SDK_ENTRYPOINTS`.
-fn is_monitored_entrypoint(entrypoint: Option<&str>) -> bool {
-    entrypoint
-        .map(|ep| !NON_MONITORED_SDK_ENTRYPOINTS.contains(&ep))
-        .unwrap_or(true)
+/// in the detected list): anything but `NON_MONITORED_SDK_ENTRYPOINTS`, and
+/// those too when they have a transcript to read.
+fn is_monitored_entrypoint(
+    entrypoint: Option<&str>,
+    has_transcript: impl FnOnce() -> bool,
+) -> bool {
+    match entrypoint {
+        Some(ep) if NON_MONITORED_SDK_ENTRYPOINTS.contains(&ep) => has_transcript(),
+        _ => true,
+    }
 }
 
 /// Stateless resolver used by both production code (with real `home_dir()`) and
@@ -725,6 +744,58 @@ fn resolve_project_path_under(home: &Path, cwd: &Path, session_id: &str) -> Opti
 fn fallback_path_under(home: &Path, cwd: &Path) -> PathBuf {
     let encoded = encode_path_for_matching(&cwd.to_string_lossy());
     home.join(".claude").join("projects").join(encoded)
+}
+
+/// How long an SDK agent with no transcript waits before the next full scan
+/// of `~/.claude/projects`. The encoded-cwd directory is still checked on
+/// every poll, so a transcript in the usual place shows up on the next poll;
+/// only one in another project directory can take up to this long.
+const SDK_TRANSCRIPT_RESCAN: Duration = Duration::from_secs(30);
+
+/// Whether an SDK agent has a transcript, without scanning every project
+/// directory on every poll. Agents that never write one (Zed/IDE
+/// integrations, `persistSession: false`) stay live for hours, and a full
+/// scan costs one `stat` per project directory. Order: the path cache, then
+/// the encoded-cwd directory (one `stat`), then a full scan at most once per
+/// `SDK_TRANSCRIPT_RESCAN`. A hit goes into `path_cache`, so mapping the
+/// session does not resolve it again.
+fn sdk_transcript_exists(
+    home: &Path,
+    path_cache: &mut HashMap<String, PathBuf>,
+    misses: &mut HashMap<String, Instant>,
+    cwd: &Path,
+    session_id: &str,
+    now: Instant,
+) -> bool {
+    let file = format!("{session_id}.jsonl");
+    if let Some(dir) = path_cache.get(session_id) {
+        if dir.join(&file).is_file() {
+            return true;
+        }
+        path_cache.remove(session_id);
+    }
+    let fast = fallback_path_under(home, cwd);
+    let found = if fast.join(&file).is_file() {
+        Some(fast)
+    } else if misses
+        .get(session_id)
+        .is_some_and(|at| now.saturating_duration_since(*at) < SDK_TRANSCRIPT_RESCAN)
+    {
+        return false;
+    } else {
+        resolve_project_path_under(home, cwd, session_id)
+    };
+    match found {
+        Some(dir) => {
+            misses.remove(session_id);
+            path_cache.insert(session_id.to_string(), dir);
+            true
+        }
+        None => {
+            misses.insert(session_id.to_string(), now);
+            false
+        }
+    }
 }
 
 /// Cache-aware resolver. Verifies stale cache entries (jsonl gone) and re-resolves.
@@ -1667,7 +1738,7 @@ mod tests {
     /// Combines `pid_meta_under` + `is_monitored_entrypoint`, mirroring
     /// what `detect()`'s filter_map does per-agent.
     fn is_cli_entrypoint_under(home: &Path, pid: u32) -> bool {
-        is_monitored_entrypoint(pid_meta_under(home, pid).entrypoint.as_deref())
+        is_monitored_entrypoint(pid_meta_under(home, pid).entrypoint.as_deref(), || false)
     }
 
     fn write_session_meta(home: &Path, pid: u32, entrypoint: Option<&str>) {
@@ -1699,6 +1770,135 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         write_session_meta(tmp.path(), 3, Some("sdk-py"));
         assert!(!is_cli_entrypoint_under(tmp.path(), 3));
+    }
+
+    #[test]
+    fn entrypoint_filter_keeps_sdk_agents_that_write_a_transcript() {
+        // Agent SDK programs write a project JSONL by default; those are real
+        // sessions to monitor. Without one (persistSession: false, IDE
+        // integrations) they stay filtered.
+        let tmp = tempfile::tempdir().unwrap();
+        let cwd = Path::new("/work/agent");
+        let sid = "11111111-2222-4333-8444-555555555555";
+        for (pid, ep) in [(4, "sdk-py"), (5, "sdk-ts")] {
+            write_session_meta(tmp.path(), pid, Some(ep));
+            let ep = pid_meta_under(tmp.path(), pid).entrypoint;
+            let has = || resolve_project_path_under(tmp.path(), cwd, sid).is_some();
+            assert!(
+                !is_monitored_entrypoint(ep.as_deref(), has),
+                "{pid} without transcript"
+            );
+        }
+        let proj = tmp
+            .path()
+            .join(".claude")
+            .join("projects")
+            .join(encode_path_for_matching(&cwd.to_string_lossy()));
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::write(proj.join(format!("{sid}.jsonl")), b"{}\n").unwrap();
+        for pid in [4, 5] {
+            let ep = pid_meta_under(tmp.path(), pid).entrypoint;
+            let has = || resolve_project_path_under(tmp.path(), cwd, sid).is_some();
+            assert!(
+                is_monitored_entrypoint(ep.as_deref(), has),
+                "{pid} with transcript"
+            );
+        }
+    }
+
+    #[test]
+    fn sdk_transcript_lookup_scans_projects_at_most_once_per_interval() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let projects = home.join(".claude").join("projects");
+        std::fs::create_dir_all(&projects).unwrap();
+        let cwd = Path::new("/work/agent");
+        let sid = "11111111-2222-4333-8444-555555555555";
+        let (mut cache, mut misses) = (HashMap::new(), HashMap::new());
+        let t0 = Instant::now();
+
+        // First miss scans and is remembered.
+        assert!(!sdk_transcript_exists(
+            home,
+            &mut cache,
+            &mut misses,
+            cwd,
+            sid,
+            t0
+        ));
+        assert_eq!(misses.get(sid), Some(&t0));
+
+        // A transcript in another project directory is not seen until the
+        // interval has passed: no full scan in between.
+        let other = projects.join("-elsewhere");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join(format!("{sid}.jsonl")), b"{}\n").unwrap();
+        let soon = t0 + SDK_TRANSCRIPT_RESCAN / 2;
+        assert!(!sdk_transcript_exists(
+            home,
+            &mut cache,
+            &mut misses,
+            cwd,
+            sid,
+            soon
+        ));
+        assert_eq!(misses.get(sid), Some(&t0), "no rescan inside the interval");
+        let later = t0 + SDK_TRANSCRIPT_RESCAN;
+        assert!(sdk_transcript_exists(
+            home,
+            &mut cache,
+            &mut misses,
+            cwd,
+            sid,
+            later
+        ));
+        assert_eq!(cache.get(sid), Some(&other));
+        assert!(misses.is_empty());
+    }
+
+    #[test]
+    fn sdk_transcript_lookup_checks_the_cwd_directory_every_poll() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let cwd = Path::new("/work/agent");
+        let sid = "11111111-2222-4333-8444-555555555555";
+        let (mut cache, mut misses) = (HashMap::new(), HashMap::new());
+        let t0 = Instant::now();
+        assert!(!sdk_transcript_exists(
+            home,
+            &mut cache,
+            &mut misses,
+            cwd,
+            sid,
+            t0
+        ));
+
+        // The usual place is checked even inside the rescan interval.
+        let fast = fallback_path_under(home, cwd);
+        std::fs::create_dir_all(&fast).unwrap();
+        std::fs::write(fast.join(format!("{sid}.jsonl")), b"{}\n").unwrap();
+        let soon = t0 + Duration::from_secs(1);
+        assert!(sdk_transcript_exists(
+            home,
+            &mut cache,
+            &mut misses,
+            cwd,
+            sid,
+            soon
+        ));
+        assert_eq!(cache.get(sid), Some(&fast));
+
+        // A cached transcript that is gone is a miss again.
+        std::fs::remove_file(fast.join(format!("{sid}.jsonl"))).unwrap();
+        assert!(!sdk_transcript_exists(
+            home,
+            &mut cache,
+            &mut misses,
+            cwd,
+            sid,
+            soon
+        ));
+        assert!(!cache.contains_key(sid));
     }
 
     #[test]
