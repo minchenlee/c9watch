@@ -122,7 +122,9 @@ fn compute_session_open_target(pid: u32, visited: &mut Vec<u32>) -> Option<OpenT
     let app = find_parent_app_visiting(pid, visited).ok()?;
     #[cfg(target_os = "macos")]
     let exact_tty = matches!(app.as_str(), "Terminal" | "iTerm" | "iTerm2")
-        && get_session_tty_visiting(pid, visited).is_some();
+        // A tty lookup that did not run fails the whole lookup, so the
+        // cache does not keep `Application` for a session that has a tty.
+        && session_tty_walk(pid, visited, ps_field).ok()?.is_some();
     #[cfg(not(target_os = "macos"))]
     let exact_tty = false;
     let project_opener = is_jetbrains_ide(&app) || get_app_cli(&app).is_some();
@@ -275,17 +277,6 @@ fn ps_field(pid: u32, field: &str) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
-/// Get the controlling tty of a process via `ps -o tty=`
-#[cfg(target_os = "macos")]
-fn get_process_tty(pid: u32) -> Option<String> {
-    let tty = ps_field(pid, "tty").ok()?;
-    if tty.is_empty() || tty == "??" {
-        None
-    } else {
-        Some(tty)
-    }
-}
-
 /// Walk up the process tree to find a tty (Claude may be a child process)
 #[cfg(target_os = "macos")]
 fn get_session_tty(pid: u32) -> Option<String> {
@@ -295,19 +286,34 @@ fn get_session_tty(pid: u32) -> Option<String> {
 /// `get_session_tty`, pushing every pid it reads onto `visited`.
 #[cfg(target_os = "macos")]
 fn get_session_tty_visiting(pid: u32, visited: &mut Vec<u32>) -> Option<String> {
+    session_tty_walk(pid, visited, ps_field).ok().flatten()
+}
+
+/// Walk up the process tree to find a tty, reading each process field with
+/// `field`. `Err` when a lookup did not run, which is not the same as
+/// `Ok(None)`, a process tree with no tty.
+#[cfg(target_os = "macos")]
+fn session_tty_walk(
+    pid: u32,
+    visited: &mut Vec<u32>,
+    field: impl Fn(u32, &str) -> Result<String, String>,
+) -> Result<Option<String>, String> {
     let mut current_pid = pid;
     for _ in 0..10 {
         visited.push(current_pid);
-        if let Some(tty) = get_process_tty(current_pid) {
-            return Some(tty);
+        let tty = field(current_pid, "tty")?;
+        if !tty.is_empty() && tty != "??" {
+            return Ok(Some(tty));
         }
-        let ppid: u32 = ps_field(current_pid, "ppid").ok()?.parse().ok()?;
+        let Ok(ppid) = field(current_pid, "ppid")?.parse::<u32>() else {
+            return Ok(None);
+        };
         if ppid <= 1 {
             break;
         }
         current_pid = ppid;
     }
-    None
+    Ok(None)
 }
 
 /// Read a single environment variable from a running process via `ps eww`.
@@ -1410,6 +1416,42 @@ mod tests {
         find_parent_app_visiting(own, &mut visited).expect("ps should run");
         assert_eq!(visited.first(), Some(&own));
         assert!(visited.len() >= 2, "own process has a parent: {visited:?}");
+    }
+
+    /// A `ps` that cannot run is not "no tty": the caller must be able to
+    /// tell the two apart, so it does not keep `Application` for a session
+    /// that has a tty.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn tty_walk_reports_a_ps_that_did_not_run() {
+        let mut visited = Vec::new();
+        let failed = session_tty_walk(7, &mut visited, |_, _| Err("spawn failed".to_string()));
+        assert!(failed.is_err());
+
+        // No tty on the process, and the parent lookup fails.
+        let failed = session_tty_walk(7, &mut Vec::new(), |_, field| match field {
+            "tty" => Ok("??".to_string()),
+            _ => Err("spawn failed".to_string()),
+        });
+        assert!(failed.is_err());
+
+        // A real "no tty": every lookup ran.
+        let none = session_tty_walk(7, &mut Vec::new(), |_, field| match field {
+            "tty" => Ok("??".to_string()),
+            _ => Ok("1".to_string()),
+        });
+        assert_eq!(none, Ok(None));
+
+        // The tty of an ancestor.
+        let mut visited = Vec::new();
+        let found = session_tty_walk(7, &mut visited, |pid, field| match (pid, field) {
+            (7, "tty") => Ok("??".to_string()),
+            (7, "ppid") => Ok("5".to_string()),
+            (5, "tty") => Ok("ttys003".to_string()),
+            _ => Err("not asked".to_string()),
+        });
+        assert_eq!(found, Ok(Some("ttys003".to_string())));
+        assert_eq!(visited, vec![7, 5]);
     }
 
     #[test]
