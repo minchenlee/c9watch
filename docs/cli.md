@@ -53,6 +53,7 @@ c9watch list --project c9watch                  # Filter by project path
 c9watch list --status Working                   # Filter by status
 c9watch list --status NeedsPermission --compact # Combine filters
 c9watch list --compact --pretty                 # Readable compact output
+c9watch list --provider codex                   # Read only Codex (see Provider Filter)
 ```
 
 **Full output fields:**
@@ -207,6 +208,25 @@ c9watch hooks --uninstall   # remove them
 
 With no flags, reads one Claude Code hook event from stdin; Claude Code runs it.
 See [Claude Code hooks](claude-hooks.md).
+
+## Provider Filter
+
+`list`, `status`, `self`, `watch` and `wait` take `--provider <name>` to read
+only some providers. Names are the `provider` keys of the JSON output:
+`claudeCode`, `codex`, `cursor`, `pi`, `opencode`. Repeat the flag or separate
+names with commas.
+
+```bash
+c9watch list --provider codex
+c9watch watch --provider claudeCode,codex --changes-only
+c9watch status --provider cursor --provider pi
+```
+
+A provider that is left out is not detected at all: c9watch does not read its
+processes, registries, transcripts or title stores. Without the flag every
+provider is read. An unknown name is an error that lists the valid names.
+`self` finds the calling Claude Code session, so it needs `claudeCode` in the
+list.
 
 ## Global Flags
 

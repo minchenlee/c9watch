@@ -11,7 +11,8 @@ use crate::session::permissions::PermissionChecker;
 use crate::session::pi::PiLifecycle;
 use crate::session::source::{
     health_from_last_timestamp, AgentKind, CliActivity, DetectedSession, DetectionDiagnostics,
-    SessionIdentity, SessionKind, SessionProvider, SessionSource, SessionSurface, SourceHealth,
+    ProviderFilter, SessionIdentity, SessionKind, SessionProvider, SessionSource, SessionSurface,
+    SourceHealth,
 };
 use crate::session::status::{
     determine_status_with, get_pending_tool_input_with, get_pending_tool_name_with,
@@ -261,22 +262,90 @@ pub fn merge_cli_activity(
 /// Detect sessions and enrich them with status and conversation data.
 /// Uses the configured backend (CLI or Legacy) via the factory.
 pub fn detect_and_enrich_sessions() -> Result<(Vec<Session>, DetectionDiagnostics), String> {
-    let mut source = crate::session::create_session_source();
-    let claude_result = source.detect();
-    let owners = global_provider_source_owners();
-    let codex_result = owners.detect_codex();
-    let cursor_result = owners.detect_cursor();
-    let pi_result = owners.detect_pi();
-    let opencode_sessions = super::opencode::detect_once();
-    let (detected, diagnostics) = crate::session::state::merge_provider_results(
+    detect_and_enrich_sessions_for(ProviderFilter::ALL)
+}
+
+/// [`detect_and_enrich_sessions`] for only the providers in `filter`. A
+/// provider left out is not detected at all (CLI `--provider`).
+pub fn detect_and_enrich_sessions_for(
+    filter: ProviderFilter,
+) -> Result<(Vec<Session>, DetectionDiagnostics), String> {
+    let (detected, diagnostics) = detect_providers(filter, &mut LiveDetectors)?;
+    enrich_detected_sessions(detected, diagnostics)
+}
+
+type DetectResult = (Vec<DetectedSession>, DetectionDiagnostics);
+
+/// One detection step per provider, so a test can see which ones run.
+pub(crate) trait ProviderDetectors {
+    fn claude(&mut self) -> Result<DetectResult, String>;
+    fn codex(&mut self) -> Option<DetectResult>;
+    fn cursor(&mut self) -> Option<DetectResult>;
+    fn pi(&mut self) -> Option<DetectResult>;
+    fn opencode(&mut self) -> Vec<DetectedSession>;
+}
+
+/// The real detectors. Each one starts its own source, so a provider whose
+/// step is not called is never read.
+struct LiveDetectors;
+
+impl ProviderDetectors for LiveDetectors {
+    fn claude(&mut self) -> Result<DetectResult, String> {
+        crate::session::create_session_source()
+            .detect()
+            .map_err(|error| error.to_string())
+    }
+    fn codex(&mut self) -> Option<DetectResult> {
+        global_provider_source_owners().detect_codex()
+    }
+    fn cursor(&mut self) -> Option<DetectResult> {
+        global_provider_source_owners().detect_cursor()
+    }
+    fn pi(&mut self) -> Option<DetectResult> {
+        global_provider_source_owners().detect_pi()
+    }
+    fn opencode(&mut self) -> Vec<DetectedSession> {
+        super::opencode::detect_once()
+    }
+}
+
+/// Run the detectors that `filter` includes, in the usual order, and merge
+/// them. A left-out Claude Code counts as an empty success, so the other
+/// providers keep their usual place and no Claude error is reported.
+pub(crate) fn detect_providers(
+    filter: ProviderFilter,
+    detectors: &mut impl ProviderDetectors,
+) -> Result<DetectResult, String> {
+    let claude_result = if filter.includes(SessionProvider::ClaudeCode) {
+        detectors.claude()
+    } else {
+        Ok((Vec::new(), DetectionDiagnostics::default()))
+    };
+    let codex_result = filter
+        .includes(SessionProvider::Codex)
+        .then(|| detectors.codex())
+        .flatten();
+    let cursor_result = filter
+        .includes(SessionProvider::Cursor)
+        .then(|| detectors.cursor())
+        .flatten();
+    let pi_result = filter
+        .includes(SessionProvider::Pi)
+        .then(|| detectors.pi())
+        .flatten();
+    let opencode_sessions = if filter.includes(SessionProvider::Opencode) {
+        detectors.opencode()
+    } else {
+        Vec::new()
+    };
+    crate::session::state::merge_provider_results(
         claude_result,
         codex_result,
         cursor_result,
         pi_result,
         opencode_sessions,
     )
-    .map_err(|error| format!("Failed to detect sessions: {error}"))?;
-    enrich_detected_sessions(detected, diagnostics)
+    .map_err(|error| format!("Failed to detect sessions: {error}"))
 }
 
 /// Detect sessions using a SessionSource trait object and enrich them.
@@ -295,8 +364,19 @@ pub fn enrich_detected_sessions(
     detected_sessions: Vec<DetectedSession>,
     diagnostics: DetectionDiagnostics,
 ) -> Result<(Vec<Session>, DetectionDiagnostics), String> {
-    let custom_names = crate::session::CustomNames::load();
-    let custom_titles = crate::session::CustomTitles::load();
+    // c9watch's own names and titles apply only to Claude Code sessions and
+    // live in `~/.claude`: skip reading them when there is none.
+    let has_claude = detected_sessions
+        .iter()
+        .any(|detected| detected.provider == SessionProvider::ClaudeCode);
+    let (custom_names, custom_titles) = if has_claude {
+        (
+            crate::session::CustomNames::load(),
+            crate::session::CustomTitles::load(),
+        )
+    } else {
+        Default::default()
+    };
     let mut sessions = Vec::new();
     let now_ms = Utc::now().timestamp_millis();
 
@@ -1346,6 +1426,112 @@ mod tests {
     #[test]
     fn test_truncate_string_utf8_emoji() {
         assert_eq!(truncate_string("Hello 👋 World", 7), "Hello 👋...");
+    }
+}
+
+#[cfg(test)]
+mod provider_filter_tests {
+    use super::*;
+
+    /// Records which detectors ran; each returns one session of its provider.
+    #[derive(Default)]
+    struct Recording {
+        called: Vec<SessionProvider>,
+    }
+
+    fn one(provider: SessionProvider) -> Vec<DetectedSession> {
+        let mut session = DetectedSession::with_legacy_defaults(
+            1,
+            PathBuf::from("/tmp"),
+            PathBuf::from("/tmp/proj"),
+            Some(format!("{}-id", provider.as_key())),
+            "proj".to_string(),
+        );
+        session.provider = provider;
+        vec![session]
+    }
+
+    impl Recording {
+        fn run(&mut self, provider: SessionProvider) -> DetectResult {
+            self.called.push(provider);
+            (one(provider), DetectionDiagnostics::default())
+        }
+    }
+
+    impl ProviderDetectors for Recording {
+        fn claude(&mut self) -> Result<DetectResult, String> {
+            Ok(self.run(SessionProvider::ClaudeCode))
+        }
+        fn codex(&mut self) -> Option<DetectResult> {
+            Some(self.run(SessionProvider::Codex))
+        }
+        fn cursor(&mut self) -> Option<DetectResult> {
+            Some(self.run(SessionProvider::Cursor))
+        }
+        fn pi(&mut self) -> Option<DetectResult> {
+            Some(self.run(SessionProvider::Pi))
+        }
+        fn opencode(&mut self) -> Vec<DetectedSession> {
+            self.run(SessionProvider::Opencode).0
+        }
+    }
+
+    fn providers(sessions: &[DetectedSession]) -> Vec<SessionProvider> {
+        sessions.iter().map(|s| s.provider).collect()
+    }
+
+    #[test]
+    fn every_detector_runs_without_a_filter() {
+        let mut detectors = Recording::default();
+        let (sessions, _) = detect_providers(ProviderFilter::ALL, &mut detectors).unwrap();
+        assert_eq!(detectors.called, SessionProvider::ALL);
+        assert_eq!(providers(&sessions), SessionProvider::ALL);
+    }
+
+    #[test]
+    fn a_left_out_provider_is_never_detected() {
+        let mut detectors = Recording::default();
+        let filter = ProviderFilter::only([SessionProvider::Codex]);
+        let (sessions, _) = detect_providers(filter, &mut detectors).unwrap();
+        assert_eq!(detectors.called, [SessionProvider::Codex]);
+        assert_eq!(providers(&sessions), [SessionProvider::Codex]);
+    }
+
+    #[test]
+    fn several_providers_keep_the_usual_order() {
+        let mut detectors = Recording::default();
+        let filter = ProviderFilter::only([SessionProvider::Opencode, SessionProvider::ClaudeCode]);
+        let (sessions, _) = detect_providers(filter, &mut detectors).unwrap();
+        let expected = [SessionProvider::ClaudeCode, SessionProvider::Opencode];
+        assert_eq!(detectors.called, expected);
+        assert_eq!(providers(&sessions), expected);
+    }
+
+    /// Without Claude Code, no sessions is an empty result, not the error
+    /// a failed Claude detection gives.
+    #[test]
+    fn no_sessions_without_claude_is_not_an_error() {
+        struct Empty;
+        impl ProviderDetectors for Empty {
+            fn claude(&mut self) -> Result<DetectResult, String> {
+                panic!("claude detector called")
+            }
+            fn codex(&mut self) -> Option<DetectResult> {
+                None
+            }
+            fn cursor(&mut self) -> Option<DetectResult> {
+                panic!("cursor detector called")
+            }
+            fn pi(&mut self) -> Option<DetectResult> {
+                panic!("pi detector called")
+            }
+            fn opencode(&mut self) -> Vec<DetectedSession> {
+                panic!("opencode detector called")
+            }
+        }
+        let filter = ProviderFilter::only([SessionProvider::Codex]);
+        let (sessions, _) = detect_providers(filter, &mut Empty).unwrap();
+        assert!(sessions.is_empty());
     }
 }
 

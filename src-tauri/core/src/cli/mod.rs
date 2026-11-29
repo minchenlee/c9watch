@@ -101,12 +101,26 @@ pub struct Cli {
 }
 
 /// How a detection command (`list`, `status`, `self`, `watch`, `wait`)
-/// finds sessions. An engine build adds `--direct`; in other builds it
-/// holds nothing, so the release CLI is unchanged.
+/// finds sessions.
 #[derive(clap::Args, Debug, Clone, Default)]
-pub struct DetectArgs {}
+pub struct DetectArgs {
+    /// Read only these providers: claudeCode, codex, cursor, pi, opencode.
+    /// Repeat the flag or separate names with commas. Default: every provider
+    #[arg(
+        long = "provider",
+        value_name = "PROVIDER",
+        value_delimiter = ',',
+        value_parser = session::SessionProvider::parse_key
+    )]
+    pub providers: Vec<session::SessionProvider>,
+}
 
-impl DetectArgs {}
+impl DetectArgs {
+    /// The providers to detect. A provider left out is never read.
+    pub fn filter(&self) -> session::ProviderFilter {
+        session::ProviderFilter::only(self.providers.iter().copied())
+    }
+}
 
 /// `spawn --mode` (C1a-38). An engine build adds the flag; in other builds
 /// this holds nothing.
@@ -454,8 +468,8 @@ fn cmd_list(
     pretty: bool,
     detect: &DetectArgs,
 ) -> Result<(), String> {
-    let _ = detect;
-    let (sessions, diagnostics) = session::enrichment::detect_and_enrich_sessions()?;
+    let (sessions, diagnostics) =
+        session::enrichment::detect_and_enrich_sessions_for(detect.filter())?;
 
     let sessions: Vec<serde_json::Value> = sessions
         .into_iter()
@@ -492,8 +506,7 @@ fn cmd_status(
     pretty: bool,
     detect: &DetectArgs,
 ) -> Result<(), String> {
-    let _ = detect;
-    let (sessions, _) = session::enrichment::detect_and_enrich_sessions()?;
+    let (sessions, _) = session::enrichment::detect_and_enrich_sessions_for(detect.filter())?;
 
     let filtered: Vec<_> = sessions
         .iter()
@@ -631,10 +644,8 @@ fn cmd_self(pretty: bool, detect: &DetectArgs) -> Result<(), String> {
     let claude_pid = find_claude_ancestor(my_pid)
         .ok_or("No claude parent process found — this command must be called from within a Claude Code session")?;
 
-    let _ = detect;
-
     // Find the matching session
-    let (sessions, _) = session::enrichment::detect_and_enrich_sessions()?;
+    let (sessions, _) = session::enrichment::detect_and_enrich_sessions_for(detect.filter())?;
     let session = sessions
         .into_iter()
         .find(|s| s.pid == claude_pid)
@@ -725,8 +736,9 @@ fn cmd_stop(target: &str, pretty: bool) -> Result<(), String> {
 /// session with the same opaque id.
 fn poll_sessions(
     project_filter: Option<&str>,
+    providers: session::ProviderFilter,
 ) -> Option<(Vec<watch::Snapshot>, Vec<session::enrichment::Session>)> {
-    let (sessions, _) = session::enrichment::detect_and_enrich_sessions().ok()?;
+    let (sessions, _) = session::enrichment::detect_and_enrich_sessions_for(providers).ok()?;
     let sessions: Vec<_> = sessions
         .into_iter()
         .filter(|s| project_filter.is_none_or(|f| s.project_path.contains(f)))
@@ -777,12 +789,12 @@ fn cmd_watch(
     changes_only: bool,
     detect: &DetectArgs,
 ) -> Result<(), String> {
-    let _ = detect;
+    let providers = detect.filter();
     let interval = std::time::Duration::from_secs(interval_secs);
     let mut prev = std::collections::HashMap::new();
 
     loop {
-        if let Some((snapshots, sessions)) = poll_sessions(project_filter) {
+        if let Some((snapshots, sessions)) = poll_sessions(project_filter, providers) {
             for change in watch::diff_sessions(&mut prev, snapshots, !changes_only) {
                 print_line(&change_line(&change, &sessions, compact));
             }
@@ -826,14 +838,14 @@ fn cmd_wait(
     interval_secs: u64,
     detect: &DetectArgs,
 ) -> Result<i32, String> {
-    let _ = detect;
     use std::sync::mpsc;
     use std::time::Duration;
 
     let interval = Duration::from_secs(interval_secs.max(1));
+    let providers = detect.filter();
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || loop {
-        let poll = match poll_sessions(None) {
+        let poll = match poll_sessions(None, providers) {
             Some((snapshots, sessions)) => Poll::Live(snapshots, sessions),
             None => Poll::Missed,
         };
@@ -1008,6 +1020,84 @@ mod dispatch_tests {
         assert_eq!(interval, 2);
         assert!(Cli::try_parse_from(["c9watch", "wait", "abc"]).is_err());
         assert!(Cli::try_parse_from(["c9watch", "watch", "--json"]).is_ok());
+    }
+
+    fn detect_of(args: &[&str]) -> DetectArgs {
+        match Cli::try_parse_from(args).unwrap().command {
+            Commands::List { detect, .. }
+            | Commands::Status { detect, .. }
+            | Commands::SelfId { detect }
+            | Commands::Watch { detect, .. }
+            | Commands::Wait { detect, .. } => detect,
+            _ => panic!("{args:?} is not a detection command"),
+        }
+    }
+
+    #[test]
+    fn provider_is_on_every_detection_command() {
+        use session::SessionProvider::Codex;
+        let commands: [&[&str]; 5] = [
+            &["c9watch", "list", "--provider", "codex"],
+            &["c9watch", "status", "--provider", "codex"],
+            &["c9watch", "self", "--provider", "codex"],
+            &["c9watch", "watch", "--provider", "codex"],
+            &[
+                "c9watch",
+                "wait",
+                "abc",
+                "--until",
+                "done",
+                "--provider",
+                "codex",
+            ],
+        ];
+        for args in commands {
+            assert_eq!(detect_of(args).providers, [Codex], "{args:?}");
+        }
+        let view = ["c9watch", "view", "abc", "--provider", "codex"];
+        assert!(Cli::try_parse_from(view).is_err());
+    }
+
+    #[test]
+    fn provider_repeats_and_takes_commas() {
+        use session::SessionProvider::{ClaudeCode, Codex, Cursor, Opencode, Pi};
+        let repeated = detect_of(&[
+            "c9watch",
+            "list",
+            "--provider",
+            "claudeCode",
+            "--provider",
+            "codex",
+        ]);
+        assert_eq!(repeated.providers, [ClaudeCode, Codex]);
+        let commas = detect_of(&["c9watch", "watch", "--provider", "cursor,pi,opencode"]);
+        assert_eq!(commas.providers, [Cursor, Pi, Opencode]);
+        let filter = commas.filter();
+        assert!(filter.includes(Pi) && !filter.includes(ClaudeCode) && !filter.includes(Codex));
+    }
+
+    #[test]
+    fn no_provider_flag_detects_every_provider() {
+        let detect = detect_of(&["c9watch", "list"]);
+        assert!(detect.providers.is_empty());
+        assert_eq!(detect.filter(), session::ProviderFilter::ALL);
+    }
+
+    #[test]
+    fn unknown_provider_is_an_error_that_lists_the_valid_ones() {
+        for args in [
+            ["c9watch", "list", "--provider", "claude"],
+            ["c9watch", "list", "--provider", "codex,gemini"],
+        ] {
+            let err = Cli::try_parse_from(args)
+                .err()
+                .expect("unknown provider parsed");
+            let text = err.to_string();
+            assert!(
+                text.contains("claudeCode, codex, cursor, pi, opencode"),
+                "{text}"
+            );
+        }
     }
 
     /// `wait --event turn_ended --agent X` exists only in engine builds

@@ -39,6 +39,7 @@ curl -fsSL https://raw.githubusercontent.com/minchenlee/c9watch/main/install-cli
 c9watch list                                    # all sessions
 c9watch list --compact                          # minimal fields (saves tokens)
 c9watch list --project myapp                    # filter by project path
+c9watch list --provider codex                   # read only these providers (claudeCode, codex, cursor, pi, opencode; repeat or comma-separate)
 c9watch list --status NeedsAttention            # filter by status
 ```
 

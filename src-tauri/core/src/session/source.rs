@@ -89,6 +89,54 @@ impl SessionProvider {
             Self::Opencode => "OpenCode",
         }
     }
+
+    /// [`SessionProvider::from_key`] for user input: an unknown key is an
+    /// error that names every valid key.
+    pub fn parse_key(key: &str) -> Result<Self, String> {
+        Self::from_key(key.trim()).ok_or_else(|| {
+            let valid: Vec<&str> = Self::ALL.iter().map(|p| p.as_key()).collect();
+            format!("unknown provider '{key}' (valid: {})", valid.join(", "))
+        })
+    }
+}
+
+/// The providers one detection pass reads (CLI `--provider`). A provider
+/// left out is never detected: its processes, registries, transcripts and
+/// title stores are not opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProviderFilter {
+    mask: u8,
+}
+
+impl ProviderFilter {
+    /// Every provider: the behaviour without `--provider`.
+    pub const ALL: Self = Self { mask: 0b1_1111 };
+
+    /// Only `providers`. An empty list means every provider.
+    pub fn only(providers: impl IntoIterator<Item = SessionProvider>) -> Self {
+        let mask = providers
+            .into_iter()
+            .fold(0, |mask, provider| mask | Self::bit(provider));
+        if mask == 0 {
+            Self::ALL
+        } else {
+            Self { mask }
+        }
+    }
+
+    pub fn includes(self, provider: SessionProvider) -> bool {
+        self.mask & Self::bit(provider) != 0
+    }
+
+    fn bit(provider: SessionProvider) -> u8 {
+        1 << provider as u8
+    }
+}
+
+impl Default for ProviderFilter {
+    fn default() -> Self {
+        Self::ALL
+    }
 }
 
 /// Health of the source observation used to produce a session card.
@@ -373,6 +421,51 @@ pub trait SessionSource: Send {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn provider_filter_all_and_empty_include_every_provider() {
+        for filter in [
+            ProviderFilter::ALL,
+            ProviderFilter::default(),
+            ProviderFilter::only([]),
+        ] {
+            for provider in SessionProvider::ALL {
+                assert!(filter.includes(provider), "{filter:?} {provider:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn provider_filter_only_includes_the_listed_providers() {
+        let filter = ProviderFilter::only([SessionProvider::Codex, SessionProvider::Pi]);
+        for provider in SessionProvider::ALL {
+            let expected = matches!(provider, SessionProvider::Codex | SessionProvider::Pi);
+            assert_eq!(filter.includes(provider), expected, "{provider:?}");
+        }
+        let repeated = ProviderFilter::only([SessionProvider::Cursor, SessionProvider::Cursor]);
+        assert_eq!(repeated, ProviderFilter::only([SessionProvider::Cursor]));
+    }
+
+    #[test]
+    fn parse_key_takes_the_json_provider_keys() {
+        for provider in SessionProvider::ALL {
+            let key = serde_json::to_value(provider).unwrap();
+            assert_eq!(
+                SessionProvider::parse_key(key.as_str().unwrap()),
+                Ok(provider)
+            );
+        }
+        assert_eq!(
+            SessionProvider::parse_key(" codex "),
+            Ok(SessionProvider::Codex)
+        );
+        let err = SessionProvider::parse_key("claude").unwrap_err();
+        assert!(err.contains("'claude'"), "{err}");
+        assert!(
+            err.contains("claudeCode, codex, cursor, pi, opencode"),
+            "{err}"
+        );
+    }
 
     #[test]
     fn surface_and_agent_kind_as_str_match_serde() {

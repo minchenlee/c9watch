@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`--provider` on `list`, `status`, `self`, `watch` and `wait`** reads only the providers you name, for example `c9watch list --provider codex` or `--provider claudeCode,codex`. A provider that is left out is not read at all, so a Codex-only call no longer scans Claude Code's files. Without the flag every provider is read, as before ([#259](https://github.com/minchenlee/c9watch/issues/259), suggested by [@Adineh55](https://github.com/Adineh55)).
+
 ### Fixed
 - **Running Agent SDK programs show up.** A Python or TypeScript program built on the Claude Agent SDK (`sdk-py`, `sdk-ts`) is now listed in `list`, `watch` and the Monitor while it runs, with its waits, when it writes a project transcript (the SDK's default). Integrations that keep none, such as editors or `persistSession: false`, stay out as before.
 
