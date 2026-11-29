@@ -653,14 +653,10 @@ pub fn enrich_detected_sessions(
             .unwrap_or(detected.project_name);
 
         // Get custom title: Claude Code native /rename takes priority over c9watch's own.
-        // Uses a static cache keyed by path plus a strong file stamp when available.
+        // They come from the same incremental cache entry as the message count.
         let native_titles = match &pinned {
-            Some(p) => native_titles_cached(
-                &session_file_path,
-                &p.0,
-                crate::session::parser::native_titles_from,
-            ),
-            None => get_cached_native_titles(&session_file_path),
+            Some(p) => live_native_titles(&session_file_path, &p.0, Instant::now()),
+            None => live_native_titles(&session_file_path, &session_file_path, Instant::now()),
         };
         let custom_title = native_titles
             .custom
@@ -1092,6 +1088,7 @@ pub fn get_latest_message_from_entries(entries: &[crate::session::parser::Sessio
 
 /// Counts user/assistant messages among the given raw JSONL lines.
 /// Skips system-injected user messages (local commands, slash commands, etc.)
+#[cfg(test)]
 fn count_messages_in_lines(lines: &[String]) -> u32 {
     lines.iter().filter(|line| line_is_message(line)).count() as u32
 }
@@ -1247,26 +1244,56 @@ impl<'de> serde::Deserialize<'de> for MessageContentStr<'de> {
     }
 }
 
-/// Cached message count for one file: the version stamp and byte offset the
-/// count (`value`) is current as of.
-type MessageCountCacheEntry = IncrementalEntry<u32>;
+/// What one pass over a transcript's lines yields for the session list.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct TranscriptFacts {
+    message_count: u32,
+    /// Titles from the complete lines. A last line with no newline yet is
+    /// not in here; `live_native_titles` reads it on top.
+    titles: NativeTitles,
+}
+
+impl TranscriptFacts {
+    fn from_lines(lines: &[String]) -> Self {
+        Self::default().with_lines(lines)
+    }
+
+    fn with_lines(mut self, lines: &[String]) -> Self {
+        for line in lines {
+            if line_is_message(line) {
+                self.message_count += 1;
+            }
+            self.titles.apply_line(line);
+        }
+        self
+    }
+}
+
+/// Cached facts for one file: the version stamp and byte offset the facts
+/// (`value`) are current as of.
+type TranscriptFactsCacheEntry = IncrementalEntry<TranscriptFacts>;
 
 /// A live session's transcript grows every poll by definition, so a plain
 /// unchanged-file cache can't help it — this also tracks the scanned byte
-/// offset so a growing file only has its newly-appended lines counted,
-/// instead of the whole transcript being re-read and re-counted from byte
-/// zero every ~3.5s for as long as the session stays active. Same shape as
+/// offset so a growing file only has its newly-appended lines read,
+/// instead of the whole transcript being re-read from byte zero every ~3.5s
+/// for as long as the session stays active. Same shape as
 /// `session::subagents::SUBAGENT_CACHE`.
-static MESSAGE_COUNT_CACHE: LazyLock<Mutex<HashMap<PathBuf, MessageCountCacheEntry>>> =
+///
+/// The message count and the native titles share one entry: one read and
+/// one prefix validation serve both. Before, the titles had their own cache
+/// that re-read the whole file whenever it changed, which for a working
+/// session is every poll (141 ms per poll for a 364 MB transcript).
+static TRANSCRIPT_FACTS_CACHE: LazyLock<Mutex<HashMap<PathBuf, TranscriptFactsCacheEntry>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// Message-count cache entries are cheap, but a long-running process can see
-/// more transcript paths than the active session set. Keep the optimization
+/// Cache entries are cheap, but a long-running process can see more
+/// transcript paths than the active session set. Keep the optimization
 /// bounded instead of retaining every path for the process lifetime.
-const MESSAGE_COUNT_CACHE_MAX_ENTRIES: usize = 512;
+const TRANSCRIPT_FACTS_CACHE_MAX_ENTRIES: usize = 512;
 
-fn evict_oldest_message_count_entries(cache: &mut HashMap<PathBuf, MessageCountCacheEntry>) {
-    while cache.len() > MESSAGE_COUNT_CACHE_MAX_ENTRIES {
+fn evict_oldest_transcript_facts_entries(cache: &mut HashMap<PathBuf, TranscriptFactsCacheEntry>) {
+    while cache.len() > TRANSCRIPT_FACTS_CACHE_MAX_ENTRIES {
         let Some(oldest_path) = cache
             .iter()
             .min_by_key(|(_, entry)| entry.last_access)
@@ -1278,14 +1305,15 @@ fn evict_oldest_message_count_entries(cache: &mut HashMap<PathBuf, MessageCountC
     }
 }
 
-/// Count user/assistant messages in a JSONL file, using `MESSAGE_COUNT_CACHE`
-/// so an unchanged file isn't re-read, and a grown one only has its new
-/// bytes counted rather than the whole file re-scanned. Small cached prefixes
-/// are fully verified; large prefixes use fixed head/tail guards between
-/// geometric checkpoints, plus a 60-second full-revalidation deadline. The
-/// deadline is enforced on the next lookup after it expires, not by a
-/// background task, so large middle rewrites have a bounded consistency delay
-/// without turning every poll into a full-history scan.
+/// Count user/assistant messages in a JSONL file, using
+/// `TRANSCRIPT_FACTS_CACHE` so an unchanged file isn't re-read, and a grown
+/// one only has its new bytes counted rather than the whole file re-scanned.
+/// Small cached prefixes are fully verified; large prefixes use fixed
+/// head/tail guards between geometric checkpoints, plus a 60-second
+/// full-revalidation deadline. The deadline is enforced on the next lookup
+/// after it expires, not by a background task, so large middle rewrites have
+/// a bounded consistency delay without turning every poll into a
+/// full-history scan.
 pub fn count_messages_in_jsonl(path: &Path) -> u32 {
     count_messages_in_jsonl_at(path, Instant::now())
 }
@@ -1301,6 +1329,43 @@ fn count_messages_cached(
     source: impl crate::session::cache::Source,
     now: Instant,
 ) -> u32 {
+    transcript_facts_cached(path, source, now).map_or(0, |(facts, _)| facts.message_count)
+}
+
+/// The native titles of a live session's transcript at `path` (the cache
+/// key), read from `source`. They come from the same incremental entry as
+/// the message count, so a transcript that grew has only its new lines
+/// read. The titles follow that entry's consistency rule (see
+/// `count_messages_in_jsonl`): a rewrite in the middle of a large
+/// transcript can take up to 60 seconds to show.
+///
+/// Two cases keep the result of a whole-file scan:
+/// - a last line with no newline yet is read on top of the cached titles;
+/// - a transcript the incremental reader cannot read (a line that is not
+///   UTF-8) is scanned whole, as before.
+fn live_native_titles(
+    path: &Path,
+    source: impl crate::session::cache::Source,
+    now: Instant,
+) -> NativeTitles {
+    let Some((facts, unread_tail)) = transcript_facts_cached(path, source, now) else {
+        return native_titles_cached(path, source, crate::session::parser::native_titles_from);
+    };
+    let mut titles = facts.titles;
+    if let Some(tail) = unread_tail {
+        titles.apply_line(&tail);
+    }
+    titles
+}
+
+/// The cached facts of the transcript at `path`, brought up to date from
+/// `source`, and the text after the last complete line when there is any.
+/// `None` when the file cannot be opened or read.
+fn transcript_facts_cached(
+    path: &Path,
+    source: impl crate::session::cache::Source,
+    now: Instant,
+) -> Option<(TranscriptFacts, Option<String>)> {
     // The stamp and every read below come from one open file: a path that
     // flips to another file can't pair one file's lines with another's stamp
     // in the shared cache.
@@ -1308,36 +1373,55 @@ fn count_messages_cached(
         let stamp = FileVersion::from_metadata(&f.metadata()?)?;
         Ok((f, stamp))
     }) else {
-        if let Ok(mut cache) = MESSAGE_COUNT_CACHE.lock() {
+        if let Ok(mut cache) = TRANSCRIPT_FACTS_CACHE.lock() {
             cache.remove(path);
         }
-        return 0;
+        return None;
     };
 
-    let mut cache = match MESSAGE_COUNT_CACHE.lock() {
+    let mut cache = match TRANSCRIPT_FACTS_CACHE.lock() {
         Ok(cache) => cache,
         Err(_) => {
-            return build_from_line_batches(&file, count_messages_in_lines, |count, lines| {
-                count + count_messages_in_lines(lines)
-            })
-            .map_or(0, |(count, _)| count);
+            let (facts, offset) = build_from_line_batches(
+                &file,
+                TranscriptFacts::from_lines,
+                TranscriptFacts::with_lines,
+            )
+            .ok()?;
+            let tail = unread_tail(&file, offset, stamp.len);
+            return Some((facts, tail));
         }
     };
 
-    let Some(entry) = refresh_incremental_entry(
+    let entry = refresh_incremental_entry(
         cache.remove(path),
         &file,
         stamp,
         now,
-        count_messages_in_lines,
-        |count, new_lines| count + count_messages_in_lines(new_lines),
-    ) else {
-        return 0;
-    };
-    let count = entry.value;
+        TranscriptFacts::from_lines,
+        TranscriptFacts::with_lines,
+    )?;
+    let facts = entry.value.clone();
+    let offset = entry.offset;
     cache.insert(path.to_path_buf(), entry);
-    evict_oldest_message_count_entries(&mut cache);
-    count
+    evict_oldest_transcript_facts_entries(&mut cache);
+    drop(cache);
+    Some((facts, unread_tail(&file, offset, stamp.len)))
+}
+
+/// The text from `offset` to the end of the file, when the file is longer
+/// than `offset`: the last line while it has no newline yet. `None` when
+/// there is no such text or it is not UTF-8.
+fn unread_tail(file: &File, offset: u64, len: u64) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    if len <= offset {
+        return None;
+    }
+    let mut file = file.try_clone().ok()?;
+    file.seek(SeekFrom::Start(offset)).ok()?;
+    let mut tail = String::new();
+    file.take(len - offset).read_to_string(&mut tail).ok()?;
+    Some(tail)
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -2222,7 +2306,7 @@ mod placeholder_tests {
         let t0 = Instant::now();
         assert_eq!(count_messages_in_jsonl_at(&path, t0), 1);
         assert_eq!(
-            MESSAGE_COUNT_CACHE
+            TRANSCRIPT_FACTS_CACHE
                 .lock()
                 .unwrap()
                 .get(&path)
@@ -2238,7 +2322,7 @@ mod placeholder_tests {
             1
         );
         assert_eq!(
-            MESSAGE_COUNT_CACHE
+            TRANSCRIPT_FACTS_CACHE
                 .lock()
                 .unwrap()
                 .get(&path)
@@ -2257,7 +2341,7 @@ mod placeholder_tests {
             ),
             1
         );
-        let cache = MESSAGE_COUNT_CACHE.lock().unwrap();
+        let cache = TRANSCRIPT_FACTS_CACHE.lock().unwrap();
         let entry = cache.get(&path).unwrap();
         assert_eq!(
             entry.last_prefix_validation_bytes,
@@ -2311,7 +2395,7 @@ mod placeholder_tests {
         let pinned = std::fs::File::open(&path).unwrap();
         let t0 = Instant::now();
         assert_eq!(count_messages_cached(&path, &pinned, t0), 1);
-        let first_offset = MESSAGE_COUNT_CACHE.lock().unwrap()[&path].offset;
+        let first_offset = TRANSCRIPT_FACTS_CACHE.lock().unwrap()[&path].offset;
         let mut file = std::fs::OpenOptions::new()
             .append(true)
             .open(&path)
@@ -2323,7 +2407,7 @@ mod placeholder_tests {
         .unwrap();
         drop(file);
         assert_eq!(count_messages_cached(&path, &pinned, t0), 2);
-        let entry_offset = MESSAGE_COUNT_CACHE.lock().unwrap()[&path].offset;
+        let entry_offset = TRANSCRIPT_FACTS_CACHE.lock().unwrap()[&path].offset;
         assert!(entry_offset > first_offset);
         // A different file now at the path does not change what the pinned
         // descriptor counts.
@@ -2506,11 +2590,11 @@ mod placeholder_tests {
     #[test]
     fn message_count_cache_evicts_oldest_paths() {
         let mut cache = HashMap::new();
-        for i in 0..=MESSAGE_COUNT_CACHE_MAX_ENTRIES {
+        for i in 0..=TRANSCRIPT_FACTS_CACHE_MAX_ENTRIES {
             let path = PathBuf::from(format!("/synthetic/message-count-{i}.jsonl"));
             cache.insert(
                 path,
-                MessageCountCacheEntry {
+                TranscriptFactsCacheEntry {
                     stamp: FileVersion {
                         len: i as u64,
                         modified_nanos: 1,
@@ -2518,21 +2602,24 @@ mod placeholder_tests {
                         identity: i as u64 + 1,
                     },
                     offset: i as u64,
-                    value: i as u32,
+                    value: TranscriptFacts {
+                        message_count: i as u32,
+                        titles: NativeTitles::default(),
+                    },
                     prefix: None,
                     next_full_verify_offset: 0,
                     last_full_validation_at: Instant::now(),
                     last_prefix_validation_bytes: 0,
                     last_access: Instant::now()
                         - std::time::Duration::from_secs(
-                            (MESSAGE_COUNT_CACHE_MAX_ENTRIES - i + 1) as u64,
+                            (TRANSCRIPT_FACTS_CACHE_MAX_ENTRIES - i + 1) as u64,
                         ),
                 },
             );
         }
-        evict_oldest_message_count_entries(&mut cache);
+        evict_oldest_transcript_facts_entries(&mut cache);
 
-        assert_eq!(cache.len(), MESSAGE_COUNT_CACHE_MAX_ENTRIES);
+        assert_eq!(cache.len(), TRANSCRIPT_FACTS_CACHE_MAX_ENTRIES);
         assert!(!cache.contains_key(&PathBuf::from("/synthetic/message-count-0.jsonl")));
     }
 }
@@ -3256,7 +3343,7 @@ mod growing_transcript_bench {
         let read = |path: &std::path::Path| {
             let t = Instant::now();
             let count = super::count_messages_in_jsonl(path);
-            let titles = super::get_cached_native_titles(path);
+            let titles = super::live_native_titles(path, path, Instant::now());
             (t.elapsed().as_secs_f64() * 1000.0, count, titles)
         };
         let (cold_ms, count, titles) = read(&path);
@@ -3287,5 +3374,141 @@ mod growing_transcript_bench {
             grown[grown.len() / 2],
             grown[grown.len() - 1]
         );
+    }
+}
+
+#[cfg(test)]
+mod live_native_titles_tests {
+    use super::*;
+    use std::io::Write;
+
+    const USER: &str = r#"{"type":"user","message":{"content":"one"}}"#;
+
+    fn title(kind: &str, field: &str, value: &str) -> String {
+        format!(r#"{{"type":"{kind}","{field}":"{value}","sessionId":"s"}}"#)
+    }
+
+    fn append(path: &Path, text: &str) {
+        let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+        file.write_all(text.as_bytes()).unwrap();
+    }
+
+    fn whole_file_scan(path: &Path) -> NativeTitles {
+        crate::session::parser::native_titles_from(File::open(path).unwrap()).unwrap()
+    }
+
+    /// A transcript that grows has only its new lines read: the cached
+    /// offset moves forward and the titles match a scan of the whole file.
+    #[test]
+    fn appended_titles_are_read_from_the_cached_offset() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("live-titles-append.jsonl");
+        std::fs::write(
+            &path,
+            format!(
+                "{USER}\n{}\n{}\n",
+                title("custom-title", "customTitle", "first"),
+                title("ai-title", "aiTitle", "auto"),
+            ),
+        )
+        .unwrap();
+        let t0 = Instant::now();
+        let titles = live_native_titles(&path, &path, t0);
+        assert_eq!(titles.custom.as_deref(), Some("first"));
+        assert_eq!(titles.ai.as_deref(), Some("auto"));
+        let first_offset = TRANSCRIPT_FACTS_CACHE.lock().unwrap()[&path].offset;
+        assert_eq!(first_offset, std::fs::metadata(&path).unwrap().len());
+
+        append(
+            &path,
+            &format!(
+                "{USER}\n{}\n",
+                title("custom-title", "customTitle", "second")
+            ),
+        );
+        let titles = live_native_titles(&path, &path, t0);
+        assert_eq!(titles, whole_file_scan(&path));
+        assert_eq!(titles.custom.as_deref(), Some("second"));
+        assert_eq!(titles.ai.as_deref(), Some("auto"));
+        let entry_offset = TRANSCRIPT_FACTS_CACHE.lock().unwrap()[&path].offset;
+        assert!(entry_offset > first_offset);
+        // The same entry serves the message count.
+        assert_eq!(count_messages_in_jsonl_at(&path, t0), 2);
+    }
+
+    /// A title on a last line with no newline yet shows at once, as it did
+    /// with the whole-file scan, and is not kept as a complete line.
+    #[test]
+    fn a_title_on_an_unterminated_last_line_is_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("live-titles-tail.jsonl");
+        std::fs::write(
+            &path,
+            format!("{USER}\n{}", title("custom-title", "customTitle", "tail")),
+        )
+        .unwrap();
+        let t0 = Instant::now();
+        let titles = live_native_titles(&path, &path, t0);
+        assert_eq!(titles, whole_file_scan(&path));
+        assert_eq!(titles.custom.as_deref(), Some("tail"));
+        assert_eq!(
+            TRANSCRIPT_FACTS_CACHE.lock().unwrap()[&path].value.titles,
+            NativeTitles::default()
+        );
+
+        // The line completes and another title follows.
+        append(
+            &path,
+            &format!("\n{}\n", title("custom-title", "customTitle", "next")),
+        );
+        let titles = live_native_titles(&path, &path, t0);
+        assert_eq!(titles, whole_file_scan(&path));
+        assert_eq!(titles.custom.as_deref(), Some("next"));
+    }
+
+    /// The incremental reader refuses a transcript with a line that is not
+    /// UTF-8. The titles then come from the whole-file scan, which keeps
+    /// the titles before that line.
+    #[test]
+    fn a_transcript_with_a_non_utf8_line_keeps_the_scanned_titles() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("live-titles-bytes.jsonl");
+        let mut bytes =
+            format!("{}\n", title("custom-title", "customTitle", "before")).into_bytes();
+        bytes.extend_from_slice(b"\xff\xfe not utf-8\n");
+        bytes.extend_from_slice(
+            format!("{}\n", title("custom-title", "customTitle", "after")).as_bytes(),
+        );
+        std::fs::write(&path, bytes).unwrap();
+        let titles = live_native_titles(&path, &path, Instant::now());
+        assert_eq!(titles, whole_file_scan(&path));
+        assert_eq!(titles.custom.as_deref(), Some("before"));
+    }
+
+    /// A different, shorter file at the same path is read from its start.
+    #[test]
+    fn a_replaced_transcript_gets_its_own_titles() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("live-titles-replace.jsonl");
+        std::fs::write(
+            &path,
+            format!(
+                "{USER}\n{USER}\n{}\n",
+                title("custom-title", "customTitle", "old")
+            ),
+        )
+        .unwrap();
+        let t0 = Instant::now();
+        assert_eq!(
+            live_native_titles(&path, &path, t0).custom.as_deref(),
+            Some("old")
+        );
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&path, format!("{USER}\n")).unwrap();
+        assert_eq!(
+            live_native_titles(&path, &path, t0),
+            NativeTitles::default()
+        );
+        assert_eq!(count_messages_in_jsonl_at(&path, t0), 1);
     }
 }

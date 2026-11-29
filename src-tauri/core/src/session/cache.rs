@@ -101,6 +101,8 @@ pub(crate) struct LineBatches {
     reader: BufReader<fs::File>,
     consumed: u64,
     done: bool,
+    /// The hash of every consumed byte, when the caller asked for it.
+    hash: Option<ContentHash>,
 }
 
 impl LineBatches {
@@ -111,7 +113,17 @@ impl LineBatches {
             reader: BufReader::new(file),
             consumed: offset,
             done: false,
+            hash: None,
         })
+    }
+
+    /// Reads from the start of the file and hashes every consumed byte, so
+    /// a cold build gets its prefix hash from the same read as its lines
+    /// instead of reading the file a second time.
+    fn open_hashing(path: impl Source) -> io::Result<Self> {
+        let mut batches = Self::open(path, 0)?;
+        batches.hash = Some(ContentHash::new());
+        Ok(batches)
     }
 
     pub(crate) fn consumed(&self) -> u64 {
@@ -135,6 +147,9 @@ impl LineBatches {
             }
             let line = std::str::from_utf8(&buf)
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+            if let Some(hash) = &mut self.hash {
+                hash.feed(self.consumed, &buf);
+            }
             self.consumed += n as u64;
             bytes += n;
             let trimmed = line.trim_end_matches(['\n', '\r']);
@@ -172,6 +187,27 @@ pub(crate) fn build_from_line_batches<T>(
     drop(first);
     let value = batches.fold(value, fold)?;
     Ok((value, batches.consumed()))
+}
+
+/// `build_from_line_batches`, also returning the prefix snapshot of the
+/// bytes it consumed. The hash comes from the read itself; only the
+/// fixed-size head/tail guard is read again.
+fn build_with_prefix_snapshot<T>(
+    path: impl Source,
+    build: impl FnOnce(&[String]) -> T,
+    fold: impl FnMut(T, &[String]) -> T,
+) -> io::Result<(T, u64, Option<PrefixSnapshot>)> {
+    let mut batches = LineBatches::open_hashing(path)?;
+    let first = batches.next_batch()?.unwrap_or_default();
+    let value = build(&first);
+    drop(first);
+    let value = batches.fold(value, fold)?;
+    let offset = batches.consumed();
+    let prefix = batches.hash.and_then(|hash| {
+        let (guard, _) = hash_prefix_guard(path, offset).ok()?;
+        Some(PrefixSnapshot { hash, guard })
+    });
+    Ok((value, offset, prefix))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -524,12 +560,12 @@ pub(crate) fn refresh_incremental_entry<T>(
         }
     }
 
-    let (value, offset) = build_from_line_batches(path, build, fold).ok()?;
+    let (value, offset, prefix) = build_with_prefix_snapshot(path, build, fold).ok()?;
     Some(IncrementalEntry {
         stamp,
         offset,
         value,
-        prefix: hash_file_prefix(path, offset).ok(),
+        prefix,
         next_full_verify_offset: next_full_verify_offset(offset),
         last_full_validation_at: now,
         #[cfg(test)]
@@ -626,9 +662,9 @@ pub(crate) fn has_strong_file_stamp(changed_nanos: u128, file_id: u64) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::{build_with_prefix_snapshot, LineBatches, LINE_BATCH_BYTES};
     use super::{can_incrementally_read, has_strong_file_stamp, FileVersion};
     use super::{hash_file_prefix, next_full_verify_offset, validate_cached_prefix};
-    use super::{LineBatches, LINE_BATCH_BYTES};
     use std::time::{Duration, Instant};
 
     #[test]
@@ -751,6 +787,41 @@ mod tests {
             let extended = super::extend_prefix_snapshot(&path, split, len, prefix).unwrap();
             assert_eq!(extended, full, "split at {split}");
         }
+    }
+
+    /// A cold build hashes the bytes as it reads them. The snapshot must be
+    /// the one a separate read of the same prefix gives, or the next
+    /// validation would reject the entry.
+    #[test]
+    fn cold_build_snapshot_matches_a_separate_prefix_hash() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("single-pass.jsonl");
+        let mut content = String::new();
+        for i in 0..5000 {
+            content.push_str(&format!(
+                "{{\"line\":{i},\"pad\":\"{}\"}}\n",
+                "x".repeat(i % 97)
+            ));
+            if i % 50 == 0 {
+                content.push_str("\n   \r\n");
+            }
+        }
+        // A last line with no newline is not consumed and not hashed.
+        content.push_str("{\"partial\":");
+        std::fs::write(&path, &content).unwrap();
+
+        let (lines, offset, prefix) = build_with_prefix_snapshot(
+            path.as_path(),
+            |lines| lines.len(),
+            |count, lines| count + lines.len(),
+        )
+        .unwrap();
+        assert_eq!(lines, 5000);
+        assert_eq!(offset as usize, content.len() - "{\"partial\":".len());
+        assert_eq!(
+            prefix,
+            Some(hash_file_prefix(path.as_path(), offset).unwrap())
+        );
     }
 
     #[test]

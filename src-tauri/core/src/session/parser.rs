@@ -722,12 +722,21 @@ fn scan_native_titles(reader: impl Read) -> (NativeTitles, std::io::Result<()>) 
             }
             Err(error) => return (titles, Err(error)),
         }
+        titles.apply_line(&line);
+    }
+}
+
+impl NativeTitles {
+    /// Take the title from one transcript line, when it is a `custom-title`
+    /// or `ai-title` entry. Applied to the lines in file order, the last
+    /// entry of each kind wins.
+    pub(crate) fn apply_line(&mut self, line: &str) {
         if line.contains("\"custom-title\"") || line.contains("\"ai-title\"") {
-            match serde_json::from_str::<SessionEntry>(&line) {
+            match serde_json::from_str::<SessionEntry>(line) {
                 Ok(SessionEntry::CustomTitle { custom_title, .. }) => {
-                    titles.custom = Some(custom_title)
+                    self.custom = Some(custom_title)
                 }
-                Ok(SessionEntry::AiTitle { ai_title, .. }) => titles.ai = Some(ai_title),
+                Ok(SessionEntry::AiTitle { ai_title, .. }) => self.ai = Some(ai_title),
                 _ => {}
             }
         }
