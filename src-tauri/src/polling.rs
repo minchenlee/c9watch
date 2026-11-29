@@ -162,12 +162,11 @@ pub fn start_polling(
                     let changed =
                         session_payload_changed(&mut prev_sessions_hash, serialized.as_deref());
                     if changed {
+                        #[cfg(target_os = "macos")]
+                        crate::macos_widget::publish(&sessions);
                         // A successful empty result is meaningful: it replaces
                         // stale cards after all process-backed sessions exit.
                         // Only the Err branch below retains the last payload.
-                        #[cfg(target_os = "macos")]
-                        crate::macos_now_playing::publish(&sessions);
-
                         if let Err(e) = app_handle.emit("sessions-updated", &sessions) {
                             crate::debug_log::log_error(&format!(
                                 "Failed to emit sessions-updated: {}",

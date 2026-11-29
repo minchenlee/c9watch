@@ -84,7 +84,6 @@ gateway-assets = ["c9watch-core/gateway-assets"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [], optional = true }
-cc = "1"
 
 [dependencies]
 c9watch-core = { path = "core" }

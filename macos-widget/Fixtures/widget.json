@@ -1,0 +1,13 @@
+{
+  "version": 2,
+  "hasSession": true,
+  "provider": "CLAUDE CODE",
+  "title": "Fix widget styles",
+  "status": "Working",
+  "statusKind": "working",
+  "project": "c9watch",
+  "latestMessage": "Rebased onto main.",
+  "workingCount": 1,
+  "approvalCount": 0,
+  "waitingCount": 0
+}

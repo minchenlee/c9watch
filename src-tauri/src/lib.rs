@@ -17,8 +17,8 @@ pub use c9watch_core::cli;
 #[cfg(all(unix, feature = "gui"))]
 pub use c9watch_core::engine_proto;
 
-#[cfg(all(target_os = "macos", feature = "gui"))]
-mod macos_now_playing;
+#[cfg(all(target_os = "macos", not(mobile), feature = "gui"))]
+mod macos_widget;
 
 // ── GUI-only modules ────────────────────────────────────────────────
 #[cfg(all(not(mobile), feature = "gui"))]
