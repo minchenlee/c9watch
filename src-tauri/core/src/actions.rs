@@ -1,5 +1,8 @@
 use crate::session::{DetectedSession, SessionProvider};
+use std::collections::HashMap;
 use std::process::Command;
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 /// The strongest native target supported by the existing focus mechanism.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -20,14 +23,106 @@ fn open_target_for_app(app: &str, exact_tty: bool, project_opener: bool) -> Open
     }
 }
 
+/// How long a cached open target is used before it is computed again, even
+/// when every process it was derived from is still alive. The liveness check
+/// misses two cases: an ancestor that `exec`s another program, and a pid
+/// that was reused between two polls. Both are rare; this bounds how long
+/// their stale target can stay. The per-pid spread keeps the entries of one
+/// poll from all expiring in the same later poll.
+const OPEN_TARGET_TTL: Duration = Duration::from_secs(5 * 60);
+const OPEN_TARGET_TTL_SPREAD_SECS: u64 = 60;
+const OPEN_TARGET_CACHE_MAX_ENTRIES: usize = 512;
+
+struct CachedOpenTarget {
+    target: OpenTarget,
+    /// Every pid the process-tree walks read. The target can only change
+    /// when one of them exits (a parent that exits re-parents its child).
+    chain: Vec<u32>,
+    computed_at: Instant,
+}
+
+/// Open targets by session pid.
+///
+/// Computing a target walks the process tree with one `ps` child per field
+/// per step (about 150 children per poll for 35 sessions). The session list
+/// asks for every session's target on every poll, so the result is kept
+/// while the processes it came from are alive.
+#[derive(Default)]
+struct OpenTargetCache {
+    entries: HashMap<u32, CachedOpenTarget>,
+}
+
+impl OpenTargetCache {
+    fn get_or_compute(
+        &mut self,
+        pid: u32,
+        now: Instant,
+        alive: impl Fn(u32) -> bool,
+        compute: impl FnOnce(&mut Vec<u32>) -> Option<OpenTarget>,
+    ) -> Option<OpenTarget> {
+        if let Some(entry) = self.entries.get(&pid) {
+            let ttl =
+                OPEN_TARGET_TTL + Duration::from_secs(pid as u64 % OPEN_TARGET_TTL_SPREAD_SECS);
+            if now.saturating_duration_since(entry.computed_at) < ttl
+                && entry.chain.iter().all(|&p| alive(p))
+            {
+                return Some(entry.target);
+            }
+            self.entries.remove(&pid);
+        }
+        let mut chain = Vec::new();
+        // A failed lookup (`ps` did not run) is not kept: the next poll tries again.
+        let target = compute(&mut chain)?;
+        if !chain.contains(&pid) {
+            chain.push(pid);
+        }
+        if self.entries.len() >= OPEN_TARGET_CACHE_MAX_ENTRIES {
+            self.entries
+                .retain(|_, e| e.chain.iter().all(|&p| alive(p)));
+            if self.entries.len() >= OPEN_TARGET_CACHE_MAX_ENTRIES {
+                self.entries.clear();
+            }
+        }
+        self.entries.insert(
+            pid,
+            CachedOpenTarget {
+                target,
+                chain,
+                computed_at: now,
+            },
+        );
+        Some(target)
+    }
+}
+
+static OPEN_TARGET_CACHE: LazyLock<Mutex<OpenTargetCache>> =
+    LazyLock::new(|| Mutex::new(OpenTargetCache::default()));
+
+/// The open target of a session, for the session list. Cached per pid (see
+/// `OpenTargetCache`); `open_session` itself never reads the cache.
 pub fn session_open_target(pid: u32, can_open: bool) -> Option<OpenTarget> {
     if !can_open || pid == 0 {
         return None;
     }
-    let app = find_parent_app(pid).ok()?;
+    let mut cache = match OPEN_TARGET_CACHE.lock() {
+        Ok(cache) => cache,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    cache.get_or_compute(
+        pid,
+        Instant::now(),
+        crate::session::pid_check::pid_is_alive,
+        |chain| compute_session_open_target(pid, chain),
+    )
+}
+
+/// Walk the process tree for the open target of `pid`. Pushes every pid it
+/// reads onto `visited`.
+fn compute_session_open_target(pid: u32, visited: &mut Vec<u32>) -> Option<OpenTarget> {
+    let app = find_parent_app_visiting(pid, visited).ok()?;
     #[cfg(target_os = "macos")]
-    let exact_tty =
-        matches!(app.as_str(), "Terminal" | "iTerm" | "iTerm2") && get_session_tty(pid).is_some();
+    let exact_tty = matches!(app.as_str(), "Terminal" | "iTerm" | "iTerm2")
+        && get_session_tty_visiting(pid, visited).is_some();
     #[cfg(not(target_os = "macos"))]
     let exact_tty = false;
     let project_opener = is_jetbrains_ide(&app) || get_app_cli(&app).is_some();
@@ -194,8 +289,15 @@ fn get_process_tty(pid: u32) -> Option<String> {
 /// Walk up the process tree to find a tty (Claude may be a child process)
 #[cfg(target_os = "macos")]
 fn get_session_tty(pid: u32) -> Option<String> {
+    get_session_tty_visiting(pid, &mut Vec::new())
+}
+
+/// `get_session_tty`, pushing every pid it reads onto `visited`.
+#[cfg(target_os = "macos")]
+fn get_session_tty_visiting(pid: u32, visited: &mut Vec<u32>) -> Option<String> {
     let mut current_pid = pid;
     for _ in 0..10 {
+        visited.push(current_pid);
         if let Some(tty) = get_process_tty(current_pid) {
             return Some(tty);
         }
@@ -846,12 +948,18 @@ fn get_app_cli(_app_name: &str) -> Option<String> {
 
 /// Find the parent GUI application for a given process ID
 fn find_parent_app(pid: u32) -> Result<String, String> {
+    find_parent_app_visiting(pid, &mut Vec::new())
+}
+
+/// `find_parent_app`, pushing every pid it reads onto `visited`.
+fn find_parent_app_visiting(pid: u32, visited: &mut Vec<u32>) -> Result<String, String> {
     let mut current_pid = pid;
 
     crate::debug_log::log_info(&format!("[open_session] Starting with PID: {}", pid));
 
     // Walk up the process tree to find a GUI application
     for i in 0..20 {
+        visited.push(current_pid);
         // Get the command/path for current process
         let comm =
             ps_field(current_pid, "comm").map_err(|e| format!("Failed to execute ps: {}", e))?;
@@ -1200,6 +1308,109 @@ fn send_sigterm(pid: u32) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn cache_lookup(
+        cache: &mut OpenTargetCache,
+        now: Instant,
+        dead: &[u32],
+        computes: &std::cell::Cell<u32>,
+        result: Option<OpenTarget>,
+    ) -> Option<OpenTarget> {
+        cache.get_or_compute(
+            100,
+            now,
+            |pid| !dead.contains(&pid),
+            |chain| {
+                computes.set(computes.get() + 1);
+                chain.extend([100, 50, 7]);
+                result
+            },
+        )
+    }
+
+    #[test]
+    fn open_target_is_reused_while_its_process_chain_is_alive() {
+        let mut cache = OpenTargetCache::default();
+        let computes = std::cell::Cell::new(0);
+        let t0 = Instant::now();
+        let first = cache_lookup(&mut cache, t0, &[], &computes, Some(OpenTarget::Terminal));
+        // A later compute would give another target; the live entry wins.
+        let second = cache_lookup(
+            &mut cache,
+            t0 + Duration::from_secs(4),
+            &[],
+            &computes,
+            Some(OpenTarget::Project),
+        );
+        assert_eq!(first, Some(OpenTarget::Terminal));
+        assert_eq!(second, Some(OpenTarget::Terminal));
+        assert_eq!(computes.get(), 1);
+    }
+
+    #[test]
+    fn open_target_is_computed_again_when_an_ancestor_exits() {
+        let mut cache = OpenTargetCache::default();
+        let computes = std::cell::Cell::new(0);
+        let t0 = Instant::now();
+        cache_lookup(&mut cache, t0, &[], &computes, Some(OpenTarget::Terminal));
+        // Pid 50 (an ancestor in the chain) is gone: the session was re-parented.
+        let after = cache_lookup(
+            &mut cache,
+            t0 + Duration::from_secs(4),
+            &[50],
+            &computes,
+            Some(OpenTarget::Application),
+        );
+        assert_eq!(after, Some(OpenTarget::Application));
+        assert_eq!(computes.get(), 2);
+    }
+
+    #[test]
+    fn open_target_is_computed_again_after_its_ttl() {
+        let mut cache = OpenTargetCache::default();
+        let computes = std::cell::Cell::new(0);
+        let t0 = Instant::now();
+        cache_lookup(&mut cache, t0, &[], &computes, Some(OpenTarget::Terminal));
+        let before_ttl = t0 + OPEN_TARGET_TTL - Duration::from_secs(1);
+        cache_lookup(
+            &mut cache,
+            before_ttl,
+            &[],
+            &computes,
+            Some(OpenTarget::Project),
+        );
+        assert_eq!(computes.get(), 1);
+        let after_ttl = t0 + OPEN_TARGET_TTL + Duration::from_secs(OPEN_TARGET_TTL_SPREAD_SECS);
+        let after = cache_lookup(
+            &mut cache,
+            after_ttl,
+            &[],
+            &computes,
+            Some(OpenTarget::Project),
+        );
+        assert_eq!(after, Some(OpenTarget::Project));
+        assert_eq!(computes.get(), 2);
+    }
+
+    #[test]
+    fn failed_open_target_lookup_is_not_cached() {
+        let mut cache = OpenTargetCache::default();
+        let computes = std::cell::Cell::new(0);
+        let t0 = Instant::now();
+        assert_eq!(cache_lookup(&mut cache, t0, &[], &computes, None), None);
+        let retry = cache_lookup(&mut cache, t0, &[], &computes, Some(OpenTarget::Terminal));
+        assert_eq!(retry, Some(OpenTarget::Terminal));
+        assert_eq!(computes.get(), 2);
+    }
+
+    #[test]
+    fn open_target_walk_records_the_pids_it_read() {
+        let mut visited = Vec::new();
+        let own = std::process::id();
+        find_parent_app_visiting(own, &mut visited).expect("ps should run");
+        assert_eq!(visited.first(), Some(&own));
+        assert!(visited.len() >= 2, "own process has a parent: {visited:?}");
+    }
 
     #[test]
     fn ps_field_reads_own_comm() {

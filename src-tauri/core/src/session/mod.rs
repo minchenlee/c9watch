@@ -15,7 +15,7 @@ pub mod parser;
 pub mod permissions;
 pub mod pi;
 mod pi_liveness;
-mod pid_check;
+pub(crate) mod pid_check;
 pub mod source;
 pub mod status;
 pub mod teammates;
