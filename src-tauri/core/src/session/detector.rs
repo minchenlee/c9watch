@@ -190,10 +190,10 @@ impl LegacySessionSource {
                 .read_session_metadata(proc.pid)
                 .filter(|meta| !pid_was_reused(&meta.recorded_start(), Some(proc.start_time)))
                 .map(|meta| meta.session_id);
-            let named = own_row
-                .clone()
-                .into_iter()
-                .chain(proc.resumed_session_id.clone());
+            // The row is rewritten on `/clear`; `--resume <id>` only names
+            // the session the process started with, so it counts only when
+            // there is no row.
+            let named = own_row.clone().or_else(|| proc.resumed_session_id.clone());
             let mut claimed_named = false;
             for session_id in named {
                 if used_session_ids.contains(&session_id) {
@@ -893,6 +893,23 @@ mod tests {
         assert_eq!(claimed(&sessions), vec![(5000, FRESH.to_string())]);
         assert_eq!(sessions[0].project_path, dirs[0]);
         assert_eq!(sessions[0].project_name, "wma");
+    }
+
+    /// `claude --resume A` then `/clear`: the row now names B, which has no
+    /// transcript yet. The row is authoritative, so the process shows B, not
+    /// the transcript its command line named before the clear.
+    #[test]
+    fn registry_row_outranks_the_resume_argument_after_clear() {
+        const FRESH: &str = "33333333-3333-3333-3333-333333333333";
+        let cwd = Path::new("/fixture/wma");
+        let (tmp, source, dirs) = legacy_fixture(cwd, &[KILLED]);
+        write_timed_registry_row(tmp.path(), 5000, FRESH, 7200);
+        let mut resumed = process(5000, cwd, 7200);
+        resumed.resumed_session_id = Some(KILLED.to_string());
+
+        let sessions = source.find_active_sessions(&[resumed], &dirs);
+
+        assert_eq!(claimed(&sessions), vec![(5000, FRESH.to_string())]);
     }
 
     /// The owner of a registry row keeps its session even when a newer
