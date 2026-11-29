@@ -38,6 +38,9 @@ struct CachedOpenTarget {
     /// Every pid the process-tree walks read. The target can only change
     /// when one of them exits (a parent that exits re-parents its child).
     chain: Vec<u32>,
+    /// When the session's process started, as detection reports it. A pid
+    /// that went to a new process between two polls has another value.
+    started: Option<u64>,
     computed_at: Instant,
 }
 
@@ -56,6 +59,7 @@ impl OpenTargetCache {
     fn get_or_compute(
         &mut self,
         pid: u32,
+        started: Option<u64>,
         now: Instant,
         alive: impl Fn(u32) -> bool,
         compute: impl FnOnce(&mut Vec<u32>) -> Option<OpenTarget>,
@@ -63,7 +67,8 @@ impl OpenTargetCache {
         if let Some(entry) = self.entries.get(&pid) {
             let ttl =
                 OPEN_TARGET_TTL + Duration::from_secs(pid as u64 % OPEN_TARGET_TTL_SPREAD_SECS);
-            if now.saturating_duration_since(entry.computed_at) < ttl
+            if entry.started == started
+                && now.saturating_duration_since(entry.computed_at) < ttl
                 && entry.chain.iter().all(|&p| alive(p))
             {
                 return Some(entry.target);
@@ -88,6 +93,7 @@ impl OpenTargetCache {
             CachedOpenTarget {
                 target,
                 chain,
+                started,
                 computed_at: now,
             },
         );
@@ -107,9 +113,14 @@ pub(crate) fn open_target_cache_has(pid: u32) -> bool {
         .unwrap_or(false)
 }
 
-/// The open target of a session, for the session list. Cached per pid (see
-/// `OpenTargetCache`); `open_session` itself never reads the cache.
-pub fn session_open_target(pid: u32, can_open: bool) -> Option<OpenTarget> {
+/// The open target of a session, for the session list. Cached per pid and
+/// process start time (see `OpenTargetCache`); `open_session` itself never
+/// reads the cache.
+pub fn session_open_target(
+    pid: u32,
+    process_start_secs: Option<u64>,
+    can_open: bool,
+) -> Option<OpenTarget> {
     if !can_open || pid == 0 {
         return None;
     }
@@ -119,6 +130,7 @@ pub fn session_open_target(pid: u32, can_open: bool) -> Option<OpenTarget> {
     };
     cache.get_or_compute(
         pid,
+        process_start_secs,
         Instant::now(),
         crate::session::pid_check::pid_is_alive,
         |chain| compute_session_open_target(pid, chain),
@@ -1333,6 +1345,7 @@ mod tests {
     ) -> Option<OpenTarget> {
         cache.get_or_compute(
             100,
+            None,
             now,
             |pid| !dead.contains(&pid),
             |chain| {
@@ -1399,6 +1412,46 @@ mod tests {
         assert_eq!(after, None);
         assert_eq!(computes.get(), 2);
         assert!(!cache.entries.contains_key(&100));
+    }
+
+    /// The pid went to a new process between two polls, so no lookup saw it
+    /// dead and every pid of the old chain is alive. The start time tells
+    /// the two processes apart.
+    #[test]
+    fn open_target_is_not_reused_for_a_new_process_with_the_same_pid() {
+        let mut cache = OpenTargetCache::default();
+        let t0 = Instant::now();
+        let lookup = |cache: &mut OpenTargetCache, started, result| {
+            cache.get_or_compute(
+                100,
+                started,
+                t0,
+                |_| true,
+                |chain| {
+                    chain.extend([100, 50, 7]);
+                    Some(result)
+                },
+            )
+        };
+        assert_eq!(
+            lookup(&mut cache, Some(1000), OpenTarget::Terminal),
+            Some(OpenTarget::Terminal)
+        );
+        // The same process: reused.
+        assert_eq!(
+            lookup(&mut cache, Some(1000), OpenTarget::Project),
+            Some(OpenTarget::Terminal)
+        );
+        // A later start time: another process.
+        assert_eq!(
+            lookup(&mut cache, Some(1060), OpenTarget::Project),
+            Some(OpenTarget::Project)
+        );
+        // A start time that became unknown is not proof of the same process.
+        assert_eq!(
+            lookup(&mut cache, None, OpenTarget::Application),
+            Some(OpenTarget::Application)
+        );
     }
 
     #[test]
@@ -1515,8 +1568,8 @@ mod tests {
             open_target_for_app("supacode", false, false),
             OpenTarget::Application
         );
-        assert_eq!(session_open_target(0, true), None);
-        assert_eq!(session_open_target(123, false), None);
+        assert_eq!(session_open_target(0, None, true), None);
+        assert_eq!(session_open_target(123, None, false), None);
     }
 
     #[test]
