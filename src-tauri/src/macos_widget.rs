@@ -85,21 +85,41 @@ fn provider_label(provider: crate::session::SessionProvider) -> &'static str {
     }
 }
 
-/// Same order as `sessionDisplayTitle` in `src/lib/session-utils.ts`.
+/// `sessionDisplayTitle` in `src/lib/session-utils.ts`.
 fn display_title(session: &Session) -> &str {
-    [
-        session.custom_title.as_deref(),
-        session.official_name.as_deref(),
-        session.codex_title.as_deref(),
-        session.cursor_title.as_deref(),
-        session.ai_title.as_deref(),
-        session.summary.as_deref(),
-        Some(session.first_prompt.as_str()),
-    ]
-    .into_iter()
-    .flatten()
-    .find(|value| !value.trim().is_empty())
-    .unwrap_or(&session.session_name)
+    pick_title(
+        [
+            session.custom_title.as_deref(),
+            session.official_name.as_deref(),
+            session.codex_title.as_deref(),
+            session.cursor_title.as_deref(),
+            session.ai_title.as_deref(),
+            session.summary.as_deref(),
+        ],
+        &session.first_prompt,
+    )
+}
+
+/// The first non-empty field, else `first_prompt`, like the `||` chain in
+/// `sessionDisplayTitle` (whitespace-only strings count as set there too).
+fn pick_title<'a, const N: usize>(fields: [Option<&'a str>; N], first_prompt: &'a str) -> &'a str {
+    fields
+        .into_iter()
+        .flatten()
+        .find(|value| !value.is_empty())
+        .unwrap_or(first_prompt)
+}
+
+/// Compare `modified` timestamps as times; fall back to text when either
+/// does not parse as RFC 3339.
+fn cmp_modified(a: &str, b: &str) -> std::cmp::Ordering {
+    match (
+        chrono::DateTime::parse_from_rfc3339(a),
+        chrono::DateTime::parse_from_rfc3339(b),
+    ) {
+        (Ok(a), Ok(b)) => a.cmp(&b),
+        _ => a.cmp(b),
+    }
 }
 
 fn is_question_tool(name: Option<&str>) -> bool {
@@ -161,7 +181,7 @@ pub(crate) fn build_snapshot(sessions: &[WidgetSession<'_>]) -> WidgetSnapshot {
     let selected = sessions.iter().min_by(|a, b| {
         status_priority(a.status)
             .cmp(&status_priority(b.status))
-            .then_with(|| b.modified.cmp(a.modified))
+            .then_with(|| cmp_modified(b.modified, a.modified))
     });
 
     let Some(session) = selected else {
@@ -306,6 +326,24 @@ mod tests {
         let mut idle = session(&status, "");
         idle.waiting_for = Some(&WaitingFor::Input);
         assert_eq!(status_label(&idle), "Idle, your turn");
+    }
+
+    #[test]
+    fn newest_by_time_not_by_string() {
+        let working = SessionStatus::Working;
+        let mut older = session(&working, "2026-11-30T10:00:00Z");
+        older.title = "older";
+        let mut newer = session(&working, "2026-11-30T10:00:00.500+00:00");
+        newer.title = "newer";
+        assert_eq!(build_snapshot(&[older, newer]).title, "newer");
+    }
+
+    #[test]
+    fn title_order_matches_session_display_title() {
+        // `||` in sessionDisplayTitle: empty strings fall through,
+        // whitespace does not, and firstPrompt is the last resort.
+        assert_eq!(pick_title([Some(""), Some("   "), Some("x")], "prompt"), "   ");
+        assert_eq!(pick_title([None, Some(""), None], "prompt"), "prompt");
     }
 
     /// The Swift widget decodes `macos-widget/Fixtures/widget.json`; this test
