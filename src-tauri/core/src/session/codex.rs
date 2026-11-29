@@ -792,7 +792,9 @@ impl CodexSessionSource {
 }
 
 /// The root thread a rollout belongs to: its own id for a root, else the
-/// root (or, failing that, the parent) its spawn record names.
+/// root (or, failing that, the parent) its spawn record names. The parser
+/// fills a missing `session_id` with the thread's own id, which names no
+/// root, so that value falls through to the parent.
 fn codex_tree_root(summary: &CodexRolloutSummary) -> &str {
     if summary.agent_kind == AgentKind::Root {
         return &summary.thread_id;
@@ -800,6 +802,7 @@ fn codex_tree_root(summary: &CodexRolloutSummary) -> &str {
     summary
         .root_session_id
         .as_deref()
+        .filter(|root| *root != summary.thread_id)
         .or(summary.parent_thread_id.as_deref())
         .unwrap_or(&summary.thread_id)
 }
@@ -4190,6 +4193,49 @@ mod tests {
                             "id":"child-id","session_id":"root-id","cwd":"/tmp/project",
                             "originator":"codex-tui","source":{"subagent":{"thread_spawn":{
                                 "parent_thread_id":"root-id","depth":1,"agent_path":"/root/child"
+                            }}}
+                        }),
+                    ),
+                    event(
+                        "2026-07-13T00:00:06Z",
+                        "event_msg",
+                        serde_json::json!({"type":"task_started"}),
+                    ),
+                ],
+                true,
+            );
+            set_modified_age(&child, case.wall_now, MINUTE);
+            let (sessions, _) = case
+                .source
+                .detect_at_with_clock(case.now, case.wall_now)
+                .unwrap();
+            assert_eq!(sessions.len(), visible, "{:?}", session_ids(&sessions));
+        }
+    }
+
+    /// A spawn record without `session_id` still joins its parent's tree.
+    #[test]
+    fn subagent_without_a_root_id_follows_its_parent() {
+        const CHILD_KEY: &str = "rollout-liveness-child.jsonl";
+        for (evidence, visible) in [
+            (not_open(), 0),
+            (
+                OpenFileEvidence::Open(HashSet::from([CHILD_KEY.to_string()])),
+                2,
+            ),
+        ] {
+            let mut case = liveness_case("cli", "codex-tui", false, MINUTE, evidence);
+            let child = case.path.with_file_name(CHILD_KEY);
+            write_lines(
+                &child,
+                &[
+                    event(
+                        "2026-07-13T00:00:05Z",
+                        "session_meta",
+                        serde_json::json!({
+                            "id":"child-id","cwd":"/tmp/project",
+                            "originator":"codex-tui","source":{"subagent":{"thread_spawn":{
+                                "parent_thread_id":"root-id","depth":1
                             }}}
                         }),
                     ),
