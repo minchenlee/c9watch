@@ -3512,3 +3512,153 @@ mod live_native_titles_tests {
         assert_eq!(count_messages_in_jsonl_at(&path, t0), 1);
     }
 }
+
+/// A cache must not keep an ended session on screen (issue #131). Each
+/// test warms one cache with a session whose process is running, ends the
+/// process, and runs the next poll: detection drops the pid with the same
+/// liveness check `detector_cli` uses, and the enriched list must be empty
+/// although the cache still knew the session.
+#[cfg(all(test, unix))]
+mod ended_session_tests {
+    use super::*;
+    use crate::session::pid_is_alive;
+    use crate::session::source::{AgentKind, SessionKind, SessionSurface};
+
+    const ACTIVE: [SessionStatus; 3] = [
+        SessionStatus::Working,
+        SessionStatus::NeedsAttention,
+        SessionStatus::WaitingForInput,
+    ];
+
+    fn running_process() -> std::process::Child {
+        std::process::Command::new("sleep")
+            .arg("300")
+            .spawn()
+            .expect("sleep should start")
+    }
+
+    fn end(mut child: std::process::Child) {
+        child.kill().expect("kill should work");
+        // Reaped, so the pid is gone and not a zombie.
+        child.wait().expect("wait should work");
+    }
+
+    fn write_transcript(dir: &Path, id: &str) -> PathBuf {
+        let lines = [
+            serde_json::json!({"type": "user", "uuid": "u1", "timestamp": "2026-10-14T10:00:00Z",
+                "message": {"role": "user", "content": "run the tests"}}),
+            serde_json::json!({"type": "custom-title", "customTitle": "ended session", "sessionId": id}),
+            serde_json::json!({"type": "assistant", "uuid": "a1", "timestamp": "2026-10-14T10:00:05Z",
+                "message": {"model": "m", "id": "msg1", "role": "assistant",
+                    "content": [{"type": "text", "text": "done"}]}}),
+        ];
+        let path = dir.join(format!("{id}.jsonl"));
+        let body: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        std::fs::write(&path, body).unwrap();
+        path
+    }
+
+    fn detected(pid: u32, dir: &Path, id: &str) -> DetectedSession {
+        DetectedSession {
+            pid,
+            cwd: PathBuf::from("/tmp/nonexistent"),
+            project_path: dir.to_path_buf(),
+            session_id: Some(id.to_string()),
+            project_name: "nonexistent".to_string(),
+            kind: SessionKind::Interactive,
+            entrypoint: None,
+            started_at_ms: Some(1_700_000_000_000),
+            official_name: None,
+            cli_activity: None,
+            cli_reports_prompts: false,
+            provider: SessionProvider::ClaudeCode,
+            surface: SessionSurface::ClaudeCode,
+            agent_kind: AgentKind::Root,
+            parent_thread_id: None,
+            root_session_id: None,
+            agent_path: None,
+            agent_nickname: None,
+            agent_role: None,
+            internal_kind: None,
+            can_open: true,
+            can_stop: true,
+            can_rename: true,
+            codex_summary: None,
+            cursor_summary: None,
+            pi_summary: None,
+            opencode_summary: None,
+            process_start_secs: None,
+            teammate: None,
+            transcript_file: None,
+        }
+    }
+
+    /// One poll: detection keeps the pids that are alive, then enrichment.
+    fn poll(candidates: &[DetectedSession]) -> Vec<Session> {
+        let alive = candidates
+            .iter()
+            .filter(|d| pid_is_alive(d.pid))
+            .cloned()
+            .collect();
+        enrich_detected_sessions(alive, DetectionDiagnostics::default())
+            .unwrap()
+            .0
+    }
+
+    fn active(sessions: &[Session], pid: u32) -> bool {
+        sessions
+            .iter()
+            .any(|s| s.pid == pid && ACTIVE.contains(&s.status))
+    }
+
+    #[test]
+    fn open_target_cache_does_not_keep_an_ended_session_active() {
+        let tmp = tempfile::tempdir().unwrap();
+        let id = "eeeeeeee-0001-4000-8000-000000000131";
+        write_transcript(tmp.path(), id);
+        let child = running_process();
+        let pid = child.id();
+        let candidates = [detected(pid, tmp.path(), id)];
+
+        let first = poll(&candidates);
+        assert!(active(&first, pid), "running session is listed: {first:?}");
+        assert!(first[0].open_target.is_some());
+        assert!(crate::actions::open_target_cache_has(pid));
+
+        end(child);
+        let next = poll(&candidates);
+        assert!(!active(&next, pid), "ended session is still active");
+        assert!(next.iter().all(|s| s.pid != pid));
+        // A later lookup for this pid cannot get the old entry back; see
+        // `actions::tests::open_target_of_an_exited_session_is_not_reused`.
+    }
+
+    #[test]
+    fn transcript_facts_cache_does_not_keep_an_ended_session_active() {
+        let tmp = tempfile::tempdir().unwrap();
+        let id = "eeeeeeee-0002-4000-8000-000000000131";
+        let transcript = write_transcript(tmp.path(), id);
+        let child = running_process();
+        let pid = child.id();
+        let candidates = [detected(pid, tmp.path(), id)];
+
+        let first = poll(&candidates);
+        assert!(active(&first, pid), "running session is listed: {first:?}");
+        assert_eq!(first[0].message_count, 2);
+        assert_eq!(first[0].custom_title.as_deref(), Some("ended session"));
+        assert!(TRANSCRIPT_FACTS_CACHE
+            .lock()
+            .unwrap()
+            .contains_key(&transcript));
+
+        end(child);
+        // The transcript and its cache entry stay; the session does not.
+        assert!(TRANSCRIPT_FACTS_CACHE
+            .lock()
+            .unwrap()
+            .contains_key(&transcript));
+        let next = poll(&candidates);
+        assert!(!active(&next, pid), "ended session is still active");
+        assert!(next.iter().all(|s| s.pid != pid));
+    }
+}

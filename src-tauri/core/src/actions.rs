@@ -98,6 +98,15 @@ impl OpenTargetCache {
 static OPEN_TARGET_CACHE: LazyLock<Mutex<OpenTargetCache>> =
     LazyLock::new(|| Mutex::new(OpenTargetCache::default()));
 
+/// Whether the open target cache holds an entry for `pid`.
+#[cfg(test)]
+pub(crate) fn open_target_cache_has(pid: u32) -> bool {
+    OPEN_TARGET_CACHE
+        .lock()
+        .map(|cache| cache.entries.contains_key(&pid))
+        .unwrap_or(false)
+}
+
 /// The open target of a session, for the session list. Cached per pid (see
 /// `OpenTargetCache`); `open_session` itself never reads the cache.
 pub fn session_open_target(pid: u32, can_open: bool) -> Option<OpenTarget> {
@@ -1369,6 +1378,27 @@ mod tests {
         );
         assert_eq!(after, Some(OpenTarget::Application));
         assert_eq!(computes.get(), 2);
+    }
+
+    /// The session's own process is in the chain. When it exits, its entry
+    /// is not served again, also not to a new process with the same pid.
+    #[test]
+    fn open_target_of_an_exited_session_is_not_reused() {
+        let mut cache = OpenTargetCache::default();
+        let computes = std::cell::Cell::new(0);
+        let t0 = Instant::now();
+        cache_lookup(&mut cache, t0, &[], &computes, Some(OpenTarget::Terminal));
+        // Pid 100 (the session) exited; the lookup finds nothing.
+        let after = cache_lookup(
+            &mut cache,
+            t0 + Duration::from_secs(4),
+            &[100],
+            &computes,
+            None,
+        );
+        assert_eq!(after, None);
+        assert_eq!(computes.get(), 2);
+        assert!(!cache.entries.contains_key(&100));
     }
 
     #[test]
