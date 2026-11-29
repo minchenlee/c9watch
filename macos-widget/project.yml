@@ -26,6 +26,14 @@ targets:
     platform: macOS
     sources:
       - path: Widget
+      # Classic fonts (--font-sans, --font-mono, --font-pixel), registered at
+      # runtime by ThemeFont.register().
+      - path: ../static/fonts/Geist-Variable.woff2
+        buildPhase: resources
+      - path: ../static/fonts/GeistMono-Variable.woff2
+        buildPhase: resources
+      - path: ../static/fonts/GeistPixel-Square.woff2
+        buildPhase: resources
     settings:
       PRODUCT_BUNDLE_IDENTIFIER: com.minchenlee.c9watch.widget
       INFOPLIST_FILE: Widget/Info.plist
