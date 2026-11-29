@@ -3521,22 +3521,47 @@ mod live_native_titles_tests {
     }
 }
 
-/// A cache must not keep an ended session on screen (issue #131). Each
-/// test warms one cache with a session whose process is running, ends the
-/// process, and runs the next poll: detection drops the pid with the same
-/// liveness check `detector_cli` uses, and the enriched list must be empty
-/// although the cache still knew the session.
+/// A cache must not keep an ended session on screen (issue #131).
+///
+/// Each test runs two polls through the production path, with one detector
+/// kept across them: `DetectorState::detect` (the Claude CLI source with its
+/// real liveness check) and then `enrich_detected_sessions`. The fake
+/// `claude agents --json` lists two sessions with real processes and a
+/// transcript each. The first poll warms the cache under test. Then one
+/// process is killed and reaped, while its registry row and its transcript
+/// stay, as after a hard kill. The next poll must list only the other
+/// session.
 #[cfg(all(test, unix))]
 mod ended_session_tests {
     use super::*;
-    use crate::session::pid_is_alive;
-    use crate::session::source::{AgentKind, SessionKind, SessionSurface};
+    use crate::session::detector::encode_path_for_matching;
+    use crate::session::detector_cli::test_support::{fixture_cli, with_process_table};
+    use crate::session::{pid_is_alive, BackendMode, DetectorState};
 
     const ACTIVE: [SessionStatus; 3] = [
         SessionStatus::Working,
         SessionStatus::NeedsAttention,
         SessionStatus::WaitingForInput,
     ];
+    /// When both fake sessions started, seconds since the epoch.
+    const STARTED_SECS: u64 = 1_791_984_957;
+
+    struct Fixture {
+        _tmp: tempfile::TempDir,
+        detector: DetectorState,
+        ended: std::process::Child,
+        kept: std::process::Child,
+        ended_transcript: PathBuf,
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            for child in [&mut self.ended, &mut self.kept] {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
 
     fn running_process() -> std::process::Child {
         std::process::Command::new("sleep")
@@ -3545,128 +3570,141 @@ mod ended_session_tests {
             .expect("sleep should start")
     }
 
-    fn end(mut child: std::process::Child) {
-        child.kill().expect("kill should work");
-        // Reaped, so the pid is gone and not a zombie.
-        child.wait().expect("wait should work");
-    }
-
-    fn write_transcript(dir: &Path, id: &str) -> PathBuf {
+    fn write_transcript(home: &Path, cwd: &str, id: &str) -> PathBuf {
         let lines = [
             serde_json::json!({"type": "user", "uuid": "u1", "timestamp": "2026-10-14T10:00:00Z",
                 "message": {"role": "user", "content": "run the tests"}}),
-            serde_json::json!({"type": "custom-title", "customTitle": "ended session", "sessionId": id}),
+            serde_json::json!({"type": "custom-title", "customTitle": format!("title {id}"), "sessionId": id}),
             serde_json::json!({"type": "assistant", "uuid": "a1", "timestamp": "2026-10-14T10:00:05Z",
                 "message": {"model": "m", "id": "msg1", "role": "assistant",
-                    "content": [{"type": "text", "text": "done"}]}}),
+                    "content": [{"type": "tool_use", "id": "t1", "name": "Bash",
+                        "input": {"command": "cargo test"}}]}}),
         ];
+        let dir = home
+            .join(".claude")
+            .join("projects")
+            .join(encode_path_for_matching(cwd));
+        std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(format!("{id}.jsonl"));
         let body: String = lines.iter().map(|l| format!("{l}\n")).collect();
         std::fs::write(&path, body).unwrap();
         path
     }
 
-    fn detected(pid: u32, dir: &Path, id: &str) -> DetectedSession {
-        DetectedSession {
-            pid,
-            cwd: PathBuf::from("/tmp/nonexistent"),
-            project_path: dir.to_path_buf(),
-            session_id: Some(id.to_string()),
-            project_name: "nonexistent".to_string(),
-            kind: SessionKind::Interactive,
-            entrypoint: None,
-            started_at_ms: Some(1_700_000_000_000),
-            official_name: None,
-            cli_activity: None,
-            cli_reports_prompts: false,
-            provider: SessionProvider::ClaudeCode,
-            surface: SessionSurface::ClaudeCode,
-            agent_kind: AgentKind::Root,
-            parent_thread_id: None,
-            root_session_id: None,
-            agent_path: None,
-            agent_nickname: None,
-            agent_role: None,
-            internal_kind: None,
-            can_open: true,
-            can_stop: true,
-            can_rename: true,
-            codex_summary: None,
-            cursor_summary: None,
-            pi_summary: None,
-            opencode_summary: None,
-            process_start_secs: None,
-            teammate: None,
-            transcript_file: None,
+    /// `tag` keeps the session ids and paths of one test apart from the
+    /// other's: the caches under test are process-wide.
+    fn fixture(tag: &str) -> Fixture {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let ended = running_process();
+        let kept = running_process();
+        let rows: Vec<serde_json::Value> = [("ended", ended.id()), ("kept", kept.id())]
+            .into_iter()
+            .map(|(name, pid)| {
+                let cwd = format!("/tmp/c9watch-131-{tag}-{name}");
+                let id = format!("sid-131-{tag}-{name}");
+                write_transcript(&home, &cwd, &id);
+                serde_json::json!({
+                    "pid": pid, "cwd": cwd, "kind": "interactive",
+                    "startedAt": STARTED_SECS * 1000 + 2000,
+                    "sessionId": id, "status": "busy",
+                })
+            })
+            .collect();
+        std::fs::write(
+            tmp.path().join("cli-output.json"),
+            serde_json::Value::Array(rows).to_string() + "\n",
+        )
+        .unwrap();
+        let ended_transcript = home
+            .join(".claude")
+            .join("projects")
+            .join(encode_path_for_matching(&format!(
+                "/tmp/c9watch-131-{tag}-ended"
+            )))
+            .join(format!("sid-131-{tag}-ended.jsonl"));
+        // The real liveness check; only the start times are fixed.
+        let source = with_process_table(fixture_cli(tmp.path()), home, pid_is_alive, |pids| {
+            pids.iter().map(|&pid| (pid, STARTED_SECS)).collect()
+        });
+        Fixture {
+            detector: DetectorState::for_test(Box::new(source), BackendMode::ForceCli),
+            ended,
+            kept,
+            ended_transcript,
+            _tmp: tmp,
         }
     }
 
-    /// One poll: detection keeps the pids that are alive, then enrichment.
-    fn poll(candidates: &[DetectedSession]) -> Vec<Session> {
-        let alive = candidates
-            .iter()
-            .filter(|d| pid_is_alive(d.pid))
-            .cloned()
-            .collect();
-        enrich_detected_sessions(alive, DetectionDiagnostics::default())
-            .unwrap()
-            .0
+    fn poll(detector: &mut DetectorState) -> Vec<Session> {
+        let (detected, diagnostics) = detector.detect().expect("detect should work");
+        enrich_detected_sessions(detected, diagnostics).unwrap().0
     }
 
-    fn active(sessions: &[Session], pid: u32) -> bool {
-        sessions
+    fn active_pids(sessions: &[Session]) -> Vec<u32> {
+        let mut pids: Vec<u32> = sessions
             .iter()
-            .any(|s| s.pid == pid && ACTIVE.contains(&s.status))
+            .filter(|s| ACTIVE.contains(&s.status))
+            .map(|s| s.pid)
+            .collect();
+        pids.sort_unstable();
+        pids
+    }
+
+    fn end(child: &mut std::process::Child) {
+        child.kill().expect("kill should work");
+        // Reaped, so the pid is gone and not a zombie.
+        child.wait().expect("wait should work");
+    }
+
+    fn sorted(mut pids: Vec<u32>) -> Vec<u32> {
+        pids.sort_unstable();
+        pids
     }
 
     #[test]
     fn open_target_cache_does_not_keep_an_ended_session_active() {
-        let tmp = tempfile::tempdir().unwrap();
-        let id = "eeeeeeee-0001-4000-8000-000000000131";
-        write_transcript(tmp.path(), id);
-        let child = running_process();
-        let pid = child.id();
-        let candidates = [detected(pid, tmp.path(), id)];
+        let mut fx = fixture("target");
+        let (ended, kept) = (fx.ended.id(), fx.kept.id());
 
-        let first = poll(&candidates);
-        assert!(active(&first, pid), "running session is listed: {first:?}");
-        assert!(first[0].open_target.is_some());
-        assert!(crate::actions::open_target_cache_has(pid));
+        let first = poll(&mut fx.detector);
+        assert_eq!(active_pids(&first), sorted(vec![ended, kept]), "{first:?}");
+        assert!(first.iter().all(|s| s.open_target.is_some()));
+        assert!(crate::actions::open_target_cache_has(ended));
 
-        end(child);
-        let next = poll(&candidates);
-        assert!(!active(&next, pid), "ended session is still active");
-        assert!(next.iter().all(|s| s.pid != pid));
-        // A later lookup for this pid cannot get the old entry back; see
-        // `actions::tests::open_target_of_an_exited_session_is_not_reused`.
+        end(&mut fx.ended);
+        let next = poll(&mut fx.detector);
+        assert_eq!(active_pids(&next), vec![kept], "{next:?}");
+        assert!(next.iter().all(|s| s.pid != ended));
     }
 
     #[test]
     fn transcript_facts_cache_does_not_keep_an_ended_session_active() {
-        let tmp = tempfile::tempdir().unwrap();
-        let id = "eeeeeeee-0002-4000-8000-000000000131";
-        let transcript = write_transcript(tmp.path(), id);
-        let child = running_process();
-        let pid = child.id();
-        let candidates = [detected(pid, tmp.path(), id)];
+        let mut fx = fixture("facts");
+        let (ended, kept) = (fx.ended.id(), fx.kept.id());
 
-        let first = poll(&candidates);
-        assert!(active(&first, pid), "running session is listed: {first:?}");
-        assert_eq!(first[0].message_count, 2);
-        assert_eq!(first[0].custom_title.as_deref(), Some("ended session"));
-        assert!(TRANSCRIPT_FACTS_CACHE
-            .lock()
-            .unwrap()
-            .contains_key(&transcript));
+        let first = poll(&mut fx.detector);
+        assert_eq!(active_pids(&first), sorted(vec![ended, kept]), "{first:?}");
+        let card = first.iter().find(|s| s.pid == ended).unwrap();
+        assert_eq!(card.message_count, 2);
+        assert_eq!(
+            card.custom_title.as_deref(),
+            Some("title sid-131-facts-ended")
+        );
+        let cached = || {
+            TRANSCRIPT_FACTS_CACHE
+                .lock()
+                .unwrap()
+                .contains_key(&fx.ended_transcript)
+        };
+        assert!(cached());
 
-        end(child);
+        end(&mut fx.ended);
         // The transcript and its cache entry stay; the session does not.
-        assert!(TRANSCRIPT_FACTS_CACHE
-            .lock()
-            .unwrap()
-            .contains_key(&transcript));
-        let next = poll(&candidates);
-        assert!(!active(&next, pid), "ended session is still active");
-        assert!(next.iter().all(|s| s.pid != pid));
+        assert!(fx.ended_transcript.is_file());
+        assert!(cached());
+        let next = poll(&mut fx.detector);
+        assert_eq!(active_pids(&next), vec![kept], "{next:?}");
+        assert!(next.iter().all(|s| s.pid != ended));
     }
 }
