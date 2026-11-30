@@ -52,11 +52,3 @@ export function getCurrentMilestone(tokens: number): Milestone | null {
 	}
 	return last;
 }
-
-/** Find the next milestone the user hasn't reached yet */
-export function getNextMilestone(tokens: number): Milestone | null {
-	for (const m of MILESTONES) {
-		if (tokens < m.tokens) return m;
-	}
-	return null;
-}

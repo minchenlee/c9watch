@@ -1,12 +1,11 @@
 /** Native-only actions and plugins. Shells import these wrappers. */
 import { invoke } from '@tauri-apps/api/core';
 import { listen as nativeListen, type EventCallback, type EventName, type Options } from '@tauri-apps/api/event';
-import { isPermissionGranted, requestPermission } from '@tauri-apps/plugin-notification';
 import { get } from 'svelte/store';
 import { isDemoMode } from '../demo/mode';
 import { useWebSocket } from '../ws';
 import type { LogEntry } from '../types';
-export { isPermissionGranted, requestPermission };
+export { isPermissionGranted } from '@tauri-apps/plugin-notification';
 export { openUrl } from '@tauri-apps/plugin-opener';
 export { getVersion } from '@tauri-apps/api/app';
 export { getCurrentWindow } from '@tauri-apps/api/window';

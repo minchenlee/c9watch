@@ -6,7 +6,7 @@
 	import HistoryCardOverlay from './HistoryCardOverlay.svelte';
 	import { costData as costDataStore, costMode, refreshCostData } from '$lib/stores/cost';
 	import { formatCost, formatTokens, modelDisplayName } from '$lib/cost-utils';
-	import { flyIn, fadeIn } from '$lib/transitions';
+	import { flyIn } from '$lib/transitions';
 	import { providerFilter } from '$lib/stores/provider-filter';
 	import { matchesProvider, providerFilterLabel, providerOf, providerSessionKey } from '$lib/provider';
 	import ProviderBadge from './ProviderBadge.svelte';
@@ -265,11 +265,6 @@
 
 		const d = new Date(monthKey + '-01T00:00:00');
 		return d.toLocaleDateString('en-US', { month: 'short', year: 'numeric' }).toUpperCase();
-	}
-
-	function formatTime(timestamp: string): string {
-		const d = new Date(timestamp);
-		return d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false });
 	}
 
 	function formatDateTime(timestamp: string): string {
@@ -698,7 +693,7 @@
 
 				<div class="progress-track" bind:clientWidth={modelTrackWidth}>
 					<div class="grid-container" style="grid-template-columns: repeat({modelBarColumns}, 1fr);">
-						{#each modelStatusArray as status, i}
+						{#each modelStatusArray as status}
 							<div class="rect" class:filled={status !== ''} style={status ? `--model-color: ${status}` : undefined}></div>
 						{/each}
 					</div>

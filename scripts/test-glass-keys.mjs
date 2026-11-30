@@ -1,12 +1,9 @@
 // Glass keyboard contract (R7-SPEC §A.2): src/shells/glass/keys.ts.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import ts from 'typescript';
+import { moduleUrl } from './typescript-fixture.mjs';
 
-const source = readFileSync(new URL('../src/shells/glass/keys.ts', import.meta.url), 'utf8');
-const js = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 } }).outputText;
-const keys = await import('data:text/javascript;base64,' + Buffer.from(js).toString('base64'));
+const keys = await import(moduleUrl('../src/shells/glass/keys.ts'));
 
 const input = { tagName: 'INPUT', type: 'text' };
 const textarea = { tagName: 'TEXTAREA' };

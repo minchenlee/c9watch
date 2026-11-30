@@ -1,21 +1,8 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { mock, test } from 'node:test';
-import ts from 'typescript';
+import { createModuleLoader, dataUrl } from './typescript-fixture.mjs';
 
-// Glass G10a pure helpers: 用量 period math (usage-math.ts) and the 今天
-// sections (today-model.ts). Same loader as test-glass-ui.mjs.
-const urls = {};
-const dataUrl = src => 'data:text/javascript;base64,' + Buffer.from(src).toString('base64');
-async function load(spec, path) {
-    let out = ts.transpileModule(readFileSync(new URL(path, import.meta.url), 'utf8'), {
-        compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 }
-    }).outputText;
-    for (const [s, url] of Object.entries(urls)) out = out.replaceAll(`from '${s}'`, `from '${url}'`);
-    assert(!/from '(\.|\$lib)/.test(out), `${path} has an unresolved import`);
-    urls[spec] = dataUrl(out);
-    return import(urls[spec]);
-}
+const { urls, load } = createModuleLoader();
 urls['$lib/data/client'] = dataUrl('export function request() { throw new Error("no transport in tests"); }');
 const G = '../src/shells/glass/';
 const { workspaceFor } = await load('../model/workspaces', G + 'model/workspaces.ts');

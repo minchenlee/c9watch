@@ -1,19 +1,10 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import ts from 'typescript';
+import { createModuleLoader } from './typescript-fixture.mjs';
 
-const read = path => readFileSync(new URL(path, import.meta.url), 'utf8');
-const transpile = source => ts.transpileModule(source, {
-  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 }
-}).outputText;
-const dataUrl = source => 'data:text/javascript;base64,' + Buffer.from(source).toString('base64');
-
-const typesUrl = dataUrl(transpile(read('../src/lib/types.ts')));
-const utils = await import(dataUrl(
-  transpile(read('../src/lib/status-utils.ts')).replace("from '$lib/types'", `from '${typesUrl}'`)
-));
-const { SessionStatus } = await import(typesUrl);
+const { load } = createModuleLoader();
+const { SessionStatus } = await load('$lib/types', '../src/lib/types.ts');
+const utils = await load('./status-utils', '../src/lib/status-utils.ts');
 
 test('status bucket per status, unknown dropped', () => {
   const cases = [

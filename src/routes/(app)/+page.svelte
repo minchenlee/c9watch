@@ -40,7 +40,7 @@
 	import StaleSessionsNotice from '$lib/components/StaleSessionsNotice.svelte';
 	import UpdateBanner from '$lib/components/UpdateBanner.svelte';
 	import DebugConsole from '$lib/components/DebugConsole.svelte';
-	import type { DetectionDiagnostics, HiddenClaudeSession, SessionProvider } from '$lib/types';
+	import type { HiddenClaudeSession, SessionProvider } from '$lib/types';
 	import ProviderFilter from '$lib/components/ProviderFilter.svelte';
 	import { providerFilter } from '$lib/stores/provider-filter';
 	import { matchesProvider, providerFilterLabel, providerSessionKey, providerOf, sessionKeyOf } from '$lib/provider';

@@ -1,21 +1,8 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import ts from 'typescript';
+import { createModuleLoader } from './typescript-fixture.mjs';
 
-// The handling panel's pure part (src/shells/glass/handling/detail.ts), on
-// the glass demo fixture and on live-shaped rows. Same loader as
-// test-glass-model.mjs: each file is transpiled, imports point at loaded modules.
-const urls = {};
-async function load(spec, path) {
-    let out = ts.transpileModule(readFileSync(new URL(path, import.meta.url), 'utf8'), {
-        compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 }
-    }).outputText;
-    for (const [s, url] of Object.entries(urls)) out = out.replaceAll(`from '${s}'`, `from '${url}'`);
-    assert(!/from '(\.|\$lib)/.test(out), `${path} has an unresolved import`);
-    urls[spec] = 'data:text/javascript;base64,' + Buffer.from(out).toString('base64');
-    return import(urls[spec]);
-}
+const { urls, load } = createModuleLoader();
 const M = '../src/shells/glass/model/';
 await load('./stale', M + 'stale.ts');
 await load('./workspaces', M + 'workspaces.ts');

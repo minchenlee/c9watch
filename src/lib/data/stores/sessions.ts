@@ -3,7 +3,7 @@
  */
 
 import { writable, derived, get } from 'svelte/store';
-import { isPermissionGranted, requestPermission } from '$lib/data/platform';
+import { isPermissionGranted } from '$lib/data/platform';
 import type { Session, Conversation } from '../../types';
 import { SessionStatus } from '../../types';
 import { isDemoMode } from '../../demo/mode';
@@ -277,26 +277,6 @@ export async function checkNotificationPermission() {
 		}
 	}
 	// Web: in-app notifications always available (no permission needed)
-	notificationPermission.set('granted');
-	return true;
-}
-
-/**
- * Request notification permission from the user
- */
-export async function requestNotificationPermission() {
-	if (isTauri()) {
-		try {
-			const permission = await requestPermission();
-			notificationPermission.set(permission);
-			return permission === 'granted';
-		} catch (error) {
-			console.error('[notification] Failed to request permission:', error);
-			notificationPermission.set('denied');
-			return false;
-		}
-	}
-	// Web: in-app notifications always available
 	notificationPermission.set('granted');
 	return true;
 }

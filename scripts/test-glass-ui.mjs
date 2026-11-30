@@ -1,21 +1,8 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import ts from 'typescript';
+import { createModuleLoader, dataUrl } from './typescript-fixture.mjs';
 
-// Glass G3 pure helpers: card status, pixel bar split, annotation chips and
-// the workspace page filters. Same loader as test-glass-model.mjs.
-const urls = {};
-const dataUrl = src => 'data:text/javascript;base64,' + Buffer.from(src).toString('base64');
-async function load(spec, path) {
-    let out = ts.transpileModule(readFileSync(new URL(path, import.meta.url), 'utf8'), {
-        compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 }
-    }).outputText;
-    for (const [s, url] of Object.entries(urls)) out = out.replaceAll(`from '${s}'`, `from '${url}'`);
-    assert(!/from '(\.|\$lib)/.test(out), `${path} has an unresolved import`);
-    urls[spec] = dataUrl(out);
-    return import(urls[spec]);
-}
+const { urls, load } = createModuleLoader();
 // workspace-extras reads through the data client; the filters never call it.
 urls['$lib/data/client'] = dataUrl('export function request() { throw new Error("no transport in tests"); }');
 const G = '../src/shells/glass/';

@@ -31,34 +31,26 @@
 </script>
 
 <script lang="ts">
-	import { onDestroy, onMount, tick, untrack } from 'svelte';
-	import { fade } from '$lib/transitions';
-	import { flyIn, flyInX, fadeIn } from '$lib/transitions';
+	import { onMount, tick, untrack } from 'svelte';
+	import { fade, flyIn, flyInX } from '$lib/transitions';
 	import { getSubagentTranscript } from '$lib/data/api';
 	import type { Session, Conversation } from '$lib/types';
 	import { SessionStatus } from '$lib/types';
 	import MessageBubble from './MessageBubble.svelte';
+	import ConversationControls from './ConversationControls.svelte';
+	import ConversationMetadata from './ConversationMetadata.svelte';
+	import ConversationOverlay from './ConversationOverlay.svelte';
 	import MessageNavMap from './MessageNavMap.svelte';
 	import TodoPanel from './TodoPanel.svelte';
-	import { createSlidingWindow, BATCH_SIZE } from '$lib/slidingWindow.svelte';
-	import { sessionCostMap, costMode } from '$lib/stores/cost';
+	import { createSlidingWindow } from '$lib/slidingWindow.svelte';
 	import { currentConversation, expandedSessionId, codexSubagentsByParent, codexVisibleParentByChild } from '$lib/stores/sessions';
 	import { visibleSubagentsBySession } from '$lib/stores/subagents';
-	import { formatCost, formatTokens, formatCostOrTokens, modelDisplayName } from '$lib/cost-utils';
-	import { isCostAvailable } from '$lib/cost-semantics';
+	import { formatTokens } from '$lib/cost-utils';
 	import { formatTimeSince, formatDurationMs } from '$lib/time-utils';
 	import { getSessionStatusColor, getSessionStatusLabel, getSubagentStatusColor, getSubagentStatusLabel } from '$lib/status-utils';
 	import { isTauri } from '$lib/ws';
 	import ProviderBadge from './ProviderBadge.svelte';
 	import { canSessionAction, providerFilterLabel, providerOf, providerSessionKey, sessionKeyOf } from '$lib/provider';
-	import {
-		conversationLoad,
-		conversationLoadLabel,
-		isSessionLoading,
-		isToolsLoading,
-		loadToolsConversation,
-		toolsLoadedFor
-	} from '$lib/stores/conversation-loader';
 	import { isMessageVisible, isNavItem } from '$lib/message-filters';
 	import { sessionDisplayTitle } from '$lib/session-utils';
 	import ConversationLoadBar from './ConversationLoadBar.svelte';
@@ -78,11 +70,9 @@
 	let { session, conversation, loadError = null, conversationsOff = false, onretry, onclose, onstop, onopen }: Props = $props();
 
 	let messagesContainer = $state<HTMLDivElement>(undefined!);
-	let isInitialLoad = $state(true);
 	let hasScrolledToBottom = $state(false);
 	let showTools = $state(false);
 	let showThinking = $state(true);
-	let navSheetOpen = $state(false);
 	let idCopied = $state(false);
 	let tooltipText = $state('');
 	let tooltipX = $state(0);
@@ -177,6 +167,7 @@
 	function tipMove(e: MouseEvent) { tooltipX = e.clientX + 12; tooltipY = e.clientY + 12; }
 
 	const sw = createSlidingWindow();
+	let target = $derived({ sessionId: session.id, provider: providerOf(session) });
 
 	let visibleMessages = $derived.by(() => {
 		if (!conversation) return [];
@@ -188,14 +179,6 @@
 		return conversation.messages.filter(msg => isNavItem(msg, showTools, showThinking)).length;
 	});
 
-	let toolsLoading = $derived(isToolsLoading(session.id, providerOf(session), $conversationLoad));
-	let sessionLoading = $derived(isSessionLoading(session.id, providerOf(session), $conversationLoad));
-	let loadLabel = $derived(
-		isSessionLoading(session.id, providerOf(session), $conversationLoad)
-			? conversationLoadLabel($conversationLoad)
-			: null
-	);
-
 	// Stagger messages only on the overlay's first render. After that,
 	// streaming/polling appends new messages — those should appear instantly.
 	function messageIn(node: Element, params: { index: number }) {
@@ -203,52 +186,10 @@
 		return flyIn(node, { index: params.index, y: 6, stride: 20, duration: 200 });
 	}
 
-	function handleNavItemClick() {
-		// Close the bottom sheet on mobile after navigating
-		navSheetOpen = false;
-	}
-
-	let disposed = false;
-	onDestroy(() => { disposed = true; });
-
-	async function toggleTools() {
-		const requestedId = session.id;
-		const requestedProvider = providerOf(session);
-		const requestedKey = providerSessionKey(requestedProvider, requestedId);
-		const next = !showTools;
-		if (sessionLoading) return;
-		if (next && $toolsLoadedFor !== requestedKey) {
-			const loaded = await loadToolsConversation(
-				{ sessionId: requestedId, provider: requestedProvider },
-				() => !disposed && providerSessionKey(providerOf(session), session.id) === requestedKey,
-				(conv) => currentConversation.set(conv)
-			);
-			if (!loaded) return;
-		}
-		if (disposed || session.id !== requestedId) return;
-		showTools = next;
-	}
-
-	$effect(() => {
-		session.id;
-		providerOf(session);
-		showTools = false;
-	});
-
 	onMount(() => {
-		isInitialLoad = false;
-
 		// Give the first paint of visible messages time to stagger in,
 		// then disable the animation so new streamed messages just appear.
 		setTimeout(() => { initialStaggerDone = true; }, 600);
-
-		const handleKeydown = (e: KeyboardEvent) => {
-			if (e.key === 'Escape') {
-				handleClose();
-			}
-		};
-		window.addEventListener('keydown', handleKeydown);
-		return () => window.removeEventListener('keydown', handleKeydown);
 	});
 
 	function handleScroll() {
@@ -283,14 +224,8 @@
 		}
 	});
 
-	let costRecord = $derived($sessionCostMap.get(sessionKeyOf(session)));
-	let primaryCostLabel = $derived(
-		costRecord ? formatCostOrTokens(costRecord.cost, costRecord.totalTokens, $costMode, isCostAvailable(costRecord)) : null
-	);
-
 	let isPermission = $derived(session.status === SessionStatus.NeedsAttention);
 	let isWaitingInput = $derived(session.status === SessionStatus.WaitingForInput);
-	let isWorking = $derived(session.status === SessionStatus.Working);
 
 	function subagentKey(subagent: SubagentInfo): string {
 		return providerSessionKey(subagent.provider, subagent.id);
@@ -396,7 +331,6 @@
 		previewStateBySession.delete(sid);
 	}
 
-
 	async function handleClose() {
 		await sw.clearBeforeClose(conversation?.messages.length ?? 0);
 		onclose?.();
@@ -410,279 +344,214 @@
 			setTimeout(() => { idCopied = false; tooltipText = ''; }, 1500);
 		} catch { /* clipboard API may fail */ }
 	}
-
-	function handleBackdropClick(e: MouseEvent) {
-		if (e.target === e.currentTarget) {
-			handleClose();
-		}
-	}
-
 </script>
 
-<!-- svelte-ignore a11y_click_events_have_key_events -->
-<div
-	class="overlay-backdrop"
-	onclick={handleBackdropClick}
-	role="dialog"
-	aria-modal="true"
-	aria-labelledby="overlay-title"
-	tabindex="-1"
-	transition:fade={{ duration: 200 }}
+<ConversationOverlay
+	onclose={handleClose}
+	{sideWidth}
+	{sideDragging}
+	bind:layout={overlayLayout}
+	permission={isPermission}
+	waiting={isWaitingInput}
 >
-	<div class="overlay-layout" class:side-dragging={sideDragging} bind:this={overlayLayout} style={`--overlay-side-width: ${sideWidth}px`}>
-		<div
-			class="overlay-card"
-			class:permission={isPermission}
-			class:waiting={isWaitingInput}
-		>
-			<!-- Header -->
-			<header class="overlay-header" data-tauri-drag-region>
-				<div class="header-left" data-tauri-drag-region>
+	<!-- Header -->
+	<header class="overlay-header" data-tauri-drag-region>
+		<div class="header-left" data-tauri-drag-region>
 
-					<div class="header-info">
-						<div class="header-title">
-							<ProviderBadge provider={session.provider} surface={session.surface} />
-							<!-- svelte-ignore a11y_no_static_element_interactions -->
-							<h2
-								id="overlay-title"
-								class="project-name"
-								onmouseenter={() => tipEnter(session.id)}
-								onmouseleave={tipLeave}
-								onmousemove={tipMove}
-							>{sessionDisplayTitle(session) || 'New Session'}</h2>
-							<!-- svelte-ignore a11y_click_events_have_key_events -->
-							<!-- svelte-ignore a11y_no_static_element_interactions -->
-							<span
-								class="copy-id-btn"
-								class:copied={idCopied}
-								onclick={copySessionId}
-								onmouseenter={() => tipEnter('Copy session ID')}
-								onmouseleave={tipLeave}
-								onmousemove={tipMove}
-							>
-								{#if idCopied}
-									<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12" /></svg>
-								{:else}
-									<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></svg>
-								{/if}
-							</span>
-						</div>
-						<div class="header-meta">
-							<span class="status-label" style="color: {getSessionStatusColor(session.status)}">{getSessionStatusLabel(session.status, session.pendingToolName)}</span>
-							<span class="separator">·</span>
-							<span class="session-name-badge">{session.sessionName}</span>
-							<span class="separator">·</span>
-							<span class="message-count">{#if conversation && conversation.messages.length > BATCH_SIZE}{sw.startIndex + 1}–{sw.endIndex} / {/if}{conversation?.messages.length ?? 0} messages</span>
-							{#if loadLabel}
-								<span class="separator">·</span>
-								<span class="load-label">{loadLabel}</span>
-							{/if}
-							{#if costRecord}
-								<span class="separator">·</span>
-								<span class="cost-breakdown" title="{isCostAvailable(costRecord) ? `Total cost: ${formatCost(costRecord.cost)}` : 'USD pricing unavailable'} · {formatTokens(costRecord.totalTokens)} tokens · {modelDisplayName(costRecord.model)}">
-									<span class="cost-primary">{primaryCostLabel}</span>
-									<span class="cost-secondary">· {$costMode === 'usd' ? formatTokens(costRecord.totalTokens) + ' tok' : formatCostOrTokens(costRecord.cost, costRecord.totalTokens, 'usd', isCostAvailable(costRecord))}</span>
-									<span class="cost-secondary">· {modelDisplayName(costRecord.model)}</span>
-								</span>
-							{/if}
-							{#if session.gitBranch}
-								<span class="separator">·</span>
-								<div class="git-info">
-									<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-										<line x1="6" y1="3" x2="6" y2="15" />
-										<circle cx="18" cy="6" r="3" />
-										<circle cx="6" cy="18" r="3" />
-										<path d="M18 9a9 9 0 0 1-9 9" />
-									</svg>
-									<span class="branch-name" title={session.gitBranch}>{session.gitBranch}</span>
-								</div>
-							{/if}
-						</div>
-					</div>
-				</div>
-				<div class="header-actions">
-						{#if visibleCodexParentId}
-							<button type="button" class="header-button" onclick={() => expandedSessionId.set(visibleCodexParentId)} title="Back to parent session" aria-label="Back to parent session">←</button>
-						{/if}
-						{#if canSessionAction(session, 'stop')}
-							<button type="button" class="header-button" onclick={() => onstop?.()} title="Stop Session">
-						<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-							<rect x="6" y="6" width="12" height="12" rx="1" />
-						</svg>
-							</button>
-						{/if}
-						{#if canSessionAction(session, 'open')}
-							<button type="button" class="header-button" onclick={() => onopen?.()} title="Open in IDE">
-						<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-						<polyline points="12 6 18 6 18 12" />
-							<line x1="7" y1="17" x2="18" y2="6" />
-						</svg>
-							</button>
-						{/if}
-					<div class="header-divider"></div>
-					<button
-						type="button"
-						class="header-button toggle-thinking"
-						class:active={showThinking}
-						onclick={() => showThinking = !showThinking}
-						title={showThinking ? "Hide Thinking" : "Show Thinking"}
+			<div class="header-info">
+				<div class="header-title">
+					<ProviderBadge provider={session.provider} surface={session.surface} />
+					<!-- svelte-ignore a11y_no_static_element_interactions -->
+					<h2
+						id="overlay-title"
+						class="project-name"
+						onmouseenter={() => tipEnter(session.id)}
+						onmouseleave={tipLeave}
+						onmousemove={tipMove}
+					>{sessionDisplayTitle(session) || 'New Session'}</h2>
+					<!-- svelte-ignore a11y_click_events_have_key_events -->
+					<!-- svelte-ignore a11y_no_static_element_interactions -->
+					<span
+						class="copy-id-btn"
+						class:copied={idCopied}
+						onclick={copySessionId}
+						onmouseenter={() => tipEnter('Copy session ID')}
+						onmouseleave={tipLeave}
+						onmousemove={tipMove}
 					>
-						<span>◇</span>
-					</button>
-					<button
-						type="button"
-						class="header-button toggle-tools"
-						class:active={showTools && !toolsLoading}
-						class:loading={toolsLoading}
-						disabled={sessionLoading}
-						onclick={toggleTools}
-						title={toolsLoading ? "Loading tools" : sessionLoading ? "Loading conversation" : showTools ? "Hide Tools" : "Show Tools"}
-					>
-						<span>⚙</span>
-					</button>
-					<div class="header-divider"></div>
-					<button type="button" class="close-button" onclick={handleClose} aria-label="Close">
-						<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-							<line x1="18" y1="6" x2="6" y2="18" />
-							<line x1="6" y1="6" x2="18" y2="18" />
-						</svg>
-					</button>
+						{#if idCopied}
+							<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12" /></svg>
+						{:else}
+							<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></svg>
+						{/if}
+					</span>
 				</div>
-			</header>
-			<ConversationLoadBar sessionId={session.id} provider={providerOf(session)} />
-
-			{#if tooltipText}
-				<div class="id-tooltip" style="left: {tooltipX}px; top: {tooltipY}px;">
-					{tooltipText}
+				<div class="header-meta">
+					<span class="status-label" style="color: {getSessionStatusColor(session.status)}">{getSessionStatusLabel(session.status, session.pendingToolName)}</span>
+					<span class="separator">·</span>
+					<span class="session-name-badge">{session.sessionName}</span>
+					<span class="separator">·</span>
+					<ConversationMetadata {...target} total={conversation?.messages.length ?? 0} start={sw.startIndex} end={sw.endIndex} />
+					{#if session.gitBranch}
+						<span class="separator">·</span>
+						<div class="git-info">
+							<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+								<line x1="6" y1="3" x2="6" y2="15" />
+								<circle cx="18" cy="6" r="3" />
+								<circle cx="6" cy="18" r="3" />
+								<path d="M18 9a9 9 0 0 1-9 9" />
+							</svg>
+							<span class="branch-name" title={session.gitBranch}>{session.gitBranch}</span>
+						</div>
+					{/if}
 				</div>
+			</div>
+		</div>
+		<div class="header-actions">
+			{#if visibleCodexParentId}
+				<button type="button" class="header-button" onclick={() => expandedSessionId.set(visibleCodexParentId)} title="Back to parent session" aria-label="Back to parent session">←</button>
 			{/if}
+			{#if canSessionAction(session, 'stop')}
+				<button type="button" class="header-button" onclick={() => onstop?.()} title="Stop Session">
+					<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+						<rect x="6" y="6" width="12" height="12" rx="1" />
+					</svg>
+				</button>
+			{/if}
+			{#if canSessionAction(session, 'open')}
+				<button type="button" class="header-button" onclick={() => onopen?.()} title="Open in IDE">
+					<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+						<polyline points="12 6 18 6 18 12" />
+						<line x1="7" y1="17" x2="18" y2="6" />
+					</svg>
+				</button>
+			{/if}
+			<div class="header-divider"></div>
+			<ConversationControls
+				{...target} bind:showTools bind:showThinking
+				onconversation={currentConversation.set} onclose={handleClose}
+			/>
+		</div>
+	</header>
+	<ConversationLoadBar {...target} />
 
-			<!-- Conversation Area -->
-			<div class="conversation-area" bind:this={messagesContainer} onscroll={handleScroll}>
-				{#if previewedSubagent}
-					<div class="subagent-preview">
-						<div class="subagent-preview-header">
-							<div class="subagent-preview-title">
-								{previewedSubagent.description || previewedSubagent.agentType}
-							</div>
-							<div class="subagent-preview-meta">
-								<span class="subagent-type">{previewedSubagent.agentType}</span>
-								<span class="subagent-sep">·</span>
-								<span class="subagent-status" style="color: {getSubagentStatusColor(previewedSubagent.status)}">
-									{getSubagentStatusLabel(previewedSubagent.status)}
-								</span>
-								<span class="subagent-sep">·</span>
-								<span class="subagent-time">{formatTimeSince(previewedSubagent.startedAt)}</span>
-							</div>
+	{#if tooltipText}
+		<div class="id-tooltip" style="left: {tooltipX}px; top: {tooltipY}px;">
+			{tooltipText}
+		</div>
+	{/if}
+
+	<!-- Conversation Area -->
+	<div class="conversation-area" bind:this={messagesContainer} onscroll={handleScroll}>
+		{#if previewedSubagent}
+			<div class="subagent-preview">
+				<div class="subagent-preview-header">
+					<div class="subagent-preview-title">
+						{previewedSubagent.description || previewedSubagent.agentType}
+					</div>
+					<div class="subagent-preview-meta">
+						<span class="subagent-type">{previewedSubagent.agentType}</span>
+						<span class="subagent-sep">·</span>
+						<span class="subagent-status" style="color: {getSubagentStatusColor(previewedSubagent.status)}">
+							{getSubagentStatusLabel(previewedSubagent.status)}
+						</span>
+						<span class="subagent-sep">·</span>
+						<span class="subagent-time">{formatTimeSince(previewedSubagent.startedAt)}</span>
+					</div>
+				</div>
+				{#if previewLoading}
+					<div class="loading-state"><p>Loading subagent transcript...</p></div>
+				{:else if previewError}
+					<div class="empty-state"><p>{previewError}</p></div>
+				{:else if previewTranscript}
+					<div class="subagent-messages">
+						<div class="subagent-msg subagent-msg-user">
+							<div class="subagent-msg-role">Prompt</div>
+							<pre class="subagent-msg-body">{previewTranscript.prompt || '(no prompt recorded)'}</pre>
 						</div>
-						{#if previewLoading}
-							<div class="loading-state"><p>Loading subagent transcript...</p></div>
-						{:else if previewError}
-							<div class="empty-state"><p>{previewError}</p></div>
-						{:else if previewTranscript}
-							<div class="subagent-messages">
-								<div class="subagent-msg subagent-msg-user">
-									<div class="subagent-msg-role">Prompt</div>
-									<pre class="subagent-msg-body">{previewTranscript.prompt || '(no prompt recorded)'}</pre>
-								</div>
-								{#if previewTranscript.result}
-									<div class="subagent-msg subagent-msg-assistant">
-										<div class="subagent-msg-role">Result</div>
-										<pre class="subagent-msg-body">{previewTranscript.result}</pre>
-									</div>
-								{:else}
-									<div class="subagent-msg subagent-msg-assistant pending">
-										<div class="subagent-msg-role">Result</div>
-										<p class="subagent-msg-pending">Still running — no result yet.</p>
-									</div>
+						{#if previewTranscript.result}
+							<div class="subagent-msg subagent-msg-assistant">
+								<div class="subagent-msg-role">Result</div>
+								<pre class="subagent-msg-body">{previewTranscript.result}</pre>
+							</div>
+						{:else}
+							<div class="subagent-msg subagent-msg-assistant pending">
+								<div class="subagent-msg-role">Result</div>
+								<p class="subagent-msg-pending">Still running — no result yet.</p>
+							</div>
+						{/if}
+						{#if previewTranscript.totalTokens != null || previewTranscript.toolUses != null || previewTranscript.durationMs != null}
+							<div class="subagent-stats">
+								{#if previewTranscript.totalTokens != null}
+									<span>{formatTokens(previewTranscript.totalTokens)} tokens</span>
 								{/if}
-								{#if previewTranscript.totalTokens != null || previewTranscript.toolUses != null || previewTranscript.durationMs != null}
-									<div class="subagent-stats">
-										{#if previewTranscript.totalTokens != null}
-											<span>{formatTokens(previewTranscript.totalTokens)} tokens</span>
-										{/if}
-										{#if previewTranscript.toolUses != null}
-											<span class="subagent-sep">·</span>
-											<span>{previewTranscript.toolUses} tool uses</span>
-										{/if}
-										{#if previewTranscript.durationMs != null}
-											<span class="subagent-sep">·</span>
-											<span>{formatDurationMs(previewTranscript.durationMs)}</span>
-										{/if}
-										{#if previewTranscript.agentId}
-											<span class="subagent-sep">·</span>
-											<span class="subagent-agent-id" title="Agent handle">{previewTranscript.agentId}</span>
-										{/if}
-									</div>
+								{#if previewTranscript.toolUses != null}
+									<span class="subagent-sep">·</span>
+									<span>{previewTranscript.toolUses} tool uses</span>
+								{/if}
+								{#if previewTranscript.durationMs != null}
+									<span class="subagent-sep">·</span>
+									<span>{formatDurationMs(previewTranscript.durationMs)}</span>
+								{/if}
+								{#if previewTranscript.agentId}
+									<span class="subagent-sep">·</span>
+									<span class="subagent-agent-id" title="Agent handle">{previewTranscript.agentId}</span>
 								{/if}
 							</div>
 						{/if}
-					</div>
-				{:else if !conversation && conversationsOff}
-					<div class="empty-state">
-						<div class="empty-icon">
-							<svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
-								<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-							</svg>
-						</div>
-						<p>Conversations are off for remote devices.</p>
-						<p class="empty-hint">Turn on in desktop Settings → Remote access.</p>
-					</div>
-				{:else if !conversation && loadError}
-					<div class="loading-state" role="alert">
-						<p>Could not load conversation</p>
-						<p>{loadError}</p>
-						<button class="retry-conversation" onclick={onretry}>RETRY</button>
-					</div>
-				{:else if !conversation}
-					<div class="loading-state">
-
-						<p>Loading conversation...</p>
-					</div>
-				{:else if conversation.messages.length === 0}
-					<div class="empty-state">
-						<div class="empty-icon">
-							<svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
-								<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-							</svg>
-						</div>
-						<p>No messages yet</p>
-						<p class="empty-hint">Send a message to start the conversation</p>
-					</div>
-				{:else}
-					<div class="messages">
-						{#if sw.startIndex > 0}
-							<div class="load-more-indicator">
-								{sw.startIndex} earlier messages
-							</div>
-						{/if}
-						{#each visibleMessages as message, i (sw.startIndex + i)}
-							{#if isMessageVisible(message, showTools, showThinking)}
-								<div data-msg-index={sw.startIndex + i} in:messageIn={{ index: Math.min(i, 15) }}>
-									<MessageBubble {message} />
-								</div>
-							{/if}
-						{/each}
 					</div>
 				{/if}
 			</div>
+		{:else if !conversation && conversationsOff}
+			<div class="empty-state">
+				<div class="empty-icon">
+					<svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+						<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+					</svg>
+				</div>
+				<p>Conversations are off for remote devices.</p>
+				<p class="empty-hint">Turn on in desktop Settings → Remote access.</p>
+			</div>
+		{:else if !conversation && loadError}
+			<div class="loading-state" role="alert">
+				<p>Could not load conversation</p>
+				<p>{loadError}</p>
+				<button class="retry-conversation" onclick={onretry}>RETRY</button>
+			</div>
+		{:else if !conversation}
+			<div class="loading-state">
 
-			<!-- Mobile: FAB to open nav sheet -->
-			<button
-				type="button"
-				class="nav-fab"
-				class:open={navSheetOpen}
-				onclick={() => navSheetOpen = !navSheetOpen}
-				title="Navigation"
-			>
-				<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-					<line x1="3" y1="6" x2="21" y2="6" />
-					<line x1="3" y1="12" x2="21" y2="12" />
-					<line x1="3" y1="18" x2="21" y2="18" />
-				</svg>
-			</button>
-		</div>
+				<p>Loading conversation...</p>
+			</div>
+		{:else if conversation.messages.length === 0}
+			<div class="empty-state">
+				<div class="empty-icon">
+					<svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+						<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+					</svg>
+				</div>
+				<p>No messages yet</p>
+				<p class="empty-hint">Send a message to start the conversation</p>
+			</div>
+		{:else}
+			<div class="messages">
+				{#if sw.startIndex > 0}
+					<div class="load-more-indicator">
+						{sw.startIndex} earlier messages
+					</div>
+				{/if}
+				{#each visibleMessages as message, i (sw.startIndex + i)}
+					{#if isMessageVisible(message, showTools, showThinking)}
+						<div data-msg-index={sw.startIndex + i} in:messageIn={{ index: Math.min(i, 15) }}>
+							<MessageBubble {message} />
+						</div>
+					{/if}
+				{/each}
+			</div>
+		{/if}
+	</div>
 
+	{#snippet sidebar()}
 		<!-- Desktop: right column (navigation, tasks, and subagents) -->
 		<div class="right-column nav-desktop">
 			<button
@@ -771,56 +640,15 @@
 				</div>
 			{/if}
 		</div>
+	{/snippet}
 
-		<!-- Mobile: bottom sheet nav -->
-		<!-- svelte-ignore a11y_click_events_have_key_events -->
-		<!-- svelte-ignore a11y_no_static_element_interactions -->
-		<div class="nav-sheet-backdrop" class:open={navSheetOpen} onclick={() => navSheetOpen = false}></div>
-		<!-- svelte-ignore a11y_click_events_have_key_events -->
-		<!-- svelte-ignore a11y_no_static_element_interactions -->
-		<div class="nav-sheet" class:open={navSheetOpen} onclick={handleNavItemClick}>
-			<div class="nav-sheet-handle">
-				<div class="handle-bar"></div>
-			</div>
-			<MessageNavMap {conversation} scrollContainer={messagesContainer} bind:showTools bind:showThinking {onExpandToIndex} />
-		</div>
-	</div>
-</div>
+	{#snippet mobileNav()}
+		<MessageNavMap {conversation} scrollContainer={messagesContainer} bind:showTools bind:showThinking {onExpandToIndex} />
+	{/snippet}
+</ConversationOverlay>
 
 <style>
 	.retry-conversation { padding: 8px 12px; border: 1px solid var(--border-default); border-radius: var(--radius-sm); background: var(--bg-elevated); color: var(--text-primary); font: 11px var(--font-mono); cursor: pointer; }
-
-	.overlay-backdrop {
-		position: fixed;
-		inset: 0;
-		background: var(--bg-base);
-		display: flex;
-		align-items: stretch;
-		justify-content: stretch;
-		z-index: 1000;
-		padding: 0;
-	}
-
-	.overlay-layout {
-		position: relative;
-		width: 100%;
-		height: 100%;
-		pointer-events: none; /* Allow clicks through empty layout area */
-	}
-
-	.overlay-card {
-		position: relative;
-		z-index: 2;
-		width: calc(100% - var(--overlay-side-width, 320px));
-		min-width: 0;
-		height: 100%;
-		background: var(--bg-card);
-		border: 0;
-		display: flex;
-		flex-direction: column;
-		overflow: hidden;
-		pointer-events: auto; /* Enable clicks on the card */
-	}
 
 	/* Right column: navigation, tasks, and subagents */
 	.right-column.nav-desktop {
@@ -839,12 +667,6 @@
 		overflow-y: auto;
 		opacity: 1;
 		transition: opacity 280ms cubic-bezier(0.16, 1, 0.3, 1);
-	}
-
-	.overlay-layout.side-dragging,
-	.overlay-layout.side-dragging * {
-		cursor: col-resize !important;
-		user-select: none !important;
 	}
 
 	.side-resizer {
@@ -975,13 +797,6 @@
 		color: var(--text-primary, #fff);
 	}
 
-	/* Mobile bottom sheet elements — hidden on desktop */
-	.nav-fab,
-	.nav-sheet-backdrop,
-	.nav-sheet {
-		display: none;
-	}
-
 	/* Header */
 	.overlay-header {
 		display: flex;
@@ -1077,16 +892,6 @@
 		border: 1px solid var(--border-default);
 		text-transform: uppercase;
 		letter-spacing: 0.1em;
-	}
-
-	.cost-breakdown {
-		display: inline-flex;
-		align-items: center;
-		gap: 4px;
-		font-family: var(--font-mono);
-		font-size: 12px;
-		color: var(--text-muted);
-		letter-spacing: 0.05em;
 	}
 
 	.subagents-side-panel {
@@ -1305,17 +1110,6 @@
 		color: var(--text-muted);
 	}
 
-	.message-count {
-		color: var(--text-muted);
-	}
-
-	.load-label {
-		font-family: var(--font-pixel);
-		font-size: 11px;
-		letter-spacing: 0.08em;
-		color: var(--status-working);
-	}
-
 	.header-actions {
 		display: flex;
 		align-items: center;
@@ -1336,61 +1130,11 @@
 		color: var(--text-primary);
 	}
 
-	.header-button:disabled {
-		opacity: 1;
-		cursor: default;
-	}
-
-	.header-button span {
-		font-family: var(--font-mono);
-		font-size: 14px;
-	}
-
-	.header-button.active.toggle-thinking {
-		color: var(--status-permission);
-		opacity: 1;
-	}
-
-	.header-button.active.toggle-tools {
-		color: var(--status-input);
-		opacity: 1;
-	}
-
-	.header-button.loading.toggle-tools {
-		color: var(--status-working);
-		opacity: 1;
-	}
-
-	.header-button.loading.toggle-tools span {
-		display: inline-block;
-		animation: gear-spin 0.8s linear infinite;
-	}
-
-	@keyframes gear-spin {
-		to {
-			transform: rotate(360deg);
-		}
-	}
-
 	.header-divider {
 		width: 1px;
 		height: 16px;
 		background: var(--border-default);
 		margin: 0 var(--space-sm);
-	}
-
-	.close-button {
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		width: 32px;
-		height: 32px;
-		color: var(--text-muted);
-		transition: color var(--transition-fast);
-	}
-
-	.close-button:hover {
-		color: var(--accent-red);
 	}
 
 	.conversation-area {
@@ -1444,25 +1188,9 @@
 	/* ── Mobile Responsive ─────────────────────────────────────── */
 	@media (max-width: 768px) {
 		.side-resizer { display: none; }
-		.overlay-backdrop {
-			padding: 0;
-		}
-
-		.overlay-layout {
-			max-width: 100%;
-			height: 100vh;
-			max-height: 100vh;
-		}
-
 		/* Hide the desktop right column on mobile */
 		.right-column.nav-desktop {
 			display: none;
-		}
-
-		.overlay-card {
-			width: 100%;
-			border: none;
-			box-shadow: none;
 		}
 
 		.overlay-header {
@@ -1499,97 +1227,9 @@
 			height: 28px;
 		}
 
-		.close-button {
-			width: 28px;
-			height: 28px;
-		}
-
 		.conversation-area {
 			padding: var(--space-md);
 			padding-bottom: 72px; /* Space for FAB */
 		}
-
-		/* ── FAB (Floating Action Button) ────────────── */
-		.nav-fab {
-			display: flex;
-			align-items: center;
-			justify-content: center;
-			position: fixed;
-			bottom: 20px;
-			right: 20px;
-			width: 48px;
-			height: 48px;
-			background: var(--bg-card);
-			border: 1px solid var(--border-default);
-			color: var(--text-secondary);
-			z-index: 1010;
-			pointer-events: auto;
-			box-shadow: 0 4px 16px rgba(0, 0, 0, 0.6);
-			transition: all 0.2s ease;
-		}
-
-		.nav-fab:active {
-			transform: scale(0.95);
-		}
-
-		.nav-fab.open {
-			background: var(--text-primary);
-			color: var(--bg-base);
-			border-color: var(--text-primary);
-		}
-
-		/* ── Bottom Sheet Backdrop ────────────────────── */
-		.nav-sheet-backdrop {
-			display: block;
-			position: fixed;
-			inset: 0;
-			background: rgba(0, 0, 0, 0.5);
-			z-index: 1020;
-			pointer-events: none;
-			opacity: 0;
-			transition: opacity 0.25s ease;
-		}
-
-		.nav-sheet-backdrop.open {
-			pointer-events: auto;
-			opacity: 1;
-		}
-
-		/* ── Bottom Sheet ─────────────────────────────── */
-		.nav-sheet {
-			display: flex;
-			flex-direction: column;
-			position: fixed;
-			left: 0;
-			right: 0;
-			bottom: 0;
-			height: 55vh;
-			background: var(--bg-card);
-			border-top: 1px solid var(--border-default);
-			z-index: 1030;
-			pointer-events: auto;
-			transform: translateY(100%);
-			transition: transform 0.3s cubic-bezier(0.32, 0.72, 0, 1);
-			overflow: hidden;
-		}
-
-		.nav-sheet.open {
-			transform: translateY(0);
-		}
-
-		.nav-sheet-handle {
-			display: flex;
-			justify-content: center;
-			padding: var(--space-md) 0 var(--space-sm);
-			flex-shrink: 0;
-		}
-
-		.handle-bar {
-			width: 36px;
-			height: 4px;
-			background: var(--border-default);
-			border-radius: 2px;
-		}
 	}
-
 </style>

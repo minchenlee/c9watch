@@ -1,13 +1,8 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import ts from 'typescript';
+import { moduleUrl } from './typescript-fixture.mjs';
 
-const read = path => readFileSync(new URL(path, import.meta.url), 'utf8');
-const transpile = source => ts.transpileModule(source, {
-  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 }
-}).outputText;
-const utils = await import('data:text/javascript;base64,' + Buffer.from(transpile(read('../src/lib/session-utils.ts'))).toString('base64'));
+const utils = await import(moduleUrl('../src/lib/session-utils.ts'));
 
 const activity = (over = {}) => ({
   sinceMs: 0, toolCalls: 0, filesEdited: 0, commandsRun: 0, subagentsCompleted: 0, partial: false, ...over
