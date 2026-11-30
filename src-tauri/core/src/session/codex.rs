@@ -1,4 +1,4 @@
-use super::cache::FileVersion;
+use super::cache::{hash_bytes, hash_sample, FileVersion, FNV_OFFSET_BASIS};
 use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -50,8 +50,6 @@ const MONITOR_TOOL_CALL_CAPTURE_BYTES: usize = 64 * 1024;
 /// this window shows NeedsAttention briefly after the user already approved.
 pub(crate) const CODEX_ESCALATION_APPROVAL_DELAY_MS: i64 = 35_000;
 const FILE_SIGNATURE_SAMPLE_BYTES: u64 = 4096;
-const FNV_OFFSET_BASIS: u64 = 0xcbf29ce484222325;
-const FNV_PRIME: u64 = 0x100000001b3;
 // The 64-bit prefix digest keeps replacement detection bounded; a theoretical
 // digest collision is preferable to retaining the previous transcript bytes.
 const CODEX_SESSION_INDEX_FILENAME: &str = "session_index.jsonl";
@@ -1521,27 +1519,7 @@ fn file_signature(path: &Path, logical_len: u64) -> io::Result<FileSignature> {
 
 fn hash_file_region(file: &mut File, start: u64, len: u64) -> io::Result<u64> {
     file.seek(SeekFrom::Start(start))?;
-    let mut remaining = len;
-    let mut buffer = [0u8; 4096];
-    let mut hash = FNV_OFFSET_BASIS;
-    while remaining > 0 {
-        let read_len = remaining.min(buffer.len() as u64) as usize;
-        let bytes_read = file.read(&mut buffer[..read_len])?;
-        if bytes_read == 0 {
-            break;
-        }
-        hash = hash_bytes(hash, &buffer[..bytes_read]);
-        remaining -= bytes_read as u64;
-    }
-    Ok(hash)
-}
-
-fn hash_bytes(mut hash: u64, bytes: &[u8]) -> u64 {
-    for byte in bytes {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(FNV_PRIME);
-    }
-    hash
+    hash_sample(file, len).map(|(hash, _)| hash)
 }
 
 /// A full discovery reads directory entries and metadata only. It is throttled

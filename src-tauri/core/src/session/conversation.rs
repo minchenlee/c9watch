@@ -82,82 +82,16 @@ fn claude_conversation(
     })
 }
 
-fn codex_conversation(
-    session_id: &str,
-    include_tools: bool,
-    on_progress: &mut dyn FnMut(u64, u64),
-) -> Result<Conversation, String> {
-    let messages = crate::session::codex::find_codex_conversation_with_progress(
-        session_id,
-        include_tools,
-        on_progress,
-    )?;
-    Ok(Conversation {
-        session_id: session_id.to_string(),
-        provider: SessionProvider::Codex,
-        messages: messages
-            .into_iter()
-            .map(|message| ConversationMessage {
-                timestamp: message.timestamp,
-                message_type: message.message_type,
-                content: message.content,
-                images: Vec::new(),
-                truncated: false,
-            })
-            .collect(),
-    })
-}
-
-fn cursor_conversation(
-    session_id: &str,
-    include_tools: bool,
-    on_progress: &mut dyn FnMut(u64, u64),
-) -> Result<Conversation, String> {
-    let messages = crate::session::cursor::find_cursor_conversation_with_progress(
-        session_id,
-        include_tools,
-        on_progress,
-    )?;
-    Ok(Conversation {
-        session_id: session_id.to_string(),
-        provider: SessionProvider::Cursor,
-        messages: messages
-            .into_iter()
-            .map(|message| ConversationMessage {
-                timestamp: message.timestamp,
-                message_type: message.message_type,
-                content: message.content,
-                images: Vec::new(),
-                truncated: false,
-            })
-            .collect(),
-    })
-}
-
-fn pi_conversation(
-    session_id: &str,
-    include_tools: bool,
-    on_progress: &mut dyn FnMut(u64, u64),
-) -> Result<Conversation, String> {
-    // pi transcripts are parsed in one pass; report completion for parity
-    // with the progress-reporting providers.
-    on_progress(0, 1);
-    let messages = crate::session::pi::read_pi_conversation_with_tools(session_id, include_tools)?;
-    on_progress(1, 1);
-    Ok(Conversation {
-        session_id: session_id.to_string(),
-        provider: SessionProvider::Pi,
-        messages: messages
-            .into_iter()
-            .map(|message| ConversationMessage {
-                timestamp: message.timestamp,
-                message_type: message.message_type,
-                content: message.content,
-                images: Vec::new(),
-                truncated: false,
-            })
-            .collect(),
-    })
+impl ConversationMessage {
+    fn text(timestamp: String, message_type: MessageType, content: String) -> Self {
+        Self {
+            timestamp,
+            message_type,
+            content,
+            images: Vec::new(),
+            truncated: false,
+        }
+    }
 }
 
 fn load_for_provider(
@@ -167,15 +101,44 @@ fn load_for_provider(
     include_tools: bool,
     on_progress: &mut dyn FnMut(u64, u64),
 ) -> Result<Conversation, String> {
-    match provider {
+    let messages = match provider {
         SessionProvider::ClaudeCode => {
-            claude_conversation(home_dir, session_id, include_tools, on_progress)
+            return claude_conversation(home_dir, session_id, include_tools, on_progress)
         }
-        SessionProvider::Codex => codex_conversation(session_id, include_tools, on_progress),
-        SessionProvider::Cursor => cursor_conversation(session_id, include_tools, on_progress),
-        SessionProvider::Pi => pi_conversation(session_id, include_tools, on_progress),
-        SessionProvider::Opencode => super::opencode::conversation(session_id, include_tools),
-    }
+        SessionProvider::Opencode => {
+            return super::opencode::conversation(session_id, include_tools)
+        }
+        SessionProvider::Codex => super::codex::find_codex_conversation_with_progress(
+            session_id,
+            include_tools,
+            on_progress,
+        )?
+        .into_iter()
+        .map(|m| ConversationMessage::text(m.timestamp, m.message_type, m.content))
+        .collect(),
+        SessionProvider::Cursor => super::cursor::find_cursor_conversation_with_progress(
+            session_id,
+            include_tools,
+            on_progress,
+        )?
+        .into_iter()
+        .map(|m| ConversationMessage::text(m.timestamp, m.message_type, m.content))
+        .collect(),
+        SessionProvider::Pi => {
+            // Pi reads in one pass and reports completion only after a successful read.
+            on_progress(0, 1);
+            let rows = super::pi::read_pi_conversation_with_tools(session_id, include_tools)?;
+            on_progress(1, 1);
+            rows.into_iter()
+                .map(|m| ConversationMessage::text(m.timestamp, m.message_type, m.content))
+                .collect()
+        }
+    };
+    Ok(Conversation {
+        session_id: session_id.into(),
+        provider,
+        messages,
+    })
 }
 
 fn select_provider_conversation(

@@ -11,6 +11,7 @@ use super::cache::{
     FileVersion, PrefixSnapshot, PrefixValidationKind,
 };
 use super::parser::MessageType;
+use super::sanitize::truncate_chars;
 use super::source::{
     AgentKind, DetectedSession, DetectionDiagnostics, SessionDetectorError, SessionProvider,
     SessionSource, SessionSurface,
@@ -1177,13 +1178,6 @@ fn system_time_millis(time: SystemTime) -> Option<i64> {
     time.duration_since(UNIX_EPOCH)
         .ok()
         .map(|duration| duration.as_millis() as i64)
-}
-
-fn truncate_chars(text: &str, max_chars: usize) -> String {
-    if text.chars().count() <= max_chars {
-        return text.to_string();
-    }
-    text.chars().take(max_chars).collect()
 }
 
 fn compact_json(value: &Value) -> String {
