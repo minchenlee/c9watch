@@ -286,7 +286,11 @@ mod tests {
         assert!(!snapshot.has_session);
         assert_eq!(snapshot.status_kind, StatusKind::None);
         assert_eq!(
-            (snapshot.working_count, snapshot.approval_count, snapshot.waiting_count),
+            (
+                snapshot.working_count,
+                snapshot.approval_count,
+                snapshot.waiting_count
+            ),
             (0, 0, 0)
         );
     }
@@ -295,7 +299,9 @@ mod tests {
     fn attention_wins_over_newer_working_session() {
         let working = SessionStatus::Working;
         let attention = SessionStatus::NeedsAttention;
-        let approval = WaitingFor::Approval { tool: "Bash".into() };
+        let approval = WaitingFor::Approval {
+            tool: "Bash".into(),
+        };
         let mut needs = session(&attention, "2026-11-30T09:00:00Z");
         needs.waiting_for = Some(&approval);
         needs.title = "Deploy";
@@ -314,8 +320,16 @@ mod tests {
             (SessionStatus::Working, None, "Working"),
             (SessionStatus::Connecting, None, "Connecting"),
             (SessionStatus::WaitingForInput, None, "Ready"),
-            (SessionStatus::NeedsAttention, Some("AskUserQuestion"), "Waiting for Response"),
-            (SessionStatus::NeedsAttention, Some("Bash"), "Approval Required"),
+            (
+                SessionStatus::NeedsAttention,
+                Some("AskUserQuestion"),
+                "Waiting for Response",
+            ),
+            (
+                SessionStatus::NeedsAttention,
+                Some("Bash"),
+                "Approval Required",
+            ),
         ];
         for (status, tool, expected) in cases {
             let mut view = session(&status, "");
@@ -342,7 +356,10 @@ mod tests {
     fn title_order_matches_session_display_title() {
         // `||` in sessionDisplayTitle: empty strings fall through,
         // whitespace does not, and firstPrompt is the last resort.
-        assert_eq!(pick_title([Some(""), Some("   "), Some("x")], "prompt"), "   ");
+        assert_eq!(
+            pick_title([Some(""), Some("   "), Some("x")], "prompt"),
+            "   "
+        );
         assert_eq!(pick_title([None, Some(""), None], "prompt"), "prompt");
     }
 
@@ -353,8 +370,8 @@ mod tests {
         let status = SessionStatus::Working;
         let snapshot = build_snapshot(&[session(&status, "2026-11-30T10:00:00Z")]);
         let actual: serde_json::Value = serde_json::to_value(&snapshot).unwrap();
-        let fixture_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../macos-widget/Fixtures/widget.json");
+        let fixture_path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../macos-widget/Fixtures/widget.json");
         let fixture: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&fixture_path).unwrap()).unwrap();
         assert_eq!(actual, fixture, "update {}", fixture_path.display());
