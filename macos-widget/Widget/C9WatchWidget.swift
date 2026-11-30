@@ -65,7 +65,7 @@ struct C9WatchProvider: TimelineProvider {
     }
 }
 
-/// WidgetKit wrapper: registers the Geist fonts, sets the true-black
+/// WidgetKit wrapper: registers the Geist fonts, sets the frosted-glass
 /// background and pins dark appearance (Classic has no light theme).
 struct C9WatchWidgetView: View {
     let entry: C9WatchEntry
@@ -88,7 +88,7 @@ struct C9WatchWidgetView: View {
         WidgetContent(snapshot: entry.snapshot, size: size)
             .environment(\.colorScheme, .dark)
             .containerBackground(for: .widget) {
-                Theme.bgBase
+                GlassBackground()
             }
     }
 }

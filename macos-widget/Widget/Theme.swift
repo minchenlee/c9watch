@@ -26,6 +26,14 @@ enum Theme {
     static let accentPurple = Color(hex: 0x7928CA)
     static let accentPink = Color(hex: 0xFF69B4)
 
+    // Glass background (widget only; the app stays solid black).
+    /// Black over the system material. Keeps Classic's white and gray text
+    /// readable when the material shows a bright wallpaper or light mode.
+    static let glassTint = Color.black.opacity(0.8)
+    /// Inner panels: --bg-card at half opacity, so the glass shows through.
+    /// A white lift would lower text contrast over a bright wallpaper.
+    static let glassPanel = Color(hex: 0x111111).opacity(0.5)
+
     // Borders
     static let borderDefault = Color(hex: 0x333333)
     static let borderMuted = Color(hex: 0x222222)

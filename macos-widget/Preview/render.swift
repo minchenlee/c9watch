@@ -51,9 +51,16 @@ struct RenderWidgetPreviews {
             ("medium", .medium, CGSize(width: 364, height: 170)),
             ("large", .large, CGSize(width: 364, height: 382)),
         ]
-        let schemes: [(String, ColorScheme, Color)] = [
-            ("light", .light, Color(white: 0.92)),
-            ("dark", .dark, Color(white: 0.11)),
+        // Stand-in wallpapers. ImageRenderer draws no material blur, so the
+        // widget shows the tint straight over the wallpaper: a worst case
+        // for contrast, not what the desktop looks like.
+        let schemes: [(String, ColorScheme, LinearGradient)] = [
+            ("light", .light, LinearGradient(
+                colors: [Color(white: 0.98), Color(red: 0.70, green: 0.82, blue: 0.98)],
+                startPoint: .topLeading, endPoint: .bottomTrailing)),
+            ("dark", .dark, LinearGradient(
+                colors: [Color(red: 0.10, green: 0.12, blue: 0.22), Color(red: 0.30, green: 0.16, blue: 0.36)],
+                startPoint: .topLeading, endPoint: .bottomTrailing)),
         ]
 
         for (stateName, snapshot) in states {
@@ -62,7 +69,7 @@ struct RenderWidgetPreviews {
                     let view = WidgetContent(snapshot: snapshot, size: size)
                         .environment(\.colorScheme, .dark)  // as C9WatchWidgetView pins it
                         .frame(width: frame.width, height: frame.height)
-                        .background(Theme.bgBase)
+                        .background(GlassBackground())
                         .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
                         .padding(24)
                         .background(desktop)

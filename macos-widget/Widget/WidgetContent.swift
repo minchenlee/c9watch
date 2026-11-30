@@ -87,12 +87,12 @@ struct WidgetContent: View {
                 }
                 .padding(Theme.spaceLG)
                 .frame(maxWidth: .infinity, alignment: .topLeading)
-                .background(Theme.bgCard)
+                .background(Theme.glassPanel)
                 .overlay(Rectangle().stroke(Theme.borderDefault, lineWidth: 1))
             } else {
                 emptyState
                     .frame(maxWidth: .infinity, minHeight: 120)
-                    .background(Theme.bgCard)
+                    .background(Theme.glassPanel)
                     .overlay(Rectangle().stroke(Theme.borderDefault, lineWidth: 1))
             }
             Spacer(minLength: 0)
@@ -101,7 +101,7 @@ struct WidgetContent: View {
                 legend(vertical: false)
             }
             .padding(Theme.spaceLG)
-            .background(Theme.bgCard)
+            .background(Theme.glassPanel)
             .overlay(Rectangle().stroke(Theme.borderDefault, lineWidth: 1))
         }
         .padding(Theme.spaceLG)
@@ -278,5 +278,18 @@ struct StatusGrid: View {
         .padding(3)
         .overlay(Rectangle().stroke(Theme.borderDefault, lineWidth: 1))
         .opacity(snapshot.totalCount == 0 ? 0.5 : 1)
+    }
+}
+
+/// Frosted-glass widget background: the system material, pinned dark, under
+/// a black tint so Classic text colors stay readable in light and dark mode.
+/// Offscreen renders (ImageRenderer) draw no blur; see Preview/render.swift.
+struct GlassBackground: View {
+    var body: some View {
+        ZStack {
+            Rectangle().fill(.ultraThinMaterial)
+            Theme.glassTint
+        }
+        .environment(\.colorScheme, .dark)
     }
 }
