@@ -21,7 +21,8 @@ DEVELOPER_DIR="$developer_dir" xcodebuild \
   -configuration Release \
   -derivedDataPath build/DerivedData \
   CODE_SIGNING_ALLOWED=NO \
-  build >/dev/null
+  -quiet \
+  build
 
 rm -rf build/c9watch-widget.appex
 mkdir -p build
