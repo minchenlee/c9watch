@@ -194,32 +194,23 @@ impl LegacySessionSource {
             // the session the process started with, so it counts only when
             // there is no row.
             let named = own_row.clone().or_else(|| proc.resumed_session_id.clone());
-            let mut claimed_named = false;
-            for session_id in named {
-                if used_session_ids.contains(&session_id) {
-                    continue;
-                }
-                // Find the matching session file and project info
-                if let Some(file) = session_files
-                    .iter()
-                    .find(|file| file.session_id == session_id)
-                {
-                    used_session_ids.insert(session_id.clone());
-                    sessions.push(DetectedSession {
-                        process_start_secs: Some(proc.start_time),
-                        ..DetectedSession::with_legacy_defaults(
-                            proc.pid,
-                            proc_cwd.clone(),
-                            file.project_dir.clone(),
-                            Some(session_id),
-                            file.project_name.clone(),
-                        )
-                    });
-                    claimed_named = true;
-                    break;
-                }
-            }
-            if claimed_named {
+            // Find the matching session file and project info
+            let named_file = named
+                .filter(|id| !used_session_ids.contains(id))
+                .and_then(|id| session_files.iter().find(|file| file.session_id == id));
+            if let Some(file) = named_file {
+                let session_id = file.session_id.clone();
+                used_session_ids.insert(session_id.clone());
+                sessions.push(DetectedSession {
+                    process_start_secs: Some(proc.start_time),
+                    ..DetectedSession::with_legacy_defaults(
+                        proc.pid,
+                        proc_cwd.clone(),
+                        file.project_dir.clone(),
+                        Some(session_id),
+                        file.project_name.clone(),
+                    )
+                });
                 continue;
             }
 
