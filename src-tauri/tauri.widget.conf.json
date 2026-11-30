@@ -1,0 +1,12 @@
+{
+  "build": {
+    "beforeBuildCommand": "npm run build && npm run build:widget"
+  },
+  "bundle": {
+    "macOS": {
+      "files": {
+        "PlugIns/c9watch-widget.appex": "../macos-widget/build/c9watch-widget.appex"
+      }
+    }
+  }
+}

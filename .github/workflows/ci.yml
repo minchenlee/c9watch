@@ -84,6 +84,52 @@ jobs:
           cargo test --manifest-path src-tauri/Cargo.toml \
             --no-default-features --features cli
 
+  macos-widget:
+    # Builds the WidgetKit extension (macos-widget/) unsigned with the
+    # runner's Xcode and renders preview PNGs. Release does not bundle the
+    # widget yet; signing and notarization come in a separate change.
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Record Xcode
+        run: |
+          xcode-select -p
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Build widget extension (unsigned)
+        run: DEVELOPER_DIR="$(xcode-select -p)" sh scripts/build-macos-widget.sh
+
+      - name: Check the extension
+        run: |
+          set -euo pipefail
+          APPEX=macos-widget/build/c9watch-widget.appex
+          BIN="$APPEX/Contents/MacOS/C9WatchWidget"
+          test -x "$BIN"
+          lipo -info "$BIN"
+          lipo "$BIN" -verify_arch arm64 x86_64
+          plutil -p "$APPEX/Contents/Info.plist" | grep -q com.apple.widgetkit-extension
+          for f in Geist-Variable GeistMono-Variable GeistPixel-Square; do
+            test -f "$APPEX/Contents/Resources/$f.woff2"
+          done
+
+      - name: Render previews (offscreen)
+        run: sh macos-widget/Preview/render.sh "$RUNNER_TEMP/widget-previews"
+
+      - name: Upload extension and previews
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-widget
+          path: |
+            macos-widget/build/c9watch-widget.appex
+            ${{ runner.temp }}/widget-previews
+          if-no-files-found: warn
+
   visual-classic:
     # Classic must stay pixel-identical (core-public plan, M-c0). Fixed
     # runner image and fixed WebKit: Playwright is pinned exactly in
