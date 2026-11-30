@@ -3,7 +3,7 @@
  * scripts/test-*.mjs can transpile and test it directly.
  */
 
-import type { AwayActivity, HiddenClaudeSession, Session, WaitingFor } from './types';
+import type { AwayActivity, DetectionDiagnostics, HiddenClaudeSession, Session, SessionProvider, WaitingFor } from './types';
 
 type SessionTitleFields = Pick<
 	Session,
@@ -91,6 +91,33 @@ export function hiddenSessionsSummary(hidden: HiddenClaudeSession[] | null | und
 	const app = count === 1 ? 'it runs in an app' : 'they run in an app';
 	return `${subject} hidden by Claude Code itself: ${app} that another Claude session opened. Quit that app and open it again from the Dock.`;
 }
+
+/**
+ * The notice above a session list that may be out of date, or null. The poll
+ * loop sets `sessionsStale` after detection fails several times in a row; the
+ * cards stay, because the last good list beats an empty one.
+ */
+export function staleSessionsNotice(
+	diag: Pick<DetectionDiagnostics, 'sessionsStale' | 'staleProviders'> | null | undefined
+): string | null {
+	if (diag?.sessionsStale) {
+		return 'Session detection is failing. This list is the last one c9watch could read and may be out of date: sessions that ended can still show here.';
+	}
+	const names = (diag?.staleProviders ?? []).map(staleProviderName);
+	if (names.length === 0) return null;
+	const list = names.join(', ');
+	return `${list} session detection is failing. The ${list} sessions here are the last ones c9watch could read and may be out of date: sessions that ended can still show here.`;
+}
+
+// Kept here, not imported from provider.ts, so this module stays pure.
+const STALE_PROVIDER_NAMES: Record<SessionProvider, string> = {
+	claudeCode: 'Claude Code',
+	codex: 'Codex',
+	cursor: 'Cursor',
+	pi: 'Pi',
+	opencode: 'OpenCode'
+};
+const staleProviderName = (provider: SessionProvider) => STALE_PROVIDER_NAMES[provider] ?? provider;
 
 // A missing provider means Claude Code.
 const sameProvider = (a: Session, b: Session) => (a.provider ?? 'claudeCode') === (b.provider ?? 'claudeCode');

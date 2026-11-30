@@ -262,6 +262,18 @@ pub struct DetectionDiagnostics {
     /// registry, so c9watch can count them but not show them.
     #[serde(default)]
     pub hidden_claude_sessions: Vec<super::hidden_sessions::HiddenClaudeSession>,
+    /// Detection has failed for several polls in a row, so the session list
+    /// the UI shows is the last good one and may be out of date. The poll
+    /// loop sets this; a detection pass never does. Left out of the JSON
+    /// while false, so `c9watch list` output does not change.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sessions_stale: bool,
+    /// Providers whose detection has failed for several polls in a row while
+    /// others still answer. Their sessions in the list are the last good
+    /// ones and may be out of date. Set by the poll loop; left out of the
+    /// JSON while empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stale_providers: Vec<SessionProvider>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
