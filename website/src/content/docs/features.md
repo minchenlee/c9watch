@@ -127,6 +127,7 @@ The same `c9watch` binary doubles as a command-line interface for scriptable ses
 ```bash
 c9watch list                          # List active sessions
 c9watch list --status Working         # Filter by status
+c9watch list --provider codex         # Read only these providers
 c9watch status                        # Aggregate status summary
 c9watch view <id> --last 5 --pretty   # View conversation
 c9watch history -n 20                 # Browse past sessions

@@ -45,8 +45,8 @@ pub use parser::{
 };
 pub use permissions::PermissionChecker;
 pub use source::{
-    AgentKind, CliActivity, DetectedSession, DetectionDiagnostics, SessionIdentity, SessionKind,
-    SessionProvider, SessionSource, SessionSurface,
+    AgentKind, CliActivity, DetectedSession, DetectionDiagnostics, ProviderFilter, SessionIdentity,
+    SessionKind, SessionProvider, SessionSource, SessionSurface,
 };
 
 /// Rename currently mutates Claude Code's native custom-title records.
