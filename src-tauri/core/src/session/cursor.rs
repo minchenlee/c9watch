@@ -312,7 +312,12 @@ impl CursorSessionSource {
     /// For each fresh transcript, whether it stays alive under open-file
     /// evidence. Only Agent CLI root chats are candidates: they have a store
     /// at `chats/<md5(cwd)>/<session-id>/`, which the CLI holds open while
-    /// the chat is loaded. IDE chats keep the mtime rule.
+    /// the chat is loaded. IDE chats keep the mtime rule. A candidate's
+    /// subagents live and end with it: their work is in the root's store.
+    /// A working subagent that pins its parent past the freshness window
+    /// does not exempt the root: an Agent CLI killed mid-task would
+    /// otherwise stay for hours (issue #131). Any transcript of the tree
+    /// written in the last 10 s keeps it.
     fn process_alive_flags(
         &mut self,
         fresh: &[(PathBuf, CursorTranscriptSummary, bool)],
@@ -322,30 +327,38 @@ impl CursorSessionSource {
         let Some((probe, chats_root)) = self.process_evidence.as_mut() else {
             return alive;
         };
-        let roots: Vec<usize> = fresh
+        if !fresh
             .iter()
-            .enumerate()
-            .filter(|(_, (_, summary, linked_parent))| {
-                !linked_parent && summary.agent_kind == AgentKind::Root
-            })
-            .map(|(index, _)| index)
-            .collect();
-        if roots.is_empty() {
+            .any(|(_, summary, _)| summary.agent_kind == AgentKind::Root)
+        {
             return alive;
         }
         let cli_chats = cli_chat_ids(chats_root);
-        let candidates: Vec<usize> = roots
-            .into_iter()
-            .filter(|&index| cli_chats.contains(&fresh[index].1.session_id))
+        let candidate_roots: HashSet<&str> = fresh
+            .iter()
+            .filter(|(_, summary, _)| {
+                summary.agent_kind == AgentKind::Root && cli_chats.contains(&summary.session_id)
+            })
+            .map(|(_, summary, _)| summary.session_id.as_str())
             .collect();
-        if candidates.is_empty() {
+        // Each transcript of a candidate tree, with the root it belongs to.
+        let members: Vec<(usize, &str)> = fresh
+            .iter()
+            .enumerate()
+            .filter_map(|(index, (_, summary, _))| {
+                let root = cursor_tree_root(summary);
+                candidate_roots.contains(root).then_some((index, root))
+            })
+            .collect();
+        if members.is_empty() {
             return alive;
         }
         let evidence = probe.scan();
-        let liveness: Vec<OpenFileCandidate<'_>> = candidates
+        // The store is the root's, so every member is checked against it.
+        let liveness: Vec<OpenFileCandidate<'_>> = members
             .iter()
-            .map(|&index| OpenFileCandidate {
-                key: &fresh[index].1.session_id,
+            .map(|&(index, root)| OpenFileCandidate {
+                key: root,
                 modified_ms: file_modified_ms(&fresh[index].0),
             })
             .collect();
@@ -354,8 +367,14 @@ impl CursorSessionSource {
             .map(|duration| duration.as_millis() as i64)
             .unwrap_or(0);
         let flags = open_file_alive_flags(&liveness, &evidence, now_ms);
-        for (index, flag) in candidates.into_iter().zip(flags) {
-            alive[index] = flag;
+        let live_roots: HashSet<&str> = members
+            .iter()
+            .zip(&flags)
+            .filter(|(_, flag)| **flag)
+            .map(|(&(_, root), _)| root)
+            .collect();
+        for &(index, root) in &members {
+            alive[index] = live_roots.contains(root);
         }
         alive
     }
@@ -790,6 +809,19 @@ fn default_vscdb_path(home: &Path) -> Option<PathBuf> {
         let _ = home;
         None
     }
+}
+
+/// The root chat a transcript belongs to: its own id for a root, else the
+/// root (or, failing that, the parent) it names.
+fn cursor_tree_root(summary: &CursorTranscriptSummary) -> &str {
+    if summary.agent_kind == AgentKind::Root {
+        return &summary.session_id;
+    }
+    summary
+        .root_session_id
+        .as_deref()
+        .or(summary.parent_thread_id.as_deref())
+        .unwrap_or(&summary.session_id)
 }
 
 /// Session ids of every Agent CLI chat (`chats/<hash>/<session-id>/`).
@@ -1501,6 +1533,39 @@ mod tests {
             let (sessions, _) = source.detect_at(SystemTime::now()).unwrap();
             assert!(sessions.is_empty(), "working={working}");
         }
+    }
+
+    /// Issue #131 for Cursor: an Agent CLI killed while a subagent works.
+    /// The working child used to pin its parent past the open-file check, so
+    /// both cards stayed for hours. The tree ends with its chat store.
+    #[test]
+    fn killed_agent_cli_with_a_working_subagent_ends_the_whole_tree() {
+        for (evidence, visible) in [(open_chats(&["other-chat"]), 0), (open_chats(&[PARENT]), 2)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let (mut source, _) = liveness_source(tmp.path(), true, false, MINUTE, evidence);
+            let child = layout(&tmp.path().join("projects"), "w-demo")
+                .join("subagents")
+                .join(format!("{CHILD_RUNNING}.jsonl"));
+            write_jsonl(
+                &child,
+                &[&user_line("still going"), &assistant_line("working")],
+            );
+            File::options()
+                .write(true)
+                .open(&child)
+                .unwrap()
+                .set_times(std::fs::FileTimes::new().set_modified(SystemTime::now() - MINUTE))
+                .unwrap();
+            let (sessions, _) = source.detect_at(SystemTime::now()).unwrap();
+            assert_eq!(sessions.len(), visible, "{:?}", session_ids_of(&sessions));
+        }
+    }
+
+    fn session_ids_of(sessions: &[DetectedSession]) -> Vec<String> {
+        sessions
+            .iter()
+            .filter_map(|session| session.session_id.clone())
+            .collect()
     }
 
     #[test]

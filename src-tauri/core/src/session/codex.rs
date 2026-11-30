@@ -732,43 +732,79 @@ impl CodexSessionSource {
 
 impl CodexSessionSource {
     /// For each fresh rollout, whether it stays alive under open-file
-    /// evidence: a candidate ends when no `codex` process holds it open and
-    /// it was not written in the last 10 s. The process table is read only
-    /// when a candidate exists.
+    /// evidence. A candidate is the tree of a terminal root (see
+    /// `is_process_liveness_candidate`): the root plus the spawned
+    /// sub-agents that name it. A tree ends, every rollout in it, when no
+    /// `codex` process holds any of its rollouts open and none was written
+    /// in the last 10 s. A working sub-agent that pins its parent past the
+    /// freshness window does not exempt the tree: a TUI killed mid-spawn
+    /// would otherwise stay for hours (issue #131). The process table is
+    /// read only when a candidate exists.
     fn process_alive_flags(
         &mut self,
         fresh: &[(PathBuf, CodexRolloutSummary, bool)],
         wall_now: SystemTime,
     ) -> Vec<bool> {
         let mut alive = vec![true; fresh.len()];
-        let candidates: Vec<(usize, String)> = fresh
+        let candidate_roots: HashSet<&str> = fresh
+            .iter()
+            .filter(|(_, summary, _)| is_process_liveness_candidate(summary))
+            .map(|(_, summary, _)| summary.thread_id.as_str())
+            .collect();
+        // Each rollout of a candidate tree, with the root it belongs to.
+        let members: Vec<(usize, &str, String)> = fresh
             .iter()
             .enumerate()
-            .filter(|(_, (_, summary, linked_parent))| {
-                !linked_parent && is_process_liveness_candidate(summary)
+            .filter_map(|(index, (path, summary, _))| {
+                let root = codex_tree_root(summary);
+                candidate_roots
+                    .contains(root)
+                    .then(|| Some((index, root, codex_rollout_key(path)?)))
+                    .flatten()
             })
-            .filter_map(|(index, (path, _, _))| Some((index, codex_rollout_key(path)?)))
             .collect();
         let Some(probe) = self.process_probe.as_mut() else {
             return alive;
         };
-        if candidates.is_empty() {
+        if members.is_empty() {
             return alive;
         }
         let evidence = probe.scan();
-        let liveness: Vec<OpenFileCandidate<'_>> = candidates
+        let liveness: Vec<OpenFileCandidate<'_>> = members
             .iter()
-            .map(|(index, key)| OpenFileCandidate {
+            .map(|(index, _, key)| OpenFileCandidate {
                 key,
                 modified_ms: rollout_modified_ms(&fresh[*index].0),
             })
             .collect();
         let flags = open_file_alive_flags(&liveness, &evidence, system_time_ms(wall_now));
-        for ((index, _), flag) in candidates.into_iter().zip(flags) {
-            alive[index] = flag;
+        let live_roots: HashSet<&str> = members
+            .iter()
+            .zip(&flags)
+            .filter(|(_, flag)| **flag)
+            .map(|((_, root, _), _)| *root)
+            .collect();
+        for (index, root, _) in &members {
+            alive[*index] = live_roots.contains(root);
         }
         alive
     }
+}
+
+/// The root thread a rollout belongs to: its own id for a root, else the
+/// root (or, failing that, the parent) its spawn record names. The parser
+/// fills a missing `session_id` with the thread's own id, which names no
+/// root, so that value falls through to the parent.
+fn codex_tree_root(summary: &CodexRolloutSummary) -> &str {
+    if summary.agent_kind == AgentKind::Root {
+        return &summary.thread_id;
+    }
+    summary
+        .root_session_id
+        .as_deref()
+        .filter(|root| *root != summary.thread_id)
+        .or(summary.parent_thread_id.as_deref())
+        .unwrap_or(&summary.thread_id)
 }
 
 /// Whether open-file evidence may end this rollout: terminal sessions only
@@ -4127,6 +4163,97 @@ mod tests {
             OpenFileEvidence::Open(HashSet::new()),
         );
         assert!(!case.visible());
+    }
+
+    /// Issue #131 for Codex: a `codex` TUI killed while a spawned sub-agent
+    /// works. The working child pinned its parent past the open-file check
+    /// and was never checked itself, so both cards stayed for hours. The
+    /// tree now ends when no rollout in it is open or freshly written, and
+    /// stays while any of them is held open.
+    #[test]
+    fn killed_tui_with_a_working_subagent_ends_the_whole_tree() {
+        const CHILD_KEY: &str = "rollout-liveness-child.jsonl";
+        for (evidence, visible) in [
+            (not_open(), 0),
+            (held_open(), 2),
+            (
+                OpenFileEvidence::Open(HashSet::from([CHILD_KEY.to_string()])),
+                2,
+            ),
+        ] {
+            let mut case = liveness_case("cli", "codex-tui", false, MINUTE, evidence);
+            let child = case.path.with_file_name(CHILD_KEY);
+            write_lines(
+                &child,
+                &[
+                    event(
+                        "2026-07-13T00:00:05Z",
+                        "session_meta",
+                        serde_json::json!({
+                            "id":"child-id","session_id":"root-id","cwd":"/tmp/project",
+                            "originator":"codex-tui","source":{"subagent":{"thread_spawn":{
+                                "parent_thread_id":"root-id","depth":1,"agent_path":"/root/child"
+                            }}}
+                        }),
+                    ),
+                    event(
+                        "2026-07-13T00:00:06Z",
+                        "event_msg",
+                        serde_json::json!({"type":"task_started"}),
+                    ),
+                ],
+                true,
+            );
+            set_modified_age(&child, case.wall_now, MINUTE);
+            let (sessions, _) = case
+                .source
+                .detect_at_with_clock(case.now, case.wall_now)
+                .unwrap();
+            assert_eq!(sessions.len(), visible, "{:?}", session_ids(&sessions));
+        }
+    }
+
+    /// A spawn record without `session_id` still joins its parent's tree.
+    #[test]
+    fn subagent_without_a_root_id_follows_its_parent() {
+        const CHILD_KEY: &str = "rollout-liveness-child.jsonl";
+        for (evidence, visible) in [
+            (not_open(), 0),
+            (
+                OpenFileEvidence::Open(HashSet::from([CHILD_KEY.to_string()])),
+                2,
+            ),
+        ] {
+            let mut case = liveness_case("cli", "codex-tui", false, MINUTE, evidence);
+            let child = case.path.with_file_name(CHILD_KEY);
+            write_lines(
+                &child,
+                &[
+                    event(
+                        "2026-07-13T00:00:05Z",
+                        "session_meta",
+                        serde_json::json!({
+                            "id":"child-id","cwd":"/tmp/project",
+                            "originator":"codex-tui","source":{"subagent":{"thread_spawn":{
+                                "parent_thread_id":"root-id","depth":1
+                            }}}
+                        }),
+                    ),
+                    event(
+                        "2026-07-13T00:00:06Z",
+                        "event_msg",
+                        serde_json::json!({"type":"task_started"}),
+                    ),
+                ],
+                true,
+            );
+            set_modified_age(&child, case.wall_now, MINUTE);
+            let (sessions, _) = case
+                .source
+                .detect_at_with_clock(case.now, case.wall_now)
+                .unwrap();
+            assert_eq!(sessions.len(), visible, "{:?}", session_ids(&sessions));
+        }
     }
 
     #[test]
