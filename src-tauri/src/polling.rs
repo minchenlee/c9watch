@@ -32,6 +32,60 @@ fn session_payload_changed(previous_hash: &mut Option<u64>, serialized: Option<&
     changed
 }
 
+/// Failed polls in a row after which the session list is marked stale
+/// (about 10 s at the 3.5 s poll interval). Auto mode switches to the legacy
+/// backend after 5 CLI failures (`DOWNGRADE_THRESHOLD`), so there the mark
+/// shows for a few polls and clears when the legacy backend answers.
+/// ForceCli has no fallback: the mark stays until the CLI answers again.
+const STALE_AFTER_FAILED_POLLS: u32 = 3;
+
+/// Counts failed polls in a row and says when the stale mark changes.
+#[derive(Debug, Default)]
+struct StaleTracker {
+    failed_polls: u32,
+    stale: bool,
+}
+
+impl StaleTracker {
+    /// Record one poll. Returns the new mark when it changes, else `None`.
+    fn record(&mut self, refreshed: bool) -> Option<bool> {
+        self.failed_polls = if refreshed {
+            0
+        } else {
+            self.failed_polls.saturating_add(1)
+        };
+        let stale = self.failed_polls >= STALE_AFTER_FAILED_POLLS;
+        if stale == self.stale {
+            return None;
+        }
+        self.stale = stale;
+        Some(stale)
+    }
+}
+
+/// The diagnostics to publish when the list turns stale: the last good ones
+/// (so the FDA banner and hidden-sessions notice keep their state), marked.
+fn stale_diagnostics(
+    last: Option<&crate::session::DetectionDiagnostics>,
+) -> crate::session::DetectionDiagnostics {
+    crate::session::DetectionDiagnostics {
+        sessions_stale: true,
+        ..last.cloned().unwrap_or_default()
+    }
+}
+
+/// Store `diagnostics` for late listeners and emit `diagnostic-update`.
+fn publish_diagnostics(app_handle: &AppHandle, diagnostics: &crate::session::DetectionDiagnostics) {
+    if let Some(latest) = app_handle.try_state::<LatestDiagnostics>() {
+        if let Ok(mut latest) = latest.0.lock() {
+            *latest = diagnostics.clone();
+        }
+    }
+    if let Err(e) = app_handle.emit("diagnostic-update", diagnostics) {
+        crate::debug_log::log_error(&format!("Failed to emit diagnostic-update: {}", e));
+    }
+}
+
 /// The diagnostics from the latest poll, for pages that start listening for
 /// `diagnostic-update` after it was emitted.
 #[derive(Default)]
@@ -69,6 +123,9 @@ pub fn start_polling(
 
         let mut prev_diagnostics: Option<crate::session::DetectionDiagnostics> = None;
         let mut prev_sessions_hash: Option<u64> = None;
+        // Marks the list stale after detection fails several polls in a
+        // row; the cards stay (issue #131 follow-up).
+        let mut stale_tracker = StaleTracker::default();
 
         // Dev channel only: compare each poll with the engine (C1a-17).
         #[cfg(all(unix, c9_channel_dev))]
@@ -88,6 +145,10 @@ pub fn start_polling(
                 previous_status.clear();
                 last_notification_time.clear();
                 prev_sessions_hash = None;
+                // Start counting again, and re-emit diagnostics on the next
+                // good poll so a stale mark from before the core ran clears.
+                stale_tracker = StaleTracker::default();
+                prev_diagnostics = None;
                 was_core = false;
             }
             // Lock the shared DetectorState only for the detection step itself,
@@ -112,6 +173,10 @@ pub fn start_polling(
             }
             match enriched {
                 Ok((mut sessions, diagnostics)) => {
+                    // A good poll clears the stale mark: `diagnostics` comes
+                    // from detection with `sessions_stale` false, so it
+                    // differs from a stale `prev_diagnostics` and is emitted.
+                    stale_tracker.record(true);
                     // Before the workers overlay, so both sides compare
                     // plain detection. Never starts the engine.
                     #[cfg(all(unix, c9_channel_dev))]
@@ -178,11 +243,6 @@ pub fn start_polling(
 
                     // Emit diagnostics only when changed
                     if prev_diagnostics.as_ref() != Some(&diagnostics) {
-                        if let Some(latest) = app_handle.try_state::<LatestDiagnostics>() {
-                            if let Ok(mut latest) = latest.0.lock() {
-                                *latest = diagnostics.clone();
-                            }
-                        }
                         crate::debug_log::log_info(&format!(
                             "Poll: found {} claude processes, {} with CWD",
                             diagnostics.claude_processes_found, diagnostics.processes_with_cwd
@@ -192,17 +252,20 @@ pub fn start_polling(
                                 "Full Disk Access likely needed: processes found but none have readable CWD",
                             );
                         }
-                        if let Err(e) = app_handle.emit("diagnostic-update", &diagnostics) {
-                            crate::debug_log::log_error(&format!(
-                                "Failed to emit diagnostic-update: {}",
-                                e
-                            ));
-                        }
+                        publish_diagnostics(&app_handle, &diagnostics);
                         prev_diagnostics = Some(diagnostics);
                     }
                 }
                 Err(e) => {
                     crate::debug_log::log_error(&format!("Error detecting sessions: {}", e));
+                    // Keep the last session list (an empty one would hide
+                    // live sessions), but mark it stale after several
+                    // failures so dead sessions are not trusted as live.
+                    if stale_tracker.record(false) == Some(true) {
+                        let stale = stale_diagnostics(prev_diagnostics.as_ref());
+                        publish_diagnostics(&app_handle, &stale);
+                        prev_diagnostics = Some(stale);
+                    }
                     // Continue polling even on error
                 }
             }
@@ -287,6 +350,49 @@ mod tests {
                 "pid": 4242,
             })
         );
+    }
+
+    #[test]
+    fn stale_mark_turns_on_after_failed_polls_in_a_row() {
+        let mut tracker = StaleTracker::default();
+        for _ in 1..STALE_AFTER_FAILED_POLLS {
+            assert_eq!(tracker.record(false), None, "too few failures");
+        }
+        assert_eq!(tracker.record(false), Some(true), "the Nth failure marks");
+        assert_eq!(tracker.record(false), None, "no repeat while stale");
+        assert_eq!(tracker.record(true), Some(false), "a good poll clears");
+        assert_eq!(tracker.record(true), None);
+    }
+
+    #[test]
+    fn a_good_poll_restarts_the_failure_count() {
+        let mut tracker = StaleTracker::default();
+        for _ in 1..STALE_AFTER_FAILED_POLLS {
+            assert_eq!(tracker.record(false), None);
+        }
+        assert_eq!(tracker.record(true), None, "was never stale");
+        for _ in 1..STALE_AFTER_FAILED_POLLS {
+            assert_eq!(tracker.record(false), None, "count started over");
+        }
+        assert_eq!(tracker.record(false), Some(true));
+    }
+
+    #[test]
+    fn stale_diagnostics_keep_the_last_good_ones_and_mark_them() {
+        let last = crate::session::DetectionDiagnostics {
+            claude_processes_found: 2,
+            processes_with_cwd: 0,
+            fda_likely_needed: true,
+            ..Default::default()
+        };
+        let stale = stale_diagnostics(Some(&last));
+        assert!(stale.sessions_stale);
+        assert!(stale.fda_likely_needed, "the FDA banner keeps its state");
+        assert_eq!(stale.claude_processes_found, 2);
+        assert!(stale_diagnostics(None).sessions_stale);
+
+        let json = serde_json::to_value(&stale).unwrap();
+        assert_eq!(json["sessionsStale"], true, "the frontend reads camelCase");
     }
 
     #[test]

@@ -37,6 +37,7 @@
 	import SubscriptionUsage from '$lib/components/SubscriptionUsage.svelte';
 	import FdaBanner from '$lib/components/FdaBanner.svelte';
 	import HiddenSessionsNotice from '$lib/components/HiddenSessionsNotice.svelte';
+	import StaleSessionsNotice from '$lib/components/StaleSessionsNotice.svelte';
 	import UpdateBanner from '$lib/components/UpdateBanner.svelte';
 	import DebugConsole from '$lib/components/DebugConsole.svelte';
 	import type { DetectionDiagnostics, HiddenClaudeSession } from '$lib/types';
@@ -94,6 +95,7 @@
 	let activeTab = $state<'monitor' | 'history' | 'cost' | 'memory' | 'settings'>('monitor');
 	let fdaLikelyNeeded = $state(false);
 	let hiddenClaudeSessions = $state<HiddenClaudeSession[]>([]);
+	let sessionsStale = $state(false);
 	let showDebugConsole = $state(false);
 	let showRenameHint = $state(false);
 
@@ -159,6 +161,7 @@
 					fdaLikelyNeeded = diag.fdaLikelyNeeded;
 					if (!get(isDemoMode)) {
 						hiddenClaudeSessions = diag.hiddenClaudeSessions ?? [];
+						sessionsStale = diag.sessionsStale ?? false;
 					}
 				})
 			)
@@ -183,12 +186,14 @@
 		if (!browser) return;
 		void demoActive;
 		const request = ++diagnosticsRequest;
-		const apply = (hidden: HiddenClaudeSession[]) => {
-			if (request === diagnosticsRequest) hiddenClaudeSessions = hidden;
+		const apply = (hidden: HiddenClaudeSession[], stale: boolean) => {
+			if (request !== diagnosticsRequest) return;
+			hiddenClaudeSessions = hidden;
+			sessionsStale = stale;
 		};
 		getDetectionDiagnostics()
-			.then((d) => apply(d?.hiddenClaudeSessions ?? []))
-			.catch(() => apply([]));
+			.then((d) => apply(d?.hiddenClaudeSessions ?? [], d?.sessionsStale ?? false))
+			.catch(() => apply([], false));
 	});
 
 	$effect(() => {
@@ -753,6 +758,7 @@
 						<StatusBar total={filteredSessions.length} summary={filteredSummary} dense={isDense} />
 					</div>
 				{/if}
+				<StaleSessionsNotice stale={sessionsStale} />
 				<HiddenSessionsNotice hidden={hiddenClaudeSessions} />
 			</section>
 

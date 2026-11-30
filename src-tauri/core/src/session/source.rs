@@ -214,6 +214,11 @@ pub struct DetectionDiagnostics {
     /// registry, so c9watch can count them but not show them.
     #[serde(default)]
     pub hidden_claude_sessions: Vec<super::hidden_sessions::HiddenClaudeSession>,
+    /// Detection has failed for several polls in a row, so the session list
+    /// the UI shows is the last good one and may be out of date. The poll
+    /// loop sets this; a detection pass never does.
+    #[serde(default)]
+    pub sessions_stale: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

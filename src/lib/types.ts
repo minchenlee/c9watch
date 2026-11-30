@@ -363,6 +363,8 @@ export interface DetectionDiagnostics {
   processesWithCwd: number;
   fdaLikelyNeeded: boolean;
   hiddenClaudeSessions?: HiddenClaudeSession[];
+  /** Detection failed for several polls in a row: the list is the last good one. */
+  sessionsStale?: boolean;
 }
 
 export type TaskStatus = 'pending' | 'in_progress' | 'completed';

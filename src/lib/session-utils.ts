@@ -3,7 +3,7 @@
  * scripts/test-*.mjs can transpile and test it directly.
  */
 
-import type { AwayActivity, HiddenClaudeSession, Session, WaitingFor } from './types';
+import type { AwayActivity, DetectionDiagnostics, HiddenClaudeSession, Session, WaitingFor } from './types';
 
 type SessionTitleFields = Pick<
 	Session,
@@ -90,6 +90,16 @@ export function hiddenSessionsSummary(hidden: HiddenClaudeSession[] | null | und
 	const subject = count === 1 ? '1 Claude Code session is' : `${count} Claude Code sessions are`;
 	const app = count === 1 ? 'it runs in an app' : 'they run in an app';
 	return `${subject} hidden by Claude Code itself: ${app} that another Claude session opened. Quit that app and open it again from the Dock.`;
+}
+
+/**
+ * The notice above a session list that may be out of date, or null. The poll
+ * loop sets `sessionsStale` after detection fails several times in a row; the
+ * cards stay, because the last good list beats an empty one.
+ */
+export function staleSessionsNotice(diag: Pick<DetectionDiagnostics, 'sessionsStale'> | null | undefined): string | null {
+	if (!diag?.sessionsStale) return null;
+	return 'Session detection is failing. This list is the last one c9watch could read and may be out of date: sessions that ended can still show here.';
 }
 
 // A missing provider means Claude Code.

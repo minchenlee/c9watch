@@ -44,3 +44,12 @@ test('a lead lists its live teammates and a teammate finds its lead', () => {
   assert.equal(utils.leadOf(lead, all), undefined, 'a lead has no lead');
   assert.deepEqual(utils.teammatesOf(a, all), []);
 });
+
+test('a stale list shows a notice; a fresh or unknown one shows nothing', () => {
+  assert.equal(utils.staleSessionsNotice({ sessionsStale: false }), null);
+  assert.equal(utils.staleSessionsNotice({}), null, 'an older backend sends no field');
+  assert.equal(utils.staleSessionsNotice(null), null);
+  const text = utils.staleSessionsNotice({ sessionsStale: true });
+  assert.match(text, /may be out of date/);
+  assert.match(text, /sessions that ended can still show/);
+});
