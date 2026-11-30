@@ -20,6 +20,9 @@ DEVELOPER_DIR="$developer_dir" xcodebuild \
   -scheme C9WatchWidgets \
   -configuration Release \
   -derivedDataPath build/DerivedData \
+  -destination 'generic/platform=macOS' \
+  ARCHS='arm64 x86_64' \
+  ONLY_ACTIVE_ARCH=NO \
   CODE_SIGNING_ALLOWED=NO \
   -quiet \
   build
