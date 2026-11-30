@@ -2,7 +2,7 @@ use crate::session::enrichment::enrich_detected_sessions;
 pub use crate::session::enrichment::{detect_and_enrich_sessions, truncate_string, Session};
 use crate::session::transitions::notification_transitions;
 
-use crate::session::{DetectorState, SessionStatus};
+use crate::session::{DetectorState, SessionProvider, SessionStatus};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -74,6 +74,39 @@ fn stale_diagnostics(
     }
 }
 
+/// Keeps the last good Claude Code sessions for polls where Claude detection
+/// fails but another provider answers. Without it those polls return only
+/// the other providers' sessions, and every Claude card disappears.
+#[derive(Debug, Default)]
+struct ClaudeRetention {
+    last: Vec<Session>,
+    failures: StaleTracker,
+}
+
+impl ClaudeRetention {
+    /// Apply one good poll. When Claude failed, add the last good Claude
+    /// sessions to `sessions`; otherwise remember the Claude sessions.
+    /// Returns whether the Claude sessions are stale.
+    fn apply(&mut self, sessions: &mut Vec<Session>, claude_failed: bool) -> bool {
+        self.failures.record(!claude_failed);
+        if claude_failed {
+            sessions.extend(self.last.iter().cloned());
+        } else {
+            self.last = sessions
+                .iter()
+                .filter(|s| s.provider == SessionProvider::ClaudeCode)
+                .cloned()
+                .collect();
+        }
+        self.failures.stale
+    }
+
+    /// A poll that returned nothing at all also counts as a Claude failure.
+    fn record_failed_poll(&mut self) {
+        self.failures.record(false);
+    }
+}
+
 /// Drop a stale mark the fallback poller left before the core took over. The
 /// poller counts failures again from zero, so a page that reads the cached
 /// diagnostics right after the handback must not see the old mark.
@@ -135,6 +168,8 @@ pub fn start_polling(
         // Marks the list stale after detection fails several polls in a
         // row; the cards stay (issue #131 follow-up).
         let mut stale_tracker = StaleTracker::default();
+        // Keeps the Claude cards while only Claude detection fails.
+        let mut claude_retention = ClaudeRetention::default();
 
         // Dev channel only: compare each poll with the engine (C1a-17).
         #[cfg(all(unix, c9_channel_dev))]
@@ -157,6 +192,7 @@ pub fn start_polling(
                 // Start counting again, and re-emit diagnostics on the next
                 // good poll so a stale mark from before the core ran clears.
                 stale_tracker = StaleTracker::default();
+                claude_retention = ClaudeRetention::default();
                 prev_diagnostics = None;
                 if let Some(latest) = app_handle.try_state::<LatestDiagnostics>() {
                     clear_cached_stale_mark(&latest);
@@ -171,8 +207,13 @@ pub fn start_polling(
                     Ok(g) => g,
                     Err(poisoned) => poisoned.into_inner(),
                 };
-                state.detect()
+                let result = state.detect();
+                let claude_failed = state
+                    .failed_providers()
+                    .contains(&SessionProvider::ClaudeCode);
+                (result, claude_failed)
             };
+            let (detect_result, claude_failed) = detect_result;
 
             let enriched = match detect_result {
                 Ok((detected, diag)) => enrich_detected_sessions(detected, diag),
@@ -184,7 +225,13 @@ pub fn start_polling(
                 continue;
             }
             match enriched {
-                Ok((mut sessions, diagnostics)) => {
+                Ok((mut sessions, mut diagnostics)) => {
+                    // Claude failed but another provider answered: keep the
+                    // last Claude cards, and after several failures mark
+                    // them stale. The mark clears when Claude answers.
+                    if claude_retention.apply(&mut sessions, claude_failed) {
+                        diagnostics.stale_providers = vec![SessionProvider::ClaudeCode];
+                    }
                     // A good poll clears the stale mark: `diagnostics` comes
                     // from detection with `sessions_stale` false, so it
                     // differs from a stale `prev_diagnostics` and is emitted.
@@ -273,6 +320,7 @@ pub fn start_polling(
                     // Keep the last session list (an empty one would hide
                     // live sessions), but mark it stale after several
                     // failures so dead sessions are not trusted as live.
+                    claude_retention.record_failed_poll();
                     if stale_tracker.record(false) == Some(true) {
                         let stale = stale_diagnostics(prev_diagnostics.as_ref());
                         publish_diagnostics(&app_handle, &stale);
@@ -388,6 +436,68 @@ mod tests {
         let cached = latest.0.lock().unwrap();
         assert!(!cached.sessions_stale, "the old mark is gone");
         assert!(cached.fda_likely_needed, "the rest is kept");
+    }
+
+    fn with_provider(id: &str, provider: SessionProvider) -> Session {
+        let mut s = Session::fixture(id, SessionStatus::Working);
+        s.provider = provider;
+        s.session_key = crate::session::SessionIdentity::new(provider, id).key();
+        s
+    }
+
+    fn keys(sessions: &[Session]) -> Vec<&str> {
+        sessions.iter().map(|s| s.session_key.as_str()).collect()
+    }
+
+    #[test]
+    fn claude_cards_stay_while_only_claude_detection_fails() {
+        let mut keep = ClaudeRetention::default();
+        let mut good = vec![
+            with_provider("a", SessionProvider::ClaudeCode),
+            with_provider("b", SessionProvider::Codex),
+        ];
+        assert!(!keep.apply(&mut good, false));
+
+        // Claude fails; Codex still answers. The Claude card stays.
+        for poll in 1..=STALE_AFTER_FAILED_POLLS {
+            let mut partial = vec![with_provider("b", SessionProvider::Codex)];
+            let stale = keep.apply(&mut partial, true);
+            assert_eq!(keys(&partial), ["codex:b", "claudeCode:a"], "poll {poll}");
+            assert_eq!(stale, poll == STALE_AFTER_FAILED_POLLS, "poll {poll}");
+        }
+
+        // Claude answers again: its fresh list replaces the kept one.
+        let mut back = vec![with_provider("c", SessionProvider::ClaudeCode)];
+        assert!(!keep.apply(&mut back, false), "the mark clears");
+        assert_eq!(keys(&back), ["claudeCode:c"]);
+        let mut partial = vec![];
+        keep.apply(&mut partial, true);
+        assert_eq!(keys(&partial), ["claudeCode:c"], "the new list is kept");
+    }
+
+    #[test]
+    fn polls_that_returned_nothing_count_toward_the_claude_mark() {
+        let mut keep = ClaudeRetention::default();
+        let mut good = vec![with_provider("a", SessionProvider::ClaudeCode)];
+        keep.apply(&mut good, false);
+        for _ in 1..STALE_AFTER_FAILED_POLLS {
+            keep.record_failed_poll();
+        }
+        let mut partial = vec![with_provider("b", SessionProvider::Codex)];
+        assert!(keep.apply(&mut partial, true), "third failure in a row");
+        assert_eq!(keys(&partial), ["codex:b", "claudeCode:a"]);
+    }
+
+    #[test]
+    fn stale_providers_are_left_out_of_the_json_while_empty() {
+        let fresh = serde_json::to_value(crate::session::DetectionDiagnostics::default()).unwrap();
+        assert!(fresh.get("staleProviders").is_none());
+        let marked = crate::session::DetectionDiagnostics {
+            stale_providers: vec![SessionProvider::ClaudeCode],
+            ..Default::default()
+        };
+        let json = serde_json::to_value(&marked).unwrap();
+        assert_eq!(json["staleProviders"], serde_json::json!(["claudeCode"]));
     }
 
     #[test]

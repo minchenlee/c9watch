@@ -53,3 +53,12 @@ test('a stale list shows a notice; a fresh or unknown one shows nothing', () => 
   assert.match(text, /may be out of date/);
   assert.match(text, /sessions that ended can still show/);
 });
+
+test('a provider whose detection fails names itself in the notice', () => {
+  assert.equal(utils.staleSessionsNotice({ staleProviders: [] }), null);
+  const text = utils.staleSessionsNotice({ staleProviders: ['claudeCode'] });
+  assert.match(text, /^Claude Code session detection is failing/);
+  assert.match(text, /The Claude Code sessions here are the last ones/);
+  const whole = utils.staleSessionsNotice({ sessionsStale: true, staleProviders: ['claudeCode'] });
+  assert.match(whole, /^Session detection is failing/, 'the whole-list mark wins');
+});

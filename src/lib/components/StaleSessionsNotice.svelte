@@ -1,12 +1,14 @@
 <script lang="ts">
 	import { staleSessionsNotice } from '$lib/session-utils';
+	import type { SessionProvider } from '$lib/types';
 
 	interface Props {
 		stale: boolean;
+		staleProviders: SessionProvider[];
 	}
 
-	let { stale }: Props = $props();
-	let notice = $derived(staleSessionsNotice({ sessionsStale: stale }));
+	let { stale, staleProviders }: Props = $props();
+	let notice = $derived(staleSessionsNotice({ sessionsStale: stale, staleProviders }));
 </script>
 
 {#if notice}

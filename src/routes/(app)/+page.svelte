@@ -40,7 +40,7 @@
 	import StaleSessionsNotice from '$lib/components/StaleSessionsNotice.svelte';
 	import UpdateBanner from '$lib/components/UpdateBanner.svelte';
 	import DebugConsole from '$lib/components/DebugConsole.svelte';
-	import type { DetectionDiagnostics, HiddenClaudeSession } from '$lib/types';
+	import type { DetectionDiagnostics, HiddenClaudeSession, SessionProvider } from '$lib/types';
 	import ProviderFilter from '$lib/components/ProviderFilter.svelte';
 	import { providerFilter } from '$lib/stores/provider-filter';
 	import { matchesProvider, providerFilterLabel, providerSessionKey, providerOf, sessionKeyOf } from '$lib/provider';
@@ -96,6 +96,7 @@
 	let fdaLikelyNeeded = $state(false);
 	let hiddenClaudeSessions = $state<HiddenClaudeSession[]>([]);
 	let sessionsStale = $state(false);
+	let staleProviders = $state<SessionProvider[]>([]);
 	let showDebugConsole = $state(false);
 	let showRenameHint = $state(false);
 
@@ -167,6 +168,7 @@
 						diagnosticsRequest++;
 						hiddenClaudeSessions = diag.hiddenClaudeSessions ?? [];
 						sessionsStale = diag.sessionsStale ?? false;
+						staleProviders = diag.staleProviders ?? [];
 					}
 				})
 			)
@@ -191,14 +193,15 @@
 		if (!browser) return;
 		void demoActive;
 		const request = ++diagnosticsRequest;
-		const apply = (hidden: HiddenClaudeSession[], stale: boolean) => {
+		const apply = (hidden: HiddenClaudeSession[], stale: boolean, providers: SessionProvider[]) => {
 			if (request !== diagnosticsRequest) return;
 			hiddenClaudeSessions = hidden;
 			sessionsStale = stale;
+			staleProviders = providers;
 		};
 		getDetectionDiagnostics()
-			.then((d) => apply(d?.hiddenClaudeSessions ?? [], d?.sessionsStale ?? false))
-			.catch(() => apply([], false));
+			.then((d) => apply(d?.hiddenClaudeSessions ?? [], d?.sessionsStale ?? false, d?.staleProviders ?? []))
+			.catch(() => apply([], false, []));
 	});
 
 	$effect(() => {
@@ -763,7 +766,7 @@
 						<StatusBar total={filteredSessions.length} summary={filteredSummary} dense={isDense} />
 					</div>
 				{/if}
-				<StaleSessionsNotice stale={sessionsStale} />
+				<StaleSessionsNotice stale={sessionsStale} {staleProviders} />
 				<HiddenSessionsNotice hidden={hiddenClaudeSessions} />
 			</section>
 

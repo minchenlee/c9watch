@@ -220,6 +220,12 @@ pub struct DetectionDiagnostics {
     /// while false, so `c9watch list` output does not change.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sessions_stale: bool,
+    /// Providers whose detection has failed for several polls in a row while
+    /// others still answer. Their sessions in the list are the last good
+    /// ones and may be out of date. Set by the poll loop; left out of the
+    /// JSON while empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stale_providers: Vec<SessionProvider>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
