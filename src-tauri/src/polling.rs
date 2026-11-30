@@ -83,14 +83,29 @@ struct ClaudeRetention {
     failures: StaleTracker,
 }
 
+/// What `ClaudeRetention::apply` did to one poll's sessions.
+#[derive(Debug, PartialEq)]
+struct Retained {
+    /// Claude has failed for several polls in a row: mark the provider stale.
+    stale: bool,
+    /// Kept Claude cards were added. The poll must then be emitted even
+    /// when its payload is unchanged: an action snapshot (stop, rename) or
+    /// a page's first read runs its own detection without the kept cards.
+    kept_cards: bool,
+}
+
 impl ClaudeRetention {
     /// Apply one good poll. When Claude failed, add the last good Claude
-    /// sessions to `sessions`; otherwise remember the Claude sessions.
-    /// Returns whether the Claude sessions are stale.
-    fn apply(&mut self, sessions: &mut Vec<Session>, claude_failed: bool) -> bool {
+    /// sessions to `sessions`, marked `SourceHealth::Stale` so no card shows
+    /// LIVE; otherwise remember the Claude sessions.
+    fn apply(&mut self, sessions: &mut Vec<Session>, claude_failed: bool) -> Retained {
         self.failures.record(!claude_failed);
+        let kept_cards = claude_failed && !self.last.is_empty();
         if claude_failed {
-            sessions.extend(self.last.iter().cloned());
+            sessions.extend(self.last.iter().cloned().map(|mut s| {
+                s.source_health = Some(crate::session::source::SourceHealth::Stale);
+                s
+            }));
         } else {
             self.last = sessions
                 .iter()
@@ -98,7 +113,10 @@ impl ClaudeRetention {
                 .cloned()
                 .collect();
         }
-        self.failures.stale
+        Retained {
+            stale: self.failures.stale,
+            kept_cards,
+        }
     }
 
     /// A poll that returned nothing at all also counts as a Claude failure.
@@ -113,6 +131,7 @@ impl ClaudeRetention {
 fn clear_cached_stale_mark(latest: &LatestDiagnostics) {
     if let Ok(mut cached) = latest.0.lock() {
         cached.sessions_stale = false;
+        cached.stale_providers.clear();
     }
 }
 
@@ -229,7 +248,8 @@ pub fn start_polling(
                     // Claude failed but another provider answered: keep the
                     // last Claude cards, and after several failures mark
                     // them stale. The mark clears when Claude answers.
-                    if claude_retention.apply(&mut sessions, claude_failed) {
+                    let retained = claude_retention.apply(&mut sessions, claude_failed);
+                    if retained.stale {
                         diagnostics.stale_providers = vec![SessionProvider::ClaudeCode];
                     }
                     // A good poll clears the stale mark: `diagnostics` comes
@@ -284,7 +304,8 @@ pub fn start_polling(
                     // so idle dashboards don't rerender every poll cycle.
                     let serialized = serde_json::to_string(&sessions).ok();
                     let changed =
-                        session_payload_changed(&mut prev_sessions_hash, serialized.as_deref());
+                        session_payload_changed(&mut prev_sessions_hash, serialized.as_deref())
+                            || retained.kept_cards;
                     if changed {
                         // A successful empty result is meaningful: it replaces
                         // stale cards after all process-backed sessions exit.
@@ -432,9 +453,11 @@ mod tests {
                 ..Default::default()
             },
         ))));
+        latest.0.lock().unwrap().stale_providers = vec![SessionProvider::ClaudeCode];
         clear_cached_stale_mark(&latest);
         let cached = latest.0.lock().unwrap();
         assert!(!cached.sessions_stale, "the old mark is gone");
+        assert!(cached.stale_providers.is_empty(), "the provider mark too");
         assert!(cached.fda_likely_needed, "the rest is kept");
     }
 
@@ -456,23 +479,49 @@ mod tests {
             with_provider("a", SessionProvider::ClaudeCode),
             with_provider("b", SessionProvider::Codex),
         ];
-        assert!(!keep.apply(&mut good, false));
+        assert!(!keep.apply(&mut good, false).stale);
 
         // Claude fails; Codex still answers. The Claude card stays.
         for poll in 1..=STALE_AFTER_FAILED_POLLS {
             let mut partial = vec![with_provider("b", SessionProvider::Codex)];
-            let stale = keep.apply(&mut partial, true);
+            let stale = keep.apply(&mut partial, true).stale;
             assert_eq!(keys(&partial), ["codex:b", "claudeCode:a"], "poll {poll}");
             assert_eq!(stale, poll == STALE_AFTER_FAILED_POLLS, "poll {poll}");
         }
 
         // Claude answers again: its fresh list replaces the kept one.
         let mut back = vec![with_provider("c", SessionProvider::ClaudeCode)];
-        assert!(!keep.apply(&mut back, false), "the mark clears");
+        assert!(!keep.apply(&mut back, false).stale, "the mark clears");
         assert_eq!(keys(&back), ["claudeCode:c"]);
         let mut partial = vec![];
         keep.apply(&mut partial, true);
         assert_eq!(keys(&partial), ["claudeCode:c"], "the new list is kept");
+    }
+
+    #[test]
+    fn kept_claude_cards_never_show_live_and_are_always_emitted() {
+        let mut keep = ClaudeRetention::default();
+        let mut good = vec![with_provider("a", SessionProvider::ClaudeCode)];
+        good[0].source_health = Some(crate::session::source::SourceHealth::Fresh);
+        let first = keep.apply(&mut good, false);
+        assert!(!first.kept_cards);
+        assert_eq!(
+            good[0].source_health,
+            Some(crate::session::source::SourceHealth::Fresh)
+        );
+
+        let mut partial = vec![with_provider("b", SessionProvider::Codex)];
+        let retained = keep.apply(&mut partial, true);
+        assert!(retained.kept_cards, "emit even if the payload is unchanged");
+        assert_eq!(
+            partial[1].source_health,
+            Some(crate::session::source::SourceHealth::Stale),
+            "a kept card is not LIVE"
+        );
+
+        let mut nothing_kept = ClaudeRetention::default();
+        let mut partial = vec![with_provider("b", SessionProvider::Codex)];
+        assert!(!nothing_kept.apply(&mut partial, true).kept_cards);
     }
 
     #[test]
@@ -484,7 +533,10 @@ mod tests {
             keep.record_failed_poll();
         }
         let mut partial = vec![with_provider("b", SessionProvider::Codex)];
-        assert!(keep.apply(&mut partial, true), "third failure in a row");
+        assert!(
+            keep.apply(&mut partial, true).stale,
+            "third failure in a row"
+        );
         assert_eq!(keys(&partial), ["codex:b", "claudeCode:a"]);
     }
 
