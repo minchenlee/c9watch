@@ -733,14 +733,10 @@ pub fn enrich_detected_sessions(
             .unwrap_or(detected.project_name);
 
         // Get custom title: Claude Code native /rename takes priority over c9watch's own.
-        // Uses a static cache keyed by path plus a strong file stamp when available.
+        // They come from the same incremental cache entry as the message count.
         let native_titles = match &pinned {
-            Some(p) => native_titles_cached(
-                &session_file_path,
-                &p.0,
-                crate::session::parser::native_titles_from,
-            ),
-            None => get_cached_native_titles(&session_file_path),
+            Some(p) => live_native_titles(&session_file_path, &p.0, Instant::now()),
+            None => live_native_titles(&session_file_path, &session_file_path, Instant::now()),
         };
         let custom_title = native_titles
             .custom
@@ -788,7 +784,11 @@ pub fn enrich_detected_sessions(
             agent_nickname: detected.agent_nickname.clone(),
             agent_role: detected.agent_role.clone(),
             internal_kind: detected.internal_kind.clone(),
-            open_target: crate::actions::session_open_target(detected.pid, detected.can_open),
+            open_target: crate::actions::session_open_target(
+                detected.pid,
+                detected.process_start_secs,
+                detected.can_open,
+            ),
             can_open: detected.can_open,
             can_stop: detected.can_stop,
             can_rename: detected.can_rename,
@@ -846,7 +846,11 @@ fn base_session(detected: &DetectedSession, session_id: &str) -> Session {
         agent_nickname: detected.agent_nickname.clone(),
         agent_role: detected.agent_role.clone(),
         internal_kind: detected.internal_kind.clone(),
-        open_target: crate::actions::session_open_target(detected.pid, detected.can_open),
+        open_target: crate::actions::session_open_target(
+            detected.pid,
+            detected.process_start_secs,
+            detected.can_open,
+        ),
         can_open: detected.can_open,
         can_stop: detected.can_stop,
         can_rename: detected.can_rename,
@@ -1172,56 +1176,212 @@ pub fn get_latest_message_from_entries(entries: &[crate::session::parser::Sessio
 
 /// Counts user/assistant messages among the given raw JSONL lines.
 /// Skips system-injected user messages (local commands, slash commands, etc.)
+#[cfg(test)]
 fn count_messages_in_lines(lines: &[String]) -> u32 {
-    let mut count = 0u32;
-    for line in lines {
-        if let Ok(value) = serde_json::from_str::<serde_json::Value>(line) {
-            if let Some(msg_type) = value.get("type").and_then(|t| t.as_str()) {
-                match msg_type {
-                    "assistant" => count += 1,
-                    "user" => {
-                        // Skip system-injected user messages
-                        if let Some(content) = value
-                            .get("message")
-                            .and_then(|m| m.get("content"))
-                            .and_then(|c| c.as_str())
-                        {
-                            if !crate::session::parser::is_system_content(content) {
-                                count += 1;
-                            }
-                        } else {
-                            // Array content (tool results) — still count them
-                            count += 1;
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-    }
-    count
+    lines.iter().filter(|line| line_is_message(line)).count() as u32
 }
 
-/// Cached message count for one file: the version stamp and byte offset the
-/// count (`value`) is current as of.
-type MessageCountCacheEntry = IncrementalEntry<u32>;
+/// Whether one transcript line counts as a message: an `assistant` entry, or
+/// a `user` entry whose `message.content` is not system-injected text (a
+/// `user` entry with any other content shape, such as tool results, counts).
+///
+/// Reads only `type` and `message.content` and skips every other value
+/// without building it. A cold count reads every line of every live
+/// transcript (1.8 GB for 35 sessions), and building a `serde_json::Value`
+/// for each line was most of that time.
+fn line_is_message(line: &str) -> bool {
+    serde_json::from_str::<CountedLine>(line).is_ok_and(|line| line.0)
+}
+
+struct CountedLine(bool);
+
+impl<'de> serde::Deserialize<'de> for CountedLine {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct LineVisitor;
+        impl<'de> serde::de::Visitor<'de> for LineVisitor {
+            type Value = CountedLine;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a transcript entry object")
+            }
+
+            // The last duplicate of a key wins, as in `serde_json::Value`.
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut entry_type: Option<std::borrow::Cow<'de, str>> = None;
+                let mut content: Option<std::borrow::Cow<'de, str>> = None;
+                while let Some(key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
+                    match key.as_ref() {
+                        "type" => entry_type = map.next_value::<StrOrOther<'de>>()?.0,
+                        "message" => content = map.next_value::<MessageContentStr<'de>>()?.0,
+                        _ => {
+                            map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(CountedLine(match entry_type.as_deref() {
+                    Some("assistant") => true,
+                    Some("user") => !content
+                        .as_deref()
+                        .is_some_and(crate::session::parser::is_system_content),
+                    _ => false,
+                }))
+            }
+        }
+        deserializer.deserialize_map(LineVisitor)
+    }
+}
+
+/// The methods of a visitor that accepts every JSON value and yields
+/// `$other` for all of them except the kinds the visitor handles itself.
+macro_rules! other_json_values {
+    ($other:expr; $($scalar:ident($ty:ty)),*) => {
+        $(fn $scalar<E: serde::de::Error>(self, _: $ty) -> Result<Self::Value, E> {
+            Ok($other)
+        })*
+
+        fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+            Ok($other)
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut seq: A,
+        ) -> Result<Self::Value, A::Error> {
+            while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+            Ok($other)
+        }
+    };
+}
+
+/// A JSON string, or `None` for a value of any other kind.
+struct StrOrOther<'a>(Option<std::borrow::Cow<'a, str>>);
+
+impl<'de> serde::Deserialize<'de> for StrOrOther<'de> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = StrOrOther<'de>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("any JSON value")
+            }
+
+            fn visit_borrowed_str<E: serde::de::Error>(
+                self,
+                v: &'de str,
+            ) -> Result<Self::Value, E> {
+                Ok(StrOrOther(Some(std::borrow::Cow::Borrowed(v))))
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(StrOrOther(Some(std::borrow::Cow::Owned(v.to_owned()))))
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                while map
+                    .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+                    .is_some()
+                {}
+                Ok(StrOrOther(None))
+            }
+
+            other_json_values!(StrOrOther(None); visit_bool(bool), visit_i64(i64), visit_u64(u64), visit_f64(f64));
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+/// The `content` of a `message` object when it is a string; `None` when
+/// `message` is not an object or its `content` is missing or not a string.
+struct MessageContentStr<'a>(Option<std::borrow::Cow<'a, str>>);
+
+impl<'de> serde::Deserialize<'de> for MessageContentStr<'de> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = MessageContentStr<'de>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("any JSON value")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut content = None;
+                while let Some(key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
+                    if key == "content" {
+                        content = map.next_value::<StrOrOther<'de>>()?.0;
+                    } else {
+                        map.next_value::<serde::de::IgnoredAny>()?;
+                    }
+                }
+                Ok(MessageContentStr(content))
+            }
+
+            other_json_values!(MessageContentStr(None); visit_bool(bool), visit_i64(i64), visit_u64(u64), visit_f64(f64), visit_str(&str));
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+/// What one pass over a transcript's lines yields for the session list.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct TranscriptFacts {
+    message_count: u32,
+    /// Titles from the complete lines. A last line with no newline yet is
+    /// not in here; `live_native_titles` reads it on top.
+    titles: NativeTitles,
+}
+
+impl TranscriptFacts {
+    fn from_lines(lines: &[String]) -> Self {
+        Self::default().with_lines(lines)
+    }
+
+    fn with_lines(mut self, lines: &[String]) -> Self {
+        for line in lines {
+            if line_is_message(line) {
+                self.message_count += 1;
+            }
+            self.titles.apply_line(line);
+        }
+        self
+    }
+}
+
+/// Cached facts for one file: the version stamp and byte offset the facts
+/// (`value`) are current as of.
+type TranscriptFactsCacheEntry = IncrementalEntry<TranscriptFacts>;
 
 /// A live session's transcript grows every poll by definition, so a plain
 /// unchanged-file cache can't help it — this also tracks the scanned byte
-/// offset so a growing file only has its newly-appended lines counted,
-/// instead of the whole transcript being re-read and re-counted from byte
-/// zero every ~3.5s for as long as the session stays active. Same shape as
+/// offset so a growing file only has its newly-appended lines read,
+/// instead of the whole transcript being re-read from byte zero every ~3.5s
+/// for as long as the session stays active. Same shape as
 /// `session::subagents::SUBAGENT_CACHE`.
-static MESSAGE_COUNT_CACHE: LazyLock<Mutex<HashMap<PathBuf, MessageCountCacheEntry>>> =
+///
+/// The message count and the native titles share one entry: one read and
+/// one prefix validation serve both. Before, the titles had their own cache
+/// that re-read the whole file whenever it changed, which for a working
+/// session is every poll (141 ms per poll for a 364 MB transcript).
+static TRANSCRIPT_FACTS_CACHE: LazyLock<Mutex<HashMap<PathBuf, TranscriptFactsCacheEntry>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// Message-count cache entries are cheap, but a long-running process can see
-/// more transcript paths than the active session set. Keep the optimization
+/// Cache entries are cheap, but a long-running process can see more
+/// transcript paths than the active session set. Keep the optimization
 /// bounded instead of retaining every path for the process lifetime.
-const MESSAGE_COUNT_CACHE_MAX_ENTRIES: usize = 512;
+const TRANSCRIPT_FACTS_CACHE_MAX_ENTRIES: usize = 512;
 
-fn evict_oldest_message_count_entries(cache: &mut HashMap<PathBuf, MessageCountCacheEntry>) {
-    while cache.len() > MESSAGE_COUNT_CACHE_MAX_ENTRIES {
+fn evict_oldest_transcript_facts_entries(cache: &mut HashMap<PathBuf, TranscriptFactsCacheEntry>) {
+    while cache.len() > TRANSCRIPT_FACTS_CACHE_MAX_ENTRIES {
         let Some(oldest_path) = cache
             .iter()
             .min_by_key(|(_, entry)| entry.last_access)
@@ -1233,14 +1393,15 @@ fn evict_oldest_message_count_entries(cache: &mut HashMap<PathBuf, MessageCountC
     }
 }
 
-/// Count user/assistant messages in a JSONL file, using `MESSAGE_COUNT_CACHE`
-/// so an unchanged file isn't re-read, and a grown one only has its new
-/// bytes counted rather than the whole file re-scanned. Small cached prefixes
-/// are fully verified; large prefixes use fixed head/tail guards between
-/// geometric checkpoints, plus a 60-second full-revalidation deadline. The
-/// deadline is enforced on the next lookup after it expires, not by a
-/// background task, so large middle rewrites have a bounded consistency delay
-/// without turning every poll into a full-history scan.
+/// Count user/assistant messages in a JSONL file, using
+/// `TRANSCRIPT_FACTS_CACHE` so an unchanged file isn't re-read, and a grown
+/// one only has its new bytes counted rather than the whole file re-scanned.
+/// Small cached prefixes are fully verified; large prefixes use fixed
+/// head/tail guards between geometric checkpoints, plus a 60-second
+/// full-revalidation deadline. The deadline is enforced on the next lookup
+/// after it expires, not by a background task, so large middle rewrites have
+/// a bounded consistency delay without turning every poll into a
+/// full-history scan.
 pub fn count_messages_in_jsonl(path: &Path) -> u32 {
     count_messages_in_jsonl_at(path, Instant::now())
 }
@@ -1256,6 +1417,43 @@ fn count_messages_cached(
     source: impl crate::session::cache::Source,
     now: Instant,
 ) -> u32 {
+    transcript_facts_cached(path, source, now).map_or(0, |(facts, _)| facts.message_count)
+}
+
+/// The native titles of a live session's transcript at `path` (the cache
+/// key), read from `source`. They come from the same incremental entry as
+/// the message count, so a transcript that grew has only its new lines
+/// read. The titles follow that entry's consistency rule (see
+/// `count_messages_in_jsonl`): a rewrite in the middle of a large
+/// transcript can take up to 60 seconds to show.
+///
+/// Two cases keep the result of a whole-file scan:
+/// - a last line with no newline yet is read on top of the cached titles;
+/// - a transcript the incremental reader cannot read (a line that is not
+///   UTF-8) is scanned whole, as before.
+fn live_native_titles(
+    path: &Path,
+    source: impl crate::session::cache::Source,
+    now: Instant,
+) -> NativeTitles {
+    let Some((facts, unread_tail)) = transcript_facts_cached(path, source, now) else {
+        return native_titles_cached(path, source, crate::session::parser::native_titles_from);
+    };
+    let mut titles = facts.titles;
+    if let Some(tail) = unread_tail {
+        titles.apply_line(&tail);
+    }
+    titles
+}
+
+/// The cached facts of the transcript at `path`, brought up to date from
+/// `source`, and the text after the last complete line when there is any.
+/// `None` when the file cannot be opened or read.
+fn transcript_facts_cached(
+    path: &Path,
+    source: impl crate::session::cache::Source,
+    now: Instant,
+) -> Option<(TranscriptFacts, Option<String>)> {
     // The stamp and every read below come from one open file: a path that
     // flips to another file can't pair one file's lines with another's stamp
     // in the shared cache.
@@ -1263,36 +1461,55 @@ fn count_messages_cached(
         let stamp = FileVersion::from_metadata(&f.metadata()?)?;
         Ok((f, stamp))
     }) else {
-        if let Ok(mut cache) = MESSAGE_COUNT_CACHE.lock() {
+        if let Ok(mut cache) = TRANSCRIPT_FACTS_CACHE.lock() {
             cache.remove(path);
         }
-        return 0;
+        return None;
     };
 
-    let mut cache = match MESSAGE_COUNT_CACHE.lock() {
+    let mut cache = match TRANSCRIPT_FACTS_CACHE.lock() {
         Ok(cache) => cache,
         Err(_) => {
-            return build_from_line_batches(&file, count_messages_in_lines, |count, lines| {
-                count + count_messages_in_lines(lines)
-            })
-            .map_or(0, |(count, _)| count);
+            let (facts, offset) = build_from_line_batches(
+                &file,
+                TranscriptFacts::from_lines,
+                TranscriptFacts::with_lines,
+            )
+            .ok()?;
+            let tail = unread_tail(&file, offset, stamp.len);
+            return Some((facts, tail));
         }
     };
 
-    let Some(entry) = refresh_incremental_entry(
+    let entry = refresh_incremental_entry(
         cache.remove(path),
         &file,
         stamp,
         now,
-        count_messages_in_lines,
-        |count, new_lines| count + count_messages_in_lines(new_lines),
-    ) else {
-        return 0;
-    };
-    let count = entry.value;
+        TranscriptFacts::from_lines,
+        TranscriptFacts::with_lines,
+    )?;
+    let facts = entry.value.clone();
+    let offset = entry.offset;
     cache.insert(path.to_path_buf(), entry);
-    evict_oldest_message_count_entries(&mut cache);
-    count
+    evict_oldest_transcript_facts_entries(&mut cache);
+    drop(cache);
+    Some((facts, unread_tail(&file, offset, stamp.len)))
+}
+
+/// The text from `offset` to the end of the file, when the file is longer
+/// than `offset`: the last line while it has no newline yet. `None` when
+/// there is no such text or it is not UTF-8.
+fn unread_tail(file: &File, offset: u64, len: u64) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    if len <= offset {
+        return None;
+    }
+    let mut file = file.try_clone().ok()?;
+    file.seek(SeekFrom::Start(offset)).ok()?;
+    let mut tail = String::new();
+    file.take(len - offset).read_to_string(&mut tail).ok()?;
+    Some(tail)
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -2283,7 +2500,7 @@ mod placeholder_tests {
         let t0 = Instant::now();
         assert_eq!(count_messages_in_jsonl_at(&path, t0), 1);
         assert_eq!(
-            MESSAGE_COUNT_CACHE
+            TRANSCRIPT_FACTS_CACHE
                 .lock()
                 .unwrap()
                 .get(&path)
@@ -2299,7 +2516,7 @@ mod placeholder_tests {
             1
         );
         assert_eq!(
-            MESSAGE_COUNT_CACHE
+            TRANSCRIPT_FACTS_CACHE
                 .lock()
                 .unwrap()
                 .get(&path)
@@ -2318,7 +2535,7 @@ mod placeholder_tests {
             ),
             1
         );
-        let cache = MESSAGE_COUNT_CACHE.lock().unwrap();
+        let cache = TRANSCRIPT_FACTS_CACHE.lock().unwrap();
         let entry = cache.get(&path).unwrap();
         assert_eq!(
             entry.last_prefix_validation_bytes,
@@ -2372,7 +2589,7 @@ mod placeholder_tests {
         let pinned = std::fs::File::open(&path).unwrap();
         let t0 = Instant::now();
         assert_eq!(count_messages_cached(&path, &pinned, t0), 1);
-        let first_offset = MESSAGE_COUNT_CACHE.lock().unwrap()[&path].offset;
+        let first_offset = TRANSCRIPT_FACTS_CACHE.lock().unwrap()[&path].offset;
         let mut file = std::fs::OpenOptions::new()
             .append(true)
             .open(&path)
@@ -2384,7 +2601,7 @@ mod placeholder_tests {
         .unwrap();
         drop(file);
         assert_eq!(count_messages_cached(&path, &pinned, t0), 2);
-        let entry_offset = MESSAGE_COUNT_CACHE.lock().unwrap()[&path].offset;
+        let entry_offset = TRANSCRIPT_FACTS_CACHE.lock().unwrap()[&path].offset;
         assert!(entry_offset > first_offset);
         // A different file now at the path does not change what the pinned
         // descriptor counts.
@@ -2567,11 +2784,11 @@ mod placeholder_tests {
     #[test]
     fn message_count_cache_evicts_oldest_paths() {
         let mut cache = HashMap::new();
-        for i in 0..=MESSAGE_COUNT_CACHE_MAX_ENTRIES {
+        for i in 0..=TRANSCRIPT_FACTS_CACHE_MAX_ENTRIES {
             let path = PathBuf::from(format!("/synthetic/message-count-{i}.jsonl"));
             cache.insert(
                 path,
-                MessageCountCacheEntry {
+                TranscriptFactsCacheEntry {
                     stamp: FileVersion {
                         len: i as u64,
                         modified_nanos: 1,
@@ -2579,21 +2796,24 @@ mod placeholder_tests {
                         identity: i as u64 + 1,
                     },
                     offset: i as u64,
-                    value: i as u32,
+                    value: TranscriptFacts {
+                        message_count: i as u32,
+                        titles: NativeTitles::default(),
+                    },
                     prefix: None,
                     next_full_verify_offset: 0,
                     last_full_validation_at: Instant::now(),
                     last_prefix_validation_bytes: 0,
                     last_access: Instant::now()
                         - std::time::Duration::from_secs(
-                            (MESSAGE_COUNT_CACHE_MAX_ENTRIES - i + 1) as u64,
+                            (TRANSCRIPT_FACTS_CACHE_MAX_ENTRIES - i + 1) as u64,
                         ),
                 },
             );
         }
-        evict_oldest_message_count_entries(&mut cache);
+        evict_oldest_transcript_facts_entries(&mut cache);
 
-        assert_eq!(cache.len(), MESSAGE_COUNT_CACHE_MAX_ENTRIES);
+        assert_eq!(cache.len(), TRANSCRIPT_FACTS_CACHE_MAX_ENTRIES);
         assert!(!cache.contains_key(&PathBuf::from("/synthetic/message-count-0.jsonl")));
     }
 }
@@ -3178,5 +3398,499 @@ mod repair_regressions {
             })
         );
         assert_eq!(preview.as_deref(), Some("pi assistant text"));
+    }
+}
+
+#[cfg(test)]
+mod message_count_tests {
+    use super::count_messages_in_lines;
+
+    /// The count as it was made before `line_is_message`: every line built
+    /// as a `serde_json::Value`. The reference for the test below.
+    fn count_messages_with_value(lines: &[String]) -> u32 {
+        let mut count = 0u32;
+        for line in lines {
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(line) {
+                if let Some(msg_type) = value.get("type").and_then(|t| t.as_str()) {
+                    match msg_type {
+                        "assistant" => count += 1,
+                        "user" => {
+                            // Skip system-injected user messages
+                            if let Some(content) = value
+                                .get("message")
+                                .and_then(|m| m.get("content"))
+                                .and_then(|c| c.as_str())
+                            {
+                                if !crate::session::parser::is_system_content(content) {
+                                    count += 1;
+                                }
+                            } else {
+                                // Array content (tool results) — still count them
+                                count += 1;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        count
+    }
+
+    #[test]
+    fn counts_match_the_value_based_count_line_by_line() {
+        let lines = [
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"hi"}]}}"#,
+            r#"{"type":"user","message":{"role":"user","content":"Hello"}}"#,
+            r#"{"type":"user","message":{"content":"<local-command-stdout>x</local-command-stdout>"}}"#,
+            r#"{"type":"user","message":{"content":"<command-name>/clear</command-name>"}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","content":"ok"}]}}"#,
+            r#"{"type":"user"}"#,
+            r#"{"type":"user","message":null}"#,
+            r#"{"type":"user","message":"text"}"#,
+            r#"{"type":"user","message":[1,2]}"#,
+            r#"{"type":"user","message":{"content":null}}"#,
+            r#"{"type":"user","message":{"content":7}}"#,
+            r#"{"type":"user","message":{"content":{"a":[1,{"b":2}]}}}"#,
+            r#"{"message":{"content":"Hello"},"type":"user"}"#,
+            r#"{"message":{"content":"<command-name>/x</command-name>"},"uuid":"u","type":"user"}"#,
+            // Escapes: the content is compared after unescaping.
+            r#"{"type":"user","message":{"content":"\u003ccommand-name\u003e/x"}}"#,
+            r#"{"type":"user","message":{"content":"line\nbreak \"quoted\" \ud83d\ude00"}}"#,
+            // Duplicate keys: the last one wins.
+            r#"{"type":"summary","type":"assistant"}"#,
+            r#"{"type":"assistant","type":"summary"}"#,
+            r#"{"type":"user","message":{"content":"Hello"},"message":{"content":"<command-name>/x</command-name>"}}"#,
+            r#"{"type":"user","message":{"content":"<command-name>/x</command-name>","content":"Hello"}}"#,
+            // Other entry types and other shapes.
+            r#"{"type":"summary","summary":"s"}"#,
+            r#"{"type":"system","content":"x"}"#,
+            r#"{"type":"custom-title","customTitle":"t"}"#,
+            r#"{"type":"file-history-snapshot","snapshot":{"a":{"b":[true,false,null,1.5,-2,3e4]}}}"#,
+            r#"{"type":7}"#,
+            r#"{"type":null}"#,
+            r#"{"type":["assistant"]}"#,
+            r#"{"type":{"assistant":1}}"#,
+            r#"{"Type":"assistant"}"#,
+            r#"{}"#,
+            r#"[]"#,
+            r#"["assistant"]"#,
+            r#""assistant""#,
+            r#"42"#,
+            r#"null"#,
+            r#"true"#,
+            // Not JSON, or not one complete JSON value.
+            r#""#,
+            r#"   "#,
+            r#"{"type":"assistant""#,
+            r#"{"type":"assistant"} trailing"#,
+            r#"{"type":"assistant"}{"type":"assistant"}"#,
+            r#"{"type":"assistant",}"#,
+            r#"{type:"assistant"}"#,
+            r#"{"type":"assistant","x":tru}"#,
+            r#"{"type":"assistant","x":"unterminated}"#,
+            r#"{"type":"assistant","x":[1,2}"#,
+            r#"  {"type" : "assistant" , "message" : { "content" : "a" } }  "#,
+        ];
+        for line in lines {
+            let one = [line.to_string()];
+            assert_eq!(
+                count_messages_in_lines(&one),
+                count_messages_with_value(&one),
+                "line: {line}"
+            );
+        }
+        let all: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+        assert_eq!(
+            count_messages_in_lines(&all),
+            count_messages_with_value(&all)
+        );
+        assert!(count_messages_in_lines(&all) > 5);
+    }
+}
+
+/// Timing of one enrichment pass over a transcript that grows between
+/// polls, as a working session's does. Not a test: it needs a real
+/// transcript and prints numbers.
+///
+/// ```text
+/// C9_BENCH_TRANSCRIPT=<path to a .jsonl> cargo test --release -p c9watch-core \
+///     --no-default-features --features cli growing_transcript_bench -- --ignored --nocapture
+/// ```
+#[cfg(test)]
+mod growing_transcript_bench {
+    use std::io::Write;
+    use std::time::Instant;
+
+    #[test]
+    #[ignore = "benchmark: set C9_BENCH_TRANSCRIPT to a transcript file"]
+    fn growing_transcript_bench() {
+        let Some(source) = std::env::var_os("C9_BENCH_TRANSCRIPT") else {
+            eprintln!("C9_BENCH_TRANSCRIPT is not set");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bench.jsonl");
+        std::fs::copy(&source, &path).unwrap();
+        let size_mb = std::fs::metadata(&path).unwrap().len() as f64 / 1e6;
+
+        let read = |path: &std::path::Path| {
+            let t = Instant::now();
+            let count = super::count_messages_in_jsonl(path);
+            let titles = super::live_native_titles(path, path, Instant::now());
+            (t.elapsed().as_secs_f64() * 1000.0, count, titles)
+        };
+        let (cold_ms, count, titles) = read(&path);
+        println!("transcript {size_mb:.1} MB, {count} messages, titles {titles:?}");
+        println!("cold read: {cold_ms:.2} ms");
+        let (same_ms, ..) = read(&path);
+        println!("unchanged file: {same_ms:.3} ms");
+
+        let mut grown = Vec::new();
+        for i in 0..10 {
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap();
+            writeln!(
+                file,
+                r#"{{"type":"assistant","uuid":"bench-{i}","message":{{"content":[]}}}}"#
+            )
+            .unwrap();
+            drop(file);
+            let (ms, new_count, _) = read(&path);
+            assert_eq!(new_count, count + i + 1);
+            grown.push(ms);
+        }
+        grown.sort_by(|a, b| a.total_cmp(b));
+        println!(
+            "after one appended line: median {:.3} ms, max {:.3} ms",
+            grown[grown.len() / 2],
+            grown[grown.len() - 1]
+        );
+    }
+}
+
+#[cfg(test)]
+mod live_native_titles_tests {
+    use super::*;
+    use std::io::Write;
+
+    const USER: &str = r#"{"type":"user","message":{"content":"one"}}"#;
+
+    fn title(kind: &str, field: &str, value: &str) -> String {
+        format!(r#"{{"type":"{kind}","{field}":"{value}","sessionId":"s"}}"#)
+    }
+
+    fn append(path: &Path, text: &str) {
+        let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+        file.write_all(text.as_bytes()).unwrap();
+    }
+
+    fn whole_file_scan(path: &Path) -> NativeTitles {
+        crate::session::parser::native_titles_from(File::open(path).unwrap()).unwrap()
+    }
+
+    /// A transcript that grows has only its new lines read: the cached
+    /// offset moves forward and the titles match a scan of the whole file.
+    #[test]
+    fn appended_titles_are_read_from_the_cached_offset() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("live-titles-append.jsonl");
+        std::fs::write(
+            &path,
+            format!(
+                "{USER}\n{}\n{}\n",
+                title("custom-title", "customTitle", "first"),
+                title("ai-title", "aiTitle", "auto"),
+            ),
+        )
+        .unwrap();
+        let t0 = Instant::now();
+        let titles = live_native_titles(&path, &path, t0);
+        assert_eq!(titles.custom.as_deref(), Some("first"));
+        assert_eq!(titles.ai.as_deref(), Some("auto"));
+        let first_offset = TRANSCRIPT_FACTS_CACHE.lock().unwrap()[&path].offset;
+        assert_eq!(first_offset, std::fs::metadata(&path).unwrap().len());
+
+        append(
+            &path,
+            &format!(
+                "{USER}\n{}\n",
+                title("custom-title", "customTitle", "second")
+            ),
+        );
+        let titles = live_native_titles(&path, &path, t0);
+        assert_eq!(titles, whole_file_scan(&path));
+        assert_eq!(titles.custom.as_deref(), Some("second"));
+        assert_eq!(titles.ai.as_deref(), Some("auto"));
+        let entry_offset = TRANSCRIPT_FACTS_CACHE.lock().unwrap()[&path].offset;
+        assert!(entry_offset > first_offset);
+        // The same entry serves the message count.
+        assert_eq!(count_messages_in_jsonl_at(&path, t0), 2);
+    }
+
+    /// A title on a last line with no newline yet shows at once, as it did
+    /// with the whole-file scan, and is not kept as a complete line.
+    #[test]
+    fn a_title_on_an_unterminated_last_line_is_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("live-titles-tail.jsonl");
+        std::fs::write(
+            &path,
+            format!("{USER}\n{}", title("custom-title", "customTitle", "tail")),
+        )
+        .unwrap();
+        let t0 = Instant::now();
+        let titles = live_native_titles(&path, &path, t0);
+        assert_eq!(titles, whole_file_scan(&path));
+        assert_eq!(titles.custom.as_deref(), Some("tail"));
+        assert_eq!(
+            TRANSCRIPT_FACTS_CACHE.lock().unwrap()[&path].value.titles,
+            NativeTitles::default()
+        );
+
+        // The line completes and another title follows.
+        append(
+            &path,
+            &format!("\n{}\n", title("custom-title", "customTitle", "next")),
+        );
+        let titles = live_native_titles(&path, &path, t0);
+        assert_eq!(titles, whole_file_scan(&path));
+        assert_eq!(titles.custom.as_deref(), Some("next"));
+    }
+
+    /// The incremental reader refuses a transcript with a line that is not
+    /// UTF-8. The titles then come from the whole-file scan, which keeps
+    /// the titles before that line.
+    #[test]
+    fn a_transcript_with_a_non_utf8_line_keeps_the_scanned_titles() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("live-titles-bytes.jsonl");
+        let mut bytes =
+            format!("{}\n", title("custom-title", "customTitle", "before")).into_bytes();
+        bytes.extend_from_slice(b"\xff\xfe not utf-8\n");
+        bytes.extend_from_slice(
+            format!("{}\n", title("custom-title", "customTitle", "after")).as_bytes(),
+        );
+        std::fs::write(&path, bytes).unwrap();
+        let titles = live_native_titles(&path, &path, Instant::now());
+        assert_eq!(titles, whole_file_scan(&path));
+        assert_eq!(titles.custom.as_deref(), Some("before"));
+    }
+
+    /// A different, shorter file at the same path is read from its start.
+    #[test]
+    fn a_replaced_transcript_gets_its_own_titles() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("live-titles-replace.jsonl");
+        std::fs::write(
+            &path,
+            format!(
+                "{USER}\n{USER}\n{}\n",
+                title("custom-title", "customTitle", "old")
+            ),
+        )
+        .unwrap();
+        let t0 = Instant::now();
+        assert_eq!(
+            live_native_titles(&path, &path, t0).custom.as_deref(),
+            Some("old")
+        );
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&path, format!("{USER}\n")).unwrap();
+        assert_eq!(
+            live_native_titles(&path, &path, t0),
+            NativeTitles::default()
+        );
+        assert_eq!(count_messages_in_jsonl_at(&path, t0), 1);
+    }
+}
+
+/// A cache must not keep an ended session on screen (issue #131).
+///
+/// Each test runs two polls through the production path, with one detector
+/// kept across them: `DetectorState::detect` (the Claude CLI source with its
+/// real liveness check) and then `enrich_detected_sessions`. The fake
+/// `claude agents --json` lists two sessions with real processes and a
+/// transcript each. The first poll warms the cache under test. Then one
+/// process is killed and reaped, while its registry row and its transcript
+/// stay, as after a hard kill. The next poll must list only the other
+/// session.
+#[cfg(all(test, unix))]
+mod ended_session_tests {
+    use super::*;
+    use crate::session::detector::encode_path_for_matching;
+    use crate::session::detector_cli::test_support::{fixture_cli, with_process_table};
+    use crate::session::{pid_is_alive, BackendMode, DetectorState};
+
+    const ACTIVE: [SessionStatus; 3] = [
+        SessionStatus::Working,
+        SessionStatus::NeedsAttention,
+        SessionStatus::WaitingForInput,
+    ];
+    /// When both fake sessions started, seconds since the epoch.
+    const STARTED_SECS: u64 = 1_791_984_957;
+
+    struct Fixture {
+        _tmp: tempfile::TempDir,
+        detector: DetectorState,
+        ended: std::process::Child,
+        kept: std::process::Child,
+        ended_transcript: PathBuf,
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            for child in [&mut self.ended, &mut self.kept] {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+
+    fn running_process() -> std::process::Child {
+        std::process::Command::new("sleep")
+            .arg("300")
+            .spawn()
+            .expect("sleep should start")
+    }
+
+    fn write_transcript(home: &Path, cwd: &str, id: &str) -> PathBuf {
+        let lines = [
+            serde_json::json!({"type": "user", "uuid": "u1", "timestamp": "2026-10-14T10:00:00Z",
+                "message": {"role": "user", "content": "run the tests"}}),
+            serde_json::json!({"type": "custom-title", "customTitle": format!("title {id}"), "sessionId": id}),
+            serde_json::json!({"type": "assistant", "uuid": "a1", "timestamp": "2026-10-14T10:00:05Z",
+                "message": {"model": "m", "id": "msg1", "role": "assistant",
+                    "content": [{"type": "tool_use", "id": "t1", "name": "Bash",
+                        "input": {"command": "cargo test"}}]}}),
+        ];
+        let dir = home
+            .join(".claude")
+            .join("projects")
+            .join(encode_path_for_matching(cwd));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("{id}.jsonl"));
+        let body: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        std::fs::write(&path, body).unwrap();
+        path
+    }
+
+    /// `tag` keeps the session ids and paths of one test apart from the
+    /// other's: the caches under test are process-wide.
+    fn fixture(tag: &str) -> Fixture {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let ended = running_process();
+        let kept = running_process();
+        let rows: Vec<serde_json::Value> = [("ended", ended.id()), ("kept", kept.id())]
+            .into_iter()
+            .map(|(name, pid)| {
+                let cwd = format!("/tmp/c9watch-131-{tag}-{name}");
+                let id = format!("sid-131-{tag}-{name}");
+                write_transcript(&home, &cwd, &id);
+                serde_json::json!({
+                    "pid": pid, "cwd": cwd, "kind": "interactive",
+                    "startedAt": STARTED_SECS * 1000 + 2000,
+                    "sessionId": id, "status": "busy",
+                })
+            })
+            .collect();
+        std::fs::write(
+            tmp.path().join("cli-output.json"),
+            serde_json::Value::Array(rows).to_string() + "\n",
+        )
+        .unwrap();
+        let ended_transcript = home
+            .join(".claude")
+            .join("projects")
+            .join(encode_path_for_matching(&format!(
+                "/tmp/c9watch-131-{tag}-ended"
+            )))
+            .join(format!("sid-131-{tag}-ended.jsonl"));
+        // The real liveness check; only the start times are fixed.
+        let source = with_process_table(fixture_cli(tmp.path()), home, pid_is_alive, |pids| {
+            pids.iter().map(|&pid| (pid, STARTED_SECS)).collect()
+        });
+        Fixture {
+            detector: DetectorState::for_test(Box::new(source), BackendMode::ForceCli),
+            ended,
+            kept,
+            ended_transcript,
+            _tmp: tmp,
+        }
+    }
+
+    fn poll(detector: &mut DetectorState) -> Vec<Session> {
+        let (detected, diagnostics) = detector.detect().expect("detect should work");
+        enrich_detected_sessions(detected, diagnostics).unwrap().0
+    }
+
+    fn active_pids(sessions: &[Session]) -> Vec<u32> {
+        let mut pids: Vec<u32> = sessions
+            .iter()
+            .filter(|s| ACTIVE.contains(&s.status))
+            .map(|s| s.pid)
+            .collect();
+        pids.sort_unstable();
+        pids
+    }
+
+    fn end(child: &mut std::process::Child) {
+        child.kill().expect("kill should work");
+        // Reaped, so the pid is gone and not a zombie.
+        child.wait().expect("wait should work");
+    }
+
+    fn sorted(mut pids: Vec<u32>) -> Vec<u32> {
+        pids.sort_unstable();
+        pids
+    }
+
+    #[test]
+    fn open_target_cache_does_not_keep_an_ended_session_active() {
+        let mut fx = fixture("target");
+        let (ended, kept) = (fx.ended.id(), fx.kept.id());
+
+        let first = poll(&mut fx.detector);
+        assert_eq!(active_pids(&first), sorted(vec![ended, kept]), "{first:?}");
+        assert!(first.iter().all(|s| s.open_target.is_some()));
+        assert!(crate::actions::open_target_cache_has(ended));
+
+        end(&mut fx.ended);
+        let next = poll(&mut fx.detector);
+        assert_eq!(active_pids(&next), vec![kept], "{next:?}");
+        assert!(next.iter().all(|s| s.pid != ended));
+    }
+
+    #[test]
+    fn transcript_facts_cache_does_not_keep_an_ended_session_active() {
+        let mut fx = fixture("facts");
+        let (ended, kept) = (fx.ended.id(), fx.kept.id());
+
+        let first = poll(&mut fx.detector);
+        assert_eq!(active_pids(&first), sorted(vec![ended, kept]), "{first:?}");
+        let card = first.iter().find(|s| s.pid == ended).unwrap();
+        assert_eq!(card.message_count, 2);
+        assert_eq!(
+            card.custom_title.as_deref(),
+            Some("title sid-131-facts-ended")
+        );
+        let cached = || {
+            TRANSCRIPT_FACTS_CACHE
+                .lock()
+                .unwrap()
+                .contains_key(&fx.ended_transcript)
+        };
+        assert!(cached());
+
+        end(&mut fx.ended);
+        // The transcript and its cache entry stay; the session does not.
+        assert!(fx.ended_transcript.is_file());
+        assert!(cached());
+        let next = poll(&mut fx.detector);
+        assert_eq!(active_pids(&next), vec![kept], "{next:?}");
+        assert!(next.iter().all(|s| s.pid != ended));
     }
 }
