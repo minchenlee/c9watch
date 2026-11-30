@@ -74,6 +74,15 @@ fn stale_diagnostics(
     }
 }
 
+/// Drop a stale mark the fallback poller left before the core took over. The
+/// poller counts failures again from zero, so a page that reads the cached
+/// diagnostics right after the handback must not see the old mark.
+fn clear_cached_stale_mark(latest: &LatestDiagnostics) {
+    if let Ok(mut cached) = latest.0.lock() {
+        cached.sessions_stale = false;
+    }
+}
+
 /// Store `diagnostics` for late listeners and emit `diagnostic-update`.
 fn publish_diagnostics(app_handle: &AppHandle, diagnostics: &crate::session::DetectionDiagnostics) {
     if let Some(latest) = app_handle.try_state::<LatestDiagnostics>() {
@@ -149,6 +158,9 @@ pub fn start_polling(
                 // good poll so a stale mark from before the core ran clears.
                 stale_tracker = StaleTracker::default();
                 prev_diagnostics = None;
+                if let Some(latest) = app_handle.try_state::<LatestDiagnostics>() {
+                    clear_cached_stale_mark(&latest);
+                }
                 was_core = false;
             }
             // Lock the shared DetectorState only for the detection step itself,
@@ -365,6 +377,20 @@ mod tests {
     }
 
     #[test]
+    fn handback_from_the_core_clears_the_cached_stale_mark() {
+        let latest = LatestDiagnostics(Mutex::new(stale_diagnostics(Some(
+            &crate::session::DetectionDiagnostics {
+                fda_likely_needed: true,
+                ..Default::default()
+            },
+        ))));
+        clear_cached_stale_mark(&latest);
+        let cached = latest.0.lock().unwrap();
+        assert!(!cached.sessions_stale, "the old mark is gone");
+        assert!(cached.fda_likely_needed, "the rest is kept");
+    }
+
+    #[test]
     fn a_good_poll_restarts_the_failure_count() {
         let mut tracker = StaleTracker::default();
         for _ in 1..STALE_AFTER_FAILED_POLLS {
@@ -393,6 +419,11 @@ mod tests {
 
         let json = serde_json::to_value(&stale).unwrap();
         assert_eq!(json["sessionsStale"], true, "the frontend reads camelCase");
+        let fresh = serde_json::to_value(crate::session::DetectionDiagnostics::default()).unwrap();
+        assert!(
+            fresh.get("sessionsStale").is_none(),
+            "left out while false, so CLI JSON is unchanged"
+        );
     }
 
     #[test]

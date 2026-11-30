@@ -160,6 +160,11 @@
 				watchDiagnostics((diag) => {
 					fdaLikelyNeeded = diag.fdaLikelyNeeded;
 					if (!get(isDemoMode)) {
+						// A live update is newer than any one-off read still
+						// in flight: drop that read so it can't bring back an
+						// old stale mark (or hide a current one). Demo mode
+						// keeps its read: the demo data comes from it.
+						diagnosticsRequest++;
 						hiddenClaudeSessions = diag.hiddenClaudeSessions ?? [];
 						sessionsStale = diag.sessionsStale ?? false;
 					}

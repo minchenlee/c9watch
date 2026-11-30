@@ -216,8 +216,9 @@ pub struct DetectionDiagnostics {
     pub hidden_claude_sessions: Vec<super::hidden_sessions::HiddenClaudeSession>,
     /// Detection has failed for several polls in a row, so the session list
     /// the UI shows is the last good one and may be out of date. The poll
-    /// loop sets this; a detection pass never does.
-    #[serde(default)]
+    /// loop sets this; a detection pass never does. Left out of the JSON
+    /// while false, so `c9watch list` output does not change.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sessions_stale: bool,
 }
 
