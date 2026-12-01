@@ -46,6 +46,14 @@ pub fn strip_system_tags(input: &str) -> String {
     collapsed
 }
 
+/// Keep at most `limit` Unicode scalar values, without adding an ellipsis.
+pub(super) fn truncate_chars(text: &str, limit: usize) -> String {
+    match text.char_indices().nth(limit) {
+        Some((end, _)) => text[..end].to_owned(),
+        None => text.to_owned(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

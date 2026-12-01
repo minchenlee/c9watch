@@ -9,18 +9,16 @@
 use super::codex::CodexSessionSource;
 use super::cursor::CursorSessionSource;
 use super::pi::PiSessionSource;
-use super::source::{DetectedSession, DetectionDiagnostics, SessionSource};
+use super::source::{DetectedSession, DetectionDiagnostics, SessionDetectorError, SessionSource};
 use std::sync::{Arc, LazyLock, Mutex};
 
-pub(crate) type SharedCodexSource = Arc<Mutex<Option<CodexSessionSource>>>;
-pub(crate) type SharedCursorSource = Arc<Mutex<Option<CursorSessionSource>>>;
-pub(crate) type SharedPiSource = Arc<Mutex<Option<PiSessionSource>>>;
+type SharedSource<T> = Arc<Mutex<Option<T>>>;
 
 #[derive(Clone)]
 pub struct ProviderSourceOwners {
-    pub(crate) codex: SharedCodexSource,
-    pub(crate) cursor: SharedCursorSource,
-    pub(crate) pi: SharedPiSource,
+    pub(crate) codex: SharedSource<CodexSessionSource>,
+    pub(crate) cursor: SharedSource<CursorSessionSource>,
+    pub(crate) pi: SharedSource<PiSessionSource>,
     initialize_defaults: bool,
 }
 
@@ -34,37 +32,36 @@ impl ProviderSourceOwners {
         }
     }
 
-    pub(crate) fn detect_codex(&self) -> Option<(Vec<DetectedSession>, DetectionDiagnostics)> {
-        let mut guard = recover_lock(&self.codex);
-        if guard.is_none() {
-            if !self.initialize_defaults {
-                return None;
-            }
-            *guard = CodexSessionSource::new().ok();
+    fn with_source<T, R>(
+        &self,
+        slot: &SharedSource<T>,
+        init: fn() -> Result<T, SessionDetectorError>,
+        read: impl FnOnce(&mut T) -> R,
+    ) -> Option<R> {
+        let mut source = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if source.is_none() && self.initialize_defaults {
+            *source = init().ok();
         }
-        guard.as_mut()?.detect().ok()
+        source.as_mut().map(read)
+    }
+
+    pub(crate) fn detect_codex(&self) -> Option<(Vec<DetectedSession>, DetectionDiagnostics)> {
+        self.with_source(&self.codex, CodexSessionSource::new, SessionSource::detect)?
+            .ok()
     }
 
     pub(crate) fn detect_cursor(&self) -> Option<(Vec<DetectedSession>, DetectionDiagnostics)> {
-        let mut guard = recover_lock(&self.cursor);
-        if guard.is_none() {
-            if !self.initialize_defaults {
-                return None;
-            }
-            *guard = CursorSessionSource::new().ok();
-        }
-        guard.as_mut()?.detect().ok()
+        self.with_source(
+            &self.cursor,
+            CursorSessionSource::new,
+            SessionSource::detect,
+        )?
+        .ok()
     }
 
     pub(crate) fn detect_pi(&self) -> Option<(Vec<DetectedSession>, DetectionDiagnostics)> {
-        let mut guard = recover_lock(&self.pi);
-        if guard.is_none() {
-            if !self.initialize_defaults {
-                return None;
-            }
-            *guard = PiSessionSource::new().ok();
-        }
-        guard.as_mut()?.detect().ok()
+        self.with_source(&self.pi, PiSessionSource::new, SessionSource::detect)?
+            .ok()
     }
 
     pub(crate) fn detect_opencode(&self) -> Vec<DetectedSession> {
@@ -75,44 +72,25 @@ impl ProviderSourceOwners {
     }
 
     pub(crate) fn has_non_claude_session(&self, session_id: &str) -> bool {
-        if self.detect_opencode().iter().any(|s| {
+        self.detect_opencode().iter().any(|s| {
             s.session_id
                 .as_deref()
                 .is_some_and(|id| super::opencode::matches_session_reference(id, session_id))
-        }) || self.has_pi_session(session_id)
-        {
-            return true;
-        }
-        let codex = {
-            let mut guard = recover_lock(&self.codex);
-            if guard.is_none() && self.initialize_defaults {
-                *guard = CodexSessionSource::new().ok();
-            }
-            guard
-                .as_ref()
-                .is_some_and(|source| source.contains_session_id(session_id))
-        };
-        if codex {
-            return true;
-        }
-
-        let mut guard = recover_lock(&self.cursor);
-        if guard.is_none() && self.initialize_defaults {
-            *guard = CursorSessionSource::new().ok();
-        }
-        guard
-            .as_ref()
-            .is_some_and(|source| source.contains_session_id(session_id))
-    }
-
-    fn has_pi_session(&self, session_id: &str) -> bool {
-        let mut guard = recover_lock(&self.pi);
-        if guard.is_none() && self.initialize_defaults {
-            *guard = PiSessionSource::new().ok();
-        }
-        guard
-            .as_ref()
-            .is_some_and(|source| source.contains_session_id(session_id))
+        }) || self
+            .with_source(&self.pi, PiSessionSource::new, |source| {
+                source.contains_session_id(session_id)
+            })
+            .unwrap_or(false)
+            || self
+                .with_source(&self.codex, CodexSessionSource::new, |source| {
+                    source.contains_session_id(session_id)
+                })
+                .unwrap_or(false)
+            || self
+                .with_source(&self.cursor, CursorSessionSource::new, |source| {
+                    source.contains_session_id(session_id)
+                })
+                .unwrap_or(false)
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -135,13 +113,6 @@ static GLOBAL_PROVIDER_SOURCE_OWNERS: LazyLock<ProviderSourceOwners> =
 
 pub fn global_provider_source_owners() -> ProviderSourceOwners {
     GLOBAL_PROVIDER_SOURCE_OWNERS.clone()
-}
-
-fn recover_lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    match mutex.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    }
 }
 
 #[cfg(test)]

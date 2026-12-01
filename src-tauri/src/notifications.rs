@@ -442,60 +442,9 @@ pub fn test_native_notification(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::session::SessionProvider;
-    pub(crate) fn fixture() -> Session {
-        Session {
-            id: "child-thread".to_string(),
-            session_key: "codex:child-thread".to_string(),
-            pid: 0,
-            session_name: "child".to_string(),
-            custom_title: None,
-            codex_title: Some("Codex thread title".to_string()),
-            cursor_title: None,
-            ai_title: None,
-            model: None,
-            reasoning_effort: None,
-            turn_started_at_ms: None,
-            project_path: "/tmp/project".to_string(),
-            git_branch: None,
-            first_prompt: "investigate".to_string(),
-            summary: None,
-            message_count: 3,
-            modified: "2026-07-13T00:00:00Z".to_string(),
-            status: SessionStatus::Working,
-            source_health: None,
-            notification_preview: None,
-            latest_message: String::new(),
-            pending_tool_name: None,
-            pending_tool_input: None,
-            waiting_for: None,
-            last_assistant_message: None,
-            transcript_path: None,
-            worker_of: None,
-            teammate: None,
-            official_name: None,
-            started_at_ms: Some(1_752_364_800_000),
-            provider: SessionProvider::Codex,
-            surface: crate::session::SessionSurface::App,
-            kind: crate::session::SessionKind::Interactive,
-            entrypoint: None,
-            agent_kind: crate::session::AgentKind::Subagent,
-            parent_thread_id: Some("parent-thread".to_string()),
-            root_session_id: Some("root-thread".to_string()),
-            agent_path: Some("/root/investigator".to_string()),
-            agent_nickname: Some("Scout".to_string()),
-            agent_role: Some("investigator".to_string()),
-            internal_kind: Some("spawned".to_string()),
-            open_target: None,
-            can_open: false,
-            can_stop: false,
-            can_rename: false,
-        }
-    }
-
     #[test]
     fn detailed_reply_and_brief_privacy() {
-        let mut s = fixture();
+        let mut s = Session::codex_subagent_fixture();
         s.status = SessionStatus::WaitingForInput;
         s.notification_preview = Some("Tests passed. Ready for review.".into());
         let (title, body) = content(&s, Event::Reply, Detail::Detailed);
@@ -509,7 +458,7 @@ pub(crate) mod tests {
     }
     #[test]
     fn questions_and_permissions_include_actionable_content() {
-        let mut s = fixture();
+        let mut s = Session::codex_subagent_fixture();
         s.status = SessionStatus::NeedsAttention;
         s.pending_tool_name = Some("AskUserQuestion".into());
         s.pending_tool_input =
@@ -528,7 +477,7 @@ pub(crate) mod tests {
     }
     #[test]
     fn absent_reply_does_not_use_activity_or_old_prompt() {
-        let mut s = fixture();
+        let mut s = Session::codex_subagent_fixture();
         s.latest_message = "private thinking".into();
         assert!(!content(&s, Event::Reply, Detail::Detailed)
             .1
@@ -634,7 +583,7 @@ pub(crate) mod tests {
     #[test]
     fn core_details_use_only_the_matching_cached_session_and_native_output() {
         use crate::engine_proto::wire::NotificationEvent;
-        let mut s = fixture();
+        let mut s = Session::codex_subagent_fixture();
         let mut payload = NotificationEvent {
             id: "agent-id".into(),
             session_key: s.session_key.clone(),

@@ -79,8 +79,33 @@ impl Source for &fs::File {
     }
 }
 
-const FNV_OFFSET_BASIS: u64 = 0xcbf29ce484222325;
+pub(super) const FNV_OFFSET_BASIS: u64 = 0xcbf29ce484222325;
 const FNV_PRIME: u64 = 0x100000001b3;
+
+/// Single-lane FNV-1a used by Codex's monitor and persisted archive.
+pub(super) fn hash_bytes(mut hash: u64, bytes: &[u8]) -> u64 {
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(FNV_PRIME);
+    }
+    hash
+}
+
+/// Hash at most `len` bytes from the current position. A short sample is
+/// valid for the monitor; the archive requires a complete prefix.
+pub(super) fn hash_sample(reader: impl Read, len: u64) -> io::Result<(u64, u64)> {
+    let mut sample = reader.take(len);
+    let mut buffer = [0; 8192];
+    let mut hash = FNV_OFFSET_BASIS;
+    loop {
+        let n = sample.read(&mut buffer)?;
+        if n == 0 {
+            return Ok((hash, len - sample.limit()));
+        }
+        hash = hash_bytes(hash, &buffer[..n]);
+    }
+}
+
 const HASH_LANES: usize = 8;
 
 /// Upper bound on the line bytes one `LineBatches` batch holds. Callers parse

@@ -744,6 +744,29 @@ impl NativeTitles {
 }
 
 #[cfg(test)]
+impl SessionEntry {
+    pub(super) fn assistant_fixture(
+        base: SessionEntryBase,
+        id: &str,
+        content: Vec<MessageContent>,
+        stop_reason: Option<&str>,
+    ) -> Self {
+        Self::Assistant {
+            base,
+            message: AssistantMessage {
+                model: "claude-opus-4-5-20251101".into(),
+                id: id.into(),
+                role: "assistant".into(),
+                content,
+                stop_reason: stop_reason.map(str::to_owned),
+                stop_sequence: None,
+                usage: None,
+            },
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::io::Write;
@@ -1027,20 +1050,14 @@ mod tests {
 
     #[test]
     fn test_extract_messages_assistant_text() {
-        let entries = vec![SessionEntry::Assistant {
-            base: make_base("2026-01-01T00:00:00Z"),
-            message: AssistantMessage {
-                model: "claude-opus-4-5-20251101".to_string(),
-                id: "msg_1".to_string(),
-                role: "assistant".to_string(),
-                content: vec![MessageContent::Text {
-                    text: "I can help with that.".to_string(),
-                }],
-                stop_reason: Some("end_turn".to_string()),
-                stop_sequence: None,
-                usage: None,
-            },
-        }];
+        let entries = vec![SessionEntry::assistant_fixture(
+            make_base("2026-01-01T00:00:00Z"),
+            "msg_1",
+            vec![MessageContent::Text {
+                text: "I can help with that.".to_string(),
+            }],
+            Some("end_turn"),
+        )];
         let result = extract_messages(&entries);
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].1, MessageType::Assistant);
@@ -1049,21 +1066,15 @@ mod tests {
 
     #[test]
     fn test_extract_messages_assistant_thinking() {
-        let entries = vec![SessionEntry::Assistant {
-            base: make_base("2026-01-01T00:00:00Z"),
-            message: AssistantMessage {
-                model: "claude-opus-4-5-20251101".to_string(),
-                id: "msg_1".to_string(),
-                role: "assistant".to_string(),
-                content: vec![MessageContent::Thinking {
-                    thinking: "Let me reason through this...".to_string(),
-                    signature: None,
-                }],
-                stop_reason: None,
-                stop_sequence: None,
-                usage: None,
-            },
-        }];
+        let entries = vec![SessionEntry::assistant_fixture(
+            make_base("2026-01-01T00:00:00Z"),
+            "msg_1",
+            vec![MessageContent::Thinking {
+                thinking: "Let me reason through this...".to_string(),
+                signature: None,
+            }],
+            None,
+        )];
         let result = extract_messages(&entries);
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].1, MessageType::Thinking);
@@ -1072,22 +1083,16 @@ mod tests {
 
     #[test]
     fn test_extract_messages_assistant_tool_use() {
-        let entries = vec![SessionEntry::Assistant {
-            base: make_base("2026-01-01T00:00:00Z"),
-            message: AssistantMessage {
-                model: "claude-opus-4-5-20251101".to_string(),
-                id: "msg_1".to_string(),
-                role: "assistant".to_string(),
-                content: vec![MessageContent::ToolUse {
-                    id: "toolu_abc".to_string(),
-                    name: "Read".to_string(),
-                    input: serde_json::json!({"file_path": "/test/file.txt"}),
-                }],
-                stop_reason: Some("tool_use".to_string()),
-                stop_sequence: None,
-                usage: None,
-            },
-        }];
+        let entries = vec![SessionEntry::assistant_fixture(
+            make_base("2026-01-01T00:00:00Z"),
+            "msg_1",
+            vec![MessageContent::ToolUse {
+                id: "toolu_abc".to_string(),
+                name: "Read".to_string(),
+                input: serde_json::json!({"file_path": "/test/file.txt"}),
+            }],
+            Some("tool_use"),
+        )];
         let result = extract_messages(&entries);
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].1, MessageType::ToolUse);
@@ -1097,22 +1102,16 @@ mod tests {
 
     #[test]
     fn test_extract_messages_assistant_tool_result_success() {
-        let entries = vec![SessionEntry::Assistant {
-            base: make_base("2026-01-01T00:00:00Z"),
-            message: AssistantMessage {
-                model: "claude-opus-4-5-20251101".to_string(),
-                id: "msg_1".to_string(),
-                role: "assistant".to_string(),
-                content: vec![MessageContent::ToolResult {
-                    tool_use_id: "toolu_abc".to_string(),
-                    content: "file contents here".to_string(),
-                    is_error: Some(false),
-                }],
-                stop_reason: None,
-                stop_sequence: None,
-                usage: None,
-            },
-        }];
+        let entries = vec![SessionEntry::assistant_fixture(
+            make_base("2026-01-01T00:00:00Z"),
+            "msg_1",
+            vec![MessageContent::ToolResult {
+                tool_use_id: "toolu_abc".to_string(),
+                content: "file contents here".to_string(),
+                is_error: Some(false),
+            }],
+            None,
+        )];
         let result = extract_messages(&entries);
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].1, MessageType::ToolResult);
@@ -1121,22 +1120,16 @@ mod tests {
 
     #[test]
     fn test_extract_messages_assistant_tool_result_error() {
-        let entries = vec![SessionEntry::Assistant {
-            base: make_base("2026-01-01T00:00:00Z"),
-            message: AssistantMessage {
-                model: "claude-opus-4-5-20251101".to_string(),
-                id: "msg_1".to_string(),
-                role: "assistant".to_string(),
-                content: vec![MessageContent::ToolResult {
-                    tool_use_id: "toolu_abc".to_string(),
-                    content: "command not found".to_string(),
-                    is_error: Some(true),
-                }],
-                stop_reason: None,
-                stop_sequence: None,
-                usage: None,
-            },
-        }];
+        let entries = vec![SessionEntry::assistant_fixture(
+            make_base("2026-01-01T00:00:00Z"),
+            "msg_1",
+            vec![MessageContent::ToolResult {
+                tool_use_id: "toolu_abc".to_string(),
+                content: "command not found".to_string(),
+                is_error: Some(true),
+            }],
+            None,
+        )];
         let result = extract_messages(&entries);
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].1, MessageType::ToolResult);
@@ -1145,22 +1138,16 @@ mod tests {
 
     #[test]
     fn test_extract_messages_assistant_tool_result_no_error_flag() {
-        let entries = vec![SessionEntry::Assistant {
-            base: make_base("2026-01-01T00:00:00Z"),
-            message: AssistantMessage {
-                model: "claude-opus-4-5-20251101".to_string(),
-                id: "msg_1".to_string(),
-                role: "assistant".to_string(),
-                content: vec![MessageContent::ToolResult {
-                    tool_use_id: "toolu_abc".to_string(),
-                    content: "ok".to_string(),
-                    is_error: None,
-                }],
-                stop_reason: None,
-                stop_sequence: None,
-                usage: None,
-            },
-        }];
+        let entries = vec![SessionEntry::assistant_fixture(
+            make_base("2026-01-01T00:00:00Z"),
+            "msg_1",
+            vec![MessageContent::ToolResult {
+                tool_use_id: "toolu_abc".to_string(),
+                content: "ok".to_string(),
+                is_error: None,
+            }],
+            None,
+        )];
         let result = extract_messages(&entries);
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].1, MessageType::ToolResult);
@@ -1190,27 +1177,21 @@ mod tests {
 
     #[test]
     fn test_extract_messages_mixed_content_in_one_assistant_message() {
-        let entries = vec![SessionEntry::Assistant {
-            base: make_base("2026-01-01T00:00:00Z"),
-            message: AssistantMessage {
-                model: "claude-opus-4-5-20251101".to_string(),
-                id: "msg_1".to_string(),
-                role: "assistant".to_string(),
-                content: vec![
-                    MessageContent::Text {
-                        text: "Let me read that file.".to_string(),
-                    },
-                    MessageContent::ToolUse {
-                        id: "toolu_xyz".to_string(),
-                        name: "Read".to_string(),
-                        input: serde_json::json!({}),
-                    },
-                ],
-                stop_reason: Some("tool_use".to_string()),
-                stop_sequence: None,
-                usage: None,
-            },
-        }];
+        let entries = vec![SessionEntry::assistant_fixture(
+            make_base("2026-01-01T00:00:00Z"),
+            "msg_1",
+            vec![
+                MessageContent::Text {
+                    text: "Let me read that file.".to_string(),
+                },
+                MessageContent::ToolUse {
+                    id: "toolu_xyz".to_string(),
+                    name: "Read".to_string(),
+                    input: serde_json::json!({}),
+                },
+            ],
+            Some("tool_use"),
+        )];
         let result = extract_messages(&entries);
         assert_eq!(result.len(), 2);
         assert_eq!(result[0].1, MessageType::Assistant);

@@ -380,21 +380,18 @@ pub fn enrich_detected_sessions(
     let mut sessions = Vec::new();
     let now_ms = Utc::now().timestamp_millis();
 
-    for detected in detected_sessions {
+    for mut detected in detected_sessions {
         // Get session ID - if not found, skip this session
-        let identity = match detected.identity() {
-            Some(identity) => identity,
-            None => {
-                continue;
-            }
+        let Some(identity) = detected.identity() else {
+            continue;
         };
-        let session_id = identity.session_id.clone();
+        let session_id = identity.session_id.as_str();
 
         if let Some(summary) = detected.codex_summary.as_ref() {
             sessions.push(Session {
-                session_name: default_session_name(&detected, &custom_names, &session_id),
-                custom_title: claude_custom_title(detected.provider, &custom_titles, &session_id),
-                codex_title: crate::session::codex::get_cached_codex_thread_title(&session_id),
+                session_name: default_session_name(&detected, &custom_names, session_id),
+                custom_title: claude_custom_title(detected.provider, &custom_titles, session_id),
+                codex_title: crate::session::codex::get_cached_codex_thread_title(session_id),
                 model: summary.model.clone(),
                 reasoning_effort: summary.reasoning_effort.clone(),
                 turn_started_at_ms: summary.turn_started_at_ms,
@@ -424,7 +421,7 @@ pub fn enrich_detected_sessions(
                         .map(|m| (&m.message_type, m.content.as_str())),
                 ),
                 pending_tool_name: summary.pending_tool_name(now_ms).map(str::to_string),
-                ..base_session(&detected, &session_id)
+                ..base_session(detected, identity)
             });
             continue;
         }
@@ -432,8 +429,8 @@ pub fn enrich_detected_sessions(
         if let Some(summary) = detected.cursor_summary.as_ref() {
             let working = summary.lifecycle == CursorLifecycle::Working;
             sessions.push(Session {
-                session_name: default_session_name(&detected, &custom_names, &session_id),
-                custom_title: claude_custom_title(detected.provider, &custom_titles, &session_id)
+                session_name: default_session_name(&detected, &custom_names, session_id),
+                custom_title: claude_custom_title(detected.provider, &custom_titles, session_id)
                     .or_else(|| detected.official_name.clone()),
                 cursor_title: summary.cursor_title.clone(),
                 first_prompt: summary
@@ -461,17 +458,15 @@ pub fn enrich_detected_sessions(
                         .iter()
                         .map(|m| (&m.message_type, m.content.as_str())),
                 ),
-                ..base_session(&detected, &session_id)
+                ..base_session(detected, identity)
             });
             continue;
         }
 
         if let Some(summary) = detected.opencode_summary.as_ref() {
             sessions.push(Session {
-                session_name: detected.project_name.clone(),
-                custom_title: claude_custom_title(detected.provider, &custom_titles, &session_id),
+                custom_title: claude_custom_title(detected.provider, &custom_titles, session_id),
                 first_prompt: detected.official_name.clone().unwrap_or_default(),
-                message_count: 0,
                 modified: summary.modified.clone(),
                 status: summary.status.clone(),
                 // The OpenCode preview is HTTP-polled, not transcript-backed; treat
@@ -482,7 +477,7 @@ pub fn enrich_detected_sessions(
                     (crate::session::opencode::IDLE_FRESHNESS_MS / 1000) as u64,
                 )),
                 latest_message: summary.diagnostic.clone(),
-                ..base_session(&detected, &session_id)
+                ..base_session(detected, identity)
             });
             continue;
         }
@@ -490,8 +485,8 @@ pub fn enrich_detected_sessions(
         if let Some(summary) = detected.pi_summary.as_ref() {
             let working = summary.lifecycle == PiLifecycle::Working;
             sessions.push(Session {
-                session_name: default_session_name(&detected, &custom_names, &session_id),
-                custom_title: claude_custom_title(detected.provider, &custom_titles, &session_id),
+                session_name: default_session_name(&detected, &custom_names, session_id),
+                custom_title: claude_custom_title(detected.provider, &custom_titles, session_id),
                 first_prompt: summary
                     .first_prompt
                     .as_deref()
@@ -518,7 +513,7 @@ pub fn enrich_detected_sessions(
                     .unwrap_or_default(),
                 notification_preview: summary.latest_assistant_text.clone(),
                 pending_tool_name: summary.pending_tool_name.clone(),
-                ..base_session(&detected, &session_id)
+                ..base_session(detected, identity)
             });
             continue;
         }
@@ -655,10 +650,10 @@ pub fn enrich_detected_sessions(
 
         // Hooks are complementary: missing events or schema errors must never
         // turn an empty state file into approval of every pending transcript tool.
-        let hook_state = crate::claude_hooks::session_state(&session_id);
+        let hook_state = crate::claude_hooks::session_state(session_id);
         let checker = PermissionChecker::cached_for(Some(&detected.cwd));
         let hook_prompt = hook_state.as_ref().and_then(|state| match &pinned {
-            Some(p) => pinned_hook_prompt(state, &detected.project_path, &session_id, p),
+            Some(p) => pinned_hook_prompt(state, &detected.project_path, session_id, p),
             None => open_hook_prompt(state, &session_file_path),
         });
 
@@ -729,8 +724,9 @@ pub fn enrich_detected_sessions(
         }
 
         // Use custom name if available, otherwise use detected project name
-        let session_name = claude_custom_name(detected.provider, &custom_names, &session_id)
-            .unwrap_or(detected.project_name);
+        if let Some(name) = claude_custom_name(detected.provider, &custom_names, session_id) {
+            detected.project_name = name;
+        }
 
         // Get custom title: Claude Code native /rename takes priority over c9watch's own.
         // They come from the same incremental cache entry as the message count.
@@ -740,21 +736,12 @@ pub fn enrich_detected_sessions(
         };
         let custom_title = native_titles
             .custom
-            .or_else(|| claude_custom_title(detected.provider, &custom_titles, &session_id));
+            .or_else(|| claude_custom_title(detected.provider, &custom_titles, session_id));
 
         sessions.push(Session {
-            id: session_id.clone(),
-            session_key: SessionIdentity::new(detected.provider, session_id.clone()).key(),
-            pid: detected.pid,
-            session_name,
             custom_title,
-            codex_title: None,
-            cursor_title: None,
             ai_title: native_titles.ai,
             model,
-            reasoning_effort: None,
-            turn_started_at_ms: None,
-            project_path: detected.cwd.to_string_lossy().to_string(),
             git_branch,
             first_prompt,
             summary,
@@ -766,32 +753,8 @@ pub fn enrich_detected_sessions(
             notification_preview,
             pending_tool_name,
             pending_tool_input,
-            waiting_for: None,
-            last_assistant_message: None,
-            transcript_path: transcript_is_file.then(|| session_file_path.clone()),
-            worker_of: None,
-            teammate: detected.teammate.clone(),
-            official_name: detected.official_name.clone(),
-            started_at_ms: detected.started_at_ms,
-            provider: detected.provider,
-            surface: detected.surface,
-            kind: detected.kind,
-            entrypoint: detected.entrypoint.clone(),
-            agent_kind: detected.agent_kind,
-            parent_thread_id: detected.parent_thread_id.clone(),
-            root_session_id: detected.root_session_id.clone(),
-            agent_path: detected.agent_path.clone(),
-            agent_nickname: detected.agent_nickname.clone(),
-            agent_role: detected.agent_role.clone(),
-            internal_kind: detected.internal_kind.clone(),
-            open_target: crate::actions::session_open_target(
-                detected.pid,
-                detected.process_start_secs,
-                detected.can_open,
-            ),
-            can_open: detected.can_open,
-            can_stop: detected.can_stop,
-            can_rename: detected.can_rename,
+            transcript_path: transcript_is_file.then_some(session_file_path),
+            ..base_session(detected, identity)
         });
     }
 
@@ -803,12 +766,12 @@ pub fn enrich_detected_sessions(
 /// Card fields that come straight from the detected session, plus empty
 /// defaults. Provider branches override the fields they compute
 /// (name, prompt, counts, status, health, previews) with struct-update syntax.
-fn base_session(detected: &DetectedSession, session_id: &str) -> Session {
+fn base_session(detected: DetectedSession, identity: SessionIdentity) -> Session {
     Session {
-        id: session_id.to_string(),
-        session_key: SessionIdentity::new(detected.provider, session_id.to_string()).key(),
+        session_key: identity.key(),
+        id: identity.session_id,
         pid: detected.pid,
-        session_name: detected.project_name.clone(),
+        session_name: detected.project_name,
         custom_title: None,
         codex_title: None,
         cursor_title: None,
@@ -832,20 +795,20 @@ fn base_session(detected: &DetectedSession, session_id: &str) -> Session {
         last_assistant_message: None,
         transcript_path: None,
         worker_of: None,
-        teammate: detected.teammate.clone(),
-        official_name: detected.official_name.clone(),
+        teammate: detected.teammate,
+        official_name: detected.official_name,
         started_at_ms: detected.started_at_ms,
         provider: detected.provider,
         surface: detected.surface,
         kind: detected.kind,
-        entrypoint: detected.entrypoint.clone(),
+        entrypoint: detected.entrypoint,
         agent_kind: detected.agent_kind,
-        parent_thread_id: detected.parent_thread_id.clone(),
-        root_session_id: detected.root_session_id.clone(),
-        agent_path: detected.agent_path.clone(),
-        agent_nickname: detected.agent_nickname.clone(),
-        agent_role: detected.agent_role.clone(),
-        internal_kind: detected.internal_kind.clone(),
+        parent_thread_id: detected.parent_thread_id,
+        root_session_id: detected.root_session_id,
+        agent_path: detected.agent_path,
+        agent_nickname: detected.agent_nickname,
+        agent_role: detected.agent_role,
+        internal_kind: detected.internal_kind,
         open_target: crate::actions::session_open_target(
             detected.pid,
             detected.process_start_secs,
@@ -1563,6 +1526,27 @@ impl Session {
             can_stop: false,
             can_rename: false,
             teammate: None,
+        }
+    }
+
+    /// Populated Codex subagent used by the CLI and notification contract tests.
+    pub fn codex_subagent_fixture() -> Self {
+        let id = "child-thread";
+        Self {
+            session_key: SessionIdentity::new(SessionProvider::Codex, id).key(),
+            pid: 0,
+            session_name: "child".into(),
+            codex_title: Some("Codex thread title".into()),
+            provider: SessionProvider::Codex,
+            surface: SessionSurface::App,
+            agent_kind: AgentKind::Subagent,
+            parent_thread_id: Some("parent-thread".into()),
+            root_session_id: Some("root-thread".into()),
+            agent_path: Some("/root/investigator".into()),
+            agent_nickname: Some("Scout".into()),
+            agent_role: Some("investigator".into()),
+            internal_kind: Some("spawned".into()),
+            ..Self::fixture(id, SessionStatus::Working)
         }
     }
 }

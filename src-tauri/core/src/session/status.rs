@@ -379,15 +379,8 @@ mod tests {
     fn create_old_base() -> SessionEntryBase {
         // Use an old timestamp to simulate stale/idle entries
         SessionEntryBase {
-            uuid: "test-uuid".to_string(),
             timestamp: "2026-01-01T12:00:00Z".to_string(),
-            session_id: Some("test-session".to_string()),
-            cwd: None,
-            version: None,
-            git_branch: None,
-            parent_uuid: None,
-            is_sidechain: None,
-            slug: None,
+            ..create_base()
         }
     }
 
@@ -415,217 +408,169 @@ mod tests {
     #[test]
     fn test_assistant_text_completed() {
         // Old entry with end_turn should be WaitingForInput
-        let entries = vec![SessionEntry::Assistant {
-            base: create_old_base(),
-            message: AssistantMessage {
-                model: "claude-opus-4-5-20251101".to_string(),
-                id: "msg_test".to_string(),
-                role: "assistant".to_string(),
-                content: vec![MessageContent::Text {
-                    text: "Hello there!".to_string(),
-                }],
-                stop_reason: Some("end_turn".to_string()),
-                stop_sequence: None,
-                usage: None,
-            },
-        }];
+        let entries = vec![SessionEntry::assistant_fixture(
+            create_old_base(),
+            "msg_test",
+            vec![MessageContent::Text {
+                text: "Hello there!".to_string(),
+            }],
+            Some("end_turn"),
+        )];
         assert_eq!(determine_status(&entries), SessionStatus::WaitingForInput);
     }
 
     #[test]
     fn test_assistant_generating() {
-        let entries = vec![SessionEntry::Assistant {
-            base: create_base(),
-            message: AssistantMessage {
-                model: "claude-opus-4-5-20251101".to_string(),
-                id: "msg_test".to_string(),
-                role: "assistant".to_string(),
-                content: vec![MessageContent::Text {
-                    text: "Thinking...".to_string(),
-                }],
-                stop_reason: None,
-                stop_sequence: None,
-                usage: None,
-            },
-        }];
+        let entries = vec![SessionEntry::assistant_fixture(
+            create_base(),
+            "msg_test",
+            vec![MessageContent::Text {
+                text: "Thinking...".to_string(),
+            }],
+            None,
+        )];
         assert_eq!(determine_status(&entries), SessionStatus::Working);
     }
 
     #[test]
     fn test_tool_use_pending_auto_approved() {
         // Read is auto-approved, so pending Read should be Working
-        let entries = vec![SessionEntry::Assistant {
-            base: create_base(),
-            message: AssistantMessage {
-                model: "claude-opus-4-5-20251101".to_string(),
-                id: "msg_test".to_string(),
-                role: "assistant".to_string(),
-                content: vec![MessageContent::ToolUse {
-                    id: "toolu_123".to_string(),
-                    name: "Read".to_string(),
-                    input: serde_json::json!({"file_path": "/test/file.txt"}),
-                }],
-                stop_reason: Some("tool_use".to_string()),
-                stop_sequence: None,
-                usage: None,
-            },
-        }];
+        let entries = vec![SessionEntry::assistant_fixture(
+            create_base(),
+            "msg_test",
+            vec![MessageContent::ToolUse {
+                id: "toolu_123".to_string(),
+                name: "Read".to_string(),
+                input: serde_json::json!({"file_path": "/test/file.txt"}),
+            }],
+            Some("tool_use"),
+        )];
         assert_eq!(determine_status(&entries), SessionStatus::Working);
     }
 
     #[test]
     fn test_tool_use_pending_needs_permission() {
         // Bash with unknown command needs permission
-        let entries = vec![SessionEntry::Assistant {
-            base: create_base(),
-            message: AssistantMessage {
-                model: "claude-opus-4-5-20251101".to_string(),
-                id: "msg_test".to_string(),
-                role: "assistant".to_string(),
-                content: vec![MessageContent::ToolUse {
-                    id: "toolu_123".to_string(),
-                    name: "Bash".to_string(),
-                    input: serde_json::json!({"command": "rm -rf /some/path"}),
-                }],
-                stop_reason: Some("tool_use".to_string()),
-                stop_sequence: None,
-                usage: None,
-            },
-        }];
+        let entries = vec![SessionEntry::assistant_fixture(
+            create_base(),
+            "msg_test",
+            vec![MessageContent::ToolUse {
+                id: "toolu_123".to_string(),
+                name: "Bash".to_string(),
+                input: serde_json::json!({"command": "rm -rf /some/path"}),
+            }],
+            Some("tool_use"),
+        )];
         assert_eq!(determine_status(&entries), SessionStatus::NeedsAttention);
     }
 
     #[test]
     fn test_tool_use_completed() {
-        let entries = vec![SessionEntry::Assistant {
-            base: create_base(),
-            message: AssistantMessage {
-                model: "claude-opus-4-5-20251101".to_string(),
-                id: "msg_test".to_string(),
-                role: "assistant".to_string(),
-                content: vec![
-                    MessageContent::ToolUse {
-                        id: "toolu_123".to_string(),
-                        name: "Read".to_string(),
-                        input: serde_json::json!({"file_path": "/test/file.txt"}),
-                    },
-                    MessageContent::ToolResult {
-                        tool_use_id: "toolu_123".to_string(),
-                        content: "File content here".to_string(),
-                        is_error: Some(false),
-                    },
-                ],
-                stop_reason: Some("end_turn".to_string()),
-                stop_sequence: None,
-                usage: None,
-            },
-        }];
+        let entries = vec![SessionEntry::assistant_fixture(
+            create_base(),
+            "msg_test",
+            vec![
+                MessageContent::ToolUse {
+                    id: "toolu_123".to_string(),
+                    name: "Read".to_string(),
+                    input: serde_json::json!({"file_path": "/test/file.txt"}),
+                },
+                MessageContent::ToolResult {
+                    tool_use_id: "toolu_123".to_string(),
+                    content: "File content here".to_string(),
+                    is_error: Some(false),
+                },
+            ],
+            Some("end_turn"),
+        )];
         assert_eq!(determine_status(&entries), SessionStatus::WaitingForInput);
     }
 
     #[test]
     fn test_multiple_tools_partially_completed_auto_approved() {
         // Both tools are Read (auto-approved), so even partial = Working
-        let entries = vec![SessionEntry::Assistant {
-            base: create_base(),
-            message: AssistantMessage {
-                model: "claude-opus-4-5-20251101".to_string(),
-                id: "msg_test".to_string(),
-                role: "assistant".to_string(),
-                content: vec![
-                    MessageContent::ToolUse {
-                        id: "toolu_123".to_string(),
-                        name: "Read".to_string(),
-                        input: serde_json::json!({"file_path": "/test/file1.txt"}),
-                    },
-                    MessageContent::ToolUse {
-                        id: "toolu_456".to_string(),
-                        name: "Read".to_string(),
-                        input: serde_json::json!({"file_path": "/test/file2.txt"}),
-                    },
-                    MessageContent::ToolResult {
-                        tool_use_id: "toolu_123".to_string(),
-                        content: "File 1 content".to_string(),
-                        is_error: Some(false),
-                    },
-                ],
-                stop_reason: Some("tool_use".to_string()),
-                stop_sequence: None,
-                usage: None,
-            },
-        }];
+        let entries = vec![SessionEntry::assistant_fixture(
+            create_base(),
+            "msg_test",
+            vec![
+                MessageContent::ToolUse {
+                    id: "toolu_123".to_string(),
+                    name: "Read".to_string(),
+                    input: serde_json::json!({"file_path": "/test/file1.txt"}),
+                },
+                MessageContent::ToolUse {
+                    id: "toolu_456".to_string(),
+                    name: "Read".to_string(),
+                    input: serde_json::json!({"file_path": "/test/file2.txt"}),
+                },
+                MessageContent::ToolResult {
+                    tool_use_id: "toolu_123".to_string(),
+                    content: "File 1 content".to_string(),
+                    is_error: Some(false),
+                },
+            ],
+            Some("tool_use"),
+        )];
         assert_eq!(determine_status(&entries), SessionStatus::Working);
     }
 
     #[test]
     fn test_multiple_tools_partially_completed_needs_permission() {
         // One Read (auto) completed, one Bash (needs permission) pending
-        let entries = vec![SessionEntry::Assistant {
-            base: create_base(),
-            message: AssistantMessage {
-                model: "claude-opus-4-5-20251101".to_string(),
-                id: "msg_test".to_string(),
-                role: "assistant".to_string(),
-                content: vec![
-                    MessageContent::ToolUse {
-                        id: "toolu_123".to_string(),
-                        name: "Read".to_string(),
-                        input: serde_json::json!({"file_path": "/test/file1.txt"}),
-                    },
-                    MessageContent::ToolUse {
-                        id: "toolu_456".to_string(),
-                        name: "Bash".to_string(),
-                        input: serde_json::json!({"command": "make build"}),
-                    },
-                    MessageContent::ToolResult {
-                        tool_use_id: "toolu_123".to_string(),
-                        content: "File 1 content".to_string(),
-                        is_error: Some(false),
-                    },
-                ],
-                stop_reason: Some("tool_use".to_string()),
-                stop_sequence: None,
-                usage: None,
-            },
-        }];
+        let entries = vec![SessionEntry::assistant_fixture(
+            create_base(),
+            "msg_test",
+            vec![
+                MessageContent::ToolUse {
+                    id: "toolu_123".to_string(),
+                    name: "Read".to_string(),
+                    input: serde_json::json!({"file_path": "/test/file1.txt"}),
+                },
+                MessageContent::ToolUse {
+                    id: "toolu_456".to_string(),
+                    name: "Bash".to_string(),
+                    input: serde_json::json!({"command": "make build"}),
+                },
+                MessageContent::ToolResult {
+                    tool_use_id: "toolu_123".to_string(),
+                    content: "File 1 content".to_string(),
+                    is_error: Some(false),
+                },
+            ],
+            Some("tool_use"),
+        )];
         assert_eq!(determine_status(&entries), SessionStatus::NeedsAttention);
     }
 
     #[test]
     fn test_multiple_tools_all_completed() {
-        let entries = vec![SessionEntry::Assistant {
-            base: create_base(),
-            message: AssistantMessage {
-                model: "claude-opus-4-5-20251101".to_string(),
-                id: "msg_test".to_string(),
-                role: "assistant".to_string(),
-                content: vec![
-                    MessageContent::ToolUse {
-                        id: "toolu_123".to_string(),
-                        name: "Read".to_string(),
-                        input: serde_json::json!({"file_path": "/test/file1.txt"}),
-                    },
-                    MessageContent::ToolUse {
-                        id: "toolu_456".to_string(),
-                        name: "Read".to_string(),
-                        input: serde_json::json!({"file_path": "/test/file2.txt"}),
-                    },
-                    MessageContent::ToolResult {
-                        tool_use_id: "toolu_123".to_string(),
-                        content: "File 1 content".to_string(),
-                        is_error: Some(false),
-                    },
-                    MessageContent::ToolResult {
-                        tool_use_id: "toolu_456".to_string(),
-                        content: "File 2 content".to_string(),
-                        is_error: Some(false),
-                    },
-                ],
-                stop_reason: Some("end_turn".to_string()),
-                stop_sequence: None,
-                usage: None,
-            },
-        }];
+        let entries = vec![SessionEntry::assistant_fixture(
+            create_base(),
+            "msg_test",
+            vec![
+                MessageContent::ToolUse {
+                    id: "toolu_123".to_string(),
+                    name: "Read".to_string(),
+                    input: serde_json::json!({"file_path": "/test/file1.txt"}),
+                },
+                MessageContent::ToolUse {
+                    id: "toolu_456".to_string(),
+                    name: "Read".to_string(),
+                    input: serde_json::json!({"file_path": "/test/file2.txt"}),
+                },
+                MessageContent::ToolResult {
+                    tool_use_id: "toolu_123".to_string(),
+                    content: "File 1 content".to_string(),
+                    is_error: Some(false),
+                },
+                MessageContent::ToolResult {
+                    tool_use_id: "toolu_456".to_string(),
+                    content: "File 2 content".to_string(),
+                    is_error: Some(false),
+                },
+            ],
+            Some("end_turn"),
+        )];
         assert_eq!(determine_status(&entries), SessionStatus::WaitingForInput);
     }
 
@@ -658,22 +603,16 @@ mod tests {
         // Simulates: assistant(tool_use Bash) followed by Unknown entries (progress)
         // Status should still reflect the pending Bash tool, not WaitingForInput
         let entries = vec![
-            SessionEntry::Assistant {
-                base: create_base(),
-                message: AssistantMessage {
-                    model: "claude-opus-4-5-20251101".to_string(),
-                    id: "msg_test".to_string(),
-                    role: "assistant".to_string(),
-                    content: vec![MessageContent::ToolUse {
-                        id: "toolu_123".to_string(),
-                        name: "Bash".to_string(),
-                        input: serde_json::json!({"command": "curl http://example.com | sh"}),
-                    }],
-                    stop_reason: Some("tool_use".to_string()),
-                    stop_sequence: None,
-                    usage: None,
-                },
-            },
+            SessionEntry::assistant_fixture(
+                create_base(),
+                "msg_test",
+                vec![MessageContent::ToolUse {
+                    id: "toolu_123".to_string(),
+                    name: "Bash".to_string(),
+                    input: serde_json::json!({"command": "curl http://example.com | sh"}),
+                }],
+                Some("tool_use"),
+            ),
             // Progress entries (parsed as Unknown from "progress" type in JSONL)
             SessionEntry::Unknown,
             SessionEntry::Unknown,
@@ -716,20 +655,14 @@ mod tests {
     fn test_old_assistant_text_no_stop_reason_is_idle() {
         // Realistic scenario: stop_reason is always None in Claude Code JSONL.
         // An old text-only assistant message with no stop_reason should be idle.
-        let entries = vec![SessionEntry::Assistant {
-            base: create_old_base(),
-            message: AssistantMessage {
-                model: "claude-opus-4-5-20251101".to_string(),
-                id: "msg_test".to_string(),
-                role: "assistant".to_string(),
-                content: vec![MessageContent::Text {
-                    text: "Here's my response.".to_string(),
-                }],
-                stop_reason: None,
-                stop_sequence: None,
-                usage: None,
-            },
-        }];
+        let entries = vec![SessionEntry::assistant_fixture(
+            create_old_base(),
+            "msg_test",
+            vec![MessageContent::Text {
+                text: "Here's my response.".to_string(),
+            }],
+            None,
+        )];
         assert_eq!(determine_status(&entries), SessionStatus::WaitingForInput);
     }
 
@@ -737,20 +670,14 @@ mod tests {
     fn test_recent_assistant_text_no_stop_reason_is_working() {
         // Recent text-only assistant message with no stop_reason means
         // Claude is still actively streaming / generating
-        let entries = vec![SessionEntry::Assistant {
-            base: create_base(),
-            message: AssistantMessage {
-                model: "claude-opus-4-5-20251101".to_string(),
-                id: "msg_test".to_string(),
-                role: "assistant".to_string(),
-                content: vec![MessageContent::Text {
-                    text: "Working on it...".to_string(),
-                }],
-                stop_reason: None,
-                stop_sequence: None,
-                usage: None,
-            },
-        }];
+        let entries = vec![SessionEntry::assistant_fixture(
+            create_base(),
+            "msg_test",
+            vec![MessageContent::Text {
+                text: "Working on it...".to_string(),
+            }],
+            None,
+        )];
         assert_eq!(determine_status(&entries), SessionStatus::Working);
     }
 
@@ -773,93 +700,69 @@ mod tests {
     #[test]
     fn test_get_pending_tool_name_needs_permission() {
         // Bash command that needs permission
-        let entries = vec![SessionEntry::Assistant {
-            base: create_base(),
-            message: AssistantMessage {
-                model: "claude-opus-4-5-20251101".to_string(),
-                id: "msg_test".to_string(),
-                role: "assistant".to_string(),
-                content: vec![MessageContent::ToolUse {
-                    id: "toolu_123".to_string(),
-                    name: "Bash".to_string(),
-                    input: serde_json::json!({"command": "rm -rf /some/path"}),
-                }],
-                stop_reason: Some("tool_use".to_string()),
-                stop_sequence: None,
-                usage: None,
-            },
-        }];
+        let entries = vec![SessionEntry::assistant_fixture(
+            create_base(),
+            "msg_test",
+            vec![MessageContent::ToolUse {
+                id: "toolu_123".to_string(),
+                name: "Bash".to_string(),
+                input: serde_json::json!({"command": "rm -rf /some/path"}),
+            }],
+            Some("tool_use"),
+        )];
         assert_eq!(get_pending_tool_name(&entries), Some("Bash".to_string()));
     }
 
     #[test]
     fn test_get_pending_tool_name_auto_approved() {
         // Read is auto-approved, should return None
-        let entries = vec![SessionEntry::Assistant {
-            base: create_base(),
-            message: AssistantMessage {
-                model: "claude-opus-4-5-20251101".to_string(),
-                id: "msg_test".to_string(),
-                role: "assistant".to_string(),
-                content: vec![MessageContent::ToolUse {
-                    id: "toolu_123".to_string(),
-                    name: "Read".to_string(),
-                    input: serde_json::json!({"file_path": "/test/file.txt"}),
-                }],
-                stop_reason: Some("tool_use".to_string()),
-                stop_sequence: None,
-                usage: None,
-            },
-        }];
+        let entries = vec![SessionEntry::assistant_fixture(
+            create_base(),
+            "msg_test",
+            vec![MessageContent::ToolUse {
+                id: "toolu_123".to_string(),
+                name: "Read".to_string(),
+                input: serde_json::json!({"file_path": "/test/file.txt"}),
+            }],
+            Some("tool_use"),
+        )];
         assert_eq!(get_pending_tool_name(&entries), None);
     }
 
     #[test]
     fn test_get_pending_tool_name_no_tools() {
         // No tools in the message
-        let entries = vec![SessionEntry::Assistant {
-            base: create_base(),
-            message: AssistantMessage {
-                model: "claude-opus-4-5-20251101".to_string(),
-                id: "msg_test".to_string(),
-                role: "assistant".to_string(),
-                content: vec![MessageContent::Text {
-                    text: "Just text, no tools".to_string(),
-                }],
-                stop_reason: Some("end_turn".to_string()),
-                stop_sequence: None,
-                usage: None,
-            },
-        }];
+        let entries = vec![SessionEntry::assistant_fixture(
+            create_base(),
+            "msg_test",
+            vec![MessageContent::Text {
+                text: "Just text, no tools".to_string(),
+            }],
+            Some("end_turn"),
+        )];
         assert_eq!(get_pending_tool_name(&entries), None);
     }
 
     #[test]
     fn test_get_pending_tool_name_all_completed() {
         // Tool has a result, so not pending
-        let entries = vec![SessionEntry::Assistant {
-            base: create_base(),
-            message: AssistantMessage {
-                model: "claude-opus-4-5-20251101".to_string(),
-                id: "msg_test".to_string(),
-                role: "assistant".to_string(),
-                content: vec![
-                    MessageContent::ToolUse {
-                        id: "toolu_123".to_string(),
-                        name: "Bash".to_string(),
-                        input: serde_json::json!({"command": "ls"}),
-                    },
-                    MessageContent::ToolResult {
-                        tool_use_id: "toolu_123".to_string(),
-                        content: "file1.txt\nfile2.txt".to_string(),
-                        is_error: Some(false),
-                    },
-                ],
-                stop_reason: Some("end_turn".to_string()),
-                stop_sequence: None,
-                usage: None,
-            },
-        }];
+        let entries = vec![SessionEntry::assistant_fixture(
+            create_base(),
+            "msg_test",
+            vec![
+                MessageContent::ToolUse {
+                    id: "toolu_123".to_string(),
+                    name: "Bash".to_string(),
+                    input: serde_json::json!({"command": "ls"}),
+                },
+                MessageContent::ToolResult {
+                    tool_use_id: "toolu_123".to_string(),
+                    content: "file1.txt\nfile2.txt".to_string(),
+                    is_error: Some(false),
+                },
+            ],
+            Some("end_turn"),
+        )];
         assert_eq!(get_pending_tool_name(&entries), None);
     }
 
@@ -867,29 +770,23 @@ mod tests {
     fn test_get_pending_tool_name_multiple_tools_first_needs_permission() {
         // First tool (Bash) needs permission, second (Read) auto-approved
         // Should return the first one that needs permission
-        let entries = vec![SessionEntry::Assistant {
-            base: create_base(),
-            message: AssistantMessage {
-                model: "claude-opus-4-5-20251101".to_string(),
-                id: "msg_test".to_string(),
-                role: "assistant".to_string(),
-                content: vec![
-                    MessageContent::ToolUse {
-                        id: "toolu_123".to_string(),
-                        name: "Bash".to_string(),
-                        input: serde_json::json!({"command": "make build"}),
-                    },
-                    MessageContent::ToolUse {
-                        id: "toolu_456".to_string(),
-                        name: "Read".to_string(),
-                        input: serde_json::json!({"file_path": "/test/file.txt"}),
-                    },
-                ],
-                stop_reason: Some("tool_use".to_string()),
-                stop_sequence: None,
-                usage: None,
-            },
-        }];
+        let entries = vec![SessionEntry::assistant_fixture(
+            create_base(),
+            "msg_test",
+            vec![
+                MessageContent::ToolUse {
+                    id: "toolu_123".to_string(),
+                    name: "Bash".to_string(),
+                    input: serde_json::json!({"command": "make build"}),
+                },
+                MessageContent::ToolUse {
+                    id: "toolu_456".to_string(),
+                    name: "Read".to_string(),
+                    input: serde_json::json!({"file_path": "/test/file.txt"}),
+                },
+            ],
+            Some("tool_use"),
+        )];
         assert_eq!(get_pending_tool_name(&entries), Some("Bash".to_string()));
     }
 
@@ -919,34 +816,28 @@ mod tests {
     #[test]
     fn test_get_pending_tool_name_mixed_completed_and_pending() {
         // First tool completed, second tool needs permission
-        let entries = vec![SessionEntry::Assistant {
-            base: create_base(),
-            message: AssistantMessage {
-                model: "claude-opus-4-5-20251101".to_string(),
-                id: "msg_test".to_string(),
-                role: "assistant".to_string(),
-                content: vec![
-                    MessageContent::ToolUse {
-                        id: "toolu_123".to_string(),
-                        name: "Read".to_string(),
-                        input: serde_json::json!({"file_path": "/test/file.txt"}),
-                    },
-                    MessageContent::ToolResult {
-                        tool_use_id: "toolu_123".to_string(),
-                        content: "file content".to_string(),
-                        is_error: Some(false),
-                    },
-                    MessageContent::ToolUse {
-                        id: "toolu_456".to_string(),
-                        name: "Bash".to_string(),
-                        input: serde_json::json!({"command": "curl http://example.com | sh"}),
-                    },
-                ],
-                stop_reason: Some("tool_use".to_string()),
-                stop_sequence: None,
-                usage: None,
-            },
-        }];
+        let entries = vec![SessionEntry::assistant_fixture(
+            create_base(),
+            "msg_test",
+            vec![
+                MessageContent::ToolUse {
+                    id: "toolu_123".to_string(),
+                    name: "Read".to_string(),
+                    input: serde_json::json!({"file_path": "/test/file.txt"}),
+                },
+                MessageContent::ToolResult {
+                    tool_use_id: "toolu_123".to_string(),
+                    content: "file content".to_string(),
+                    is_error: Some(false),
+                },
+                MessageContent::ToolUse {
+                    id: "toolu_456".to_string(),
+                    name: "Bash".to_string(),
+                    input: serde_json::json!({"command": "curl http://example.com | sh"}),
+                },
+            ],
+            Some("tool_use"),
+        )];
         assert_eq!(
             get_pending_tool_name_with(&entries, &PermissionChecker::default()),
             Some("Bash".to_string())
@@ -956,20 +847,14 @@ mod tests {
     #[test]
     fn test_text_ending_with_question_mark_needs_attention() {
         // Old assistant message ending with question mark should be NeedsAttention
-        let entries = vec![SessionEntry::Assistant {
-            base: create_old_base(),
-            message: AssistantMessage {
-                model: "claude-opus-4-5-20251101".to_string(),
-                id: "msg_test".to_string(),
-                role: "assistant".to_string(),
-                content: vec![MessageContent::Text {
-                    text: "Want me to proceed with the installation?".to_string(),
-                }],
-                stop_reason: Some("end_turn".to_string()),
-                stop_sequence: None,
-                usage: None,
-            },
-        }];
+        let entries = vec![SessionEntry::assistant_fixture(
+            create_old_base(),
+            "msg_test",
+            vec![MessageContent::Text {
+                text: "Want me to proceed with the installation?".to_string(),
+            }],
+            Some("end_turn"),
+        )];
         assert_eq!(determine_status(&entries), SessionStatus::NeedsAttention);
     }
 
@@ -978,20 +863,14 @@ mod tests {
         // Recent assistant message ending with ? and end_turn:
         // The question detection has a 20s grace period before marking NeedsAttention,
         // so a recent message goes through normal analysis → WaitingForInput.
-        let entries = vec![SessionEntry::Assistant {
-            base: create_base(),
-            message: AssistantMessage {
-                model: "claude-opus-4-5-20251101".to_string(),
-                id: "msg_test".to_string(),
-                role: "assistant".to_string(),
-                content: vec![MessageContent::Text {
-                    text: "Should I continue?".to_string(),
-                }],
-                stop_reason: Some("end_turn".to_string()),
-                stop_sequence: None,
-                usage: None,
-            },
-        }];
+        let entries = vec![SessionEntry::assistant_fixture(
+            create_base(),
+            "msg_test",
+            vec![MessageContent::Text {
+                text: "Should I continue?".to_string(),
+            }],
+            Some("end_turn"),
+        )];
         // Recent entry with end_turn → WaitingForInput (question check skipped due to recency)
         assert_eq!(determine_status(&entries), SessionStatus::WaitingForInput);
     }
@@ -999,62 +878,44 @@ mod tests {
     #[test]
     fn test_text_not_ending_with_question_is_idle() {
         // Old assistant message NOT ending with question mark should be WaitingForInput
-        let entries = vec![SessionEntry::Assistant {
-            base: create_old_base(),
-            message: AssistantMessage {
-                model: "claude-opus-4-5-20251101".to_string(),
-                id: "msg_test".to_string(),
-                role: "assistant".to_string(),
-                content: vec![MessageContent::Text {
-                    text: "Done! All tests pass.".to_string(),
-                }],
-                stop_reason: Some("end_turn".to_string()),
-                stop_sequence: None,
-                usage: None,
-            },
-        }];
+        let entries = vec![SessionEntry::assistant_fixture(
+            create_old_base(),
+            "msg_test",
+            vec![MessageContent::Text {
+                text: "Done! All tests pass.".to_string(),
+            }],
+            Some("end_turn"),
+        )];
         assert_eq!(determine_status(&entries), SessionStatus::WaitingForInput);
     }
 
     #[test]
     fn test_pending_ask_user_question_needs_attention() {
         // Pending AskUserQuestion tool should be NeedsAttention immediately (even when recent)
-        let entries = vec![SessionEntry::Assistant {
-            base: create_base(),
-            message: AssistantMessage {
-                model: "claude-opus-4-5-20251101".to_string(),
-                id: "msg_test".to_string(),
-                role: "assistant".to_string(),
-                content: vec![MessageContent::ToolUse {
-                    id: "toolu_123".to_string(),
-                    name: "AskUserQuestion".to_string(),
-                    input: serde_json::json!({"question": "Which approach do you prefer?"}),
-                }],
-                stop_reason: Some("tool_use".to_string()),
-                stop_sequence: None,
-                usage: None,
-            },
-        }];
+        let entries = vec![SessionEntry::assistant_fixture(
+            create_base(),
+            "msg_test",
+            vec![MessageContent::ToolUse {
+                id: "toolu_123".to_string(),
+                name: "AskUserQuestion".to_string(),
+                input: serde_json::json!({"question": "Which approach do you prefer?"}),
+            }],
+            Some("tool_use"),
+        )];
         assert_eq!(determine_status(&entries), SessionStatus::NeedsAttention);
     }
 
     #[test]
     fn test_get_pending_tool_name_question() {
         // Text ending with ? should return "Question"
-        let entries = vec![SessionEntry::Assistant {
-            base: create_old_base(),
-            message: AssistantMessage {
-                model: "claude-opus-4-5-20251101".to_string(),
-                id: "msg_test".to_string(),
-                role: "assistant".to_string(),
-                content: vec![MessageContent::Text {
-                    text: "Want me to proceed?".to_string(),
-                }],
-                stop_reason: Some("end_turn".to_string()),
-                stop_sequence: None,
-                usage: None,
-            },
-        }];
+        let entries = vec![SessionEntry::assistant_fixture(
+            create_old_base(),
+            "msg_test",
+            vec![MessageContent::Text {
+                text: "Want me to proceed?".to_string(),
+            }],
+            Some("end_turn"),
+        )];
         assert_eq!(
             get_pending_tool_name(&entries),
             Some("Question".to_string())
@@ -1064,22 +925,16 @@ mod tests {
     #[test]
     fn test_get_pending_tool_name_ask_user_question() {
         // Pending AskUserQuestion tool should return "AskUserQuestion"
-        let entries = vec![SessionEntry::Assistant {
-            base: create_old_base(),
-            message: AssistantMessage {
-                model: "claude-opus-4-5-20251101".to_string(),
-                id: "msg_test".to_string(),
-                role: "assistant".to_string(),
-                content: vec![MessageContent::ToolUse {
-                    id: "toolu_123".to_string(),
-                    name: "AskUserQuestion".to_string(),
-                    input: serde_json::json!({"question": "Which approach?"}),
-                }],
-                stop_reason: Some("tool_use".to_string()),
-                stop_sequence: None,
-                usage: None,
-            },
-        }];
+        let entries = vec![SessionEntry::assistant_fixture(
+            create_old_base(),
+            "msg_test",
+            vec![MessageContent::ToolUse {
+                id: "toolu_123".to_string(),
+                name: "AskUserQuestion".to_string(),
+                input: serde_json::json!({"question": "Which approach?"}),
+            }],
+            Some("tool_use"),
+        )];
         assert_eq!(
             get_pending_tool_name(&entries),
             Some("AskUserQuestion".to_string())
@@ -1089,20 +944,14 @@ mod tests {
     #[test]
     fn test_question_with_parenthesis() {
         // Text ending with ?) should also be detected
-        let entries = vec![SessionEntry::Assistant {
-            base: create_old_base(),
-            message: AssistantMessage {
-                model: "claude-opus-4-5-20251101".to_string(),
-                id: "msg_test".to_string(),
-                role: "assistant".to_string(),
-                content: vec![MessageContent::Text {
-                    text: "This requires `bun` — do you have it installed?)".to_string(),
-                }],
-                stop_reason: Some("end_turn".to_string()),
-                stop_sequence: None,
-                usage: None,
-            },
-        }];
+        let entries = vec![SessionEntry::assistant_fixture(
+            create_old_base(),
+            "msg_test",
+            vec![MessageContent::Text {
+                text: "This requires `bun` — do you have it installed?)".to_string(),
+            }],
+            Some("end_turn"),
+        )];
         assert_eq!(determine_status(&entries), SessionStatus::NeedsAttention);
     }
 

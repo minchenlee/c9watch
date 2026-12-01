@@ -24,48 +24,19 @@ struct CodexModelPricing {
 }
 
 fn get_codex_pricing(model: &str) -> Option<CodexModelPricing> {
-    Some(match model {
-        "gpt-5.6-sol" => CodexModelPricing {
-            input: 5.0,
-            cached_input: 0.50,
-            output: 30.0,
-        },
-        "gpt-5.6-terra" => CodexModelPricing {
-            input: 2.50,
-            cached_input: 0.25,
-            output: 15.0,
-        },
-        "gpt-5.6-luna" => CodexModelPricing {
-            input: 1.0,
-            cached_input: 0.10,
-            output: 6.0,
-        },
-        "gpt-5.5" => CodexModelPricing {
-            input: 5.0,
-            cached_input: 0.50,
-            output: 30.0,
-        },
-        "gpt-5.4" => CodexModelPricing {
-            input: 2.50,
-            cached_input: 0.25,
-            output: 15.0,
-        },
-        "gpt-5.4-mini" => CodexModelPricing {
-            input: 0.75,
-            cached_input: 0.075,
-            output: 4.50,
-        },
-        "gpt-5.4-nano" => CodexModelPricing {
-            input: 0.20,
-            cached_input: 0.02,
-            output: 1.25,
-        },
-        "gpt-5.3-codex" => CodexModelPricing {
-            input: 1.75,
-            cached_input: 0.175,
-            output: 14.0,
-        },
+    let (input, cached_input, output) = match model {
+        "gpt-5.6-sol" | "gpt-5.5" => (5.0, 0.50, 30.0),
+        "gpt-5.6-terra" | "gpt-5.4" => (2.50, 0.25, 15.0),
+        "gpt-5.6-luna" => (1.0, 0.10, 6.0),
+        "gpt-5.4-mini" => (0.75, 0.075, 4.50),
+        "gpt-5.4-nano" => (0.20, 0.02, 1.25),
+        "gpt-5.3-codex" => (1.75, 0.175, 14.0),
         _ => return None,
+    };
+    Some(CodexModelPricing {
+        input,
+        cached_input,
+        output,
     })
 }
 
@@ -90,59 +61,29 @@ fn estimate_codex_cost(
 /// Map model ID strings to their pricing. Handles both dated and undated variants.
 /// Pricing sourced from Claude Code v2.1.76 binary (2026-03-15).
 fn get_pricing(model: &str, speed: &str) -> Option<ModelPricing> {
-    // Normalize: strip date suffixes like "-20250929"
-    let base = if model.starts_with("claude-sonnet") {
-        "sonnet"
+    // Match family prefixes to cover both dated and undated variants.
+    let (input, cache_write, cache_read, output) = if model.starts_with("claude-sonnet") {
+        (3.0, 3.75, 0.30, 15.0)
     } else if model.starts_with("claude-opus-4-5") || model.starts_with("claude-opus-4-6") {
-        "opus-new"
+        if speed == "fast" {
+            (30.0, 37.50, 3.00, 150.0)
+        } else {
+            (5.0, 6.25, 0.50, 25.0)
+        }
     } else if model.starts_with("claude-opus") {
-        "opus-legacy"
+        (15.0, 18.75, 1.50, 75.0)
     } else if model.starts_with("claude-haiku-4-5") {
-        "haiku-new"
+        (1.0, 1.25, 0.10, 5.0)
     } else if model.starts_with("claude-haiku") {
-        "haiku-legacy"
+        (0.80, 1.0, 0.08, 4.0)
     } else {
         return None;
     };
-
-    Some(match base {
-        "sonnet" => ModelPricing {
-            input: 3.0,
-            cache_write: 3.75,
-            cache_read: 0.30,
-            output: 15.0,
-        },
-        "opus-new" if speed == "fast" => ModelPricing {
-            input: 30.0,
-            cache_write: 37.50,
-            cache_read: 3.00,
-            output: 150.0,
-        },
-        "opus-new" => ModelPricing {
-            input: 5.0,
-            cache_write: 6.25,
-            cache_read: 0.50,
-            output: 25.0,
-        },
-        "opus-legacy" => ModelPricing {
-            input: 15.0,
-            cache_write: 18.75,
-            cache_read: 1.50,
-            output: 75.0,
-        },
-        "haiku-new" => ModelPricing {
-            input: 1.0,
-            cache_write: 1.25,
-            cache_read: 0.10,
-            output: 5.0,
-        },
-        "haiku-legacy" => ModelPricing {
-            input: 0.80,
-            cache_write: 1.0,
-            cache_read: 0.08,
-            output: 4.0,
-        },
-        _ => return None,
+    Some(ModelPricing {
+        input,
+        cache_write,
+        cache_read,
+        output,
     })
 }
 
