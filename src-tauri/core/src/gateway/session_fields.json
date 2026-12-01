@@ -1,0 +1,540 @@
+{
+  "$defs": {
+    "AgentKind": {
+      "enum": [
+        "root",
+        "subagent",
+        "internal"
+      ],
+      "type": "string",
+      "x-open-enum": true
+    },
+    "NotificationEvent": {
+      "properties": {
+        "body": {
+          "type": "string",
+          "x-sensitivity": "conversation"
+        },
+        "id": {
+          "type": "string",
+          "x-sensitivity": "public"
+        },
+        "name": {
+          "type": "string",
+          "x-sensitivity": "conversation"
+        },
+        "pendingTool": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-sensitivity": "metadata"
+        },
+        "pid": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer",
+          "x-sensitivity": "public"
+        },
+        "provider": {
+          "$ref": "#/$defs/SessionProvider",
+          "x-sensitivity": "public"
+        },
+        "redactedTitle": {
+          "type": "string",
+          "x-sensitivity": "metadata"
+        },
+        "sessionKey": {
+          "type": "string",
+          "x-sensitivity": "public"
+        },
+        "status": {
+          "enum": [
+            "needs_attention",
+            "waiting_for_input"
+          ],
+          "type": "string",
+          "x-open-enum": true,
+          "x-sensitivity": "public"
+        },
+        "title": {
+          "type": "string",
+          "x-sensitivity": "conversation"
+        }
+      },
+      "required": [
+        "id",
+        "sessionKey",
+        "status",
+        "name",
+        "pendingTool",
+        "title",
+        "redactedTitle",
+        "body",
+        "pid",
+        "provider"
+      ],
+      "type": "object"
+    },
+    "OpenTarget": {
+      "enum": [
+        "terminal",
+        "project",
+        "application"
+      ],
+      "type": "string",
+      "x-open-enum": true
+    },
+    "SessionKind": {
+      "enum": [
+        "interactive",
+        "background",
+        "unknown"
+      ],
+      "type": "string",
+      "x-open-enum": true
+    },
+    "SessionProvider": {
+      "enum": [
+        "claudeCode",
+        "codex",
+        "cursor",
+        "pi",
+        "opencode"
+      ],
+      "type": "string",
+      "x-open-enum": true
+    },
+    "SessionStatus": {
+      "oneOf": [
+        {
+          "const": "Working",
+          "type": "string"
+        },
+        {
+          "const": "NeedsAttention",
+          "type": "string"
+        },
+        {
+          "const": "WaitingForInput",
+          "type": "string"
+        },
+        {
+          "const": "Connecting",
+          "type": "string"
+        }
+      ],
+      "x-open-enum": true
+    },
+    "SessionSurface": {
+      "enum": [
+        "claudeCode",
+        "app",
+        "cli",
+        "exec",
+        "integration",
+        "cursor",
+        "unknown"
+      ],
+      "type": "string",
+      "x-open-enum": true
+    },
+    "SessionView": {
+      "properties": {
+        "agentKind": {
+          "$ref": "#/$defs/AgentKind",
+          "x-sensitivity": "public"
+        },
+        "agentNickname": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-sensitivity": "conversation"
+        },
+        "agentPath": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-sensitivity": "metadata"
+        },
+        "agentRole": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-sensitivity": "metadata"
+        },
+        "aiTitle": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-sensitivity": "conversation"
+        },
+        "canOpen": {
+          "type": "boolean",
+          "x-sensitivity": "public"
+        },
+        "canRename": {
+          "type": "boolean",
+          "x-sensitivity": "public"
+        },
+        "canStop": {
+          "type": "boolean",
+          "x-sensitivity": "public"
+        },
+        "codexTitle": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-sensitivity": "conversation"
+        },
+        "cursorTitle": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-sensitivity": "conversation"
+        },
+        "customTitle": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-sensitivity": "conversation"
+        },
+        "entrypoint": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-sensitivity": "public"
+        },
+        "firstPrompt": {
+          "type": "string",
+          "x-sensitivity": "conversation"
+        },
+        "gitBranch": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-sensitivity": "metadata"
+        },
+        "id": {
+          "type": "string",
+          "x-sensitivity": "public"
+        },
+        "internalKind": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-sensitivity": "public"
+        },
+        "kind": {
+          "$ref": "#/$defs/SessionKind",
+          "x-sensitivity": "public"
+        },
+        "lastAssistantMessage": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-sensitivity": "conversation"
+        },
+        "latestMessage": {
+          "type": "string",
+          "x-sensitivity": "conversation"
+        },
+        "messageCount": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer",
+          "x-sensitivity": "public"
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-sensitivity": "metadata"
+        },
+        "modified": {
+          "type": "string",
+          "x-sensitivity": "public"
+        },
+        "officialName": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-sensitivity": "conversation"
+        },
+        "openTarget": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OpenTarget"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "x-sensitivity": "public"
+        },
+        "parentThreadId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-sensitivity": "public"
+        },
+        "pendingToolInput": {
+          "x-sensitivity": "conversation"
+        },
+        "pendingToolName": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-sensitivity": "metadata"
+        },
+        "pid": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer",
+          "x-sensitivity": "public"
+        },
+        "projectPath": {
+          "type": "string",
+          "x-sensitivity": "metadata"
+        },
+        "provider": {
+          "$ref": "#/$defs/SessionProvider",
+          "x-sensitivity": "public"
+        },
+        "reasoningEffort": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-sensitivity": "metadata"
+        },
+        "rootSessionId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-sensitivity": "public"
+        },
+        "sessionKey": {
+          "type": "string",
+          "x-sensitivity": "public"
+        },
+        "sessionName": {
+          "type": "string",
+          "x-sensitivity": "conversation"
+        },
+        "sourceHealth": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SourceHealth"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "x-sensitivity": "public"
+        },
+        "startedAtMs": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "x-sensitivity": "public"
+        },
+        "status": {
+          "$ref": "#/$defs/SessionStatus",
+          "x-sensitivity": "public"
+        },
+        "summary": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-sensitivity": "conversation"
+        },
+        "surface": {
+          "$ref": "#/$defs/SessionSurface",
+          "x-sensitivity": "public"
+        },
+        "teammate": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TeammateLink"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "x-sensitivity": "metadata"
+        },
+        "turnStartedAtMs": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "x-sensitivity": "public"
+        },
+        "waitingFor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WaitingFor"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "x-sensitivity": "metadata"
+        },
+        "workerOf": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-sensitivity": "metadata"
+        }
+      },
+      "required": [
+        "id",
+        "sessionKey",
+        "pid",
+        "sessionName",
+        "customTitle",
+        "projectPath",
+        "gitBranch",
+        "firstPrompt",
+        "summary",
+        "messageCount",
+        "modified",
+        "status",
+        "latestMessage",
+        "pendingToolName",
+        "provider",
+        "surface",
+        "kind",
+        "agentKind",
+        "canOpen",
+        "canStop",
+        "canRename"
+      ],
+      "type": "object"
+    },
+    "SourceHealth": {
+      "enum": [
+        "fresh",
+        "stale",
+        "partial",
+        "unavailable",
+        "unknown"
+      ],
+      "type": "string",
+      "x-open-enum": true
+    },
+    "TeammateLink": {
+      "properties": {
+        "agentName": {
+          "type": "string",
+          "x-sensitivity": "conversation"
+        },
+        "agentType": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-sensitivity": "metadata"
+        },
+        "leadSessionId": {
+          "type": "string",
+          "x-sensitivity": "public"
+        },
+        "teamName": {
+          "type": "string",
+          "x-sensitivity": "conversation"
+        }
+      },
+      "required": [
+        "agentName",
+        "teamName",
+        "leadSessionId"
+      ],
+      "type": "object"
+    },
+    "WaitingFor": {
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "const": "approval",
+              "type": "string",
+              "x-sensitivity": "public"
+            },
+            "tool": {
+              "type": "string",
+              "x-sensitivity": "metadata"
+            }
+          },
+          "required": [
+            "kind",
+            "tool"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "question",
+              "type": "string",
+              "x-sensitivity": "public"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "attention",
+              "type": "string",
+              "x-sensitivity": "public"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "input",
+              "type": "string",
+              "x-sensitivity": "public"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    }
+  }
+}

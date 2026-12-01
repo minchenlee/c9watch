@@ -119,55 +119,23 @@ test('stop_session is invoked with a session key, not a bare pid', () => {
   assert.match(libRs, /async fn stop_session\([^)]*session_key: String/);
 });
 
-const c9pSchema = JSON.parse(readFileSync(join(root, 'docs/api/c9p-1.json'), 'utf8'));
+const fields = JSON.parse(readFileSync(join(root, 'src-tauri/core/src/gateway/session_fields.json'), 'utf8'));
 
-test('every c9p/1 $ref resolves', () => {
-  const refs = matches(JSON.stringify(c9pSchema), /"\$ref":"#\/\$defs\/([A-Za-z0-9]+)"/g);
+test('every field-class $ref resolves', () => {
+  const refs = matches(JSON.stringify(fields), /"\$ref":"#\/\$defs\/([A-Za-z0-9]+)"/g);
   assert.ok(refs.size > 0);
-  for (const name of refs) assert.ok(name in c9pSchema.$defs, `dangling $ref ${name}`);
-  for (const part of ['request', 'response', 'event']) assert.ok(c9pSchema.frames[part], part);
+  for (const name of refs) assert.ok(name in fields.$defs, `dangling $ref ${name}`);
 });
 
-test('every c9p/1 result and event field has an x-sensitivity class', () => {
-  const roots = [];
-  for (const m of Object.values(c9pSchema.methods))
-    for (const [part, s] of Object.entries(m)) if (part !== 'params' && !part.startsWith('x-')) roots.push(s);
-  for (const t of Object.values(c9pSchema.topics ?? {})) roots.push(t.data);
-  for (const [k, s] of Object.entries(c9pSchema.frames)) if (k !== 'request') roots.push(s);
-  const written = new Set();
-  const walk = (n) => {
-    if (!n || typeof n !== 'object') return;
-    if (Array.isArray(n)) return n.forEach(walk);
-    const name = n.$ref?.replace('#/$defs/', '');
-    if (name && !written.has(name)) {
-      written.add(name);
-      walk(c9pSchema.$defs[name]);
-    }
-    Object.values(n).forEach(walk);
-  };
-  roots.forEach(walk);
-  assert.ok(written.has('SessionView'));
+test('every session and notification field has an x-sensitivity class', () => {
+  assert.ok(fields.$defs.SessionView && fields.$defs.NotificationEvent);
   const classes = new Set(['public', 'metadata', 'conversation']);
   const missing = [];
-  for (const name of written) {
-    const def = c9pSchema.$defs[name];
+  for (const [name, def] of Object.entries(fields.$defs)) {
     const maps = [def.properties, ...[...(def.oneOf ?? []), ...(def.anyOf ?? [])].map((v) => v.properties)];
     for (const props of maps.filter(Boolean))
       for (const [field, s] of Object.entries(props))
         if (!classes.has(s?.['x-sensitivity'])) missing.push(`${name}.${field}`);
   }
-  assert.deepEqual(missing, [], 'fields without x-sensitivity (class them in engine/sensitivity.rs)');
-  for (const [topic, t] of Object.entries(c9pSchema.topics ?? {}))
-    assert.ok(['preview', 'internal', 'deprecated'].includes(t['x-stability']), topic);
-});
-
-// The runtime's sole authority table is exported for every served name.
-test('every c9p method and topic declares x-authz', () => {
-  for (const section of ['methods', 'topics']) {
-    for (const [name, entry] of Object.entries(c9pSchema[section])) {
-      const rule = entry['x-authz'];
-      assert.ok(rule && rule.resource && rule.verb, `${section}.${name}: missing x-authz`);
-      assert.ok(Array.isArray(rule.principals) && Array.isArray(rule.admission), name);
-    }
-  }
+  assert.deepEqual(missing, [], 'fields without x-sensitivity');
 });

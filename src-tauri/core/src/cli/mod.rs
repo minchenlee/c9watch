@@ -17,14 +17,9 @@ pub enum CostSortDir {
     Desc,
 }
 
-mod api_schema;
 mod cost;
 mod session_json;
 mod session_ref;
-// Engine commands talk to the engine over a unix socket. `api schema`
-// also works offline without the engine feature. `task`
-// holds the calls of the separate `c9watch-agent` binary (C1a-21).
-
 use cost::cmd_cost;
 use session_json::{
     compact_session, enrich_history_entry, enrich_search_hit, full_session,
@@ -37,8 +32,7 @@ pub mod watch;
 /// First arguments that make the app binary run the CLI instead of the GUI.
 ///
 /// Every subcommand must be listed, or the desktop binary launches the GUI
-/// for it (v0.8.1 shipped that bug for `cost`). Engine command
-/// names are listed only in engine builds, except the offline `api schema`.
+/// for it (v0.8.1 shipped that bug for `cost`).
 pub const CLI_COMMANDS: &[&str] = &[
     "list",
     "status",
@@ -50,22 +44,20 @@ pub const CLI_COMMANDS: &[&str] = &[
     "watch",
     "wait",
     "tasks",
-    "api",
-    "spawn",
-    "send",
-    "mail",
     "cost",
     "usage-bridge",
     "hooks",
     "help",
 ];
 
-/// Engine command names in builds without the engine, `task`, which moved
-/// to `c9watch-agent` (C1a-21), and the removed PM orchestration commands.
-/// They stay out of `CLI_COMMANDS`, but `is_cli_invocation` still routes
-/// them to Clap, so the user gets an unknown-command error instead of the
-/// GUI.
+/// Names of the removed engine and PM orchestration commands. They stay out
+/// of `CLI_COMMANDS`, but `is_cli_invocation` still routes them to Clap, so
+/// the user gets an unknown-command error instead of the GUI.
 pub const RESERVED_ENGINE_COMMANDS: &[&str] = &[
+    "api",
+    "spawn",
+    "send",
+    "mail",
     "task",
     "engine",
     "export",
@@ -121,17 +113,6 @@ impl DetectArgs {
         session::ProviderFilter::only(self.providers.iter().copied())
     }
 }
-
-/// `spawn --mode` (C1a-38). An engine build adds the flag; in other builds
-/// this holds nothing.
-#[derive(clap::Args, Debug, Clone, Default)]
-pub struct SpawnModeArgs {}
-
-/// `wait --event turn_ended --agent X` (C1a-37). An engine build adds the
-/// flags; in other builds it holds nothing, so the release CLI is
-/// unchanged.
-#[derive(clap::Args, Debug, Clone, Default)]
-pub struct WaitEventArgs {}
 
 #[derive(Subcommand)]
 pub enum Commands {
@@ -284,27 +265,12 @@ pub enum Commands {
 
         #[command(flatten)]
         detect: DetectArgs,
-
-        #[command(flatten)]
-        event: WaitEventArgs,
     },
 
     /// Show tasks/todos for a session
     Tasks {
         /// Session key (`provider:id`), session ID, or unique prefix
         session_id: String,
-    },
-
-    /// Export the embedded schema, or send a raw c9p/1 request (engine build)
-    Api {
-        /// Method name, e.g. `hello`
-        method: String,
-        /// Params as one JSON value
-        #[arg(default_value = "{}")]
-        params: String,
-        /// Omit private methods, topics, fields and types (schema only)
-        #[arg(long = "public")]
-        public_only: bool,
     },
 
     /// Query session cost data
@@ -393,32 +359,12 @@ pub fn run(cli: Cli) {
             timeout,
             interval,
             detect,
-            event,
-        } => match wait_command(session_id, until, timeout, interval, &detect, &event) {
+        } => match cmd_wait(&session_id, until, timeout, interval, &detect) {
             Ok(0) => Ok(()),
             Ok(code) => process::exit(code),
             Err(e) => Err(e),
         },
         Commands::Tasks { session_id } => cmd_tasks(&session_id, cli.pretty),
-        Commands::Api {
-            method,
-            params,
-            public_only,
-        } => (|| {
-            if method == "schema" {
-                if params != "{}" {
-                    return Err("api schema takes no params".into());
-                }
-                api_schema::print(public_only)
-            } else {
-                if public_only {
-                    return Err("--public is only valid for api schema".into());
-                }
-                {
-                    Err("Raw API calls need an engine build; api schema works offline".into())
-                }
-            }
-        })(),
         Commands::Cost {
             daily,
             weekly,
@@ -812,28 +758,12 @@ fn cmd_watch(
     }
 }
 
-/// One read of the live sessions for `wait` (and the engine's `watch`):
+/// One read of the live sessions for `wait`:
 /// the snapshots and the payloads their event lines take.
 pub(crate) enum Poll<L> {
     Live(Vec<watch::Snapshot>, L),
     /// This read failed; a later one may work.
     Missed,
-    /// No read will work again.
-    #[allow(dead_code)]
-    Failed(String),
-}
-
-/// `c9watch wait` as parsed: the session form, or in an engine build
-/// `--event turn_ended --agent X` (C1a-37).
-fn wait_command(
-    session_id: String,
-    until: watch::Until,
-    timeout_secs: Option<u64>,
-    interval_secs: u64,
-    detect: &DetectArgs,
-    _event: &WaitEventArgs,
-) -> Result<i32, String> {
-    cmd_wait(&session_id, until, timeout_secs, interval_secs, detect)
 }
 
 /// `c9watch wait`: returns the process exit code (see `watch::EXIT_*`).
@@ -868,7 +798,7 @@ fn cmd_wait(
     })
 }
 
-/// The `wait` loop over `polls`, from in-process detection or the engine.
+/// The `wait` loop over `polls`.
 /// `line` makes the event line printed when the condition is met.
 fn wait_loop<L>(
     reference: &str,
@@ -904,7 +834,6 @@ fn wait_loop<L>(
                 return Err("Failed to read the live sessions".to_string())
             }
             Poll::Missed => continue,
-            Poll::Failed(e) => return Err(e),
         };
         let target = match &key {
             Some(target) => target.clone(),
@@ -974,15 +903,6 @@ mod dispatch_tests {
                 "`c9watch {name}` would launch the GUI: add it to CLI_COMMANDS"
             );
         }
-    }
-
-    #[test]
-    fn offline_schema_routes_to_cli_in_every_build() {
-        assert!(is_cli_invocation("api"));
-        let cli = Cli::try_parse_from(["c9watch", "api", "schema", "--public"]).unwrap();
-        assert!(
-            matches!(cli.command, Commands::Api { method, public_only: true, .. } if method == "schema")
-        );
     }
 
     #[test]
@@ -1117,37 +1037,10 @@ mod dispatch_tests {
         }
     }
 
-    /// `wait --event turn_ended --agent X` exists only in engine builds
-    /// (C1a-37), and replaces the session form instead of adding to it.
-    #[test]
-    fn wait_event_is_an_engine_build_form() {
-        let event = ["c9watch", "wait", "--event", "turn_ended", "--agent", "w"];
-        let parsed = Cli::try_parse_from(event);
-        assert!(parsed.is_err(), "wait --event parsed in a release CLI");
-    }
-
-    /// `--direct` exists only in engine builds, on the five detection
-    /// commands (C1a-36); a release CLI rejects it.
-    #[test]
-    fn direct_is_an_engine_build_flag() {
-        let with_direct: [&[&str]; 5] = [
-            &["c9watch", "list", "--direct"],
-            &["c9watch", "status", "--direct"],
-            &["c9watch", "self", "--direct"],
-            &["c9watch", "watch", "--direct"],
-            &["c9watch", "wait", "abc", "--until", "done", "--direct"],
-        ];
-        for args in with_direct {
-            let parsed = Cli::try_parse_from(args);
-            assert!(parsed.is_err(), "{args:?} parsed in a release CLI");
-        }
-        assert!(Cli::try_parse_from(["c9watch", "view", "abc", "--direct"]).is_err());
-    }
-
     /// A release CLI (`--features cli`) has no engine commands (v3.1 M-a).
     #[test]
     fn cli_build_has_no_engine_commands() {
-        for name in ["engine", "export", "task", "integration"] {
+        for name in ["engine", "export", "task", "integration", "api", "spawn"] {
             assert!(
                 !CLI_COMMANDS.contains(&name),
                 "{name} in a non-engine build"

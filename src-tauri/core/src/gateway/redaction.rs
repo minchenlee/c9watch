@@ -1,5 +1,6 @@
 //! Schema-driven egress projection. Unknown fields and opaque objects have
-//! no output authority, even at the conversation ceiling.
+//! no output authority, even at the conversation ceiling. `session_fields.json`
+//! classes each field of a session card and of a notification.
 use serde_json::{Map, Value};
 use std::sync::OnceLock;
 
@@ -22,11 +23,7 @@ impl Sensitivity {
 pub fn schema() -> &'static Value {
     static SCHEMA: OnceLock<Value> = OnceLock::new();
     SCHEMA.get_or_init(|| {
-        serde_json::from_str(include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../docs/api/c9p-1.json"
-        )))
-        .expect("embedded schema contract")
+        serde_json::from_str(include_str!("session_fields.json")).expect("embedded field classes")
     })
 }
 fn resolve<'a>(schema: &'a Value, root: &'a Value) -> &'a Value {
