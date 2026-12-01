@@ -3,8 +3,8 @@
 #![cfg_attr(target_os = "macos", allow(clippy::unused_unit))]
 
 // ── Core (the c9watch-core crate, no tauri; D32) ─────────────────────
-// Re-exported under the old paths, so `crate::session::...` and
-// `c9watch_lib::engine::...` keep working in the GUI shell and its tests.
+// Re-exported under the old paths, so `crate::session::...` keeps working
+// in the GUI shell and its tests.
 pub use c9watch_core::{actions, claude_hooks, claude_path, claude_usage, debug_log, log_line};
 pub use c9watch_core::{session, write_native_custom_title};
 
@@ -13,9 +13,6 @@ pub use c9watch_core::gateway;
 
 #[cfg(feature = "cli")]
 pub use c9watch_core::cli;
-
-#[cfg(all(unix, feature = "gui"))]
-pub use c9watch_core::engine_proto;
 
 #[cfg(all(target_os = "macos", not(mobile), feature = "gui"))]
 mod macos_widget;
@@ -37,12 +34,6 @@ pub use session::subscription_usage;
 pub mod web_server;
 #[cfg(all(not(mobile), feature = "gui"))]
 pub mod ws_auth;
-
-#[cfg(all(unix, not(mobile), feature = "gui"))]
-pub mod bridge;
-
-#[cfg(all(unix, not(mobile), feature = "gui"))]
-pub mod gateway_control;
 
 #[cfg(feature = "gui")]
 use actions::open_session as open_session_action;
@@ -622,18 +613,8 @@ fn server_info(server: &web_server::WsServer) -> ServerInfo {
 #[cfg(all(not(mobile), feature = "gui"))]
 #[tauri::command]
 async fn get_server_info(
-    app: AppHandle,
     server: tauri::State<'_, Arc<web_server::WsServer>>,
 ) -> Result<ServerInfo, String> {
-    #[cfg(unix)]
-    if let Some(core) = gateway_control::core_bridge(&app) {
-        let value = tauri::async_runtime::spawn_blocking(move || {
-            core.gateway_call("gateway.info", serde_json::json!({}))
-        })
-        .await
-        .map_err(|e| e.to_string())??;
-        return serde_json::from_value(value).map_err(|e| e.to_string());
-    }
     Ok(server_info(&server))
 }
 
@@ -646,25 +627,6 @@ async fn create_pairing_code(
     server: tauri::State<'_, Arc<web_server::WsServer>>,
 ) -> Result<web_server::PairingCode, String> {
     let _guard = server.confirmation.lock().await;
-    #[cfg(unix)]
-    if let Some(core) = gateway_control::core_bridge(&app) {
-        let server = server.inner().clone();
-        return tauri::async_runtime::spawn_blocking(move || {
-            use sha2::Digest;
-            let pairing = server.create_pairing_code()?;
-            let code_hash: String = sha2::Sha256::digest(pairing.code.as_bytes())
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect();
-            core.gateway_write(&app, "gateway.pair.register", serde_json::json!({
-                "codeHash": code_hash, "expiresAt": pairing.expires_at,
-                "scopes": ["session:read", "cost:read", "annotation:read"], "ceiling": "metadata",
-            }), &serde_json::Value::Null)?;
-            Ok(pairing)
-        })
-        .await
-        .map_err(|e| e.to_string())?;
-    }
     let remote = server.remote();
     let mut scopes = vec![
         "session:read",
@@ -687,36 +649,16 @@ async fn create_pairing_code(
 #[cfg(all(not(mobile), feature = "gui"))]
 #[tauri::command]
 async fn forget_paired_clients(
-    app: AppHandle,
     server: tauri::State<'_, Arc<web_server::WsServer>>,
 ) -> Result<(), String> {
-    #[cfg(unix)]
-    if let Some(core) = gateway_control::core_bridge(&app) {
-        return tauri::async_runtime::spawn_blocking(move || {
-            core.gateway_call("gateway.clients.revoke", serde_json::json!({}))
-                .map(|_| ())
-        })
-        .await
-        .map_err(|e| e.to_string())?;
-    }
     server.forget_paired_clients()
 }
 
 #[cfg(all(not(mobile), feature = "gui"))]
 #[tauri::command]
 async fn get_remote_access(
-    app: AppHandle,
     server: tauri::State<'_, Arc<web_server::WsServer>>,
 ) -> Result<remote_access::RemoteAccess, String> {
-    #[cfg(unix)]
-    if let Some(core) = gateway_control::core_bridge(&app) {
-        let value = tauri::async_runtime::spawn_blocking(move || {
-            core.gateway_call("gateway.policy.get", serde_json::json!({}))
-        })
-        .await
-        .map_err(|e| e.to_string())??;
-        return serde_json::from_value(value).map_err(|e| e.to_string());
-    }
     Ok(server.remote())
 }
 
@@ -732,21 +674,6 @@ async fn set_remote_access(
     let _guard = server.confirmation.lock().await;
     remote.extra_allowed_hosts = remote_access::normalize_hosts(&remote.extra_allowed_hosts)?;
     remote.allowed_origins = remote_access::normalize_origins(&remote.allowed_origins)?;
-    #[cfg(unix)]
-    if let Some(core) = gateway_control::core_bridge(&app) {
-        return tauri::async_runtime::spawn_blocking(move || {
-            let mut policy = core.gateway_call("gateway.policy.get", serde_json::json!({}))?;
-            let previous = policy.clone();
-            // Preserve core-only fields that Classic does not expose.
-            for (key, value) in serde_json::to_value(&remote).unwrap().as_object().unwrap() {
-                policy[key] = value.clone();
-            }
-            let updated = core.gateway_write(&app, "gateway.policy.set", policy, &previous)?;
-            serde_json::from_value(updated).map_err(|e| e.to_string())
-        })
-        .await
-        .map_err(|e| e.to_string())?;
-    }
     let old = serde_json::to_value(server.remote()).map_err(|e| e.to_string())?;
     let next = serde_json::to_value(&remote).map_err(|e| e.to_string())?;
     gateway::consent::confirm(&old, &next, |message| native_dialog(app, message)).await?;
@@ -756,33 +683,7 @@ async fn set_remote_access(
 #[cfg(all(not(mobile), feature = "gui"))]
 #[tauri::command]
 async fn get_debug_logs() -> Result<Vec<debug_log::LogEntry>, String> {
-    let mut logs = debug_log::get_logs();
-    #[cfg(unix)]
-    if let Ok(home) = engine_proto::home::engine_home() {
-        use std::io::{Read, Seek, SeekFrom};
-        if let Ok(mut file) = std::fs::File::open(engine_proto::spawn::log_path(&home)) {
-            let len = file.metadata().map_or(0, |m| m.len());
-            let _ = file.seek(SeekFrom::Start(len.saturating_sub(64 * 1024)));
-            let mut tail = String::new();
-            let _ = file.take(64 * 1024).read_to_string(&mut tail);
-            // Engine's log is plain text; the UI's LogEntry structure is kept.
-            for line in tail
-                .lines()
-                .rev()
-                .take(200)
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-            {
-                logs.push(debug_log::LogEntry {
-                    timestamp: chrono::Local::now().format("%H:%M:%S").to_string(),
-                    level: debug_log::LogLevel::Info,
-                    message: format!("[core] {line}"),
-                });
-            }
-        }
-    }
-    Ok(logs)
+    Ok(debug_log::get_logs())
 }
 
 /// `"dev"` or `"prod"`. A dev channel GUI skips the update check on launch,
@@ -859,17 +760,13 @@ pub fn run() {
             let remote = remote_access::load(&remote_path);
             let ws_server = Arc::new(web_server::WsServer::new(ws_state, port, remote_path));
             app.manage(ws_server.clone());
-            #[cfg(unix)]
-            {
-                *ws_server.state().remote.write().unwrap() = remote;
-                let bridge = Arc::new(bridge::Bridge::default());
-                app.manage(bridge.clone());
-                *ws_server.state().core.write().unwrap() = Some(bridge.clone());
-                bridge::start(app.handle().clone(), bridge, ws_server.clone());
-            }
-            #[cfg(not(unix))]
+            // Publish the policy before the first command can read it; the
+            // listeners bind off the setup thread.
+            *ws_server.state().remote.write().unwrap() = remote.clone();
             tauri::async_runtime::spawn(async move {
-                if let Err(e) = ws_server.apply(remote).await { debug_log::log_error(&e); }
+                if let Err(e) = ws_server.apply(remote).await {
+                    debug_log::log_error(&format!("[ws-server] {e}"));
+                }
             });
             app.manage(polling::LatestDiagnostics::default());
 
@@ -898,8 +795,6 @@ pub fn run() {
                         let _ = main_win_clone.hide();
                     }
                     tauri::WindowEvent::Focused(true) => {
-                        #[cfg(unix)]
-                        if bridge::core_active(main_win_clone.app_handle()) { return; }
                         if let Ok(mut state) = detector_for_focus.lock() { state.recheck_and_maybe_swap(); }
                     }
                     _ => {}
@@ -1067,10 +962,7 @@ pub fn run() {
             get_remote_access,
             set_remote_access,
             get_debug_logs,
-            get_build_channel,
-            bridge::c9p_request,
-            bridge::c9p_subscribe,
-            bridge::c9p_unsubscribe
+            get_build_channel
         ]);
 
     // Mobile: minimal shell (all communication via WebSocket from the frontend)

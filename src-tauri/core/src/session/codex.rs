@@ -2052,13 +2052,6 @@ fn rollback_messages(messages: &mut Vec<CodexMessage>, turns: usize) {
     }
 }
 
-pub fn find_codex_conversation(
-    thread_id: &str,
-    include_tools: bool,
-) -> Result<Vec<CodexMessage>, String> {
-    find_codex_conversation_with_progress(thread_id, include_tools, &mut |_, _| {})
-}
-
 pub fn find_codex_conversation_with_progress(
     thread_id: &str,
     include_tools: bool,

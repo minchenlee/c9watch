@@ -38,15 +38,6 @@ pub struct GatewaySettings {
     pub enabled: bool,
 }
 
-/// Per-user Linux default; macOS keeps the existing mobile port.
-pub fn default_port(uid: u32) -> u16 {
-    if cfg!(target_os = "linux") {
-        (20_000 + uid % 10_000) as u16
-    } else {
-        super::limits::WS_PORT
-    }
-}
-
 pub fn normalize_origins(origins: &[String]) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     for origin in origins {

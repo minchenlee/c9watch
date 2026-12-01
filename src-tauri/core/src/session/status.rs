@@ -27,19 +27,6 @@ pub enum SessionStatus {
     Connecting,
 }
 
-impl SessionStatus {
-    /// The snake_case name the engine stores in `agents.status` and sends on
-    /// c9p/1.
-    pub fn wire_name(&self) -> &'static str {
-        match self {
-            SessionStatus::Working => "working",
-            SessionStatus::NeedsAttention => "needs_attention",
-            SessionStatus::WaitingForInput => "waiting_for_input",
-            SessionStatus::Connecting => "connecting",
-        }
-    }
-}
-
 /// Analyzes session entries to determine the current status
 ///
 /// # Arguments
@@ -979,18 +966,6 @@ mod tests {
         let entries = vec![pending_tool("Agent", create_old_base())];
         assert_eq!(determine_status(&entries), SessionStatus::Working);
         assert_eq!(get_pending_tool_name(&entries), None);
-    }
-
-    #[test]
-    fn test_assume_approved_checker_never_infers_a_prompt() {
-        let entries = vec![pending_tool("Bash", create_old_base())];
-        let checker = PermissionChecker::assume_approved();
-        assert_eq!(
-            determine_status_with(&entries, &checker),
-            SessionStatus::Working
-        );
-        assert_eq!(get_pending_tool_name_with(&entries, &checker), None);
-        assert_eq!(get_pending_tool_input_with(&entries, &checker), None);
     }
 
     fn assistant_with(content: Vec<MessageContent>) -> SessionEntry {

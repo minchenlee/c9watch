@@ -5,7 +5,7 @@ This suite proves that Classic stays pixel-identical. It is the M-c0 gate of the
 ## What it does
 
 - Playwright renders the built Svelte frontend in WebKit. It runs headless only.
-- No Tauri runs. `@tauri-apps/api/mocks` answers `c9p_request` / `c9p_subscribe` and the GUI-local platform commands. Session fixtures enter as c9p `SessionView` results through the real shared data layer.
+- No Tauri runs. `@tauri-apps/api/mocks` answers the app's Tauri commands. Session fixtures enter through the real shared data layer.
 - The answers come from recorded fixtures in `classic/fixtures/index.ts`. Demo mode uses the fixture transport in `src/lib/data/demo.ts`.
 - The page clock is fixed at 2026-03-10 15:30 UTC. It stays paused, so app timers do not fire.
 - CSS animations and transitions are off. A test-only init script adds this style. App code is unchanged.

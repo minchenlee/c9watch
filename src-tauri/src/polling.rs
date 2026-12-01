@@ -125,16 +125,6 @@ impl ClaudeRetention {
     }
 }
 
-/// Drop a stale mark the fallback poller left before the core took over. The
-/// poller counts failures again from zero, so a page that reads the cached
-/// diagnostics right after the handback must not see the old mark.
-fn clear_cached_stale_mark(latest: &LatestDiagnostics) {
-    if let Ok(mut cached) = latest.0.lock() {
-        cached.sessions_stale = false;
-        cached.stale_providers.clear();
-    }
-}
-
 /// Store `diagnostics` for late listeners and emit `diagnostic-update`.
 fn publish_diagnostics(app_handle: &AppHandle, diagnostics: &crate::session::DetectionDiagnostics) {
     if let Some(latest) = app_handle.try_state::<LatestDiagnostics>() {
@@ -190,34 +180,7 @@ pub fn start_polling(
         // Keeps the Claude cards while only Claude detection fails.
         let mut claude_retention = ClaudeRetention::default();
 
-        // Dev channel only: compare each poll with the engine (C1a-17).
-        #[cfg(all(unix, c9_channel_dev))]
-        let mut shadow = crate::engine_proto::shadow::ShadowDiff::for_gui();
-
-        let mut was_core = false;
         loop {
-            #[cfg(unix)]
-            if crate::bridge::core_active(&app_handle) {
-                was_core = true;
-                thread::sleep(Duration::from_millis(250));
-                continue;
-            }
-            if was_core {
-                // Do not replay the core's already-delivered transitions.
-                is_first_cycle = true;
-                previous_status.clear();
-                last_notification_time.clear();
-                prev_sessions_hash = None;
-                // Start counting again, and re-emit diagnostics on the next
-                // good poll so a stale mark from before the core ran clears.
-                stale_tracker = StaleTracker::default();
-                claude_retention = ClaudeRetention::default();
-                prev_diagnostics = None;
-                if let Some(latest) = app_handle.try_state::<LatestDiagnostics>() {
-                    clear_cached_stale_mark(&latest);
-                }
-                was_core = false;
-            }
             // Lock the shared DetectorState only for the detection step itself,
             // then drop the guard BEFORE the slow enrichment pass so other call
             // sites (Tauri commands, focus handler) aren't blocked.
@@ -239,10 +202,6 @@ pub fn start_polling(
                 Err(e) => Err(format!("Detect failed: {}", e)),
             };
 
-            #[cfg(unix)]
-            if crate::bridge::core_active(&app_handle) {
-                continue;
-            }
             match enriched {
                 Ok((mut sessions, mut diagnostics)) => {
                     // Claude failed but another provider answered: keep the
@@ -256,22 +215,8 @@ pub fn start_polling(
                     // from detection with `sessions_stale` false, so it
                     // differs from a stale `prev_diagnostics` and is emitted.
                     stale_tracker.record(true);
-                    // Before the workers overlay, so both sides compare
-                    // plain detection. Never starts the engine.
-                    #[cfg(all(unix, c9_channel_dev))]
-                    if let Some(shadow) = shadow.as_mut() {
-                        shadow.tick(&sessions);
-                    }
-
                     // Overlay worker_of from ~/.claude/c9watch/workers/*/meta.json
                     crate::session::workers::apply_workers_overlay(&mut sessions);
-
-                    // The engine's views carry the same overlay: compare the
-                    // GUI's session JSON field by field (dev only).
-                    #[cfg(all(unix, c9_channel_dev))]
-                    if let Some(shadow) = shadow.as_mut() {
-                        shadow.tick_views(&sessions);
-                    }
 
                     // Track current session IDs to clean up stale entries
                     let current_session_ids: HashSet<String> =
@@ -445,22 +390,6 @@ mod tests {
         assert_eq!(tracker.record(false), None, "no repeat while stale");
         assert_eq!(tracker.record(true), Some(false), "a good poll clears");
         assert_eq!(tracker.record(true), None);
-    }
-
-    #[test]
-    fn handback_from_the_core_clears_the_cached_stale_mark() {
-        let latest = LatestDiagnostics(Mutex::new(stale_diagnostics(Some(
-            &crate::session::DetectionDiagnostics {
-                fda_likely_needed: true,
-                ..Default::default()
-            },
-        ))));
-        latest.0.lock().unwrap().stale_providers = vec![SessionProvider::ClaudeCode];
-        clear_cached_stale_mark(&latest);
-        let cached = latest.0.lock().unwrap();
-        assert!(!cached.sessions_stale, "the old mark is gone");
-        assert!(cached.stale_providers.is_empty(), "the provider mark too");
-        assert!(cached.fda_likely_needed, "the rest is kept");
     }
 
     fn with_provider(id: &str, provider: SessionProvider) -> Session {

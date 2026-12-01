@@ -6,8 +6,6 @@ use super::source::{
 use super::{create_session_source, mode_from_env, BackendMode};
 use crate::session::detector::LegacySessionSource;
 use crate::session::detector_cli::CliSessionSource;
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const DOWNGRADE_THRESHOLD: u32 = 5;
@@ -89,7 +87,6 @@ pub(crate) fn merge_provider_results<E>(
 pub struct DetectorState {
     source: Box<dyn SessionSource>,
     consecutive_failures: u32,
-    telemetry_counter: Arc<AtomicU32>,
     mode: BackendMode,
     provider_sources: ProviderSourceOwners,
     /// When the backend was last chosen: start, downgrade, or recheck.
@@ -106,7 +103,6 @@ impl DetectorState {
         Self {
             source: create_session_source(),
             consecutive_failures: 0,
-            telemetry_counter: Arc::new(AtomicU32::new(0)),
             mode: mode_from_env(),
             provider_sources: global_provider_source_owners(),
             last_backend_check: Instant::now(),
@@ -184,7 +180,6 @@ impl DetectorState {
         self.source = (self.make_source)(false);
         self.consecutive_failures = 0;
         self.last_backend_check = (self.now)();
-        self.telemetry_counter.fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn recheck_and_maybe_swap(&mut self) {
@@ -197,16 +192,11 @@ impl DetectorState {
         if self.source.backend_name() != want {
             self.source = (self.make_source)(supports_cli);
             self.consecutive_failures = 0;
-            self.telemetry_counter.fetch_add(1, Ordering::Relaxed);
         }
     }
 
     pub fn backend_name(&self) -> &'static str {
         self.source.backend_name()
-    }
-
-    pub fn telemetry_counter(&self) -> Arc<AtomicU32> {
-        self.telemetry_counter.clone()
     }
 }
 
@@ -217,7 +207,6 @@ impl DetectorState {
         Self {
             source,
             consecutive_failures: 0,
-            telemetry_counter: Arc::new(AtomicU32::new(0)),
             mode,
             provider_sources: ProviderSourceOwners::from_test_sources(None, None, None),
             last_backend_check: Instant::now(),
@@ -270,6 +259,8 @@ impl SessionSource for TestSource {
 mod tests {
     use super::*;
     use std::cell::Cell;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::Arc;
 
     struct FakeSource {
         name: &'static str,

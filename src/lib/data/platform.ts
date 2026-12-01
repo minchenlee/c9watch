@@ -34,11 +34,6 @@ export async function localCommand<T = unknown>(command: string, p?: any): Promi
         default: throw new Error(`Unsupported platform command: ${command}`);
     }
 }
-/** Focus recheck belongs to the data layer. Native fallback keeps its own hook. */
 export async function listen<T>(event: EventName, handler: EventCallback<T>, options?: Options) {
     return nativeListen<T>(event, handler, options);
-}
-export async function initializeFocusRecheck() {
-    const { request } = await import('./client');
-    return nativeListen('tauri://focus', () => { void request('detect.recheck', {}).catch(() => {}); });
 }

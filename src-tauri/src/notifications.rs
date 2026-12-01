@@ -191,45 +191,7 @@ fn compact(s: &str, limit: usize) -> String {
     }
     result
 }
-// Only the fields used by native notification formatting. This is never
-// serialized: core notifications reuse the GUI's existing session view without
-// adding conversation text to notification events or remote broadcasts.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ContentSession {
-    session_name: String,
-    custom_title: Option<String>,
-    codex_title: Option<String>,
-    cursor_title: Option<String>,
-    ai_title: Option<String>,
-    first_prompt: String,
-    project_path: String,
-    provider: crate::session::SessionProvider,
-    #[serde(rename = "lastAssistantMessage")]
-    notification_preview: Option<String>,
-    pending_tool_name: Option<String>,
-    pending_tool_input: Option<serde_json::Value>,
-}
 fn content(s: &Session, event: Event, detail: Detail) -> (String, String) {
-    content_fields(
-        &ContentSession {
-            session_name: s.session_name.clone(),
-            custom_title: s.custom_title.clone(),
-            codex_title: s.codex_title.clone(),
-            cursor_title: s.cursor_title.clone(),
-            ai_title: s.ai_title.clone(),
-            first_prompt: s.first_prompt.clone(),
-            project_path: s.project_path.clone(),
-            provider: s.provider,
-            notification_preview: s.notification_preview.clone(),
-            pending_tool_name: s.pending_tool_name.clone(),
-            pending_tool_input: s.pending_tool_input.clone(),
-        },
-        event,
-        detail,
-    )
-}
-fn content_fields(s: &ContentSession, event: Event, detail: Detail) -> (String, String) {
     let name = s
         .custom_title
         .as_deref()
@@ -371,58 +333,6 @@ fn send_notification(
     Ok(())
 }
 
-#[cfg(unix)]
-fn core_content(
-    payload: &crate::engine_proto::wire::NotificationEvent,
-    event: Event,
-    detail: Detail,
-    snapshot: Option<&serde_json::Value>,
-) -> (String, String) {
-    if detail == Detail::Brief {
-        return (payload.title.clone(), event.label().into());
-    }
-    let session = snapshot
-        .and_then(|s| s.as_array())
-        .and_then(|rows| {
-            rows.iter()
-                .find(|s| s["sessionKey"].as_str() == Some(payload.session_key.as_str()))
-        })
-        .and_then(|s| serde_json::from_value::<ContentSession>(s.clone()).ok());
-    match session {
-        Some(session) => content_fields(&session, event, detail),
-        None => (payload.title.clone(), payload.body.clone()),
-    }
-}
-
-/// Core supplies live transitions; the GUI applies the user's native delivery
-/// preferences and formats details only from its already-cached session view.
-#[cfg(unix)]
-pub fn notify_core(app: &AppHandle, payload: &crate::engine_proto::wire::NotificationEvent) {
-    let event = match payload.status.as_str() {
-        "waiting_for_input" => Event::Reply,
-        "needs_attention" if is_question_tool(payload.pending_tool.as_deref()) => Event::Question,
-        "needs_attention" => Event::Permission,
-        _ => return,
-    };
-    let state = app.state::<NotificationState>();
-    let Ok(mut data) = state.data.lock() else {
-        return;
-    };
-    if let Err(e) = send_notification(
-        &mut data,
-        &payload.session_key,
-        event,
-        |detail| {
-            let bridge = app.try_state::<std::sync::Arc<crate::bridge::Bridge>>();
-            let snapshot = bridge.as_ref().and_then(|b| b.snapshot.lock().ok());
-            core_content(payload, event, detail, snapshot.as_deref())
-        },
-        |title, body, sound| show(app, title, body, sound),
-    ) {
-        crate::debug_log::log_error(&format!("Notification failed: {e}"));
-    }
-}
-
 #[tauri::command]
 pub fn test_native_notification(
     app: AppHandle,
@@ -474,6 +384,11 @@ pub(crate) mod tests {
         let body = content(&s, Event::Permission, Detail::Detailed).1;
         assert!(body.contains("Bash: cargo test"));
         assert!(!body.contains("secret"));
+        s.pending_tool_name = Some("Edit".into());
+        s.pending_tool_input = Some(serde_json::json!({"file_path": "/tmp/project/file.rs"}));
+        assert!(content(&s, Event::Permission, Detail::Detailed)
+            .1
+            .contains("Edit: /tmp/project/file.rs"));
     }
     #[test]
     fn absent_reply_does_not_use_activity_or_old_prompt() {
@@ -579,75 +494,6 @@ pub(crate) mod tests {
         assert!(data.sent.is_empty());
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn core_details_use_only_the_matching_cached_session_and_native_output() {
-        use crate::engine_proto::wire::NotificationEvent;
-        let mut s = Session::codex_subagent_fixture();
-        let mut payload = NotificationEvent {
-            id: "agent-id".into(),
-            session_key: s.session_key.clone(),
-            status: "waiting_for_input".into(),
-            name: s.session_name.clone(),
-            pending_tool: None,
-            title: "Core title".into(),
-            redacted_title: "project".into(),
-            body: "Core fallback body".into(),
-            pid: s.pid,
-            provider: s.provider,
-        };
-        s.status = SessionStatus::WaitingForInput;
-        s.notification_preview = Some("Tests passed. Ready for review.".into());
-        // The native-only preview is not serialized; reuse the existing card
-        // preview derived from it, without changing the wire model.
-        s.last_assistant_message =
-            crate::session::away::last_assistant_line(s.notification_preview.as_deref());
-        let original_payload = serde_json::to_value(&payload).unwrap();
-        let check = |s: &Session, event, expected: &str| {
-            let snapshot = serde_json::json!([s]);
-            assert!(snapshot[0].get("notificationPreview").is_none());
-            let (title, body) = core_content(&payload, event, Detail::Detailed, Some(&snapshot));
-            assert_eq!(title, "Codex thread title");
-            assert!(body.contains(expected), "{body}");
-            assert!(!body.contains("never dump unknown fields"));
-            let brief = core_content(&payload, event, Detail::Brief, Some(&snapshot));
-            assert_eq!(brief, (payload.title.clone(), event.label().into()));
-        };
-        check(&s, Event::Reply, "Tests passed. Ready for review.");
-        s.status = SessionStatus::NeedsAttention;
-        s.pending_tool_name = Some("Bash".into());
-        s.pending_tool_input = Some(serde_json::json!({
-            "command": "cargo test", "secret": "never dump unknown fields"
-        }));
-        check(&s, Event::Permission, "Bash: cargo test");
-        s.pending_tool_name = Some("Edit".into());
-        s.pending_tool_input = Some(serde_json::json!({"file_path": "/tmp/project/file.rs"}));
-        check(&s, Event::Permission, "Edit: /tmp/project/file.rs");
-        s.pending_tool_name = Some("AskUserQuestion".into());
-        s.pending_tool_input = Some(serde_json::json!({
-            "questions": [{"question": "Which branch should I use?"}]
-        }));
-        check(&s, Event::Question, "Which branch should I use?");
-        assert_eq!(serde_json::to_value(&payload).unwrap(), original_payload);
-
-        let fallback = (payload.title.clone(), payload.body.clone());
-        assert_eq!(
-            core_content(&payload, Event::Reply, Detail::Detailed, None),
-            fallback
-        );
-        // Same raw id under a different provider must not supply details.
-        payload.session_key = "claudeCode:child-thread".into();
-        let snapshot = serde_json::json!([s]);
-        assert_eq!(
-            core_content(&payload, Event::Reply, Detail::Detailed, Some(&snapshot)),
-            fallback
-        );
-        let malformed = serde_json::json!([{"sessionKey": payload.session_key}]);
-        assert_eq!(
-            core_content(&payload, Event::Reply, Detail::Detailed, Some(&malformed)),
-            fallback
-        );
-    }
     #[test]
     fn partial_settings_keep_defaults() {
         let p: Preferences = serde_json::from_str(r#"{"enabled":false}"#).unwrap();

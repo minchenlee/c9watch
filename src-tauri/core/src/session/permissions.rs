@@ -56,9 +56,6 @@ static CHECKER_CACHE: LazyLock<Mutex<CheckerCache>> = LazyLock::new(|| Mutex::ne
 pub struct PermissionChecker {
     allowed_patterns: Vec<AllowPattern>,
     asked_agent_patterns: Vec<String>,
-    /// Treat every pending tool as approved. Used for sessions whose permission
-    /// prompts are reported by Claude Code hooks instead of inferred here.
-    assume_approved: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -75,11 +72,6 @@ enum AllowPattern {
 }
 
 impl PermissionChecker {
-    /// Load permissions from the user-level settings files
-    pub fn from_settings_file() -> Self {
-        Self::from_files(&settings_files(None))
-    }
-
     /// Load permissions from a specific file
     pub fn from_file(path: &Path) -> Self {
         Self::from_files(&[path.to_path_buf()])
@@ -126,16 +118,6 @@ impl PermissionChecker {
         Self {
             allowed_patterns,
             asked_agent_patterns,
-            assume_approved: false,
-        }
-    }
-
-    /// A checker that reports every tool as approved.
-    pub fn assume_approved() -> Self {
-        Self {
-            allowed_patterns: Vec::new(),
-            asked_agent_patterns: Vec::new(),
-            assume_approved: true,
         }
     }
 
@@ -224,7 +206,7 @@ impl PermissionChecker {
         {
             return false;
         }
-        if self.assume_approved || NEVER_PROMPTING_TOOLS.contains(&tool_name) {
+        if NEVER_PROMPTING_TOOLS.contains(&tool_name) {
             return true;
         }
 
@@ -361,7 +343,6 @@ mod tests {
     #[test]
     fn test_bash_command_matching() {
         let checker = PermissionChecker {
-            assume_approved: false,
             asked_agent_patterns: Vec::new(),
             allowed_patterns: vec![
                 AllowPattern::Bash {
@@ -411,13 +392,6 @@ mod tests {
     }
 
     #[test]
-    fn test_assume_approved_approves_everything() {
-        let checker = PermissionChecker::assume_approved();
-        assert!(checker.is_auto_approved("Bash", &serde_json::json!({"command": "rm -rf /"})));
-        assert!(checker.is_auto_approved("Write", &serde_json::json!({})));
-    }
-
-    #[test]
     fn test_from_files_merges_allow_rules() {
         let dir = fixture();
         let user = dir.path().join("settings.json");
@@ -436,7 +410,6 @@ mod tests {
     #[test]
     fn test_plain_tool_allow_applies_to_bash_and_other_tools() {
         let checker = PermissionChecker {
-            assume_approved: false,
             asked_agent_patterns: Vec::new(),
             allowed_patterns: vec![
                 AllowPattern::Tool {
@@ -449,15 +422,6 @@ mod tests {
         };
         assert!(checker.is_auto_approved("Bash", &serde_json::json!({"command": "anything"})));
         assert!(checker.is_auto_approved("ExitPlanMode", &serde_json::json!({})));
-    }
-
-    #[test]
-    fn test_load_from_real_settings() {
-        // This test uses the real settings file if available
-        let checker = PermissionChecker::from_settings_file();
-
-        // Just verify it loads without crashing
-        println!("Loaded {} patterns", checker.allowed_patterns.len());
     }
 }
 

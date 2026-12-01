@@ -20,9 +20,6 @@ fn main() {
     #[cfg(feature = "gui")]
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[
-            "c9p_request",
-            "c9p_subscribe",
-            "c9p_unsubscribe",
             "get_sessions",
             "get_detection_diagnostics",
             "get_subscription_usage",

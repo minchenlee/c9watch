@@ -15,7 +15,7 @@ name = "c9watch_core"
 [features]
 # The parts that the GUI shell calls. No tauri: CI fails if a `tauri*`
 # crate enters this crate's dependency tree (D32).
-gui = ["dep:tokio", "dep:ed25519-dalek", "dep:rand", "dep:base64", "dep:sha2", "dep:subtle"]
+gui = ["dep:tokio", "dep:rand", "dep:base64", "dep:sha2", "dep:subtle"]
 cli = ["dep:clap", "dep:tokio"]
 gateway-assets = ["dep:rust-embed"]
 # Test helpers (`Session::fixture`, `DetectorState::for_test`, ...) for the
@@ -25,10 +25,8 @@ test-support = []
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-semver = "1"
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "native-tls"] }
 sysinfo = "0.32"
-anyhow = "1.0"
 thiserror = "1.0"
 dirs = "5.0"
 chrono = "0.4"
@@ -46,8 +44,6 @@ base64 = { version = "0.22", optional = true }
 sha2 = { version = "0.10", optional = true }
 subtle = { version = "2.6", optional = true }
 clap = { version = "4", features = ["derive"], optional = true }
-ed25519-dalek = { version = "2", optional = true }
-# c9p/1 JSON Schema (`docs/api/c9p-1.json`) from the serde wire types.
 
 [dev-dependencies]
 tempfile = "3"

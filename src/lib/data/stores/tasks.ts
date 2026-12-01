@@ -2,7 +2,7 @@
  * Store for TodoWrite task lists, sourced from `~/.claude/tasks/<session_id>/*.json`.
  *
  * No backend hook required: each polling tick iterates the current `sessions`
- * store and requests c9p `session.tasks` per session id.
+ * store and requests `session.tasks` per session id.
  * Read-only — writes back to disk would race with Claude itself.
  */
 

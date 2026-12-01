@@ -1,7 +1,7 @@
 /**
  * Store for subagent invocations detected by parsing parent session JSONL.
  *
- * No hook required: the backend (c9p `subagent.list`) re-scans each
+ * No hook required: the backend (`subagent.list`) re-scans each
  * project's JSONL files for Agent/Task tool_use entries and reports which
  * still lack a matching tool_result. This is a desktop-only store today;
  * WebSocket clients do not invent a live-id payload for an endpoint the

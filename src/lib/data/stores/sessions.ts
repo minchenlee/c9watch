@@ -186,13 +186,6 @@ export const attentionInbox = derived(sessions, ($sessions) => {
  * Automatically chooses Tauri IPC events or WebSocket depending on environment.
  */
 export async function initializeSessionListeners() {
-    const { hasSelectedTransport, transport } = await import('../client');
-    if (hasSelectedTransport()) {
-        const { sessionFeed } = await import('../session-feed');
-        sessionFeed(transport(), data => { if (!get(isDemoMode)) sessions.set(data); });
-        await initConversationProgressListener();
-        return;
-    }
 	if (useWebSocket()) {
 		await initWebSocketListeners();
 	} else {
@@ -241,7 +234,6 @@ async function initWebSocketListeners() {
 let heldSessions: Session[] | null = null;
 
 async function initTauriListeners() {
-	void import('$lib/data/platform').then(m => m.initializeFocusRecheck());
 	document.addEventListener('visibilitychange', () => {
 		if (!document.hidden && heldSessions) {
 			sessions.set(heldSessions);

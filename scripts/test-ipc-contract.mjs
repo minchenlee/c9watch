@@ -1,13 +1,12 @@
 // Checks that every IPC contract string has both a producer and a consumer:
 // Tauri events, Tauri commands, and WebSocket client requests.
 // A name on only one side is dead surface (or a broken feature).
-// Also checks that the c9p/1 engine schema and its TS types have not drifted.
+// Also checks the schema that classes session fields for remote clients.
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { generate, SCHEMA_PATH, TYPES_PATH } from './gen-c9p-types.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 
@@ -120,16 +119,7 @@ test('stop_session is invoked with a session key, not a bare pid', () => {
   assert.match(libRs, /async fn stop_session\([^)]*session_key: String/);
 });
 
-// c9p/1: src/lib/c9p-1.ts comes from docs/api/c9p-1.json.
-const c9pSchema = JSON.parse(readFileSync(SCHEMA_PATH, 'utf8'));
-
-test('c9p/1 TS types are generated from the current schema', () => {
-  assert.equal(
-    readFileSync(TYPES_PATH, 'utf8'),
-    generate(c9pSchema),
-    'src/lib/c9p-1.ts is stale: run `node scripts/gen-c9p-types.mjs`'
-  );
-});
+const c9pSchema = JSON.parse(readFileSync(join(root, 'docs/api/c9p-1.json'), 'utf8'));
 
 test('every c9p/1 $ref resolves', () => {
   const refs = matches(JSON.stringify(c9pSchema), /"\$ref":"#\/\$defs\/([A-Za-z0-9]+)"/g);

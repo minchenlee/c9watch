@@ -11,8 +11,7 @@ use crate::session::permissions::PermissionChecker;
 use crate::session::pi::PiLifecycle;
 use crate::session::source::{
     health_from_last_timestamp, AgentKind, CliActivity, DetectedSession, DetectionDiagnostics,
-    ProviderFilter, SessionIdentity, SessionKind, SessionProvider, SessionSource, SessionSurface,
-    SourceHealth,
+    ProviderFilter, SessionIdentity, SessionKind, SessionProvider, SessionSurface, SourceHealth,
 };
 use crate::session::status::{
     determine_status_with, get_pending_tool_input_with, get_pending_tool_name_with,
@@ -28,9 +27,6 @@ use std::sync::{LazyLock, Mutex};
 use std::time::Instant;
 
 /// Combined session information
-///
-/// Internal: the c9p wire carries `engine_proto::wire::SessionView`, built
-/// from this at the API boundary, so this struct has no JSON Schema.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Session {
@@ -346,16 +342,6 @@ pub(crate) fn detect_providers(
         opencode_sessions,
     )
     .map_err(|error| format!("Failed to detect sessions: {error}"))
-}
-
-/// Detect sessions using a SessionSource trait object and enrich them.
-pub fn detect_and_enrich_sessions_with_source(
-    source: &mut dyn SessionSource,
-) -> Result<(Vec<Session>, DetectionDiagnostics), String> {
-    let (detected, diag) = source
-        .detect()
-        .map_err(|e| format!("Failed to detect sessions: {}", e))?;
-    enrich_detected_sessions(detected, diag)
 }
 
 /// Enrichment-only: takes already-detected sessions and adds JSONL-derived fields.

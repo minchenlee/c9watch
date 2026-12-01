@@ -8,7 +8,7 @@ This directory contains the core TypeScript/Svelte libraries for the c9watch fro
 lib/
 ├── types.ts              # TypeScript type definitions
 ├── api.ts                # Classic compatibility exports from data/api.ts
-├── data/                 # Shared c9p client, transports, platform wrappers and stores
+├── data/                 # Data client, transports, platform wrappers and stores
 └── stores/
     └── sessions.ts       # Svelte stores for state management
 ```
@@ -56,9 +56,8 @@ await openSession(session);
 
 ## Event Listeners
 
-The shared stores consume complete snapshots from the native core subscription
-(or the retained in-process fallback), legacy WebSocket pushes, or a c9p
-snapshot/cursor feed for new browser clients. Classic keeps its existing imports.
+The shared stores consume complete snapshots: native events in the desktop
+app, WebSocket pushes in a browser.
 Only `data/` may import Tauri APIs or plugins; `npm run lint:data` enforces this.
 
 The native snapshot event remains:
