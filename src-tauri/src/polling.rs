@@ -215,9 +215,6 @@ pub fn start_polling(
                     // from detection with `sessions_stale` false, so it
                     // differs from a stale `prev_diagnostics` and is emitted.
                     stale_tracker.record(true);
-                    // Overlay worker_of from ~/.claude/c9watch/workers/*/meta.json
-                    crate::session::workers::apply_workers_overlay(&mut sessions);
-
                     // Track current session IDs to clean up stale entries
                     let current_session_ids: HashSet<String> =
                         sessions.iter().map(|s| s.session_key.clone()).collect();

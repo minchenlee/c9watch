@@ -78,11 +78,6 @@ pub struct Session {
     /// Claude Code transcript backing this card, for the away-activity index.
     #[serde(skip)]
     pub transcript_path: Option<PathBuf>,
-    /// Session ID of the PM that spawned this session (if it's a c9watch worker).
-    /// Set by the workers overlay from `~/.claude/c9watch/workers/*/meta.json`
-    /// (`session::workers`), after detection.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub worker_of: Option<String>,
     /// The agent-team link of a teammate session: its name, team and lead.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub teammate: Option<crate::session::teammates::TeammateLink>,
@@ -780,7 +775,6 @@ fn base_session(detected: DetectedSession, identity: SessionIdentity) -> Session
         waiting_for: None,
         last_assistant_message: None,
         transcript_path: None,
-        worker_of: None,
         teammate: detected.teammate,
         official_name: detected.official_name,
         started_at_ms: detected.started_at_ms,
@@ -1493,7 +1487,6 @@ impl Session {
             waiting_for: None,
             last_assistant_message: None,
             transcript_path: None,
-            worker_of: None,
             official_name: None,
             started_at_ms: Some(1_752_364_800_000),
             provider: SessionProvider::ClaudeCode,

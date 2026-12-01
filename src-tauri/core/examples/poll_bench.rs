@@ -74,7 +74,9 @@ fn main() {
     let mut cpu = Vec::with_capacity(polls);
     let mut sessions_seen = 0;
 
-    println!("poll  detect_ms  enrich_ms  overlay_ms  away_ms  json_ms  total_ms  cpu_ms  sessions  json_bytes");
+    println!(
+        "poll  detect_ms  enrich_ms  away_ms  json_ms  total_ms  cpu_ms  sessions  json_bytes"
+    );
     for i in 1..=polls {
         let cpu0 = cpu_ms();
         let t0 = Instant::now();
@@ -85,36 +87,33 @@ fn main() {
             Err(e) => Err(format!("Detect failed: {e}")),
         };
         let t2 = Instant::now();
-        let (mut sessions, _diag) = match enriched {
+        let (sessions, _diag) = match enriched {
             Ok(v) => v,
             Err(e) => {
                 println!("{i:>4}  error: {e}");
                 continue;
             }
         };
-        c9watch_core::session::workers::apply_workers_overlay(&mut sessions);
-        let t3 = Instant::now();
         c9watch_core::session::away::refresh_index(&sessions);
-        let t4 = Instant::now();
+        let t3 = Instant::now();
         let json = serde_json::to_string(&sessions).unwrap_or_default();
-        let t5 = Instant::now();
+        let t4 = Instant::now();
         let cpu1 = cpu_ms();
 
         let ms = |a: Instant, b: Instant| (b - a).as_secs_f64() * 1000.0;
         println!(
-            "{i:>4}  {:>9.2}  {:>9.2}  {:>10.2}  {:>7.2}  {:>7.2}  {:>8.2}  {:>6.2}  {:>8}  {:>10}",
+            "{i:>4}  {:>9.2}  {:>9.2}  {:>7.2}  {:>7.2}  {:>8.2}  {:>6.2}  {:>8}  {:>10}",
             ms(t0, t1),
             ms(t1, t2),
             ms(t2, t3),
             ms(t3, t4),
-            ms(t4, t5),
-            ms(t0, t5),
+            ms(t0, t4),
             cpu1 - cpu0,
             sessions.len(),
             json.len(),
         );
         if i > 1 {
-            wall.push(ms(t0, t5));
+            wall.push(ms(t0, t4));
             cpu.push(cpu1 - cpu0);
         }
         sessions_seen = sessions.len();

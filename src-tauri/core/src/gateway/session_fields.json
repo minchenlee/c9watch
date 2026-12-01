@@ -401,13 +401,6 @@
             }
           ],
           "x-sensitivity": "metadata"
-        },
-        "workerOf": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "x-sensitivity": "metadata"
         }
       },
       "required": [
