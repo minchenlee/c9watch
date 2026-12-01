@@ -3,7 +3,7 @@
 	import { browser } from '$app/environment';
 	import { deepSearchSessions } from '$lib/api';
 	import { acceptsConversation, loadPreviewConversation } from '$lib/stores/conversation-loader';
-	import type { HistoryEntry, Conversation, DeepSearchHit } from '$lib/types';
+	import type { HistoryEntry, Conversation } from '$lib/types';
 	import HistoryCardOverlay from './HistoryCardOverlay.svelte';
 	import { flyIn } from '$lib/transitions';
 	import { historyEntries, historyLoading, historyError, refreshSessionHistory } from '$lib/stores/history';

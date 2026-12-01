@@ -4,7 +4,7 @@ const ts = require('@typescript-eslint/parser');
 const svelte = require('svelte-eslint-parser');
 const rules = {
     'no-restricted-imports': ['error', {
-        patterns: [{ group: ['@tauri-apps/api/*', '@tauri-apps/plugin-*', '@choochmeque/tauri-plugin-*'], message: 'Shells use src/lib/data/platform.ts or the shared c9p data client.' }]
+        patterns: [{ group: ['@tauri-apps/api/*', '@tauri-apps/plugin-*', '@choochmeque/tauri-plugin-*'], message: 'Use src/lib/data/platform.ts or the shared data client.' }]
     }],
     'no-restricted-syntax': ['error',
         { selector: 'ImportExpression[source.type!="Literal"]', message: 'Computed imports can bypass the data-layer boundary.' },

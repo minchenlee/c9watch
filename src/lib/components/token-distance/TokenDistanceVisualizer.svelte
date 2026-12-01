@@ -19,18 +19,14 @@
 	const TOWER_WIDTH_PX = GRAINS_PER_ROW * GRAIN_SIZE; // tower width at 1:1
 
 	// Scale: tokens per grain. Target ~3000 grains for good animation density.
-	// totalTokens is a prop that doesn't change after mount, so these are stable.
-	// eslint-disable-next-line -- intentional snapshot of prop value
-	const _tokens = $derived(totalTokens);
-	const scale = $derived(Math.max(1, Math.ceil(_tokens / 3000)));
-	const totalGrains = $derived(Math.ceil(_tokens / scale));
+	const scale = $derived(Math.max(1, Math.ceil(totalTokens / 3000)));
+	const totalGrains = $derived(Math.ceil(totalTokens / scale));
 	const totalGrainRows = $derived(Math.ceil(totalGrains / GRAINS_PER_ROW));
 	// Full tower height at 1:1 zoom
 	const towerHeightPx = $derived(totalGrainRows * GRAIN_SIZE);
 
 	// Colors
 	const AMBER = '#ff6600';
-	const AMBER_DIM = 'rgba(255, 102, 0, 0.3)';
 	const TEXT_PRIMARY = '#ffffff';
 	const TEXT_MUTED = '#666666';
 	const BORDER = '#333333';

@@ -14,16 +14,31 @@ pub(super) fn compact_session(s: &session::enrichment::Session) -> serde_json::V
         "status": s.status,
         "projectPath": s.project_path,
         "sessionName": s.session_name,
+        "sessionKey": s.session_key,
+        "provider": s.provider,
+        "surface": s.surface,
+        "kind": s.kind,
+        "agentKind": s.agent_kind,
+        "canOpen": s.can_open,
+        "canStop": s.can_stop,
+        "canRename": s.can_rename,
+        "entrypoint": s.entrypoint,
+        "sourceHealth": s.source_health,
+        "parentThreadId": s.parent_thread_id,
+        "rootSessionId": s.root_session_id,
+        "agentPath": s.agent_path,
+        "agentNickname": s.agent_nickname,
+        "agentRole": s.agent_role,
+        "internalKind": s.internal_kind,
+        "teammate": s.teammate,
+        "codexTitle": s.codex_title,
+        "cursorTitle": s.cursor_title,
+        "aiTitle": s.ai_title,
+        "pendingToolName": s.pending_tool_name,
     });
-    insert_session_contract(&mut json, s);
-
-    // Only include non-null optional fields
-    if let Some(ref tool) = s.pending_tool_name {
-        json.as_object_mut()
-            .unwrap()
-            .insert("pendingToolName".to_string(), serde_json::json!(tool));
-    }
-
+    json.as_object_mut()
+        .unwrap()
+        .retain(|_, value| !value.is_null());
     json
 }
 
@@ -42,19 +57,11 @@ pub(super) fn full_session(s: session::enrichment::Session) -> serde_json::Value
 
     let latest_message = strip_system_tags(&s.latest_message);
 
-    let mut json = serde_json::json!({
-        "id": s.id,
-        "pid": s.pid,
-        "sessionName": s.session_name,
-        "projectPath": s.project_path,
-        "firstPrompt": first_prompt,
-        "messageCount": s.message_count,
-        "modified": s.modified,
-        "status": s.status,
-    });
-    insert_session_contract(&mut json, &s);
-
+    let mut json = compact_session(&s);
     let obj = json.as_object_mut().unwrap();
+    obj.insert("firstPrompt".into(), first_prompt.into());
+    obj.insert("messageCount".into(), s.message_count.into());
+    obj.insert("modified".into(), s.modified.into());
 
     // Only include non-null/non-empty optional fields to save tokens
     if let Some(ref title) = s.custom_title {
@@ -72,9 +79,6 @@ pub(super) fn full_session(s: session::enrichment::Session) -> serde_json::Value
             serde_json::json!(latest_message),
         );
     }
-    if let Some(ref tool) = s.pending_tool_name {
-        obj.insert("pendingToolName".to_string(), serde_json::json!(tool));
-    }
     if let Some(input) = s.pending_tool_input {
         obj.insert("pendingToolInput".to_string(), input);
     }
@@ -85,59 +89,6 @@ pub(super) fn full_session(s: session::enrichment::Session) -> serde_json::Value
     }
 
     json
-}
-
-fn insert_session_contract(json: &mut serde_json::Value, session: &session::enrichment::Session) {
-    let Some(object) = json.as_object_mut() else {
-        return;
-    };
-    object.insert(
-        "sessionKey".to_string(),
-        serde_json::json!(session.session_key),
-    );
-    object.insert("provider".to_string(), serde_json::json!(session.provider));
-    object.insert("surface".to_string(), serde_json::json!(session.surface));
-    object.insert("kind".to_string(), serde_json::json!(session.kind));
-    if let Some(entrypoint) = &session.entrypoint {
-        object.insert("entrypoint".to_string(), serde_json::json!(entrypoint));
-    }
-    object.insert(
-        "agentKind".to_string(),
-        serde_json::json!(session.agent_kind),
-    );
-    object.insert("canOpen".to_string(), serde_json::json!(session.can_open));
-    object.insert("canStop".to_string(), serde_json::json!(session.can_stop));
-    object.insert(
-        "canRename".to_string(),
-        serde_json::json!(session.can_rename),
-    );
-    if let Some(health) = &session.source_health {
-        object.insert("sourceHealth".to_string(), serde_json::json!(health));
-    }
-    for (key, value) in [
-        ("parentThreadId", session.parent_thread_id.as_ref()),
-        ("rootSessionId", session.root_session_id.as_ref()),
-        ("agentPath", session.agent_path.as_ref()),
-        ("agentNickname", session.agent_nickname.as_ref()),
-        ("agentRole", session.agent_role.as_ref()),
-        ("internalKind", session.internal_kind.as_ref()),
-    ] {
-        if let Some(value) = value {
-            object.insert(key.to_string(), serde_json::json!(value));
-        }
-    }
-    if let Some(teammate) = &session.teammate {
-        object.insert("teammate".to_string(), serde_json::json!(teammate));
-    }
-    if let Some(title) = &session.codex_title {
-        object.insert("codexTitle".to_string(), serde_json::json!(title));
-    }
-    if let Some(title) = &session.cursor_title {
-        object.insert("cursorTitle".to_string(), serde_json::json!(title));
-    }
-    if let Some(title) = &session.ai_title {
-        object.insert("aiTitle".to_string(), serde_json::json!(title));
-    }
 }
 
 // ── Helpers ─────────────────────────────────────────────────────────
@@ -351,8 +302,7 @@ fn get_task_summary(session_id: &str) -> Option<serde_json::Value> {
 mod session_formatter_tests {
     use super::*;
     use crate::cli::cmd_search_output;
-    use crate::session::source::{AgentKind, SessionKind, SessionProvider, SessionSurface};
-    use crate::session::SessionStatus;
+    use crate::session::source::SessionKind;
 
     #[test]
     fn clean_first_prompt_system_tag_only_is_none() {
@@ -386,56 +336,6 @@ mod session_formatter_tests {
         assert_eq!(clean_first_prompt(&exact), Some(exact.clone()));
     }
 
-    fn codex_subagent() -> session::enrichment::Session {
-        session::enrichment::Session {
-            id: "child-thread".to_string(),
-            session_key: "codex:child-thread".to_string(),
-            pid: 0,
-            session_name: "child".to_string(),
-            custom_title: None,
-            codex_title: Some("Codex thread title".to_string()),
-            cursor_title: None,
-            ai_title: None,
-            model: None,
-            reasoning_effort: None,
-            turn_started_at_ms: None,
-            project_path: "/tmp/project".to_string(),
-            git_branch: None,
-            first_prompt: "investigate".to_string(),
-            summary: None,
-            message_count: 3,
-            modified: "2026-07-13T00:00:00Z".to_string(),
-            status: SessionStatus::Working,
-            source_health: None,
-            notification_preview: None,
-            latest_message: String::new(),
-            pending_tool_name: None,
-            pending_tool_input: None,
-            waiting_for: None,
-            last_assistant_message: None,
-            transcript_path: None,
-            worker_of: None,
-            official_name: None,
-            started_at_ms: Some(1_752_364_800_000),
-            provider: SessionProvider::Codex,
-            surface: SessionSurface::App,
-            kind: SessionKind::Interactive,
-            entrypoint: None,
-            agent_kind: AgentKind::Subagent,
-            parent_thread_id: Some("parent-thread".to_string()),
-            root_session_id: Some("root-thread".to_string()),
-            agent_path: Some("/root/investigator".to_string()),
-            agent_nickname: Some("Scout".to_string()),
-            agent_role: Some("investigator".to_string()),
-            internal_kind: Some("spawned".to_string()),
-            open_target: None,
-            can_open: false,
-            can_stop: false,
-            can_rename: false,
-            teammate: None,
-        }
-    }
-
     #[test]
     fn session_formatters_preserve_kind_and_optional_raw_entrypoint() {
         for (kind, expected) in [
@@ -443,7 +343,7 @@ mod session_formatter_tests {
             (SessionKind::Background, "background"),
             (SessionKind::Unknown, "unknown"),
         ] {
-            let mut session = codex_subagent();
+            let mut session = session::Session::codex_subagent_fixture();
             session.kind = kind;
             session.entrypoint = Some("sdk-cli".to_string());
             for value in [compact_session(&session), full_session(session.clone())] {
@@ -593,17 +493,17 @@ mod session_formatter_tests {
 
     #[test]
     fn compact_session_includes_provider_hierarchy_and_capabilities() {
-        assert_codex_contract(&compact_session(&codex_subagent()));
+        assert_codex_contract(&compact_session(&session::Session::codex_subagent_fixture()));
     }
 
     #[test]
     fn full_session_includes_provider_hierarchy_and_capabilities() {
-        assert_codex_contract(&full_session(codex_subagent()));
+        assert_codex_contract(&full_session(session::Session::codex_subagent_fixture()));
     }
 
     #[test]
     fn both_formats_carry_the_teammate_link() {
-        let mut s = codex_subagent();
+        let mut s = session::Session::codex_subagent_fixture();
         s.teammate = Some(session::teammates::TeammateLink {
             agent_name: "mate".into(),
             team_name: "session-lead".into(),
@@ -617,6 +517,8 @@ mod session_formatter_tests {
         });
         assert_eq!(compact_session(&s)["teammate"], want);
         assert_eq!(full_session(s)["teammate"], want);
-        assert!(compact_session(&codex_subagent()).get("teammate").is_none());
+        assert!(compact_session(&session::Session::codex_subagent_fixture())
+            .get("teammate")
+            .is_none());
     }
 }

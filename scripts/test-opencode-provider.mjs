@@ -1,12 +1,9 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import ts from 'typescript';
+import { moduleUrl } from './typescript-fixture.mjs';
 
-const code = ts.transpileModule(readFileSync(new URL('../src/lib/provider.ts', import.meta.url), 'utf8'), {
-  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 }
-}).outputText;
-const provider = await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'));
+const provider = await import(moduleUrl('../src/lib/provider.ts'));
 
 test('OpenCode selection stays separate from other providers with the same ID', () => {
   const session = { id: 'same', provider: 'opencode', sessionKey: 'claudeCode:same' };

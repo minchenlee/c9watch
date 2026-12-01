@@ -23,6 +23,7 @@ use super::pi_liveness::{
     pi_alive_flags, NoPiProcessProbe, PiLivenessCandidate, PiProcessProbe, SysinfoPiProcessProbe,
 };
 use super::project_name_from_path;
+use super::sanitize::truncate_chars;
 use super::source::{DetectedSession, DetectionDiagnostics, SessionDetectorError, SessionSource};
 use super::{SessionProvider, SessionSurface};
 use crate::session::parser::MessageType;
@@ -700,13 +701,6 @@ fn tool_result_text(message: &serde_json::Value) -> String {
     String::new()
 }
 
-fn truncate_chars(text: &str, max_chars: usize) -> String {
-    if text.chars().count() <= max_chars {
-        return text.to_string();
-    }
-    text.chars().take(max_chars).collect()
-}
-
 // ── Conversation ────────────────────────────────────────────────────
 
 /// Conversation rows for one pi session, oldest first, with lazy tool inclusion.
@@ -981,7 +975,6 @@ pub(crate) fn pi_history_entries(home: &Path) -> Vec<crate::session::history::Hi
             provider: "pi".to_string(),
             surface: Some("cli".to_string()),
             agent_kind: Some("root".to_string()),
-            truncated: false,
         });
     }
     entries

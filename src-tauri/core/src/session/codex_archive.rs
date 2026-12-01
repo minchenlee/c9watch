@@ -1,4 +1,4 @@
-use super::cache::FileVersion;
+use super::cache::{hash_bytes, hash_sample, FileVersion, FNV_OFFSET_BASIS};
 use super::source::{AgentKind, SessionSurface};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -16,8 +16,6 @@ const MAX_INDEXED_MESSAGE_CHARS: usize = 16_384;
 const MAX_INDEXED_MESSAGE_BYTES: usize = 2 * 1024 * 1024;
 const FILE_ANCHOR_BYTES: usize = 256;
 const MAX_REFRESH_ATTEMPTS: usize = 3;
-const FNV_OFFSET_BASIS: u64 = 0xcbf29ce484222325;
-const FNV_PRIME: u64 = 0x100000001b3;
 const MAX_PROCESS_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
@@ -376,29 +374,9 @@ fn empty_cached(path: &Path, fingerprint: FileFingerprint) -> CachedRollout {
     }
 }
 
-fn hash_bytes(mut hash: u64, bytes: &[u8]) -> u64 {
-    for byte in bytes {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(FNV_PRIME);
-    }
-    hash
-}
-
 fn hash_file_prefix(path: &Path, length: u64) -> Option<u64> {
-    let mut file = File::open(path).ok()?;
-    let mut remaining = length;
-    let mut hash = FNV_OFFSET_BASIS;
-    let mut buffer = [0; 8192];
-    while remaining > 0 {
-        let limit = remaining.min(buffer.len() as u64) as usize;
-        let read = file.read(&mut buffer[..limit]).ok()?;
-        if read == 0 {
-            return None;
-        }
-        hash = hash_bytes(hash, &buffer[..read]);
-        remaining -= read as u64;
-    }
-    Some(hash)
+    let (hash, read) = hash_sample(File::open(path).ok()?, length).ok()?;
+    (read == length).then_some(hash)
 }
 
 fn has_strong_fingerprint(fingerprint: FileFingerprint) -> bool {

@@ -1,12 +1,11 @@
 /** Native-only actions and plugins. Shells import these wrappers. */
 import { invoke } from '@tauri-apps/api/core';
 import { listen as nativeListen, type EventCallback, type EventName, type Options } from '@tauri-apps/api/event';
-import { isPermissionGranted, requestPermission } from '@tauri-apps/plugin-notification';
 import { get } from 'svelte/store';
 import { isDemoMode } from '../demo/mode';
 import { useWebSocket } from '../ws';
 import type { LogEntry } from '../types';
-export { isPermissionGranted, requestPermission };
+export { isPermissionGranted } from '@tauri-apps/plugin-notification';
 export { openUrl } from '@tauri-apps/plugin-opener';
 export { getVersion } from '@tauri-apps/api/app';
 export { getCurrentWindow } from '@tauri-apps/api/window';
@@ -35,11 +34,6 @@ export async function localCommand<T = unknown>(command: string, p?: any): Promi
         default: throw new Error(`Unsupported platform command: ${command}`);
     }
 }
-/** Focus recheck belongs to the data layer. Native fallback keeps its own hook. */
 export async function listen<T>(event: EventName, handler: EventCallback<T>, options?: Options) {
     return nativeListen<T>(event, handler, options);
-}
-export async function initializeFocusRecheck() {
-    const { request } = await import('./client');
-    return nativeListen('tauri://focus', () => { void request('detect.recheck', {}).catch(() => {}); });
 }

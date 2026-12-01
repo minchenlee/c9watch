@@ -31,10 +31,11 @@ test('attention exposes only the backend-declared native guarantee', () => {
 
 test('project open selects A conversation without asserting selection of its IDE terminal', async () => {
   const selections = [], opens = [];
-  const list = items([session('a', 'project'), session('b', 'project')]);
+  const first = session('a', 'project');
+  const list = items([first, session('b', 'project')]);
   await dispatch(list, async (...args) => opens.push(args), { set: key => selections.push(key) });
   assert.deepEqual(selections, ['claudeCode:a']);
-  assert.deepEqual(opens, [[42, '/tmp/shared']]);
+  assert.deepEqual(opens, [[first]]);
 });
 
 test('exact terminal dispatch uses native focus and unknown capabilities use conversation', async () => {

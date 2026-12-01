@@ -3,7 +3,7 @@
  */
 
 import { writable, derived, get } from 'svelte/store';
-import { isPermissionGranted, requestPermission } from '$lib/data/platform';
+import { isPermissionGranted } from '$lib/data/platform';
 import type { Session, Conversation } from '../../types';
 import { SessionStatus } from '../../types';
 import { isDemoMode } from '../../demo/mode';
@@ -186,13 +186,6 @@ export const attentionInbox = derived(sessions, ($sessions) => {
  * Automatically chooses Tauri IPC events or WebSocket depending on environment.
  */
 export async function initializeSessionListeners() {
-    const { hasSelectedTransport, transport } = await import('../client');
-    if (hasSelectedTransport()) {
-        const { sessionFeed } = await import('../session-feed');
-        sessionFeed(transport(), data => { if (!get(isDemoMode)) sessions.set(data); });
-        await initConversationProgressListener();
-        return;
-    }
 	if (useWebSocket()) {
 		await initWebSocketListeners();
 	} else {
@@ -241,7 +234,6 @@ async function initWebSocketListeners() {
 let heldSessions: Session[] | null = null;
 
 async function initTauriListeners() {
-	void import('$lib/data/platform').then(m => m.initializeFocusRecheck());
 	document.addEventListener('visibilitychange', () => {
 		if (!document.hidden && heldSessions) {
 			sessions.set(heldSessions);
@@ -277,26 +269,6 @@ export async function checkNotificationPermission() {
 		}
 	}
 	// Web: in-app notifications always available (no permission needed)
-	notificationPermission.set('granted');
-	return true;
-}
-
-/**
- * Request notification permission from the user
- */
-export async function requestNotificationPermission() {
-	if (isTauri()) {
-		try {
-			const permission = await requestPermission();
-			notificationPermission.set(permission);
-			return permission === 'granted';
-		} catch (error) {
-			console.error('[notification] Failed to request permission:', error);
-			notificationPermission.set('denied');
-			return false;
-		}
-	}
-	// Web: in-app notifications always available
 	notificationPermission.set('granted');
 	return true;
 }

@@ -1,5 +1,4 @@
-//! c9watch core: session readers, the engine, the c9watch CLI and the
-//! gateway. It never depends on tauri (D32); the Tauri GUI shell in
+//! c9watch core: session readers, the c9watch CLI and the gateway. It never depends on tauri (D32); the Tauri GUI shell in
 //! `src-tauri` is one client of it. CI fails if a `tauri*` crate enters
 //! this crate's dependency tree.
 //!
@@ -23,13 +22,6 @@ pub mod auth;
 // ── CLI module ──────────────────────────────────────────────────────
 #[cfg(feature = "cli")]
 pub mod cli;
-
-// ── Engine module (opt-in) ──────────────────────────────────────────
-
-// c9p/1 client side (wire types, engine home, blocking client). Not behind
-// the `engine` feature: the dev channel GUI reads the engine through it.
-#[cfg(all(unix, feature = "gui"))]
-pub mod engine_proto;
 
 /// Append a `custom-title` entry to the session's JSONL file in Claude Code's native format.
 /// This makes the rename visible to Claude Code itself (and persists across c9watch reinstalls).

@@ -1,13 +1,8 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import ts from 'typescript';
+import { moduleUrl } from './typescript-fixture.mjs';
 
-const source = readFileSync(new URL('../src/lib/message-filters.ts', import.meta.url), 'utf8');
-const code = ts.transpileModule(source, {
-  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 }
-}).outputText;
-const { isMessageVisible, isNavItem } = await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'));
+const { isMessageVisible, isNavItem } = await import(moduleUrl('../src/lib/message-filters.ts'));
 
 const types = ['User', 'Assistant', 'Thinking', 'ToolUse', 'ToolResult', 'System'];
 // [showTools, showThinking]

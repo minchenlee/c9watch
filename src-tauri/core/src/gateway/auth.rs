@@ -73,14 +73,6 @@ impl ClientRegistry {
     pub fn forget_all(&mut self) {
         self.clients.clear();
     }
-
-    pub fn len(&self) -> usize {
-        self.clients.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.clients.is_empty()
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -210,7 +202,7 @@ mod tests {
         assert_eq!(reg.verify(&tok_a), Some(id_a));
         assert_eq!(reg.verify(&tok_b), Some(id_b));
         reg.forget_all();
-        assert!(reg.is_empty());
+        assert!(reg.clients.is_empty());
         assert_eq!(reg.verify(&tok_a), None);
     }
 
@@ -320,153 +312,5 @@ mod tests {
     fn normalize_follows_crockford_decoding() {
         assert_eq!(normalize_code("abcd-efgh"), "ABCDEFGH");
         assert_eq!(normalize_code("oIl0"), "0110");
-    }
-}
-
-/// A code digest for sending to core. The raw code stays in the GUI process.
-pub fn pairing_hash(code: &str) -> [u8; 32] {
-    Sha256::digest(normalize_code(code).as_bytes()).into()
-}
-struct Pending<T> {
-    hash: [u8; 32],
-    expires_at: Instant,
-    value: T,
-}
-struct Failures {
-    count: u32,
-    until: Instant,
-}
-/// The core-side one-time code holds only its digest and the confirmed grant.
-/// Per-IP backoff is independent of the global twenty-failure revocation cap.
-pub struct HashPairing<T> {
-    active: Option<Pending<T>>,
-    failures: std::collections::HashMap<std::net::IpAddr, Failures>,
-    global: u32,
-}
-impl<T> Default for HashPairing<T> {
-    fn default() -> Self {
-        Self {
-            active: None,
-            failures: Default::default(),
-            global: 0,
-        }
-    }
-}
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PairError {
-    Rejected,
-    Backoff,
-}
-impl<T> HashPairing<T> {
-    pub fn register(
-        &mut self,
-        hash: [u8; 32],
-        expires_at: Instant,
-        value: T,
-        now: Instant,
-    ) -> Result<(), PairError> {
-        if expires_at <= now || expires_at > now + PAIRING_TTL {
-            return Err(PairError::Rejected);
-        }
-        self.active = Some(Pending {
-            hash,
-            expires_at,
-            value,
-        });
-        self.failures.clear();
-        self.global = 0;
-        Ok(())
-    }
-    pub fn revoke(&mut self) {
-        self.active = None;
-    }
-    pub fn redeem(
-        &mut self,
-        code: &str,
-        ip: std::net::IpAddr,
-        now: Instant,
-    ) -> Result<T, PairError> {
-        let ip = ip.to_canonical();
-        if self.failures.get(&ip).is_some_and(|f| f.until > now) {
-            return Err(PairError::Backoff);
-        }
-        let active = self.active.as_ref().ok_or(PairError::Rejected)?;
-        if now >= active.expires_at {
-            self.active = None;
-            return Err(PairError::Rejected);
-        }
-        if bool::from(pairing_hash(code).ct_eq(&active.hash)) {
-            return Ok(self.active.take().expect("checked active code").value);
-        }
-        self.global += 1;
-        // Keep attacker-controlled address storage bounded. Full capacity
-        // refuses unknown sources instead of evicting a blocked address.
-        if self.failures.len() >= 1024 && !self.failures.contains_key(&ip) {
-            return Err(PairError::Backoff);
-        }
-        let failure = self.failures.entry(ip).or_insert(Failures {
-            count: 0,
-            until: now,
-        });
-        failure.count += 1;
-        if failure.count >= 5 {
-            let secs = (1u64 << (failure.count - 5).min(6)).min(60);
-            failure.until = now + Duration::from_secs(secs);
-        }
-        if self.global >= 20 {
-            self.active = None;
-        }
-        Err(PairError::Rejected)
-    }
-}
-
-#[cfg(test)]
-mod hash_pairing_tests {
-    use super::*;
-    #[test]
-    fn five_bad_codes_from_a_lan_peer_do_not_revoke_the_code() {
-        let now = Instant::now();
-        let ip = "192.168.1.2".parse().unwrap();
-        let mut pairing = HashPairing::default();
-        pairing
-            .register(pairing_hash("ABCDEFGH"), now + PAIRING_TTL, "viewer", now)
-            .unwrap();
-        for _ in 0..5 {
-            assert_eq!(
-                pairing.redeem("WRONG123", ip, now),
-                Err(PairError::Rejected)
-            );
-        }
-        assert_eq!(pairing.redeem("ABCDEFGH", ip, now), Err(PairError::Backoff));
-        assert_eq!(
-            pairing.redeem("ABCDEFGH", "192.168.1.3".parse().unwrap(), now),
-            Ok("viewer")
-        );
-        assert_eq!(
-            pairing.redeem("ABCDEFGH", ip, now + Duration::from_secs(1)),
-            Err(PairError::Rejected)
-        );
-    }
-    #[test]
-    fn global_failures_and_expiry_revoke_the_hashed_code() {
-        let now = Instant::now();
-        let mut pairing = HashPairing::default();
-        pairing
-            .register(pairing_hash("ABCDEFGH"), now + PAIRING_TTL, (), now)
-            .unwrap();
-        for n in 1..=20 {
-            assert!(pairing
-                .redeem("WRONG123", std::net::IpAddr::from([192, 168, 1, n]), now)
-                .is_err());
-        }
-        assert!(pairing
-            .redeem("ABCDEFGH", "127.0.0.1".parse().unwrap(), now)
-            .is_err());
-        pairing
-            .register(pairing_hash("ABCDEFGH"), now + PAIRING_TTL, (), now)
-            .unwrap();
-        assert!(pairing
-            .redeem("ABCDEFGH", "127.0.0.1".parse().unwrap(), now + PAIRING_TTL)
-            .is_err());
     }
 }

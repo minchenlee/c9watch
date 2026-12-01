@@ -1,3 +1,4 @@
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
@@ -13,28 +14,38 @@ pub struct CustomTitles {
     pub titles: HashMap<String, String>,
 }
 
+fn path(filename: &str) -> PathBuf {
+    dirs::home_dir()
+        .expect("Failed to get home directory")
+        .join(".claude")
+        .join(filename)
+}
+
+fn load<T: DeserializeOwned + Default>(filename: &str) -> T {
+    fs::read_to_string(path(filename))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save(filename: &str, value: &impl Serialize) -> Result<(), String> {
+    let path = path(filename);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let content = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
+    fs::write(path, content).map_err(|e| e.to_string())
+}
+
 impl CustomNames {
+    const FILE: &'static str = "session-monitor-names.json";
+
     pub fn load() -> Self {
-        let path = Self::get_path();
-        if let Ok(content) = fs::read_to_string(path) {
-            serde_json::from_str(&content).unwrap_or_default()
-        } else {
-            Self::default()
-        }
+        load(Self::FILE)
     }
 
     pub fn save(&self) -> Result<(), String> {
-        let path = Self::get_path();
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        let content = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        fs::write(path, content).map_err(|e| e.to_string())
-    }
-
-    fn get_path() -> PathBuf {
-        let home = dirs::home_dir().expect("Failed to get home directory");
-        home.join(".claude").join("session-monitor-names.json")
+        save(Self::FILE, self)
     }
 
     pub fn get(&self, session_id: &str) -> Option<&String> {
@@ -47,27 +58,14 @@ impl CustomNames {
 }
 
 impl CustomTitles {
+    const FILE: &'static str = "session-monitor-titles.json";
+
     pub fn load() -> Self {
-        let path = Self::get_path();
-        if let Ok(content) = fs::read_to_string(path) {
-            serde_json::from_str(&content).unwrap_or_default()
-        } else {
-            Self::default()
-        }
+        load(Self::FILE)
     }
 
     pub fn save(&self) -> Result<(), String> {
-        let path = Self::get_path();
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        let content = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        fs::write(path, content).map_err(|e| e.to_string())
-    }
-
-    fn get_path() -> PathBuf {
-        let home = dirs::home_dir().expect("Failed to get home directory");
-        home.join(".claude").join("session-monitor-titles.json")
+        save(Self::FILE, self)
     }
 
     pub fn get(&self, session_id: &str) -> Option<&String> {

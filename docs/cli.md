@@ -285,8 +285,3 @@ c9watch search "database migration" --project myapp
 - **No stderr noise** — debug warnings are suppressed in CLI mode.
 - **System XML tags** (e.g., `<local-command-caveat>`, `<system-reminder>`) are stripped from all text fields.
 - **Write path** — `spawn` starts new sessions. All other commands are read-only. Claude Code's stdin for sessions not managed by c9watch is owned by the terminal process that launched them.
-
-### Public preview data
-
-`c9watch api schema [--public]` prints the embedded c9p schema offline. This works
-in CLI-only builds too. See [the preview API guide](api/README.md).

@@ -20,7 +20,7 @@
 //!    cell's test `#[ignore = "route1-B: <same reason>"]`. To close a gap,
 //!    set `gap: None` and remove the `#[ignore]`.
 //! 3. Make `observe` build the fixture for that source and scenario.
-//! 4. Add (or un-ignore) the one-line `#[test]` for the cell at the bottom.
+//! 4. Add the cell to `scenario_tests!` below, or remove its `#[ignore]` attribute.
 //! 5. Run `cargo test docs_table_matches_matrix`; it prints the table to
 //!    paste into `docs/accuracy-matrix.md` when they differ.
 //!
@@ -840,121 +840,59 @@ fn docs_table_matches_matrix() {
 
 // ── Cells ───────────────────────────────────────────────────────────
 
-#[test]
-fn claude_cli_working() {
-    check(So::ClaudeCli, Sc::Working);
-}
-#[test]
-fn claude_cli_waiting() {
-    check(So::ClaudeCli, Sc::Waiting);
-}
-#[test]
-fn claude_cli_idle() {
-    check(So::ClaudeCli, Sc::Idle);
-}
-#[test]
-fn claude_cli_killed() {
-    check(So::ClaudeCli, Sc::Killed);
-}
-#[test]
-fn claude_cli_pid_reuse() {
-    check(So::ClaudeCli, Sc::PidReuse);
-}
-#[test]
-fn claude_cli_subagent() {
-    check(So::ClaudeCli, Sc::Subagent);
+macro_rules! scenario_tests {
+    ($source:ident; $($(#[$attr:meta])* $name:ident => $scenario:ident),+ $(,)?) => {
+        $(
+            #[test]
+            $(#[$attr])*
+            fn $name() {
+                check(So::$source, Sc::$scenario);
+            }
+        )+
+    };
 }
 
-#[test]
-fn claude_legacy_working() {
-    check(So::ClaudeLegacy, Sc::Working);
-}
-#[test]
-fn claude_legacy_waiting() {
-    check(So::ClaudeLegacy, Sc::Waiting);
-}
-#[test]
-fn claude_legacy_idle() {
-    check(So::ClaudeLegacy, Sc::Idle);
-}
-#[test]
-fn claude_legacy_killed() {
-    check(So::ClaudeLegacy, Sc::Killed);
-}
-#[test]
-fn claude_legacy_pid_reuse() {
-    check(So::ClaudeLegacy, Sc::PidReuse);
-}
-#[test]
-fn claude_legacy_subagent() {
-    check(So::ClaudeLegacy, Sc::Subagent);
+scenario_tests! { ClaudeCli;
+    claude_cli_working => Working,
+    claude_cli_waiting => Waiting,
+    claude_cli_idle => Idle,
+    claude_cli_killed => Killed,
+    claude_cli_pid_reuse => PidReuse,
+    claude_cli_subagent => Subagent,
 }
 
-#[test]
-fn codex_working() {
-    check(So::Codex, Sc::Working);
-}
-#[test]
-fn codex_waiting() {
-    check(So::Codex, Sc::Waiting);
-}
-#[test]
-fn codex_idle() {
-    check(So::Codex, Sc::Idle);
-}
-#[test]
-fn codex_killed() {
-    check(So::Codex, Sc::Killed);
-}
-#[test]
-fn codex_pid_reuse() {
-    check(So::Codex, Sc::PidReuse);
-}
-#[test]
-fn codex_subagent() {
-    check(So::Codex, Sc::Subagent);
+scenario_tests! { ClaudeLegacy;
+    claude_legacy_working => Working,
+    claude_legacy_waiting => Waiting,
+    claude_legacy_idle => Idle,
+    claude_legacy_killed => Killed,
+    claude_legacy_pid_reuse => PidReuse,
+    claude_legacy_subagent => Subagent,
 }
 
-#[test]
-fn cursor_working() {
-    check(So::Cursor, Sc::Working);
+scenario_tests! { Codex;
+    codex_working => Working,
+    codex_waiting => Waiting,
+    codex_idle => Idle,
+    codex_killed => Killed,
+    codex_pid_reuse => PidReuse,
+    codex_subagent => Subagent,
 }
-#[test]
-#[ignore = "route1-B: no approval signal is known in the Cursor transcript (records are role messages and \
+
+scenario_tests! { Cursor;
+    cursor_working => Working,
+    #[ignore = "route1-B: no approval signal is known in the Cursor transcript (records are role messages and \
 `turn_ended`); not yet checked whether a pending `tool_use` is written before the prompt"]
-fn cursor_waiting() {
-    check(So::Cursor, Sc::Waiting);
-}
-#[test]
-fn cursor_idle() {
-    check(So::Cursor, Sc::Idle);
-}
-#[test]
-fn cursor_killed() {
-    check(So::Cursor, Sc::Killed);
-}
-#[test]
-fn cursor_pid_reuse() {
-    check(So::Cursor, Sc::PidReuse);
-}
-#[test]
-fn cursor_subagent() {
-    check(So::Cursor, Sc::Subagent);
+    cursor_waiting => Waiting,
+    cursor_idle => Idle,
+    cursor_killed => Killed,
+    cursor_pid_reuse => PidReuse,
+    cursor_subagent => Subagent,
 }
 
-#[test]
-fn pi_working() {
-    check(So::Pi, Sc::Working);
-}
-#[test]
-fn pi_idle() {
-    check(So::Pi, Sc::Idle);
-}
-#[test]
-fn pi_killed() {
-    check(So::Pi, Sc::Killed);
-}
-#[test]
-fn pi_pid_reuse() {
-    check(So::Pi, Sc::PidReuse);
+scenario_tests! { Pi;
+    pi_working => Working,
+    pi_idle => Idle,
+    pi_killed => Killed,
+    pi_pid_reuse => PidReuse,
 }

@@ -1,5 +1,6 @@
 //! Schema-driven egress projection. Unknown fields and opaque objects have
-//! no output authority, even at the conversation ceiling.
+//! no output authority, even at the conversation ceiling. `session_fields.json`
+//! classes each field of a session card and of a notification.
 use serde_json::{Map, Value};
 use std::sync::OnceLock;
 
@@ -22,11 +23,7 @@ impl Sensitivity {
 pub fn schema() -> &'static Value {
     static SCHEMA: OnceLock<Value> = OnceLock::new();
     SCHEMA.get_or_init(|| {
-        serde_json::from_str(include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../docs/api/c9p-1.json"
-        )))
-        .expect("embedded schema contract")
+        serde_json::from_str(include_str!("session_fields.json")).expect("embedded field classes")
     })
 }
 fn resolve<'a>(schema: &'a Value, root: &'a Value) -> &'a Value {
@@ -197,49 +194,6 @@ fn project_at(
         }
     }
 }
-pub fn result(method: &str, value: &Value, ceiling: Sensitivity) -> Value {
-    let root = schema();
-    root["methods"][method]
-        .get("result")
-        .map(|s| project(value, s, root, ceiling))
-        .unwrap_or(Value::Null)
-}
-pub fn event(topic: &str, value: &Value, ceiling: Sensitivity) -> Value {
-    let root = schema();
-    root["topics"][topic]
-        .get("data")
-        .map(|s| project(value, s, root, ceiling))
-        .unwrap_or(Value::Null)
-}
-/// Apply to each output frame. Event/result payloads use their own typed schema,
-/// rather than the generic Value in the envelope. Errors use ErrorBody's schema.
-pub fn frame(method: Option<&str>, value: &Value, ceiling: Sensitivity) -> Value {
-    let root = schema();
-    let part = match value["type"].as_str() {
-        Some("event") => "event",
-        Some("progress") => "progress",
-        _ => "response",
-    };
-    let mut out = project(value, &root["frames"][part], root, ceiling);
-    if let Some(output) = out.as_object_mut() {
-        if part == "event" {
-            output.insert(
-                "data".into(),
-                event(
-                    value["topic"].as_str().unwrap_or(""),
-                    &value["data"],
-                    ceiling,
-                ),
-            );
-        } else if value.get("result").is_some() {
-            output.insert(
-                "result".into(),
-                result(method.unwrap_or(""), &value["result"], ceiling),
-            );
-        }
-    }
-    out
-}
 pub fn legacy_sessions(data: &mut Value, ceiling: Sensitivity) {
     let root = schema();
     let session = &root["$defs"]["SessionView"];
@@ -314,26 +268,10 @@ mod tests {
         );
     }
     #[test]
-    fn results_events_and_errors_all_use_classified_projection() {
-        let data = json!({"id":"s1","projectPath":"/tmp/project","firstPrompt":"secret","latestMessage":"secret","customTitle":"secret","futureField":"secret"});
-        let result = result(
-            "session.views",
-            &json!({"cursor":"c","sessions":[data.clone()]}),
-            Sensitivity::Metadata,
-        );
-        assert!(!result.to_string().contains("secret"));
-        let output = frame(
-            None,
-            &json!({"v":1,"type":"event","topic":"session.view","data":data,"future":"secret"}),
-            Sensitivity::Metadata,
-        );
-        assert!(!output.to_string().contains("secret"), "{output}");
-        assert_eq!(output["data"]["projectPath"], "/tmp/project");
-        let error = frame(
-            None,
-            &json!({"v":1,"ok":false,"error":{"code":"not_allowed","msg":"denied","retryable":false,"data":{"unclassified":"secret"},"future":"secret"}}),
-            Sensitivity::Metadata,
-        );
-        assert!(!error.to_string().contains("secret"), "{error}");
+    fn session_cards_use_classified_projection() {
+        let mut data = json!([{"id":"s1","projectPath":"/tmp/project","firstPrompt":"secret","latestMessage":"secret","customTitle":"secret","futureField":"secret"}]);
+        legacy_sessions(&mut data, Sensitivity::Metadata);
+        assert!(!data.to_string().contains("secret"), "{data}");
+        assert_eq!(data[0]["projectPath"], "/tmp/project");
     }
 }
