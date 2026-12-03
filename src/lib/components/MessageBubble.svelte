@@ -126,7 +126,7 @@
 
 	.message-bubble.thinking {
 		border-left: 1px dashed var(--status-permission);
-		background: rgba(255, 102, 0, 0.03);
+		background: color-mix(in srgb, var(--accent-amber) 3%, transparent);
 		opacity: 0.8;
 	}
 

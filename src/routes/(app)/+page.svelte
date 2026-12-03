@@ -1384,7 +1384,7 @@
 
 	.demo-toggle:hover {
 		color: var(--accent-amber);
-		background: rgba(255, 102, 0, 0.1);
+		background: color-mix(in srgb, var(--accent-amber) 10%, transparent);
 	}
 
 	.demo-toggle.active {
@@ -1424,7 +1424,7 @@
 		font-size: 10px;
 		font-weight: 700;
 		color: var(--accent-amber);
-		background: rgba(255, 102, 0, 0.12);
+		background: color-mix(in srgb, var(--accent-amber) 12%, transparent);
 		padding: 2px 6px;
 		border: 1px solid var(--accent-amber);
 		text-transform: uppercase;

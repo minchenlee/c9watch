@@ -42,6 +42,12 @@ jobs:
       - name: Svelte check
         run: npm run check
 
+      - name: Repo guards (CSS tokens, every test script in CI)
+        run: npm run test:guards
+
+      - name: Frontend unit regressions
+        run: node --test scripts/test-attention-return.mjs scripts/test-cost-provider-series.mjs scripts/test-dead-frontend-components.mjs scripts/test-markdown.mjs scripts/test-message-filters.mjs scripts/test-status-buckets.mjs scripts/test-status-utils.mjs scripts/test-time-utils.mjs
+
       - name: WebSocket request regression tests
         run: node --test scripts/test-ws.mjs scripts/test-hidden-transitions.mjs scripts/test-opencode-provider.mjs scripts/test-opencode-connection.mjs scripts/test-integration-settings.mjs scripts/test-away-summary.mjs scripts/test-hidden-sessions.mjs scripts/test-dense-layout.mjs scripts/test-ipc-contract.mjs scripts/test-no-token-leak.mjs scripts/test-csp.mjs scripts/test-remote-access-ui.mjs scripts/test-webview-retain.mjs
 

@@ -15,7 +15,9 @@
     "test:visual": "playwright test -c tests/visual/playwright.config.ts",
     "test:visual:update": "playwright test -c tests/visual/playwright.config.ts --update-snapshots=all",
     "lint:data": "eslint src",
-    "test:lint-data": "node scripts/test-data-boundary.mjs"
+    "test:lint-data": "node scripts/test-data-boundary.mjs",
+    "test:css-tokens": "node --test scripts/test-css-tokens.mjs",
+    "test:guards": "node --test scripts/test-css-tokens.mjs scripts/test-ci-lists-all-tests.mjs"
   },
   "license": "MIT",
   "dependencies": {

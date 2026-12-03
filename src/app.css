@@ -81,7 +81,7 @@
 	--status-working: #7928ca;
 	--status-working-glow: rgba(121, 40, 202, 0.25);
 	--status-permission: #ff6600;
-	--status-permission-glow: rgba(255, 102, 0, 0.25);
+	--status-permission-glow: color-mix(in srgb, var(--accent-amber) 25%, transparent);
 	--status-input: #00ff88;
 	--status-input-glow: rgba(0, 255, 136, 0.2);
 	--status-connecting: #666666;
