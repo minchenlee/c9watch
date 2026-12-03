@@ -59,8 +59,8 @@
 
 <style>
 	.banner {
-		background: color-mix(in srgb, var(--accent-amber) 8%, transparent);
-		border-bottom: 1px solid color-mix(in srgb, var(--accent-amber) 20%, transparent);
+		background: rgba(var(--accent-amber-rgb), 0.08);
+		border-bottom: 1px solid rgba(var(--accent-amber-rgb), 0.2);
 		padding: 12px 16px;
 	}
 
@@ -110,8 +110,8 @@
 	}
 
 	.banner-button {
-		background: color-mix(in srgb, var(--accent-amber) 15%, transparent);
-		border: 1px solid color-mix(in srgb, var(--accent-amber) 30%, transparent);
+		background: rgba(var(--accent-amber-rgb), 0.15);
+		border: 1px solid rgba(var(--accent-amber-rgb), 0.3);
 		color: var(--accent-amber);
 		padding: 6px 16px;
 		border-radius: 6px;
@@ -123,7 +123,7 @@
 	}
 
 	.banner-button:hover {
-		background: color-mix(in srgb, var(--accent-amber) 25%, transparent);
-		border-color: color-mix(in srgb, var(--accent-amber) 50%, transparent);
+		background: rgba(var(--accent-amber-rgb), 0.25);
+		border-color: rgba(var(--accent-amber-rgb), 0.5);
 	}
 </style>

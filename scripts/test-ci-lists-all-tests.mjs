@@ -1,8 +1,9 @@
 // Guard: every scripts/test-*.mjs runs in CI, or is skipped on purpose.
 //
 // A test file counts as "in CI" when .github/workflows/ci.yml names its path
-// (scripts/test-x.mjs) on a non-comment line, directly or through
-// `npm run <name>` (resolved through package.json "scripts").
+// (scripts/test-x.mjs) outside a `#` comment and not in an `echo`, directly
+// or through `npm run <name>` (resolved through package.json "scripts",
+// nested `npm run` included). It is a text check, not a shell parser.
 //
 // Run: node --test scripts/test-ci-lists-all-tests.mjs
 
@@ -21,25 +22,32 @@ const SKIP = {
 	'scripts/test-claude-usage-bridge.mjs': 'needs a built c9watch binary as argv[2]'
 };
 
-const TEST_PATH = /scripts\/test-[\w.-]+\.mjs/g;
+const TEST_PATH = /scripts\/test-[\w-]+\.mjs(?![\w.])/g;
+const NPM_RUN = /npm run ["']?([\w:.-]+)/g;
 
+/** Lines without `#` comments (full-line or after whitespace) and echo commands. */
 function codeLines(text) {
-	return text.split('\n').filter((line) => !line.trimStart().startsWith('#'));
+	return text
+		.split('\n')
+		.map((line) => line.replace(/(^|\s)#.*$/, ''))
+		.filter((line) => !/(^|[\s;&|:-])echo\s/.test(line));
 }
 
 /** Test script paths that ci.yml runs, directly or via `npm run`. */
 export function ciTestPaths(ciYaml, packageScripts) {
 	const paths = new Set();
+	const seen = new Set();
 	const addFrom = (text) => {
-		for (const m of text.matchAll(TEST_PATH)) paths.add(m[0]);
-	};
-	for (const line of codeLines(ciYaml)) {
-		addFrom(line);
-		for (const m of line.matchAll(/npm run ([\w:.-]+)/g)) {
-			const command = packageScripts[m[1]];
-			if (command) addFrom(command);
+		for (const line of codeLines(text)) {
+			for (const m of line.matchAll(TEST_PATH)) paths.add(m[0]);
+			for (const m of line.matchAll(NPM_RUN)) {
+				if (seen.has(m[1]) || !packageScripts[m[1]]) continue;
+				seen.add(m[1]);
+				addFrom(packageScripts[m[1]]);
+			}
 		}
-	}
+	};
+	addFrom(ciYaml);
 	return paths;
 }
 
@@ -47,10 +55,15 @@ test('ciTestPaths ignores comments and resolves npm run', () => {
 	const ci = [
 		'      # node --test scripts/test-commented.mjs',
 		'      run: node --test scripts/test-a.mjs scripts/test-b-c.mjs',
-		'      run: npm run test:x'
+		'      run: npm run test:x',
+		'      run: npm run "test:y"',
+		'      run: echo skipping # node --test scripts/test-hidden.mjs',
+		'      run: echo node --test scripts/test-echoed.mjs',
+		'      run: node --test scripts/test-old.mjs.bak'
 	].join('\n');
-	const paths = ciTestPaths(ci, { 'test:x': 'node scripts/test-x.mjs' });
-	assert.deepEqual([...paths].sort(), ['scripts/test-a.mjs', 'scripts/test-b-c.mjs', 'scripts/test-x.mjs']);
+	const scripts = { 'test:x': 'node scripts/test-x.mjs', 'test:y': 'npm run test:z', 'test:z': 'node scripts/test-z.mjs' };
+	const paths = ciTestPaths(ci, scripts);
+	assert.deepEqual([...paths].sort(), ['scripts/test-a.mjs', 'scripts/test-b-c.mjs', 'scripts/test-x.mjs', 'scripts/test-z.mjs']);
 });
 
 test('every scripts/test-*.mjs runs in CI or is in the skip list', () => {

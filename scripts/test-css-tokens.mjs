@@ -9,8 +9,9 @@
 //    Variables set at runtime (`style="--x: …"`, `style:--x={…}`,
 //    `setProperty('--x', …)`) count as defined.
 // 2. Amber is `var(--accent-amber)`. A hardcoded rgba/rgb(255, 102, 0 …)
-//    literal drifts from the token; use
-//    `color-mix(in srgb, var(--accent-amber) N%, transparent)` instead.
+//    literal drifts from the token; use `rgba(var(--accent-amber-rgb), A)`
+//    instead. Not color-mix(): WKWebView on macOS 10.15 (the app's minimum)
+//    does not support it.
 //
 // Known limit: "defined" means defined anywhere in src. The check does not
 // prove that the definition is in scope (an ancestor) at the use site.
@@ -27,10 +28,18 @@ const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const SRC = join(ROOT, 'src');
 const EXTENSIONS = new Set(['.svelte', '.css', '.ts', '.js', '.html']);
 
-/** Replace comments with spaces, keeping newlines so line numbers stay. */
+/**
+ * Replace comments with spaces, keeping newlines so line numbers stay.
+ * Covers block, HTML and JS line comments. A `//` after `:` or a quote is
+ * kept, so URLs (https://…) survive. Comment markers inside strings are
+ * not special-cased.
+ */
 export function stripComments(text) {
 	const blank = (m) => m.replace(/[^\n]/g, ' ');
-	return text.replace(/\/\*[\s\S]*?\*\//g, blank).replace(/<!--[\s\S]*?-->/g, blank);
+	return text
+		.replace(/\/\*[\s\S]*?\*\//g, blank)
+		.replace(/<!--[\s\S]*?-->/g, blank)
+		.replace(/(?<![:'"`\\])\/\/[^\n]*/g, blank);
 }
 
 /** Custom property names defined in a source text. */
@@ -42,7 +51,7 @@ export function collectDefinitions(text) {
 	// Svelte style directive: style:--name={…}
 	for (const m of src.matchAll(/style:(--[A-Za-z_][\w-]*)/g)) names.add(m[1]);
 	// element.style.setProperty('--name', …)
-	for (const m of src.matchAll(/setProperty\(\s*['"`](--[A-Za-z_][\w-]*)/g)) names.add(m[1]);
+	for (const m of src.matchAll(/style\.setProperty\s*\(\s*['"`](--[A-Za-z_][\w-]*)/g)) names.add(m[1]);
 	return names;
 }
 
@@ -50,14 +59,14 @@ export function collectDefinitions(text) {
 export function collectUses(text) {
 	const uses = [];
 	const src = stripComments(text);
-	for (const m of src.matchAll(/var\(\s*(--[A-Za-z_][\w-]*)/g)) {
+	for (const m of src.matchAll(/(?<![\w-])var\(\s*(--[A-Za-z_][\w-]*)/gi)) {
 		const line = src.slice(0, m.index).split('\n').length;
 		uses.push({ name: m[1], line });
 	}
 	return uses;
 }
 
-const AMBER_LITERAL = /rgba?\(\s*255(?!\d)\s*,?\s*102(?!\d)\s*,?\s*0(?![.\d%])/g;
+const AMBER_LITERAL = /(?<![\w-])rgba?\(\s*255(?:\.0+)?(?![.\d%])\s*,?\s*102(?:\.0+)?(?![.\d%])\s*,?\s*0(?:\.0+)?(?![.\d%])/gi;
 
 /** Hardcoded amber literals: rgba(255, 102, 0, …) or rgb(255 102 0 / …). */
 export function findAmberLiterals(text) {
@@ -100,7 +109,7 @@ export function checkSources(sources) {
 		}
 		for (const { text: literal, line } of findAmberLiterals(text)) {
 			problems.push(
-				`${path}:${line}: hardcoded amber "${literal}…". Use var(--accent-amber), or color-mix(in srgb, var(--accent-amber) N%, transparent) for a translucent amber (N = alpha × 100). In canvas code, use the AMBER constant with ctx.globalAlpha.`
+				`${path}:${line}: hardcoded amber "${literal}…". Use var(--accent-amber), or rgba(var(--accent-amber-rgb), A) for a translucent amber with alpha A (not color-mix(): macOS 10.15 WebKit lacks it). In canvas code, use the AMBER constant with ctx.globalAlpha.`
 			);
 		}
 	}
@@ -147,15 +156,34 @@ test('fixture: comments neither define nor use variables', () => {
 	const problems = checkSources({ 'a.css': src });
 	assert.equal(problems.length, 1);
 	assert.match(problems[0], /var\(--ghost\)/);
+	const js = "<script>// --gone: old token\n// Example: var(--example)\nconst u = 'https://x';</script><style>.a { color: var(--gone); background: url(https://x/a.png); }</style>";
+	const jsProblems = checkSources({ 'a.svelte': js });
+	assert.equal(jsProblems.length, 1);
+	assert.match(jsProblems[0], /var\(--gone\)/);
+});
+
+test('fixture: uppercase VAR() is checked, unrelated setProperty is not a definition', () => {
+	const problems = checkSources({ 'a.css': ".a { color: VAR(--missing); } settings.setProperty('--x', 1); .b { color: var(--x); }" });
+	assert.equal(problems.length, 2);
+});
+
+test('--accent-amber-rgb matches --accent-amber', () => {
+	const css = readFileSync(join(SRC, 'app.css'), 'utf8');
+	const hex = css.match(/--accent-amber:\s*#([0-9a-fA-F]{6})\s*;/)?.[1];
+	const rgb = css.match(/--accent-amber-rgb:\s*([^;]+);/)?.[1];
+	assert.ok(hex && rgb, 'app.css defines --accent-amber (#rrggbb) and --accent-amber-rgb');
+	const expected = [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16)).join(', ');
+	assert.equal(rgb.trim(), expected, `Set --accent-amber-rgb to ${expected} to match --accent-amber #${hex}.`);
 });
 
 test('fixture: amber literals fail in every spelling', () => {
-	for (const literal of ['rgba(255, 102, 0, 0.1)', 'rgba(255,102,0,.5)', 'rgb(255 102 0 / 20%)', 'rgb( 255 , 102 , 0 )']) {
+	for (const literal of ['rgba(255, 102, 0, 0.1)', 'rgba(255,102,0,.5)', 'rgb(255 102 0 / 20%)', 'rgb( 255 , 102 , 0 )', 'RGB(255 102 0)', 'rgba(255, 102, 0.0, .5)']) {
 		const problems = checkSources({ 'a.css': `.a { color: ${literal}; }` });
 		assert.equal(problems.length, 1, literal);
-		assert.match(problems[0], /color-mix\(in srgb, var\(--accent-amber\) N%, transparent\)/);
+		assert.match(problems[0], /rgba\(var\(--accent-amber-rgb\), A\)/);
 	}
-	assert.deepEqual(checkSources({ 'a.css': '.a { color: rgba(255, 102, 0.5, 1); color: rgba(255, 1020, 0); }' }).length, 0);
+	const clean = '.a { color: rgba(255, 102, 0.5, 1); color: rgba(255, 1020, 0); } x = xrgb(255, 102, 0); .b { color: rgba(var(--accent-amber-rgb), 0.2); }';
+	assert.deepEqual(findAmberLiterals(clean), []);
 });
 
 test('src uses only defined CSS variables and no hardcoded amber', () => {
