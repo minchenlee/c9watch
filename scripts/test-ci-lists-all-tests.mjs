@@ -22,15 +22,33 @@ const SKIP = {
 	'scripts/test-claude-usage-bridge.mjs': 'needs a built c9watch binary as argv[2]'
 };
 
-const TEST_PATH = /scripts\/test-[\w-]+\.mjs(?![\w.])/g;
+const TEST_PATH = /scripts\/test-[\w.-]+\.mjs(?![\w.])/g;
 const NPM_RUN = /npm run ["']?([\w:.-]+)/g;
 
-/** Lines without `#` comments (full-line or after whitespace) and echo commands. */
+/** Cut a `#` comment that starts outside quotes, at line start or after whitespace. */
+function stripComment(line) {
+	let quote = null;
+	for (let i = 0; i < line.length; i++) {
+		const c = line[i];
+		if (quote) {
+			if (c === quote) quote = null;
+		} else if (c === '"' || c === "'") {
+			quote = c;
+		} else if (c === '#' && (i === 0 || /\s/.test(line[i - 1]))) {
+			return line.slice(0, i);
+		}
+	}
+	return line;
+}
+
+/** Shell commands without comments and without `echo` commands. */
 function codeLines(text) {
 	return text
+		.replace(/\\\n/g, ' ')
 		.split('\n')
-		.map((line) => line.replace(/(^|\s)#.*$/, ''))
-		.filter((line) => !/(^|[\s;&|:-])echo\s/.test(line));
+		.map(stripComment)
+		.flatMap((line) => line.split(/&&|\|\||[;|]/))
+		.filter((command) => !/^\s*(run:\s*)?(-\s*)?echo\b/.test(command));
 }
 
 /** Test script paths that ci.yml runs, directly or via `npm run`. */
@@ -59,11 +77,14 @@ test('ciTestPaths ignores comments and resolves npm run', () => {
 		'      run: npm run "test:y"',
 		'      run: echo skipping # node --test scripts/test-hidden.mjs',
 		'      run: echo node --test scripts/test-echoed.mjs',
-		'      run: node --test scripts/test-old.mjs.bak'
+		'      run: node --test scripts/test-old.mjs.bak',
+		"      run: : ' # '; node --test scripts/test-quoted-hash.mjs && echo ok",
+		'      run: echo a \\\n        scripts/test-continued-echo.mjs',
+		'      run: node --test scripts/test-foo.regression.mjs'
 	].join('\n');
 	const scripts = { 'test:x': 'node scripts/test-x.mjs', 'test:y': 'npm run test:z', 'test:z': 'node scripts/test-z.mjs' };
 	const paths = ciTestPaths(ci, scripts);
-	assert.deepEqual([...paths].sort(), ['scripts/test-a.mjs', 'scripts/test-b-c.mjs', 'scripts/test-x.mjs', 'scripts/test-z.mjs']);
+	assert.deepEqual([...paths].sort(), ['scripts/test-a.mjs', 'scripts/test-b-c.mjs', 'scripts/test-foo.regression.mjs', 'scripts/test-quoted-hash.mjs', 'scripts/test-x.mjs', 'scripts/test-z.mjs']);
 });
 
 test('every scripts/test-*.mjs runs in CI or is in the skip list', () => {

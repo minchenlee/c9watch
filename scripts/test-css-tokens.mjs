@@ -30,16 +30,16 @@ const EXTENSIONS = new Set(['.svelte', '.css', '.ts', '.js', '.html']);
 
 /**
  * Replace comments with spaces, keeping newlines so line numbers stay.
- * Covers block, HTML and JS line comments. A `//` after `:` or a quote is
- * kept, so URLs (https://…) survive. Comment markers inside strings are
- * not special-cased.
+ * Covers block and HTML comments, and `//` line comments that start a line
+ * or follow a `;`. Other `//` (url(//cdn…), https://…, strings) is kept.
+ * Comment markers inside strings are not special-cased.
  */
 export function stripComments(text) {
 	const blank = (m) => m.replace(/[^\n]/g, ' ');
 	return text
 		.replace(/\/\*[\s\S]*?\*\//g, blank)
 		.replace(/<!--[\s\S]*?-->/g, blank)
-		.replace(/(?<![:'"`\\])\/\/[^\n]*/g, blank);
+		.replace(/(^|;)([ \t]*)\/\/[^\n]*/gm, (m, lead, ws) => lead + ws + blank(m.slice(lead.length + ws.length)));
 }
 
 /** Custom property names defined in a source text. */
@@ -156,10 +156,9 @@ test('fixture: comments neither define nor use variables', () => {
 	const problems = checkSources({ 'a.css': src });
 	assert.equal(problems.length, 1);
 	assert.match(problems[0], /var\(--ghost\)/);
-	const js = "<script>// --gone: old token\n// Example: var(--example)\nconst u = 'https://x';</script><style>.a { color: var(--gone); background: url(https://x/a.png); }</style>";
+	const js = "<script>\n\t// --gone: old token\n// Example: var(--example)\nconst u = 'https://x'; // var(--trailing)\n</script><style>.a { color: var(--gone); background: url(//cdn/a.png); border-color: var(--late); }</style>";
 	const jsProblems = checkSources({ 'a.svelte': js });
-	assert.equal(jsProblems.length, 1);
-	assert.match(jsProblems[0], /var\(--gone\)/);
+	assert.deepEqual(jsProblems.map((x) => x.match(/var\((--[\w-]+)\)/)[1]), ['--gone', '--late']);
 });
 
 test('fixture: uppercase VAR() is checked, unrelated setProperty is not a definition', () => {
