@@ -1,0 +1,63 @@
+{
+  "origin": "synthetic-from-docs",
+  "warning": "NOT captured from a running Grok Build. Each payload was written by hand from the Grok Build 1.x hook guide and the hook envelope in its open-source code. Ids, paths, times and text are made up. Replace with real captures: src-tauri/core/tests/corpus/README.md, section 'Capturing a Grok Build record'.",
+  "builtFrom": {
+    "repository": "https://github.com/xai-org/grok-build",
+    "commit": "2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8",
+    "files": [
+      "crates/codegen/xai-grok-pager/docs/user-guide/10-hooks.md (event names, when each fires, common fields, notificationType values, subagentType)",
+      "crates/codegen/xai-grok-hooks/src/event.rs (HookEventEnvelope: camelCase keys, the snake_case copies to_hook_json adds, Notification fields)",
+      "crates/codegen/xai-grok-shell/src/session/acp_session_impl/updates.rs (permission_prompt fires from the session that owns the permission manager)"
+    ],
+    "read": "2026-12-04"
+  },
+  "transcriptFixture": "The replay builds a Grok Build 1.x session for the session id of the events: mid-turn (a tool started 30 s ago, no permission check open), its process live. So install-free detection says Working throughout; a hook turn end (Stop, StopCancelled, idle_prompt) only closes waits.",
+  "cases": [
+    {
+      "name": "grok-approval-approved",
+      "harness": "grok",
+      "file": "grok/approval-approved.jsonl",
+      "harnessVersion": null,
+      "expectedStatus": [
+        "Working",
+        "Working",
+        "Working",
+        "NeedsAttention",
+        "Working",
+        "notWaitingForApproval",
+        "notWaitingForApproval",
+        "notWaitingForApproval"
+      ]
+    },
+    {
+      "name": "grok-approval-declined",
+      "harness": "grok",
+      "file": "grok/approval-declined.jsonl",
+      "harnessVersion": null,
+      "expectedStatus": [
+        "Working",
+        "Working",
+        "Working",
+        "NeedsAttention",
+        "notWaitingForApproval",
+        "notWaitingForApproval"
+      ]
+    },
+    {
+      "name": "grok-subagent-and-failure",
+      "harness": "grok",
+      "file": "grok/subagent-and-failure.jsonl",
+      "harnessVersion": null,
+      "expectedStatus": [
+        "Working",
+        "Working",
+        "Working",
+        "Working",
+        "Working",
+        "Working",
+        "notWaitingForApproval"
+      ]
+    }
+  ],
+  "note": "Lines 4-5 of grok-subagent-and-failure fire inside a subagent (they carry subagentType and the subagent's own session id) and are ignored. Whether a real permission_prompt Notification carries a tool name, and which session id a subagent's approval prompt carries, are not known until a capture."
+}

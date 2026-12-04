@@ -917,6 +917,105 @@ fn cursor_events_never_wait_and_permission_hooks_are_ignored() {
     assert!(!text.contains("secret"), "{text}");
 }
 
+/// Grok Build payloads (synthetic, from its hook guide): camelCase keys with
+/// snake_case copies; only `permission_prompt` opens a wait, and an event
+/// from inside a subagent changes nothing.
+#[test]
+fn grok_events_wait_only_on_a_permission_prompt() {
+    let p = |v: serde_json::Value| serde_json::from_value::<HarnessPayload>(v).unwrap();
+    let event = |v: serde_json::Value| harness_event(Harness::Grok, &p(v));
+    assert_eq!(
+        harness_session_id(
+            Harness::Grok,
+            &p(serde_json::json!({"sessionId": "g-1", "session_id": "g-1"}))
+        ),
+        Some("g-1".into())
+    );
+    assert_eq!(
+        harness_session_id(Harness::Grok, &p(serde_json::json!({"session_id": "g-2"}))),
+        Some("g-2".into())
+    );
+    assert_eq!(
+        harness_session_id(Harness::Grok, &p(serde_json::json!({"sessionId": "../x"}))),
+        None
+    );
+    let prompt = |kind: &str| {
+        event(serde_json::json!({"hook_event_name": "Notification",
+            "hookEventName": "notification", "notificationType": kind}))
+    };
+    assert_eq!(
+        prompt("permission_prompt"),
+        Event::AskApproval {
+            tool_name: None,
+            agent_id: None
+        }
+    );
+    assert_eq!(prompt("idle_prompt"), Event::TurnEnd);
+    for other in ["task_complete", "agent_error", ""] {
+        assert_eq!(prompt(other), Event::Ignore, "{other}");
+    }
+    let named = |name: &str| {
+        event(
+            serde_json::json!({"hook_event_name": name, "toolName": "run_terminal_command",
+            "tool_name": "run_terminal_command"}),
+        )
+    };
+    let done = Event::ToolDone {
+        tool_name: Some("run_terminal_command".into()),
+        agent_id: None,
+    };
+    for (name, want) in [
+        ("SessionStart", Event::Start),
+        ("UserPromptSubmit", Event::Prompt),
+        ("PreToolUse", Event::Activity),
+        ("PostToolUse", done.clone()),
+        ("PostToolUseFailure", done.clone()),
+        ("PermissionDenied", done),
+        ("Stop", Event::TurnEnd),
+        ("StopFailure", Event::TurnEnd),
+        ("StopCancelled", Event::Interrupted),
+        ("SessionEnd", Event::End),
+        ("PermissionRequest", Event::Ignore),
+        ("notification", Event::Ignore),
+    ] {
+        assert_eq!(named(name), want, "{name}");
+    }
+    for name in ["Stop", "StopCancelled", "SessionEnd", "PostToolUse"] {
+        assert_eq!(
+            event(serde_json::json!({"hook_event_name": name, "subagentType": "explore"})),
+            Event::Ignore,
+            "{name} inside a subagent"
+        );
+    }
+
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let dir = tmp.path().join("reports");
+    let send = |name: &str, kind: Option<&str>, now: i64| {
+        let mut payload = serde_json::json!({"hook_event_name": name, "sessionId": "g-1",
+            "session_id": "g-1", "cwd": "/secret/cwd", "prompt": "secret prompt",
+            "toolInput": {"command": "secret command"}, "message": "secret message"});
+        if let Some(kind) = kind {
+            payload["notificationType"] = kind.into();
+        }
+        ingest(Harness::Grok, payload.to_string().as_bytes(), &dir, now).unwrap();
+    };
+    send("UserPromptSubmit", None, T0);
+    send("Notification", Some("permission_prompt"), T0 + 1);
+    let snapshot = ReportSnapshot::load(&dir, T0 + 1);
+    assert!(
+        snapshot.unregistered_sessions().is_empty(),
+        "no row of its own"
+    );
+    let record = snapshot
+        .for_session(SessionProvider::GrokBuild, "g-1")
+        .unwrap();
+    assert_eq!(record.open_waits().len(), 1);
+    send("PostToolUse", None, T0 + 2);
+    assert!(load_one(&dir, T0 + 2).open_waits().is_empty());
+    let text = std::fs::read_to_string(dir.join(file_name("grok", "g-1"))).unwrap();
+    assert!(!text.contains("secret"), "{text}");
+}
+
 #[test]
 fn bad_payloads_record_nothing() {
     let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();

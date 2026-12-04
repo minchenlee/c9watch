@@ -213,6 +213,61 @@ as a decision and, per its docs, blocks on output that is not valid JSON.
 A Cursor forum thread (January 2026) reports that the Cursor CLI runs only
 some of these hooks; this was not checked here.
 
+## Grok Build (preview, not checked against Grok Build)
+
+`report --from grok` reads Grok Build 1.x hook events. It was written from
+the hook guide and hook code of the open-source CLI
+(github.com/xai-org/grok-build, commit 2bdd1d6,
+`crates/codegen/xai-grok-pager/docs/user-guide/10-hooks.md`), read
+2026-12-04. **No real Grok Build hook event has been read**; the replay
+tests use payloads written by hand
+(`src-tauri/core/tests/fixtures/hook-events/synthetic-grok-build/`). There
+is no install command. Whether Grok Build 2.x runs these hooks is not known.
+
+Per that guide, a `Notification` of type `permission_prompt` "fires only
+when a permission UI is actually waiting", so the hook can show a Grok Build
+approval at once, where the files alone give a 3-second guess (1.x) or
+nothing (2.x).
+
+Add a file such as `~/.grok/hooks/c9watch.json`:
+
+```json
+{
+  "hooks": {
+    "SessionStart":       [{ "hooks": [{ "type": "command", "command": "c9watch report --from grok" }] }],
+    "UserPromptSubmit":   [{ "hooks": [{ "type": "command", "command": "c9watch report --from grok" }] }],
+    "Notification":       [{ "hooks": [{ "type": "command", "command": "c9watch report --from grok" }] }],
+    "PostToolUse":        [{ "hooks": [{ "type": "command", "command": "c9watch report --from grok" }] }],
+    "PostToolUseFailure": [{ "hooks": [{ "type": "command", "command": "c9watch report --from grok" }] }],
+    "PermissionDenied":   [{ "hooks": [{ "type": "command", "command": "c9watch report --from grok" }] }],
+    "Stop":               [{ "hooks": [{ "type": "command", "command": "c9watch report --from grok" }] }],
+    "StopFailure":        [{ "hooks": [{ "type": "command", "command": "c9watch report --from grok" }] }],
+    "StopCancelled":      [{ "hooks": [{ "type": "command", "command": "c9watch report --from grok" }] }],
+    "SessionEnd":         [{ "hooks": [{ "type": "command", "command": "c9watch report --from grok" }] }]
+  }
+}
+```
+
+Do not add it to `PreToolUse`: Grok Build reads that hook's output as a
+decision, and `report` ignores the event anyway.
+
+Grok Build also runs the hooks in `~/.claude/settings.json` and
+`~/.cursor/hooks.json` by default (its configuration guide, `[compat.claude]`
+and `[compat.cursor]` `hooks = true`). So the Claude Code hook bridge
+(`c9watch hooks`) and a Cursor `report --from cursor` line may also receive
+Grok Build events; this was not checked.
+
+What each event means: a `permission_prompt` notification opens a wait; a
+tool result (`PostToolUse`, `PostToolUseFailure`, `PermissionDenied`), a
+turn end (`Stop`, `StopFailure`, the `idle_prompt` notification), an
+interrupt or declined prompt (`StopCancelled`), a new prompt or the session's
+end closes it. An event that carries `subagentType` fired inside a subagent
+and is ignored. Not known until a capture: whether the `permission_prompt`
+notification names the tool (the hook code sends none, so the card shows no
+tool name), and whether a subagent's approval prompt arrives with the
+parent's session id (the hook code suggests it does, so it shows on the
+parent's card until a tool result or turn end of the parent).
+
 ## Other harnesses
 
 A harness c9watch has no adapter for can report with flags:
@@ -224,8 +279,8 @@ c9watch report --source my-agent --session "$SESSION_ID" --state idle
 c9watch report --source my-agent --session "$SESSION_ID" --state ended
 ```
 
-- `--source`: 1–32 of `a-z`, `0-9`, `-`. `codex` and `cursor` apply to those
-  adapters' sessions; `claude`, `claude-code`, `claudecode`, `pi`, `opencode`
+- `--source`: 1–32 of `a-z`, `0-9`, `-`. `codex`, `cursor` and `grok` apply
+  to those adapters' sessions; `claude`, `claude-code`, `claudecode`, `pi`, `opencode`
   and `reported` are refused (Claude Code reports through `c9watch hooks`).
 - `--session`: 1–128 of `A-Z`, `a-z`, `0-9`, `_`, `.`, `-`.
 - `--tool` (only with `waiting`): a tool name, at most 64 of `A-Z`, `a-z`,
@@ -276,7 +331,7 @@ read to the end, discarded and ignored.
 
 ## How reports combine with the files c9watch reads
 
-- A report changes a Codex or Cursor session only while c9watch lists it
+- A report changes a Codex, Cursor or Grok Build session only while c9watch lists it
   from its files and process, and only for 24 hours after the last report.
   So a killed session still disappears, even with a wait left open.
 - An open wait shows `NeedsAttention` at once. It ends early if the
@@ -287,5 +342,5 @@ read to the end, discarded and ignored.
   event after the command, the guess still applies.
 - Codex's own `request_user_input` and `request_permissions` keep showing
   as before.
-- The desktop app applies Codex and Cursor reports too (a Codex approval
+- The desktop app applies Codex, Cursor and Grok Build reports too (a Codex approval
   shows and notifies at once), and lists sessions of other sources (above).

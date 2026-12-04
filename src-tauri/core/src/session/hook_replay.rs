@@ -9,8 +9,9 @@
 //!
 //! The adapter fixture is built for the session id the events carry: a Codex
 //! rollout or a Cursor transcript that stays mid-turn, held open by an
-//! injected harness process. Nothing reads the real `~/.codex`, `~/.cursor`
-//! or the real report folder.
+//! injected harness process, or a Grok Build 1.x session mid-turn whose
+//! injected process is live. Nothing reads the real `~/.codex`, `~/.cursor`,
+//! `~/.grok` or the real report folder.
 //!
 //! Sets:
 //! - `captured-2026-12-04`: real Codex CLI 0.174.0 hook payloads from the
@@ -20,6 +21,8 @@
 //! - `synthetic-from-docs`: payloads written by hand from the documentation,
 //!   NOT captured; only the Cursor case is left (the Codex cases were
 //!   replaced by the captured set).
+//! - `synthetic-grok-build`: Grok Build 1.x payloads written by hand from
+//!   its hook guide (open-source grok-build 2bdd1d6), NOT captured.
 //!
 //! An expected value is a status, `notWaitingForApproval` (no approval
 //! prompt showed; after a turn end the idle status is the adapter's, which
@@ -254,6 +257,43 @@ fn codex_tree_detected(
     source.detect().unwrap().0
 }
 
+/// A Grok Build 1.x session `id` that is mid-turn (a tool started 30 s
+/// ago, no permission check open), its process live since an hour ago.
+fn grok_detected(tmp: &Path, id: &str) -> Vec<super::source::DetectedSession> {
+    use super::adapters::grok_build::test_support::{event, processes, write_v1_session};
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let pid = 43_003;
+    let events = [
+        event(
+            "turn_started",
+            now_ms,
+            60_000,
+            serde_json::json!({"session_id": id, "turn_number": 1, "model_id": "m",
+                "yolo_mode": false, "conversation_message_count": 1,
+                "session_relationship": "primary", "schema_version": "1.0"}),
+        ),
+        event(
+            "tool_started",
+            now_ms,
+            30_000,
+            serde_json::json!({"tool_name": "run_terminal_cmd"}),
+        ),
+    ];
+    let home = tmp.join("home");
+    write_v1_session(&home, id, pid, now_ms, 120_000, &events);
+    let table = processes(&[(pid, (now_ms / 1000 - 3600) as u64, false)]);
+    super::adapters::grok_build::detect_with(&home, now_ms, &table)
+}
+
+fn harness_of(case: &Case) -> Harness {
+    match case.harness.as_str() {
+        "codex" => Harness::Codex,
+        "cursor" => Harness::Cursor,
+        "grok" => Harness::Grok,
+        other => panic!("{}: unknown harness {other}", case.name),
+    }
+}
+
 /// A Cursor Agent CLI session `id` that is mid-turn.
 fn cursor_detected(tmp: &Path, id: &str) -> Vec<super::source::DetectedSession> {
     let dir = tmp
@@ -281,11 +321,7 @@ fn cursor_detected(tmp: &Path, id: &str) -> Vec<super::source::DetectedSession> 
 }
 
 fn replay(set: &Path, case: &Case) {
-    let harness = match case.harness.as_str() {
-        "codex" => Harness::Codex,
-        "cursor" => Harness::Cursor,
-        other => panic!("{}: unknown harness {other}", case.name),
-    };
+    let harness = harness_of(case);
     let lines = event_lines(set, case);
     let first: report::HarnessPayload = serde_json::from_str(&lines[0]).unwrap();
     let id = report::harness_session_id(harness, &first)
@@ -306,6 +342,7 @@ fn replay(set: &Path, case: &Case) {
     let detected = match harness {
         Harness::Codex => codex_detected(tmp.path(), &ids),
         Harness::Cursor => cursor_detected(tmp.path(), &id),
+        Harness::Grok => grok_detected(tmp.path(), &id),
     };
     let start = chrono::Utc::now().timestamp_millis();
     let mut asserted = 0;
@@ -406,11 +443,7 @@ fn the_captured_codex_set_is_replayed_and_explains_what_it_skips() {
         for case in &manifest.cases {
             let lines = event_lines(dir, case);
             let first: report::HarnessPayload = serde_json::from_str(&lines[0]).unwrap();
-            let harness = if case.harness == "codex" {
-                Harness::Codex
-            } else {
-                Harness::Cursor
-            };
+            let harness = harness_of(case);
             let id = report::harness_session_id(harness, &first).unwrap();
             for (session, list) in case.sessions(&id) {
                 for (i, value) in list.iter().enumerate() {
@@ -464,7 +497,10 @@ fn waits_are_entered_left_and_never_invented() {
     for (dir, manifest) in manifests() {
         for case in &manifest.cases {
             let text = std::fs::read_to_string(dir.join(&case.file)).unwrap();
-            let asks = text.contains("\"PermissionRequest\"");
+            // Codex `PermissionRequest`; Grok Build `Notification` of type
+            // `permission_prompt`.
+            let asks =
+                text.contains("\"PermissionRequest\"") || text.contains("\"permission_prompt\"");
             assert_eq!(
                 asks,
                 case.waits_anywhere(),

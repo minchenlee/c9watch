@@ -198,7 +198,7 @@ pub enum Commands {
     },
     /// Report a session's status from a harness hook you add yourself (opt-in)
     ///
-    /// `--from codex|cursor` reads one hook event on stdin. The flag form
+    /// `--from codex|cursor|grok` reads one hook event on stdin. The flag form
     /// (`--source --session --state`) is for harnesses c9watch has no
     /// adapter for; `list` shows those sessions. Prints nothing; never
     /// answers a permission. `--install codex` / `--uninstall codex` add or

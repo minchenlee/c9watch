@@ -2944,3 +2944,127 @@ Dated 2026-12-04.
   - *History:* rows with `sourceGone` get a quiet "Transcript removed" badge and "Prompt not kept" in place of the prompt; opening one loads no conversation and shows the kept metadata and activity summary.
   - *On-screen strings:* Settings: "History index"; "Kept on this computer"; "Keeps sessions in History and Cost after their transcripts are deleted: the session list, cost per day and an activity summary. Conversation text is never kept."; "File"; "Kept"; "{n} sessions · {size}" / "1 session · {size}" / "Nothing kept yet"; "Keep sessions for"; "Older sessions are removed from the index." (+ " Now: {n} days." for a value set elsewhere); "Saving…"; "90 days", "1 year", "2 years", "Forever"; "Remove {n} sessions older than {period}?" (period "90 days", "1 year", "2 years"; "Remove 1 session older than {period}?"); "{m} of them have no transcript and cannot be restored." ("1 of them has …"; "It has no transcript and cannot be restored." when one session is removed); "Remove", "Cancel"; "Clear index"; "Removes everything the index kept. Sessions whose transcripts are still on disk are added back at the next update."; "Remove all {n} sessions from the index?" ("Remove the 1 session from the index?"); "Clear", "Clearing…"; "This index was written by a newer c9watch and is read-only here."; "The index file could not be read. c9watch left it untouched." History: "Transcript removed"; "Prompt not kept"; "The transcript of this session was removed. c9watch kept this summary; it never keeps the conversation itself."; "Project", "Last active" (the History list's own relative time), "Activity", "Turns", "Active time", "Files changed", "and {n} more"; "No activity summary was kept for this session."; "The activity summary could not be read."; close button label "Close".
   - *Outstanding:* two new macOS baselines, `history-gone.png` and `history-gone-overlay.png` (their tests check content and stop before the screenshot until the PNGs are committed from the macOS runner).
+
+## Grok Build
+
+Owner decision (2026-12-04, option A): Grok Build CLI is added as a provider
+without a subscription or a machine to run it on. The readers are written from
+sources that were read, never run; every record the tests use is made by hand
+and labelled synthetic; `doctor` shows Grok Build unverified. Cursor is not
+removed or changed.
+
+### What was read, and what is assumed
+
+- **1.x** (the open-source CLI, github.com/xai-org/grok-build, commit
+  2bdd1d6): the session list `~/.grok/active_sessions.json` (`session_id`,
+  `pid`, `cwd`, `opened_at`); the session folder
+  `~/.grok/sessions/<url-encoded cwd>/<id>/` with `events.jsonl` and
+  `summary.json`; the event types and fields (58 known types in the
+  registry). `permission_requested` is written for every permission check,
+  before Grok Build decides whether to ask (`acp_session_impl/tool_calls.rs:1824`);
+  the prompter's own `events.jsonl` writer is a no-op on the shell path.
+- **2.x** (the agent host bundled in the Grok Build 2.0.9 package, read as
+  data in an empty folder, never run, no login): the store is
+  `<grok home>/agent-host` (launcher help: "or `<grok home>/daemon/run/<profile>`
+  under strict and custom profiles"); sessions under
+  `sessions/<id>/session.sqlite` and `meta.json`; the global store
+  `data.sqlite`; the table DDL (`ItemTable`, `cursorDiskKV`, both
+  `key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB`); the session manifest
+  (versions 1 and 2) and the root blob (`u32le header length | JSON header |
+  protobuf`), whose field 52 is the last turn record (status, start time).
+- **Hooks** (1.x hook guide `xai-grok-pager/docs/user-guide/10-hooks.md` and
+  `xai-grok-hooks/src/event.rs`, same commit): camelCase payload keys with
+  snake_case copies of some (`sessionId` → `session_id`, `toolName` →
+  `tool_name`), `hook_event_name` holding the PascalCase name; a
+  `Notification` of type `permission_prompt` fires only while a permission
+  UI waits, and from the session that owns the permission manager (a
+  subagent's prompt fires on the parent); `Notification` carries no tool
+  name.
+- **Assumed, not read anywhere:** the process names (1.x: the pid in the
+  session list; 2.x: an agent host named `grok`, `grok-*` or containing
+  `agent-host`); that the `agentHostDaemon:sessionHost:<id>:<pid>` keys live
+  in `data.sqlite` (the code sets them through `this.store.items`); that 2.x
+  writes field 52 for every turn; that the session id a hook sends is the
+  id of the session folder; whether 2.x runs the 1.x hooks.
+
+### What each reader shows
+
+- **1.x:** a session is listed while its pid is alive and did not start more
+  than 5 s after `opened_at` (pid reuse). Working while a `turn_started` has
+  no `turn_ended`. NeedsAttention when a `permission_requested` has stayed
+  open 3 s outside yolo mode (a heuristic, ⚠️ in the matrix). Idle after
+  `turn_ended`; the outcome `error` marks the turn as ended with an error.
+  **Uncertain:** a status record c9watch cannot read ("a Grok Build
+  {type} record c9watch cannot read"), an unknown outcome ("a Grok Build
+  turn_ended record with the outcome {outcome}"), and an unreadable or
+  unknown session list (pushed as a problem).
+- **2.x:** a session is considered while written within 4 h (at most 32).
+  Completed: idle, listed while written within 30 min. Running: Working
+  while its host pid is an agent host, hidden when no host is alive.
+  **Uncertain:** failed, interrupted, unspecified or unknown statuses ("a
+  Grok Build turn record with the status {status}"), no turn record ("no
+  Grok Build turn record yet"), and any store problem (locked, unknown
+  layout, cannot be opened; the M8 safe-open rules).
+- **Hook (`report --from grok`):** opt-in, no installer. A
+  `permission_prompt` opens a wait that shows NeedsAttention at once; a
+  tool result, a turn end (`Stop`, `StopFailure`, `idle_prompt`),
+  `StopCancelled`, a prompt or the session's end closes it. Events that
+  carry `subagentType` are ignored. Payloads in
+  `tests/fixtures/hook-events/synthetic-grok-build/` (origin
+  `synthetic-from-docs`); no `Grok Build (hook)` matrix row until a capture.
+
+### Changes to shared files
+
+- `harness/registry.json`: a `grokBuild` entry, `support: "preview"`,
+  `verifiedVersion: ""`, `monitorHint: false`, `corpusDir: null`.
+- Goldens: new `list-grokBuild.json`; `doctor.json` gains a `grokBuild` row
+  (`notInstalled`). No schema change.
+- `SessionProvider::ALL` grows to 8 (the filter mask is `u16`); the pinned
+  provider scope text in `cli/session_ref.rs` names Grok Build.
+- `report --from` accepts `grok`; `grok` is now an adapter source, so a
+  `--source grok` flag report changes the Grok Build session instead of
+  making a row of its own.
+
+### Open for the owner
+
+- **Strings for approval:** label "Grok Build", short label "GRK", help
+  label "Grok Build CLI", badge "GROK BUILD"; the scope text "Claude Code,
+  Codex, Cursor, Pi, OpenCode, Copilot and Grok Build"; the uncertainty
+  reasons above; the problems "~/.grok/active_sessions.json could not be
+  read.", "~/.grok/active_sessions.json has a Grok Build layout c9watch
+  does not know.", "{store} is locked by another program; c9watch reads it
+  again on the next check.", "{store} has a Grok Build layout c9watch does
+  not know.", "{store} could not be opened." (store: "A Grok Build session
+  store under ~/.grok/agent-host/sessions" or
+  "~/.grok/agent-host/data.sqlite"), "~/.grok/sessions could not be
+  listed.", "~/.grok/agent-host/sessions could not be listed."; the
+  compatibility and how-it-works lines.
+- **Should every Grok Build status show uncertain until a real record is
+  read?** Today only the cases above are uncertain; the rest show as the
+  readers decide, with the provider marked preview and unverified.
+- **When Cursor is retired.** It stays as it is.
+- **FAILED as uncertain** (2.x), rather than idle with an error mark.
+- **The 3 s grace** for a 1.x permission check.
+- **`messageCount` is the number of turns** (no message is read).
+- **The binary name `grok`** for `doctor` (no version probe).
+- **Limits:** `$GROK_HOME` is not read (only `~/.grok`); sessions under the
+  strict or a custom sandbox profile (`daemon/run/<profile>`) are not listed;
+  1.x sessions started with `grok -p` are not listed if they are not in the
+  session list; subagent sessions are neither listed nor linked.
+- **Grok Build runs other harnesses' hooks.** Its configuration guide says it
+  reads `~/.claude/settings.json` and `~/.cursor/hooks.json` hooks by
+  default (`[compat.claude]`, `[compat.cursor]` `hooks = true`). A user with
+  the Claude Code hook bridge (`c9watch hooks`) installed may feed Grok Build
+  events into it. Not checked; nothing was changed for it.
+- **A cancelled turn's report can arrive late** (the hook guide: it is
+  dispatched off the command loop). `report` does not track `promptId`, so a
+  late `StopCancelled` can end a newer wait.
+
+### Unmet until a real capture
+
+Everything marked assumed above; `verifiedVersion`, `corpusDir` and a corpus
+sample; a `Grok Build (hook)` matrix row and a captured hook-event set; the
+1.x process name and start time, the `permission_requested` timing, `grok -p`
+sessions, the 2.x agent host's process name, where the `sessionHost` keys
+live, field 52, and the strict profile's store. How to capture:
+`src-tauri/core/tests/corpus/README.md`, "Capturing a Grok Build record".

@@ -175,13 +175,27 @@ impl ProviderAdapter for GrokBuildAdapter {
         &self,
         detected: DetectedSession,
         identity: SessionIdentity,
-        _ctx: &EnrichContext,
+        ctx: &EnrichContext,
     ) -> Option<Session> {
-        let card = detected
+        let mut card = detected
             .payload
             .as_ref()
             .and_then(|p| p.get::<GrokCard>())
             .cloned()?;
+        // A `c9watch report --from grok` on the session: a reported wait
+        // shows at once, unless the records say the turn ended after it.
+        let idle = card.status == SessionStatus::WaitingForInput;
+        let (status, pending_tool_name) = crate::session::report::overlay(
+            card.status.clone(),
+            card.pending_tool_name.clone(),
+            ctx.reports()
+                .for_session(SessionProvider::GrokBuild, &identity.session_id),
+            idle.then(|| crate::session::report::rfc3339_ms(&card.modified))
+                .flatten(),
+            None,
+        );
+        card.status = status;
+        card.pending_tool_name = pending_tool_name;
         let window = if card.status == SessionStatus::WaitingForInput {
             IDLE_WINDOW_SECS
         } else {

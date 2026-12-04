@@ -676,6 +676,7 @@ See [Claude Code hooks](claude-hooks.md).
 ```bash
 c9watch report --from codex     # in a Codex hook: reads the hook event on stdin
 c9watch report --from cursor    # in a Cursor hook
+c9watch report --from grok      # in a Grok Build hook (preview, written from its docs)
 c9watch report --source my-agent --session run-1 --state waiting --tool shell
 c9watch report --install codex [--dry-run]    # add the Codex hooks to ~/.codex/hooks.json
 c9watch report --uninstall codex [--dry-run]  # remove them

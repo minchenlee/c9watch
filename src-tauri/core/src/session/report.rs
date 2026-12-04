@@ -15,7 +15,7 @@
 //!
 //! How a report combines with install-free detection:
 //!
-//! - **Codex and Cursor** (sources with an adapter): a report only changes a
+//! - **Codex, Cursor and Grok Build** (sources with an adapter): a report only changes a
 //!   session the adapter lists, so liveness, `killed` and `pid reuse` stay
 //!   the adapter's. An open wait shows `NeedsAttention` at once. The Codex
 //!   35 s escalation guess is dropped for a call when the hook saw the
@@ -44,7 +44,7 @@ use std::path::{Path, PathBuf};
 pub const REPORT_SCHEMA: u32 = 1;
 /// Folder under the app data folder.
 pub const REPORT_DIR_NAME: &str = "reports";
-/// A report on a Codex or Cursor session is used while it is this fresh.
+/// A report on a Codex, Cursor or Grok Build session is used while it is this fresh.
 pub const ADAPTER_TTL_MS: i64 = 24 * 60 * 60 * 1000;
 /// A source without an adapter disappears after this long without a report.
 pub const UNREGISTERED_TTL_MS: i64 = 60 * 60 * 1000;
@@ -80,14 +80,28 @@ const MAX_PROJECT_PATH: usize = 4096;
 pub enum Harness {
     Codex,
     Cursor,
+    /// Grok Build CLI 1.x (`~/.grok/hooks/*.json`). Written from its hook
+    /// guide only (open-source grok-build 2bdd1d6,
+    /// `crates/codegen/xai-grok-pager/docs/user-guide/10-hooks.md`); no
+    /// real Grok Build hook event has been read.
+    Grok,
 }
 
 impl Harness {
+    pub const ALL: [Harness; 3] = [Harness::Codex, Harness::Cursor, Harness::Grok];
+
     pub fn source(self) -> &'static str {
         match self {
             Harness::Codex => "codex",
             Harness::Cursor => "cursor",
+            Harness::Grok => "grok",
         }
+    }
+
+    /// Whether `source` is a harness with an adapter: its reports change
+    /// the adapter's sessions and are never rows of their own.
+    pub fn is_adapter_source(source: &str) -> bool {
+        Harness::ALL.iter().any(|h| h.source() == source)
     }
 }
 
@@ -414,12 +428,30 @@ pub struct HarnessPayload {
     /// subagent's thread id in its file name; never stored.
     #[serde(default)]
     pub agent_transcript_path: Option<String>,
+    /// Grok Build: its payload keys are camelCase (`hook_event_name` is the
+    /// one snake_case key). Separate fields, not aliases, so a payload with
+    /// both spellings still parses.
+    #[serde(default, rename = "sessionId")]
+    pub session_id_camel: Option<String>,
+    /// Grok Build.
+    #[serde(default, rename = "toolName")]
+    pub tool_name_camel: Option<String>,
+    /// Grok Build `Notification`: `permission_prompt`, `idle_prompt`, ...
+    #[serde(default, rename = "notificationType")]
+    pub notification_type: Option<String>,
+    /// Grok Build: present on an event that fired inside a subagent.
+    #[serde(default, rename = "subagentType")]
+    pub subagent_type: Option<String>,
 }
 
 /// The event a payload means for `harness`.
 pub fn harness_event(harness: Harness, payload: &HarnessPayload) -> Event {
     let name = payload.hook_event_name.as_deref().unwrap_or_default();
-    let tool_name = payload.tool_name.as_deref().and_then(clean_tool_name);
+    let tool_name = payload
+        .tool_name
+        .as_deref()
+        .or(payload.tool_name_camel.as_deref())
+        .and_then(clean_tool_name);
     let agent_id = payload.agent_id.as_deref().and_then(clean_id);
     match harness {
         // https://learn.chatgpt.com/docs/hooks (read 2026-12-04).
@@ -463,6 +495,36 @@ pub fn harness_event(harness: Harness, payload: &HarnessPayload) -> Event {
             "sessionEnd" => Event::End,
             _ => Event::Ignore,
         },
+        // Grok Build 1.x hook guide (open-source grok-build 2bdd1d6,
+        // `xai-grok-pager/docs/user-guide/10-hooks.md`); never captured.
+        // `hook_event_name` carries the PascalCase name. A `Notification`
+        // of type `permission_prompt` "fires only when a permission UI is
+        // actually waiting"; `idle_prompt` fires about a minute after any
+        // turn end. `StopCancelled` runs instead of `Stop` on an interrupt
+        // or a declined prompt. An event from inside a subagent (it
+        // carries `subagentType`) is not the session's: ignored.
+        Harness::Grok if payload.subagent_type.is_some() => Event::Ignore,
+        Harness::Grok => match name {
+            "SessionStart" => Event::Start,
+            "UserPromptSubmit" => Event::Prompt,
+            "Notification" => match payload.notification_type.as_deref() {
+                Some("permission_prompt") => Event::AskApproval {
+                    tool_name,
+                    agent_id: None,
+                },
+                Some("idle_prompt") => Event::TurnEnd,
+                _ => Event::Ignore,
+            },
+            "PostToolUse" | "PostToolUseFailure" | "PermissionDenied" => Event::ToolDone {
+                tool_name,
+                agent_id: None,
+            },
+            "PreToolUse" | "SubagentStart" | "PreCompact" | "PostCompact" => Event::Activity,
+            "Stop" | "StopFailure" => Event::TurnEnd,
+            "StopCancelled" => Event::Interrupted,
+            "SessionEnd" => Event::End,
+            _ => Event::Ignore,
+        },
     }
 }
 
@@ -480,6 +542,11 @@ pub fn harness_session_id(harness: Harness, payload: &HarnessPayload) -> Option<
             .as_deref()
             .and_then(clean_id)
             .or_else(|| payload.session_id.as_deref().and_then(clean_id)),
+        Harness::Grok => payload
+            .session_id_camel
+            .as_deref()
+            .or(payload.session_id.as_deref())
+            .and_then(clean_id),
     }
 }
 
@@ -719,7 +786,7 @@ pub fn update(
 }
 
 fn check_source_or_adapter(source: &str) -> Result<(), String> {
-    if source == Harness::Codex.source() || source == Harness::Cursor.source() {
+    if Harness::is_adapter_source(source) {
         Ok(())
     } else {
         check_source(source)
@@ -873,6 +940,7 @@ impl ReportSnapshot {
         let source = match provider {
             SessionProvider::Codex => Harness::Codex,
             SessionProvider::Cursor => Harness::Cursor,
+            SessionProvider::GrokBuild => Harness::Grok,
             _ => return None,
         }
         .source();
@@ -912,7 +980,7 @@ impl ReportSnapshot {
         let mut sessions: Vec<Session> = self
             .records
             .iter()
-            .filter(|r| r.source != Harness::Codex.source() && r.source != Harness::Cursor.source())
+            .filter(|r| !Harness::is_adapter_source(&r.source))
             .filter(|r| self.fresh(r, UNREGISTERED_TTL_MS))
             .filter_map(|r| r.status().map(|status| reported_session(r, status)))
             .collect();

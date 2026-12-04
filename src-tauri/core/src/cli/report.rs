@@ -15,6 +15,7 @@ use std::path::Path;
 pub enum FromHarness {
     Codex,
     Cursor,
+    Grok,
 }
 
 /// The state `--state` sets.
@@ -35,7 +36,7 @@ pub enum InstallTarget {
 #[derive(clap::Args, Debug, Clone)]
 #[command(group = clap::ArgGroup::new("install_target").args(["install", "uninstall"]))]
 pub struct ReportArgs {
-    /// Read one hook event on stdin, as this harness sends it (codex, cursor).
+    /// Read one hook event on stdin, as this harness sends it (codex, cursor, grok).
     /// Prints nothing and exits 0 whatever happens, so the hook never decides
     /// anything
     #[arg(long, value_enum, conflicts_with_all = ["source", "session", "state", "tool", "project", "install", "uninstall", "dry_run"])]
@@ -81,7 +82,7 @@ pub struct ReportArgs {
 // argument parser before anything is read or written.
 
 fn parse_source(value: &str) -> Result<String, String> {
-    if value != Harness::Codex.source() && value != Harness::Cursor.source() {
+    if !Harness::is_adapter_source(value) {
         check_source(value)?;
     }
     Ok(value.to_string())
@@ -156,6 +157,7 @@ impl From<FromHarness> for Harness {
         match value {
             FromHarness::Codex => Harness::Codex,
             FromHarness::Cursor => Harness::Cursor,
+            FromHarness::Grok => Harness::Grok,
         }
     }
 }
@@ -168,7 +170,7 @@ pub(super) fn report_state(
     now_ms: i64,
 ) -> Result<(), String> {
     let source = args.source.as_deref().ok_or("--source is required")?;
-    if source != Harness::Codex.source() && source != Harness::Cursor.source() {
+    if !Harness::is_adapter_source(source) {
         check_source(source)?;
     }
     let raw_session = args.session.as_deref().ok_or("--session is required")?;
@@ -194,7 +196,7 @@ pub(super) fn report_state(
         ),
         None => None,
     };
-    let unregistered = source != Harness::Codex.source() && source != Harness::Cursor.source();
+    let unregistered = !Harness::is_adapter_source(source);
     let project_path = match args.project.as_deref() {
         Some(path) => Some(clean_project_path(path).ok_or("--project must be an absolute path")?),
         None => cwd.and_then(|p| p.to_str()).and_then(clean_project_path),

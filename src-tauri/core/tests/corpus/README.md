@@ -11,6 +11,7 @@ One sample for each provider. Each provider folder has a `manifest.json` that sa
 | Cursor | `cursor/home/.cursor/projects/...` | not recorded | idle | status replay |
 | OpenCode | `opencode/opencode.sql` | 2.0.15 | idle | status replay (database reader, M8) |
 | GitHub Copilot CLI | none yet (see "Capturing a Copilot CLI record" below) | — | — | none: `list-copilot.json` comes from a synthetic fixture outside this folder |
+| Grok Build CLI | none yet (see "Capturing a Grok Build record" below) | — | — | none: `list-grokBuild.json` comes from a synthetic fixture outside this folder |
 
 ## Layout
 
@@ -215,3 +216,93 @@ not use a work repository.
    `copilot/manifest.json` like the others (with the `ls` and `lsof` findings in `notes`), set
    `corpusDir` to `"copilot"` in the registry, and add the replay test. Only then can
    `verifiedVersion` be set.
+
+## Capturing a Grok Build record
+
+Grok Build CLI has no sample yet (`corpusDir: null` in `src-tauri/core/src/harness/registry.json`),
+so c9watch reads it from the open-source 1.x code (github.com/xai-org/grok-build, commit 2bdd1d6)
+and from the agent host bundled in the 2.0.9 package, and reports it as not verified. Every
+Grok Build test today runs on records made by hand (`tests/fixtures/grok-build-synthetic.json`,
+`tests/fixtures/hook-events/synthetic-grok-build/`); none of them may be moved into this folder.
+A sample needs a Mac with Grok Build signed in. Do not use a work repository.
+
+Before you start: `grok --version` (it goes into the manifest as `harnessVersion`),
+`echo "$GROK_HOME"` (c9watch reads `~/.grok` only), and `ls ~/.grok`.
+
+### Grok Build 1.x
+
+1. Make an empty folder (`mkdir ~/c9-grok-capture && cd ~/c9-grok-capture && git init`) and run
+   `grok` there (the full-screen interface, not yolo mode). In one session:
+   - ask something it answers with text only (an idle turn);
+   - ask it to run a shell command, and leave the permission prompt open for at least 10 s;
+   - ask for something that starts a subagent;
+   - start a long command and press Ctrl+C;
+   - end with `/exit`.
+2. While the permission prompt is open, from a second terminal (`<id>` is the newest session:
+   `ls -t ~/.grok/sessions/*/ | head`):
+   - `cp ~/.grok/active_sessions.json /tmp/grok-active.json`;
+   - `cp ~/.grok/sessions/<folder>/<id>/events.jsonl /tmp/grok-waiting.jsonl`, and write down
+     the clock time the prompt appeared;
+   - `ps -o pid,lstart,comm,args -p <pid>` with the pid from `active_sessions.json`.
+3. After `/exit`: copy `events.jsonl` and `summary.json` of the session again, and of the
+   subagent's session (its `summary.json` names the parent), and `active_sessions.json`.
+4. Run `grok -p "say hi"` (no full-screen interface) and, while it runs, copy
+   `active_sessions.json` again.
+5. Optional, hook events: add `~/.grok/hooks/c9-capture.json` with a hook for every event in
+   `docs/report.md` (Grok Build section) whose command is
+   `sh -c 'cat >> ~/c9-grok-capture/hooks.jsonl; echo >> ~/c9-grok-capture/hooks.jsonl'`,
+   repeat step 1, then delete the hook file. These payloads hold prompts and tool input: they
+   are sanitized like the records.
+
+### Grok Build 2.x
+
+1. In the same kind of empty folder, start a 2.x session and run the same turns as for 1.x.
+2. While a turn runs, and again while a permission prompt is open:
+   - `ps -axo pid,lstart,comm,args | grep -i grok` (the agent host's process name);
+   - `ls -la ~/.grok/agent-host ~/.grok/agent-host/sessions/<id>`;
+   - copy `~/.grok/agent-host/sessions/<id>/` (`meta.json`, `session.sqlite` and its `-wal` and
+     `-shm`, all three at once) and `~/.grok/agent-host/data.sqlite` with its `-wal` and `-shm`;
+   - `sqlite3 -readonly ~/.grok/agent-host/data.sqlite "select key from ItemTable where key like 'agentHostDaemon:sessionHost:%'"`.
+3. After the session ends: copy the session folder again, and `kill -9` the agent host of a
+   second session to see what stays behind (`ls -la` its folder).
+4. Start one session under the strict sandbox profile (`GROK_SANDBOX=strict`) and
+   `ls -la ~/.grok/daemon/run/`.
+
+### Sanitizing
+
+Sanitize every copy with the rules in "What sanitized means" before it leaves the machine.
+
+- `events.jsonl`: keep `type`, `outcome`, `tool_name`, `yolo_mode`, `model_id`, `turn_number`,
+  `session_relationship`, `schema_version` and the numbers; replace every text, command, path
+  and id (same shapes); shift `ts` so the record starts at 2026-01-01T00:00:00Z; drop every
+  other field.
+- `active_sessions.json`: keep the shape; replace `cwd` and the ids, shift `opened_at`, keep `pid`
+  only in the notes.
+- `summary.json`: keep `parent_session_id` (as a replaced id) and the field names;
+  replace `generated_title` and `session_summary` with `redacted title`.
+- `meta.json`: keep `schemaVersion`, `isArchived`, the id shapes and the times (shifted).
+- SQLite stores: the root blob holds the whole conversation. No sanitizer for it exists yet. Do
+  not commit a store. Keep the copies on the Mac until a sanitizer that keeps only the manifest
+  row, the blob header and the turn record (field 52: status, start time) has been written and
+  checked like the others.
+- Hook payloads: keep `hook_event_name`, `hookEventName`, `notificationType`, `toolName`,
+  `subagentType`, `permissionMode`, `reason`, `error` and the id shapes; drop everything else.
+
+### What each capture settles
+
+- 1.x process name and `ps` start time: whether the pid check and the 5 s reuse margin hold.
+- 1.x `permission_requested` time against the clock time the prompt appeared: the 3 s grace.
+- `grok -p`: whether a session without the full-screen interface is in `active_sessions.json`
+  (c9watch lists only those that are).
+- 2.x process names: the agent host gate (a process named `grok`, `grok-*` or containing
+  `agent-host`).
+- 2.x `data.sqlite` keys: whether the `sessionHost` keys live there (assumed).
+- 2.x root blob: whether field 52 (the last turn record) is written, and with which statuses.
+- 2.x strict profile: where its store lives (c9watch does not read `daemon/run/` yet).
+- Hook payloads: whether `permission_prompt` names the tool, which session id a subagent's
+  prompt carries, and the order of `StopCancelled` against the next prompt.
+
+Put the sanitized files under `grok-build/home/.grok/...`, write `grok-build/manifest.json` like
+the others (with the `ps`, `ls` and timing findings in `notes`), set `corpusDir` to
+`"grok-build"` in the registry, and add the replay test. Only then can `verifiedVersion` be set.
+Real hook payloads go to a new `tests/fixtures/hook-events/captured-<date>/` set, not here.
