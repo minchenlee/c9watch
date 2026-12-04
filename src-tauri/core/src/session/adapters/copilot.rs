@@ -84,6 +84,9 @@ impl ProviderAdapter for CopilotAdapter {
             waiting_signal: true,
             error_marker: true,
             record_times: true,
+            // A wait counts from the time of the last event, as for the
+            // other readers (`record_times`): no report gives its start.
+            wait_start: false,
             ..Capabilities::NONE
         }
     }

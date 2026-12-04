@@ -130,7 +130,7 @@
     },
     "provider": {
       "type": "string",
-      "description": "Provider key, such as claudeCode or codex. The set is open: `c9watch list --help` names the providers this build reads, and new providers can be added without a new schema number."
+      "description": "Provider key, such as claudeCode or codex. The set is open: `c9watch list --help` names the providers this build reads, and `reported` marks a session only `c9watch report` knows, of a source with no adapter. New providers can be added without a new schema number."
     },
     "teammate": {
       "type": "object",
@@ -219,7 +219,7 @@
         "pid": {
           "type": "integer",
           "minimum": 0,
-          "description": "Process ID. 0 when c9watch has no local process for the session (for example OpenCode)."
+          "description": "Process ID. 0 when c9watch has no local process for the session (for example OpenCode, or a reported session)."
         },
         "status": {
           "$ref": "#/$defs/status"
@@ -321,6 +321,10 @@
         "pendingToolName": {
           "type": "string",
           "description": "Tool that waits for approval."
+        },
+        "reportedSource": {
+          "type": "string",
+          "description": "With provider reported: the source name the hook gave (1-32 of a-z, 0-9, '-'). Absent for other providers."
         },
         "firstPrompt": {
           "type": "string",

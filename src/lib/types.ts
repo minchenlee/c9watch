@@ -14,11 +14,15 @@ export enum SessionStatus {
 
 /**
  * A provider key (`claudeCode`, `codex`, ...): one `provider` of the harness
- * registry, which is the list (`PROVIDERS` in `provider.ts`). Typed from that
- * file, so a new provider is one registry entry, not an edit here; a JSON
- * import types its strings as `string`.
+ * registry, which is the list (`PROVIDERS` in `provider.ts`), then the
+ * reports-only providers. Typed from that file, so a new provider is one
+ * registry entry, not an edit here; a JSON import types its strings as
+ * `string`. `reported`: a source with no adapter, known only from
+ * `c9watch report`.
  */
-export type SessionProvider = (typeof import('../../src-tauri/core/src/harness/registry.json'))['providers'][number]['provider'];
+export type SessionProvider =
+  | (typeof import('../../src-tauri/core/src/harness/registry.json'))['providers'][number]['provider']
+  | 'reported';
 export type SessionSurface = 'claudeCode' | 'app' | 'cli' | 'exec' | 'integration' | 'cursor' | 'unknown';
 export type AgentKind = 'root' | 'subagent' | 'internal';
 /** Interactive vs. background-pinned (`claude agents --json`'s `kind`). Non-Claude-Code providers are always 'interactive'. */
@@ -129,6 +133,8 @@ export interface Session {
 
   /** Provider metadata is optional for compatibility; missing means Claude Code. */
   provider?: SessionProvider;
+  /** Provider `reported` only: the source name the hook passed to `c9watch report`. */
+  reportedSource?: string | null;
   surface?: SessionSurface;
   kind?: SessionKind;
   /**

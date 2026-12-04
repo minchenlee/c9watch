@@ -165,7 +165,10 @@ pub(crate) fn other_provider_has_session_under(home: &std::path::Path, session_i
         return false;
     }
     super::adapters::registry().adapters().any(|adapter| {
-        !adapter.capabilities().primary
+        let caps = adapter.capabilities();
+        // A reports-only provider keeps no files under `home`.
+        !caps.primary
+            && !caps.reports_only()
             && !matches!(
                 adapter.provider(),
                 P::Codex | P::Cursor | P::Pi | P::Opencode

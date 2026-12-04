@@ -550,6 +550,32 @@ mod tests {
         report.providers.iter().find(|h| h.provider == p).unwrap()
     }
 
+    /// `Reported` is not a harness: no registry entry, so neither `doctor`
+    /// nor the unreadable-source check (and with them the Monitor hint)
+    /// ever names it.
+    #[test]
+    fn reported_sessions_are_not_a_harness() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = corpus_home(tmp.path());
+        assert!(crate::harness::registry()
+            .providers
+            .iter()
+            .all(|e| e.provider != SessionProvider::Reported));
+        let report = super::report(&env(home.clone()));
+        assert!(report
+            .providers
+            .iter()
+            .all(|h| h.provider != SessionProvider::Reported));
+        let unreadable = crate::harness::unreadable_sources(
+            crate::session::ProviderFilter::ALL,
+            Some(&home),
+            Vec::new(),
+        );
+        assert!(unreadable
+            .iter()
+            .all(|u| u.provider != SessionProvider::Reported));
+    }
+
     #[test]
     fn the_corpus_reads_with_record_versions_only() {
         let tmp = tempfile::tempdir().unwrap();

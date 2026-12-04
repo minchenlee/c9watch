@@ -17,6 +17,7 @@
 		providerLabel,
 		providerOf,
 		providerShortLabel,
+		reportedSourceOf,
 		sessionKeyOf,
 		sessionReturnKind
 	} from '$lib/provider';
@@ -146,7 +147,7 @@
 				{#if health}
 					<span class="health" title={health.title}>{health.label}</span>
 				{/if}
-				<span class="prov" title={providerLabel(provider)}>{providerShortLabel(provider)}</span>
+				<span class="prov" title={reportedSourceOf(session) ?? providerLabel(provider)}>{providerShortLabel(provider)}</span>
 				{#if $monitorCardPreferences.messageCount}
 					<span class="num msgs" title={`${session.messageCount} messages`}>
 						<svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true">

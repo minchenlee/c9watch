@@ -60,6 +60,31 @@ test('provider registry keeps labels, order and known-provider checks stable', (
   assert.equal(provider.providerSessionKey(undefined, 'x'), 'claudeCode:x');
 });
 
+test('a reported session is its own provider, opens kept status only, and shows its source', () => {
+  const reported = {
+    id: 'my-agent/run-1', provider: 'reported', reportedSource: 'my-agent',
+    canOpen: true, canStop: true, canRename: true
+  };
+  assert.equal(provider.isKnownProvider('reported'), true);
+  assert.equal(provider.providerOf(reported), 'reported');
+  assert.equal(provider.sessionKeyOf(reported), 'reported:my-agent/run-1');
+  assert.equal(provider.providerLabel('reported'), 'REPORTED');
+  assert.equal(provider.providerShortLabel('reported'), 'REP');
+  // No filter entry: listed under "All providers" only.
+  assert.equal(provider.PROVIDERS.some(p => p.id === 'reported'), false);
+  assert.equal(provider.matchesProvider(reported, 'all'), true);
+  assert.equal(provider.matchesProvider(reported, 'claudeCode'), false);
+  // Even a payload claiming capabilities cannot open, stop or rename it.
+  for (const action of ['open', 'stop', 'rename']) assert.equal(provider.canSessionAction(reported, action), false);
+  assert.equal(provider.canSessionAction(reported, 'conversation'), true);
+  assert.equal(provider.sessionReturnKind(reported), 'conversation');
+  assert.equal(provider.reportedSourceOf(reported), 'my-agent');
+  for (const bad of ['My-Agent', 'a'.repeat(33), '', 'x y', '<b>', null, undefined, 7]) {
+    assert.equal(provider.reportedSourceOf({ ...reported, reportedSource: bad }), null, String(bad));
+  }
+  assert.equal(provider.reportedSourceOf({ provider: 'codex', reportedSource: 'my-agent' }), null);
+});
+
 test('canSessionAction uses direct booleans, then provider defaults', () => {
   const claude = { id: 'c', provider: 'claudeCode' };
   for (const action of ['open', 'stop', 'rename', 'conversation']) assert.equal(provider.canSessionAction(claude, action), true);

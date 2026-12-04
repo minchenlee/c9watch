@@ -16,7 +16,10 @@
 //! version probe, data root, record file pattern, known record types,
 //! verified version) lives in `harness/registry.json`, not here. An adapter
 //! reads it through [`ProviderAdapter::harness`]; tests pin the two lists to
-//! the same providers in the same order.
+//! the same providers in the same order. A reports-only provider
+//! ([`Capabilities::reports_only`]: `reported`, roadmap M10) is not a
+//! harness and has no entry; it comes after them and generic code never
+//! asks for its entry.
 //!
 //! Adding a provider: see `docs/adding-a-provider.md`.
 
@@ -30,7 +33,7 @@ use crate::session::local_index::import::IndexPass;
 use crate::session::owners::ProviderSourceOwners;
 use crate::session::record_health::RecordHealth;
 use crate::session::source::{
-    DetectedSession, DetectionDiagnostics, SessionIdentity, SessionProvider,
+    DetectedSession, DetectionDiagnostics, ProviderPayload, SessionIdentity, SessionProvider,
 };
 use serde::Serialize;
 use std::path::Path;
@@ -47,6 +50,7 @@ mod detection_tests;
 mod fake_provider_tests;
 mod opencode;
 mod pi;
+pub(crate) mod reported;
 #[cfg(any(test, feature = "test-support"))]
 mod test_support;
 
@@ -107,6 +111,11 @@ pub struct Capabilities {
     /// A session's `modified` is the time of its last record (the
     /// `stalled` and `waiting` alert rules count from it).
     pub record_times: bool,
+    /// While a session waits, its alert clock is the start of the wait, as
+    /// a report gave it (the `waiting` alert rule counts from it; nothing
+    /// says when such a session last did anything, so `stalled` does not
+    /// apply).
+    pub wait_start: bool,
     /// c9watch's own names and titles (rename, `~/.claude`) apply.
     pub c9watch_titles: bool,
     /// The provider whose detection is the poll's backend: its diagnostics
@@ -134,9 +143,18 @@ impl Capabilities {
         hooks: false,
         error_marker: false,
         record_times: false,
+        wait_start: false,
         c9watch_titles: false,
         primary: false,
     };
+
+    /// Nothing c9watch reads: the provider's sessions are only reported to
+    /// it. Such a provider has no harness entry
+    /// ([`ProviderAdapter::harness`] is never asked for it), no detector
+    /// and no data root.
+    pub fn reports_only(&self) -> bool {
+        self.data_sources == [DataSource::Reports]
+    }
 }
 
 /// What one detection pass of a provider found.
@@ -179,7 +197,9 @@ pub trait ProviderAdapter: Sync {
     /// What the provider supports.
     fn capabilities(&self) -> Capabilities;
 
-    /// The provider's entry in `harness/registry.json`.
+    /// The provider's entry in `harness/registry.json`. A reports-only
+    /// provider ([`Capabilities::reports_only`]) has none: generic code
+    /// skips it, so this is never asked of it.
     fn harness(&self) -> &'static HarnessEntry {
         crate::harness::entry(self.provider())
     }
@@ -376,6 +396,21 @@ pub trait ProviderAdapter: Sync {
         Some(crate::session::enrichment::base_session(detected, identity))
     }
 
+    /// What this provider's [`ProviderAdapter::enrich`] shares across one
+    /// pass, built once before it from every session the pass enriches (of
+    /// any provider), and read back with [`EnrichContext::pass_state`]. For
+    /// a card that depends on other sessions of the pass (Codex: a reported
+    /// wait that an ancestor thread's prompt ends). The default shares
+    /// nothing.
+    fn enrich_pass(
+        &self,
+        detected: &[DetectedSession],
+        ctx: &EnrichContext,
+    ) -> Option<ProviderPayload> {
+        let _ = (detected, ctx);
+        None
+    }
+
     /// The conversation of `session_id`, Claude Code transcripts read under
     /// the user home `home` (the other providers read their own stores).
     /// `on_progress` gets `(bytes read, bytes total)`. Needs
@@ -489,6 +524,8 @@ static REGISTRY: std::sync::LazyLock<Registry> = std::sync::LazyLock::new(|| {
         &pi::PiAdapter,
         &opencode::OpencodeAdapter,
         &copilot::CopilotAdapter,
+        // Not a harness: after every harness, so its rows come last.
+        &reported::ReportedAdapter,
     ])
 });
 
@@ -568,11 +605,16 @@ pub fn capabilities(provider: SessionProvider) -> Capabilities {
 mod tests {
     use super::*;
 
-    /// The adapter registry and the harness registry list the same
-    /// providers in the same order, which is `SessionProvider::ALL`.
+    /// The adapters of the providers c9watch reads and the harness
+    /// registry list the same providers in the same order, which is
+    /// `SessionProvider::ALL`. The reports-only providers, which are not
+    /// harnesses, come after them: only `Reported`.
     #[test]
     fn adapters_follow_the_harness_registry() {
-        let adapters: Vec<_> = registry().adapters().map(|a| a.provider()).collect();
+        let (harnesses, reports_only): (Vec<_>, Vec<_>) = registry()
+            .adapters()
+            .partition(|a| !a.capabilities().reports_only());
+        let adapters: Vec<_> = harnesses.iter().map(|a| a.provider()).collect();
         let harness: Vec<_> = crate::harness::registry()
             .providers
             .iter()
@@ -580,10 +622,34 @@ mod tests {
             .collect();
         assert_eq!(adapters, harness);
         assert_eq!(adapters, SessionProvider::ALL.to_vec());
-        for a in registry().adapters() {
+        for a in &harnesses {
             assert_eq!(a.harness().provider, a.provider());
             assert_eq!(a.harness().label, a.provider().label());
         }
+        let reports_only: Vec<_> = reports_only.iter().map(|a| a.provider()).collect();
+        assert_eq!(reports_only, [SessionProvider::Reported]);
+        let last = registry().adapters().last().map(|a| a.provider());
+        assert_eq!(last, Some(SessionProvider::Reported));
+    }
+
+    /// Generic code that reads harness entries skips a reports-only
+    /// provider: with `Reported` registered, the unreadable-source check
+    /// runs (its default `harness` would panic) and never names it.
+    #[test]
+    fn no_harness_entry_is_asked_of_a_reports_only_provider() {
+        let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let unreadable = crate::harness::unreadable_sources_with(
+            registry(),
+            crate::session::ProviderFilter::ALL,
+            Some(tmp.path()),
+            Vec::new(),
+        );
+        assert!(unreadable
+            .iter()
+            .all(|u| u.provider != SessionProvider::Reported));
+        assert!(adapter(SessionProvider::Reported)
+            .capabilities()
+            .reports_only());
     }
 
     /// A provider with record files reads files, and only those; the
@@ -593,15 +659,18 @@ mod tests {
         for a in registry().adapters() {
             let caps = a.capabilities();
             assert_eq!(
-                caps.data_sources.contains(&DataSource::Files),
-                a.harness().record_files.is_some(),
-                "{:?}",
-                a.provider()
-            );
-            assert_eq!(
                 caps.detection,
                 caps.data_sources != [DataSource::Reports],
                 "{:?}: a provider c9watch reads is detected",
+                a.provider()
+            );
+            if caps.reports_only() {
+                continue;
+            }
+            assert_eq!(
+                caps.data_sources.contains(&DataSource::Files),
+                a.harness().record_files.is_some(),
+                "{:?}",
                 a.provider()
             );
         }
@@ -627,6 +696,7 @@ mod tests {
             hooks,
             error_marker,
             record_times,
+            wait_start,
             c9watch_titles,
             primary,
         } = *caps;
@@ -646,6 +716,7 @@ mod tests {
             ("hooks", hooks),
             ("errorMarker", error_marker),
             ("recordTimes", record_times),
+            ("waitStart", wait_start),
             ("c9watchTitles", c9watch_titles),
             ("primary", primary),
         ];
@@ -662,7 +733,7 @@ mod tests {
     #[test]
     fn every_capability_is_pinned() {
         use DataSource::*;
-        let expected: [(SessionProvider, &[DataSource], &[&str]); 6] = [
+        let expected: [(SessionProvider, &[DataSource], &[&str]); 7] = [
             (
                 SessionProvider::ClaudeCode,
                 &[Files],
@@ -739,6 +810,13 @@ mod tests {
                     "recordTimes",
                 ],
             ),
+            // Rows from `c9watch report` only: no history, cost, index or
+            // search; the report states the wait and its start.
+            (
+                SessionProvider::Reported,
+                &[Reports],
+                &["waitingSignal", "waitStart"],
+            ),
         ];
         let got: Vec<_> = registry()
             .adapters()
@@ -764,15 +842,24 @@ mod tests {
         // Claude Code: `CliActivity::Waiting` and the prompt hooks; Codex:
         // `request_user_input` and the escalation heuristic; Copilot (from
         // its schema, not yet a real record): `permission.requested` with no
-        // `permission.completed`, and the `ask_user` tool. Pi, Cursor and
-        // OpenCode write no record that says they wait for the user.
+        // `permission.completed`, and the `ask_user` tool; Reported: the
+        // report's `waiting` state. Pi, Cursor and OpenCode write no record
+        // that says they wait for the user.
         assert_eq!(
             registry().providers_with(|c| c.waiting_signal),
             [
                 SessionProvider::ClaudeCode,
                 SessionProvider::Codex,
-                SessionProvider::Copilot
+                SessionProvider::Copilot,
+                SessionProvider::Reported
             ]
+        );
+        // Only a report gives a wait's start without the records' times.
+        // Copilot's wait counts from its last event's time, as the other
+        // readers' do (`recordTimes`), so it has no `waitStart`.
+        assert_eq!(
+            registry().providers_with(|c| c.wait_start),
+            [SessionProvider::Reported]
         );
         // Claude Code: Agent calls and teammates; Codex, Cursor and
         // OpenCode: child sessions that name their parent. Pi links none;
@@ -836,7 +923,8 @@ mod tests {
                 "CURSOR",
                 "PI",
                 "OPENCODE",
-                "COPILOT"
+                "COPILOT",
+                "REPORTED"
             ]
         );
     }
@@ -851,7 +939,11 @@ mod tests {
             assert_eq!(AlertRule::Cost.supports(p), caps.cost, "{p:?}");
             assert_eq!(AlertRule::Error.supports(p), caps.error_marker, "{p:?}");
             assert_eq!(AlertRule::Stalled.supports(p), caps.record_times, "{p:?}");
-            assert_eq!(AlertRule::Waiting.supports(p), caps.record_times, "{p:?}");
+            assert_eq!(
+                AlertRule::Waiting.supports(p),
+                caps.record_times || caps.wait_start,
+                "{p:?}"
+            );
         }
     }
 }
