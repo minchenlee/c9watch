@@ -22,12 +22,6 @@ pub struct NotificationText {
 /// The text for a session that needs attention or waits for input; `None`
 /// for any other status.
 pub fn notification_text(session: &Session) -> Option<NotificationText> {
-    let custom_title = session
-        .custom_title
-        .as_deref()
-        .or(session.codex_title.as_deref())
-        .or(session.cursor_title.as_deref())
-        .or(session.ai_title.as_deref());
     let session_name = &session.session_name;
     let pending_tool_name = session.pending_tool_name.as_deref();
     let body = match session.status {
@@ -44,11 +38,34 @@ pub fn notification_text(session: &Session) -> Option<NotificationText> {
         }
         _ => return None,
     };
-    Some(NotificationText {
+    Some(with_titles(session, body))
+}
+
+/// The text of an alert (roadmap M11): the same titles as a status
+/// notification, and a body of the session name and the alert's line. No
+/// other conversation text.
+pub fn alert_notification_text(
+    session: &Session,
+    alert: &crate::session::alerts::Alert,
+) -> NotificationText {
+    with_titles(
+        session,
+        format!("{}: {}", session.session_name, alert.label()),
+    )
+}
+
+fn with_titles(session: &Session, body: String) -> NotificationText {
+    let custom_title = session
+        .custom_title
+        .as_deref()
+        .or(session.codex_title.as_deref())
+        .or(session.cursor_title.as_deref())
+        .or(session.ai_title.as_deref());
+    NotificationText {
         title: truncate_string(custom_title.unwrap_or(&session.first_prompt), 60),
         redacted_title: truncate_string(redacted_title(session), 60),
         body,
-    })
+    }
 }
 
 /// A title with no conversation text: the project folder name, else the

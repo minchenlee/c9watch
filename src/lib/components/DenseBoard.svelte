@@ -45,6 +45,7 @@
 	let order = $derived(new Map(tiles.map((tile, i) => [tile.path, i])));
 
 	function toneOf(session: Session): string {
+		if (session.statusCertainty === 'uncertain') return 'unknown';
 		switch (session.status) {
 			case SessionStatus.NeedsAttention: return 'attention';
 			case SessionStatus.WaitingForInput: return 'idle';
@@ -168,6 +169,7 @@
 	.pip.attention { background: var(--status-permission); }
 	.pip.idle { background: var(--status-input); }
 	.pip.connecting { background: var(--status-connecting); }
+	.pip.unknown { background: var(--text-muted); }
 
 	.rows {
 		display: flex;

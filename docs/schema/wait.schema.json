@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/minchenlee/c9watch/main/docs/schema/v1/wait.schema.json",
   "title": "c9watch wait event",
-  "description": "Output of `c9watch wait` when the condition is met (exit 0 or 3): one event line, the same format as `watch`, with the short session form. Nothing on stdout for exit 1, 2, 4 and 124. Fields may be added without a new schema number; ignore fields you do not know.",
+  "description": "Output of `c9watch wait` when the condition is met (exit 0 or 3): one event line, the same format as `watch`, with the short session form. With `--children`, the line is a `tree_done` or `tree_ended` event with `nodes` instead of the session fields. Nothing on stdout for exit 1, 2, 4 and 124. Fields may be added without a new schema number; ignore fields you do not know.",
   "type": "object",
   "required": [
     "schema",
@@ -18,7 +18,7 @@
     },
     "event": {
       "type": "string",
-      "description": "Known values: started, status_changed, stopped. New event kinds can be added without a new schema number; skip lines whose event you do not know."
+      "description": "Known values: started, status_changed, stopped; with `--children`: tree_done, tree_ended. New event kinds can be added without a new schema number; skip lines whose event you do not know."
     },
     "sessionId": {
       "type": "string",
@@ -43,6 +43,13 @@
     },
     "session": {
       "$ref": "#/$defs/session"
+    },
+    "nodes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/treeNode"
+      },
+      "description": "`wait --children` only: every member of the waited-for tree seen, the addressed session first, then by key."
     }
   },
   "$defs": {
@@ -199,6 +206,14 @@
           "type": "string",
           "description": "How fresh the observation is. Known values: fresh, stale, partial, unavailable, unknown."
         },
+        "statusCertainty": {
+          "type": "string",
+          "description": "`uncertain` when c9watch cannot tell the status (the status is then `Connecting`). Left out when the status is certain. Known values: uncertain."
+        },
+        "statusCertaintyReason": {
+          "type": "string",
+          "description": "Why the status is uncertain, as free text (such as `the stop reason \"x\"`). Left out when the status is certain."
+        },
         "parentThreadId": {
           "type": "string",
           "description": "Parent thread of a subagent thread."
@@ -276,6 +291,46 @@
         },
         "taskProgress": {
           "$ref": "#/$defs/taskProgress"
+        }
+      }
+    },
+    "treeNode": {
+      "type": "object",
+      "description": "A member of the tree `wait --children` waited for: a session or a Claude Code subagent.",
+      "required": [
+        "key",
+        "type"
+      ],
+      "properties": {
+        "key": {
+          "type": "string",
+          "description": "sessionKey, or `<parent sessionKey>#<tool use id>` for a subagent (as `tree` prints it)."
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "session",
+            "subagent"
+          ],
+          "description": "session or subagent."
+        },
+        "status": {
+          "$ref": "#/$defs/status"
+        },
+        "previousStatus": {
+          "$ref": "#/$defs/status"
+        },
+        "subagentStatus": {
+          "type": "string",
+          "description": "Subagent members: running or completed."
+        },
+        "stale": {
+          "const": true,
+          "description": "Subagent members, only when true: running, but the parent went on past the call; not waited for."
+        },
+        "stopped": {
+          "const": true,
+          "description": "The member is no longer live (a session; with previousStatus, its last status) or no longer listed (a subagent)."
         }
       }
     }

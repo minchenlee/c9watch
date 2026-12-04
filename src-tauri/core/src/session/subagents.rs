@@ -14,7 +14,7 @@ use crate::session::cache::{
 };
 use crate::session::parser::{parse_jsonl_entries, MessageContent, SessionEntry};
 use chrono::{DateTime, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -23,7 +23,7 @@ use std::sync::{LazyLock, Mutex};
 use std::time::Instant;
 
 /// Status of a detected subagent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SubagentStatus {
     Running,
@@ -31,7 +31,7 @@ pub enum SubagentStatus {
 }
 
 /// A subagent invocation found in a parent session's JSONL.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubagentInfo {
     /// The Agent tool's `tool_use_id` — unique within the parent session.
@@ -48,6 +48,15 @@ pub struct SubagentInfo {
     pub parent_session_id: String,
     /// Running or Completed.
     pub status: SubagentStatus,
+    /// The parent transcript shows a turn boundary after this call (a
+    /// prompt, an interrupt line, an `end_turn` or a `turn_duration` line:
+    /// `claude_activity::is_turn_boundary`), so the parent went on. Only
+    /// meaningful while `status` is `Running`: such a call never got its
+    /// result. `status` stays as it is for the rest of the app; only
+    /// `c9watch tree` and `wait --children` read this. Not sent to the app
+    /// (`skip_serializing`).
+    #[serde(default, skip_serializing)]
+    pub turn_ended_after: bool,
 }
 
 /// Tool names that indicate a subagent invocation.
@@ -115,6 +124,7 @@ fn extract_subagents_from_entries(
                         completed_at,
                         parent_session_id: parent_session_id.to_string(),
                         status,
+                        turn_ended_after: false,
                     });
                 }
             }
@@ -124,20 +134,58 @@ fn extract_subagents_from_entries(
     subagents
 }
 
-/// Second pass: scan raw JSONL lines for tool_result blocks inside user
-/// messages. The typed parser collapses these into a single content string and
-/// drops the `tool_use_id`, so we re-scan the raw JSON for the IDs.
+/// What the raw pass over transcript lines finds.
+#[derive(Default)]
+struct RawScan {
+    /// tool_result blocks inside user messages, by `tool_use_id`. The typed
+    /// parser collapses these into a single content string and drops the
+    /// `tool_use_id`, so the raw JSON is re-scanned for the IDs.
+    user_results: HashMap<String, String>,
+    /// Subagent calls in these lines that a turn boundary in these lines
+    /// follows (see `SubagentInfo::turn_ended_after`).
+    passed_calls: HashSet<String>,
+    /// Whether these lines hold a turn boundary at all.
+    any_boundary: bool,
+}
+
+/// Second pass over raw JSONL lines (see [`RawScan`]); the turn boundaries
+/// are read in the same pass, so they cost no extra parse.
 ///
 /// Takes already-read lines (rather than a path) so callers that already have
 /// the raw lines in hand — the full parse and the incremental cache below —
 /// don't pay for a second file read of the same bytes.
-fn collect_user_tool_result_ids_from_lines(lines: &[String]) -> HashMap<String, String> {
-    let mut completed: HashMap<String, String> = HashMap::new();
+fn scan_raw_lines(lines: &[String]) -> RawScan {
+    let mut scan = RawScan::default();
+    let mut calls_since_boundary: Vec<String> = Vec::new();
     for line in lines {
         let Ok(value) = serde_json::from_str::<Value>(line) else {
             continue;
         };
+        if super::claude_activity::is_turn_boundary(&value) {
+            scan.any_boundary = true;
+            scan.passed_calls.extend(calls_since_boundary.drain(..));
+        }
         let entry_type = value.get("type").and_then(Value::as_str).unwrap_or("");
+        let Some(content) = value
+            .get("message")
+            .and_then(|m| m.get("content"))
+            .and_then(Value::as_array)
+        else {
+            continue;
+        };
+        if entry_type == "assistant" {
+            for block in content {
+                let name = block.get("name").and_then(Value::as_str).unwrap_or("");
+                if block.get("type").and_then(Value::as_str) == Some("tool_use")
+                    && SUBAGENT_TOOL_NAMES.contains(&name)
+                {
+                    if let Some(id) = block.get("id").and_then(Value::as_str) {
+                        calls_since_boundary.push(id.to_string());
+                    }
+                }
+            }
+            continue;
+        }
         if entry_type != "user" {
             continue;
         }
@@ -146,35 +194,29 @@ fn collect_user_tool_result_ids_from_lines(lines: &[String]) -> HashMap<String, 
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
-        let Some(content) = value
-            .get("message")
-            .and_then(|m| m.get("content"))
-            .and_then(Value::as_array)
-        else {
-            continue;
-        };
         for block in content {
             if block.get("type").and_then(Value::as_str) == Some("tool_result") {
                 if let Some(tool_use_id) = block.get("tool_use_id").and_then(Value::as_str) {
-                    completed
+                    scan.user_results
                         .entry(tool_use_id.to_string())
                         .or_insert_with(|| timestamp.clone());
                 }
             }
         }
     }
-    completed
+    scan
 }
 
 /// Builds subagent info from a full (or full-so-far) set of raw JSONL lines.
 fn build_subagents_from_lines(session_id: &str, lines: &[String]) -> Vec<SubagentInfo> {
-    let user_results = collect_user_tool_result_ids_from_lines(lines);
+    let scan = scan_raw_lines(lines);
     let entries = parse_jsonl_entries(lines);
     let mut subagents = extract_subagents_from_entries(&entries, session_id);
 
     for sa in subagents.iter_mut() {
+        sa.turn_ended_after = scan.passed_calls.contains(&sa.id);
         if sa.completed_at.is_none() {
-            if let Some(ts) = user_results.get(&sa.id) {
+            if let Some(ts) = scan.user_results.get(&sa.id) {
                 sa.completed_at = Some(ts.clone());
                 sa.status = SubagentStatus::Completed;
             }
@@ -206,11 +248,18 @@ fn merge_new_subagents(
             }
         }
     }
-    for (id, ts) in collect_user_tool_result_ids_from_lines(new_lines) {
-        newly_completed.entry(id).or_insert(ts);
+    let scan = scan_raw_lines(new_lines);
+    for (id, ts) in &scan.user_results {
+        newly_completed
+            .entry(id.clone())
+            .or_insert_with(|| ts.clone());
     }
 
     for sa in existing.iter_mut() {
+        // Every call already known comes before the new lines.
+        if scan.any_boundary {
+            sa.turn_ended_after = true;
+        }
         if sa.status == SubagentStatus::Running {
             if let Some(ts) = newly_completed.get(&sa.id) {
                 sa.completed_at = Some(ts.clone());
@@ -255,6 +304,7 @@ fn merge_new_subagents(
                         completed_at,
                         parent_session_id: parent_session_id.to_string(),
                         status,
+                        turn_ended_after: scan.passed_calls.contains(id),
                     });
                 }
             }
@@ -1066,6 +1116,70 @@ mod tests {
         assert_eq!(by_id["a2"].status, SubagentStatus::Running);
     }
 
+    /// Synthetic lines for the turn-boundary tests.
+    const CALL_OLD: &str = r#"{"type":"assistant","uuid":"u1","timestamp":"2026-01-01T00:00:01Z","sessionId":"s1","message":{"id":"m1","role":"assistant","model":"claude","content":[{"type":"tool_use","id":"toolu_old","name":"Agent","input":{"subagent_type":"Explore","description":"dangling"}}],"stop_reason":"tool_use","stop_sequence":null}}"#;
+    const NEXT_PROMPT: &str = r#"{"type":"user","uuid":"u2","timestamp":"2026-01-01T01:00:00Z","sessionId":"s1","message":{"role":"user","content":"next prompt"}}"#;
+    const END_TURN: &str = r#"{"type":"assistant","uuid":"u3","timestamp":"2026-01-01T01:00:01Z","sessionId":"s1","message":{"id":"m2","role":"assistant","model":"claude","content":[{"type":"text","text":"done"}],"stop_reason":"end_turn","stop_sequence":null}}"#;
+    const CALL_NEW: &str = r#"{"type":"assistant","uuid":"u4","timestamp":"2026-01-01T01:00:02Z","sessionId":"s1","message":{"id":"m3","role":"assistant","model":"claude","content":[{"type":"tool_use","id":"toolu_new","name":"Task","input":{"subagent_type":"Plan","description":"live"}}],"stop_reason":"tool_use","stop_sequence":null}}"#;
+
+    fn by_id(subs: &[SubagentInfo]) -> HashMap<String, (SubagentStatus, bool)> {
+        subs.iter()
+            .map(|s| (s.id.clone(), (s.status, s.turn_ended_after)))
+            .collect()
+    }
+
+    /// A call with no result that a later prompt or `end_turn` follows is
+    /// marked; its status stays `Running` for the rest of the app. A call
+    /// after the last boundary is not marked.
+    #[test]
+    fn a_turn_boundary_after_a_call_marks_it_and_keeps_its_status() {
+        let f = write_jsonl(&[CALL_OLD, NEXT_PROMPT, END_TURN, CALL_NEW]);
+        let subs = by_id(&active_subagents_for_path("s1", f.path()));
+        assert_eq!(subs["toolu_old"], (SubagentStatus::Running, true));
+        assert_eq!(subs["toolu_new"], (SubagentStatus::Running, false));
+        // Either boundary alone is enough.
+        for boundary in [NEXT_PROMPT, END_TURN] {
+            let f = write_jsonl(&[CALL_OLD, boundary]);
+            let subs = by_id(&active_subagents_for_path("s1", f.path()));
+            assert_eq!(subs["toolu_old"], (SubagentStatus::Running, true));
+        }
+        // A tool result, a sidechain end_turn and the prompt before the call
+        // are not boundaries after it.
+        let side = END_TURN.replace(
+            r#""type":"assistant""#,
+            r#""isSidechain":true,"type":"assistant""#,
+        );
+        let f = write_jsonl(&[NEXT_PROMPT, CALL_OLD, &side]);
+        let subs = by_id(&active_subagents_for_path("s1", f.path()));
+        assert_eq!(subs["toolu_old"], (SubagentStatus::Running, false));
+        // The field is not sent to the app.
+        let json = serde_json::to_value(active_subagents_for_path("s1", f.path())).unwrap();
+        assert!(json[0].get("turnEndedAfter").is_none());
+    }
+
+    /// The incremental read marks a call when the boundary arrives in a
+    /// later append, as a cold read of the whole file does.
+    #[test]
+    fn a_turn_boundary_in_a_later_append_marks_the_call() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("synthetic-boundary.jsonl");
+        std::fs::write(&path, format!("{CALL_OLD}\n")).unwrap();
+        let subs = by_id(&cached_active_subagents_for_path("s1", &path));
+        assert_eq!(subs["toolu_old"], (SubagentStatus::Running, false));
+
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        writeln!(file, "{NEXT_PROMPT}\n{CALL_NEW}").unwrap();
+        drop(file);
+        let subs = by_id(&cached_active_subagents_for_path("s1", &path));
+        assert_eq!(subs["toolu_old"], (SubagentStatus::Running, true));
+        assert_eq!(subs["toolu_new"], (SubagentStatus::Running, false));
+        let cold = by_id(&active_subagents_for_path("s1", &path));
+        assert_eq!(subs, cold);
+    }
+
     fn subagent_info(status: SubagentStatus, completed_at: Option<&str>) -> SubagentInfo {
         SubagentInfo {
             id: "a1".to_string(),
@@ -1075,6 +1189,7 @@ mod tests {
             completed_at: completed_at.map(str::to_string),
             parent_session_id: "s1".to_string(),
             status,
+            turn_ended_after: false,
         }
     }
 

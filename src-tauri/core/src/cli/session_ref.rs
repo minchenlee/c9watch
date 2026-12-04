@@ -90,6 +90,7 @@ pub(super) fn resolve_session_reference_lightweight_under(
     if provider_filter.is_none() || provider_filter == Some(session::SessionProvider::Opencode) {
         matches.extend(
             session::opencode::detect_once()
+                .unwrap_or_default()
                 .into_iter()
                 .filter_map(|s| s.identity())
                 .filter(|s| s.session_id.starts_with(prefix)),

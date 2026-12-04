@@ -19,13 +19,22 @@
 	import StatusBar from '$lib/components/StatusBar.svelte';
 	import SessionCard from '$lib/components/SessionCard.svelte';
 	import DenseBoard from '$lib/components/DenseBoard.svelte';
+	import SessionTree from '$lib/components/SessionTree.svelte';
+	import {
+		chooseMonitorSort,
+		loadMonitorSort,
+		monitorSortOptions,
+		shownMonitorSort,
+		type MonitorSortState
+	} from '$lib/monitor-sort';
 	import ExpandedCardOverlay from '$lib/components/ExpandedCardOverlay.svelte';
 	import ToastNotifications from '$lib/components/ToastNotifications.svelte';
 	import QRCodeModal from '$lib/components/QRCodeModal.svelte';
 	import ConnectionScreen from '$lib/components/ConnectionScreen.svelte';
 	import type { Session } from '$lib/types';
 	import { SessionStatus } from '$lib/types';
-	import { STATUS_BUCKETS, countStatusBuckets, statusBucket, type StatusBucket } from '$lib/status-utils';
+	import { countStatusBuckets, monitorBuckets, sessionBucket, type StatusBucket } from '$lib/status-utils';
+	import { isStatusUncertain } from '$lib/harness-utils';
 	import SessionHistory from '$lib/components/SessionHistory.svelte';
 	import CostTracker from '$lib/components/CostTracker.svelte';
 	import { refreshCostData } from '$lib/stores/cost';
@@ -38,12 +47,14 @@
 	import FdaBanner from '$lib/components/FdaBanner.svelte';
 	import HiddenSessionsNotice from '$lib/components/HiddenSessionsNotice.svelte';
 	import StaleSessionsNotice from '$lib/components/StaleSessionsNotice.svelte';
+	import HarnessNotice from '$lib/components/HarnessNotice.svelte';
+	import { harnessDoctor, loadHarnessDoctor } from '$lib/stores/harness';
 	import UpdateBanner from '$lib/components/UpdateBanner.svelte';
 	import DebugConsole from '$lib/components/DebugConsole.svelte';
-	import type { HiddenClaudeSession, SessionProvider } from '$lib/types';
+	import type { HiddenClaudeSession, SessionProvider, UnreadableSource } from '$lib/types';
 	import ProviderFilter from '$lib/components/ProviderFilter.svelte';
 	import { providerFilter } from '$lib/stores/provider-filter';
-	import { matchesProvider, providerFilterLabel, providerSessionKey, providerOf, sessionKeyOf } from '$lib/provider';
+	import { isHiddenInternalSession, matchesProvider, providerFilterLabel, providerSessionKey, providerOf, sessionKeyOf } from '$lib/provider';
 
 	// Keep observing when the Monitor tab or duration fields are hidden.
 	onMount(() => observedWorkingSince.subscribe(() => {}));
@@ -77,9 +88,19 @@
 	let conversation = $derived($currentConversation);
 
 	let viewMode = $state<'project' | 'all' | 'dense'>('project');
-	let isDense = $derived(viewMode === 'dense');
-	type MonitorSort = 'attention' | 'project' | 'last-active';
-	let sortMode = $state<MonitorSort>('attention');
+	// 'tree' is an opt-in view offered in the sort menu (roadmap M12): it
+	// shows every live session and subagent under the session that started
+	// it. The list sort is kept while the tree is shown ($lib/monitor-sort).
+	let sortState = $state<MonitorSortState>({ listSort: 'attention', tree: false });
+	let sortMode = $derived(shownMonitorSort(sortState));
+	let isTree = $derived(sortState.tree);
+	let isDense = $derived(viewMode === 'dense' && !isTree);
+	const sortOptions = monitorSortOptions(isTauri());
+	/** Picking a view button leaves the tree view, back to the list sort. */
+	function setViewMode(mode: typeof viewMode) {
+		viewMode = mode;
+		sortState = { ...sortState, tree: false };
+	}
 
 	let isCompact = $state(false);
 
@@ -97,6 +118,7 @@
 	let hiddenClaudeSessions = $state<HiddenClaudeSession[]>([]);
 	let sessionsStale = $state(false);
 	let staleProviders = $state<SessionProvider[]>([]);
+	let unreadableSources = $state<UnreadableSource[]>([]);
 	let showDebugConsole = $state(false);
 	let showRenameHint = $state(false);
 
@@ -115,10 +137,11 @@
 			if (saved === 'project' || saved === 'all' || saved === 'dense') {
 				viewMode = saved;
 			}
-			const savedSort = localStorage.getItem('monitorSort');
-			if (savedSort === 'project' || savedSort === 'last-active') {
-				sortMode = savedSort;
-			}
+			sortState = loadMonitorSort(
+				localStorage.getItem('monitorSort'),
+				localStorage.getItem('monitorSortBeforeTree'),
+				isTauri()
+			);
 			const savedCompact = localStorage.getItem('sessionViewCompact');
 			if (savedCompact === 'true') {
 				isCompact = true;
@@ -131,6 +154,7 @@
 
 		refreshCostData();
 		refreshSessionHistory();
+		loadHarnessDoctor();
 
 		if (!isTauri()) return;
 
@@ -169,6 +193,7 @@
 						hiddenClaudeSessions = diag.hiddenClaudeSessions ?? [];
 						sessionsStale = diag.sessionsStale ?? false;
 						staleProviders = diag.staleProviders ?? [];
+						unreadableSources = diag.unreadableSources ?? [];
 					}
 				})
 			)
@@ -193,14 +218,15 @@
 		if (!browser) return;
 		void demoActive;
 		const request = ++diagnosticsRequest;
-		const apply = (hidden: HiddenClaudeSession[], stale: boolean, providers: SessionProvider[]) => {
+		const apply = (hidden: HiddenClaudeSession[], stale: boolean, providers: SessionProvider[], unreadable: UnreadableSource[] = []) => {
 			if (request !== diagnosticsRequest) return;
 			hiddenClaudeSessions = hidden;
 			sessionsStale = stale;
 			staleProviders = providers;
+			unreadableSources = unreadable;
 		};
 		getDetectionDiagnostics()
-			.then((d) => apply(d?.hiddenClaudeSessions ?? [], d?.sessionsStale ?? false, d?.staleProviders ?? []))
+			.then((d) => apply(d?.hiddenClaudeSessions ?? [], d?.sessionsStale ?? false, d?.staleProviders ?? [], d?.unreadableSources ?? []))
 			.catch(() => apply([], false, []));
 	});
 
@@ -225,6 +251,7 @@
 	$effect(() => {
 		if (browser) {
 			localStorage.setItem('monitorSort', sortMode);
+			localStorage.setItem('monitorSortBeforeTree', sortState.listSort);
 		}
 	});
 
@@ -292,6 +319,7 @@
 					attention: [],
 					idle: [],
 					working: [],
+					unknown: [],
 					lastModified: 0
 				};
 				groups.push(group);
@@ -302,7 +330,7 @@
 
 		if (sortMode === 'last-active') {
 			for (const group of groups) {
-				for (const { id } of STATUS_BUCKETS) group[id].sort(byLastActive);
+				for (const { id } of monitorBuckets(true)) group[id].sort(byLastActive);
 			}
 			return groups.sort((a, b) => b.lastModified - a.lastModified);
 		}
@@ -315,10 +343,10 @@
 	}
 
 	function groupSessionsByStatus(sessions: Session[]) {
-		const groups: Record<StatusBucket, Session[]> = { attention: [], idle: [], working: [] };
+		const groups: Record<StatusBucket, Session[]> = { attention: [], idle: [], working: [], unknown: [] };
 
 		sessions.forEach(session => {
-			const bucket = statusBucket(session.status);
+			const bucket = sessionBucket(session);
 			if (bucket) groups[bucket].push(session);
 		});
 
@@ -326,7 +354,7 @@
 		const sortSessions = sortMode === 'project' ? byProject :
 			sortMode === 'last-active' ? byLastActive : oldestFirst;
 
-		return STATUS_BUCKETS.map(({ id, label }) => ({
+		return monitorBuckets(groups.unknown.length > 0).map(({ id, label }) => ({
 			id,
 			label,
 			sessions: groups[id].sort(sortSessions),
@@ -340,14 +368,14 @@
 			group.lastModified = modified;
 		}
 
-		const bucket = statusBucket(session.status);
+		const bucket = sessionBucket(session);
 		if (bucket) group[bucket].push(session);
 	}
 
 	/** Count of a project's sessions in the buckets shown before `bucketIndex`. */
 	function bucketStart(group: ProjectGroup, bucketIndex: number): number {
 		let count = 0;
-		for (const { id } of STATUS_BUCKETS.slice(0, bucketIndex)) count += group[id].length;
+		for (const { id } of buckets.slice(0, bucketIndex)) count += group[id].length;
 		return count;
 	}
 
@@ -372,7 +400,17 @@
 			.filter((session) => matchesProvider(session, $providerFilter))
 	);
 
+	// The tree view lists child sessions too (the other views nest them in
+	// their parent's card), in the attention order of `sessions`.
+	let treeSessions = $derived(
+		isTree
+			? sessions.filter((session) => !isHiddenInternalSession(session) && matchesProvider(session, $providerFilter))
+			: []
+	);
+
 	let projectGroups = $derived(groupByProjectAndStatus(filteredSessions));
+	// Roadmap M2: an Unknown column only while a session's status is uncertain.
+	let buckets = $derived(monitorBuckets(filteredSessions.some(isStatusUncertain)));
 	let allStatusGroups = $derived(groupSessionsByStatus(filteredSessions));
 
 	// Running-offset arrays so entry animations share a single index namespace
@@ -384,7 +422,7 @@
 		let acc = 0;
 		for (const g of projectGroups) {
 			offsets.push(acc);
-			acc += 1 + g.attention.length + g.idle.length + g.working.length;
+			acc += 1 + g.attention.length + g.idle.length + g.working.length + g.unknown.length;
 		}
 		return offsets;
 	});
@@ -676,10 +714,15 @@
 						</button>
 					{/if}
 					<div class="header-spacer"></div>
-					<select class="monitor-sort" aria-label="Sort sessions" bind:value={sortMode}>
-						<option value="attention">Attention first</option>
-						<option value="project">Project (A–Z)</option>
-						<option value="last-active">Last active</option>
+					<select
+						class="monitor-sort"
+						aria-label="Sort sessions"
+						value={sortMode}
+						onchange={(e) => (sortState = chooseMonitorSort(sortState, e.currentTarget.value))}
+					>
+						{#each sortOptions as option (option.value)}
+							<option value={option.value}>{option.label}</option>
+						{/each}
 					</select>
 					<div class="view-toggle">
 						<button
@@ -719,8 +762,8 @@
 					<div class="view-toggle">
 						<button 
 							class="toggle-btn" 
-							class:active={viewMode === 'project'} 
-							onclick={() => viewMode = 'project'}
+							class:active={viewMode === 'project' && !isTree} 
+							onclick={() => setViewMode('project')}
 							title="Group by Project"
 						>
 							<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
@@ -734,8 +777,8 @@
 						</button>
 						<button 
 							class="toggle-btn" 
-							class:active={viewMode === 'all'} 
-							onclick={() => viewMode = 'all'}
+							class:active={viewMode === 'all' && !isTree} 
+							onclick={() => setViewMode('all')}
 							title="Show All"
 						>
 							<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -747,8 +790,8 @@
 						</button>
 						<button
 							class="toggle-btn"
-							class:active={viewMode === 'dense'}
-							onclick={() => viewMode = 'dense'}
+							class:active={viewMode === 'dense' && !isTree}
+							onclick={() => setViewMode('dense')}
 							title="Dense: project tiles, one row per session"
 						>
 							<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -767,6 +810,7 @@
 					</div>
 				{/if}
 				<StaleSessionsNotice stale={sessionsStale} {staleProviders} />
+				<HarnessNotice report={demoActive ? null : $harnessDoctor} unreadable={unreadableSources} />
 				<HiddenSessionsNotice hidden={hiddenClaudeSessions} />
 			</section>
 
@@ -797,7 +841,9 @@
 				</div>
 			{:else}
 
-				{#if viewMode === 'dense'}
+				{#if isTree}
+					<SessionTree sessions={treeSessions} onexpand={handleExpand} />
+				{:else if viewMode === 'dense'}
 					<DenseBoard
 						groups={projectGroups}
 						useGroupOrder={sortMode !== 'attention'}
@@ -815,12 +861,12 @@
 							<div class="project-header">
 								<span class="project-name">{group.displayName}</span>
 								<span class="project-count">
-									{group.attention.length + group.idle.length + group.working.length}
+									{group.attention.length + group.idle.length + group.working.length + group.unknown.length}
 								</span>
 							</div>
 
 							<div class="status-groups">
-								{#each STATUS_BUCKETS as bucket, bi}
+								{#each buckets as bucket, bi}
 									{@const bucketSessions = group[bucket.id]}
 									{@const bucketIdx = baseIdx + 1 + bucketStart(group, bi)}
 								<div class="status-group" class:empty={bucketSessions.length === 0} class:compact={isCompact}>
@@ -1141,6 +1187,7 @@
 	.status-header.idle { border-left-color: var(--status-input); }
 	.status-header.working { border-left-color: var(--status-working); }
 	.status-header.connecting { border-left-color: var(--status-connecting); }
+	.status-header.unknown { border-left-color: var(--text-muted); }
 
 	.status-header.all-view {
 		background: transparent;
@@ -1177,6 +1224,10 @@
 
 	.status-indicator.connecting {
 		background: var(--status-connecting);
+	}
+
+	.status-indicator.unknown {
+		background: var(--text-muted);
 	}
 
 	.status-title {

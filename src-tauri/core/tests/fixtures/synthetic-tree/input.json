@@ -1,0 +1,184 @@
+{
+  "_synthetic": "Made up for tests (roadmap M12), not a real record. No real corpus record has a subagent, a teammate or a Codex child thread. Sessions are in the form `c9watch list --compact` prints; subagents in the form `all_subagents_by_session` returns. Read by src-tauri/core/src/session/tree.rs and scripts/test-session-tree.mjs.",
+  "sessions": [
+    {
+      "agentKind": "root",
+      "canOpen": true,
+      "canRename": true,
+      "canStop": true,
+      "entrypoint": "cli",
+      "id": "00000000-0000-4000-8000-00000000c001",
+      "kind": "interactive",
+      "pid": 41001,
+      "projectPath": "/synthetic/project",
+      "provider": "claudeCode",
+      "sessionKey": "claudeCode:00000000-0000-4000-8000-00000000c001",
+      "sessionName": "project",
+      "sourceHealth": "fresh",
+      "status": "WaitingForInput",
+      "surface": "claudeCode"
+    },
+    {
+      "agentKind": "root",
+      "agentNickname": "reviewer",
+      "canOpen": false,
+      "canRename": false,
+      "canStop": false,
+      "id": "00000000-0000-4000-8000-00000000c002",
+      "kind": "interactive",
+      "pid": 41002,
+      "projectPath": "/synthetic/project",
+      "provider": "claudeCode",
+      "sessionKey": "claudeCode:00000000-0000-4000-8000-00000000c002",
+      "sessionName": "project",
+      "sourceHealth": "fresh",
+      "status": "Working",
+      "surface": "claudeCode",
+      "teammate": {
+        "agentName": "reviewer",
+        "agentType": "general-purpose",
+        "leadSessionId": "00000000-0000-4000-8000-00000000c001",
+        "teamName": "session-00000000"
+      }
+    },
+    {
+      "agentKind": "root",
+      "agentNickname": "tester",
+      "canOpen": false,
+      "canRename": false,
+      "canStop": false,
+      "id": "00000000-0000-4000-8000-00000000c003",
+      "kind": "interactive",
+      "pid": 41003,
+      "projectPath": "/synthetic/other",
+      "provider": "claudeCode",
+      "sessionKey": "claudeCode:00000000-0000-4000-8000-00000000c003",
+      "sessionName": "other",
+      "sourceHealth": "fresh",
+      "status": "WaitingForInput",
+      "surface": "claudeCode",
+      "teammate": {
+        "agentName": "tester",
+        "leadSessionId": "00000000-0000-4000-8000-00000000c0ff",
+        "teamName": "session-00000000"
+      }
+    },
+    {
+      "agentKind": "root",
+      "canOpen": false,
+      "canRename": false,
+      "canStop": false,
+      "id": "00000000-0000-7000-8000-0000000c0d01",
+      "kind": "interactive",
+      "pid": 0,
+      "projectPath": "/synthetic/project",
+      "provider": "codex",
+      "rootSessionId": "00000000-0000-7000-8000-0000000c0d01",
+      "sessionKey": "codex:00000000-0000-7000-8000-0000000c0d01",
+      "sessionName": "project",
+      "sourceHealth": "fresh",
+      "status": "WaitingForInput",
+      "surface": "cli"
+    },
+    {
+      "agentKind": "subagent",
+      "agentNickname": "worker",
+      "agentPath": "/root/worker",
+      "agentRole": "explorer",
+      "canOpen": false,
+      "canRename": false,
+      "canStop": false,
+      "id": "00000000-0000-7000-8000-0000000c0d02",
+      "kind": "interactive",
+      "parentThreadId": "00000000-0000-7000-8000-0000000c0d01",
+      "pid": 0,
+      "projectPath": "/synthetic/project",
+      "provider": "codex",
+      "rootSessionId": "00000000-0000-7000-8000-0000000c0d01",
+      "sessionKey": "codex:00000000-0000-7000-8000-0000000c0d02",
+      "sessionName": "project",
+      "sourceHealth": "fresh",
+      "status": "Working",
+      "surface": "cli"
+    },
+    {
+      "agentKind": "subagent",
+      "agentNickname": "helper",
+      "agentPath": "/root/gone/helper",
+      "canOpen": false,
+      "canRename": false,
+      "canStop": false,
+      "id": "00000000-0000-7000-8000-0000000c0d03",
+      "kind": "interactive",
+      "parentThreadId": "00000000-0000-7000-8000-0000000c0d09",
+      "pid": 0,
+      "projectPath": "/synthetic/project",
+      "provider": "codex",
+      "rootSessionId": "00000000-0000-7000-8000-0000000c0d01",
+      "sessionKey": "codex:00000000-0000-7000-8000-0000000c0d03",
+      "sessionName": "project",
+      "sourceHealth": "fresh",
+      "status": "WaitingForInput",
+      "surface": "cli"
+    },
+    {
+      "agentKind": "root",
+      "canOpen": false,
+      "canRename": false,
+      "canStop": false,
+      "id": "00000000-0000-4000-8000-0000000000a1",
+      "kind": "interactive",
+      "pid": 0,
+      "projectPath": "/synthetic/other",
+      "provider": "pi",
+      "sessionKey": "pi:00000000-0000-4000-8000-0000000000a1",
+      "sessionName": "other",
+      "sourceHealth": "fresh",
+      "status": "Working",
+      "surface": "unknown"
+    }
+  ],
+  "subagents": {
+    "claudeCode:00000000-0000-4000-8000-00000000c001": [
+      {
+        "id": "toolu_synthetic_01",
+        "agentType": "Explore",
+        "description": "Synthetic: find the callers",
+        "startedAt": "2026-01-01T00:00:10.000Z",
+        "completedAt": "2026-01-01T00:01:10.000Z",
+        "parentSessionId": "00000000-0000-4000-8000-00000000c001",
+        "status": "completed"
+      },
+      {
+        "id": "toolu_synthetic_04",
+        "agentType": "Explore",
+        "description": "Synthetic: a call with no result that the parent moved past",
+        "startedAt": "2026-01-01T00:01:30.000Z",
+        "completedAt": null,
+        "parentSessionId": "00000000-0000-4000-8000-00000000c001",
+        "status": "running",
+        "turnEndedAfter": true
+      },
+      {
+        "id": "toolu_synthetic_02",
+        "agentType": "general-purpose",
+        "description": "Synthetic: run the benchmark",
+        "startedAt": "2026-01-01T00:02:00.000Z",
+        "completedAt": null,
+        "parentSessionId": "00000000-0000-4000-8000-00000000c001",
+        "status": "running"
+      }
+    ],
+    "claudeCode:00000000-0000-4000-8000-00000000c0ff": [
+      {
+        "id": "toolu_synthetic_03",
+        "agentType": "Explore",
+        "description": "Synthetic: a subagent of a session that is not live",
+        "startedAt": "2026-01-01T00:00:00.000Z",
+        "completedAt": null,
+        "parentSessionId": "00000000-0000-4000-8000-00000000c0ff",
+        "status": "running"
+      }
+    ]
+  }
+}

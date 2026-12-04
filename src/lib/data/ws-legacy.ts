@@ -13,7 +13,7 @@ export const legacyTransport: Transport = {
             case 'history.list': return { entries: [] };
             case 'history.search': return { hits: [] };
             case 'memory.list': return { projects: [] };
-            case 'diag.detection': case 'cost.get': return null;
+            case 'diag.detection': case 'diag.harness': case 'cost.get': return null;
             // The activity timeline is not served to remote clients.
             case 'session.activity': return null;
             // The local index is the desktop's own: status only, and none.

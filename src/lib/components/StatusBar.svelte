@@ -6,6 +6,8 @@
 			working: number;
 			permission: number;
 			input: number;
+			/** Sessions whose status c9watch cannot tell (roadmap M2). */
+			unknown?: number;
 		};
 		total: number;
 		/** One slim row: bar and legend side by side. */
@@ -19,7 +21,8 @@
 	let prevSummaryKey = $state('');
 
 	// Create a key from the summary to detect changes
-	let summaryKey = $derived(`${summary.working}-${summary.permission}-${summary.input}`);
+	let unknown = $derived(summary.unknown ?? 0);
+	let summaryKey = $derived(`${summary.working}-${summary.permission}-${summary.input}-${unknown}`);
 
 	// Detect changes and trigger sweep animation
 	$effect(() => {
@@ -52,9 +55,13 @@
 	let totalBlocks = $derived(columns);
 
 	let blocks = $derived.by(() => {
-		if (total === 0) return { working: 0, permission: 0, input: 0 };
+		if (total === 0) return { working: 0, permission: 0, input: 0, unknown: 0 };
 
-		const counts = [summary.working, summary.permission, summary.input];
+		// The unknown share is only added while there is one, so the bar is
+		// the same as before without uncertain sessions.
+		const counts = unknown > 0
+			? [summary.working, summary.permission, summary.input, unknown]
+			: [summary.working, summary.permission, summary.input];
 		const percentages = counts.map((c) => (c / total) * totalBlocks);
 		const integerParts = percentages.map((p) => Math.floor(p));
 		const remainders = percentages.map((p, i) => p - integerParts[i]);
@@ -80,7 +87,8 @@
 		return {
 			working: result[0],
 			permission: result[1],
-			input: result[2]
+			input: result[2],
+			unknown: result[3] ?? 0
 		};
 	});
 
@@ -89,6 +97,7 @@
 		for (let i = 0; i < blocks.working; i++) arr.push('working');
 		for (let i = 0; i < blocks.permission; i++) arr.push('permission');
 		for (let i = 0; i < blocks.input; i++) arr.push('input');
+		for (let i = 0; i < blocks.unknown; i++) arr.push('unknown');
 		while (arr.length < totalBlocks) arr.push('empty');
 		return arr;
 	});
@@ -120,6 +129,13 @@
 			<span class="label">WAITING</span>
 			<span class="count">{summary.input}</span>
 		</div>
+		{#if unknown > 0}
+			<div class="legend-item" title="Unknown">
+				<span class="dot unknown"></span>
+				<span class="label">UNKNOWN</span>
+				<span class="count">{unknown}</span>
+			</div>
+		{/if}
 	</div>
 
 	<div class="deco-mesh"></div>
@@ -240,6 +256,7 @@
 	.rect.working { background-color: var(--status-working); color: var(--status-working); }
 	.rect.permission { background-color: var(--status-permission); color: var(--status-permission); }
 	.rect.input { background-color: var(--status-input); color: var(--status-input); }
+	.rect.unknown { background-color: var(--text-muted); color: var(--text-muted); }
 
 	.legend {
 		display: flex;
@@ -265,6 +282,7 @@
 	.legend-item .dot.working { background: var(--status-working); }
 	.legend-item .dot.permission { background: var(--status-permission); }
 	.legend-item .dot.input { background: var(--status-input); }
+	.legend-item .dot.unknown { background: var(--text-muted); }
 
 	.legend-item .label {
 		font-family: var(--font-mono);

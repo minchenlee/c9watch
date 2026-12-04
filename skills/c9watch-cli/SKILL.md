@@ -174,6 +174,15 @@ Blocks until one live session meets the condition (`needs-input`, `done`, `ended
 
 Every JSON object on stdout has `"schema": 1` (contract v1, `docs/cli-contract.md`). Read fields by name and ignore fields you do not know: new fields can appear without a new number. `c9watch schema <command>` prints the JSON Schema of a command's output. Errors are `{"error": "..."}` on stderr with exit code 1; an unknown command, or an unknown flag after a command, is a usage error with exit code 2 (an unknown command never opens the app).
 
+### See who started whom
+
+```bash
+c9watch tree --compact                                   # one JSON tree of the live sessions
+c9watch wait <session> --children --until done --timeout 600   # wait for the session and all its children
+```
+
+`tree` returns `{schema: 1, roots: [...]}`. Each node has `key`, `type` (`session` or `subagent`), `status` (sessions) or `subagentStatus` (`running`, `completed`; `stale: true` when the call has no result but the parent went on past it), and `children`; a child also has `relation` (`subagent`, `teammate`, `thread`) and `via` (the recorded field). Claude Code subagents and agent-team teammates hang under their lead, Codex threads under their parent thread. Pi sessions and sessions across providers are never linked. `wait --children` keeps waiting while any session under the addressed one works or any of its subagents runs (not stale ones); it takes `--until done` or `--until ended`, prints one `tree_done` / `tree_ended` line, and exits `4`, like plain `wait`, when no single live session matches. Always pass `--timeout`: a parent that hangs mid-call leaves its subagent `running`.
+
 ## Choosing the right command
 
 | User wants to know... | Command |
@@ -185,6 +194,7 @@ Every JSON object on stdout has `"schema": 1` (contract v1, `docs/cli-contract.m
 | "Find that conversation where..." | `c9watch search "<keywords>"` |
 | "How far along is that task?" | `c9watch tasks <id>` |
 | "What did session X change or run?" | `c9watch activity <key> --compact` (drop `--compact` for command text) |
+| "Which agents did session X start? Are they all done?" | `c9watch tree --compact`; `c9watch wait <key> --children --until done` |
 | "Who am I?" | `c9watch self` |
 | "Stop that other session" | `c9watch list` to find PID, confirm, then `c9watch stop <pid>` |
 

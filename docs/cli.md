@@ -45,6 +45,12 @@ c9watch status --project c9watch
 ```
 
 `needsPermission` lists every session whose status is `NeedsAttention` (a permission prompt or a question). The field keeps its old name; the status value is `NeedsAttention`.
+
+`uncertain` counts the sessions whose status c9watch cannot tell (`statusCertainty` is `uncertain` in `list`). It is added only when there is at least one, so the output above is unchanged otherwise. Those sessions stay counted in `byStatus` under their status value, `Connecting`, and in `total`; none of them is counted as `Working`.
+
+```json
+{ "total": 3, "byStatus": { "Working": 2, "Connecting": 1 }, "byProject": { "c9watch": 3 }, "needsPermission": [], "uncertain": 1 }
+```
 ```json
 {
   "needsPermission": [
@@ -85,6 +91,8 @@ The output is one object: `schema` (`1`), `sessions` (the sessions below) and
 | `pendingToolName` | string | Tool waiting for approval (omitted if none) |
 | `pendingToolInput` | object | Full input of pending tool (omitted if none) |
 | `sourceHealth` | string | Source observation health: `fresh`, `stale`, `partial`, `unavailable`, `unknown` (omitted for older backends) |
+| `statusCertainty` | string | `uncertain` when c9watch cannot tell the status (see [Status values](#status-values)); omitted when the status is certain |
+| `statusCertaintyReason` | string | Why the status is uncertain, such as `the stop reason "x"` (omitted when certain) |
 | `customTitle` | string | User-set session name (omitted if none) |
 | `gitBranch` | string | Git branch (omitted if unknown) |
 | `summary` | string | Session summary (omitted if none) |
@@ -101,11 +109,11 @@ Every session also has `provider` (`claudeCode`, `codex`, `cursor`, `pi`, `openc
 | `Working` | The agent runs tools or thinks. |
 | `NeedsAttention` | The agent waits for you: a permission prompt or a question. |
 | `WaitingForInput` | The agent finished its turn and waits for your next prompt (idle). |
-| `Connecting` | The session is starting, or has had no activity yet. |
+| `Connecting` | The session is starting, or has had no activity yet. Also used when c9watch cannot understand the status: then `statusCertainty` is `uncertain`. |
 
 These are the only four values. `--status` matches them without regard to case; any other value is a usage error (exit 2) that names the four (up to v0.12.0 it printed an empty list). `watch` and `wait` use the same values ([cli-events.md](cli-events.md)).
 
-**Compact output** (`--compact`) leaves out the conversation text and the per-session details: `firstPrompt`, `latestMessage`, `messageCount`, `modified`, `customTitle`, `gitBranch`, `summary`, `pendingToolInput` and `taskProgress`. It keeps identity and state: `id`, `pid`, `status`, `projectPath`, `sessionName`, `sessionKey`, `provider`, `surface`, `kind`, `agentKind`, `canOpen`, `canStop`, `canRename`, `sourceHealth`, `pendingToolName`, and, when they are set, `entrypoint`, the parent and subagent fields (`parentThreadId`, `rootSessionId`, `agentPath`, `agentNickname`, `agentRole`, `internalKind`, `teammate`) and the agent's own titles (`codexTitle`, `cursorTitle`, `aiTitle`).
+**Compact output** (`--compact`) leaves out the conversation text and the per-session details: `firstPrompt`, `latestMessage`, `messageCount`, `modified`, `customTitle`, `gitBranch`, `summary`, `pendingToolInput` and `taskProgress`. It keeps identity and state: `id`, `pid`, `status`, `projectPath`, `sessionName`, `sessionKey`, `provider`, `surface`, `kind`, `agentKind`, `canOpen`, `canStop`, `canRename`, `sourceHealth`, `pendingToolName`, and, when they are set, `statusCertainty`, `statusCertaintyReason`, `entrypoint`, the parent and subagent fields (`parentThreadId`, `rootSessionId`, `agentPath`, `agentNickname`, `agentRole`, `internalKind`, `teammate`) and the agent's own titles (`codexTitle`, `cursorTitle`, `aiTitle`).
 
 ### `view` — Read a Conversation
 
@@ -181,6 +189,7 @@ c9watch watch -i 1 --project c9watch             # 1s interval, filtered
 c9watch watch --compact                          # Minimal fields per event
 c9watch watch --changes-only                     # Skip initial "started" burst
 c9watch watch --compact --changes-only -i 1      # Optimal for agent polling
+c9watch watch --alert-waiting 30 --alert-error   # Add `alert` lines (see cli-events.md#alerts)
 ```
 
 **Event types:** `started`, `status_changed`, `stopped`. Every line has `"schema": 1`, `event`, `sessionId`, `sessionKey`, and `timestamp`; see [cli-events.md](cli-events.md) for all fields. `--json` is accepted and changes nothing.
@@ -203,6 +212,116 @@ c9watch wait abc123 --until any-change -i 1
 ```
 
 Exit codes: `0` met, `1` error, `2` usage error, `3` stopped before `needs-input`, `4` no single live session matches (it was `2` up to v0.12.0), `124` timeout. `done` is met at once when the session is not Working. Details: [cli-events.md](cli-events.md).
+
+`wait --children` waits for the session and every session and subagent under
+it (see [`tree`](#tree--who-started-whom)); it takes `--until done` or
+`--until ended`, and exits `4`, like plain `wait`, when no single live session
+matches.
+Details: [cli-events.md](cli-events.md#wait---children).
+
+### `tree` — Who Started Whom
+
+Prints the live sessions as one tree: Claude Code subagents and agent-team
+teammates under the session that started them, Codex threads under their
+parent thread.
+
+```bash
+c9watch tree                       # Full session objects, as `list` prints them
+c9watch tree --compact             # Short session objects, no subagent descriptions
+c9watch tree --provider codex      # Only Codex (see Provider Filter)
+```
+
+**Output.** One JSON object (the `session` objects below are shortened).
+`schema` is `1`; new fields may be added without a new schema number. Golden files: `src-tauri/core/tests/fixtures/cli-golden/tree.json`
+(synthetic data with each kind of link), `tree-claude-code-subagent.json` and
+`tree-claude-code-subagent-stale.json`.
+
+```json
+{
+  "schema": 1,
+  "sessions": 3,
+  "subagents": 1,
+  "diagnostics": { "claudeProcessesFound": 2, "processesWithCwd": 2, "fdaLikelyNeeded": false, "hiddenClaudeSessions": [] },
+  "roots": [
+    {
+      "key": "claudeCode:<lead id>",
+      "type": "session",
+      "provider": "claudeCode",
+      "id": "<lead id>",
+      "status": "WaitingForInput",
+      "session": { "sessionKey": "claudeCode:<lead id>", "status": "WaitingForInput" },
+      "children": [
+        {
+          "key": "claudeCode:<teammate id>",
+          "type": "session",
+          "provider": "claudeCode",
+          "id": "<teammate id>",
+          "status": "Working",
+          "relation": "teammate",
+          "via": "teammate.leadSessionId",
+          "session": { "sessionKey": "claudeCode:<teammate id>", "teammate": { "agentName": "reviewer", "leadSessionId": "<lead id>", "teamName": "session-<8 hex digits>" } },
+          "children": []
+        },
+        {
+          "key": "claudeCode:<lead id>#toolu_01",
+          "type": "subagent",
+          "provider": "claudeCode",
+          "id": "toolu_01",
+          "subagentStatus": "running",
+          "relation": "subagent",
+          "via": "parentTranscript",
+          "agentType": "Explore",
+          "description": "Find the callers",
+          "startedAt": "2026-01-01T00:02:00.000Z",
+          "children": []
+        }
+      ]
+    }
+  ]
+}
+```
+
+| Field | Meaning |
+|-------|---------|
+| `roots` | Sessions with no live parent, sorted by `key` |
+| `sessions`, `subagents` | Number of session and subagent nodes |
+| `diagnostics` | As `list` prints it, with the same fields and the same fields left out |
+| `key` | A session's `sessionKey`; for a subagent, `<parent sessionKey>#<tool use id>`, which is not a session key (`view` does not take it). It is a label: do not split it to get the parent back (use the parent node). It could only equal a session key if a session ID held `#`; no provider writes such IDs today |
+| `type` | `session` or `subagent` |
+| `provider`, `id` | The provider; the session ID, or the subagent's tool use ID |
+| `status` | Session nodes: one of the four [status values](#status-values) |
+| `subagentStatus` | Subagent nodes: `running` or `completed` (not a session status) |
+| `stale` | Subagent nodes, only when `true`: `running` (the call has no result), but the parent's transcript shows a turn boundary after the call (a prompt, an interrupt line, an end of turn), so the parent went on without it. Most likely not running any more; `wait --children` does not wait for it |
+| `relation` | Children only: `subagent`, `teammate` or `thread` |
+| `via` | Children only: the recorded field the link comes from: `parentTranscript`, `teammate.leadSessionId`, `parentThreadId` or `rootSessionId` |
+| `missingParent` | Roots only: the parent key the session records, when that parent is not live |
+| `session` | Session nodes: the session as `list` prints it (`--compact`: as `list --compact` prints it) |
+| `agentType`, `description`, `startedAt`, `completedAt` | Subagent nodes, as the parent's transcript records them. `description` is left out with `--compact` and when empty; `completedAt` until the subagent is done |
+| `children` | Always present; session children sorted by `key`, then subagents in transcript order |
+
+**What links what.** Only links the providers record; nothing is guessed from
+names, times or folders.
+
+| Child | Field | Parent |
+|-------|-------|--------|
+| Claude Code subagent (Agent or Task tool call) | the call in the parent's transcript | the Claude Code session whose transcript holds it |
+| Claude Code agent-team teammate | `teammate.leadSessionId` | `claudeCode:<leadSessionId>` |
+| Codex spawned thread (`agentKind: subagent`) | `parentThreadId`, else `rootSessionId` | `codex:<id>` |
+| Cursor subagent chat (`agentKind: subagent`) | `parentThreadId` | `cursor:<id>` |
+| OpenCode child session (`agentKind: subagent`) | `parentThreadId` | `opencode:<id>` |
+
+A child hangs under the first parent it records that is live. With none live
+it is a root with `missingParent`. Not linked: Pi sessions; Claude Code
+sessions started by another program (Agent SDK, `claude -p`), which record no
+parent; Codex threads started from Claude Code (`surface: integration`), which
+do not name the Claude Code session; anything across providers. Codex
+internal threads (guardian, review) are not listed. A loop of links is cut at
+the session with the smallest key. Subagents are listed while they run and
+for 60 seconds after they complete, and only under a live parent.
+
+The Monitor's tree view (the sort menu's **Tree** entry, on the desktop app
+only) uses the same rules; tests run both on the same data. It does not mark
+stale subagents: the app is not sent that fact.
 
 ### `tasks` — Session Tasks/Todos
 
@@ -538,7 +657,8 @@ c9watch schema error         # the {"error": ...} object on stderr
 Prints the JSON Schema (draft 2020-12) of a command's output, the file
 `docs/schema/<command>.schema.json` as it is in the repository. Names: `list`,
 `status`, `self`, `view`, `history`, `search`, `stop`, `watch`, `wait`, `tasks`,
-`activity`, `cost`, `index`, `error`. Another name is a usage error (exit 2).
+`activity`, `cost`, `index`, `tree`, `doctor`, `error` (`wait --children` lines
+are in `wait`). Another name is a usage error (exit 2).
 
 ### `hooks` — Report Permission Prompts
 
@@ -738,9 +858,70 @@ the full bare ID: a short prefix only matches live transcripts.
 
 A session deleted after the last import is missing until the next one runs.
 
+### `doctor` — Harness Health
+
+Checks each agent (harness): the installed version, the last version c9watch
+was verified with, and whether c9watch can read its records.
+
+```bash
+c9watch doctor
+```
+
+```json
+{"schema": 1, "providers": [
+  {"provider": "codex", "label": "Codex", "support": "supported", "state": "unverified",
+   "installedVersion": "0.172.0", "installedVersionSource": "binary",
+   "verifiedVersion": "0.171.0", "verifiedLine": "minor",
+   "dataRoot": "~/.codex/sessions", "dataRootState": "readable",
+   "filesScanned": 1, "recordsScanned": 114, "unknownRecordTypes": {},
+   "unreadableRecords": 0, "uncertainSessions": 0,
+   "reasons": [{"code": "notVerified", "message": "Codex 0.172.0 is installed; c9watch is verified with 0.171.x."}]}
+]}
+```
+
+| `state` | Meaning |
+|---|---|
+| `verified` | The installed version is on the verified line. |
+| `unverified` | Installed, but the version is newer or older than the verified line, or not known. |
+| `unreadable` | The data is there but c9watch cannot read it (for example an OpenCode 2 database with no server connected). |
+| `notInstalled` | No binary on `PATH` and no data. |
+
+`verifiedLine` says how far the verified version reaches: `exact`, `minor`
+(same `major.minor`) or `major`. The installed version comes from
+`<harness> --version` (no other argument, no shell, 2 s limit), the OpenCode
+server, or the newest record. `doctor` reads up to 20 of the newest record
+files per agent and counts record types c9watch does not know
+(`unknownRecordTypes`), lines it cannot parse (`unreadableRecords`), and files
+whose last status record it cannot understand (`uncertainSessions`). It sends
+nothing over the network except to a configured OpenCode server, and writes
+nothing. The same report is in the app under Settings › About & updates.
+
+`monitorHint` is `false` for an agent the app's Monitor hint leaves out
+(Cursor, and OpenCode until c9watch reads OpenCode 2); Settings and `doctor`
+still show its state.
+
+In the app, the checks run once when the Monitor loads, off the UI thread (the
+Monitor never waits for them), again when Settings › About & updates opens or
+**Check now** is pressed, and otherwise at most every six hours. An app opened
+from the Finder or the Dock gets a short `PATH` (`/usr/bin:/bin:/usr/sbin:/sbin`)
+without the folders agents are installed in, so the app also looks, after
+`PATH`, where the Claude Code binary is looked for (`~/.local/bin`,
+`~/.claude/local`, `/opt/homebrew/bin`, `/usr/local/bin`) and in
+`~/.opencode/bin`, `~/.bun/bin`, `~/.npm-global/bin`, `~/.volta/bin` and
+`~/.cargo/bin`. `c9watch doctor` uses the `PATH` it is run with only.
+
+In the Monitor, a session whose status c9watch cannot tell is shown as
+**Unknown**, in its own Unknown group that appears only while there is one.
+The status bar and the menu bar popover count it as unknown and the widget
+shows it as Unknown; none of them counts it as working.
+
+`list` reports an agent whose records cannot be read in
+`diagnostics.unreadableSources` (`provider` and `reason`) instead of showing a
+status for it.
+
 ## Provider Filter
 
-`list`, `status`, `self`, `watch` and `wait` take `--provider <name>` to read
+`list`, `status`, `self`, `watch`, `wait` and `tree` take `--provider <name>` to read
 only some providers. Names are the `provider` keys of the JSON output:
 `claudeCode`, `codex`, `cursor`, `pi`, `opencode`. Repeat the flag or separate
 names with commas.
@@ -791,6 +972,7 @@ If the prefix is ambiguous (matches multiple sessions), an error is returned. Pr
 | Command | Claude Code | Codex | Cursor Agent | Pi | OpenCode (preview) |
 |---|---|---|---|---|---|
 | `list`, `status`, `watch`, `wait` | yes | yes | yes | yes | yes, when `C9WATCH_OPENCODE_URL` is set |
+| `tree`, `wait --children` | yes (subagents, teammates) | yes (threads) | yes (subagent chats) | yes (no links) | yes (child sessions), when `C9WATCH_OPENCODE_URL` is set |
 | `view` | yes | yes | yes | yes | yes, when `C9WATCH_OPENCODE_URL` is set |
 | `history`, `search` | yes | yes | yes | yes | no |
 | `cost` | yes | yes | no | yes | no |
@@ -803,10 +985,10 @@ If the prefix is ambiguous (matches multiple sessions), an error is returned. Pr
 
 c9watch does not discover OpenCode. It reads one OpenCode HTTP server that you name: set `C9WATCH_OPENCODE_URL` (and `C9WATCH_OPENCODE_USERNAME` / `C9WATCH_OPENCODE_PASSWORD` if the server asks for Basic authentication) in the environment that runs `c9watch`. Without it, no OpenCode session is listed.
 
-- Status comes from the server: `busy` is `Working`, `idle` is `WaitingForInput`, `retry`, an unknown status or an offline server is `Connecting`. A permission wait can still show `Working`.
+- Status comes from the server: `busy` is `Working`, `idle` is `WaitingForInput`, `retry`, an unknown status or an offline server is `Connecting` (an unknown status and an offline server also set `statusCertainty`). A permission wait can still show `Working`.
 - Sessions have `pid` 0 and `canOpen`, `canStop`, `canRename` all `false`.
 - `view opencode:<session-id>` reads the conversation (text and tool results). There is no history, search, cost or tasks.
-- OpenCode 2 is not read yet. Pointed at an OpenCode 2 server (checked with 2.0.15), `list` returns no OpenCode sessions and reports no error.
+- OpenCode 2 is not read yet. Pointed at an OpenCode 2 server (checked with 2.0.15), `list` returns no OpenCode sessions and names no error; `doctor` shows OpenCode as not verified. With no server set, an OpenCode 2 database (`$XDG_DATA_HOME/opencode/opencode.db`, by default `~/.local/share/opencode/opencode.db`) is named in `list`'s `unreadableSources` and shown as unreadable by `doctor`.
 
 Details and limits: [opencode-preview.md](opencode-preview.md).
 

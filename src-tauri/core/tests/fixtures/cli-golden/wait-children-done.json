@@ -1,0 +1,31 @@
+{
+  "exit": 0,
+  "stderr": [],
+  "stdout": [
+    {
+      "event": "tree_done",
+      "nodes": [
+        {
+          "key": "claudeCode:11111111-2222-3333-4444-555555555555",
+          "status": "WaitingForInput",
+          "type": "session"
+        },
+        {
+          "key": "claudeCode:11111111-2222-3333-4444-555555555555#toolu_synthetic_01",
+          "stale": true,
+          "subagentStatus": "running",
+          "type": "subagent"
+        },
+        {
+          "key": "claudeCode:11111111-2222-3333-4444-555555555555#toolu_synthetic_02",
+          "subagentStatus": "completed",
+          "type": "subagent"
+        }
+      ],
+      "schema": 1,
+      "sessionId": "11111111-2222-3333-4444-555555555555",
+      "sessionKey": "claudeCode:11111111-2222-3333-4444-555555555555",
+      "timestamp": "<TIME>"
+    }
+  ]
+}

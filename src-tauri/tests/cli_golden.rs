@@ -223,6 +223,28 @@ fn list_status_and_wait_match_the_golden_output() {
     g.assert_no_engine();
 }
 
+/// An `--alert-*` flag out of its bounds is a usage error (contract v1):
+/// exit 2, the argument parser's text on stderr, nothing on stdout.
+#[test]
+fn watch_alert_flags_out_of_bounds_are_usage_errors() {
+    let tmp = tempfile::tempdir().unwrap();
+    for args in [
+        &["watch", "--alert-stalled", "0"][..],
+        &["watch", "--alert-waiting", "1441"],
+        &["watch", "--alert-cost", "0"],
+    ] {
+        let out = run_in_home(tmp.path(), args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert_eq!(out.stdout, b"", "{args:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains(args[1]), "{args:?}: {stderr}");
+        assert!(
+            serde_json::from_str::<Value>(&stderr).is_err(),
+            "not a JSON error"
+        );
+    }
+}
+
 #[test]
 fn watch_matches_the_golden_output() {
     let g = Golden::new();
@@ -373,6 +395,103 @@ fn activity_for_an_unsupported_provider_exits_1() {
     );
     // Nothing was created in the home directory.
     assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
+}
+
+// ── Doctor (M2) ─────────────────────────────────────────────────────
+
+/// Writes an executable `#!/bin/sh` script `name` into `bin` that prints
+/// `version_line` for `--version` and fails for anything else. Only these
+/// stand-ins are on PATH: no real harness binary is ever run.
+fn fake_harness(bin: &Path, name: &str, version_line: &str) {
+    let path = bin.join(name);
+    let script = format!(
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ] && [ $# -eq 1 ]; then echo \"{version_line}\"; exit 0; fi\necho \"$*\" >> \"$(dirname \"$0\")/unexpected-args\"\nexit 1\n"
+    );
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// `doctor` on a home with every corpus sample: the four `home` trees, and
+/// an OpenCode 2 database built from `opencode.sql` with no server
+/// configured. PATH holds stand-ins for `claude` (2.1.329, the verified
+/// version), `codex` (0.172.0, one minor version past the verified 0.171.0)
+/// and `pi` (1.3.0); Cursor and OpenCode have no binary. Compared byte for
+/// byte with `doctor.json`; the home is unchanged afterwards.
+#[test]
+fn doctor_matches_the_golden_output() {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let corpus_root = manifest_dir.join("core/tests/corpus");
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    for dir in ["claude-code", "codex", "cursor", "pi"] {
+        corpus_support::copy_tree(&corpus_root.join(dir).join("home"), &home);
+    }
+    let db = home.join(".local/share/opencode/opencode.db");
+    std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let sql = std::fs::read_to_string(corpus_root.join("opencode/opencode.sql")).unwrap();
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute_batch(&sql)
+        .unwrap();
+    let bin = tmp.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    fake_harness(&bin, "claude", "2.1.329 (Claude Code)");
+    fake_harness(&bin, "codex", "codex-cli 0.172.0");
+    fake_harness(&bin, "pi", "1.3.0");
+    let before = corpus_support::tree_snapshot(&home);
+
+    let out = Command::new(BIN)
+        .args(["doctor", "--pretty"])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", &bin)
+        .env("C9WATCH_ENGINE_HOME", tmp.path().join("e"))
+        .current_dir(tmp.path())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "doctor: {stderr}");
+    assert_eq!(stderr, "");
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    corpus_support::check_raw_golden(
+        &manifest_dir.join("core/tests/fixtures/cli-golden"),
+        "doctor",
+        &stdout,
+    );
+    assert!(
+        !bin.join("unexpected-args").exists(),
+        "a harness was run with more than --version"
+    );
+    assert!(
+        corpus_support::tree_snapshot(&home) == before,
+        "doctor changed the home directory"
+    );
+
+    // The roadmap's first-layer check, on the same output.
+    let report: Value = serde_json::from_str(&stdout).unwrap();
+    let providers = report["providers"].as_array().unwrap();
+    assert!(providers.len() >= 5);
+    let mut keys: Vec<&str> = providers
+        .iter()
+        .map(|p| p["provider"].as_str().unwrap())
+        .collect();
+    // `dedup` drops only adjacent repeats: sort first.
+    keys.sort_unstable();
+    keys.dedup();
+    assert_eq!(keys.len(), providers.len());
+    for p in providers {
+        assert!(p["verifiedVersion"].is_string());
+        assert!(["verified", "unverified", "unreadable", "notInstalled"]
+            .contains(&p["state"].as_str().unwrap()));
+    }
+    let state =
+        |key: &str| providers.iter().find(|p| p["provider"] == key).unwrap()["state"].clone();
+    assert_eq!(state("claudeCode"), "verified");
+    assert_eq!(state("codex"), "unverified");
+    assert_eq!(state("cursor"), "unverified");
+    assert_eq!(state("pi"), "verified");
+    assert_eq!(state("opencode"), "unreadable");
 }
 
 // ── Contract v1 (roadmap M4) ────────────────────────────────────────
@@ -569,7 +688,7 @@ fn schema_prints_every_schema_file() {
     // Every command that prints JSON has a schema.
     for command in [
         "list", "status", "self", "view", "history", "search", "stop", "watch", "wait", "tasks",
-        "activity", "cost", "index",
+        "activity", "cost", "index", "tree", "doctor",
     ] {
         assert!(
             names.iter().any(|n| n == command),
@@ -955,4 +1074,141 @@ fn a_deleted_session_survives_in_history_cost_and_activity() {
     if real_before.is_none() {
         assert_eq!(real_index_state(), None, "a test created the real index");
     }
+}
+
+/// `tree` and `wait --children` on the stand-in Claude Code session, with
+/// a synthetic transcript (made up here, not a corpus record) that holds one
+/// Agent tool call. The session itself is idle; its subagent runs until the
+/// transcript gets the call's result.
+#[test]
+fn tree_and_wait_children_follow_a_running_subagent() {
+    use std::io::Write;
+
+    let g = Golden::new();
+    // The session of `Golden::new`, but idle.
+    let agents = serde_json::json!([{
+        "pid": g.sleeper.id(),
+        "cwd": g.root.join("work/proj"),
+        "kind": "interactive",
+        "startedAt": std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64
+            + 1000,
+        "sessionId": SID,
+        "name": "golden",
+        "status": "idle",
+    }]);
+    std::fs::write(g.root.join("bin/agents.json"), agents.to_string()).unwrap();
+    let cwd = g.root.join("work/proj").display().to_string();
+    let encoded: String = cwd
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let dir = g.root.join("h/.claude/projects").join(encoded);
+    std::fs::create_dir_all(&dir).unwrap();
+    let transcript = dir.join(format!("{SID}.jsonl"));
+    let line = |v: Value| v.to_string() + "\n";
+    let prompt = line(serde_json::json!({
+        "type": "user", "uuid": "u0", "timestamp": "2026-01-01T00:00:00.000Z",
+        "sessionId": SID, "cwd": cwd,
+        "message": {"role": "user", "content": "synthetic prompt"}
+    }));
+    let call = line(serde_json::json!({
+        "type": "assistant", "uuid": "u1", "parentUuid": "u0",
+        "timestamp": "2026-01-01T00:00:01.000Z", "sessionId": SID, "cwd": cwd,
+        "message": {"id": "m1", "role": "assistant", "model": "claude",
+            "content": [{"type": "tool_use", "id": "toolu_synthetic_01", "name": "Agent",
+                "input": {"subagent_type": "Explore", "description": "Synthetic: find the callers",
+                    "prompt": "synthetic"}}],
+            "stop_reason": "tool_use", "stop_sequence": null}
+    }));
+    std::fs::write(&transcript, prompt + &call).unwrap();
+
+    check("tree-claude-code-subagent", &g.result(&g.run(&["tree"])));
+
+    // Plain `wait --until done` is met at once: the session is not Working.
+    let plain = g.run(&["wait", "1111", "--until", "done", "--timeout", "30"]);
+    assert_eq!(plain.status.code(), Some(0));
+    // With --children it keeps waiting while the subagent runs.
+    let children = [
+        "wait",
+        "1111",
+        "--children",
+        "--until",
+        "done",
+        "--timeout",
+        "4",
+    ];
+    let out = g.run(&children);
+    assert_eq!(out.status.code(), Some(124), "{:?}", g.result(&out));
+    assert!(out.stdout.is_empty());
+    let append = |text: String| {
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&transcript)
+            .unwrap();
+        file.write_all(text.as_bytes()).unwrap();
+    };
+    let waited = [
+        "wait",
+        "1111",
+        "--children",
+        "--until",
+        "done",
+        "--timeout",
+        "30",
+    ];
+
+    // The call never gets a result, but the parent moves on: a later
+    // prompt and an `end_turn`. Its age is not what counts (it was as old
+    // above): the turn boundary after it is. `tree` marks it `stale` and
+    // `wait --children` no longer waits for it.
+    append(line(serde_json::json!({
+        "type": "user", "uuid": "u2", "parentUuid": "u1",
+        "timestamp": "2026-01-01T01:00:00.000Z", "sessionId": SID, "cwd": cwd,
+        "message": {"role": "user", "content": "synthetic next prompt"}
+    })));
+    append(line(serde_json::json!({
+        "type": "assistant", "uuid": "u3", "parentUuid": "u2",
+        "timestamp": "2026-01-01T01:00:01.000Z", "sessionId": SID, "cwd": cwd,
+        "message": {"id": "m2", "role": "assistant", "model": "claude",
+            "content": [{"type": "text", "text": "synthetic reply"}],
+            "stop_reason": "end_turn", "stop_sequence": null}
+    })));
+    check(
+        "tree-claude-code-subagent-stale",
+        &g.result(&g.run(&["tree", "--compact"])),
+    );
+    check("wait-children-stale", &g.result(&g.run(&waited)));
+
+    // A new call after that boundary is waited for again.
+    append(line(serde_json::json!({
+        "type": "assistant", "uuid": "u4", "parentUuid": "u3",
+        "timestamp": "2026-01-01T01:00:02.000Z", "sessionId": SID, "cwd": cwd,
+        "message": {"id": "m3", "role": "assistant", "model": "claude",
+            "content": [{"type": "tool_use", "id": "toolu_synthetic_02", "name": "Task",
+                "input": {"subagent_type": "Plan", "description": "Synthetic: plan the fix",
+                    "prompt": "synthetic"}}],
+            "stop_reason": "tool_use", "stop_sequence": null}
+    })));
+    let out = g.run(&children);
+    assert_eq!(out.status.code(), Some(124), "{:?}", g.result(&out));
+
+    // Its result arrives: the tree is done. Written now, so the completed
+    // call is still listed (60 s retention) and printed as completed.
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    append(line(serde_json::json!({
+        "type": "user", "uuid": "u5", "parentUuid": "u4",
+        "timestamp": now, "sessionId": SID, "cwd": cwd,
+        "message": {"role": "user", "content": [{"type": "tool_result",
+            "tool_use_id": "toolu_synthetic_02", "content": "synthetic result"}]}
+    })));
+    check("wait-children-done", &g.result(&g.run(&waited)));
+
+    // No single live session (here a subagent key): exit 4.
+    let sub = format!("claudeCode:{SID}#toolu_synthetic_01");
+    let out = g.run(&["wait", &sub, "--children", "--until", "done"]);
+    assert_eq!(out.status.code(), Some(4), "{:?}", g.result(&out));
+    g.assert_no_engine();
 }

@@ -21,6 +21,8 @@
 		fetchReleaseNotes,
 		startDownloadAndInstall
 	} from '$lib/stores/updater';
+	import { harnessDoctor, harnessDoctorChecking, harnessDoctorError, loadHarnessDoctor, refreshHarnessDoctor } from '$lib/stores/harness';
+	import { harnessStateLabel, verifiedRange } from '$lib/harness-utils';
 
 	let checking = $state(false);
 	let activeSection = $state<'notifications' | 'usage' | 'monitor' | 'integration' | 'remote' | 'about'>('notifications');
@@ -34,15 +36,24 @@
 	let error = $derived($downloadError);
 	let notes = $derived($releaseNotes);
 	let notesLoading = $derived($releaseNotesLoading);
+	let harness = $derived($harnessDoctor);
+	let harnessChecking = $derived($harnessDoctorChecking);
+	let harnessError = $derived($harnessDoctorError);
 
 	onMount(() => {
 		nativeNotifications = isTauri() && /Mac/i.test(navigator.platform);
 		if (!nativeNotifications) activeSection = 'usage';
 		if (update) fetchReleaseNotes();
+		loadHarnessDoctor();
 	});
 
 	$effect(() => {
 		if (update) fetchReleaseNotes();
+	});
+
+	// Opening About runs the harness checks again (roadmap M2).
+	$effect(() => {
+		if (activeSection === 'about') void refreshHarnessDoctor(true);
 	});
 
 	async function handleCheck() {
@@ -173,6 +184,42 @@
 				{/if}
 			</div>
 		</div>
+
+		{#if harness || harnessChecking || harnessError}
+			<div class="group harness-group">
+				<div class="group-title group-title--lg" id="harness-table-title">Harnesses</div>
+				<div class="group-body">
+					{#if harness}
+						<table class="harness-table" aria-labelledby="harness-table-title">
+							<thead>
+								<tr><th scope="col">Harness</th><th scope="col">Installed</th><th scope="col">Verified</th><th scope="col">State</th></tr>
+							</thead>
+							<tbody>
+								{#each harness.providers as h (h.provider)}
+									<tr class="harness-row harness-row--{h.state}">
+										<td>{h.label}{h.support === 'preview' ? ' (preview)' : ''}</td>
+										<td>{h.installedVersion ?? '—'}</td>
+										<td>{verifiedRange(h) || '—'}</td>
+										<td class="harness-state">{harnessStateLabel(h.state)}</td>
+									</tr>
+									{#each h.reasons as reason (reason.code)}
+										<tr class="harness-reason"><td colspan="4">{reason.message}</td></tr>
+									{/each}
+								{/each}
+							</tbody>
+						</table>
+					{/if}
+					<div class="status-line">
+						{#if harnessError}
+							<span class="status-text status-text--dim">Could not check: {harnessError}</span>
+						{/if}
+						<button class="btn-ghost" onclick={() => refreshHarnessDoctor(true)} disabled={harnessChecking}>
+							{harnessChecking ? 'Checking…' : 'Check now'}
+						</button>
+					</div>
+				</div>
+			</div>
+		{/if}
 
 		{#if update}
 			<div class="group" >
@@ -367,6 +414,59 @@
 
 	.notes-surface {
 		border: 1px solid var(--border-default);
+	}
+
+	.harness-table {
+		width: 100%;
+		border-collapse: collapse;
+		font-family: var(--font-mono);
+		font-size: 12px;
+		color: var(--text-primary);
+	}
+
+	.harness-table th {
+		text-align: left;
+		font-family: var(--font-pixel);
+		font-size: 10px;
+		font-weight: 600;
+		text-transform: uppercase;
+		letter-spacing: 0.1em;
+		color: var(--text-muted);
+		padding: 0 var(--space-sm) var(--space-xs) 0;
+	}
+
+	.harness-table td {
+		padding: var(--space-xs) var(--space-sm) var(--space-xs) 0;
+		vertical-align: top;
+	}
+
+	.harness-row td {
+		border-top: 1px solid var(--border-default);
+	}
+
+	.harness-state {
+		text-transform: uppercase;
+		letter-spacing: 0.08em;
+	}
+
+	.harness-row--verified .harness-state {
+		color: var(--status-input);
+	}
+
+	.harness-row--unverified .harness-state,
+	.harness-row--unreadable .harness-state {
+		color: var(--accent-amber);
+	}
+
+	.harness-row--notInstalled td {
+		color: var(--text-muted);
+	}
+
+	.harness-reason td {
+		padding-top: 0;
+		color: var(--text-secondary);
+		font-size: 11px;
+		line-height: 1.4;
 	}
 
 	.notes-state {

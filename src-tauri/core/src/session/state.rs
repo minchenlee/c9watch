@@ -144,6 +144,17 @@ impl DetectorState {
                 }
             }
         }
+        let mut failures: Vec<_> = self
+            .failed
+            .iter()
+            .map(|p| crate::harness::detection_failure(*p, ""))
+            .collect();
+        if let Some(error) = super::opencode::cached_error() {
+            failures.push(crate::harness::detection_failure(
+                SessionProvider::Opencode,
+                &error,
+            ));
+        }
         merge_provider_results(
             claude_result,
             codex_result,
@@ -151,6 +162,15 @@ impl DetectorState {
             pi_result,
             opencode_sessions,
         )
+        .map(|(sessions, mut diagnostics)| {
+            // Roadmap M2 case (c): name the sources that could not be read.
+            diagnostics.unreadable_sources = crate::harness::unreadable_sources(
+                super::ProviderFilter::ALL,
+                dirs::home_dir().as_deref(),
+                failures,
+            );
+            (sessions, diagnostics)
+        })
     }
 
     /// Providers that did not answer the last `detect`: an error, or a

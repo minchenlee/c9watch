@@ -2,8 +2,8 @@
   "provider": "pi",
   "sanitizedOn": "2026-12-04",
   "origin": "One real session recorded on macOS, then sanitized. See ../README.md for the rules.",
-  "harnessVersion": null,
-  "harnessVersionSource": "not recorded in the record. Session format version is 3. Recorded in 2026-10.",
+  "harnessVersion": "1.3.0",
+  "harnessVersionSource": "inferred from the install time, not from the record: the record carries only its session format version (3). The original file was created 2026-10-16 11:20; Pi 1.3.0 was installed that day at 10:50 and not updated since (the owner, 2026-12-04).",
   "latestVersionSource": {
     "type": "npm",
     "package": "@earendil-works/pi-coding-agent",

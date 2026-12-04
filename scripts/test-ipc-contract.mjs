@@ -81,7 +81,9 @@ test('data-layer commands have capabilities for each supported window', () => {
     // The local index is managed from the main window's Settings only.
     'get_local_index_status', 'get_gone_session_activity',
     'preview_local_index_retention', 'set_local_index_retention',
-    'clear_local_index'
+    'clear_local_index',
+    // Harness health (roadmap M2): Settings › About and the Monitor hint.
+    'get_harness_doctor'
   ]);
   for (const command of mainOnly) assert.ok(invoked.has(command), `stale main-only command: ${command}`);
   for (const [file, window] of [['default.json', 'main'], ['popover.json', 'popover']]) {
@@ -141,6 +143,16 @@ test('every field-class $ref resolves', () => {
   const refs = matches(JSON.stringify(fields), /"\$ref":"#\/\$defs\/([A-Za-z0-9]+)"/g);
   assert.ok(refs.size > 0);
   for (const name of refs) assert.ok(name in fields.$defs, `dangling $ref ${name}`);
+});
+
+test('alert notification fields are not conversation fields', () => {
+  // Alerts (M11) must reach web clients without conversation access.
+  const props = fields.$defs.NotificationEvent.properties;
+  assert.equal(props.alert?.['x-sensitivity'], 'public');
+  assert.deepEqual(props.alert?.enum, ['stalled', 'waiting', 'cost', 'error']);
+  assert.equal(props.alertText?.['x-sensitivity'], 'metadata');
+  const polling = readFileSync(join(root, 'src-tauri/src/polling.rs'), 'utf8');
+  assert.match(polling, /json\["alertText"\] = serde_json::json!\(alert\.label\(\)\)/);
 });
 
 test('every session and notification field has an x-sensitivity class', () => {

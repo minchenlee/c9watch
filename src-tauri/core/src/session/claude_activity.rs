@@ -325,6 +325,55 @@ fn message_text(content: Option<&Value>) -> String {
     }
 }
 
+/// Whether one transcript line is a turn boundary by the rules above: a
+/// prompt, an interrupt line, an `end_turn` assistant line or a
+/// `turn_duration` line, not in a sidechain. Read line by line, with no
+/// state, so `subagents.rs` can test it while it reads; it does not hold
+/// an `end_turn` back. Used by `c9watch tree` and `wait --children` to tell
+/// that a parent went on past a subagent call that never got a result.
+pub(crate) fn is_turn_boundary(value: &Value) -> bool {
+    if !value.is_object() || is_true(value, "isSidechain") {
+        return false;
+    }
+    match str_field(value, "type") {
+        Some("assistant") => {
+            value
+                .get("message")
+                .and_then(|m| str_field(m, "stop_reason"))
+                == Some("end_turn")
+        }
+        Some("system") => str_field(value, "subtype") == Some("turn_duration"),
+        Some("user") => {
+            if is_true(value, "isMeta") || is_true(value, "isCompactSummary") {
+                return false;
+            }
+            let content = value.get("message").and_then(|m| m.get("content"));
+            let text = message_text(content);
+            let trimmed = text.trim();
+            if INTERRUPT_MARKERS.contains(&strip_system_tags(trimmed).trim()) {
+                return true;
+            }
+            let mut has_tool_result = false;
+            let mut has_image = false;
+            for block in blocks(content) {
+                match block_type(block) {
+                    Some("tool_result") => has_tool_result = true,
+                    Some("image") => has_image = true,
+                    _ => {}
+                }
+            }
+            if has_tool_result {
+                return false;
+            }
+            let typed = !trimmed.is_empty()
+                && !is_system_content(trimmed)
+                && !strip_system_tags(trimmed).is_empty();
+            typed || (has_image && trimmed.is_empty())
+        }
+        _ => false,
+    }
+}
+
 fn edit_op(tool: &str) -> FileOp {
     match tool {
         "Write" => FileOp::Write,
@@ -2045,5 +2094,48 @@ mod tests {
         ]);
         assert_eq!(activity.summary.started_at, Some(at(5)));
         assert_eq!(activity.summary.ended_at, Some(at(20)));
+    }
+
+    /// `is_turn_boundary` says yes exactly for the lines the timeline reads
+    /// as a prompt or a turn end when read on their own.
+    #[test]
+    fn synthetic_turn_boundary_agrees_with_the_timeline() {
+        let mut meta: Value = serde_json::from_str(&synthetic_prompt(1, "go")).unwrap();
+        meta["isMeta"] = json!(true);
+        let mut side: Value = serde_json::from_str(&synthetic_text(1, "m9", "end_turn")).unwrap();
+        side["isSidechain"] = json!(true);
+        let cases = [
+            (synthetic_prompt(1, "go"), true),
+            (synthetic_text(1, "m1", "end_turn"), true),
+            (
+                synthetic_line(
+                    1,
+                    "system",
+                    json!({ "subtype": "turn_duration", "durationMs": 5 }),
+                ),
+                true,
+            ),
+            (synthetic_prompt(1, "[Request interrupted by user]"), true),
+            (synthetic_text(1, "m1", "tool_use"), false),
+            (synthetic_bash(1, "m1", "t1", "ls"), false),
+            (synthetic_result(1, "t1", None, json!({})), false),
+            (
+                synthetic_prompt(1, "<command-name>/clear</command-name>"),
+                false,
+            ),
+            (meta.to_string(), false),
+            (side.to_string(), false),
+            (synthetic_line(1, "attachment", json!({})), false),
+        ];
+        for (line, want) in cases {
+            let value: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(is_turn_boundary(&value), want, "{line}");
+            let read = extract_from_lines([line.as_str()]);
+            let timeline = read
+                .events
+                .iter()
+                .any(|e| matches!(e.kind, RawKind::Prompt | RawKind::TurnEnd { .. }));
+            assert_eq!(timeline, want, "timeline: {line}");
+        }
     }
 }

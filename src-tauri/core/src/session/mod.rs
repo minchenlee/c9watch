@@ -2,6 +2,7 @@
 mod accuracy_matrix;
 pub mod activity;
 mod agent_liveness;
+pub mod alerts;
 mod cache;
 mod claude_activity;
 pub mod claude_files;
@@ -17,6 +18,8 @@ pub(crate) mod corpus_support;
 pub mod cursor;
 pub mod custom_names;
 pub mod detector;
+#[cfg(test)]
+mod health_replay;
 pub mod hidden_sessions;
 mod open_files;
 pub mod opencode;
@@ -25,6 +28,7 @@ pub mod permissions;
 pub mod pi;
 mod pi_liveness;
 pub(crate) mod pid_check;
+pub(crate) mod record_health;
 pub mod source;
 pub mod status;
 pub mod teammates;
@@ -85,12 +89,16 @@ pub(crate) fn validate_rename_request(
     Ok(())
 }
 pub use state::DetectorState;
-pub use status::{determine_status, get_pending_tool_name, is_question_tool, SessionStatus};
+pub use status::{
+    determine_status, get_pending_tool_name, is_question_tool, SessionStatus, StatusCertainty,
+};
 
 pub mod history;
 pub use history::{deep_search, get_history, DeepSearchHit, HistoryEntry};
 
 mod codex_archive;
+#[cfg(test)]
+pub(crate) use codex_archive::default_sessions_root as codex_sessions_root;
 pub mod cost;
 pub mod local_index;
 pub use cost::{get_cost_data, CostData};
@@ -140,6 +148,7 @@ pub use conversation::{get_conversation_data, Conversation, ConversationMessage}
 
 pub mod away;
 pub mod subagents;
+pub mod tree;
 pub use subagents::{
     active_subagents_for_path, all_subagents_by_session, get_subagent_transcript, SubagentInfo,
     SubagentStatus, SubagentTranscript,

@@ -14,7 +14,7 @@ use crate::session::source::{
     ProviderFilter, SessionIdentity, SessionKind, SessionProvider, SessionSurface, SourceHealth,
 };
 use crate::session::status::{
-    determine_status_with, get_pending_tool_input_with, get_pending_tool_name_with,
+    determine_status_with, get_pending_tool_input_with, get_pending_tool_name_with, StatusCertainty,
 };
 use crate::session::{parse_last_n_entries, parse_sessions_index, SessionEntry, SessionStatus};
 use chrono::{DateTime, Utc};
@@ -61,6 +61,13 @@ pub struct Session {
     /// Health of the source observation, independent of the session status.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_health: Option<SourceHealth>,
+    /// `uncertain` when c9watch cannot tell the status (roadmap M2 case
+    /// (b)); `status` is then `Connecting`. Left out when certain.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status_certainty: Option<StatusCertainty>,
+    /// Why the status is uncertain. Left out when certain.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status_certainty_reason: Option<String>,
     pub latest_message: String,
     /// Assistant text only, bounded during enrichment for native notification previews.
     #[serde(skip)]
@@ -118,6 +125,25 @@ pub struct Session {
     pub can_open: bool,
     pub can_stop: bool,
     pub can_rename: bool,
+    /// The last turn ended with an error marker in the record (Claude Code:
+    /// an API error message; Pi: `stopReason: "error"`). Read by the alert
+    /// rules only; not in the JSON.
+    #[serde(skip)]
+    pub turn_ended_with_error: bool,
+    /// Time of the last user or assistant record in the transcript, in ms
+    /// since the epoch (Claude Code only). The alert rules count from it
+    /// and name their episodes by it: `modified` can come from a
+    /// `sessions-index.json` entry that current Claude Code no longer
+    /// updates, and the file time also moves for lines that are not
+    /// messages (a rename's `custom-title`, `permission-mode`, ...). Not in
+    /// the JSON, so `list` is unchanged.
+    #[serde(skip)]
+    pub last_message_ms: Option<i64>,
+    /// Modification time of the transcript file, in ms since the epoch
+    /// (Claude Code only): the last write of any kind. Only the `stalled`
+    /// alert clock reads it. Not in the JSON.
+    #[serde(skip)]
+    pub transcript_modified_ms: Option<i64>,
 }
 
 /// Cache for native titles, keyed by file path.
@@ -265,15 +291,16 @@ pub fn detect_and_enrich_sessions_for(
     enrich_detected_sessions(detected, diagnostics)
 }
 
-type DetectResult = (Vec<DetectedSession>, DetectionDiagnostics);
+pub(crate) type DetectResult = (Vec<DetectedSession>, DetectionDiagnostics);
 
 /// One detection step per provider, so a test can see which ones run.
+/// An `Err` is a source that could not be read (roadmap M2 case (c)).
 pub(crate) trait ProviderDetectors {
     fn claude(&mut self) -> Result<DetectResult, String>;
-    fn codex(&mut self) -> Option<DetectResult>;
-    fn cursor(&mut self) -> Option<DetectResult>;
-    fn pi(&mut self) -> Option<DetectResult>;
-    fn opencode(&mut self) -> Vec<DetectedSession>;
+    fn codex(&mut self) -> Result<DetectResult, String>;
+    fn cursor(&mut self) -> Result<DetectResult, String>;
+    fn pi(&mut self) -> Result<DetectResult, String>;
+    fn opencode(&mut self) -> Result<Vec<DetectedSession>, String>;
 }
 
 /// The real detectors. Each one starts its own source, so a provider whose
@@ -286,16 +313,16 @@ impl ProviderDetectors for LiveDetectors {
             .detect()
             .map_err(|error| error.to_string())
     }
-    fn codex(&mut self) -> Option<DetectResult> {
-        global_provider_source_owners().detect_codex()
+    fn codex(&mut self) -> Result<DetectResult, String> {
+        global_provider_source_owners().detect_codex_checked()
     }
-    fn cursor(&mut self) -> Option<DetectResult> {
-        global_provider_source_owners().detect_cursor()
+    fn cursor(&mut self) -> Result<DetectResult, String> {
+        global_provider_source_owners().detect_cursor_checked()
     }
-    fn pi(&mut self) -> Option<DetectResult> {
-        global_provider_source_owners().detect_pi()
+    fn pi(&mut self) -> Result<DetectResult, String> {
+        global_provider_source_owners().detect_pi_checked()
     }
-    fn opencode(&mut self) -> Vec<DetectedSession> {
+    fn opencode(&mut self) -> Result<Vec<DetectedSession>, String> {
         super::opencode::detect_once()
     }
 }
@@ -307,36 +334,71 @@ pub(crate) fn detect_providers(
     filter: ProviderFilter,
     detectors: &mut impl ProviderDetectors,
 ) -> Result<DetectResult, String> {
+    detect_providers_in(filter, detectors, dirs::home_dir().as_deref())
+}
+
+/// [`detect_providers`] with the data roots checked under `home`.
+pub(crate) fn detect_providers_in(
+    filter: ProviderFilter,
+    detectors: &mut impl ProviderDetectors,
+    home: Option<&Path>,
+) -> Result<DetectResult, String> {
+    let mut failures = Vec::new();
     let claude_result = if filter.includes(SessionProvider::ClaudeCode) {
         detectors.claude()
     } else {
         Ok((Vec::new(), DetectionDiagnostics::default()))
     };
+    if let Err(error) = &claude_result {
+        failures.push(crate::harness::detection_failure(
+            SessionProvider::ClaudeCode,
+            error,
+        ));
+    }
+    let mut answered = |provider, result: Result<DetectResult, String>| match result {
+        Ok(result) => Some(result),
+        Err(error) => {
+            failures.push(crate::harness::detection_failure(provider, &error));
+            None
+        }
+    };
     let codex_result = filter
         .includes(SessionProvider::Codex)
-        .then(|| detectors.codex())
+        .then(|| answered(SessionProvider::Codex, detectors.codex()))
         .flatten();
     let cursor_result = filter
         .includes(SessionProvider::Cursor)
-        .then(|| detectors.cursor())
+        .then(|| answered(SessionProvider::Cursor, detectors.cursor()))
         .flatten();
     let pi_result = filter
         .includes(SessionProvider::Pi)
-        .then(|| detectors.pi())
+        .then(|| answered(SessionProvider::Pi, detectors.pi()))
         .flatten();
     let opencode_sessions = if filter.includes(SessionProvider::Opencode) {
-        detectors.opencode()
+        detectors.opencode().unwrap_or_else(|error| {
+            failures.push(crate::harness::detection_failure(
+                SessionProvider::Opencode,
+                &error,
+            ));
+            Vec::new()
+        })
     } else {
         Vec::new()
     };
-    crate::session::state::merge_provider_results(
+    // Claude Code failing with nothing else listed is not an error of the
+    // command: its source is named in `unreadableSources` and no session is
+    // shown with a status (roadmap M2, case c). The GUI's poll keeps its own
+    // error path (`DetectorState`), which drives the stale mark.
+    let (sessions, mut diagnostics) = crate::session::state::merge_provider_results(
         claude_result,
         codex_result,
         cursor_result,
         pi_result,
         opencode_sessions,
     )
-    .map_err(|error| format!("Failed to detect sessions: {error}"))
+    .unwrap_or_default();
+    diagnostics.unreadable_sources = crate::harness::unreadable_sources(filter, home, failures);
+    Ok((sessions, diagnostics))
 }
 
 /// Enrichment-only: takes already-detected sessions and adds JSONL-derived fields.
@@ -409,93 +471,121 @@ pub fn enrich_detected_sessions(
 
         if let Some(summary) = detected.cursor_summary.as_ref() {
             let working = summary.lifecycle == CursorLifecycle::Working;
-            sessions.push(Session {
-                session_name: default_session_name(&detected, &custom_names, session_id),
-                custom_title: claude_custom_title(detected.provider, &custom_titles, session_id)
+            let uncertain = summary.record_health.uncertain.clone();
+            push_with_certainty(
+                &mut sessions,
+                uncertain,
+                Session {
+                    session_name: default_session_name(&detected, &custom_names, session_id),
+                    custom_title: claude_custom_title(
+                        detected.provider,
+                        &custom_titles,
+                        session_id,
+                    )
                     .or_else(|| detected.official_name.clone()),
-                cursor_title: summary.cursor_title.clone(),
-                first_prompt: summary
-                    .first_prompt()
-                    .map(|prompt| truncate_string(prompt, 100))
-                    .unwrap_or_else(|| "(No conversation yet)".to_string()),
-                message_count: summary.messages.len() as u32,
-                modified: modified_or_started(&summary.last_timestamp, detected.started_at_ms),
-                status: transcript_status(working, summary.empty),
-                source_health: Some(health_from_last_timestamp(
-                    &summary.last_timestamp,
-                    if working {
-                        crate::session::cursor::WORKING_FRESHNESS_SECS
-                    } else {
-                        crate::session::cursor::IDLE_FRESHNESS_SECS
-                    },
-                )),
-                latest_message: summary
-                    .latest_message()
-                    .map(|message| truncate_string(message, 200))
-                    .unwrap_or_default(),
-                notification_preview: assistant_preview_since_last_user(
-                    summary
-                        .messages
-                        .iter()
-                        .map(|m| (&m.message_type, m.content.as_str())),
-                ),
-                ..base_session(detected, identity)
-            });
+                    cursor_title: summary.cursor_title.clone(),
+                    first_prompt: summary
+                        .first_prompt()
+                        .map(|prompt| truncate_string(prompt, 100))
+                        .unwrap_or_else(|| "(No conversation yet)".to_string()),
+                    message_count: summary.messages.len() as u32,
+                    modified: modified_or_started(&summary.last_timestamp, detected.started_at_ms),
+                    status: transcript_status(working, summary.empty),
+                    source_health: Some(health_from_last_timestamp(
+                        &summary.last_timestamp,
+                        if working {
+                            crate::session::cursor::WORKING_FRESHNESS_SECS
+                        } else {
+                            crate::session::cursor::IDLE_FRESHNESS_SECS
+                        },
+                    )),
+                    latest_message: summary
+                        .latest_message()
+                        .map(|message| truncate_string(message, 200))
+                        .unwrap_or_default(),
+                    notification_preview: assistant_preview_since_last_user(
+                        summary
+                            .messages
+                            .iter()
+                            .map(|m| (&m.message_type, m.content.as_str())),
+                    ),
+                    ..base_session(detected, identity)
+                },
+            );
             continue;
         }
 
         if let Some(summary) = detected.opencode_summary.as_ref() {
-            sessions.push(Session {
-                custom_title: claude_custom_title(detected.provider, &custom_titles, session_id),
-                first_prompt: detected.official_name.clone().unwrap_or_default(),
-                modified: summary.modified.clone(),
-                status: summary.status.clone(),
-                // The OpenCode preview is HTTP-polled, not transcript-backed; treat
-                // the snapshot as fresh when it carries a timestamp, partial when not.
-                // The window matches the detector's snapshot freshness bound.
-                source_health: Some(health_from_last_timestamp(
-                    &summary.modified,
-                    (crate::session::opencode::IDLE_FRESHNESS_MS / 1000) as u64,
-                )),
-                latest_message: summary.diagnostic.clone(),
-                ..base_session(detected, identity)
-            });
+            let uncertain = summary.uncertain.clone();
+            push_with_certainty(
+                &mut sessions,
+                uncertain,
+                Session {
+                    custom_title: claude_custom_title(
+                        detected.provider,
+                        &custom_titles,
+                        session_id,
+                    ),
+                    first_prompt: detected.official_name.clone().unwrap_or_default(),
+                    modified: summary.modified.clone(),
+                    status: summary.status.clone(),
+                    // The OpenCode preview is HTTP-polled, not transcript-backed; treat
+                    // the snapshot as fresh when it carries a timestamp, partial when not.
+                    // The window matches the detector's snapshot freshness bound.
+                    source_health: Some(health_from_last_timestamp(
+                        &summary.modified,
+                        (crate::session::opencode::IDLE_FRESHNESS_MS / 1000) as u64,
+                    )),
+                    latest_message: summary.diagnostic.clone(),
+                    ..base_session(detected, identity)
+                },
+            );
             continue;
         }
 
         if let Some(summary) = detected.pi_summary.as_ref() {
             let working = summary.lifecycle == PiLifecycle::Working;
-            sessions.push(Session {
-                session_name: default_session_name(&detected, &custom_names, session_id),
-                custom_title: claude_custom_title(detected.provider, &custom_titles, session_id),
-                first_prompt: summary
-                    .first_prompt
-                    .as_deref()
-                    .map(|prompt| truncate_string(prompt, 100))
-                    .filter(|prompt| !prompt.trim().is_empty())
-                    .unwrap_or_else(|| "(No conversation yet)".to_string()),
-                model: summary.model.clone(),
-                reasoning_effort: summary.reasoning_effort.clone(),
-                message_count: summary.message_count as u32,
-                modified: modified_or_started(&summary.last_timestamp, detected.started_at_ms),
-                status: transcript_status(working, summary.empty),
-                source_health: Some(health_from_last_timestamp(
-                    &summary.last_timestamp,
-                    if working {
-                        crate::session::pi::PI_FRESHNESS_WORKING_SECS
-                    } else {
-                        crate::session::pi::PI_FRESHNESS_IDLE_SECS
-                    },
-                )),
-                latest_message: summary
-                    .latest_snippet
-                    .as_deref()
-                    .map(|message| truncate_string(message, 200))
-                    .unwrap_or_default(),
-                notification_preview: summary.latest_assistant_text.clone(),
-                pending_tool_name: summary.pending_tool_name.clone(),
-                ..base_session(detected, identity)
-            });
+            let uncertain = summary.record_health.uncertain.clone();
+            push_with_certainty(
+                &mut sessions,
+                uncertain,
+                Session {
+                    session_name: default_session_name(&detected, &custom_names, session_id),
+                    custom_title: claude_custom_title(
+                        detected.provider,
+                        &custom_titles,
+                        session_id,
+                    ),
+                    first_prompt: summary
+                        .first_prompt
+                        .as_deref()
+                        .map(|prompt| truncate_string(prompt, 100))
+                        .filter(|prompt| !prompt.trim().is_empty())
+                        .unwrap_or_else(|| "(No conversation yet)".to_string()),
+                    model: summary.model.clone(),
+                    reasoning_effort: summary.reasoning_effort.clone(),
+                    message_count: summary.message_count as u32,
+                    modified: modified_or_started(&summary.last_timestamp, detected.started_at_ms),
+                    status: transcript_status(working, summary.empty),
+                    source_health: Some(health_from_last_timestamp(
+                        &summary.last_timestamp,
+                        if working {
+                            crate::session::pi::PI_FRESHNESS_WORKING_SECS
+                        } else {
+                            crate::session::pi::PI_FRESHNESS_IDLE_SECS
+                        },
+                    )),
+                    latest_message: summary
+                        .latest_snippet
+                        .as_deref()
+                        .map(|message| truncate_string(message, 200))
+                        .unwrap_or_default(),
+                    notification_preview: summary.latest_assistant_text.clone(),
+                    pending_tool_name: summary.pending_tool_name.clone(),
+                    turn_ended_with_error: summary.ended_with_error,
+                    ..base_session(detected, identity)
+                },
+            );
             continue;
         }
 
@@ -662,6 +752,30 @@ pub fn enrich_detected_sessions(
             detected.cli_reports_prompts,
             pending_tool_name.as_deref(),
         );
+        // Roadmap M2 case (b): the last status record is not understood.
+        // Claude Code's own signals (a hook prompt, `claude agents` that
+        // reports every prompt) still decide; a guess from the transcript
+        // does not.
+        let status_from_claude_code = hook_prompt.is_some()
+            || detected.cli_activity == Some(CliActivity::Waiting)
+            || (detected.cli_reports_prompts && detected.cli_activity.is_some());
+        let uncertain = if transcript_is_file && !status_from_claude_code {
+            let scan = |file: File| {
+                crate::session::record_health::scan_tail(
+                    SessionProvider::ClaudeCode,
+                    file,
+                    crate::session::record_health::LIVE_TAIL_BYTES,
+                )
+                .ok()
+            };
+            match &pinned {
+                Some(p) => p.read(scan),
+                None => File::open(&session_file_path).ok().and_then(scan),
+            }
+            .and_then(|health| health.uncertain)
+        } else {
+            None
+        };
 
         let model = entries.iter().rev().find_map(|entry| match entry {
             SessionEntry::Assistant { message, .. }
@@ -719,29 +833,72 @@ pub fn enrich_detected_sessions(
             .custom
             .or_else(|| claude_custom_title(detected.provider, &custom_titles, session_id));
 
-        sessions.push(Session {
-            custom_title,
-            ai_title: native_titles.ai,
-            model,
-            git_branch,
-            first_prompt,
-            summary,
-            message_count,
-            modified,
-            status,
-            source_health: Some(source_health),
-            latest_message,
-            notification_preview,
-            pending_tool_name,
-            pending_tool_input,
-            transcript_path: transcript_is_file.then_some(session_file_path),
-            ..base_session(detected, identity)
-        });
+        push_with_certainty(
+            &mut sessions,
+            uncertain,
+            Session {
+                custom_title,
+                ai_title: native_titles.ai,
+                model,
+                git_branch,
+                first_prompt,
+                summary,
+                message_count,
+                modified,
+                status,
+                source_health: Some(source_health),
+                latest_message,
+                notification_preview,
+                pending_tool_name,
+                pending_tool_input,
+                last_message_ms: crate::session::status::last_message_time_ms(&entries),
+                transcript_modified_ms: transcript_metadata(&pinned, &session_file_path)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .map(|t| DateTime::<Utc>::from(t).timestamp_millis()),
+                transcript_path: transcript_is_file.then_some(session_file_path),
+                turn_ended_with_error: crate::session::status::turn_ended_with_api_error(&entries),
+                ..base_session(detected, identity)
+            },
+        );
     }
 
     let mut sessions = dedup_newest_wins(sessions);
     fill_away_fields(&mut sessions);
     Ok((sessions, diagnostics))
+}
+
+/// Push `session`; when `uncertain` holds a reason, mark it uncertain first
+/// (see [`mark_uncertain`]).
+fn push_with_certainty(
+    sessions: &mut Vec<Session>,
+    uncertain: Option<String>,
+    mut session: Session,
+) {
+    if let Some(reason) = uncertain {
+        mark_uncertain(&mut session, reason);
+    }
+    sessions.push(session);
+}
+
+/// Roadmap M2 case (b): c9watch cannot tell this session's status. The
+/// status becomes `Connecting` (the four values are frozen) with
+/// `statusCertainty: "uncertain"`, and nothing that claims the session
+/// waits for the user is kept, so no "waiting for you" notification fires.
+pub fn mark_uncertain(session: &mut Session, reason: String) {
+    session.status = SessionStatus::Connecting;
+    session.status_certainty = Some(StatusCertainty::Uncertain);
+    session.status_certainty_reason = Some(reason);
+    session.pending_tool_name = None;
+    session.pending_tool_input = None;
+    session.waiting_for = None;
+}
+
+impl Session {
+    /// Whether c9watch cannot tell this session's status (M2 case (b)).
+    pub fn is_uncertain(&self) -> bool {
+        self.status_certainty == Some(StatusCertainty::Uncertain)
+    }
 }
 
 /// Card fields that come straight from the detected session, plus empty
@@ -768,6 +925,8 @@ fn base_session(detected: DetectedSession, identity: SessionIdentity) -> Session
         modified: String::new(),
         status: SessionStatus::Connecting,
         source_health: None,
+        status_certainty: None,
+        status_certainty_reason: None,
         latest_message: String::new(),
         notification_preview: None,
         pending_tool_name: None,
@@ -797,6 +956,9 @@ fn base_session(detected: DetectedSession, identity: SessionIdentity) -> Session
         can_open: detected.can_open,
         can_stop: detected.can_stop,
         can_rename: detected.can_rename,
+        turn_ended_with_error: false,
+        last_message_ms: None,
+        transcript_modified_ms: None,
     }
 }
 
@@ -1480,6 +1642,8 @@ impl Session {
             modified: "2026-07-13T00:00:00Z".to_string(),
             status,
             source_health: None,
+            status_certainty: None,
+            status_certainty_reason: None,
             notification_preview: None,
             latest_message: String::new(),
             pending_tool_name: None,
@@ -1505,6 +1669,9 @@ impl Session {
             can_stop: false,
             can_rename: false,
             teammate: None,
+            turn_ended_with_error: false,
+            last_message_ms: None,
+            transcript_modified_ms: None,
         }
     }
 
@@ -1642,17 +1809,17 @@ mod provider_filter_tests {
         fn claude(&mut self) -> Result<DetectResult, String> {
             Ok(self.run(SessionProvider::ClaudeCode))
         }
-        fn codex(&mut self) -> Option<DetectResult> {
-            Some(self.run(SessionProvider::Codex))
+        fn codex(&mut self) -> Result<DetectResult, String> {
+            Ok(self.run(SessionProvider::Codex))
         }
-        fn cursor(&mut self) -> Option<DetectResult> {
-            Some(self.run(SessionProvider::Cursor))
+        fn cursor(&mut self) -> Result<DetectResult, String> {
+            Ok(self.run(SessionProvider::Cursor))
         }
-        fn pi(&mut self) -> Option<DetectResult> {
-            Some(self.run(SessionProvider::Pi))
+        fn pi(&mut self) -> Result<DetectResult, String> {
+            Ok(self.run(SessionProvider::Pi))
         }
-        fn opencode(&mut self) -> Vec<DetectedSession> {
-            self.run(SessionProvider::Opencode).0
+        fn opencode(&mut self) -> Result<Vec<DetectedSession>, String> {
+            Ok(self.run(SessionProvider::Opencode).0)
         }
     }
 
@@ -1696,22 +1863,74 @@ mod provider_filter_tests {
             fn claude(&mut self) -> Result<DetectResult, String> {
                 panic!("claude detector called")
             }
-            fn codex(&mut self) -> Option<DetectResult> {
-                None
+            fn codex(&mut self) -> Result<DetectResult, String> {
+                Ok((Vec::new(), DetectionDiagnostics::default()))
             }
-            fn cursor(&mut self) -> Option<DetectResult> {
+            fn cursor(&mut self) -> Result<DetectResult, String> {
                 panic!("cursor detector called")
             }
-            fn pi(&mut self) -> Option<DetectResult> {
+            fn pi(&mut self) -> Result<DetectResult, String> {
                 panic!("pi detector called")
             }
-            fn opencode(&mut self) -> Vec<DetectedSession> {
+            fn opencode(&mut self) -> Result<Vec<DetectedSession>, String> {
                 panic!("opencode detector called")
             }
         }
         let filter = ProviderFilter::only([SessionProvider::Codex]);
         let (sessions, _) = detect_providers(filter, &mut Empty).unwrap();
         assert!(sessions.is_empty());
+    }
+
+    /// Roadmap M2 case (c): a provider whose detection fails is named in
+    /// `unreadableSources`; the others still list their sessions.
+    #[test]
+    fn a_failed_provider_is_an_unreadable_source() {
+        struct Failing(Recording);
+        impl ProviderDetectors for Failing {
+            fn claude(&mut self) -> Result<DetectResult, String> {
+                self.0.claude()
+            }
+            fn codex(&mut self) -> Result<DetectResult, String> {
+                Err("Failed to read directory: permission denied".into())
+            }
+            fn cursor(&mut self) -> Result<DetectResult, String> {
+                self.0.cursor()
+            }
+            fn pi(&mut self) -> Result<DetectResult, String> {
+                self.0.pi()
+            }
+            fn opencode(&mut self) -> Result<Vec<DetectedSession>, String> {
+                Err(crate::session::opencode::MALFORMED_RESPONSE.into())
+            }
+        }
+        let (sessions, diagnostics) =
+            detect_providers(ProviderFilter::ALL, &mut Failing(Recording::default())).unwrap();
+        assert_eq!(
+            providers(&sessions),
+            [
+                SessionProvider::ClaudeCode,
+                SessionProvider::Cursor,
+                SessionProvider::Pi
+            ]
+        );
+        let unreadable: Vec<_> = diagnostics
+            .unreadable_sources
+            .iter()
+            .map(|u| u.provider)
+            .collect();
+        assert_eq!(
+            unreadable,
+            [SessionProvider::Codex, SessionProvider::Opencode]
+        );
+        assert_eq!(
+            diagnostics.unreadable_sources[0].reason,
+            "Codex could not be read."
+        );
+        assert!(diagnostics.unreadable_sources[1]
+            .reason
+            .contains("OpenCode 2"));
+        let json = serde_json::to_value(&diagnostics).unwrap();
+        assert_eq!(json["unreadableSources"][0]["provider"], "codex");
     }
 }
 
@@ -1872,6 +2091,69 @@ mod placeholder_tests {
     use std::io::Write;
     use std::path::PathBuf;
     use std::time::Duration;
+
+    /// The alert rules count from the last message, not from the file time:
+    /// a line that is not a message (c9watch's rename writes `custom-title`)
+    /// moves the file time but not `last_message_ms`.
+    #[test]
+    fn claude_sessions_carry_the_time_of_their_last_message() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("-tmp-proj");
+        std::fs::create_dir_all(&project).unwrap();
+        let id = "22222222-3333-4444-5555-666666666666";
+        let mut file = std::fs::File::create(project.join(format!("{id}.jsonl"))).unwrap();
+        for line in [
+            r#"{"type":"user","uuid":"u1","timestamp":"2026-01-01T00:00:00Z","message":{"role":"user","content":"hi"}}"#,
+            r#"{"type":"assistant","uuid":"u2","timestamp":"2026-01-01T00:00:02Z","message":{"id":"m2","model":"<synthetic>","role":"assistant","stop_reason":"stop_sequence","stop_sequence":"","type":"message","usage":{"input_tokens":0,"output_tokens":0},"content":[{"type":"text","text":"API Error: 500"}]},"isApiErrorMessage":true}"#,
+            r#"{"type":"custom-title","customTitle":"renamed","sessionId":"22222222-3333-4444-5555-666666666666"}"#,
+        ] {
+            writeln!(file, "{line}").unwrap();
+        }
+        drop(file);
+        let detected = DetectedSession {
+            pid: 12346,
+            cwd: PathBuf::from("/tmp/proj"),
+            project_path: project,
+            session_id: Some(id.to_string()),
+            project_name: "proj".to_string(),
+            kind: SessionKind::Interactive,
+            entrypoint: None,
+            started_at_ms: None,
+            official_name: None,
+            cli_activity: None,
+            cli_reports_prompts: false,
+            provider: SessionProvider::ClaudeCode,
+            surface: SessionSurface::ClaudeCode,
+            agent_kind: AgentKind::Root,
+            parent_thread_id: None,
+            root_session_id: None,
+            agent_path: None,
+            agent_nickname: None,
+            agent_role: None,
+            internal_kind: None,
+            can_open: true,
+            can_stop: true,
+            can_rename: true,
+            codex_summary: None,
+            cursor_summary: None,
+            pi_summary: None,
+            opencode_summary: None,
+            process_start_secs: None,
+            teammate: None,
+            transcript_file: None,
+        };
+        let (sessions, _) =
+            enrich_detected_sessions(vec![detected], DetectionDiagnostics::default()).unwrap();
+        assert_eq!(sessions.len(), 1);
+        let s = &sessions[0];
+        assert_eq!(s.last_message_ms, Some(1_767_225_602_000));
+        assert!(s.turn_ended_with_error);
+        // `modified` is still the file time, as `list` prints it, and the
+        // stall clock gets the file time too.
+        let modified = DateTime::parse_from_rfc3339(&s.modified).unwrap();
+        assert!(modified.timestamp_millis() > 1_767_225_602_000);
+        assert_eq!(s.transcript_modified_ms, Some(modified.timestamp_millis()));
+    }
 
     #[test]
     fn cli_placeholder_session_has_valid_modified_from_started_at_ms() {
@@ -3267,6 +3549,7 @@ mod repair_regressions {
             modified: "2020-01-02T03:04:05Z".to_string(),
             status: SessionStatus::Working,
             diagnostic: "opencode diagnostic".to_string(),
+            uncertain: None,
         });
         let (value, preview) = golden_enrich(detected);
         assert_eq!(

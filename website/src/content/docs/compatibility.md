@@ -28,6 +28,24 @@ v0.13.0 is the next release. Two items on this page are not in v0.12.0: the CLI'
 
 If your agent is not on this list, c9watch does not see it.
 
+## Verified versions
+
+c9watch reads each agent's own record files, and an agent update can change them. The table lists the last version of each agent that c9watch was checked against. A newer version in the same range is treated as verified. Run `c9watch doctor`, or open Settings › About & updates in the app, to compare it with the version you have installed.
+
+<!-- harness-registry:start -->
+| Agent | Status | Last verified version | Versions treated as verified | Records read from |
+|---|---|---|---|---|
+| Claude Code | Supported | 2.1.329 | 2.1.x | `~/.claude/projects` |
+| Codex | Supported | 0.171.0 | 0.171.x | `~/.codex/sessions` |
+| Cursor | Supported | Not verified yet | None | `~/.cursor/projects` |
+| Pi | Supported | 1.3.0 | 1.3.x | `~/.pi/agent/sessions` |
+| OpenCode | Preview | Not verified yet | None | The OpenCode server you connect |
+<!-- harness-registry:end -->
+
+Cursor Agent and OpenCode have no verified version yet, so c9watch reports them as not verified. OpenCode stays unverified until c9watch reads OpenCode 2 (see Known limits); `c9watch doctor` and `c9watch list` report an OpenCode 2 database as unreadable when no server is connected.
+
+When c9watch cannot understand an agent's records, it says so instead of guessing: the session's status shows as unknown, and it sends no notification for that session. When it cannot read an agent's records at all, that agent is listed as unreadable, not as a status.
+
 ## CLI
 
 The `c9watch` CLI reads the same five agents. Each session has a `provider` key: `claudeCode`, `codex`, `cursor`, `pi` or `opencode`. `list`, `status`, `watch` and `wait` take `--provider <name>` to read only the agents you name.
@@ -55,7 +73,7 @@ c9watch finds sessions from the files and processes each agent leaves on your ma
 
 - Codex: an approval prompt is detected by a heuristic and can be missed or shown late. See [the accuracy matrix](https://github.com/minchenlee/c9watch/blob/main/docs/accuracy-matrix.md).
 - Cursor Agent: no needs-you state yet.
-- OpenCode: a session that waits for a permission can still show as working. Sessions shown are the server's recent sessions, not proof that an OpenCode window is still open. OpenCode 2 is not read yet: connected to an OpenCode 2 server (checked with 2.0.15), c9watch shows no OpenCode sessions and no error.
+- OpenCode: a session that waits for a permission can still show as working. Sessions shown are the server's recent sessions, not proof that an OpenCode window is still open. OpenCode 2 is not read yet. Connected to an OpenCode 2 server (checked with 2.0.15), c9watch shows no OpenCode sessions and names no error, and `c9watch doctor` shows OpenCode as not verified. With no server connected, an OpenCode 2 database (`~/.local/share/opencode/opencode.db`) is reported as unreadable, by `c9watch doctor` and in the `unreadableSources` of `c9watch list`.
 - Claude Code: a session in an app that another Claude Code session opened (for example with `open -a Terminal`) turns off its own registry entry and transcript. c9watch cannot show it; the Monitor tab counts these sessions and says how to fix it: quit that app and open it again from the Dock. See [the accuracy matrix](https://github.com/minchenlee/c9watch/blob/main/docs/accuracy-matrix.md#sessions-claude-code-hides).
 - Pi: a session started in one project and resumed into another can show as ended until that Pi exits. An idle Pi in another folder can keep a killed card alive.
 - Subscription usage meters cover Claude Code, Codex and Cursor. Claude Code needs an optional status-line bridge.

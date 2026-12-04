@@ -7,6 +7,7 @@
 	import { awayActivity } from '$lib/stores/away';
 	import { awayActivityLabel, awayActivityShortLabel } from '$lib/session-utils';
 	import { getSessionStatusShortLabel } from '$lib/status-utils';
+	import { isStatusUncertain, uncertainStatusTitle } from '$lib/harness-utils';
 	import SessionModelLabel from './SessionModelLabel.svelte';
 	import WorkingDuration from './WorkingDuration.svelte';
 	import { monitorCardPreferences } from '$lib/stores/monitor-card-preferences';
@@ -36,11 +37,14 @@
 	let tone = $derived(
 		session.status === SessionStatus.NeedsAttention ? 'attention'
 		: session.status === SessionStatus.WaitingForInput ? 'idle'
+		: session.statusCertainty === 'uncertain' ? 'unknown'
 		: session.status === SessionStatus.Connecting ? 'connecting'
 		: 'working'
 	);
+	// A status c9watch cannot tell shows as UNKNOWN (roadmap M2).
+	let uncertain = $derived(isStatusUncertain(session));
 	let statusWord = $derived(
-		getSessionStatusShortLabel(session.status, session.waitingFor, session.pendingToolName)
+		uncertain ? 'UNKNOWN' : getSessionStatusShortLabel(session.status, session.waitingFor, session.pendingToolName)
 	);
 	let title = $derived(
 		session.customTitle
@@ -126,7 +130,7 @@
 
 	<div class="body">
 		<div class="line">
-			<span class="chip">{statusWord}</span>
+			<span class="chip" title={uncertain ? uncertainStatusTitle(session) : undefined}>{statusWord}</span>
 			<span class="title" title={`${title}\n${session.id}`}>{title}</span>
 			{#if $monitorCardPreferences.gitBranch && session.gitBranch}
 				<span class="branch" title={`Branch: ${session.gitBranch}`}>{session.gitBranch}</span>
@@ -217,6 +221,7 @@
 	.row.attention:hover { background: color-mix(in srgb, var(--status-permission) 12%, var(--bg-card-hover)); }
 	.row.idle { --tone: var(--status-input); }
 	.row.connecting { --tone: var(--status-connecting); }
+	.row.unknown { --tone: var(--text-muted); }
 
 	/* Status rail: the colour you scan for down a tile. */
 	.rail {
@@ -294,6 +299,7 @@
 	/* Purple on black is too dark for small type: lift it toward white. */
 	.row.working .chip { color: color-mix(in srgb, var(--tone) 45%, #fff); }
 	.row.connecting .chip { color: var(--text-secondary); }
+	.row.unknown .chip { color: var(--text-secondary); }
 
 	.title {
 		min-width: 0;

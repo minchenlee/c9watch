@@ -18,10 +18,13 @@ are described in [cli.md](cli.md); the `watch`/`wait` event line in
 | `stop` | one JSON object | `1` | yes | [stop](schema/stop.schema.json) |
 | `watch` | NDJSON: one JSON object per line, until stopped | `1` on every line | yes | [watch](schema/watch.schema.json) |
 | `wait` | one NDJSON line (exit 0 and 3), nothing otherwise | `1` | yes | [wait](schema/wait.schema.json) |
+| `wait --children` | one NDJSON line, a `tree_done` or `tree_ended` event with `nodes` (exit 0), nothing otherwise | `1` | yes | [wait](schema/wait.schema.json) |
 | `tasks` | one JSON object | `1` | yes | [tasks](schema/tasks.schema.json) |
 | `activity` | one JSON object | `1` | yes | [activity](schema/activity.schema.json) |
 | `cost` | one JSON object (no flag, `--project`/`--since`, `--session`/`--session-prefix`); a JSON array with `--daily` or `--weekly`, `{schema, items}` with `--envelope` | on objects; arrays only with `--envelope` | yes | [cost](schema/cost.schema.json) |
 | `index status`, `index update`, `index clear --yes` | one JSON object (`status` without an index: `{exists: false, path}`) | `1` | yes | [index](schema/index.schema.json) |
+| `doctor` | one JSON object | `1` | yes | [doctor](schema/doctor.schema.json) |
+| `tree` | one JSON object | `1` | yes | [tree](schema/tree.schema.json) |
 | `schema <command>` | the schema file, as text (it is JSON) | none: the file is the definition | the file content is what `docs/schema/` holds | — |
 | any command, on failure | stderr: one JSON object `{"error": "..."}`, exit 1 (`wait`: exit 4 when no single live session matches) | none | the shape, not the wording | [error](schema/error.schema.json) |
 | usage errors (unknown command or flag, missing argument) | stderr: text from the argument parser, exit 2 | — | only the non-zero exit code | — |
@@ -55,9 +58,14 @@ For each promised output:
 - **`Connecting` is also the value for "no confident status".** A session
   c9watch cannot classify with confidence is printed as `Connecting`, not as
   a new value. Additive fields may accompany it to say so
-  (`statusCertainty: "uncertain"` and `statusCertaintyReason`, omitted when
-  the status is certain; planned in roadmap M2, not printed yet and not in
-  the schema files). They do not change the status value.
+  (`statusCertainty: "uncertain"` and `statusCertaintyReason` on a session
+  in `list`, `self`, `watch` and `wait`, omitted when the status is certain;
+  `status` adds `uncertain`, the count, omitted when 0; roadmap M2). They do
+  not change the status value: such a session is still counted under
+  `Connecting` in `byStatus`.
+- **A source that cannot be read is not a status.** `list` names it in
+  `diagnostics.unreadableSources` (`provider`, `reason`; left out when empty)
+  and shows no session for it with a status (roadmap M2).
 - **Field names that look old stay.** `status` prints `needsPermission`: the
   sessions whose status is `NeedsAttention`. The field keeps that name; the
   status value is `NeedsAttention`.
@@ -75,6 +83,14 @@ For each promised output:
   when the index kept a summary that did not record cache writes.
   `index update` reports `pruneSkipped` and the other counts named in its
   schema.
+- **`watch` event kinds.** `started`, `status_changed`, `stopped`, and
+  `alert` (roadmap M11, printed only with an `--alert-*` flag). An `alert`
+  line has `rule` (`stalled`, `waiting`, `cost`, `error`), `since`
+  (`stalled`, `waiting`, `error`), `minutes` (`stalled`, `waiting`),
+  `costUsd` and `thresholdUsd` (`cost`), and no `session` object; all are
+  in the [watch](schema/watch.schema.json) schema. `wait` never prints an
+  `alert` line. An `--alert-*` value out of its bounds is a usage error
+  (exit 2). Details in [cli-events.md](cli-events.md#alerts).
 
 Not promised: the order of fields in an object, whitespace, the wording of
 error messages, help text, and the values of fields the schema marks as
@@ -87,9 +103,9 @@ free text (prompts, snippets, titles).
 | `0` | Success (`wait`: the condition is met; the event is on stdout) | all |
 | `1` | Error: one JSON object `{"error": "..."}` on stderr | all |
 | `2` | Usage error: text from the argument parser on stderr (an unknown command or flag, a missing or invalid argument, such as `list --status` with a value that is not one of the four statuses) | all |
-| `3` | The session stopped before `needs-input`; the `stopped` event is on stdout | `wait` |
-| `4` | No live session matches, or more than one does; JSON error on stderr | `wait` |
-| `124` | `--timeout` ran out; nothing on stdout | `wait` |
+| `3` | The session stopped before `needs-input`; the `stopped` event is on stdout | `wait` (not with `--children`) |
+| `4` | No live session matches, or more than one does (with `--children`, also a subagent key: it is not a session); JSON error on stderr | `wait`, `wait --children` |
+| `124` | `--timeout` ran out; nothing on stdout | `wait`, `wait --children` |
 
 `watch` runs until it is stopped; `hooks` and `usage-bridge` follow Claude
 Code's protocols and are not promised. Changed in v1: `wait`'s "no single
@@ -165,7 +181,8 @@ none of them and the error names their PIDs (`... matches N processes (PIDs
   new field cannot be printed without being added to the schema.
 - `src-tauri/tests/cli_golden.rs` runs the CLI binary and compares
   `list`, `status`, `watch`, `wait`, `history`, `search`, `view`, `tasks`,
-  `cost`, `stop`, `activity` and `index` with the goldens, and checks that
+  `cost`, `stop`, `activity`, `index`, `tree`, `doctor` and `wait --children`
+  with the goldens, and checks that
   `c9watch schema <name>` prints each file in `docs/schema/` byte for byte.
 - `list` has a golden for each provider whose corpus record can be replayed:
   `list-claude-code.json`, `list-codex.json`, `list-cursor.json` and

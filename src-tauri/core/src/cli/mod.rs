@@ -21,8 +21,9 @@ mod activity;
 pub mod contract;
 mod cost;
 mod index;
-mod session_json;
+pub(crate) mod session_json;
 mod session_ref;
+mod tree;
 use activity::cmd_activity;
 use cost::cmd_cost;
 use index::cmd_index;
@@ -51,9 +52,11 @@ pub const CLI_COMMANDS: &[&str] = &[
     "wait",
     "tasks",
     "activity",
+    "tree",
     "cost",
     "schema",
     "index",
+    "doctor",
     "usage-bridge",
     "hooks",
     "help",
@@ -301,6 +304,9 @@ pub enum Commands {
         json: bool,
 
         #[command(flatten)]
+        alerts: watch::AlertArgs,
+
+        #[command(flatten)]
         detect: DetectArgs,
     },
 
@@ -324,6 +330,25 @@ pub enum Commands {
         /// Poll interval in seconds
         #[arg(short, long, default_value = "2")]
         interval: u64,
+
+        /// Wait for the session and every session and subagent under it
+        /// (see `c9watch tree`); with `--until done` or `--until ended` only
+        #[arg(long)]
+        children: bool,
+
+        #[command(flatten)]
+        detect: DetectArgs,
+    },
+
+    /// Show which sessions and subagents started which, as one JSON tree
+    ///
+    /// Prints one JSON object with `schema: 1` and `roots`: Claude Code
+    /// subagents and agent-team teammates under their lead, Codex threads
+    /// under their parent thread (see docs/cli.md).
+    Tree {
+        /// Compact session objects, without subagent descriptions
+        #[arg(long)]
+        compact: bool,
 
         #[command(flatten)]
         detect: DetectArgs,
@@ -403,6 +428,15 @@ pub enum Commands {
         #[command(subcommand)]
         command: IndexCommand,
     },
+
+    /// Check each harness: installed version, last verified version, and
+    /// whether c9watch can read its records
+    ///
+    /// Prints one JSON object with `schema: 1` and one entry per provider:
+    /// `state` is `verified`, `unverified`, `unreadable` or `notInstalled`.
+    /// Runs `<harness> --version` (no other argument) when the harness is on
+    /// PATH. Nothing is sent over the network or written.
+    Doctor,
 }
 
 /// Run the CLI and return the exit code.
@@ -453,19 +487,35 @@ pub fn run(cli: Cli) {
             compact,
             changes_only,
             json: _,
+            alerts,
             detect,
-        } => cmd_watch(interval, project.as_deref(), compact, changes_only, &detect),
+        } => alerts.rules().and_then(|rules| {
+            cmd_watch(
+                interval,
+                project.as_deref(),
+                compact,
+                changes_only,
+                &rules,
+                &detect,
+            )
+        }),
         Commands::Wait {
             session_id,
             until,
             timeout,
             interval,
+            children,
             detect,
-        } => match cmd_wait(&session_id, until, timeout, interval, &detect) {
+        } => match if children {
+            tree::cmd_wait_children(&session_id, until, timeout, interval, &detect)
+        } else {
+            cmd_wait(&session_id, until, timeout, interval, &detect)
+        } {
             Ok(0) => Ok(()),
             Ok(code) => process::exit(code),
             Err(e) => Err(e),
         },
+        Commands::Tree { compact, detect } => tree::cmd_tree(compact, cli.pretty, &detect),
         Commands::Tasks { session_id } => cmd_tasks(&session_id, cli.pretty),
         Commands::Activity {
             session_id,
@@ -495,6 +545,8 @@ pub fn run(cli: Cli) {
         ),
         Commands::Schema { command } => contract::cmd_schema(&command),
         Commands::Index { command } => cmd_index(command, cli.pretty),
+        Commands::Doctor => crate::harness::doctor::doctor()
+            .and_then(|r| print_json(&contract::versioned(&r), cli.pretty)),
     };
 
     if let Err(e) = result {
@@ -589,11 +641,16 @@ fn cmd_status(
         })
         .collect();
 
+    print_json(&status_json(&filtered), pretty)
+}
+
+/// The `status` object for these sessions.
+fn status_json(filtered: &[&session::Session]) -> serde_json::Value {
     let total = filtered.len();
     let mut by_status = std::collections::HashMap::new();
     let mut by_project = std::collections::HashMap::new();
 
-    for s in &filtered {
+    for s in filtered {
         let status_str = serde_json::to_string(&s.status)
             .unwrap_or_default()
             .trim_matches('"')
@@ -617,14 +674,20 @@ fn cmd_status(
         })
         .collect();
 
-    let output = serde_json::json!({
+    let mut output = serde_json::json!({
         "schema": contract::OUTPUT_SCHEMA,
         "total": total,
         "byStatus": by_status,
         "byProject": by_project,
         "needsPermission": needs_permission,
     });
-    print_json(&output, pretty)
+    // Roadmap M2: sessions whose status c9watch cannot tell. They stay in
+    // `byStatus` under their status value (`Connecting`); omitted when 0.
+    let uncertain = filtered.iter().filter(|s| s.is_uncertain()).count();
+    if uncertain > 0 {
+        output["uncertain"] = uncertain.into();
+    }
+    output
 }
 
 fn cmd_view(session_id: &str, last: Option<usize>, pretty: bool) -> Result<(), String> {
@@ -916,6 +979,8 @@ fn poll_sessions(
             id: s.id.clone(),
             status: s.status.clone(),
             pending_tool: s.pending_tool_name.clone(),
+            uncertain: s.is_uncertain(),
+            last_certain: None,
         })
         .collect();
     Some((snapshots, sessions))
@@ -953,16 +1018,35 @@ fn cmd_watch(
     project_filter: Option<&str>,
     compact: bool,
     changes_only: bool,
+    alert_rules: &session::alerts::AlertRules,
     detect: &DetectArgs,
 ) -> Result<(), String> {
     let providers = detect.filter();
     let interval = std::time::Duration::from_secs(interval_secs);
     let mut prev = std::collections::HashMap::new();
+    // Alert rules come from the flags only; with none, nothing below runs
+    // and the output is what it always was.
+    let mut alert_state = session::alerts::AlertState::default();
+    let costs = alert_rules
+        .cost
+        .then(watch::alert_cost_reader)
+        .transpose()?;
 
     loop {
         if let Some((snapshots, sessions)) = poll_sessions(project_filter, providers) {
             for change in watch::diff_sessions(&mut prev, snapshots, !changes_only) {
                 print_line(&change_line(&change, &sessions, compact));
+            }
+            if alert_rules.any() {
+                let now = chrono::Utc::now();
+                session::alerts::run_alert_poll(
+                    &mut alert_state,
+                    alert_rules,
+                    &sessions,
+                    costs.as_ref().and_then(|c| c.latest()).as_ref(),
+                    now.timestamp_millis(),
+                    |_, alert| print_line(&alert.event_json(&now.to_rfc3339())),
+                );
             }
         }
         std::thread::sleep(interval);
@@ -1102,6 +1186,23 @@ pub(crate) use crate::session::tasks::read_session_tasks;
 #[cfg(test)]
 mod dispatch_tests {
     use super::*;
+    /// Roadmap M2: `uncertain` counts sessions whose status c9watch cannot
+    /// tell; omitted when 0, and they stay under `Connecting` in `byStatus`.
+    #[test]
+    fn status_counts_uncertain_sessions_only_when_there_are_some() {
+        use crate::session::{Session, SessionStatus};
+        let working = Session::fixture("a", SessionStatus::Working);
+        let mut unsure = Session::fixture("b", SessionStatus::Working);
+        crate::session::enrichment::mark_uncertain(&mut unsure, "test".into());
+        let certain = super::status_json(&[&working]);
+        assert!(certain.get("uncertain").is_none());
+        let mixed = super::status_json(&[&working, &unsure]);
+        assert_eq!(mixed["uncertain"], 1);
+        assert_eq!(mixed["byStatus"]["Working"], 1);
+        assert_eq!(mixed["byStatus"]["Connecting"], 1);
+        assert_eq!(mixed["total"], 2);
+    }
+
     use clap::CommandFactory;
 
     /// The app binary routes only allowlisted first arguments to the CLI.

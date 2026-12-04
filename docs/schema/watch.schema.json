@@ -18,7 +18,7 @@
     },
     "event": {
       "type": "string",
-      "description": "Known values: started, status_changed, stopped. New event kinds can be added without a new schema number; skip lines whose event you do not know."
+      "description": "Known values: started, status_changed, stopped, alert (only with an --alert-* flag). New event kinds can be added without a new schema number; skip lines whose event you do not know."
     },
     "sessionId": {
       "type": "string",
@@ -43,6 +43,27 @@
     },
     "session": {
       "$ref": "#/$defs/session"
+    },
+    "rule": {
+      "type": "string",
+      "description": "alert only: the rule that fired. Known values: stalled, waiting, cost, error. New rules can be added without a new schema number."
+    },
+    "since": {
+      "type": "string",
+      "description": "alert only (stalled, waiting, error): RFC 3339 time of the last record the condition counts from."
+    },
+    "minutes": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "alert only (stalled, waiting): the threshold in minutes."
+    },
+    "costUsd": {
+      "type": "number",
+      "description": "alert only (cost): the session's cost in US dollars when the alert fired."
+    },
+    "thresholdUsd": {
+      "type": "number",
+      "description": "alert only (cost): the threshold in US dollars."
     }
   },
   "$defs": {
@@ -198,6 +219,14 @@
         "sourceHealth": {
           "type": "string",
           "description": "How fresh the observation is. Known values: fresh, stale, partial, unavailable, unknown."
+        },
+        "statusCertainty": {
+          "type": "string",
+          "description": "`uncertain` when c9watch cannot tell the status (the status is then `Connecting`). Left out when the status is certain. Known values: uncertain."
+        },
+        "statusCertaintyReason": {
+          "type": "string",
+          "description": "Why the status is uncertain, as free text (such as `the stop reason \"x\"`). Left out when the status is certain."
         },
         "parentThreadId": {
           "type": "string",
