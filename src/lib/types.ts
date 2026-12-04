@@ -377,3 +377,179 @@ export interface Task {
   activeForm: string;
   status: TaskStatus;
 }
+
+/**
+ * Activity timeline of one session (`c9watch activity <key>`, schema 1).
+ *
+ * Mirrors `src-tauri/core/src/session/activity.rs`. Fields without a value are
+ * left out of the JSON, except `ActivityCost.cost`, which is `null` when the
+ * model has no price. A sample with every kind of event is in
+ * `src/lib/data/samples/activity-timeline.sample.json` (synthetic, generated
+ * by the Rust test `ui_sample_is_the_assembled_synthetic_session`).
+ */
+export interface SessionActivity {
+  /** Version of this shape. 1. */
+  schema: number;
+  /** `provider:id` */
+  sessionKey: string;
+  sessionId: string;
+  provider: SessionProvider;
+  projectPath?: string;
+  summary: ActivitySummary;
+  /** In time order; `seq` counts from 0. */
+  events: ActivityEvent[];
+}
+
+/** Totals over the events. Holds no command text and no descriptions. */
+export interface ActivitySummary {
+  startedAt?: string;
+  endedAt?: string;
+  /** Number of `prompt` events. */
+  turns: number;
+  /** Distinct paths of the edits that did not fail, sorted. */
+  filesChanged: string[];
+  /** Number of `fileEdit` events that did not fail. */
+  fileEdits: number;
+  commands: number;
+  subagents: number;
+  /** Number of `wait` events (closed waits only). */
+  waits: number;
+  /** Sum of the `wait` durations. */
+  waitMs: number;
+  /**
+   * Set when the record ends with the agent waiting for the user: the time of
+   * the last turn end, or of a question with no answer, with no prompt and no
+   * agent action after it. Describes the record only: it does not say whether
+   * the session is still running (a session closed while waiting keeps it).
+   */
+  waitingSince?: string;
+  /** Sum of the turn durations. */
+  activeMs: number;
+  /** Left out when the records hold no token usage. */
+  cost?: ActivityCost;
+}
+
+/**
+ * Token usage and its estimated cost, for one turn or for the session.
+ *
+ * The token fields mean what the provider records, which differs: see the
+ * table on `ActivityCost` in `src-tauri/core/src/session/activity.rs`.
+ * Claude Code: `inputTokens` excludes cache reads and writes, and
+ * `totalTokens` is input + output only. Codex: `cachedInputTokens` is part of
+ * `inputTokens`, `reasoningOutputTokens` part of `outputTokens`, and
+ * `cacheWriteTokens` is always 0.
+ */
+export interface ActivityCost {
+  /**
+   * USD. `null` when a model has no price; the tokens are still reported.
+   * (The `cost` command prints `0` with `costAvailable: false` instead.)
+   */
+  cost: number | null;
+  costAvailable: boolean;
+  /** The model with the most tokens (the first one seen on a tie). */
+  model?: string;
+  inputTokens: number;
+  cachedInputTokens: number;
+  /** Claude Code cache writes. Always 0 for Codex. */
+  cacheWriteTokens: number;
+  outputTokens: number;
+  reasoningOutputTokens: number;
+  totalTokens: number;
+}
+
+export type ActivityStatus = 'ok' | 'error' | 'pending';
+export type ActivityFileOp = 'add' | 'edit' | 'write' | 'delete' | 'move';
+export type ActivityWaitReason = 'input' | 'question';
+/**
+ * What a `command` event comes from, when it is not a tool call record:
+ * `execution`, a Codex record of a command that ran (`timestamp` is when it
+ * finished); `scriptCallSite`, a `tools.exec_command(...)` call found in a
+ * Codex code-mode script of a rollout without execution records (not a record
+ * of a run: no status or duration, `timestamp` and `callId` are the script's).
+ */
+export type ActivityCommandRecord = 'execution' | 'scriptCallSite';
+
+interface ActivityEventBase {
+  seq: number;
+  /** RFC 3339, as recorded. */
+  timestamp: string;
+  /** Tool call id, when the event comes from a tool call. */
+  callId?: string;
+}
+
+/** The user sent a prompt. The text is not included. */
+export interface ActivityPromptEvent extends ActivityEventBase {
+  kind: 'prompt';
+}
+
+/** A tool call changed one file. */
+export interface ActivityFileEditEvent extends ActivityEventBase {
+  kind: 'fileEdit';
+  tool: string;
+  op: ActivityFileOp;
+  /** As recorded: absolute for Claude Code, as written in the patch for Codex. */
+  path: string;
+  /** For a move, the old path. */
+  fromPath?: string;
+  status?: ActivityStatus;
+}
+
+export interface ActivityCommandEvent extends ActivityEventBase {
+  kind: 'command';
+  tool: string;
+  /**
+   * One line, at most 200 characters. Left out when the records hold no
+   * command text, and by `--compact`.
+   */
+  command?: string;
+  /** `command` was cut. Left out when false. */
+  truncated?: boolean;
+  /** Only when the records hold the command's result. */
+  durationMs?: number;
+  status?: ActivityStatus;
+  /** Left out for a tool call record (the usual case). */
+  recordedAs?: ActivityCommandRecord;
+}
+
+export interface ActivitySubagentEvent extends ActivityEventBase {
+  kind: 'subagent';
+  /** One line, at most 200 characters. Metadata: kept by `--compact`. */
+  agentType?: string;
+  /** Left out by `--compact`. */
+  description?: string;
+  endedAt?: string;
+  durationMs?: number;
+  status?: ActivityStatus;
+  /** `provider:id` of the subagent's own session, when it has one. */
+  childSessionKey?: string;
+}
+
+/** The agent waited for the user, and the wait is over. */
+export interface ActivityWaitEvent extends ActivityEventBase {
+  kind: 'wait';
+  reason: ActivityWaitReason;
+  durationMs: number;
+  endedAt: string;
+}
+
+export interface ActivityTurnEndEvent extends ActivityEventBase {
+  kind: 'turnEnd';
+  durationMs?: number;
+  /** Cost of this turn. */
+  cost?: ActivityCost;
+  /**
+   * The user stopped the turn (Claude Code: a user line whose text, system
+   * tags removed, is exactly "[Request interrupted by user]" or "[Request
+   * interrupted by user for tool use]"; Codex: `turn_aborted`). Left out when
+   * false.
+   */
+  aborted?: boolean;
+}
+
+export type ActivityEvent =
+  | ActivityPromptEvent
+  | ActivityFileEditEvent
+  | ActivityCommandEvent
+  | ActivitySubagentEvent
+  | ActivityWaitEvent
+  | ActivityTurnEndEvent;

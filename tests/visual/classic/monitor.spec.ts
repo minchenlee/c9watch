@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { openClassic, openTab, settle, snap } from '../harness/classic';
+import { expectNoUnhandledCommands, openClassic, openTab, settle, snap, snapOrSkipWithoutBaseline } from '../harness/classic';
 
 const card = (page: Page, title: string) => page.locator('.session-card', { hasText: title });
 
@@ -151,5 +151,58 @@ test.describe('expanded card overlay', () => {
 		await page.setViewportSize({ width: 600, height: 700 });
 		await settle(page);
 		await snap(page, 'overlay-narrow');
+	});
+
+	test('activity summary', async ({ page }, testInfo) => {
+		await openClassic(page, { activity: true });
+		await card(page, 'OAuth2 login with Google and GitHub').click();
+		await settle(page);
+		const panel = page.locator('.activity-side-panel');
+		const header = panel.getByRole('button', { name: /Activity/ });
+		// Open by default: the summary, and the open wait of the record.
+		await expect(header).toHaveAttribute('aria-expanded', 'true');
+		await expect(panel).toContainText('2 files changed · 2 commands · 1 subagent · waited 1m 30s · $0.03');
+		await expect(panel).toContainText(/Waiting since 1\/1\/2026 12:05\sAM/);
+		// No event list any more.
+		await expect(panel.locator('ol, li, [role="region"]')).toHaveCount(0);
+		await header.click();
+		await expect(header).toHaveAttribute('aria-expanded', 'false');
+		await expect(panel).not.toContainText('files changed');
+		await header.click();
+		await expectNoUnhandledCommands(page);
+		await snapOrSkipWithoutBaseline(page, testInfo, 'overlay-activity');
+	});
+
+	test('tool rows show duration, failure and changed files from the activity', async ({ page }, testInfo) => {
+		await openClassic(page, { activity: true });
+		await card(page, 'OAuth2 login with Google and GitHub').click();
+		await settle(page);
+		await page.getByRole('dialog').getByTitle('Show Tools', { exact: true }).click();
+		await settle(page);
+		const row = (id: string) => page.locator('.message-bubble.tool-use', { hasText: `] ${id} - ` });
+		const facts = (id: string) => row(id).locator('.message-facts');
+		await expect(facts('call-8')).toHaveText('12.0s · failed');
+		await expect(facts('call-8').locator('.message-failed')).toHaveText('failed');
+		await expect(facts('call-6')).toHaveText('failed');
+		await expect(facts('call-3')).toHaveText('src/b.rs');
+		// Matched without anything to add, and not matched: unchanged rows.
+		await expect(row('call-1')).toHaveCount(1);
+		await expect(facts('call-1')).toHaveCount(0);
+		await expect(facts('call-99')).toHaveCount(0);
+		// Results and other rows gain nothing.
+		await expect(page.locator('.message-bubble:not(.tool-use) .message-facts')).toHaveCount(0);
+		await expectNoUnhandledCommands(page);
+		await page.locator('.conversation-area').evaluate((element) => (element.scrollTop = element.scrollHeight));
+		await snapOrSkipWithoutBaseline(page, testInfo, 'overlay-activity-tool-rows');
+	});
+
+	test('activity is not read in the narrow layout', async ({ page }) => {
+		await openClassic(page, { activity: true });
+		await page.setViewportSize({ width: 600, height: 700 });
+		await card(page, 'OAuth2 login with Google and GitHub').click();
+		await settle(page);
+		const reads = await page.evaluate(() => window.__C9_VISUAL_CALLS__?.get_session_activity ?? 0);
+		expect(reads, 'no transcript read for a panel nobody can see').toBe(0);
+		await expectNoUnhandledCommands(page);
 	});
 });

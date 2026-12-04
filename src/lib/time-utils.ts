@@ -11,11 +11,24 @@ export function formatTimeSince(isoTimestamp: string): string {
 }
 
 export function formatDurationMs(ms: number | null | undefined): string {
-	if (ms == null) return '';
-	if (ms < 1000) return `${ms}ms`;
-	const s = ms / 1000;
-	if (s < 60) return `${s.toFixed(1)}s`;
-	const m = Math.floor(s / 60);
-	const rs = Math.round(s - m * 60);
-	return `${m}m ${rs}s`;
+	if (ms == null || !isFinite(ms)) return '';
+	// Round to the unit shown before splitting, so a value just under a
+	// boundary reads as the next unit ("1m 0s"), never "60.0s" or "1m 60s".
+	if (Math.round(ms) < 1000) return `${Math.round(ms)}ms`;
+	const tenths = Math.round(ms / 100);
+	if (tenths < 600) return `${(tenths / 10).toFixed(1)}s`;
+	const seconds = Math.round(ms / 1000);
+	return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+}
+
+/**
+ * Clock time of a message, as the conversation view shows it (`03:07 PM`).
+ * The activity panel uses the same text for its times.
+ */
+export function formatMessageTime(isoTimestamp: string): string {
+	const date = new Date(isoTimestamp);
+	return date.toLocaleTimeString('en-US', {
+		hour: '2-digit',
+		minute: '2-digit'
+	});
 }

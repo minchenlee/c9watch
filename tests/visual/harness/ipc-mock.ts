@@ -8,6 +8,7 @@
  */
 import { mockIPC, mockWindows } from '@tauri-apps/api/mocks';
 import * as fx from '../classic/fixtures';
+import { activity, activityConversations } from '../classic/fixtures/activity';
 
 export interface VisualOptions {
 	/** Tauri window label: `main` or `popover`. */
@@ -16,6 +17,8 @@ export interface VisualOptions {
 	sessions?: 'full' | 'empty';
 	/** Include model, effort, and an active turn start for the working Codex fixture. */
 	monitorMetadata?: boolean;
+	/** Serve the activity timeline fixture. Default: no session has activity. */
+	activity?: boolean;
 	/** When set, `stop_session` rejects with this message. */
 	stopError?: string | null;
 }
@@ -25,6 +28,8 @@ declare global {
 		__C9_VISUAL__?: VisualOptions;
 		/** Commands the harness has no fixture for. The tests assert it stays empty. */
 		__C9_VISUAL_UNHANDLED__?: string[];
+		/** How often the app called each command. */
+		__C9_VISUAL_CALLS__?: Record<string, number>;
 	}
 }
 
@@ -39,6 +44,8 @@ const live = options.sessions === 'empty' ? [] : fx.sessions.map((session) =>
 );
 const unhandled: string[] = [];
 window.__C9_VISUAL_UNHANDLED__ = unhandled;
+const calls: Record<string, number> = {};
+window.__C9_VISUAL_CALLS__ = calls;
 
 type Args = Record<string, unknown> | undefined;
 
@@ -50,6 +57,7 @@ function handle(cmd: string, args: Args): unknown {
 			return fx.diagnostics;
 		case 'get_conversation': {
 			const id = String(args?.sessionId);
+			if (options.activity && activityConversations[id]) return activityConversations[id];
 			return fx.conversations[id] ?? { sessionId: id, provider: args?.provider, messages: [] };
 		}
 		case 'get_away_activity': {
@@ -60,6 +68,10 @@ function handle(cmd: string, args: Args): unknown {
 			}
 			return out;
 		}
+		case 'get_session_activity':
+			// A session without activity rejects in the app; the panel then shows nothing.
+			if (!options.activity) throw 'No activity fixture';
+			return activity[`${String(args?.provider)}:${String(args?.sessionId)}`] ?? null;
 		case 'get_subagents':
 			return options.sessions === 'empty' ? {} : fx.subagents;
 		case 'get_session_tasks':
@@ -113,4 +125,7 @@ function handle(cmd: string, args: Args): unknown {
 }
 
 mockWindows(options.window ?? 'main');
-mockIPC((cmd, args) => handle(cmd, args as Args), { shouldMockEvents: true });
+mockIPC((cmd, args) => {
+	calls[cmd] = (calls[cmd] ?? 0) + 1;
+	return handle(cmd, args as Args);
+}, { shouldMockEvents: true });

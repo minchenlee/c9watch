@@ -163,6 +163,9 @@ c9watch wait abc123 --until needs-input --timeout 600
 # View tasks/todos for a session
 c9watch tasks abc123
 
+# What a session did: file edits, commands, subagents, waits, cost (Claude Code and Codex)
+c9watch activity codex:<session-id> --compact
+
 # Cost breakdown, including per-session lookup
 c9watch cost --daily
 c9watch cost --session abc12345 --pretty
@@ -190,6 +193,7 @@ See [SKILLS.md](SKILLS.md) for more install options.
 - **Real-time status** -- See at a glance which sessions are Working, Need Attention (permission requests or user questions), or Idle
 - **Status accuracy matrix** -- Every agent × situation cell (working, waiting, idle, killed, pid reuse, subagent) is backed by a test; known gaps are listed in [docs/accuracy-matrix.md](docs/accuracy-matrix.md)
 - **Conversation viewer** -- Expand any session to view the full conversation with formatted markdown, code blocks, and inline images
+- **Session activity** -- The expanded card has an Activity panel that sums up the files changed, commands run, subagents, time spent waiting for you and the cost, and since when the record waits for you. With tools shown, the conversation's tool rows gain their duration, a failure mark and the changed files the row does not already show. Read from the session's records on your machine; Claude Code and Codex only. `c9watch activity` prints the full timeline as JSON
 - **Session control** -- Stop sessions, open their parent terminal/IDE, or rename them for easier tracking
 - **Multi-project view** -- Sessions grouped by project with git branch info
 - **Dense view** -- Every session on one screen: one tile per project, one row per session, with Compact mode and adjustable text size
@@ -203,7 +207,7 @@ See [SKILLS.md](SKILLS.md) for more install options.
 - **Cost tracker** -- Track Claude Code spending, plus Codex and Pi cost data, with daily, per-project, and per-model breakdowns; click any session to preview the conversation; sort by date or cost
 - **Subscription usage** -- Quota meters for Claude Code, Codex, and Cursor in the toolbar and tray, with an elapsed-time marker for each window
 - **Claude Code hook bridge** _(opt-in)_ -- `c9watch hooks --install` lets Claude Code report permission prompts directly; see [docs/claude-hooks.md](docs/claude-hooks.md)
-- **CLI for agents** -- `c9watch list`, `view`, `history`, `search`, `stop`, `watch`, `wait`, `cost` commands for scriptable session management and agent-to-agent monitoring
+- **CLI for agents** -- `c9watch list`, `view`, `history`, `search`, `stop`, `watch`, `wait`, `activity`, `cost` commands for scriptable session management and agent-to-agent monitoring
 - **Subagent visibility** -- Detect and display Task-tool subagents spawned inside any session, with click-to-preview transcripts
 - **Entry animations** -- Staggered cascade transitions across tabs and overlay panels for fluid navigation
 - **Token distance visualizer** -- See your token usage as a rice stack towering past 22 real-world landmarks, with animated stacking, native share sheet, and Instagram-ready PNG export

@@ -17,9 +17,11 @@ pub enum CostSortDir {
     Desc,
 }
 
+mod activity;
 mod cost;
 mod session_json;
 mod session_ref;
+use activity::cmd_activity;
 use cost::cmd_cost;
 use session_json::{
     compact_session, enrich_history_entry, enrich_search_hit, full_session,
@@ -44,6 +46,7 @@ pub const CLI_COMMANDS: &[&str] = &[
     "watch",
     "wait",
     "tasks",
+    "activity",
     "cost",
     "usage-bridge",
     "hooks",
@@ -276,6 +279,21 @@ pub enum Commands {
         session_id: String,
     },
 
+    /// Show what a session did, in time order (Claude Code and Codex)
+    ///
+    /// Prints one JSON object with `schema: 1`: a `summary` (files changed,
+    /// commands, subagents, time waiting for the user, cost) and `events`
+    /// (`prompt`, `fileEdit`, `command`, `subagent`, `wait`, `turnEnd`).
+    /// Read from the session's records on this machine.
+    Activity {
+        /// Session key (`provider:id`), session ID, or unique prefix
+        session_id: String,
+
+        /// Leave out command text and subagent descriptions
+        #[arg(long)]
+        compact: bool,
+    },
+
     /// Query session cost data (Claude Code, Codex, Pi)
     #[command(
         name = "cost",
@@ -371,6 +389,10 @@ pub fn run(cli: Cli) {
             Err(e) => Err(e),
         },
         Commands::Tasks { session_id } => cmd_tasks(&session_id, cli.pretty),
+        Commands::Activity {
+            session_id,
+            compact,
+        } => cmd_activity(&session_id, compact, cli.pretty),
         Commands::Cost {
             daily,
             weekly,
@@ -955,6 +977,35 @@ mod dispatch_tests {
         assert_eq!(interval, 2);
         assert!(Cli::try_parse_from(["c9watch", "wait", "abc"]).is_err());
         assert!(Cli::try_parse_from(["c9watch", "watch", "--json"]).is_ok());
+    }
+
+    #[test]
+    fn activity_parses_its_arguments() {
+        let cli = Cli::try_parse_from(["c9watch", "activity", "codex:abc"]).unwrap();
+        let Commands::Activity {
+            session_id,
+            compact,
+        } = cli.command
+        else {
+            panic!("not an activity command");
+        };
+        assert_eq!(session_id, "codex:abc");
+        assert!(!compact);
+        assert!(!cli.pretty);
+
+        let cli =
+            Cli::try_parse_from(["c9watch", "activity", "abc", "--compact", "--pretty"]).unwrap();
+        assert!(cli.pretty);
+        assert!(matches!(
+            cli.command,
+            Commands::Activity { compact: true, .. }
+        ));
+
+        assert!(is_cli_invocation("activity"));
+        // The session is required, and there is no detection filter.
+        assert!(Cli::try_parse_from(["c9watch", "activity"]).is_err());
+        let with_provider = ["c9watch", "activity", "abc", "--provider", "codex"];
+        assert!(Cli::try_parse_from(with_provider).is_err());
     }
 
     fn detect_of(args: &[&str]) -> DetectArgs {

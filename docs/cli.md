@@ -206,6 +206,264 @@ c9watch tasks claudeCode:<session-id>   # Provider-scoped key
 }
 ```
 
+### `activity` — What a Session Did
+
+Prints the activity timeline of one session: prompts, file edits, commands,
+subagents, waits for the user and turn ends, in time order, with a summary and
+the cost. It reads the session's records on this machine.
+
+```bash
+c9watch activity claudeCode:<session-id>       # Session key from `list` / `watch`
+c9watch activity codex:019a                    # Key with an ID prefix
+c9watch activity 019a --compact                # Bare prefix, no command text
+```
+
+**Providers.** Claude Code (the transcript under `~/.claude/projects/`) and
+Codex (every rollout file of the thread under `~/.codex/sessions/`). Cursor,
+Pi and OpenCode are not supported: the command exits 1 with
+`activity is not supported for Cursor sessions (supported: Claude Code, Codex)`
+(`Pi`, `OpenCode` likewise). An OpenCode key is not resolved at all, so no
+server is contacted.
+
+**Session reference.** A session key (`claudeCode:<id>`, `codex:<id>`), a bare
+ID, or a unique prefix of either.
+
+- A key looks only at that provider's files. A bare ID or prefix looks at both
+  Claude Code and Codex.
+- An ID that equals one session's ID is that session, even when longer IDs
+  start with it.
+- A key whose ID matches no file but is at least 32 characters long is passed
+  on to the reader, which reports `No Claude Code transcript found for session <id>`
+  or `Codex session <id> not found`.
+- A bare ID of 32 characters or more that matches nothing:
+  `No session found matching '<id>'; pass a session key such as claudeCode:<id> or codex:<id>`.
+- A shorter reference that matches nothing:
+  `No session found matching prefix '<ref>' across Claude Code and Codex`
+  (or `across Claude Code` / `across Codex` with a key).
+- A reference that matches several sessions:
+  `Ambiguous session ID prefix '<ref>' matches <n> sessions across …`. An ID
+  that exists under both providers needs a key.
+- An empty reference:
+  `Empty session reference; pass a session key such as claudeCode:<id> or codex:<id>`.
+  A key with no ID (`codex:`):
+  `No session id after 'codex:'; pass a session key such as codex:<id>`.
+- Codex IDs are matched in any letter case and printed in lower case.
+
+Errors are printed as `{"error": "..."}` on stderr with exit code 1.
+
+`activity` only reads and writes nothing. It does not use the lookup of `view`
+and `tasks`: that one can write the Codex cache
+`~/.codex/c9watch-archive-cache.json`. `activity` lists record file names only
+(Claude Code `~/.claude/projects/<project>/<id>.jsonl`, not `agent-*` files;
+Codex rollout file names).
+
+**Output.** One JSON object. `schema` is `1`; new fields may be added without a
+new schema number. Fields without a value are left out. Excerpt from the Codex
+golden file (`src-tauri/core/tests/fixtures/cli-golden/activity-codex.json`):
+
+```json
+{
+  "schema": 1,
+  "sessionKey": "codex:00000000-0000-7000-8000-000000010001",
+  "sessionId": "00000000-0000-7000-8000-000000010001",
+  "provider": "codex",
+  "projectPath": "/Users/dev/project",
+  "summary": {
+    "startedAt": "2026-01-01T00:00:00.000Z",
+    "endedAt": "2026-01-01T00:02:53.743Z",
+    "turns": 1,
+    "filesChanged": [
+      "src/file-1.md"
+    ],
+    "fileEdits": 1,
+    "commands": 17,
+    "subagents": 0,
+    "waits": 0,
+    "waitMs": 0,
+    "waitingSince": "2026-01-01T00:02:53.743Z",
+    "activeMs": 173739,
+    "cost": {
+      "cost": null,
+      "costAvailable": false,
+      "model": "gpt-6.2-sol",
+      "inputTokens": 1195948,
+      "cachedInputTokens": 1085568,
+      "cacheWriteTokens": 0,
+      "outputTokens": 6366,
+      "reasoningOutputTokens": 1474,
+      "totalTokens": 1202314
+    }
+  },
+  "events": [
+    {
+      "seq": 0,
+      "timestamp": "2026-01-01T00:00:02.258Z",
+      "kind": "prompt"
+    },
+    {
+      "seq": 1,
+      "timestamp": "2026-01-01T00:00:06.830Z",
+      "kind": "command",
+      "tool": "CommandExecution",
+      "recordedAs": "execution"
+    },
+    ...
+    {
+      "seq": 17,
+      "timestamp": "2026-01-01T00:02:40.938Z",
+      "kind": "fileEdit",
+      "tool": "apply_patch",
+      "op": "add",
+      "path": "src/file-1.md",
+      "callId": "call_00010015"
+    },
+    ...
+  ]
+}
+```
+
+Top level: `schema`, `sessionKey` (`provider:id`, as `list` prints it),
+`sessionId`, `provider`, `projectPath` (as recorded; omitted when unknown),
+`summary`, `events`.
+
+`summary`:
+
+| Field | Meaning |
+|-------|---------|
+| `startedAt`, `endedAt` | Time of the first and last record |
+| `turns` | Number of `prompt` events |
+| `filesChanged` | Distinct paths of the file edits that did not fail, sorted |
+| `fileEdits` | Number of file edits that did not fail |
+| `commands`, `subagents` | Number of `command` and `subagent` events |
+| `waits`, `waitMs` | Number of closed `wait` events and the sum of their durations |
+| `waitingSince` | Omitted unless the record ends with the agent waiting for the user: the time of the last turn end, or of a question with no answer, with no prompt and no agent action after it. It describes the record only, not whether the session is still running. |
+| `activeMs` | Sum of the turn durations |
+| `cost` | Cost of the whole session (below). Omitted when the records hold no token usage. |
+
+`summary` never holds command text or descriptions.
+
+**Cost block** (`summary.cost`, and `cost` on a `turnEnd`):
+
+| Field | Claude Code | Codex |
+|-------|-------------|-------|
+| `cost` | USD, or `null` when a counted model has no price. Always printed. | same |
+| `costAvailable` | `true` when `cost` is a number | same |
+| `model` | Model with the most `totalTokens`; on a tie, the one read first | same |
+| `inputTokens` | Input neither read from nor written to the cache | All input, cached input included |
+| `cachedInputTokens` | Cache reads (not part of `inputTokens`) | Cached input (part of `inputTokens`) |
+| `cacheWriteTokens` | Cache writes (not part of `inputTokens`) | Always `0`: Codex records no cache writes |
+| `outputTokens` | Output | Output, reasoning included |
+| `reasoningOutputTokens` | Always `0`: not recorded apart from the output | Reasoning output (part of `outputTokens`) |
+| `totalTokens` | `inputTokens + outputTokens` (cache reads and writes not included) | `total_tokens` as recorded |
+
+Prices are the ones `c9watch cost` uses. Claude Code usage is counted once per
+message ID; `c9watch cost` counts every transcript line, so its numbers for the
+same session can be higher. Where `c9watch cost` prints `0` with
+`costAvailable: false` for a model without a price, `activity` prints `null`.
+
+**Events.** Every event has `seq` (position from 0), `timestamp` (RFC 3339, as
+recorded; for a tool call, the time of the call) and `kind`, plus `callId`
+when it comes from a tool call. Events are sorted by time, then by the order
+they were read.
+
+| `kind` | Fields |
+|--------|--------|
+| `prompt` | none. The prompt text is never included. |
+| `fileEdit` | `tool`, `op` (`add`, `edit`, `write`, `delete`, `move`), `path` (absolute for Claude Code, as written in the patch for Codex; for a move, the new path), `fromPath` (move only), `status` (`ok`, `error`, `pending`; only when known). A patch that touches three files is three events with one `callId`. |
+| `command` | `tool`, `command`, `truncated`, `durationMs`, `status`, `recordedAs` (below) |
+| `subagent` | `agentType`, `description`, `endedAt`, `durationMs`, `status`, `childSessionKey` (Codex: the child thread's key). Each only when known. |
+| `wait` | `reason` (`input`: from a turn end to the next prompt; `question`: from a question tool call to its answer), `durationMs`, `endedAt`. Only closed waits; an open wait is `summary.waitingSince`. |
+| `turnEnd` | `durationMs`, `cost` (this turn), `aborted` (`true` when the user stopped the turn; omitted when false) |
+
+`command` fields:
+
+- `command`: the command as one line, system tags removed, cut at 200
+  characters. Omitted when the records do not give the command as one plain
+  string.
+- `truncated`: `true` when `command` was cut; omitted otherwise.
+- `durationMs`, `status`: only when the records hold the command's result.
+- `recordedAs`: omitted for a tool call record (the usual case). Codex only:
+  `execution` for a record Codex writes when a command has finished (the
+  timestamp is then the end of the command), `scriptCallSite` for a
+  `tools.exec_command(...)` call found in a code-mode script (a call site, not
+  a run: no result, no duration, no status).
+
+A Codex shell tool call (`exec_command`, `shell`, ...) and the execution record
+with its call ID are one event, the record. A tool call with no record (the
+command is still running, was killed, or the rollout has no records) is an
+event of its own, without a status until its output is read. A record that is
+left out (`user_shell`, `unified_exec_interaction`, or one without a timestamp)
+pairs with no call.
+
+A Claude Code command, from `activity-claude-code.json`:
+
+```json
+{
+  "seq": 1,
+  "timestamp": "2026-01-01T00:00:19.563Z",
+  "kind": "command",
+  "tool": "Bash",
+  "command": "redacted-command-1",
+  "durationMs": 6805,
+  "status": "ok",
+  "callId": "toolu_00000025"
+}
+```
+
+**`--compact`** drops the command text, `truncated` and subagent
+descriptions. Paths, tool names, `agentType`, times, counts and cost stay. The
+same event in `activity-claude-code-compact.json`:
+
+```json
+{
+  "seq": 1,
+  "timestamp": "2026-01-01T00:00:19.563Z",
+  "kind": "command",
+  "tool": "Bash",
+  "durationMs": 6805,
+  "status": "ok",
+  "callId": "toolu_00000025"
+}
+```
+
+Without `--compact`, command text and subagent descriptions are printed, as
+`view` prints tool input.
+
+**Known limits.**
+
+- Codex commands come from the execution records and from shell tool calls
+  that have no record. A command run from a code-mode script is dispatched
+  with a new ID that no record of the script holds, so script call sites
+  (`recordedAs: "scriptCallSite"`) are used only in a rollout file without
+  records; in a file with records, a script command that is still running is
+  not shown until its record is written.
+- A script is read, never run; a command has text only when its `cmd` is one
+  plain string literal. Every `/` that can be a division or the start of a
+  regular expression is read both ways (up to 32 readings in all). A script
+  that needs more readings gives no call at all. When the readings do not all
+  find the same calls, only the commands that every reading finds at the same
+  place are kept, without text, and questions and patches of that script are
+  dropped: a call is missed rather than guessed.
+- Codex file edits come from `apply_patch` patches. Text that looks like a
+  patch is never printed as a command.
+- `cost` is `null` when a model has no price in c9watch. The tokens are still
+  reported.
+- `waitingSince` says what the record shows. A session that was closed while
+  it waited keeps it.
+- Codex subagents: only rollout files named for a day from the day before the
+  parent's first record to the day after its last are searched. Their events
+  have no description, end or status.
+- Claude Code: an interrupted turn is detected from a user line whose whole
+  text, with system tags such as `<system-reminder>` removed and trimmed, is
+  `[Request interrupted by user]` or `[Request interrupted by user for tool use]`
+  (not `isMeta`, not a compaction summary, and not right after a turn end with
+  nothing since). Only the first form is in a record we have (Claude Code
+  2.1.336). A prompt the user types that is exactly one of these forms cannot
+  be told from the marker: during a turn it ends the turn as aborted, and
+  right after a finished turn it is neither a prompt nor a turn end. Stop
+  hooks that keep a turn going are not handled.
+- Cursor, Pi and OpenCode have no timeline.
+
 ### `stop` — Stop a Session
 
 Stops a detected Claude Code session by PID. Sessions of other providers cannot be stopped.
@@ -266,6 +524,10 @@ emitted by `list` and `watch`: `claudeCode:<id>`, `codex:<id>`,
 This is the explicit form to use when the same raw ID exists
 under more than one provider.
 
+`activity` takes the same forms (`claudeCode:<id>`, `codex:<id>`, a bare ID or
+prefix) but resolves them on its own, without writing anything; see
+[`activity`](#activity--what-a-session-did).
+
 If the prefix is ambiguous (matches multiple sessions), an error is returned. Prefix resolution scans transcript filenames directly — no process detection needed. OpenCode ids come from the configured server instead.
 
 ## Provider coverage
@@ -276,6 +538,7 @@ If the prefix is ambiguous (matches multiple sessions), an error is returned. Pr
 | `view` | yes | yes | yes | yes | yes, when `C9WATCH_OPENCODE_URL` is set |
 | `history`, `search` | yes | yes | yes | yes | no |
 | `cost` | yes | yes | no | yes | no |
+| `activity` | yes | yes | no | no | no |
 | `tasks`, `stop`, `self` | yes | no | no | no | no |
 
 `NeedsAttention` is not reported for every provider: Cursor Agent, Pi and OpenCode sessions never show it, and for Codex an approval of an escalated command is a 35-second heuristic. See [accuracy-matrix.md](accuracy-matrix.md).
@@ -311,6 +574,11 @@ c9watch status | jq '.needsPermission'
 ### Find what a session is working on
 ```bash
 c9watch view 46fe --last 3
+```
+
+### See what a session changed and ran
+```bash
+c9watch activity codex:<session-id> --compact | jq '.summary'
 ```
 
 ### Search across all projects

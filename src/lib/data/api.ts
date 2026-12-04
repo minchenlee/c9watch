@@ -1,4 +1,4 @@
-import type { Session, Conversation, AwayActivity, AwayRequest, HistoryEntry, DeepSearchHit, CostData, ProjectMemory, SessionProvider, DetectionDiagnostics } from '../types';
+import type { Session, Conversation, AwayActivity, SessionActivity, AwayRequest, HistoryEntry, DeepSearchHit, CostData, ProjectMemory, SessionProvider, DetectionDiagnostics } from '../types';
 import { request, transport } from './client';
 import { CapabilityDisabledError } from '../ws';
 import { sessionKeyOf } from '../provider';
@@ -33,6 +33,12 @@ export async function getConversation(sessionId: string, provider?: SessionProvi
 }
 export async function getAwayActivity(requests: AwayRequest[]): Promise<Record<string, AwayActivity>> {
     return requests.length ? (await request('session.away', { requests })).activity : {};
+}
+/** Activity timeline of one session, or `null` where this data source has
+ * none (remote clients, most demo sessions). Rejects when the desktop cannot
+ * read the session's records. */
+export async function getSessionActivity(sessionId: string, provider: SessionProvider): Promise<SessionActivity | null> {
+    return (await request('session.activity', { sessionId, provider })) ?? null;
 }
 export async function stopSession(session: Session): Promise<void> {
     await request('session.stop', { sessionKey: sessionKeyOf(session), pid: session.pid });

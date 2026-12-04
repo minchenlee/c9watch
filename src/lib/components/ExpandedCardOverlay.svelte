@@ -42,6 +42,10 @@
 	import ConversationOverlay from './ConversationOverlay.svelte';
 	import MessageNavMap from './MessageNavMap.svelte';
 	import TodoPanel from './TodoPanel.svelte';
+	import ActivityPanel from './ActivityPanel.svelte';
+	import { MediaQuery } from 'svelte/reactivity';
+	import { activityRefreshFor, sessionActivity, setActivityRefresh, type SessionActivityState } from '$lib/stores/activity';
+	import { hasActivity, toolCallFacts, toolRowFacts } from '$lib/activity-utils';
 	import { createSlidingWindow } from '$lib/slidingWindow.svelte';
 	import { currentConversation, expandedSessionId, codexSubagentsByParent, codexVisibleParentByChild } from '$lib/stores/sessions';
 	import { visibleSubagentsBySession } from '$lib/stores/subagents';
@@ -68,6 +72,39 @@
 	}
 
 	let { session, conversation, loadError = null, conversationsOff = false, onretry, onclose, onstop, onopen }: Props = $props();
+
+	// Activity of this session: the side panel's summary, and the duration,
+	// failure and changed files of the conversation's tool rows. The side
+	// column is hidden below this width; then nothing is read.
+	const narrow = new MediaQuery('(max-width: 768px)', false);
+	let activityState = $state<SessionActivityState | null>(null);
+	$effect(() => {
+		if (narrow.current) {
+			activityState = null;
+			return;
+		}
+		return sessionActivity.subscribe((value) => (activityState = value));
+	});
+	// Fast refreshes while the tool rows (which carry the facts) are shown,
+	// slow ones while only the summary panel is open (or, for a working
+	// session, until it has events and a panel), none otherwise.
+	$effect(() => {
+		setActivityRefresh(
+			activityRefreshFor({
+				narrow: narrow.current,
+				showTools,
+				panelShown: activityShown,
+				panelCollapsed: activityCollapsed,
+				working: session.status === SessionStatus.Working
+			})
+		);
+		return () => setActivityRefresh('off');
+	});
+	// The store holds one session; never use another session's activity.
+	let activity = $derived(activityState?.sessionKey === sessionKeyOf(session) ? activityState.activity : null);
+	let callFacts = $derived(toolCallFacts(activity?.events));
+	let activityShown = $derived(hasActivity(activity));
+	let activityCollapsed = $state(false);
 
 	let messagesContainer = $state<HTMLDivElement>(undefined!);
 	let hasScrolledToBottom = $state(false);
@@ -543,7 +580,7 @@
 				{#each visibleMessages as message, i (sw.startIndex + i)}
 					{#if isMessageVisible(message, showTools, showThinking)}
 						<div data-msg-index={sw.startIndex + i} in:messageIn={{ index: Math.min(i, 15) }}>
-							<MessageBubble {message} />
+							<MessageBubble {message} toolFacts={toolRowFacts(message, callFacts, activity?.projectPath)} />
 						</div>
 					{/if}
 				{/each}
@@ -639,6 +676,14 @@
 					{/if}
 				</div>
 			{/if}
+
+			<!-- Activity timeline (only when the session has one) -->
+			<ActivityPanel
+				{activity}
+				collapsed={activityCollapsed}
+				onToggle={() => (activityCollapsed = !activityCollapsed)}
+				transitionIndex={2}
+			/>
 		</div>
 	{/snippet}
 

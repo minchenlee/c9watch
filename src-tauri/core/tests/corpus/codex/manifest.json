@@ -32,6 +32,80 @@
         "write_stdin": 3,
         "apply_patch": 1
       },
+      "activity": {
+        "basis": "Counted in the record with jq and grep, not taken from c9watch output. Read by session::codex_activity::tests::corpus_record_gives_the_expected_timeline.",
+        "prompts": 1,
+        "promptTimestamps": [
+          "2026-01-01T00:00:02.258Z"
+        ],
+        "commands": 17,
+        "commandTexts": [
+          "redacted-command-1",
+          "redacted-command-2",
+          "redacted-command-3",
+          "redacted-command-4",
+          "redacted-command-5",
+          "redacted-command-6",
+          "redacted-command-7",
+          "redacted-command-8",
+          "redacted-command-9",
+          "redacted-command-10",
+          "redacted-command-11",
+          "redacted-command-12",
+          "redacted-command-13",
+          "redacted-command-14",
+          "redacted-command-15",
+          "redacted-command-16",
+          "redacted-command-17"
+        ],
+        "commandRecords": 12,
+        "commandSource": "Execution records: the rollout has `event_msg` `item_completed` lines whose item is a `CommandExecution`, so each of those is one command (recordedAs `execution`) and the `tools.exec_command` call sites are not counted. `commandTexts` and `commandRecords` describe the call sites in the scripts; the printed commands have no text because the sanitized records keep only the item `type`.",
+        "commandExecutionRecords": 17,
+        "commandExecutionTimestamps": [
+          "2026-01-01T00:00:06.830Z",
+          "2026-01-01T00:00:06.855Z",
+          "2026-01-01T00:00:12.194Z",
+          "2026-01-01T00:00:17.533Z",
+          "2026-01-01T00:00:23.629Z",
+          "2026-01-01T00:00:23.639Z",
+          "2026-01-01T00:00:23.650Z",
+          "2026-01-01T00:00:23.654Z",
+          "2026-01-01T00:00:27.200Z",
+          "2026-01-01T00:00:36.899Z",
+          "2026-01-01T00:00:43.337Z",
+          "2026-01-01T00:00:53.214Z",
+          "2026-01-01T00:00:57.154Z",
+          "2026-01-01T00:01:12.508Z",
+          "2026-01-01T00:01:21.496Z",
+          "2026-01-01T00:01:41.014Z",
+          "2026-01-01T00:02:47.066Z"
+        ],
+        "commandExecutionItemFields": [
+          "type"
+        ],
+        "fileChangeRecords": 1,
+        "fileEdits": [
+          {
+            "op": "add",
+            "path": "src/file-1.md"
+          }
+        ],
+        "turnEnds": 1,
+        "turnDurationMs": 173739,
+        "subagents": 0,
+        "waits": 0,
+        "startedAt": "2026-01-01T00:00:00.000Z",
+        "endedAt": "2026-01-01T00:02:53.743Z",
+        "model": "gpt-6.2-sol",
+        "modelHasPrice": false,
+        "tokens": {
+          "inputTokens": 1195948,
+          "cachedInputTokens": 1085568,
+          "outputTokens": 6366,
+          "reasoningOutputTokens": 1474,
+          "totalTokens": 1202314
+        }
+      },
       "notes": [
         "Code mode: every tool call is an `exec` custom_tool_call whose input is a script. Each script is replaced by a skeleton that keeps the order of the `tools.*` calls.",
         "The last line is event_msg task_complete."
