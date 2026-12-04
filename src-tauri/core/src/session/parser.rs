@@ -85,6 +85,11 @@ pub struct SessionEntryBase {
     pub parent_uuid: Option<String>,
     pub is_sidechain: Option<bool>,
     pub slug: Option<String>,
+    /// `isApiErrorMessage`: Claude Code writes it on the assistant message
+    /// it shows when a request to the model fails (checked in the
+    /// Claude Code 2.1.336 binary; no record in the corpus has one).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_api_error_message: Option<bool>,
 }
 
 /// User message structure
@@ -1002,6 +1007,7 @@ mod tests {
             parent_uuid: None,
             is_sidechain: None,
             slug: None,
+            is_api_error_message: None,
         }
     }
 

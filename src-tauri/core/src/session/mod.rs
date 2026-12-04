@@ -2,6 +2,7 @@
 mod accuracy_matrix;
 pub mod activity;
 mod agent_liveness;
+pub mod alerts;
 mod cache;
 mod claude_activity;
 pub mod claude_files;

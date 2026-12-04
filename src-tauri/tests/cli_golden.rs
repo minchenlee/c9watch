@@ -223,6 +223,28 @@ fn list_status_and_wait_match_the_golden_output() {
     g.assert_no_engine();
 }
 
+/// An `--alert-*` flag out of its bounds is a usage error (contract v1):
+/// exit 2, the argument parser's text on stderr, nothing on stdout.
+#[test]
+fn watch_alert_flags_out_of_bounds_are_usage_errors() {
+    let tmp = tempfile::tempdir().unwrap();
+    for args in [
+        &["watch", "--alert-stalled", "0"][..],
+        &["watch", "--alert-waiting", "1441"],
+        &["watch", "--alert-cost", "0"],
+    ] {
+        let out = run_in_home(tmp.path(), args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert_eq!(out.stdout, b"", "{args:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains(args[1]), "{args:?}: {stderr}");
+        assert!(
+            serde_json::from_str::<Value>(&stderr).is_err(),
+            "not a JSON error"
+        );
+    }
+}
+
 #[test]
 fn watch_matches_the_golden_output() {
     let g = Golden::new();

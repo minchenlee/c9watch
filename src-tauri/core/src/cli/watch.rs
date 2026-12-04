@@ -177,6 +177,95 @@ pub fn event_json(
     line
 }
 
+/// `watch` flags that turn on the alert rules (`alert` lines). Every rule
+/// is off unless its flag is given. They do not read the app's settings.
+#[derive(clap::Args, Debug, Clone, Default)]
+pub struct AlertArgs {
+    /// Add an `alert` line when a Working session has written no new record
+    /// for this many minutes (1-180)
+    #[arg(long, value_name = "MINUTES", value_parser = parse_alert_stalled)]
+    pub alert_stalled: Option<u32>,
+
+    /// Add an `alert` line when a session has waited for you for this many
+    /// minutes (1-1440)
+    #[arg(long, value_name = "MINUTES", value_parser = parse_alert_waiting)]
+    pub alert_waiting: Option<u32>,
+
+    /// Add an `alert` line when a session's cost goes over this many US
+    /// dollars (0.01-10000; Claude Code, Codex and Pi). Reads the cost
+    /// records every 60 s, as `c9watch cost` does
+    #[arg(long, value_name = "USD", value_parser = parse_alert_cost)]
+    pub alert_cost: Option<f64>,
+
+    /// Add an `alert` line when a turn ends with an error (Claude Code, Pi)
+    #[arg(long)]
+    pub alert_error: bool,
+}
+
+/// `--alert-stalled`: whole minutes within the rule's bounds. Anything else
+/// is a usage error (exit 2, contract v1), reported by the argument parser.
+fn parse_alert_stalled(value: &str) -> Result<u32, String> {
+    parse_minutes(value, crate::session::alerts::STALLED_MINUTES)
+}
+
+/// `--alert-waiting`: as [`parse_alert_stalled`], with its own bounds.
+fn parse_alert_waiting(value: &str) -> Result<u32, String> {
+    parse_minutes(value, crate::session::alerts::WAITING_MINUTES)
+}
+
+fn parse_minutes(value: &str, range: std::ops::RangeInclusive<u32>) -> Result<u32, String> {
+    value
+        .trim()
+        .parse::<u32>()
+        .ok()
+        .filter(|minutes| range.contains(minutes))
+        .ok_or_else(|| {
+            format!(
+                "expected whole minutes from {} to {}",
+                range.start(),
+                range.end()
+            )
+        })
+}
+
+/// `--alert-cost`: US dollars within the rule's bounds.
+fn parse_alert_cost(value: &str) -> Result<f64, String> {
+    use crate::session::alerts::{COST_USD_MAX, COST_USD_MIN};
+    value
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|usd| usd.is_finite() && (COST_USD_MIN..=COST_USD_MAX).contains(usd))
+        .ok_or_else(|| format!("expected US dollars from {COST_USD_MIN} to {COST_USD_MAX}"))
+}
+
+impl AlertArgs {
+    /// The rules these flags turn on, checked against their bounds (the
+    /// flags' parsers already did; this keeps the two in step).
+    pub fn rules(&self) -> Result<crate::session::alerts::AlertRules, String> {
+        let defaults = crate::session::alerts::AlertRules::default();
+        let rules = crate::session::alerts::AlertRules {
+            stalled: self.alert_stalled.is_some(),
+            stalled_minutes: self.alert_stalled.unwrap_or(defaults.stalled_minutes),
+            waiting: self.alert_waiting.is_some(),
+            waiting_minutes: self.alert_waiting.unwrap_or(defaults.waiting_minutes),
+            cost: self.alert_cost.is_some(),
+            cost_usd: self.alert_cost.unwrap_or(defaults.cost_usd),
+            error: self.alert_error,
+        };
+        rules.validate()?;
+        Ok(rules)
+    }
+}
+
+/// The cost reader of `watch --alert-cost`: the user's home and the
+/// Claude Code cost cache that `c9watch cost` uses.
+pub fn alert_cost_reader() -> Result<crate::session::alerts::CostReader, String> {
+    let reader = crate::session::alerts::CostReader::for_user_home()?;
+    reader.set_wanted(true);
+    Ok(reader)
+}
+
 /// The condition `wait --until` waits for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum Until {
@@ -498,6 +587,74 @@ mod tests {
                 "timestamp": "t",
             })
         );
+    }
+
+    #[test]
+    fn alert_lines_use_the_event_schema_version() {
+        assert_eq!(crate::session::alerts::ALERT_EVENT_SCHEMA, EVENT_SCHEMA);
+    }
+
+    #[derive(clap::Parser)]
+    struct Flags {
+        #[command(flatten)]
+        alerts: AlertArgs,
+    }
+
+    fn rules_from(args: &[&str]) -> Result<crate::session::alerts::AlertRules, String> {
+        use clap::Parser;
+        let mut argv = vec!["watch"];
+        argv.extend_from_slice(args);
+        Flags::try_parse_from(argv)
+            .map_err(|e| e.to_string())?
+            .alerts
+            .rules()
+    }
+
+    #[test]
+    fn no_alert_flag_means_every_rule_off() {
+        let rules = rules_from(&[]).unwrap();
+        assert!(!rules.any());
+        assert_eq!(rules, crate::session::alerts::AlertRules::default());
+    }
+
+    #[test]
+    fn alert_flags_turn_on_their_rules_with_checked_thresholds() {
+        let rules = rules_from(&[
+            "--alert-stalled",
+            "20",
+            "--alert-waiting",
+            "45",
+            "--alert-cost",
+            "2.5",
+            "--alert-error",
+        ])
+        .unwrap();
+        assert!(rules.stalled && rules.waiting && rules.cost && rules.error);
+        assert_eq!(
+            (rules.stalled_minutes, rules.waiting_minutes, rules.cost_usd),
+            (20, 45, 2.5)
+        );
+        let only_error = rules_from(&["--alert-error"]).unwrap();
+        assert!(only_error.error && !only_error.stalled && !only_error.cost);
+        for bad in [
+            &["--alert-stalled", "0"][..],
+            &["--alert-stalled", "181"],
+            &["--alert-stalled", "1.5"],
+            &["--alert-waiting", "1441"],
+            &["--alert-cost", "0"],
+            &["--alert-cost", "NaN"],
+            &["--alert-cost", "inf"],
+            &["--alert-waiting", "-5"],
+        ] {
+            assert!(rules_from(bad).is_err(), "{bad:?}");
+            // A usage error from the argument parser: exit 2 (contract v1).
+            let mut argv = vec!["watch"];
+            argv.extend_from_slice(bad);
+            let Err(err) = <Flags as clap::Parser>::try_parse_from(argv) else {
+                panic!("the parser accepted {bad:?}");
+            };
+            assert_eq!(err.exit_code(), 2, "{bad:?}");
+        }
     }
 
     #[test]
