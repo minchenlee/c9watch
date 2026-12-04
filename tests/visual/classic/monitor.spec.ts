@@ -159,19 +159,42 @@ test.describe('expanded card overlay', () => {
 		await card(page, 'OAuth2 login with Google and GitHub').click();
 		await settle(page);
 		const panel = page.locator('.activity-side-panel');
-		await expect(panel).toContainText('2 files changed · 2 commands · 1 subagent · waited 1m 30s · $0.03');
-		await panel.getByRole('button', { name: /Activity/ }).click();
+		const header = panel.getByRole('button', { name: /Activity/ });
+		// Closed (the default): the header alone, counting the listed events.
+		await expect(header).toHaveAttribute('aria-expanded', 'false');
+		await expect(header).toContainText('11');
+		await expect(panel).not.toContainText('files changed');
+		await expect(panel.getByRole('region')).toHaveCount(0);
+		await header.click();
 		await settle(page);
-		await expect(page.getByRole('list', { name: 'Activity timeline' }).getByRole('listitem')).toHaveCount(13);
+		await expect(panel).toContainText('2 files changed · 2 commands · 1 subagent · waited 1m 30s · $0.03');
+		await expect(panel).not.toContainText('Waiting for you');
+		const region = page.getByRole('region', { name: 'Activity timeline' });
+		await expect(region).toHaveAttribute('tabindex', '0');
+		await expect(region.getByRole('listitem')).toHaveCount(13);
+		await expect(region.locator('time').first()).toHaveText(/^\d\d:\d\d\s[AP]M$/);
 		await expectNoUnhandledCommands(page);
-		// The baseline can only come from macOS CI. Until it is committed, a
-		// comparing run stops here (Playwright fails a test whose snapshot is
-		// missing); a run with --update-snapshots=all writes the snapshot.
+		// The baseline comes from macOS CI only (the "Visual baseline" workflow).
+		// Until the PNG is committed, a comparing run checks the content above
+		// and skips the screenshot, visibly; a run that may write snapshots
+		// (--update-snapshots=missing, changed or all) writes it.
 		const hasBaseline = existsSync(testInfo.snapshotPath('overlay-activity.png'));
-		if (!hasBaseline && testInfo.config.updateSnapshots !== 'all') {
-			testInfo.annotations.push({ type: 'no baseline', description: 'overlay-activity.png is not compared yet' });
-			return;
+		const canWrite = ['missing', 'changed', 'all'].includes(testInfo.config.updateSnapshots);
+		if (!hasBaseline && !canWrite) {
+			const note = 'overlay-activity.png has no committed baseline, so its screenshot is not compared yet. Make it with the "Visual baseline" workflow (tests/visual/README.md).';
+			if (process.env.CI) console.log(`::warning title=Visual baseline missing::${note}`);
+			test.skip(true, note);
 		}
 		await snap(page, 'overlay-activity');
+	});
+
+	test('activity timeline is not read in the narrow layout', async ({ page }) => {
+		await openClassic(page, { activity: true });
+		await page.setViewportSize({ width: 600, height: 700 });
+		await card(page, 'OAuth2 login with Google and GitHub').click();
+		await settle(page);
+		const reads = await page.evaluate(() => window.__C9_VISUAL_CALLS__?.get_session_activity ?? 0);
+		expect(reads, 'no transcript read for a panel nobody can see').toBe(0);
+		await expectNoUnhandledCommands(page);
 	});
 });

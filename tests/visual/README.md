@@ -44,12 +44,28 @@ The owner still needs to eyeball the supplied images and the real WKWebView app.
 ### A test whose baseline is not committed yet
 
 `monitor.spec.ts` › `activity timeline` (the expanded card with the activity
-panel open, `overlay-activity.png`) has no baseline yet. Playwright fails a
-test whose snapshot is missing, so this test checks the panel's content and
-stops before the screenshot while the PNG is absent. To add the baseline: run
-`npm run test:visual:update` on the `macos-15` runner (`--update-snapshots=all`
-writes it), let the owner check the image, and commit it. From then on the
-test compares it like every other screen.
+panel open, `overlay-activity.png`) has no committed baseline yet.
+
+- A comparing run (`npm run test:visual`, the `visual-classic` job) checks the
+  panel's content, then skips the screenshot. The list reporter shows the test
+  as skipped with the reason, and on CI the log has a `::warning::` line. The
+  job stays green.
+- A run that may write snapshots (`--update-snapshots=missing`, `changed` or
+  `all`) writes the PNG.
+- Once the PNG is committed, every run compares it like every other screen.
+
+To add the baseline:
+
+1. Run the workflow **Visual baseline** (`.github/workflows/visual-baseline.yml`,
+   Actions → Visual baseline → Run workflow, or
+   `gh workflow run visual-baseline.yml --ref <branch>`) on the branch that
+   holds the test. GitHub offers a manual workflow only once its file is on
+   the default branch; until then, run it after this file reaches `main`. It runs on the
+   `visual-classic` runner image with `--update-snapshots=missing`: it writes
+   only the missing PNGs, compares the committed ones, commits nothing, and
+   uploads the new PNGs as the artifact `classic-new-baselines`.
+2. Download that artifact and look at each image.
+3. Commit the approved PNGs to `classic/__screenshots__/` in a PR.
 
 ## Make the job blocking
 

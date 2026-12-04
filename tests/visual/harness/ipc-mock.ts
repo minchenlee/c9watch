@@ -28,6 +28,8 @@ declare global {
 		__C9_VISUAL__?: VisualOptions;
 		/** Commands the harness has no fixture for. The tests assert it stays empty. */
 		__C9_VISUAL_UNHANDLED__?: string[];
+		/** How often the app called each command. */
+		__C9_VISUAL_CALLS__?: Record<string, number>;
 	}
 }
 
@@ -42,6 +44,8 @@ const live = options.sessions === 'empty' ? [] : fx.sessions.map((session) =>
 );
 const unhandled: string[] = [];
 window.__C9_VISUAL_UNHANDLED__ = unhandled;
+const calls: Record<string, number> = {};
+window.__C9_VISUAL_CALLS__ = calls;
 
 type Args = Record<string, unknown> | undefined;
 
@@ -120,4 +124,7 @@ function handle(cmd: string, args: Args): unknown {
 }
 
 mockWindows(options.window ?? 'main');
-mockIPC((cmd, args) => handle(cmd, args as Args), { shouldMockEvents: true });
+mockIPC((cmd, args) => {
+	calls[cmd] = (calls[cmd] ?? 0) + 1;
+	return handle(cmd, args as Args);
+}, { shouldMockEvents: true });
