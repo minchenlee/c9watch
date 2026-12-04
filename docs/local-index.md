@@ -95,13 +95,18 @@ generated (its rename command without a name) and for the start of your
 first prompt (forking a session without a name), and the record does not
 say which. The import does not read it. c9watch's own fallback file
 `~/.claude/session-monitor-titles.json` is not read by the import. A title
-an earlier build stored is not shown, and the next import that writes the
-session's row erases it.
+an earlier build stored is never shown. The first time c9watch opens the
+index for writing (the next import, `index update`, or a Settings change),
+it sets every stored title to empty, the rows of deleted transcripts
+included. The text itself leaves the files once the last connection to
+the index has closed, which copies the changed pages into the database
+file and removes the `-wal` file (SQLite overwrites the old bytes).
 
 A History row whose transcript was deleted therefore shows no title: the
 row shows "Prompt not kept" in place of the prompt, with its project and
 time, and its detail view is headed with the project name. In `cost` its
-`sessionName` is empty.
+`sessionName` is empty (the app's Cost tab then shows the start of the
+session id).
 
 The code enforces this at the write API: its inputs have no field for any
 of the above, and a title is accepted only from a source the title policy
@@ -137,7 +142,8 @@ An import:
 1. Reads the sessions History and Cost show today (Claude Code, Codex,
    Cursor, Pi) with the same loaders, and writes their metadata and cost
    rows. OpenCode has no History or Cost in c9watch and is not indexed.
-   Times read from the records are capped at the current time. A Claude
+   Times read from the records are capped at the current time when the
+   clock is trusted (see step 3), and left as they are otherwise. A Claude
    Code session that only the cost cache still knows (its transcript was
    deleted before an import saw it) is recorded with the path its
    transcript had, `~/.claude/projects/<encoded project>/<id>.jsonl`.
@@ -146,11 +152,18 @@ An import:
    present again when it is back. A transcript that is a symbolic link
    counts as gone when the file it points to is gone. If a harness folder
    exists but cannot be read, none of its sessions is marked gone.
-3. Removes sessions older than the retention (see below), unless the clock
-   looks wrong: when the current time is earlier than the previous import,
-   or more than 30 days after it, the import skips this step (and reports
-   `pruneSkipped: true`). It still records its time, so after a machine
-   was off for months the next import prunes as usual.
+3. Removes sessions older than the retention (see below), but only by a
+   clock it trusts. The index keeps a trusted time apart from the time of
+   the last import. An import whose clock is not earlier than the trusted
+   time and at most 30 days after it prunes and moves the trusted time to
+   now. Any other import (the clock jumped ahead, was reset to the past,
+   or the machine was off for over 30 days) removes nothing, reports
+   `pruneSkipped: true`, and does not date anything back to its clock.
+   When the clock stays in its new place for 7 days of imports, it
+   becomes the trusted time, and the import after that prunes as usual.
+   A clock that goes back and forth never prunes by its wrong side. An
+   index from an earlier build, which has no trusted time yet, also waits
+   those 7 days.
 4. Reads the activity summary of each Claude Code and Codex session whose
    transcript changed since it was last read, oldest first. A transcript
    modified in the last 10 minutes is left for a later pass, so a session
@@ -161,7 +174,11 @@ Besides the index, an import writes the files that History and Cost already
 write when they load: the Claude Code cost cache (`~/.claude/cost-cache.json`)
 when a transcript changed, and the Codex archive cache
 (`~/.codex/c9watch-archive-cache.json`) when a rollout changed. It adds no
-new content to them.
+new content to them. The cost cache is written to a temporary file next to
+it and renamed into place, so no reader sees half a file. The cache keeps
+its file mode (a new one is readable by you only), a symbolic link at that
+path stays a link and its target is replaced, and temporary files a crash
+left behind are removed by the next write once they are an hour old.
 
 ## How History, Cost and Activity use it
 
@@ -174,11 +191,16 @@ three hold:
 - its transcript file does not exist now (a symbolic link whose target is
   gone counts as not existing, as it does for the import).
 
-Cost has one more rule, per day: a session that still has live cost
-records also gets its stored days whose date none of its live records has
-(for example the days of one deleted rollout of a Codex thread). A date
-that the live data has is taken from the live data only, so no day is
-counted twice.
+Cost has more rules, per day, for a session that still has live cost
+records. It also gets its stored days whose date none of its live records
+has (for example the days of one deleted rollout of a Codex thread). A
+date both have is taken whole from the side with more tokens: the live
+records, unless the stored day is larger (part of that day was in a file
+since deleted). The two sides are never mixed, so no day is counted twice.
+This relies on the live data and the index putting a usage on the same
+date: every loader dates a record by the UTC date of its timestamp, and a
+test pins that. If a loader ever dated records differently, a session
+could get its old stored days beside the same usage under new dates.
 
 Such a row carries `sourceGone: true` (the JSON field is left out
 otherwise). In the app, History shows it with a "Transcript removed" badge;
@@ -236,8 +258,9 @@ activity (else their start, else when they were first indexed). Change it
 in Settings › Integration › History index: 90 days, 1 year, 2 years or
 Forever. Forever never removes anything. The CLI has no retention command.
 
-Every import prunes: it deletes the sessions (and their cost rows) whose
-last activity is older than the retention. Changing the retention in
+Every import whose clock is trusted (see [When it is filled](#when-it-is-filled))
+prunes: it deletes the sessions (and their cost rows) whose last activity
+is older than the retention. Changing the retention in
 Settings prunes at once, so when the new setting would remove sessions
 now, Settings first asks "Remove {n} sessions older than {period}?", adds
 "{m} of them have no transcript and cannot be restored." when some of them
@@ -245,8 +268,8 @@ are gone, and changes nothing until you choose Remove. A change that
 removes nothing (a longer retention, or no session that old) is saved
 without asking. Pruning goes by age only: a session whose
 transcript still exists is removed from the index all the same (it is
-still shown from the transcript), and an import does not add sessions that
-are already older than the retention.
+still shown from the transcript), and an import with a trusted clock does
+not add sessions that are already older than the retention.
 
 ## Clearing
 
@@ -263,7 +286,11 @@ are already older than the retention.
 
 Clearing deletes every session and cost row and keeps the retention
 setting. Deleted rows are overwritten (SQLite `secure_delete`), and the
-file is compacted afterwards. Clearing does not touch the harness folders,
+file is compacted afterwards, when no other connection has the index open
+(another c9watch process reading or importing). While one has, earlier
+copies of the rows stay in the `-wal` file and in unused pages until a
+later checkpoint, which any later write or a second clear runs once the
+other connection has closed. Clearing does not touch the harness folders,
 the transcripts, or the caches c9watch keeps there
 (`~/.claude/cost-cache.json`, `~/.codex/c9watch-archive-cache.json`). The
 next import adds back every session whose transcript still exists.

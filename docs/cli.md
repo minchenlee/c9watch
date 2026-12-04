@@ -259,7 +259,7 @@ It prints counts only:
 | `activityPending` | Always `false` here (no time limit) |
 | `markedGone`, `markedPresent` | Sessions whose transcript was found gone, or back |
 | `pruned` | Sessions removed for being older than the retention |
-| `pruneSkipped` | `true` when this run did not prune because the clock is earlier than the previous run, or more than 30 days after it; the next run prunes |
+| `pruneSkipped` | `true` when this run did not prune because its clock is not trusted: earlier than the index's trusted time or more than 30 days after it. A clock that stays in its new place for 7 days of runs becomes trusted, and the run after that prunes. See [local index](local-index.md#when-it-is-filled) |
 | `skippedRetention` | Sessions not added because they are already older than the retention |
 
 A second run over unchanged files prints zeros except `sessionsSeen`.

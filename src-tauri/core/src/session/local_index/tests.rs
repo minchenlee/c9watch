@@ -747,6 +747,137 @@ fn count_prunable_agrees_with_prune() {
     }
 }
 
+/// Sessions aged 0..`n` days at `now`, every other one gone.
+fn aged_sessions(index: &mut LocalIndex, prefix: &str, now: i64, ages: &[i64]) {
+    for (i, age) in ages.iter().enumerate() {
+        let name = format!("{prefix}{i}");
+        index
+            .upsert_session(&meta(&name, now - age * DAY), 1)
+            .unwrap();
+        if i % 2 == 0 {
+            index
+                .mark_source_gone(&id(SessionProvider::ClaudeCode, &name), 2)
+                .unwrap();
+        }
+    }
+}
+
+/// Review item 2: the confirmed retention change prunes only what the
+/// user saw; rows added between the preview and the change refuse it.
+#[test]
+fn prune_expecting_removes_no_more_than_was_confirmed() {
+    let now = 1_000 * DAY;
+    let dir = temp();
+    let path = index_in(dir.path());
+    let mut index = LocalIndex::open(&path).unwrap();
+    aged_sessions(&mut index, "a", now, &[1, 20, 40, 50]);
+    let (sessions, gone) = index.count_prunable(now, Some(30)).unwrap();
+    assert_eq!((sessions, gone), (2, 1));
+
+    // An import (another handle) adds an old gone session in between.
+    let mut other = LocalIndex::open(&path).unwrap();
+    aged_sessions(&mut other, "b", now, &[60]);
+    drop(other);
+    let outcome = index
+        .prune_expecting(now, Some(30), sessions, gone)
+        .unwrap();
+    assert_eq!(
+        outcome,
+        PruneOutcome {
+            applied: false,
+            sessions: 3,
+            gone_sessions: 2
+        }
+    );
+    // Nothing changed, the retention neither.
+    assert_eq!(index.stats().unwrap().sessions, 5);
+    assert_eq!(
+        index.retention_days().unwrap(),
+        Some(DEFAULT_RETENTION_DAYS)
+    );
+    assert_eq!(index.last_prune_ms().unwrap(), None);
+
+    // Confirmed again with the new counts: applied.
+    let outcome = index.prune_expecting(now, Some(30), 3, 2).unwrap();
+    assert_eq!(
+        outcome,
+        PruneOutcome {
+            applied: true,
+            sessions: 3,
+            gone_sessions: 2
+        }
+    );
+    assert_eq!(index.stats().unwrap().sessions, 2);
+    assert_eq!(index.retention_days().unwrap(), Some(30));
+    assert_eq!(index.last_prune_ms().unwrap(), Some(now));
+}
+
+#[test]
+fn prune_expecting_with_fewer_rows_or_forever_applies() {
+    let now = 1_000 * DAY;
+    let dir = temp();
+    let mut index = LocalIndex::open(&index_in(dir.path())).unwrap();
+    aged_sessions(&mut index, "a", now, &[1, 40, 50]);
+    // Fewer than confirmed (a row was pruned meanwhile): still applied.
+    let outcome = index.prune_expecting(now, Some(30), 5, 5).unwrap();
+    assert!(outcome.applied);
+    assert_eq!((outcome.sessions, outcome.gone_sessions), (2, 1));
+    assert_eq!(index.stats().unwrap().sessions, 1);
+    // Forever removes nothing and stores the setting.
+    let outcome = index.prune_expecting(now, None, 0, 0).unwrap();
+    assert_eq!((outcome.applied, outcome.sessions), (true, 0));
+    assert_eq!(index.retention_days().unwrap(), None);
+    // Gone count above the confirmed one: refused even if the total is not.
+    aged_sessions(&mut index, "g", now, &[90]);
+    let outcome = index.prune_expecting(now, Some(30), 1, 0).unwrap();
+    assert!(!outcome.applied);
+    assert_eq!(index.stats().unwrap().sessions, 2);
+    assert!(matches!(
+        index.prune_expecting(now, Some(0), 9, 9),
+        Err(IndexError::InvalidRetention(0))
+    ));
+}
+
+/// Review item 3: a title an earlier build stored on a GONE row (never
+/// upserted again) is erased at the next writable open.
+#[test]
+fn a_title_left_on_a_gone_row_is_erased_at_the_next_open() {
+    const OLD_TITLE: &str = "OLD-GONE-TITLE-a41c";
+    let dir = temp();
+    let path = index_in(dir.path());
+    drop(LocalIndex::open(&path).unwrap());
+    raw(&path)
+        .execute(
+            &format!(
+                "INSERT INTO sessions (provider, session_id, project, title, title_source, \
+                 first_indexed_ms, updated_ms, source_path, source_gone_ms) \
+                 VALUES ('claudeCode', 'g', '/work/gone', '{OLD_TITLE}', 'custom', 1, 1, \
+                 '/nonexistent/g.jsonl', 5)"
+            ),
+            [],
+        )
+        .unwrap();
+    assert!(contains(&db_bytes(&path), OLD_TITLE), "the test planted it");
+    // A read-only open changes nothing.
+    drop(LocalIndex::open_read_only(&path).unwrap());
+    let index = LocalIndex::open(&path).unwrap();
+    let stored: (Option<String>, Option<String>) = raw(&path)
+        .query_row(
+            "SELECT title, title_source FROM sessions WHERE session_id = 'g'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(stored, (None, None));
+    drop(index);
+    let bytes = db_bytes(&path);
+    assert!(
+        !contains(&bytes, OLD_TITLE),
+        "the old title is still on disk"
+    );
+    assert!(contains(&bytes, "/work/gone"), "positive control");
+}
+
 #[test]
 fn count_prunable_on_a_read_only_handle_and_an_empty_file() {
     let dir = temp();

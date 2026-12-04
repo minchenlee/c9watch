@@ -117,6 +117,15 @@ pub fn merge_history(
 /// - a session with no live record gets all its stored days when it is
 ///   gone and its source is missing (the rule of [`merge_history`]).
 ///
+/// Known limit (not handled): the first rule assumes the live loaders and
+/// the stored rows put a usage on the same date. Today every loader dates
+/// a record by the UTC `YYYY-MM-DD` prefix of its timestamp, and the store
+/// keeps those dates. If a loader ever buckets differently (a local-time
+/// day, say), a fully live session would get its old stored days added
+/// beside the same usage under its new dates, counted twice. The test
+/// `every_loader_dates_records_by_the_utc_prefix_of_the_timestamp` pins the
+/// assumption and points here.
+///
 /// `index_path: None` returns `records` unchanged.
 pub fn merge_cost_records(
     mut records: Vec<SessionCostRecord>,

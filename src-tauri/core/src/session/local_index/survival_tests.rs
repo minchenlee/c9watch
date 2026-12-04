@@ -136,6 +136,25 @@ impl Fixture {
         .unwrap()
     }
 
+    /// Passes at most 30 days apart from the trusted clock up to `to`, as a
+    /// machine running the app would make: a single jump of months is not
+    /// a plausible clock and would not prune (see `clock`). The report of
+    /// the pass at `to`.
+    fn import_stepping(&self, to: i64) -> ImportReport {
+        loop {
+            let anchor = LocalIndex::open_read_only(&self.index_path)
+                .unwrap()
+                .clock_anchor_ms()
+                .unwrap()
+                .unwrap();
+            let step = anchor + super::clock::CLOCK_STEP_MS;
+            if step >= to {
+                return self.import(to);
+            }
+            self.import(step);
+        }
+    }
+
     /// What History, Cost and Activity show now, through the public read
     /// functions (each opens the index itself, read only).
     fn read(&self) -> Surfaces {
@@ -598,7 +617,7 @@ fn a_gone_session_is_pruned_only_after_the_retention() {
     let nowhere = vec![(0, false, false); 2];
 
     // Exactly at the retention: kept.
-    let at_limit = fx.import(oldest + 365 * DAY);
+    let at_limit = fx.import_stepping(oldest + 365 * DAY);
     assert_eq!(at_limit.pruned, 0, "{at_limit:?}");
     assert_eq!(shown(&fx), everywhere);
 
@@ -607,7 +626,7 @@ fn a_gone_session_is_pruned_only_after_the_retention() {
         .unwrap()
         .set_retention_days(None)
         .unwrap();
-    assert_eq!(fx.import(newest + 365 * DAY + 1).pruned, 0);
+    assert_eq!(fx.import_stepping(newest + 365 * DAY + 1).pruned, 0);
     assert_eq!(shown(&fx), everywhere);
 
     // Back to 365 days, one millisecond past both: pruned everywhere.

@@ -87,7 +87,7 @@ pub struct ImportReport {
     /// within the quiet window.
     pub activity_deferred: u64,
     /// True when pruning was skipped because the clock is not plausible
-    /// against the previous import (see [`prune_clock_is_plausible`]).
+    /// against the trusted clock of the index (see [`super::clock`]).
     pub prune_skipped: bool,
 }
 
@@ -110,7 +110,7 @@ impl ImportReport {
 /// The metadata pass: session metadata and per-day cost rows for every
 /// session the harness folders under `home` still hold, gone marks for
 /// indexed sessions whose source file no longer exists, then retention
-/// pruning (skipped when [`prune_clock_is_plausible`] says no).
+/// pruning (skipped when the clock is not plausible, see [`super::clock`]).
 ///
 /// What it costs: the loaders History and Cost already run, no more. The
 /// cost loader parses the Claude Code transcripts that changed since its
@@ -121,9 +121,12 @@ impl ImportReport {
 /// stores none (when it does, a transcript is read for its `custom-title`
 /// only when it changed since the stored size and mtime).
 ///
-/// Times taken from records (`started`, `last activity`) are clamped to
-/// `now_ms`, so one future timestamp in a record cannot keep a row from
-/// ever being pruned.
+/// On a pass whose clock is plausible, times taken from records
+/// (`started`, `last activity`) later than `now_ms` are clamped to it, so
+/// one future timestamp in a record cannot keep a row from ever being
+/// pruned. On any other pass nothing is clamped, sessions are not skipped
+/// for their age, and rows are written with the later of `now_ms` and the
+/// trusted clock: a clock reset to the past must not date anything back.
 ///
 /// Providers: Claude Code (History and Cost), Codex (History and Cost),
 /// Cursor (History; it has no cost data), Pi (History and Cost). OpenCode
@@ -138,7 +141,15 @@ pub fn import_metadata(
     now_ms: i64,
 ) -> Result<ImportReport, IndexError> {
     let mut report = ImportReport::default();
-    let previous_import_ms = index.last_import_ms()?;
+    let clock = index.advance_prune_clock(now_ms)?;
+    // The time rows are written with (first-indexed time, gone time).
+    let write_ms = if clock.plausible {
+        now_ms
+    } else {
+        clock
+            .previous_anchor
+            .map_or(now_ms, |anchor| anchor.max(now_ms))
+    };
     let stored: HashMap<SessionIdentity, IndexedSession> = index
         .list_sessions()?
         .into_iter()
@@ -147,10 +158,16 @@ pub fn import_metadata(
     let found = collect_sessions(home, cost_cache_path, &stored);
     report.sessions_seen = found.len() as u64;
 
-    let cutoff = index.retention_cutoff_ms(now_ms)?;
+    let cutoff = if clock.plausible {
+        index.retention_cutoff_ms(now_ms)?
+    } else {
+        None
+    };
     for mut session in found.into_values() {
-        session.meta.started_ms = session.meta.started_ms.map(|ms| ms.min(now_ms));
-        session.meta.last_activity_ms = session.meta.last_activity_ms.map(|ms| ms.min(now_ms));
+        if clock.plausible {
+            session.meta.started_ms = session.meta.started_ms.map(|ms| ms.min(now_ms));
+            session.meta.last_activity_ms = session.meta.last_activity_ms.map(|ms| ms.min(now_ms));
+        }
         if cutoff.is_some_and(|cutoff| session.age_ms().is_some_and(|age| age < cutoff)) {
             report.skipped_retention += 1;
             continue;
@@ -163,44 +180,26 @@ pub fn import_metadata(
         {
             session.meta.source = None;
         }
-        if index.upsert_session(&session.meta, now_ms)? {
+        if index.upsert_session(&session.meta, write_ms)? {
             report.sessions_changed += 1;
         }
         let days = sorted_days(session.cost_days);
-        if index.merge_cost_days(&session.meta.identity, &days, now_ms)? {
+        if index.merge_cost_days(&session.meta.identity, &days, write_ms)? {
             report.cost_sessions_changed += 1;
         }
     }
 
-    sweep_sources(home, index, now_ms, &mut report, &|provider| {
+    sweep_sources(home, index, write_ms, &mut report, &|provider| {
         provider_root_listable(home, provider)
     })?;
-    if prune_clock_is_plausible(previous_import_ms, now_ms) {
+    if clock.plausible {
         report.pruned = index.prune(now_ms)? as u64;
     } else {
         report.prune_skipped = true;
     }
+    // For display only: nothing decides on it.
     index.set_last_import_ms(now_ms)?;
     Ok(report)
-}
-
-/// The largest step forward of the clock between two imports at which a
-/// pass still prunes.
-pub const PRUNE_CLOCK_JUMP_MS: i64 = 30 * 24 * 60 * 60 * 1000;
-
-/// Whether `now_ms` is a clock this pass may prune by.
-///
-/// Pruning deletes rows that may be the only copy left (their source is
-/// gone), so a wrong clock must not do it: a clock far in the future would
-/// put every row past the retention. When an earlier import is recorded,
-/// a pass prunes only if `now_ms` is not before it and at most
-/// [`PRUNE_CLOCK_JUMP_MS`] after it. The pass records its time anyway, so a
-/// machine that was simply off for months skips pruning once and prunes on
-/// the following pass, and a clock that jumped and came back is skipped on
-/// both passes. The first import (nothing recorded) prunes.
-pub fn prune_clock_is_plausible(previous_import_ms: Option<i64>, now_ms: i64) -> bool {
-    previous_import_ms
-        .is_none_or(|previous| now_ms >= previous && now_ms - previous <= PRUNE_CLOCK_JUMP_MS)
 }
 
 /// One session found under `home`, ready to write.

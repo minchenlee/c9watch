@@ -6,6 +6,7 @@ use crate::session::activity::test_support::corpus_session_id;
 use crate::session::corpus_support;
 use crate::session::cost::SessionCostRecord;
 use crate::session::local_index::{index_path_in, read, IndexedActivity};
+use std::collections::BTreeSet;
 use std::fs;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -554,6 +555,47 @@ fn live_records_of(fx: &Fixture, identity: &SessionIdentity) -> Vec<SessionCostR
         .collect()
 }
 
+/// Review item 5: pins the date bucketing the cost read merge relies on
+/// (see the known limit in `read::merge_cost_records`). If this fails, a
+/// loader now dates records differently from the stored rows, and a fully
+/// live session can be counted twice: fix that merge before this test.
+#[test]
+fn every_loader_dates_records_by_the_utc_prefix_of_the_timestamp() {
+    let fx = Fixture::new();
+    let records = crate::session::cost::session_records_in(&fx.home, &fx.cost_cache).unwrap();
+    let providers: BTreeSet<&str> = records.iter().map(|r| r.provider.as_str()).collect();
+    assert_eq!(
+        providers,
+        BTreeSet::from(["claudeCode", "codex", "pi"]),
+        "every provider with cost data is covered"
+    );
+    for record in &records {
+        assert!(
+            record.timestamp.ends_with('Z') || record.timestamp.ends_with("+00:00"),
+            "not a UTC timestamp: {record:?}"
+        );
+        assert_eq!(
+            record.timestamp.get(..10),
+            Some(record.date.as_str()),
+            "{record:?}"
+        );
+    }
+    // The import stores the same dates.
+    let mut index = fx.open();
+    fx.import(&mut index, NOW);
+    for identity in [claude(), codex(), pi()] {
+        let live: BTreeSet<String> = live_records_of(&fx, &identity)
+            .into_iter()
+            .map(|r| r.date)
+            .collect();
+        let stored: BTreeSet<String> = stored_days(&index, &identity)
+            .into_iter()
+            .map(|d| d.date)
+            .collect();
+        assert_eq!(live, stored, "{identity:?}");
+    }
+}
+
 fn dates(days: &[CostDayInput]) -> Vec<&str> {
     days.iter().map(|day| day.date.as_str()).collect()
 }
@@ -713,70 +755,184 @@ fn a_deleted_rollout_sharing_a_date_keeps_the_full_day() {
     assert!(merged.iter().all(|r| r.source_gone));
 }
 
-/// Review item 2: a clock far in the future (and back) prunes nothing;
-/// a pass with a plausible clock afterwards prunes as usual.
-#[test]
-fn a_wrong_clock_does_not_prune_and_a_good_one_prunes_again() {
-    let fx = Fixture::new();
+const HOUR: i64 = 60 * 60 * 1000;
+
+/// Imports `fx` at `NOW`, then deletes the Claude Code and Codex sources
+/// and imports again: four rows, two of them gone (the only copy left).
+fn imported_then_deleted(fx: &Fixture) -> LocalIndex {
     let mut index = fx.open();
-    fx.import(&mut index, NOW);
+    let first = fx.import(&mut index, NOW);
+    assert!(!first.prune_skipped, "the first pass sets the anchor");
+    assert_eq!(index.clock_anchor_ms().unwrap(), Some(NOW));
     fs::remove_dir_all(fx.home.join(".claude/projects")).unwrap();
     fs::remove_dir_all(fx.home.join(".codex/sessions")).unwrap();
     let report = fx.import(&mut index, NOW);
     assert_eq!(report.marked_gone, 2, "{report:?}");
-    assert!(!report.prune_skipped);
+    index
+}
 
-    let future = NOW + 14 * 365 * DAY;
-    let report = fx.import(&mut index, future);
-    assert!(report.prune_skipped, "{report:?}");
-    assert_eq!(report.pruned, 0);
-    assert_eq!(index.list_sessions().unwrap().len(), 4);
-    assert_eq!(index.last_import_ms().unwrap(), Some(future));
+fn counts(index: &LocalIndex) -> (usize, usize) {
+    (
+        index.list_sessions().unwrap().len(),
+        index.list_gone_sessions().unwrap().len(),
+    )
+}
 
-    // Back to the right time: earlier than the last import, skipped again.
-    let report = fx.import(&mut index, NOW + DAY);
-    assert!(report.prune_skipped, "{report:?}");
-    assert_eq!(index.list_sessions().unwrap().len(), 4);
-    assert_eq!(index.list_gone_sessions().unwrap().len(), 2);
-
-    // Then prunes normally: nothing is past the retention yet.
-    let report = fx.import(&mut index, NOW + 2 * DAY);
-    assert!(!report.prune_skipped, "{report:?}");
-    assert_eq!(index.list_sessions().unwrap().len(), 4);
-    assert_eq!(index.last_prune_ms().unwrap(), Some(NOW + 2 * DAY));
+/// Verifier probe `probe_clock_two_wrong_passes`: the clock jumps two years
+/// ahead for two passes 3 h apart, then comes back. Before the redesign
+/// the second wrong pass pruned every row (the first had moved
+/// `last_import_ms`); now no wrong pass prunes or moves the anchor.
+#[test]
+fn two_wrong_clock_passes_in_a_row_prune_nothing() {
+    let fx = Fixture::new();
+    let mut index = imported_then_deleted(&fx);
+    let future = NOW + 2 * 365 * DAY;
+    for at in [future, future + 3 * HOUR] {
+        let report = fx.import(&mut index, at);
+        assert!(report.prune_skipped, "{report:?}");
+        assert_eq!(report.pruned, 0);
+        assert_eq!(counts(&index), (4, 2));
+        assert_eq!(index.clock_anchor_ms().unwrap(), Some(NOW));
+        // `last_import_ms` is shown, not trusted.
+        assert_eq!(index.last_import_ms().unwrap(), Some(at));
+    }
+    for at in [NOW + 6 * HOUR, NOW + 9 * HOUR] {
+        let report = fx.import(&mut index, at);
+        assert!(!report.prune_skipped, "{report:?}");
+        assert_eq!(report.pruned, 0, "nothing is past the retention");
+        assert_eq!(counts(&index), (4, 2));
+        assert_eq!(index.clock_anchor_ms().unwrap(), Some(at));
+    }
 }
 
 #[test]
-fn the_prune_clock_guard_rule() {
-    assert!(prune_clock_is_plausible(None, NOW));
-    assert!(prune_clock_is_plausible(Some(NOW), NOW));
-    assert!(prune_clock_is_plausible(
-        Some(NOW),
-        NOW + PRUNE_CLOCK_JUMP_MS
-    ));
-    assert!(!prune_clock_is_plausible(
-        Some(NOW),
-        NOW + PRUNE_CLOCK_JUMP_MS + 1
-    ));
-    assert!(!prune_clock_is_plausible(Some(NOW), NOW - 1));
+fn ten_wrong_clock_passes_in_a_row_prune_nothing() {
+    let fx = Fixture::new();
+    let mut index = imported_then_deleted(&fx);
+    let future = NOW + 5 * 365 * DAY;
+    for i in 0..10 {
+        let report = fx.import(&mut index, future + i * 3 * HOUR);
+        assert!(report.prune_skipped, "pass {i}: {report:?}");
+        assert_eq!(counts(&index), (4, 2), "pass {i}");
+    }
 }
 
-/// Review item 2: a machine that was off for months skips pruning once,
-/// then prunes on the next pass.
+/// Verifier probe `probe_clock_past_reset`: one pass with the clock reset
+/// to 1970 used to clamp the record times down, and a later normal pass
+/// then pruned the gone session. Now the wrong pass clamps nothing and
+/// writes no time below the trusted clock.
 #[test]
-fn after_a_long_pause_pruning_resumes_on_the_second_pass() {
+fn a_pass_with_the_clock_reset_to_the_past_dates_nothing_back() {
+    let fx = Fixture::with(&["codex"]);
+    let codex_dir = fx.home.join(".codex");
+    let aside = fx.home.join("codex-aside");
+    fs::rename(&codex_dir, &aside).unwrap();
+    let mut index = fx.open();
+    fx.import(&mut index, NOW);
+    assert_eq!(index.clock_anchor_ms().unwrap(), Some(NOW));
+    fs::rename(&aside, &codex_dir).unwrap();
+
+    let past = DAY; // 1970-01-02, a reset RTC
+    let report = fx.import(&mut index, past);
+    assert!(report.prune_skipped, "{report:?}");
+    let row = session(&index, &codex());
+    let last = row.last_activity_ms.unwrap();
+    assert!(last > NOW - 365 * DAY, "dated back to {last}");
+    assert!(row.started_ms.unwrap() > NOW - 365 * DAY);
+    assert!(row.first_indexed_ms >= NOW, "{}", row.first_indexed_ms);
+    assert_eq!(index.clock_anchor_ms().unwrap(), Some(NOW));
+
+    fs::remove_dir_all(fx.home.join(".codex/sessions")).unwrap();
+    for at in [NOW, NOW + 3 * HOUR] {
+        let report = fx.import(&mut index, at);
+        assert!(!report.prune_skipped, "{report:?}");
+        assert_eq!(report.pruned, 0, "{report:?}");
+        let row = session(&index, &codex());
+        assert!(row.source_gone());
+        assert_eq!(row.last_activity_ms, Some(last));
+    }
+}
+
+/// A clock that moved for good (a machine off for 90 days) is adopted
+/// after seven days of consistent passes; only the pass after that prunes.
+#[test]
+fn a_clock_that_moved_for_good_prunes_only_after_seven_consistent_days() {
     let fx = Fixture::new();
     let mut index = fx.open();
     index.set_retention_days(Some(200)).unwrap();
     fx.import(&mut index, NOW);
     fs::remove_dir_all(fx.home.join(".claude/projects")).unwrap();
     let later = NOW + 90 * DAY; // past 200 days from the 2026-01 records
-    let report = fx.import(&mut index, later);
+    let mut at = later;
+    while at - later < 7 * DAY {
+        let report = fx.import(&mut index, at);
+        assert!(report.prune_skipped, "{report:?}");
+        assert_eq!(counts(&index).0, 4);
+        at += 12 * HOUR;
+    }
+    // The adopting pass: the anchor moves, still no pruning.
+    let report = fx.import(&mut index, at);
     assert!(report.prune_skipped, "{report:?}");
-    assert_eq!(index.list_sessions().unwrap().len(), 4);
-    let report = fx.import(&mut index, later + DAY);
+    assert_eq!(index.clock_anchor_ms().unwrap(), Some(at));
+    assert_eq!(counts(&index).0, 4);
+    let report = fx.import(&mut index, at + 3 * HOUR);
     assert!(!report.prune_skipped);
     assert_eq!(report.pruned, 4, "{report:?}");
+}
+
+#[test]
+fn a_clock_going_back_and_forth_never_prunes() {
+    let fx = Fixture::new();
+    let mut index = imported_then_deleted(&fx);
+    let mut real = NOW;
+    for _ in 0..30 {
+        real += 3 * HOUR;
+        let report = fx.import(&mut index, real + 3 * 365 * DAY);
+        assert!(report.prune_skipped, "{report:?}");
+        real += 3 * HOUR;
+        let report = fx.import(&mut index, real);
+        assert!(!report.prune_skipped, "{report:?}");
+        assert_eq!(counts(&index), (4, 2));
+    }
+    assert_eq!(index.clock_anchor_ms().unwrap(), Some(real));
+}
+
+/// An anchor that cannot be read, or an index with rows but no anchor (a
+/// database from an earlier build), is not trusted: no pruning until a
+/// candidate clock has held for seven days.
+#[test]
+fn an_unreadable_or_missing_anchor_is_not_trusted() {
+    for value in [Some("not a time"), None] {
+        let fx = Fixture::new();
+        let mut index = fx.open();
+        fx.import(&mut index, NOW);
+        assert_eq!(counts(&index).0, 4);
+        index.set_retention_days(Some(100)).unwrap();
+        {
+            let raw = rusqlite::Connection::open(&fx.index_path).unwrap();
+            match value {
+                Some(value) => raw
+                    .execute(
+                        "UPDATE meta SET value = ?1 WHERE key = 'clock_anchor_ms'",
+                        [value],
+                    )
+                    .unwrap(),
+                None => raw
+                    .execute("DELETE FROM meta WHERE key = 'clock_anchor_ms'", [])
+                    .unwrap(),
+            };
+        }
+        // Past the 100-day retention of the 2026-01 records already.
+        let report = fx.import(&mut index, NOW + DAY);
+        assert!(report.prune_skipped, "{value:?}: {report:?}");
+        assert_eq!(counts(&index).0, 4, "{value:?}");
+        let report = fx.import(&mut index, NOW + 8 * DAY);
+        assert!(report.prune_skipped, "{value:?}: adopting pass");
+        assert_eq!(index.clock_anchor_ms().unwrap(), Some(NOW + 8 * DAY));
+        let report = fx.import(&mut index, NOW + 8 * DAY + HOUR);
+        assert!(!report.prune_skipped, "{value:?}");
+        assert_eq!(report.pruned, 4, "{value:?}: {report:?}");
+    }
 }
 
 /// Review item 2: one record with a timestamp far in the future cannot

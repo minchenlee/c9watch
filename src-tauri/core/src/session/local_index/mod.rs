@@ -17,13 +17,14 @@
 //! Every operation takes the database path explicitly; only
 //! [`default_index_path`] knows where the real one lives.
 
+pub mod clock;
 pub mod import;
 pub mod read;
 mod schema;
 mod store;
 
 pub use schema::SCHEMA_VERSION;
-pub use store::{IndexError, IndexStats, LocalIndex};
+pub use store::{IndexError, IndexStats, LocalIndex, PruneOutcome};
 
 use super::activity::{ActivitySummary, SessionActivity, ACTIVITY_SCHEMA};
 use super::cost::SessionCostRecord;

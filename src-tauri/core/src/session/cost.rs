@@ -731,21 +731,104 @@ pub fn session_records_in(
     Ok(sessions)
 }
 
+/// Temp files of [`replace_file`] older than this are left from a crash and
+/// removed by the next write.
+const STALE_TEMP_AGE: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
 /// Write `bytes` to a uniquely named file next to `path`, then rename it
 /// over `path`: a reader (the app, `c9watch index update`, another pass)
 /// sees the old file or the new one, never a half-written one. Two writers
 /// each rename a whole file; the last one wins.
+///
+/// - A symbolic link at `path` is followed: its target is replaced and the
+///   link stays.
+/// - On Unix the temp file is created with mode 0600, then given the
+///   replaced file's mode when there is one, so the result is never more
+///   permissive than before (the cache holds prompt prefixes). A new file
+///   stays 0600.
+/// - Temp files of this name older than [`STALE_TEMP_AGE`] (left by a
+///   crash between write and rename) are removed first.
 fn replace_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let path = resolve_links(path)?;
     let name = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
+    remove_stale_temps(&path, &name);
+    let existing = std::fs::metadata(&path).ok().map(|meta| meta.permissions());
     let temp = path.with_file_name(format!(".{name}.{}.tmp", uuid::Uuid::new_v4()));
-    let result = std::fs::write(&temp, bytes).and_then(|()| std::fs::rename(&temp, path));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let result = options
+        .open(&temp)
+        .and_then(|mut file| file.write_all(bytes))
+        .and_then(|()| match existing {
+            Some(permissions) => std::fs::set_permissions(&temp, permissions),
+            None => Ok(()),
+        })
+        .and_then(|()| std::fs::rename(&temp, &path));
     if result.is_err() {
         let _ = std::fs::remove_file(&temp);
     }
     result
+}
+
+/// `path` with symbolic links followed (at most 40, as the kernel does),
+/// the last one resolved even when its target does not exist yet.
+fn resolve_links(path: &std::path::Path) -> std::io::Result<PathBuf> {
+    let mut current = path.to_path_buf();
+    for _ in 0..40 {
+        match std::fs::symlink_metadata(&current) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                let target = std::fs::read_link(&current)?;
+                current = match current.parent() {
+                    Some(parent) if target.is_relative() => parent.join(target),
+                    _ => target,
+                };
+            }
+            _ => return Ok(current),
+        }
+    }
+    Err(std::io::Error::other(format!(
+        "too many symbolic links at {}",
+        path.display()
+    )))
+}
+
+/// Remove `.{name}.*.tmp` regular files next to `path` older than
+/// [`STALE_TEMP_AGE`]. Best effort.
+fn remove_stale_temps(path: &std::path::Path, name: &str) {
+    let Some(dir) = path.parent() else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let prefix = format!(".{name}.");
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        let file_name = file_name.to_string_lossy();
+        if !file_name.starts_with(&prefix) || !file_name.ends_with(".tmp") {
+            continue;
+        }
+        let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
+            continue;
+        };
+        let stale = meta
+            .modified()
+            .ok()
+            .and_then(|modified| modified.elapsed().ok())
+            .is_some_and(|age| age >= STALE_TEMP_AGE);
+        if meta.is_file() && stale {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// Aggregate flat session records into the CostData structure.
@@ -1089,6 +1172,98 @@ mod tests {
         ];
         let data = aggregate(&sessions);
         assert_eq!(data.total_tokens, 13000);
+    }
+
+    #[cfg(unix)]
+    fn mode(path: &std::path::Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    /// Review item 4: the replaced file keeps its mode (never wider); a new
+    /// file is 0600.
+    #[cfg(unix)]
+    #[test]
+    fn replace_file_keeps_the_mode_and_creates_new_files_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let fresh = dir.path().join("fresh.json");
+        replace_file(&fresh, b"new").unwrap();
+        assert_eq!(mode(&fresh), 0o600);
+        for kept in [0o600, 0o640, 0o644] {
+            let path = dir.path().join(format!("cache-{kept:o}.json"));
+            std::fs::write(&path, "old").unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(kept)).unwrap();
+            replace_file(&path, b"new").unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+            assert_eq!(mode(&path), kept);
+        }
+    }
+
+    /// Review item 4: a symlinked cache is written through: the link stays
+    /// a link and its target gets the new content and keeps its mode.
+    #[cfg(unix)]
+    #[test]
+    fn replace_file_writes_through_a_symlink() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let real_dir = dir.path().join("real");
+        std::fs::create_dir_all(&real_dir).unwrap();
+        let target = real_dir.join("cost-cache.json");
+        std::fs::write(&target, "old").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let link = dir.path().join("cost-cache.json");
+        std::os::unix::fs::symlink("real/cost-cache.json", &link).unwrap();
+
+        replace_file(&link, b"new").unwrap();
+        assert!(std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "new");
+        assert_eq!(mode(&target), 0o600);
+
+        // A dangling link: its target is created.
+        std::fs::remove_file(&target).unwrap();
+        replace_file(&link, b"again").unwrap();
+        assert!(std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "again");
+    }
+
+    /// Review item 4: temp files a crash left behind are removed once they
+    /// are an hour old; fresh ones (another writer's) and other files stay.
+    #[test]
+    fn replace_file_removes_stale_temp_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cost-cache.json");
+        let stale = dir.path().join(".cost-cache.json.dead-beef.tmp");
+        let fresh = dir.path().join(".cost-cache.json.in-flight.tmp");
+        let other = dir.path().join(".other.json.dead-beef.tmp");
+        for file in [&stale, &fresh, &other] {
+            std::fs::write(file, "partial").unwrap();
+        }
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 60 * 60);
+        for file in [&stale, &other] {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(file)
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+        }
+        replace_file(&path, b"new").unwrap();
+        assert!(!stale.exists());
+        assert!(fresh.exists());
+        assert!(other.exists());
+        let left: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with(".cost-cache.json."))
+            .collect();
+        assert_eq!(left, [".cost-cache.json.in-flight.tmp"]);
     }
 
     #[test]

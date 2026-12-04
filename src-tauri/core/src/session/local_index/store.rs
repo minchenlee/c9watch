@@ -9,6 +9,7 @@
 //!   a stored value changes).
 //! - Reads return errors, never panic; callers log them and use live data.
 
+use super::clock::{self, Anchor, ClockMeta, ClockStep};
 use super::schema::{self, SCHEMA_VERSION};
 use super::{
     title_source_is_storable, CostDayInput, IndexedActivity, IndexedCostDay, IndexedSession,
@@ -35,6 +36,23 @@ const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 const META_RETENTION_DAYS: &str = "retention_days";
 const META_LAST_PRUNE_MS: &str = "last_prune_ms";
 const META_LAST_IMPORT_MS: &str = "last_import_ms";
+const META_CLOCK_ANCHOR_MS: &str = "clock_anchor_ms";
+const META_CLOCK_CANDIDATE_FIRST_MS: &str = "clock_candidate_first_ms";
+const META_CLOCK_CANDIDATE_LAST_MS: &str = "clock_candidate_last_ms";
+
+/// What [`LocalIndex::prune_expecting`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PruneOutcome {
+    /// True when the retention was stored and the sessions removed; false
+    /// when the counts were above the expected ones and nothing changed.
+    pub applied: bool,
+    /// The sessions the retention removes at `now_ms` (removed when
+    /// `applied`), counted inside the transaction.
+    pub sessions: u64,
+    /// Of `sessions`, those whose source is gone.
+    pub gone_sessions: u64,
+}
 
 /// Why an index operation failed. Callers log it and carry on with live
 /// data; no variant is a reason to delete the file.
@@ -142,6 +160,9 @@ impl LocalIndex {
         schema::migrate(&mut conn)?;
         let schema_version = schema::user_version(&conn)?;
         let read_only = schema_version != SCHEMA_VERSION;
+        if !read_only {
+            erase_refused_titles(&mut conn)?;
+        }
         Ok(Self {
             conn,
             path: path.to_path_buf(),
@@ -408,6 +429,61 @@ impl LocalIndex {
         set_meta(self.writer()?, META_LAST_IMPORT_MS, Some(ms.to_string()))
     }
 
+    /// Decide, in one transaction, whether an import pass at `now_ms` may
+    /// prune, and record the clock state (anchor or candidate) for the next
+    /// pass. See [`super::clock`] for the rule. Never deletes anything.
+    pub fn advance_prune_clock(&mut self, now_ms: i64) -> Result<ClockStep, IndexError> {
+        let tx = self
+            .writer()?
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let anchor = match get_meta(&tx, META_CLOCK_ANCHOR_MS)? {
+            None => Anchor::Missing,
+            Some(value) => match value.and_then(|v| v.trim().parse::<i64>().ok()) {
+                Some(ms) => Anchor::At(ms),
+                None => Anchor::Unreadable,
+            },
+        };
+        let meta_ms = |key| -> Result<Option<i64>, IndexError> {
+            Ok(get_meta(&tx, key)?
+                .flatten()
+                .and_then(|v| v.trim().parse::<i64>().ok()))
+        };
+        let candidate = match (
+            meta_ms(META_CLOCK_CANDIDATE_FIRST_MS)?,
+            meta_ms(META_CLOCK_CANDIDATE_LAST_MS)?,
+        ) {
+            (Some(first), Some(last)) if first <= last => Some((first, last)),
+            _ => None,
+        };
+        let has_rows: bool = tx.query_row("SELECT EXISTS (SELECT 1 FROM sessions)", [], |row| {
+            row.get(0)
+        })?;
+        let step = clock::step(
+            ClockMeta {
+                anchor,
+                candidate,
+                has_rows,
+            },
+            now_ms,
+        );
+        if let Some(anchor) = step.new_anchor {
+            set_meta(&tx, META_CLOCK_ANCHOR_MS, Some(anchor.to_string()))?;
+        }
+        let (first, last) = match step.new_candidate {
+            Some((first, last)) => (Some(first.to_string()), Some(last.to_string())),
+            None => (None, None),
+        };
+        set_meta(&tx, META_CLOCK_CANDIDATE_FIRST_MS, first)?;
+        set_meta(&tx, META_CLOCK_CANDIDATE_LAST_MS, last)?;
+        tx.commit()?;
+        Ok(step)
+    }
+
+    /// The trusted clock of the pruning rule (see [`super::clock`]).
+    pub fn clock_anchor_ms(&self) -> Result<Option<i64>, IndexError> {
+        self.meta_i64(META_CLOCK_ANCHOR_MS)
+    }
+
     /// Delete the sessions (and their cost rows) whose last activity
     /// (else start, else first-indexed time) is older than the retention
     /// before `now_ms`. A row exactly at the cutoff stays. Gone and present
@@ -420,23 +496,59 @@ impl LocalIndex {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let removed = match cutoff(read_retention(&tx)?, now_ms) {
             None => 0,
-            Some(cutoff) => {
-                tx.execute(
-                    "DELETE FROM cost_days WHERE EXISTS (SELECT 1 FROM sessions s \
-                     WHERE s.provider = cost_days.provider AND s.session_id = cost_days.session_id \
-                     AND COALESCE(s.last_activity_ms, s.started_ms, s.first_indexed_ms) < ?1)",
-                    params![cutoff],
-                )?;
-                tx.execute(
-                    "DELETE FROM sessions \
-                     WHERE COALESCE(last_activity_ms, started_ms, first_indexed_ms) < ?1",
-                    params![cutoff],
-                )?
-            }
+            Some(cutoff) => delete_older_than(&tx, cutoff)?,
         };
         set_meta(&tx, META_LAST_PRUNE_MS, Some(now_ms.to_string()))?;
         tx.commit()?;
         Ok(removed)
+    }
+
+    /// Set the retention to `days` (`None` = forever) and prune by it at
+    /// `now_ms`, but only if that removes no more sessions, and no more gone
+    /// sessions, than the user confirmed (`expected_sessions`,
+    /// `expected_gone`, from [`LocalIndex::count_prunable`] at preview
+    /// time). Counting, storing the retention and deleting happen in one
+    /// `BEGIN IMMEDIATE` transaction, so an import that adds rows between
+    /// the preview and this call cannot make it delete more than was shown.
+    /// When the counts are greater, nothing changes (the retention neither)
+    /// and the outcome carries the new counts with `applied: false`.
+    /// `Some(0)` is refused. Records `last_prune_ms` when applied.
+    pub fn prune_expecting(
+        &mut self,
+        now_ms: i64,
+        days: Option<u32>,
+        expected_sessions: u64,
+        expected_gone: u64,
+    ) -> Result<PruneOutcome, IndexError> {
+        if days == Some(0) {
+            return Err(IndexError::InvalidRetention(0));
+        }
+        let tx = self
+            .writer()?
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let cutoff = cutoff(days, now_ms);
+        let (sessions, gone_sessions) = match cutoff {
+            None => (0, 0),
+            Some(cutoff) => count_older_than(&tx, cutoff)?,
+        };
+        if sessions > expected_sessions || gone_sessions > expected_gone {
+            return Ok(PruneOutcome {
+                applied: false,
+                sessions,
+                gone_sessions,
+            });
+        }
+        set_meta(&tx, META_RETENTION_DAYS, days.map(|d| d.to_string()))?;
+        if let Some(cutoff) = cutoff {
+            delete_older_than(&tx, cutoff)?;
+        }
+        set_meta(&tx, META_LAST_PRUNE_MS, Some(now_ms.to_string()))?;
+        tx.commit()?;
+        Ok(PruneOutcome {
+            applied: true,
+            sessions,
+            gone_sessions,
+        })
     }
 
     /// How many sessions, and how many of them gone, [`LocalIndex::prune`]
@@ -450,13 +562,7 @@ impl LocalIndex {
         if !self.has_tables() {
             return Ok((0, 0));
         }
-        let (sessions, gone) = self.conn.query_row(
-            "SELECT COUNT(*), COUNT(source_gone_ms) FROM sessions \
-             WHERE COALESCE(last_activity_ms, started_ms, first_indexed_ms) < ?1",
-            params![cutoff],
-            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
-        )?;
-        Ok((from_sql_int(sessions), from_sql_int(gone)))
+        count_older_than(&self.conn, cutoff)
     }
 
     /// Delete every session and cost row; keep `meta` (retention and the
@@ -768,6 +874,80 @@ fn enable_wal(conn: &Connection) -> rusqlite::Result<()> {
 
 fn checkpoint(conn: &Connection) -> rusqlite::Result<()> {
     conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+}
+
+/// The age rule of pruning: sessions whose last activity (else start,
+/// else first-indexed time) is before `cutoff`, and how many are gone.
+fn count_older_than(conn: &Connection, cutoff: i64) -> Result<(u64, u64), IndexError> {
+    let (sessions, gone) = conn.query_row(
+        "SELECT COUNT(*), COUNT(source_gone_ms) FROM sessions \
+         WHERE COALESCE(last_activity_ms, started_ms, first_indexed_ms) < ?1",
+        params![cutoff],
+        |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+    )?;
+    Ok((from_sql_int(sessions), from_sql_int(gone)))
+}
+
+/// Delete the sessions [`count_older_than`] counts, and their cost rows.
+fn delete_older_than(conn: &Connection, cutoff: i64) -> Result<usize, IndexError> {
+    conn.execute(
+        "DELETE FROM cost_days WHERE EXISTS (SELECT 1 FROM sessions s \
+         WHERE s.provider = cost_days.provider AND s.session_id = cost_days.session_id \
+         AND COALESCE(s.last_activity_ms, s.started_ms, s.first_indexed_ms) < ?1)",
+        params![cutoff],
+    )?;
+    Ok(conn.execute(
+        "DELETE FROM sessions \
+         WHERE COALESCE(last_activity_ms, started_ms, first_indexed_ms) < ?1",
+        params![cutoff],
+    )?)
+}
+
+/// Write `NULL` over every stored title whose source the title policy
+/// refuses (all of them today), gone rows included: those are never
+/// upserted again. Runs at every writable open; a no-op once done. With
+/// `secure_delete` on, the old bytes are zeroed in the pages written; the
+/// copies in the `-wal` file go at the next checkpoint (the last
+/// connection's close runs one).
+fn erase_refused_titles(conn: &mut Connection) -> Result<(), IndexError> {
+    let storable: Vec<&str> = [
+        TitleSource::Custom,
+        TitleSource::HarnessName,
+        TitleSource::Ai,
+        TitleSource::Prompt,
+    ]
+    .into_iter()
+    .filter(|source| title_source_is_storable(*source))
+    .map(TitleSource::as_str)
+    .collect();
+    let keep = if storable.is_empty() {
+        String::new()
+    } else {
+        let keys = storable
+            .iter()
+            .map(|key| format!("'{key}'"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(" AND (title IS NULL OR title_source IS NULL OR title_source NOT IN ({keys}))")
+    };
+    let filter = format!("(title IS NOT NULL OR title_source IS NOT NULL){keep}");
+    // Checked first, so an open takes the write lock only when there is
+    // something to erase.
+    let any: bool = conn.query_row(
+        &format!("SELECT EXISTS (SELECT 1 FROM sessions WHERE {filter})"),
+        [],
+        |row| row.get(0),
+    )?;
+    if !any {
+        return Ok(());
+    }
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute(
+        &format!("UPDATE sessions SET title = NULL, title_source = NULL WHERE {filter}"),
+        [],
+    )?;
+    tx.commit()?;
+    Ok(())
 }
 
 // ── meta ────────────────────────────────────────────────────────────
