@@ -274,7 +274,6 @@ fn activity_case(corpus_dir: &str, provider_key: &str, golden: &str) {
 /// Remove the `#[ignore]` line in the commit that adds
 /// `core/tests/fixtures/cli-golden/activity-claude-code.json`.
 #[test]
-#[ignore = "waits for activity-claude-code.json (Claude Code extraction)"]
 fn activity_claude_code_matches_the_golden_output() {
     activity_case("claude-code", "claudeCode", "activity-claude-code");
 }

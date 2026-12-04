@@ -1,24 +1,1680 @@
 //! Claude Code half of the activity timeline: reads one session transcript
 //! and returns the facts `activity::assemble` turns into the timeline.
 //!
-//! See the contract in `session/activity.rs`.
+//! See the contract in `session/activity.rs`. The transcript is read once,
+//! line by line; only the events and a few small lookup tables are kept.
 //!
-//! Not written yet: both functions return an empty [`RawActivity`], so
-//! `c9watch activity claudeCode:<id>` prints an empty timeline.
+//! # What is read from which record
+//!
+//! Lines with `isSidechain: true`, lines that are not JSON and record types
+//! not named here add nothing.
+//!
+//! - **Prompt**: a `user` line that is not `isMeta`, not a compaction
+//!   summary, holds no `tool_result`, and whose text is not system content
+//!   (`parser::is_system_content`: slash commands, task notifications, ...)
+//!   and not the "[Request interrupted by user" marker.
+//! - **File edit**: a `tool_use` named in `away::EDIT_TOOLS`. `Write` is op
+//!   `write`; `Edit`, `MultiEdit` and `NotebookEdit` are op `edit`. A call
+//!   without a path is left out.
+//! - **Command**: a `tool_use` named in `away::COMMAND_TOOLS` (`Bash`).
+//! - **Subagent**: a `tool_use` named in `away::SUBAGENT_TOOLS`. It ends
+//!   like in `away.rs`: at its `tool_result`, unless that result is an
+//!   async launch; then at the `<task-notification>` that names it.
+//! - **Question**: a `tool_use` named `AskUserQuestion`; it ends at its
+//!   `tool_result`.
+//! - A `tool_use` id is used once. A call's `status` is `pending` until its
+//!   `tool_result` is read, then `error` when the result has
+//!   `is_error: true`, otherwise `ok`.
+//!
+//! # Turn ends
+//!
+//! Claude Code writes `system` / `turn_duration` (with `durationMs`) after a
+//! turn, but not after every turn. The last assistant message of a turn has
+//! `stop_reason: "end_turn"`. Both can describe the same turn end, so:
+//!
+//! - an `end_turn` message is held back, not emitted;
+//! - a `turn_duration` line emits one turn end, at its own timestamp and
+//!   with its `durationMs`, and drops the `end_turn` held back;
+//! - an `end_turn` still held back when a prompt, a different assistant
+//!   message or the end of the file is read becomes a turn end without a
+//!   duration, at the timestamp of the last line of that message.
+//!
+//! # Cost
+//!
+//! One assistant message is written as several lines (one per content
+//! block) that share `message.id` and repeat the same `usage`. Usage is
+//! counted once per `message.id`, taking the last line read for that id.
+//! (`cost.rs` counts every line; its numbers are not changed here.) A line
+//! without a `message.id` is counted on its own. `<synthetic>` messages are
+//! not counted, as in `cost.rs`.
+//!
+//! A message belongs to the turn that is open when the next message, or the
+//! turn end, is read. The price is `cost::calculate_cost`, summed in record
+//! order; `cost` is `None` as soon as one counted message has a model
+//! without a price. `model` is the model with the highest cost (the first
+//! one read on a tie).
 
-use super::activity::RawActivity;
+use super::activity::{ActivityCost, ActivityStatus, FileOp, RawActivity, RawEvent, RawKind};
+use super::away::{COMMAND_TOOLS, EDIT_TOOLS, SUBAGENT_TOOLS};
+use super::cost::{calculate_cost, get_pricing};
+use super::parser::is_system_content;
+use super::sanitize::strip_system_tags;
+use super::subagents::extract_tag;
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+use std::io::{BufRead, BufReader};
 use std::path::Path;
+
+/// The question tool. `status::is_question_tool` also accepts `Question`,
+/// which is a status label and never a recorded tool name.
+const QUESTION_TOOL: &str = "AskUserQuestion";
+
+/// What Claude Code writes as a user line when the user stops a turn.
+const INTERRUPT_MARKER: &str = "[Request interrupted by user";
 
 /// The activity of the Claude Code session `session_id`, read from the
 /// transcript under `home/.claude/projects`.
+///
+/// A session without a transcript is an error, not an empty timeline.
 pub(crate) fn extract(home: &Path, session_id: &str) -> Result<RawActivity, String> {
-    let _ = (home, session_id);
-    Ok(extract_from_lines(std::iter::empty::<&str>()))
+    let path = super::claude_files::find_claude_session_file_under(home, session_id)
+        .ok_or_else(|| format!("No Claude Code transcript found for session {session_id}"))?;
+    let file = super::cache::open_regular(&path)
+        .map_err(|e| format!("Failed to open {}: {e}", path.display()))?;
+    let mut reader = BufReader::new(file);
+    let mut extractor = Extractor::default();
+    // Bytes, not `lines()`: one line that is not UTF-8 must not end the read.
+    let mut buffer = Vec::new();
+    loop {
+        buffer.clear();
+        let read = reader
+            .read_until(b'\n', &mut buffer)
+            .map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
+        if read == 0 {
+            break;
+        }
+        extractor.ingest_bytes(&buffer);
+    }
+    Ok(extractor.finish())
 }
 
 /// [`extract`] over the transcript's lines, one JSON record each, in file
 /// order. The seam for unit tests.
+// Only the unit tests call it: `extract` feeds the same `Extractor` bytes.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn extract_from_lines(lines: impl IntoIterator<Item = impl AsRef<str>>) -> RawActivity {
-    let _ = lines.into_iter().count();
-    RawActivity::default()
+    let mut extractor = Extractor::default();
+    for line in lines {
+        extractor.ingest_bytes(line.as_ref().as_bytes());
+    }
+    extractor.finish()
+}
+
+/// The usage of one assistant message.
+#[derive(Debug, Clone)]
+struct MessageUsage {
+    model: String,
+    speed: String,
+    input: u64,
+    output: u64,
+    cache_creation: u64,
+    cache_read: u64,
+}
+
+/// Token and cost totals, for one turn or for the session.
+#[derive(Debug, Default)]
+struct UsageTotals {
+    messages: u64,
+    input: u64,
+    output: u64,
+    cache_read: u64,
+    cost: f64,
+    /// A counted message had a model without a price.
+    unpriced: bool,
+    /// Cost per model, in the order the models were first read.
+    models: Vec<(String, f64)>,
+}
+
+impl UsageTotals {
+    fn add(&mut self, usage: &MessageUsage) {
+        let cost = calculate_cost(
+            &usage.model,
+            &usage.speed,
+            usage.input,
+            usage.output,
+            usage.cache_creation,
+            usage.cache_read,
+        );
+        self.messages += 1;
+        self.input += usage.input;
+        self.output += usage.output;
+        self.cache_read += usage.cache_read;
+        self.cost += cost;
+        self.unpriced |= get_pricing(&usage.model, &usage.speed).is_none();
+        match self
+            .models
+            .iter_mut()
+            .find(|(model, _)| *model == usage.model)
+        {
+            Some((_, total)) => *total += cost,
+            None => self.models.push((usage.model.clone(), cost)),
+        }
+    }
+
+    /// `None` when no message was counted. The token fields mean what they
+    /// mean in `cost::SessionCostRecord`: `total_tokens` is input + output,
+    /// and cache writes are priced but have no field.
+    fn to_cost(&self) -> Option<ActivityCost> {
+        if self.messages == 0 {
+            return None;
+        }
+        let mut primary: Option<&(String, f64)> = None;
+        for entry in &self.models {
+            if primary.is_none_or(|best| entry.1 > best.1) {
+                primary = Some(entry);
+            }
+        }
+        let cost = (!self.unpriced).then_some(self.cost);
+        Some(ActivityCost {
+            cost,
+            cost_available: cost.is_some(),
+            model: primary.map(|(model, _)| model.clone()),
+            input_tokens: self.input,
+            cached_input_tokens: self.cache_read,
+            output_tokens: self.output,
+            reasoning_output_tokens: 0,
+            total_tokens: self.input + self.output,
+        })
+    }
+}
+
+/// An assistant message that ended its turn, held back until the next
+/// record shows whether a `turn_duration` line describes the same end.
+#[derive(Debug)]
+struct HeldTurnEnd {
+    message_id: Option<String>,
+    timestamp: String,
+}
+
+#[derive(Debug, Default)]
+struct Extractor {
+    project_path: Option<String>,
+    /// Earliest and latest record time: (milliseconds, as recorded).
+    started: Option<(i64, String)>,
+    ended: Option<(i64, String)>,
+    events: Vec<RawEvent>,
+    seen_tool_ids: HashSet<String>,
+    /// tool_use id → index in `events`, until its result is read. Lookups
+    /// only: never iterated, so the output does not depend on its order.
+    open_calls: HashMap<String, usize>,
+    /// Async agent id (from the launch result) → Agent/Task tool_use id.
+    async_agent_ids: HashMap<String, String>,
+    /// The message whose lines are being read: its id and its usage.
+    open_usage: Option<(Option<String>, MessageUsage)>,
+    counted_message_ids: HashSet<String>,
+    turn: UsageTotals,
+    session: UsageTotals,
+    held_turn_end: Option<HeldTurnEnd>,
+}
+
+fn parse_millis(timestamp: &str) -> Option<i64> {
+    chrono::DateTime::parse_from_rfc3339(timestamp)
+        .ok()
+        .map(|time| time.timestamp_millis())
+}
+
+fn str_field<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+    value.get(key).and_then(Value::as_str)
+}
+
+fn is_true(value: &Value, key: &str) -> bool {
+    value.get(key).and_then(Value::as_bool) == Some(true)
+}
+
+fn blocks(content: Option<&Value>) -> impl Iterator<Item = &Value> {
+    content.and_then(Value::as_array).into_iter().flatten()
+}
+
+fn block_type(block: &Value) -> Option<&str> {
+    str_field(block, "type")
+}
+
+/// The text of a user message: the string, or its text blocks.
+fn message_text(content: Option<&Value>) -> String {
+    match content {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter(|block| block_type(block) == Some("text"))
+            .filter_map(|block| str_field(block, "text"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+fn edit_op(tool: &str) -> FileOp {
+    match tool {
+        "Write" => FileOp::Write,
+        _ => FileOp::Edit,
+    }
+}
+
+fn result_status(block: &Value) -> ActivityStatus {
+    if is_true(block, "is_error") {
+        ActivityStatus::Error
+    } else {
+        ActivityStatus::Ok
+    }
+}
+
+impl Extractor {
+    fn ingest_bytes(&mut self, line: &[u8]) {
+        let Ok(value) = serde_json::from_slice::<Value>(line) else {
+            return;
+        };
+        if !value.is_object() || is_true(&value, "isSidechain") {
+            return;
+        }
+        if self.project_path.is_none() {
+            self.project_path = str_field(&value, "cwd")
+                .filter(|cwd| !cwd.is_empty())
+                .map(str::to_string);
+        }
+        let Some(timestamp) = str_field(&value, "timestamp") else {
+            // `queue-operation` lines always have a timestamp; the record
+            // types without one hold nothing the timeline uses.
+            return;
+        };
+        if let Some(millis) = parse_millis(timestamp) {
+            if self
+                .started
+                .as_ref()
+                .is_none_or(|(first, _)| millis < *first)
+            {
+                self.started = Some((millis, timestamp.to_string()));
+            }
+            if self.ended.as_ref().is_none_or(|(last, _)| millis >= *last) {
+                self.ended = Some((millis, timestamp.to_string()));
+            }
+        }
+        match str_field(&value, "type") {
+            Some("assistant") => self.assistant(&value, timestamp),
+            Some("user") => self.user(&value, timestamp),
+            Some("system") => {
+                if str_field(&value, "subtype") == Some("turn_duration") {
+                    let duration_ms = value.get("durationMs").and_then(Value::as_u64);
+                    self.held_turn_end = None;
+                    self.turn_end(timestamp.to_string(), duration_ms);
+                }
+            }
+            Some("queue-operation") => {
+                if let Some(text) = str_field(&value, "content") {
+                    self.notification(text, timestamp);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn finish(mut self) -> RawActivity {
+        self.flush_held_turn_end();
+        self.close_usage();
+        RawActivity {
+            project_path: self.project_path,
+            started_at: self.started.map(|(_, timestamp)| timestamp),
+            ended_at: self.ended.map(|(_, timestamp)| timestamp),
+            events: self.events,
+            cost: self.session.to_cost(),
+        }
+    }
+
+    // ── Cost ────────────────────────────────────────────────────────
+
+    /// Counts the message whose lines were being read.
+    fn close_usage(&mut self) {
+        let Some((id, usage)) = self.open_usage.take() else {
+            return;
+        };
+        if let Some(id) = id {
+            self.counted_message_ids.insert(id);
+        }
+        self.turn.add(&usage);
+        self.session.add(&usage);
+    }
+
+    fn record_usage(&mut self, message: &Value) {
+        let Some(usage) = message.get("usage").filter(|usage| usage.is_object()) else {
+            return;
+        };
+        let model = str_field(message, "model").unwrap_or("unknown");
+        if model == "<synthetic>" {
+            return;
+        }
+        let id = str_field(message, "id").filter(|id| !id.is_empty());
+        let same_message = match (&self.open_usage, id) {
+            (Some((Some(open), _)), Some(id)) => open == id,
+            _ => false,
+        };
+        if !same_message {
+            self.close_usage();
+            if id.is_some_and(|id| self.counted_message_ids.contains(id)) {
+                // Lines of a message already counted, read again after
+                // another message.
+                return;
+            }
+        }
+        let tokens = |key: &str| usage.get(key).and_then(Value::as_u64).unwrap_or(0);
+        let usage = MessageUsage {
+            model: model.to_string(),
+            speed: str_field(usage, "speed").unwrap_or("standard").to_string(),
+            input: tokens("input_tokens"),
+            output: tokens("output_tokens"),
+            cache_creation: tokens("cache_creation_input_tokens"),
+            cache_read: tokens("cache_read_input_tokens"),
+        };
+        // The same message again: the last line read is the one counted.
+        self.open_usage = Some((id.map(str::to_string), usage));
+    }
+
+    // ── Turn ends ───────────────────────────────────────────────────
+
+    fn turn_end(&mut self, timestamp: String, duration_ms: Option<u64>) {
+        self.close_usage();
+        let cost = std::mem::take(&mut self.turn).to_cost();
+        self.events.push(RawEvent::new(
+            timestamp,
+            RawKind::TurnEnd { duration_ms, cost },
+        ));
+    }
+
+    fn flush_held_turn_end(&mut self) {
+        if let Some(held) = self.held_turn_end.take() {
+            self.turn_end(held.timestamp, None);
+        }
+    }
+
+    // ── Records ─────────────────────────────────────────────────────
+
+    fn assistant(&mut self, value: &Value, timestamp: &str) {
+        let Some(message) = value.get("message") else {
+            return;
+        };
+        let message_id = str_field(message, "id").filter(|id| !id.is_empty());
+        // A different message after an `end_turn`: that turn ended without
+        // a `turn_duration` line, and the agent went on by itself.
+        if self
+            .held_turn_end
+            .as_ref()
+            .is_some_and(|held| held.message_id.as_deref() != message_id || message_id.is_none())
+        {
+            self.flush_held_turn_end();
+        }
+        self.record_usage(message);
+
+        for block in blocks(message.get("content")) {
+            if block_type(block) != Some("tool_use") {
+                continue;
+            }
+            let (Some(id), Some(name)) = (str_field(block, "id"), str_field(block, "name")) else {
+                continue;
+            };
+            if id.is_empty() || !self.seen_tool_ids.insert(id.to_string()) {
+                continue;
+            }
+            let input = block.get("input");
+            let input_str = |key: &str| {
+                input
+                    .and_then(|input| str_field(input, key))
+                    .map(str::to_string)
+            };
+            let kind = if EDIT_TOOLS.contains(&name) {
+                let path = input_str("file_path")
+                    .or_else(|| input_str("notebook_path"))
+                    .filter(|path| !path.is_empty());
+                let Some(path) = path else {
+                    continue;
+                };
+                RawKind::FileEdit {
+                    tool: name.to_string(),
+                    op: edit_op(name),
+                    path,
+                    from_path: None,
+                    status: Some(ActivityStatus::Pending),
+                }
+            } else if COMMAND_TOOLS.contains(&name) {
+                RawKind::Command {
+                    tool: name.to_string(),
+                    text: input_str("command").unwrap_or_default(),
+                    ended_at: None,
+                    duration_ms: None,
+                    status: Some(ActivityStatus::Pending),
+                }
+            } else if SUBAGENT_TOOLS.contains(&name) {
+                RawKind::Subagent {
+                    agent_type: input_str("subagent_type").filter(|kind| !kind.is_empty()),
+                    description: input_str("description"),
+                    ended_at: None,
+                    duration_ms: None,
+                    status: Some(ActivityStatus::Pending),
+                    child_session_key: None,
+                }
+            } else if name == QUESTION_TOOL {
+                RawKind::Question { ended_at: None }
+            } else {
+                continue;
+            };
+            self.open_calls.insert(id.to_string(), self.events.len());
+            self.events
+                .push(RawEvent::new(timestamp, kind).with_call_id(id));
+        }
+
+        if str_field(message, "stop_reason") == Some("end_turn") {
+            self.held_turn_end = Some(HeldTurnEnd {
+                message_id: message_id.map(str::to_string),
+                timestamp: timestamp.to_string(),
+            });
+        }
+    }
+
+    fn user(&mut self, value: &Value, timestamp: &str) {
+        let content = value.get("message").and_then(|m| m.get("content"));
+        let launch = value.get("toolUseResult");
+        let is_async = launch.is_some_and(|result| {
+            is_true(result, "isAsync") || str_field(result, "status") == Some("async_launched")
+        });
+        let mut has_tool_result = false;
+        let mut has_image = false;
+        for block in blocks(content) {
+            match block_type(block) {
+                Some("tool_result") => has_tool_result = true,
+                Some("image") => {
+                    has_image = true;
+                    continue;
+                }
+                _ => continue,
+            }
+            let Some(id) = str_field(block, "tool_use_id") else {
+                continue;
+            };
+            let Some(&index) = self.open_calls.get(id) else {
+                continue;
+            };
+            let status = result_status(block);
+            let mut keep_open = false;
+            match &mut self.events[index].kind {
+                RawKind::FileEdit { status: slot, .. } => *slot = Some(status),
+                RawKind::Command {
+                    ended_at,
+                    status: slot,
+                    ..
+                } => {
+                    *ended_at = Some(timestamp.to_string());
+                    *slot = Some(status);
+                }
+                RawKind::Subagent {
+                    ended_at,
+                    duration_ms,
+                    status: slot,
+                    ..
+                } => {
+                    if is_async && status == ActivityStatus::Ok {
+                        // Launched in the background: it ends at its
+                        // notification.
+                        keep_open = true;
+                        if let Some(agent_id) = launch.and_then(|r| str_field(r, "agentId")) {
+                            self.async_agent_ids
+                                .insert(agent_id.to_string(), id.to_string());
+                        }
+                    } else {
+                        *ended_at = Some(timestamp.to_string());
+                        *duration_ms = launch
+                            .and_then(|r| r.get("totalDurationMs"))
+                            .and_then(Value::as_u64);
+                        *slot = Some(status);
+                    }
+                }
+                RawKind::Question { ended_at } => *ended_at = Some(timestamp.to_string()),
+                RawKind::Prompt | RawKind::TurnEnd { .. } => {}
+            }
+            if !keep_open {
+                self.open_calls.remove(id);
+            }
+        }
+
+        let text = message_text(content);
+        self.notification(&text, timestamp);
+
+        if has_tool_result || is_true(value, "isMeta") || is_true(value, "isCompactSummary") {
+            return;
+        }
+        let trimmed = text.trim();
+        let typed = !trimmed.is_empty()
+            && !is_system_content(trimmed)
+            && !trimmed.starts_with(INTERRUPT_MARKER)
+            && !strip_system_tags(trimmed).is_empty();
+        if typed || (has_image && trimmed.is_empty()) {
+            self.flush_held_turn_end();
+            self.events.push(RawEvent::new(timestamp, RawKind::Prompt));
+        }
+    }
+
+    /// Ends the async subagent a `<task-notification>` names, as
+    /// `away::ActivityIndex::complete_from_notification` does.
+    fn notification(&mut self, text: &str, timestamp: &str) {
+        if !text.contains("<task-notification>") {
+            return;
+        }
+        let tool_use_id = extract_tag(text, "tool-use-id")
+            .filter(|id| self.open_calls.contains_key(id))
+            .or_else(|| {
+                extract_tag(text, "task-id").and_then(|id| self.async_agent_ids.get(&id).cloned())
+            });
+        let Some(id) = tool_use_id else {
+            return;
+        };
+        let Some(&index) = self.open_calls.get(&id) else {
+            return;
+        };
+        if let RawKind::Subagent {
+            ended_at,
+            duration_ms,
+            status,
+            ..
+        } = &mut self.events[index].kind
+        {
+            *ended_at = Some(timestamp.to_string());
+            *duration_ms = extract_tag(text, "usage")
+                .and_then(|usage| extract_tag(&usage, "duration_ms"))
+                .and_then(|millis| millis.trim().parse::<u64>().ok());
+            *status = Some(
+                match extract_tag(text, "status").as_deref().map(str::trim) {
+                    None | Some("completed") => ActivityStatus::Ok,
+                    Some(_) => ActivityStatus::Error,
+                },
+            );
+            self.open_calls.remove(&id);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::activity::test_support::{
+        assert_matches_golden, corpus_activity, corpus_dir_name, GOLDEN_CLAUDE_CODE,
+    };
+    use crate::session::activity::{
+        assemble, session_activity_in, ActivityDetail, SessionActivity, WaitReason,
+    };
+    use crate::session::source::SessionProvider;
+    use serde_json::json;
+
+    // ── The corpus record ───────────────────────────────────────────
+
+    /// The `activity` block of the corpus manifest: what the record holds,
+    /// counted from the record itself, not from this extractor's output.
+    fn manifest_expectations() -> Value {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/corpus")
+            .join(corpus_dir_name(SessionProvider::ClaudeCode))
+            .join("manifest.json");
+        let manifest: Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let expected = manifest["samples"][0]["activity"].clone();
+        assert!(expected.is_object(), "the sample needs an `activity` block");
+        expected
+    }
+
+    fn expected_u64(value: &Value) -> u64 {
+        value
+            .as_u64()
+            .unwrap_or_else(|| panic!("the manifest needs a number here, found {value}"))
+    }
+
+    fn expected_str(value: &Value) -> &str {
+        value
+            .as_str()
+            .unwrap_or_else(|| panic!("the manifest needs a string here, found {value}"))
+    }
+
+    #[test]
+    fn corpus_record_gives_the_expected_timeline() {
+        let expected = manifest_expectations();
+        let activity = corpus_activity(SessionProvider::ClaudeCode);
+
+        assert_eq!(activity.schema, 1);
+        assert_eq!(activity.provider, SessionProvider::ClaudeCode);
+        assert_eq!(activity.project_path.as_deref(), Some("/Users/dev/project"));
+        let summary = &activity.summary;
+        assert_eq!(
+            summary.started_at.as_deref(),
+            Some(expected_str(&expected["startedAt"]))
+        );
+        assert_eq!(
+            summary.ended_at.as_deref(),
+            Some(expected_str(&expected["endedAt"]))
+        );
+
+        // Commands: one per Bash call, with the recorded text, in order.
+        let expected_commands: Vec<&str> = expected["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(expected_str)
+            .collect();
+        assert!(!expected_commands.is_empty());
+        let commands: Vec<&str> = activity
+            .events
+            .iter()
+            .filter_map(|event| match &event.detail {
+                ActivityDetail::Command {
+                    tool,
+                    command,
+                    truncated,
+                    duration_ms,
+                    status,
+                } => {
+                    assert_eq!(tool, "Bash");
+                    assert!(!truncated);
+                    assert!(duration_ms.is_some(), "every command has a result");
+                    assert_eq!(*status, Some(ActivityStatus::Ok));
+                    assert!(event.call_id.is_some());
+                    command.as_deref()
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(commands, expected_commands);
+        assert_eq!(summary.commands as usize, expected_commands.len());
+
+        // File edits.
+        let edits: Vec<Value> = activity
+            .events
+            .iter()
+            .filter_map(|event| match &event.detail {
+                ActivityDetail::FileEdit {
+                    tool,
+                    op,
+                    path,
+                    from_path,
+                    status,
+                } => {
+                    assert_eq!(*status, Some(ActivityStatus::Ok));
+                    assert_eq!(*from_path, None);
+                    Some(json!({ "tool": tool, "op": op, "path": path }))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(summary.file_edits as usize, edits.len());
+        assert_eq!(Value::Array(edits), expected["fileEdits"]);
+        assert_eq!(json!(summary.files_changed), expected["filesChanged"]);
+
+        // Prompts, subagents, waits.
+        let count = |wanted: fn(&ActivityDetail) -> bool| {
+            activity
+                .events
+                .iter()
+                .filter(|event| wanted(&event.detail))
+                .count() as u64
+        };
+        let prompts = count(|detail| matches!(detail, ActivityDetail::Prompt));
+        assert_eq!(prompts, expected_u64(&expected["prompts"]));
+        assert_eq!(u64::from(summary.turns), prompts);
+        let subagents = count(|detail| matches!(detail, ActivityDetail::Subagent { .. }));
+        assert_eq!(subagents, expected_u64(&expected["subagents"]));
+        assert_eq!(u64::from(summary.subagents), subagents);
+        let waits = count(|detail| matches!(detail, ActivityDetail::Wait { .. }));
+        assert_eq!(waits, expected_u64(&expected["waits"]));
+        assert_eq!(u64::from(summary.waits), waits);
+        assert_eq!(summary.wait_ms, 0);
+        let errors = count(|detail| {
+            matches!(
+                detail,
+                ActivityDetail::Command { status, .. } | ActivityDetail::FileEdit { status, .. }
+                    if *status == Some(ActivityStatus::Error)
+            )
+        });
+        assert_eq!(errors, expected_u64(&expected["errorResults"]));
+
+        // One turn end: the `turn_duration` line, not also the `end_turn`
+        // message before it.
+        let turn_ends: Vec<_> = activity
+            .events
+            .iter()
+            .filter_map(|event| match &event.detail {
+                ActivityDetail::TurnEnd { duration_ms, cost } => {
+                    Some((event.timestamp.as_str(), *duration_ms, cost.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(turn_ends.len() as u64, expected_u64(&expected["turnEnds"]));
+        let (turn_end_at, turn_duration, turn_cost) = turn_ends.last().cloned().unwrap();
+        assert_eq!(turn_end_at, expected_str(&expected["turnEndTimestamp"]));
+        let expected_duration = expected_u64(&expected["turnDurationMs"]);
+        assert_eq!(turn_duration, Some(expected_duration));
+        assert_eq!(summary.active_ms, expected_duration);
+        // The record ends with the finished turn: the session waits.
+        assert_eq!(summary.waiting_since.as_deref(), Some(turn_end_at));
+        assert!(matches!(
+            activity.events.last().unwrap().detail,
+            ActivityDetail::TurnEnd { .. }
+        ));
+        assert!(matches!(
+            activity.events.first().unwrap().detail,
+            ActivityDetail::Prompt
+        ));
+
+        // Time order and numbering.
+        for (index, event) in activity.events.iter().enumerate() {
+            assert_eq!(event.seq as usize, index);
+        }
+        let times: Vec<i64> = activity
+            .events
+            .iter()
+            .map(|event| parse_millis(&event.timestamp).unwrap())
+            .collect();
+        assert!(times.windows(2).all(|pair| pair[0] <= pair[1]), "{times:?}");
+
+        // Cost: usage once per message id, not once per line.
+        let usage = &expected["usage"];
+        let per_id = &usage["perMessageId"];
+        let per_line = &usage["perLine"];
+        assert!(
+            expected_u64(&usage["assistantLines"]) > expected_u64(&usage["messageIds"]),
+            "the record repeats usage across the lines of a message"
+        );
+        let cost = summary.cost.clone().expect("the record holds usage");
+        assert_eq!(cost.model.as_deref(), Some(expected_str(&usage["model"])));
+        assert_eq!(cost.input_tokens, expected_u64(&per_id["inputTokens"]));
+        assert_eq!(cost.output_tokens, expected_u64(&per_id["outputTokens"]));
+        assert_eq!(
+            cost.cached_input_tokens,
+            expected_u64(&per_id["cacheReadInputTokens"])
+        );
+        assert_eq!(cost.reasoning_output_tokens, 0);
+        assert_eq!(cost.total_tokens, cost.input_tokens + cost.output_tokens);
+        assert_ne!(cost.output_tokens, expected_u64(&per_line["outputTokens"]));
+        assert!(cost.cost_available);
+        let expected_cost = usage["costUsd"].as_f64().unwrap();
+        let got_cost = cost.cost.unwrap();
+        assert!(
+            (got_cost - expected_cost).abs() < 1e-9,
+            "cost {got_cost} != {expected_cost}"
+        );
+        // The only turn holds every message.
+        assert_eq!(turn_cost, Some(cost));
+
+        assert_matches_golden(GOLDEN_CLAUDE_CODE, &activity);
+    }
+
+    #[test]
+    fn a_session_without_a_transcript_is_an_error() {
+        let home = tempfile::tempdir().unwrap();
+        let missing = "00000000-0000-4000-8000-00000000ffff";
+        let error =
+            session_activity_in(home.path(), missing, SessionProvider::ClaudeCode).unwrap_err();
+        assert_eq!(
+            error,
+            format!("No Claude Code transcript found for session {missing}")
+        );
+        // Also with a projects directory that holds other sessions.
+        std::fs::create_dir_all(home.path().join(".claude/projects/-p")).unwrap();
+        std::fs::write(home.path().join(".claude/projects/-p/other.jsonl"), "{}\n").unwrap();
+        assert!(session_activity_in(home.path(), missing, SessionProvider::ClaudeCode).is_err());
+    }
+
+    #[test]
+    fn a_transcript_with_bytes_that_are_not_utf8_is_still_read() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join(".claude/projects/-p");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut bytes = synthetic_prompt(1, "hello").into_bytes();
+        bytes.extend_from_slice(b"\n\xff\xfe not utf-8\n\r\n");
+        bytes.extend_from_slice(synthetic_bash(2, "m1", "t1", "ls").as_bytes());
+        // No newline at the end of the file.
+        std::fs::write(dir.join("synthetic.jsonl"), bytes).unwrap();
+        let raw = extract(home.path(), "synthetic").unwrap();
+        assert_eq!(raw.events.len(), 2);
+    }
+
+    // ── Synthetic lines ─────────────────────────────────────────────
+    //
+    // Everything below is made up for the test: shapes the corpus record
+    // does not hold. None of it comes from a real session.
+
+    fn at(seconds: u32) -> String {
+        format!("2026-01-01T00:{:02}:{:02}.000Z", seconds / 60, seconds % 60)
+    }
+
+    fn synthetic_line(seconds: u32, kind: &str, extra: Value) -> String {
+        let mut line = json!({
+            "type": kind,
+            "timestamp": at(seconds),
+            "sessionId": "synthetic",
+            "cwd": "/synthetic/project",
+        });
+        for (key, value) in extra.as_object().unwrap() {
+            line[key] = value.clone();
+        }
+        line.to_string()
+    }
+
+    fn synthetic_prompt(seconds: u32, text: &str) -> String {
+        synthetic_line(
+            seconds,
+            "user",
+            json!({ "message": { "role": "user", "content": text } }),
+        )
+    }
+
+    fn usage(input: u64, output: u64, cache_creation: u64, cache_read: u64) -> Value {
+        json!({
+            "input_tokens": input,
+            "output_tokens": output,
+            "cache_creation_input_tokens": cache_creation,
+            "cache_read_input_tokens": cache_read,
+        })
+    }
+
+    /// One assistant line with one content block.
+    fn synthetic_assistant(
+        seconds: u32,
+        message_id: &str,
+        block: Value,
+        stop_reason: &str,
+        usage: Option<Value>,
+    ) -> String {
+        let mut message = json!({
+            "id": message_id,
+            "role": "assistant",
+            "model": "claude-sonnet-4-5",
+            "content": [block],
+            "stop_reason": stop_reason,
+        });
+        if let Some(usage) = usage {
+            message["usage"] = usage;
+        }
+        synthetic_line(seconds, "assistant", json!({ "message": message }))
+    }
+
+    fn thinking() -> Value {
+        json!({ "type": "thinking", "thinking": "" })
+    }
+
+    fn text() -> Value {
+        json!({ "type": "text", "text": "synthetic reply" })
+    }
+
+    fn synthetic_tool_use(
+        seconds: u32,
+        message_id: &str,
+        tool_id: &str,
+        name: &str,
+        input: Value,
+    ) -> String {
+        synthetic_assistant(
+            seconds,
+            message_id,
+            json!({ "type": "tool_use", "id": tool_id, "name": name, "input": input }),
+            "tool_use",
+            None,
+        )
+    }
+
+    fn synthetic_bash(seconds: u32, message_id: &str, tool_id: &str, command: &str) -> String {
+        synthetic_tool_use(
+            seconds,
+            message_id,
+            tool_id,
+            "Bash",
+            json!({ "command": command }),
+        )
+    }
+
+    fn synthetic_text(seconds: u32, message_id: &str, stop_reason: &str) -> String {
+        synthetic_assistant(seconds, message_id, text(), stop_reason, None)
+    }
+
+    /// A user line with the result of `tool_id`. `extra` is merged into the
+    /// line (for `toolUseResult`).
+    fn synthetic_result(
+        seconds: u32,
+        tool_id: &str,
+        is_error: Option<bool>,
+        extra: Value,
+    ) -> String {
+        let mut block = json!({ "type": "tool_result", "tool_use_id": tool_id, "content": "x" });
+        if let Some(is_error) = is_error {
+            block["is_error"] = json!(is_error);
+        }
+        let mut fields = json!({ "message": { "role": "user", "content": [block] } });
+        for (key, value) in extra.as_object().unwrap() {
+            fields[key] = value.clone();
+        }
+        synthetic_line(seconds, "user", fields)
+    }
+
+    fn synthetic_turn_duration(seconds: u32, duration_ms: u64) -> String {
+        synthetic_line(
+            seconds,
+            "system",
+            json!({ "subtype": "turn_duration", "durationMs": duration_ms }),
+        )
+    }
+
+    fn synthetic_queue_notification(seconds: u32, notification: &str) -> String {
+        synthetic_line(
+            seconds,
+            "queue-operation",
+            json!({ "operation": "enqueue", "content": notification }),
+        )
+    }
+
+    fn timeline(lines: &[String]) -> SessionActivity {
+        assemble(
+            SessionProvider::ClaudeCode,
+            "synthetic",
+            extract_from_lines(lines),
+        )
+    }
+
+    fn kinds(activity: &SessionActivity) -> Vec<&'static str> {
+        activity
+            .events
+            .iter()
+            .map(|event| match event.detail {
+                ActivityDetail::Prompt => "prompt",
+                ActivityDetail::FileEdit { .. } => "fileEdit",
+                ActivityDetail::Command { .. } => "command",
+                ActivityDetail::Subagent { .. } => "subagent",
+                ActivityDetail::Wait { .. } => "wait",
+                ActivityDetail::TurnEnd { .. } => "turnEnd",
+            })
+            .collect()
+    }
+
+    #[test]
+    fn synthetic_empty_input_is_an_empty_timeline() {
+        let raw = extract_from_lines(std::iter::empty::<&str>());
+        assert_eq!(raw, RawActivity::default());
+    }
+
+    #[test]
+    fn synthetic_sync_subagent_ends_at_its_result() {
+        for tool in SUBAGENT_TOOLS {
+            let input = json!({
+                "subagent_type": "Explore",
+                "description": "Find the loader",
+                "prompt": "SECRET",
+            });
+            let result = json!({
+                "toolUseResult": { "status": "completed", "totalDurationMs": 58_000 },
+            });
+            let activity = timeline(&[
+                synthetic_prompt(1, "go"),
+                synthetic_tool_use(5, "m1", "agent-1", tool, input),
+                synthetic_result(65, "agent-1", None, result),
+            ]);
+            assert_eq!(kinds(&activity), ["prompt", "subagent"]);
+            assert_eq!(
+                activity.events[1].detail,
+                ActivityDetail::Subagent {
+                    agent_type: Some("Explore".to_string()),
+                    description: Some("Find the loader".to_string()),
+                    ended_at: Some(at(65)),
+                    // The record's own duration wins over the timestamps.
+                    duration_ms: Some(58_000),
+                    status: Some(ActivityStatus::Ok),
+                    child_session_key: None,
+                },
+                "{tool}"
+            );
+            assert_eq!(activity.events[1].call_id.as_deref(), Some("agent-1"));
+            assert_eq!(activity.summary.subagents, 1);
+            assert!(!serde_json::to_string(&activity).unwrap().contains("SECRET"));
+        }
+    }
+
+    #[test]
+    fn synthetic_sync_subagent_without_a_recorded_duration_uses_the_timestamps() {
+        let activity = timeline(&[
+            synthetic_tool_use(5, "m1", "agent-1", "Agent", json!({ "description": "d" })),
+            synthetic_result(65, "agent-1", Some(true), json!({})),
+        ]);
+        assert_eq!(
+            activity.events[0].detail,
+            ActivityDetail::Subagent {
+                agent_type: None,
+                description: Some("d".to_string()),
+                ended_at: Some(at(65)),
+                duration_ms: Some(60_000),
+                status: Some(ActivityStatus::Error),
+                child_session_key: None,
+            }
+        );
+    }
+
+    fn subagent_end(
+        activity: &SessionActivity,
+        index: usize,
+    ) -> (Option<String>, Option<u64>, Option<ActivityStatus>) {
+        match &activity.events[index].detail {
+            ActivityDetail::Subagent {
+                ended_at,
+                duration_ms,
+                status,
+                ..
+            } => (ended_at.clone(), *duration_ms, *status),
+            other => panic!("not a subagent: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn synthetic_async_subagent_ends_at_its_notification() {
+        let launched = json!({
+            "toolUseResult": { "isAsync": true, "status": "async_launched", "agentId": "ag-9" },
+        });
+        let launch = [
+            synthetic_tool_use(5, "m1", "agent-1", "Agent", json!({ "description": "d" })),
+            synthetic_result(6, "agent-1", None, launched),
+        ];
+        // Launched only: still running.
+        let running = timeline(&launch);
+        assert_eq!(
+            subagent_end(&running, 0),
+            (None, None, Some(ActivityStatus::Pending))
+        );
+
+        // A notification for something else changes nothing.
+        let mut lines = launch.to_vec();
+        lines.push(synthetic_queue_notification(
+            20,
+            "<task-notification><task-id>shell-1</task-id><status>completed</status></task-notification>",
+        ));
+        assert_eq!(subagent_end(&timeline(&lines), 0).0, None);
+
+        // Its notification as a queue operation, by agent id.
+        lines.push(synthetic_queue_notification(
+            90,
+            "<task-notification>\n<task-id>ag-9</task-id>\n<status>completed</status>\n<result>r</result>\n<usage><total_tokens>10</total_tokens><duration_ms>80123</duration_ms></usage>\n</task-notification>",
+        ));
+        // The same notification again as a user line: the first one read
+        // stands, and the line is not a prompt.
+        lines.push(synthetic_prompt(
+            95,
+            "<task-notification><task-id>ag-9</task-id><status>completed</status></task-notification>",
+        ));
+        let done = timeline(&lines);
+        assert_eq!(kinds(&done), ["subagent"]);
+        assert_eq!(
+            subagent_end(&done, 0),
+            (Some(at(90)), Some(80_123), Some(ActivityStatus::Ok))
+        );
+        assert_eq!(done.summary.turns, 0);
+    }
+
+    #[test]
+    fn synthetic_async_subagent_notification_in_a_user_line_by_tool_use_id() {
+        let notification = "<task-notification><task-id>zz</task-id><tool-use-id>agent-1</tool-use-id><status>failed</status></task-notification>";
+        let activity = timeline(&[
+            synthetic_tool_use(5, "m1", "agent-1", "Task", json!({ "description": "d" })),
+            synthetic_result(
+                6,
+                "agent-1",
+                None,
+                json!({ "toolUseResult": { "status": "async_launched" } }),
+            ),
+            synthetic_line(
+                40,
+                "user",
+                json!({ "message": { "role": "user", "content": [{ "type": "text", "text": notification }] } }),
+            ),
+        ]);
+        assert_eq!(kinds(&activity), ["subagent"]);
+        assert_eq!(
+            subagent_end(&activity, 0),
+            (Some(at(40)), Some(35_000), Some(ActivityStatus::Error))
+        );
+    }
+
+    #[test]
+    fn synthetic_question_is_a_wait_from_the_call_to_its_result() {
+        let call = synthetic_tool_use(
+            10,
+            "m1",
+            "q-1",
+            "AskUserQuestion",
+            json!({ "questions": [] }),
+        );
+        let open = timeline(&[synthetic_prompt(1, "go"), call.clone()]);
+        assert_eq!(kinds(&open), ["prompt"]);
+        assert_eq!(open.summary.waiting_since, Some(at(10)));
+
+        let closed = timeline(&[
+            synthetic_prompt(1, "go"),
+            call,
+            synthetic_result(55, "q-1", None, json!({})),
+        ]);
+        assert_eq!(kinds(&closed), ["prompt", "wait"]);
+        assert_eq!(
+            closed.events[1].detail,
+            ActivityDetail::Wait {
+                reason: WaitReason::Question,
+                duration_ms: 45_000,
+                ended_at: at(55),
+            }
+        );
+        assert_eq!(closed.events[1].call_id.as_deref(), Some("q-1"));
+        assert_eq!(closed.summary.waits, 1);
+        assert_eq!(closed.summary.wait_ms, 45_000);
+        assert_eq!(closed.summary.waiting_since, None);
+    }
+
+    #[test]
+    fn synthetic_two_turns_give_an_input_wait() {
+        let activity = timeline(&[
+            synthetic_prompt(1, "first"),
+            synthetic_bash(2, "m1", "t1", "ls"),
+            synthetic_result(3, "t1", Some(false), json!({})),
+            synthetic_text(10, "m2", "end_turn"),
+            synthetic_turn_duration(11, 10_000),
+            synthetic_prompt(71, "second"),
+            synthetic_text(80, "m3", "end_turn"),
+            synthetic_turn_duration(81, 10_500),
+        ]);
+        assert_eq!(
+            kinds(&activity),
+            ["prompt", "command", "turnEnd", "wait", "prompt", "turnEnd"]
+        );
+        assert_eq!(
+            activity.events[3].detail,
+            ActivityDetail::Wait {
+                reason: WaitReason::Input,
+                duration_ms: 60_000,
+                ended_at: at(71),
+            }
+        );
+        assert_eq!(activity.summary.turns, 2);
+        assert_eq!(activity.summary.waits, 1);
+        assert_eq!(activity.summary.active_ms, 20_500);
+        assert_eq!(activity.summary.waiting_since, Some(at(81)));
+    }
+
+    fn turn_ends(activity: &SessionActivity) -> Vec<(String, Option<u64>)> {
+        activity
+            .events
+            .iter()
+            .filter_map(|event| match &event.detail {
+                ActivityDetail::TurnEnd { duration_ms, .. } => {
+                    Some((event.timestamp.clone(), *duration_ms))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn synthetic_end_turn_without_turn_duration_is_one_turn_end() {
+        // Two lines of the same `end_turn` message, no `turn_duration`.
+        let first_turn = [
+            synthetic_prompt(1, "first"),
+            synthetic_assistant(9, "m1", thinking(), "end_turn", None),
+            synthetic_text(10, "m1", "end_turn"),
+        ];
+        // At the end of the file.
+        let activity = timeline(&first_turn);
+        assert_eq!(turn_ends(&activity), [(at(10), None)]);
+        assert_eq!(activity.summary.waiting_since, Some(at(10)));
+
+        // Before the next prompt.
+        let mut lines = first_turn.to_vec();
+        lines.push(synthetic_prompt(40, "second"));
+        let activity = timeline(&lines);
+        assert_eq!(kinds(&activity), ["prompt", "turnEnd", "wait", "prompt"]);
+        assert_eq!(turn_ends(&activity), [(at(10), None)]);
+
+        // Before the agent goes on by itself (woken by a notification).
+        let mut lines = first_turn.to_vec();
+        lines.push(synthetic_bash(40, "m2", "t1", "ls"));
+        lines.push(synthetic_text(50, "m3", "end_turn"));
+        lines.push(synthetic_turn_duration(51, 11_000));
+        let activity = timeline(&lines);
+        assert_eq!(
+            kinds(&activity),
+            ["prompt", "turnEnd", "command", "turnEnd"]
+        );
+        assert_eq!(
+            turn_ends(&activity),
+            [(at(10), None), (at(51), Some(11_000))]
+        );
+    }
+
+    #[test]
+    fn synthetic_turn_duration_without_end_turn_is_a_turn_end() {
+        let activity = timeline(&[
+            synthetic_prompt(1, "first"),
+            synthetic_text(10, "m1", "stop_sequence"),
+            synthetic_turn_duration(11, 10_000),
+        ]);
+        assert_eq!(turn_ends(&activity), [(at(11), Some(10_000))]);
+    }
+
+    #[test]
+    fn synthetic_multi_edit_and_notebook_edit_are_file_edits() {
+        let multi = json!({ "file_path": "/synthetic/a.rs", "edits": [{}, {}] });
+        let notebook = json!({ "notebook_path": "/synthetic/n.ipynb", "new_source": "x" });
+        let write = json!({ "file_path": "/synthetic/a.rs", "content": "SECRET" });
+        let activity = timeline(&[
+            synthetic_tool_use(1, "m1", "e1", "MultiEdit", multi),
+            synthetic_result(2, "e1", None, json!({})),
+            synthetic_tool_use(3, "m2", "e2", "NotebookEdit", notebook),
+            synthetic_result(4, "e2", None, json!({})),
+            synthetic_tool_use(5, "m3", "e3", "Write", write),
+            synthetic_result(6, "e3", Some(false), json!({})),
+            // No path: left out.
+            synthetic_tool_use(7, "m4", "e4", "Edit", json!({ "old_string": "a" })),
+        ]);
+        let edits: Vec<_> = activity
+            .events
+            .iter()
+            .map(|event| match &event.detail {
+                ActivityDetail::FileEdit {
+                    tool,
+                    op,
+                    path,
+                    status,
+                    ..
+                } => (tool.as_str(), *op, path.as_str(), *status),
+                other => panic!("not a file edit: {other:?}"),
+            })
+            .collect();
+        let ok = Some(ActivityStatus::Ok);
+        assert_eq!(
+            edits,
+            [
+                ("MultiEdit", FileOp::Edit, "/synthetic/a.rs", ok),
+                ("NotebookEdit", FileOp::Edit, "/synthetic/n.ipynb", ok),
+                ("Write", FileOp::Write, "/synthetic/a.rs", ok),
+            ]
+        );
+        assert_eq!(activity.summary.file_edits, 3);
+        assert_eq!(
+            activity.summary.files_changed,
+            ["/synthetic/a.rs", "/synthetic/n.ipynb"]
+        );
+        assert!(!serde_json::to_string(&activity).unwrap().contains("SECRET"));
+    }
+
+    #[test]
+    fn synthetic_every_edit_tool_of_the_away_summary_is_a_file_edit() {
+        for tool in EDIT_TOOLS {
+            let input = json!({ "file_path": "/synthetic/a" });
+            let activity = timeline(&[synthetic_tool_use(1, "m1", "e1", tool, input)]);
+            assert_eq!(kinds(&activity), ["fileEdit"], "{tool}");
+        }
+        for tool in COMMAND_TOOLS {
+            let activity = timeline(&[synthetic_tool_use(1, "m1", "c1", tool, json!({}))]);
+            assert_eq!(kinds(&activity), ["command"], "{tool}");
+        }
+        // Tools that are not events.
+        for tool in ["Read", "Skill", "WebFetch", "Grep", "TodoWrite"] {
+            let input = json!({ "file_path": "/synthetic/a" });
+            let activity = timeline(&[synthetic_tool_use(1, "m1", "x1", tool, input)]);
+            assert!(activity.events.is_empty(), "{tool}");
+        }
+    }
+
+    #[test]
+    fn synthetic_error_results_set_the_status() {
+        let edit = json!({ "file_path": "/synthetic/a.rs" });
+        let activity = timeline(&[
+            synthetic_bash(1, "m1", "t1", "false"),
+            synthetic_result(4, "t1", Some(true), json!({})),
+            synthetic_tool_use(5, "m2", "e1", "Edit", edit),
+            synthetic_result(6, "e1", Some(true), json!({})),
+        ]);
+        assert_eq!(
+            activity.events[0].detail,
+            ActivityDetail::Command {
+                tool: "Bash".to_string(),
+                command: Some("false".to_string()),
+                truncated: false,
+                duration_ms: Some(3_000),
+                status: Some(ActivityStatus::Error),
+            }
+        );
+        assert!(matches!(
+            activity.events[1].detail,
+            ActivityDetail::FileEdit {
+                status: Some(ActivityStatus::Error),
+                ..
+            }
+        ));
+        // A failed edit changed nothing.
+        assert_eq!(activity.summary.file_edits, 0);
+        assert!(activity.summary.files_changed.is_empty());
+        assert_eq!(activity.summary.commands, 1);
+    }
+
+    #[test]
+    fn synthetic_tool_use_without_a_result_is_pending() {
+        let write = json!({ "file_path": "/synthetic/a.rs" });
+        let activity = timeline(&[
+            synthetic_bash(1, "m1", "t1", "sleep 100"),
+            synthetic_tool_use(2, "m1", "e1", "Write", write),
+            // A result for a call that was never read.
+            synthetic_result(3, "unknown", None, json!({})),
+        ]);
+        assert_eq!(
+            activity.events[0].detail,
+            ActivityDetail::Command {
+                tool: "Bash".to_string(),
+                command: Some("sleep 100".to_string()),
+                truncated: false,
+                duration_ms: None,
+                status: Some(ActivityStatus::Pending),
+            }
+        );
+        assert!(matches!(
+            activity.events[1].detail,
+            ActivityDetail::FileEdit {
+                status: Some(ActivityStatus::Pending),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn synthetic_tool_use_id_is_used_once() {
+        let call = synthetic_bash(1, "m1", "t1", "ls");
+        let activity = timeline(&[call.clone(), call, synthetic_bash(2, "m1", "t1", "other")]);
+        assert_eq!(kinds(&activity), ["command"]);
+    }
+
+    #[test]
+    fn synthetic_usage_is_counted_once_per_message_id() {
+        // m1: three lines with the same usage. m2: the output count grows
+        // from line to line; the last one read counts. Then m1 again.
+        let u1 = usage(10, 100, 1_000, 10_000);
+        let bash = json!({
+            "type": "tool_use", "id": "t1", "name": "Bash", "input": { "command": "ls" },
+        });
+        let synthetic_model = json!({
+            "message": { "id": "m9", "model": "<synthetic>", "content": [], "usage": usage(5, 5, 5, 5) },
+        });
+        let lines = [
+            synthetic_prompt(1, "go"),
+            synthetic_assistant(2, "m1", thinking(), "tool_use", Some(u1.clone())),
+            synthetic_assistant(3, "m1", text(), "tool_use", Some(u1.clone())),
+            synthetic_assistant(4, "m1", bash, "tool_use", Some(u1.clone())),
+            synthetic_result(5, "t1", None, json!({})),
+            synthetic_assistant(
+                6,
+                "m2",
+                thinking(),
+                "end_turn",
+                Some(usage(20, 1, 0, 11_000)),
+            ),
+            synthetic_assistant(7, "m2", text(), "end_turn", Some(usage(20, 200, 0, 11_000))),
+            synthetic_assistant(8, "m1", text(), "tool_use", Some(u1)),
+            // Not counted, as in `cost.rs`.
+            synthetic_line(9, "assistant", synthetic_model),
+        ];
+        let activity = timeline(&lines);
+        let cost = activity.summary.cost.clone().unwrap();
+        assert_eq!(cost.input_tokens, 30);
+        assert_eq!(cost.output_tokens, 300);
+        assert_eq!(cost.cached_input_tokens, 21_000);
+        assert_eq!(cost.total_tokens, 330);
+        assert_eq!(cost.model.as_deref(), Some("claude-sonnet-4-5"));
+        assert!(cost.cost_available);
+        let expected = calculate_cost("claude-sonnet-4-5", "standard", 10, 100, 1_000, 10_000)
+            + calculate_cost("claude-sonnet-4-5", "standard", 20, 200, 0, 11_000);
+        assert_eq!(cost.cost, Some(expected));
+    }
+
+    #[test]
+    fn synthetic_cost_is_split_by_turn() {
+        let lines = [
+            synthetic_prompt(1, "first"),
+            synthetic_assistant(2, "m1", text(), "end_turn", Some(usage(10, 100, 0, 0))),
+            synthetic_turn_duration(3, 2_000),
+            synthetic_prompt(10, "second"),
+            synthetic_assistant(11, "m2", text(), "end_turn", Some(usage(1, 2, 0, 0))),
+            // No `turn_duration`: the turn end comes from `end_turn`.
+            synthetic_prompt(20, "third"),
+            synthetic_assistant(21, "m3", text(), "tool_use", Some(usage(1_000, 0, 0, 0))),
+        ];
+        let activity = timeline(&lines);
+        let turn_tokens: Vec<u64> = activity
+            .events
+            .iter()
+            .filter_map(|event| match &event.detail {
+                ActivityDetail::TurnEnd { cost, .. } => {
+                    Some(cost.as_ref().map_or(0, |cost| cost.total_tokens))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(turn_tokens, [110, 3]);
+        // The open third turn is in the session total only.
+        assert_eq!(activity.summary.cost.unwrap().total_tokens, 1_113);
+    }
+
+    #[test]
+    fn synthetic_model_without_a_price_gives_tokens_and_no_cost() {
+        let unpriced = synthetic_line(
+            3,
+            "assistant",
+            json!({
+                "message": {
+                    "id": "m2",
+                    "model": "synthetic-model-without-a-price",
+                    "content": [],
+                    "usage": usage(7, 8, 0, 9),
+                },
+            }),
+        );
+        let activity = timeline(&[
+            synthetic_assistant(2, "m1", text(), "tool_use", Some(usage(10, 100, 0, 0))),
+            unpriced.clone(),
+        ]);
+        let cost = activity.summary.cost.unwrap();
+        assert_eq!(cost.cost, None);
+        assert!(!cost.cost_available);
+        assert_eq!(cost.input_tokens, 17);
+        assert_eq!(cost.output_tokens, 108);
+        assert_eq!(cost.cached_input_tokens, 9);
+        // The priced model has the higher cost.
+        assert_eq!(cost.model.as_deref(), Some("claude-sonnet-4-5"));
+
+        let only_unpriced = timeline(&[unpriced]).summary.cost.unwrap();
+        assert_eq!(only_unpriced.cost, None);
+        assert_eq!(
+            only_unpriced.model.as_deref(),
+            Some("synthetic-model-without-a-price")
+        );
+
+        // No usage at all: no cost block.
+        assert_eq!(timeline(&[synthetic_prompt(1, "go")]).summary.cost, None);
+    }
+
+    #[test]
+    fn synthetic_sidechain_lines_are_skipped() {
+        let mut sidechain: Value =
+            serde_json::from_str(&synthetic_bash(2, "m1", "side-1", "rm -rf /")).unwrap();
+        sidechain["isSidechain"] = json!(true);
+        sidechain["message"]["usage"] = usage(1_000, 1_000, 0, 0);
+        let mut side_prompt: Value = serde_json::from_str(&synthetic_prompt(9, "sub")).unwrap();
+        side_prompt["isSidechain"] = json!(true);
+        let activity = timeline(&[
+            synthetic_prompt(1, "go"),
+            sidechain.to_string(),
+            synthetic_bash(4, "m2", "t1", "ls"),
+            side_prompt.to_string(),
+        ]);
+        assert_eq!(kinds(&activity), ["prompt", "command"]);
+        assert_eq!(activity.summary.cost, None);
+        assert_eq!(activity.summary.ended_at, Some(at(4)));
+    }
+
+    #[test]
+    fn synthetic_only_typed_user_lines_are_prompts() {
+        let meta = synthetic_line(
+            2,
+            "user",
+            json!({
+                "isMeta": true,
+                "message": { "role": "user", "content": [{ "type": "text", "text": "skill body" }] },
+            }),
+        );
+        let compact_summary = synthetic_line(
+            3,
+            "user",
+            json!({
+                "isCompactSummary": true,
+                "message": { "role": "user", "content": "This session is being continued" },
+            }),
+        );
+        let not_prompts = [
+            meta,
+            compact_summary,
+            synthetic_prompt(4, "<command-name>/clear</command-name>"),
+            synthetic_prompt(5, "<local-command-stdout>ok</local-command-stdout>"),
+            synthetic_prompt(
+                6,
+                "<task-notification><task-id>x</task-id></task-notification>",
+            ),
+            synthetic_prompt(7, "[Request interrupted by user]"),
+            synthetic_prompt(8, "  "),
+            synthetic_prompt(9, "<system-reminder>only a tag</system-reminder>"),
+            synthetic_result(10, "nothing", None, json!({})),
+        ];
+        let activity = timeline(&not_prompts);
+        assert_eq!(activity.summary.turns, 0);
+        assert!(activity.events.is_empty(), "{:?}", activity.events);
+
+        let prompts = [
+            synthetic_prompt(1, "plain text"),
+            synthetic_line(
+                2,
+                "user",
+                json!({
+                    "isMeta": false,
+                    "message": { "role": "user", "content": [{ "type": "text", "text": "text block" }] },
+                }),
+            ),
+            synthetic_line(
+                3,
+                "user",
+                json!({ "message": { "role": "user", "content": [{ "type": "image", "source": {} }] } }),
+            ),
+            synthetic_prompt(4, "<p>HTML, not a system tag</p>"),
+        ];
+        let activity = timeline(&prompts);
+        assert_eq!(kinds(&activity), ["prompt"; 4]);
+        assert_eq!(activity.summary.turns, 4);
+        // A prompt carries no text.
+        let printed = serde_json::to_string(&activity).unwrap();
+        assert!(!printed.contains("plain text") && !printed.contains("text block"));
+    }
+
+    #[test]
+    fn synthetic_malformed_and_unknown_lines_are_skipped() {
+        let no_timestamp =
+            json!({ "type": "user", "message": { "content": "no time" } }).to_string();
+        let odd_blocks = json!({
+            "message": {
+                "content": [
+                    7,
+                    null,
+                    { "type": "tool_use" },
+                    { "type": "tool_use", "id": "", "name": "Bash" },
+                    { "type": "tool_use", "id": "x", "name": 5 },
+                ],
+                "usage": "none",
+            },
+        });
+        let lines = [
+            synthetic_prompt(1, "go"),
+            "{ this is not json".to_string(),
+            String::new(),
+            "[1, 2, 3]".to_string(),
+            "\"a string\"".to_string(),
+            "null".to_string(),
+            no_timestamp,
+            json!({ "type": "ai-title", "aiTitle": "x" }).to_string(),
+            synthetic_line(2, "some-future-type", json!({ "message": 7 })),
+            synthetic_line(3, "assistant", json!({ "message": "not an object" })),
+            synthetic_line(3, "assistant", odd_blocks),
+            synthetic_line(
+                3,
+                "user",
+                json!({ "message": { "content": [{ "type": "tool_result" }, 5] } }),
+            ),
+            synthetic_line(3, "user", json!({ "message": null })),
+            synthetic_line(3, "system", json!({ "subtype": "stop_hook_summary" })),
+            synthetic_line(3, "queue-operation", json!({ "content": 5 })),
+            synthetic_line(
+                3,
+                "user",
+                json!({ "timestamp": "not a time", "message": {} }),
+            ),
+            synthetic_bash(4, "m1", "t1", "ls"),
+        ];
+        let activity = timeline(&lines);
+        assert_eq!(kinds(&activity), ["prompt", "command"]);
+        assert_eq!(activity.project_path.as_deref(), Some("/synthetic/project"));
+        assert_eq!(activity.summary.started_at, Some(at(1)));
+        assert_eq!(activity.summary.ended_at, Some(at(4)));
+    }
+
+    #[test]
+    fn synthetic_command_text_is_cleaned_and_cut_by_assemble() {
+        let tagged = "echo one\n\techo two <system-reminder>hidden</system-reminder>\r\necho three";
+        let long = "x".repeat(450);
+        let raw = extract_from_lines([
+            synthetic_bash(1, "m1", "t1", tagged),
+            synthetic_bash(2, "m1", "t2", &long),
+            synthetic_tool_use(3, "m1", "t3", "Bash", json!({})),
+        ]);
+        // The extractor passes the text on as recorded.
+        assert!(matches!(
+            &raw.events[0].kind,
+            RawKind::Command { text, .. } if text == tagged
+        ));
+        let activity = assemble(SessionProvider::ClaudeCode, "synthetic", raw);
+        let commands: Vec<(String, bool)> = activity
+            .events
+            .iter()
+            .map(|event| match &event.detail {
+                ActivityDetail::Command {
+                    command, truncated, ..
+                } => (command.clone().unwrap(), *truncated),
+                other => panic!("not a command: {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            commands[0],
+            ("echo one echo two echo three".to_string(), false)
+        );
+        assert_eq!(commands[1], ("x".repeat(200), true));
+        assert_eq!(commands[2], (String::new(), false));
+    }
+
+    #[test]
+    fn synthetic_started_and_ended_are_the_earliest_and_latest_record_times() {
+        // The second line is written with an earlier time than the first.
+        let activity = timeline(&[
+            synthetic_line(10, "attachment", json!({})),
+            synthetic_line(5, "attachment", json!({})),
+            synthetic_prompt(20, "go"),
+            synthetic_line(15, "attachment", json!({})),
+        ]);
+        assert_eq!(activity.summary.started_at, Some(at(5)));
+        assert_eq!(activity.summary.ended_at, Some(at(20)));
+    }
 }
