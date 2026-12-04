@@ -189,6 +189,23 @@ async fn get_away_activity(
         .map_err(|error| format!("Failed to read away activity: {error}"))
 }
 
+/// Activity timeline of one session (what `c9watch activity <key>` prints,
+/// with the command text: the same exposure as the conversation view). Reads
+/// the whole transcript, so it runs off the async runtime. Errors for a
+/// provider without activity and for a session whose records are gone.
+#[cfg(all(not(mobile), feature = "gui"))]
+#[tauri::command]
+async fn get_session_activity(
+    session_id: String,
+    provider: session::SessionProvider,
+) -> Result<session::activity::SessionActivity, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        session::activity::session_activity(&session_id, provider)
+    })
+    .await
+    .map_err(|error| format!("Failed to read session activity: {error}"))?
+}
+
 #[cfg(all(not(mobile), feature = "gui"))]
 #[tauri::command]
 async fn get_session_history() -> Result<Vec<session::HistoryEntry>, String> {
@@ -943,6 +960,7 @@ pub fn run() {
             get_subscription_usage,
             get_conversation,
             get_away_activity,
+            get_session_activity,
             get_session_history,
             deep_search_sessions,
             get_cost_data,

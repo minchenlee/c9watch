@@ -25,6 +25,7 @@ fn main() {
             "get_subscription_usage",
             "get_conversation",
             "get_away_activity",
+            "get_session_activity",
             "get_session_history",
             "deep_search_sessions",
             "get_cost_data",

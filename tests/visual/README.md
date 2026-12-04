@@ -41,6 +41,16 @@ The committed 39 PNGs came from `visual-classic`, main run `41216712918`
 at `14a548a`. They were copied unchanged, with matching SHA-256 digests.
 The owner still needs to eyeball the supplied images and the real WKWebView app.
 
+### A test whose baseline is not committed yet
+
+`monitor.spec.ts` › `activity timeline` (the expanded card with the activity
+panel open, `overlay-activity.png`) has no baseline yet. Playwright fails a
+test whose snapshot is missing, so this test checks the panel's content and
+stops before the screenshot while the PNG is absent. To add the baseline: run
+`npm run test:visual:update` on the `macos-15` runner (`--update-snapshots=all`
+writes it), let the owner check the image, and commit it. From then on the
+test compares it like every other screen.
+
 ## Make the job blocking
 
 - With baselines in the repo, any changed pixel fails the job.

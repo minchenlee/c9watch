@@ -1,5 +1,5 @@
 import type { Transport } from './transport';
-import { getDemoSessions, getDemoHistoryEntries, getDemoCostData, demoConversations, getDemoAwayActivity, getDemoDiagnostics } from '../demo/data';
+import { getDemoSessions, getDemoHistoryEntries, getDemoCostData, demoConversations, getDemoAwayActivity, getDemoSessionActivity, getDemoDiagnostics } from '../demo/data';
 import { demoSubscriptionUsage } from '../subscription-usage';
 export const demoTransport: Transport = {
     async request(method, p) {
@@ -8,6 +8,7 @@ export const demoTransport: Transport = {
             case 'diag.detection': return getDemoDiagnostics();
             case 'conversation.get': return demoConversations[p.sessionId] ?? { sessionId: p.sessionId, messages: [] };
             case 'session.away': return { activity: getDemoAwayActivity(p.requests) };
+            case 'session.activity': return getDemoSessionActivity(p.sessionId, p.provider);
             case 'history.list': return { entries: getDemoHistoryEntries() };
             case 'history.search': return { hits: [] };
             case 'cost.get': return getDemoCostData();

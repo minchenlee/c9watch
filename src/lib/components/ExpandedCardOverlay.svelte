@@ -42,6 +42,7 @@
 	import ConversationOverlay from './ConversationOverlay.svelte';
 	import MessageNavMap from './MessageNavMap.svelte';
 	import TodoPanel from './TodoPanel.svelte';
+	import ActivityPanel from './ActivityPanel.svelte';
 	import { createSlidingWindow } from '$lib/slidingWindow.svelte';
 	import { currentConversation, expandedSessionId, codexSubagentsByParent, codexVisibleParentByChild } from '$lib/stores/sessions';
 	import { visibleSubagentsBySession } from '$lib/stores/subagents';
@@ -639,6 +640,9 @@
 					{/if}
 				</div>
 			{/if}
+
+			<!-- Activity timeline (only when the session has one) -->
+			<ActivityPanel {session} transitionIndex={2} />
 		</div>
 	{/snippet}
 

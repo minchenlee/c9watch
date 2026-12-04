@@ -1,5 +1,6 @@
+import { existsSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
-import { openClassic, openTab, settle, snap } from '../harness/classic';
+import { expectNoUnhandledCommands, openClassic, openTab, settle, snap } from '../harness/classic';
 
 const card = (page: Page, title: string) => page.locator('.session-card', { hasText: title });
 
@@ -151,5 +152,26 @@ test.describe('expanded card overlay', () => {
 		await page.setViewportSize({ width: 600, height: 700 });
 		await settle(page);
 		await snap(page, 'overlay-narrow');
+	});
+
+	test('activity timeline', async ({ page }, testInfo) => {
+		await openClassic(page, { activity: true });
+		await card(page, 'OAuth2 login with Google and GitHub').click();
+		await settle(page);
+		const panel = page.locator('.activity-side-panel');
+		await expect(panel).toContainText('2 files changed · 2 commands · 1 subagent · waited 1m 30s · $0.03');
+		await panel.getByRole('button', { name: /Activity/ }).click();
+		await settle(page);
+		await expect(page.getByRole('list', { name: 'Activity timeline' }).getByRole('listitem')).toHaveCount(13);
+		await expectNoUnhandledCommands(page);
+		// The baseline can only come from macOS CI. Until it is committed, a
+		// comparing run stops here (Playwright fails a test whose snapshot is
+		// missing); a run with --update-snapshots=all writes the snapshot.
+		const hasBaseline = existsSync(testInfo.snapshotPath('overlay-activity.png'));
+		if (!hasBaseline && testInfo.config.updateSnapshots !== 'all') {
+			testInfo.annotations.push({ type: 'no baseline', description: 'overlay-activity.png is not compared yet' });
+			return;
+		}
+		await snap(page, 'overlay-activity');
 	});
 });

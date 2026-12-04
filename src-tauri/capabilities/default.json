@@ -21,6 +21,7 @@
     "allow-get-subscription-usage",
     "allow-get-conversation",
     "allow-get-away-activity",
+    "allow-get-session-activity",
     "allow-get-session-history",
     "allow-deep-search-sessions",
     "allow-get-cost-data",

@@ -2,9 +2,10 @@
  * Demo session and conversation data for UI exploration
  */
 
-import type { Session, Conversation, HistoryEntry, CostData, SessionCostRecord, AwayActivity, AwayRequest, WaitingFor, DetectionDiagnostics } from '../../types';
+import type { Session, Conversation, HistoryEntry, CostData, SessionCostRecord, AwayActivity, AwayRequest, WaitingFor, DetectionDiagnostics, SessionActivity, SessionProvider } from '../../types';
 import { SessionStatus } from '../../types';
 import { isQuestionTool } from '../../status-utils';
+import activitySample from '../samples/activity-timeline.sample.json';
 
 function minutesAgo(minutes: number): string {
 	return new Date(Date.now() - minutes * 60 * 1000).toISOString();
@@ -507,3 +508,46 @@ export const demoConversations: Record<string, Conversation> = {
 		]
 	}
 };
+
+/** Demo sessions that have an activity timeline: the sample session, re-keyed. */
+const DEMO_ACTIVITY_SESSIONS = new Set(['demo-5']);
+const SAMPLE_PROJECT = '/Users/dev/sample-project';
+/** The demo timeline ends this long before now (the session's `modified`). */
+const DEMO_ACTIVITY_END_MS = 15 * 60 * 1000;
+
+/**
+ * The committed sample timeline as the given demo session's: same events and
+ * totals, with the session identity, the project path and the times replaced.
+ * `null` for every other session.
+ */
+export function getDemoSessionActivity(sessionId: string, provider: SessionProvider = 'claudeCode'): SessionActivity | null {
+	if (!DEMO_ACTIVITY_SESSIONS.has(sessionId) || provider !== 'claudeCode') return null;
+	const session = demoSessions().find((candidate) => candidate.id === sessionId);
+	if (!session) return null;
+	const sample = activitySample as unknown as SessionActivity;
+	const shift = Date.now() - DEMO_ACTIVITY_END_MS - new Date(sample.summary.endedAt ?? sample.events[0].timestamp).getTime();
+	const time = <T extends string | undefined>(value: T): T =>
+		(value === undefined ? value : new Date(new Date(value).getTime() + shift).toISOString()) as T;
+	const path = (value: string) => value.replace(SAMPLE_PROJECT, session.projectPath);
+	return {
+		...sample,
+		sessionKey: `${provider}:${sessionId}`,
+		sessionId,
+		provider,
+		projectPath: session.projectPath,
+		summary: {
+			...sample.summary,
+			startedAt: time(sample.summary.startedAt),
+			endedAt: time(sample.summary.endedAt),
+			waitingSince: time(sample.summary.waitingSince),
+			filesChanged: sample.summary.filesChanged.map(path)
+		},
+		events: sample.events.map((event) => {
+			const shifted = { ...event, timestamp: time(event.timestamp) };
+			if (shifted.kind === 'fileEdit') shifted.path = path(shifted.path);
+			if (shifted.kind === 'wait') shifted.endedAt = time(shifted.endedAt);
+			if (shifted.kind === 'subagent') shifted.endedAt = time(shifted.endedAt);
+			return shifted;
+		})
+	};
+}

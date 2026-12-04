@@ -8,6 +8,7 @@
  */
 import { mockIPC, mockWindows } from '@tauri-apps/api/mocks';
 import * as fx from '../classic/fixtures';
+import { activity } from '../classic/fixtures/activity';
 
 export interface VisualOptions {
 	/** Tauri window label: `main` or `popover`. */
@@ -16,6 +17,8 @@ export interface VisualOptions {
 	sessions?: 'full' | 'empty';
 	/** Include model, effort, and an active turn start for the working Codex fixture. */
 	monitorMetadata?: boolean;
+	/** Serve the activity timeline fixture. Default: no session has activity. */
+	activity?: boolean;
 	/** When set, `stop_session` rejects with this message. */
 	stopError?: string | null;
 }
@@ -60,6 +63,10 @@ function handle(cmd: string, args: Args): unknown {
 			}
 			return out;
 		}
+		case 'get_session_activity':
+			// A session without activity rejects in the app; the panel then shows nothing.
+			if (!options.activity) throw 'No activity fixture';
+			return activity[`${String(args?.provider)}:${String(args?.sessionId)}`] ?? null;
 		case 'get_subagents':
 			return options.sessions === 'empty' ? {} : fx.subagents;
 		case 'get_session_tasks':

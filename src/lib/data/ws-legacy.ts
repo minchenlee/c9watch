@@ -14,6 +14,8 @@ export const legacyTransport: Transport = {
             case 'history.search': return { hits: [] };
             case 'memory.list': return { projects: [] };
             case 'diag.detection': case 'cost.get': return null;
+            // The activity timeline is not served to remote clients.
+            case 'session.activity': return null;
             case 'subagent.list': return { subagents: {} };
             case 'session.tasks': return { tasks: [] };
             default: throw new Error(`${method} is unavailable over legacy WebSocket`);
