@@ -4,7 +4,8 @@
 use super::*;
 use crate::session::activity::test_support::corpus_session_id;
 use crate::session::corpus_support;
-use crate::session::local_index::{index_path_in, IndexedActivity};
+use crate::session::cost::SessionCostRecord;
+use crate::session::local_index::{index_path_in, read, IndexedActivity};
 use std::fs;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -29,10 +30,15 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::with(&["claude-code", "codex", "cursor", "pi"])
+    }
+
+    /// Only the corpora of `providers` (corpus folder names).
+    fn with(providers: &[&str]) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let corpus_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus");
         let mut home = PathBuf::new();
-        for provider in ["claude-code", "codex", "cursor", "pi"] {
+        for provider in providers {
             home = corpus_support::stage_home(&corpus_root, provider, tmp.path());
         }
         set_mtimes(&home, OLD_MTIME_MS);
@@ -508,4 +514,328 @@ fn an_import_writes_only_the_existing_caches() {
     assert_eq!(after, before, "an import changed a file under home");
     // The Claude Code cost cache, at the path the caller chose.
     assert!(fx.cost_cache.is_file());
+}
+
+// ── Review fixes (M14) ──────────────────────────────────────────────
+
+/// Live records of one session, as `cost` sees them now.
+fn live_records_of(fx: &Fixture, identity: &SessionIdentity) -> Vec<SessionCostRecord> {
+    crate::session::cost::session_records_in(&fx.home, &fx.cost_cache)
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.session_id == identity.session_id && r.provider == identity.provider.as_key())
+        .collect()
+}
+
+fn dates(days: &[CostDayInput]) -> Vec<&str> {
+    days.iter().map(|day| day.date.as_str()).collect()
+}
+
+fn stored_days(index: &LocalIndex, identity: &SessionIdentity) -> Vec<CostDayInput> {
+    index
+        .cost_days_for(std::slice::from_ref(identity))
+        .unwrap()
+        .into_iter()
+        .map(|day| day.day)
+        .collect()
+}
+
+/// Review item 1: a Codex thread written to two rollout files keeps the
+/// cost days of the file that was deleted, and Cost shows them once.
+#[test]
+fn a_deleted_rollout_of_a_live_thread_keeps_its_cost_days() {
+    let fx = Fixture::with(&["codex"]);
+    let first = fx.codex_rollout();
+    let second_dir = fx.home.join(".codex/sessions/2026/01/05");
+    fs::create_dir_all(&second_dir).unwrap();
+    let second = second_dir.join(format!("rollout-2026-01-05T00-00-00-{}.jsonl", codex_id()));
+    let text = fs::read_to_string(&first).unwrap();
+    fs::write(&second, text.replace("\"2026-01-01T", "\"2026-01-05T")).unwrap();
+    set_mtimes(&fx.home, OLD_MTIME_MS);
+
+    let mut index = fx.open();
+    fx.import(&mut index, NOW);
+    let before = stored_days(&index, &codex());
+    assert_eq!(dates(&before), ["2026-01-01", "2026-01-05"]);
+    let total_before =
+        crate::session::cost::aggregate(&live_records_of(&fx, &codex())).total_tokens;
+
+    // Delete the rollout the index does not record as the source.
+    let recorded = session(&index, &codex()).source.unwrap().path;
+    let other = if Path::new(&recorded) == first {
+        &second
+    } else {
+        &first
+    };
+    fs::remove_file(other).unwrap();
+    let live = live_records_of(&fx, &codex());
+    assert_eq!(live.len(), 1, "the live set shrank to one day");
+
+    let report = fx.import(&mut index, NOW);
+    assert_eq!(report.cost_sessions_changed, 0, "{report:?}");
+    assert_eq!(stored_days(&index, &codex()), before);
+    assert!(!session(&index, &codex()).source_gone());
+
+    // Cost: the live day once, the stored day of the deleted file added.
+    let merged = read::merge_cost_records(live.clone(), Some(&fx.index_path));
+    assert_eq!(merged.len(), 2);
+    let added: Vec<_> = merged.iter().filter(|r| r.source_gone).collect();
+    assert_eq!(added.len(), 1);
+    assert_ne!(added[0].date, live[0].date);
+    assert_eq!(added[0].project, "/Users/dev/project");
+    assert_eq!(
+        crate::session::cost::aggregate(&merged).total_tokens,
+        total_before
+    );
+}
+
+/// Review item 1: a date present live and stored is counted once, from
+/// live data, even when the stored rows of that date name another model.
+#[test]
+fn a_date_present_live_is_never_added_from_the_index() {
+    let fx = Fixture::with(&["codex"]);
+    let mut index = fx.open();
+    fx.import(&mut index, NOW);
+    let mut other_model = stored_days(&index, &codex()).remove(0);
+    other_model.model = "another-model".into();
+    // A second stored row on the live date (as an older primary model).
+    let mut raw = rusqlite::Connection::open(&fx.index_path).unwrap();
+    let tx = raw.transaction().unwrap();
+    tx.execute(
+        "INSERT INTO cost_days VALUES ('codex', ?1, ?2, ?3, ?4, 9.0, 1, 1, 1, 1, 0, 2)",
+        rusqlite::params![
+            codex_id(),
+            other_model.date,
+            other_model.model,
+            other_model.timestamp
+        ],
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    drop(raw);
+
+    let live = live_records_of(&fx, &codex());
+    let merged = read::merge_cost_records(live.clone(), Some(&fx.index_path));
+    assert_eq!(merged.len(), live.len(), "a live date was added again");
+    assert!(merged.iter().all(|r| !r.source_gone));
+
+    // The next import puts the live rows of that date back in place.
+    let report = fx.import(&mut index, NOW);
+    assert_eq!(report.cost_sessions_changed, 1, "{report:?}");
+    assert_eq!(stored_days(&index, &codex()).len(), live.len());
+}
+
+/// Review item 2: a clock far in the future (and back) prunes nothing;
+/// a pass with a plausible clock afterwards prunes as usual.
+#[test]
+fn a_wrong_clock_does_not_prune_and_a_good_one_prunes_again() {
+    let fx = Fixture::new();
+    let mut index = fx.open();
+    fx.import(&mut index, NOW);
+    fs::remove_dir_all(fx.home.join(".claude/projects")).unwrap();
+    fs::remove_dir_all(fx.home.join(".codex/sessions")).unwrap();
+    let report = fx.import(&mut index, NOW);
+    assert_eq!(report.marked_gone, 2, "{report:?}");
+    assert!(!report.prune_skipped);
+
+    let future = NOW + 14 * 365 * DAY;
+    let report = fx.import(&mut index, future);
+    assert!(report.prune_skipped, "{report:?}");
+    assert_eq!(report.pruned, 0);
+    assert_eq!(index.list_sessions().unwrap().len(), 4);
+    assert_eq!(index.last_import_ms().unwrap(), Some(future));
+
+    // Back to the right time: earlier than the last import, skipped again.
+    let report = fx.import(&mut index, NOW + DAY);
+    assert!(report.prune_skipped, "{report:?}");
+    assert_eq!(index.list_sessions().unwrap().len(), 4);
+    assert_eq!(index.list_gone_sessions().unwrap().len(), 2);
+
+    // Then prunes normally: nothing is past the retention yet.
+    let report = fx.import(&mut index, NOW + 2 * DAY);
+    assert!(!report.prune_skipped, "{report:?}");
+    assert_eq!(index.list_sessions().unwrap().len(), 4);
+    assert_eq!(index.last_prune_ms().unwrap(), Some(NOW + 2 * DAY));
+}
+
+#[test]
+fn the_prune_clock_guard_rule() {
+    assert!(prune_clock_is_plausible(None, NOW));
+    assert!(prune_clock_is_plausible(Some(NOW), NOW));
+    assert!(prune_clock_is_plausible(
+        Some(NOW),
+        NOW + PRUNE_CLOCK_JUMP_MS
+    ));
+    assert!(!prune_clock_is_plausible(
+        Some(NOW),
+        NOW + PRUNE_CLOCK_JUMP_MS + 1
+    ));
+    assert!(!prune_clock_is_plausible(Some(NOW), NOW - 1));
+}
+
+/// Review item 2: a machine that was off for months skips pruning once,
+/// then prunes on the next pass.
+#[test]
+fn after_a_long_pause_pruning_resumes_on_the_second_pass() {
+    let fx = Fixture::new();
+    let mut index = fx.open();
+    index.set_retention_days(Some(200)).unwrap();
+    fx.import(&mut index, NOW);
+    fs::remove_dir_all(fx.home.join(".claude/projects")).unwrap();
+    let later = NOW + 90 * DAY; // past 200 days from the 2026-01 records
+    let report = fx.import(&mut index, later);
+    assert!(report.prune_skipped, "{report:?}");
+    assert_eq!(index.list_sessions().unwrap().len(), 4);
+    let report = fx.import(&mut index, later + DAY);
+    assert!(!report.prune_skipped);
+    assert_eq!(report.pruned, 4, "{report:?}");
+}
+
+/// Review item 2: one record with a timestamp far in the future cannot
+/// pin a row: record times are clamped to the import's clock.
+#[test]
+fn record_times_are_clamped_to_the_import_clock() {
+    let fx = Fixture::with(&["claude-code"]);
+    let history = format!(
+        "{{\"display\":\"x\",\"timestamp\":{},\"project\":\"/Users/dev/project\",\
+         \"sessionId\":\"{}\"}}\n",
+        NOW + 3650 * DAY,
+        claude_id()
+    );
+    fs::write(fx.home.join(".claude/history.jsonl"), history).unwrap();
+    let mut index = fx.open();
+    fx.import(&mut index, NOW);
+    let row = session(&index, &claude());
+    assert_eq!(row.last_activity_ms, Some(NOW));
+    assert!(row.started_ms.unwrap() <= NOW);
+}
+
+/// Review item 3 (`cli_probe2.sh`): `cost` ran before, Claude Code then
+/// deleted the transcript, and only then the first `index update` ran. The
+/// session is indexed with the path its transcript had, marked gone, and
+/// History and Cost still show it after the cost cache is rebuilt.
+#[test]
+fn a_session_known_only_from_the_cost_cache_is_kept_and_shown() {
+    let fx = Fixture::with(&["claude-code"]);
+    let cost_before = crate::session::cost::get_cost_data_in(&fx.home, &fx.cost_cache).unwrap();
+    assert!(cost_before.total_cost > 0.0);
+    fs::remove_file(fx.claude_transcript()).unwrap();
+
+    let mut index = fx.open();
+    let report = fx.import(&mut index, NOW);
+    assert_eq!(report.marked_gone, 1, "{report:?}");
+    let row = session(&index, &claude());
+    assert_eq!(
+        row.source.as_ref().map(|s| PathBuf::from(&s.path)),
+        Some(fx.claude_transcript())
+    );
+    assert!(row.source_gone());
+    assert!(!stored_days(&index, &claude()).is_empty());
+
+    // The cost cache is rebuilt (deleted, or a version bump).
+    fs::remove_file(&fx.cost_cache).unwrap();
+    let cost = crate::session::cost::get_cost_data_with_index(
+        &fx.home,
+        &fx.cost_cache,
+        Some(&fx.index_path),
+    )
+    .unwrap();
+    assert!((cost.total_cost - cost_before.total_cost).abs() < 1e-6);
+    let history =
+        crate::session::history::get_history_with_index(&fx.home, Some(&fx.index_path)).unwrap();
+    assert_eq!(history.len(), 1);
+    assert!(history[0].source_gone);
+    assert_eq!(history[0].session_id, claude_id());
+
+    // Idempotent, and the expected path never replaces a found source.
+    assert!(!fx.import(&mut index, NOW).changed_anything());
+}
+
+/// Review item 5: a transcript that is a symlink whose target was deleted
+/// is gone for the importer and shown by the read path.
+#[cfg(unix)]
+#[test]
+fn a_dangling_symlinked_transcript_is_gone_and_shown() {
+    let fx = Fixture::with(&["claude-code"]);
+    let history = format!(
+        "{{\"display\":\"x\",\"timestamp\":1767225700000,\"project\":\"/Users/dev/project\",\
+         \"sessionId\":\"{}\"}}\n",
+        claude_id()
+    );
+    fs::write(fx.home.join(".claude/history.jsonl"), history).unwrap();
+    let real = fx._tmp.path().join("elsewhere.jsonl");
+    fs::rename(fx.claude_transcript(), &real).unwrap();
+    std::os::unix::fs::symlink(&real, fx.claude_transcript()).unwrap();
+    let mut index = fx.open();
+    fx.import(&mut index, NOW);
+    assert!(!session(&index, &claude()).source_gone());
+
+    fs::remove_file(&real).unwrap();
+    fs::remove_file(&fx.cost_cache).unwrap();
+    let report = fx.import(&mut index, NOW);
+    assert_eq!(report.marked_gone, 1, "{report:?}");
+    let history =
+        crate::session::history::get_history_with_index(&fx.home, Some(&fx.index_path)).unwrap();
+    assert_eq!(history.len(), 1);
+    assert!(history[0].source_gone);
+    let cost = crate::session::cost::get_cost_data_with_index(
+        &fx.home,
+        &fx.cost_cache,
+        Some(&fx.index_path),
+    )
+    .unwrap();
+    assert!(cost.total_cost > 0.0);
+}
+
+/// Review item 7: the `custom-title` of a Claude Code transcript is read
+/// only when the transcript's size or mtime changed.
+#[test]
+fn the_title_is_read_again_only_when_the_transcript_changed() {
+    let fx = Fixture::with(&["claude-code"]);
+    let mut index = fx.open();
+    fx.import(&mut index, NOW);
+    assert!(session(&index, &claude()).title.is_none());
+
+    // Same size and mtime, a title inside: not read.
+    let size = fs::metadata(fx.claude_transcript()).unwrap().len() as usize;
+    let mut text = format!(
+        "{{\"type\":\"custom-title\",\"customTitle\":\"Typed\",\"sessionId\":\"{}\"}}\n",
+        claude_id()
+    );
+    text.push_str(&" ".repeat(size - text.len() - 1));
+    text.push('\n');
+    fs::write(fx.claude_transcript(), &text).unwrap();
+    set_mtime(&fx.claude_transcript(), OLD_MTIME_MS);
+    fx.import(&mut index, NOW);
+    assert!(session(&index, &claude()).title.is_none());
+
+    // A new mtime: read.
+    set_mtime(&fx.claude_transcript(), OLD_MTIME_MS + 1000);
+    fx.import(&mut index, NOW);
+    assert_eq!(session(&index, &claude()).title.as_deref(), Some("Typed"));
+}
+
+/// Review item 8: the provider-root guard, through the injected listing
+/// (tests run as root, so no real folder is unreadable).
+#[test]
+fn the_root_guard_blocks_gone_marks_of_its_provider_only() {
+    let fx = Fixture::new();
+    let mut index = fx.open();
+    fx.import(&mut index, NOW);
+    fs::remove_file(fx.claude_transcript()).unwrap();
+    fs::remove_file(fx.codex_rollout()).unwrap();
+
+    let mut report = ImportReport::default();
+    sweep_sources(&fx.home, &mut index, NOW, &mut report, &|provider| {
+        provider != SessionProvider::ClaudeCode
+    })
+    .unwrap();
+    assert_eq!(report.marked_gone, 1);
+    assert!(!session(&index, &claude()).source_gone());
+    assert!(session(&index, &codex()).source_gone());
+
+    let mut report = ImportReport::default();
+    sweep_sources(&fx.home, &mut index, NOW, &mut report, &|_| true).unwrap();
+    assert_eq!(report.marked_gone, 1);
+    assert!(session(&index, &claude()).source_gone());
 }

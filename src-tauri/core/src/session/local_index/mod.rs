@@ -164,6 +164,29 @@ impl SourceRef {
     }
 }
 
+/// Whether a recorded source file exists, as both the importer's gone sweep
+/// and the read path see it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SourceState {
+    Present,
+    /// NotFound. A symlink is followed: a link whose target was deleted is
+    /// missing, like the file it stood for.
+    Missing,
+    /// Any other error (permission denied, a file where a folder should
+    /// be): the source may be fine, nothing is decided.
+    Unknown,
+}
+
+/// The [`SourceState`] of `path`. The one function both sides use, so a
+/// session the importer marks gone is one the read path shows.
+pub(crate) fn source_state(path: &Path) -> SourceState {
+    match std::fs::metadata(path) {
+        Ok(_) => SourceState::Present,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => SourceState::Missing,
+        Err(_) => SourceState::Unknown,
+    }
+}
+
 /// Metadata of one session, as an importer writes it.
 ///
 /// Merge rule ([`LocalIndex::upsert_session`]): a `None` or empty value never

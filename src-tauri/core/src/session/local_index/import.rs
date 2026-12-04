@@ -3,11 +3,11 @@
 //! Two passes, both idempotent: over unchanged sources a second pass
 //! changes nothing and reports zeros.
 //!
-//! - [`import_metadata`] (cheap): the sessions that History and Cost show
-//!   today, read with the same loaders, written as metadata and per-day cost
-//!   rows; then a sweep of the indexed rows that marks a session gone when
-//!   its source file is NotFound (and present again when it is back), then
-//!   retention pruning.
+//! - [`import_metadata`] (no transcript parsing of its own): the sessions
+//!   that History and Cost show today, read with the same loaders, written
+//!   as metadata and per-day cost rows; then a sweep of the indexed rows
+//!   that marks a session gone when its source file is missing (and present
+//!   again when it is back), then retention pruning behind a clock guard.
 //! - [`import_activity`] (slow, budgeted): the M13 activity summary of the
 //!   sessions whose source changed since the stored fingerprint.
 //!
@@ -24,8 +24,8 @@
 //! write of its own outside the index.
 
 use super::{
-    CostDayInput, IndexError, IndexTitle, IndexedSession, LocalIndex, SessionMetaInput, SourceRef,
-    TitleSource,
+    source_state, CostDayInput, IndexError, IndexTitle, IndexedSession, LocalIndex,
+    SessionMetaInput, SourceRef, SourceState, TitleSource,
 };
 use crate::session::activity::{session_activity_in, ACTIVITY_SCHEMA};
 use crate::session::source::{SessionIdentity, SessionProvider};
@@ -86,6 +86,9 @@ pub struct ImportReport {
     /// Changed sources left for a later pass because they were modified
     /// within the quiet window.
     pub activity_deferred: u64,
+    /// True when pruning was skipped because the clock is not plausible
+    /// against the previous import (see [`prune_clock_is_plausible`]).
+    pub prune_skipped: bool,
 }
 
 impl ImportReport {
@@ -104,9 +107,22 @@ impl ImportReport {
 
 // ── Metadata pass ───────────────────────────────────────────────────
 
-/// The cheap pass: session metadata and per-day cost rows for every session
-/// the harness folders under `home` still hold, gone marks for indexed
-/// sessions whose source file no longer exists, then retention pruning.
+/// The metadata pass: session metadata and per-day cost rows for every
+/// session the harness folders under `home` still hold, gone marks for
+/// indexed sessions whose source file no longer exists, then retention
+/// pruning (skipped when [`prune_clock_is_plausible`] says no).
+///
+/// What it costs: the loaders History and Cost already run, no more. The
+/// cost loader parses the Claude Code transcripts that changed since its
+/// cache (all of them when the cache is new) and every Pi transcript; the
+/// Codex archive refresh reads the rollouts that changed; Cursor and Pi
+/// History read each transcript's first prompt (the text is not kept). On
+/// top of that, the `custom-title` of a Claude Code transcript is read only
+/// when the transcript changed since the stored size and mtime.
+///
+/// Times taken from records (`started`, `last activity`) are clamped to
+/// `now_ms`, so one future timestamp in a record cannot keep a row from
+/// ever being pruned.
 ///
 /// Providers: Claude Code (History and Cost), Codex (History and Cost),
 /// Cursor (History; it has no cost data), Pi (History and Cost). OpenCode
@@ -121,34 +137,77 @@ pub fn import_metadata(
     now_ms: i64,
 ) -> Result<ImportReport, IndexError> {
     let mut report = ImportReport::default();
-    let found = collect_sessions(home, cost_cache_path);
+    let previous_import_ms = index.last_import_ms()?;
+    let stored: HashMap<SessionIdentity, IndexedSession> = index
+        .list_sessions()?
+        .into_iter()
+        .map(|session| (session.identity.clone(), session))
+        .collect();
+    let found = collect_sessions(home, cost_cache_path, &stored);
     report.sessions_seen = found.len() as u64;
 
     let cutoff = index.retention_cutoff_ms(now_ms)?;
-    for session in found.into_values() {
+    for mut session in found.into_values() {
+        session.meta.started_ms = session.meta.started_ms.map(|ms| ms.min(now_ms));
+        session.meta.last_activity_ms = session.meta.last_activity_ms.map(|ms| ms.min(now_ms));
         if cutoff.is_some_and(|cutoff| session.age_ms().is_some_and(|age| age < cutoff)) {
             report.skipped_retention += 1;
             continue;
+        }
+        // An expected path never replaces a source an earlier pass found.
+        if session.expected_source
+            && stored
+                .get(&session.meta.identity)
+                .is_some_and(|row| row.source.is_some())
+        {
+            session.meta.source = None;
         }
         if index.upsert_session(&session.meta, now_ms)? {
             report.sessions_changed += 1;
         }
         let days = sorted_days(session.cost_days);
-        if index.replace_cost_days(&session.meta.identity, &days, now_ms)? {
+        if index.merge_cost_days(&session.meta.identity, &days, now_ms)? {
             report.cost_sessions_changed += 1;
         }
     }
 
-    sweep_sources(home, index, now_ms, &mut report)?;
-    report.pruned = index.prune(now_ms)? as u64;
+    sweep_sources(home, index, now_ms, &mut report, &|provider| {
+        provider_root_listable(home, provider)
+    })?;
+    if prune_clock_is_plausible(previous_import_ms, now_ms) {
+        report.pruned = index.prune(now_ms)? as u64;
+    } else {
+        report.prune_skipped = true;
+    }
     index.set_last_import_ms(now_ms)?;
     Ok(report)
+}
+
+/// The largest step forward of the clock between two imports at which a
+/// pass still prunes.
+pub const PRUNE_CLOCK_JUMP_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+
+/// Whether `now_ms` is a clock this pass may prune by.
+///
+/// Pruning deletes rows that may be the only copy left (their source is
+/// gone), so a wrong clock must not do it: a clock far in the future would
+/// put every row past the retention. When an earlier import is recorded,
+/// a pass prunes only if `now_ms` is not before it and at most
+/// [`PRUNE_CLOCK_JUMP_MS`] after it. The pass records its time anyway, so a
+/// machine that was simply off for months skips pruning once and prunes on
+/// the following pass, and a clock that jumped and came back is skipped on
+/// both passes. The first import (nothing recorded) prunes.
+pub fn prune_clock_is_plausible(previous_import_ms: Option<i64>, now_ms: i64) -> bool {
+    previous_import_ms
+        .is_none_or(|previous| now_ms >= previous && now_ms - previous <= PRUNE_CLOCK_JUMP_MS)
 }
 
 /// One session found under `home`, ready to write.
 struct FoundSession {
     meta: SessionMetaInput,
     cost_days: Vec<CostDayInput>,
+    /// `meta.source` is where the transcript would be, not a file found.
+    expected_source: bool,
 }
 
 impl FoundSession {
@@ -156,6 +215,7 @@ impl FoundSession {
         Self {
             meta: SessionMetaInput::new(identity),
             cost_days: Vec::new(),
+            expected_source: false,
         }
     }
 
@@ -207,7 +267,12 @@ fn entry(found: &mut FoundMap, identity: SessionIdentity) -> &mut FoundSession {
 }
 
 /// Every session History and Cost show for `home`, keyed by provider and id.
-fn collect_sessions(home: &Path, cost_cache_path: &Path) -> FoundMap {
+/// `stored` is the index as it is, to skip work on unchanged sources.
+fn collect_sessions(
+    home: &Path,
+    cost_cache_path: &Path,
+    stored: &HashMap<SessionIdentity, IndexedSession>,
+) -> FoundMap {
     let mut found = FoundMap::new();
 
     // Cost first: it also refreshes the Codex archive the listing reuses.
@@ -229,7 +294,7 @@ fn collect_sessions(home: &Path, cost_cache_path: &Path) -> FoundMap {
         session.cost_days.push(CostDayInput::from_record(record));
     }
 
-    collect_claude_code(home, &mut found);
+    collect_claude_code(home, &mut found, stored);
     collect_codex(home, &mut found);
     collect_cursor(home, &mut found);
     collect_pi(home, &mut found);
@@ -240,7 +305,21 @@ fn collect_sessions(home: &Path, cost_cache_path: &Path) -> FoundMap {
 /// exists (as History filters them), plus the cost sessions found above.
 /// Each gets its transcript as source and its user-typed title
 /// (`custom-title`); `display` is never read into the index.
-fn collect_claude_code(home: &Path, found: &mut FoundMap) {
+///
+/// A cost session whose transcript is in no project folder (the cost cache
+/// keeps records of deleted transcripts) gets the path the transcript would
+/// have, `projects/<encoded cwd>/<id>.jsonl`, so the sweep marks it gone and
+/// the read path shows it once the cache loses it. Rule for the rare record
+/// without a cwd: no source, so it is never marked gone and lives only as
+/// long as live cost data has it.
+///
+/// The title is read again only when the transcript's size or mtime
+/// differ from the stored ones: reading it parses the whole file.
+fn collect_claude_code(
+    home: &Path,
+    found: &mut FoundMap,
+    stored: &HashMap<SessionIdentity, IndexedSession>,
+) {
     let projects_dir = home.join(".claude").join("projects");
     let transcripts = claude_transcript_paths(&projects_dir);
 
@@ -276,7 +355,26 @@ fn collect_claude_code(home: &Path, found: &mut FoundMap) {
                 session.meta.source = SourceRef::stat(path);
             }
         }
-        if let Some(source) = &session.meta.source {
+        if session.meta.source.is_none() {
+            if let Some(project) = session.meta.project.as_deref().filter(|p| !p.is_empty()) {
+                let encoded = crate::session::detector::encode_path_for_matching(project);
+                let path = projects_dir
+                    .join(encoded)
+                    .join(format!("{session_id}.jsonl"));
+                session.meta.source = Some(SourceRef {
+                    path: path.to_string_lossy().into_owned(),
+                    size: None,
+                    mtime_ns: None,
+                });
+                session.expected_source = true;
+                continue;
+            }
+        }
+        let unchanged = stored
+            .get(&session.meta.identity)
+            .and_then(|row| row.source.as_ref())
+            .is_some_and(|row| Some(row) == session.meta.source.as_ref());
+        if let Some(source) = session.meta.source.as_ref().filter(|_| !unchanged) {
             let titles =
                 crate::session::enrichment::get_cached_native_titles(Path::new(&source.path));
             if let Some(title) = titles
@@ -395,32 +493,36 @@ fn collect_pi(home: &Path, found: &mut FoundMap) {
 /// present again every gone one whose source exists. Any other error
 /// (permission, a file where a folder was) changes nothing, and so does a
 /// provider root under `home` that exists but cannot be listed.
+///
+/// `root_listable` is [`provider_root_listable`] outside tests: the guard
+/// is injectable because tests run as root, where no folder is unreadable.
 fn sweep_sources(
     home: &Path,
     index: &mut LocalIndex,
     now_ms: i64,
     report: &mut ImportReport,
+    root_listable: &dyn Fn(SessionProvider) -> bool,
 ) -> Result<(), IndexError> {
-    let mut root_listable: HashMap<SessionProvider, bool> = HashMap::new();
+    let mut listable_by_provider: HashMap<SessionProvider, bool> = HashMap::new();
     for session in index.list_sessions()? {
         let Some(source) = session.source.as_ref().filter(|s| !s.path.is_empty()) else {
             continue;
         };
         let path = Path::new(&source.path);
-        match std::fs::metadata(path) {
-            Ok(_) => {
+        match source_state(path) {
+            SourceState::Present => {
                 if session.source_gone() && index.mark_source_present(&session.identity, now_ms)? {
                     report.marked_present += 1;
                 }
             }
-            Err(error) if error.kind() == ErrorKind::NotFound => {
+            SourceState::Missing => {
                 if session.source_gone() {
                     continue;
                 }
                 let provider = session.identity.provider;
-                let listable = *root_listable
+                let listable = *listable_by_provider
                     .entry(provider)
-                    .or_insert_with(|| provider_root_listable(home, provider));
+                    .or_insert_with(|| root_listable(provider));
                 let under_root =
                     provider_root(home, provider).is_some_and(|root| path.starts_with(root));
                 if under_root && !listable {
@@ -430,7 +532,7 @@ fn sweep_sources(
                     report.marked_gone += 1;
                 }
             }
-            Err(_) => {}
+            SourceState::Unknown => {}
         }
     }
     Ok(())
@@ -601,6 +703,7 @@ pub fn run_import(
     report.activity_pending = activity.activity_pending;
     report.activity_failed += activity.activity_failed;
     report.activity_deferred += activity.activity_deferred;
+    report.prune_skipped |= activity.prune_skipped;
     Ok(report)
 }
 

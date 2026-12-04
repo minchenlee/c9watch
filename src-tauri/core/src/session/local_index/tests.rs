@@ -89,7 +89,7 @@ fn write_sample(index: &mut LocalIndex, now: i64) {
         .set_activity(&s1, &summary(3), "1234:42", now)
         .unwrap();
     index
-        .replace_cost_days(
+        .merge_cost_days(
             &s1,
             &[
                 day("2026-11-01", "claude-sonnet-4-5", 0.5, 100),
@@ -234,7 +234,7 @@ fn newer_schema_opens_read_only_and_is_never_rewritten() {
         ));
         assert!(index.mark_source_present(&s1, 5).is_err());
         assert!(index
-            .replace_cost_days(&s1, &[day("2026-11-05", "m", 1.0, 1)], 5)
+            .merge_cost_days(&s1, &[day("2026-11-05", "m", 1.0, 1)], 5)
             .is_err());
         assert!(index.set_activity(&s1, &summary(1), "x", 5).is_err());
         assert!(index.set_retention_days(None).is_err());
@@ -302,7 +302,7 @@ fn two_handles_write_concurrently_without_loss() {
                     index.upsert_session(&meta(&key, DAY + i), 1).unwrap();
                     let identity = id(SessionProvider::ClaudeCode, &key);
                     index
-                        .replace_cost_days(&identity, &[day("2026-11-01", "m", 1.0, 5)], 1)
+                        .merge_cost_days(&identity, &[day("2026-11-01", "m", 1.0, 5)], 1)
                         .unwrap();
                     // Both threads also touch one shared row.
                     index.upsert_session(&meta("shared", DAY + i), 1).unwrap();
@@ -399,13 +399,13 @@ fn metadata_upsert_never_clobbers_with_empty_values() {
 }
 
 #[test]
-fn cost_days_are_replaced_per_session() {
+fn cost_days_are_replaced_per_date_and_never_dropped() {
     let dir = temp();
     let mut index = LocalIndex::open(&index_in(dir.path())).unwrap();
     let s1 = id(SessionProvider::ClaudeCode, "s1");
     let s2 = id(SessionProvider::Codex, "s1");
     index
-        .replace_cost_days(
+        .merge_cost_days(
             &s1,
             &[
                 day("2026-11-01", "sonnet", 1.0, 10),
@@ -415,11 +415,11 @@ fn cost_days_are_replaced_per_session() {
         )
         .unwrap();
     index
-        .replace_cost_days(&s2, &[day("2026-11-01", "gpt", 4.0, 40)], 1)
+        .merge_cost_days(&s2, &[day("2026-11-01", "gpt", 4.0, 40)], 1)
         .unwrap();
     // The day's primary model changed: the old row must not stay beside it.
     index
-        .replace_cost_days(
+        .merge_cost_days(
             &s1,
             &[
                 day("2026-11-01", "opus", 3.0, 30),
@@ -429,20 +429,27 @@ fn cost_days_are_replaced_per_session() {
         )
         .unwrap();
     let days = index.cost_days_for(&[s1.clone(), s2.clone()]).unwrap();
-    assert_eq!(days.len(), 2);
+    assert_eq!(days.len(), 3);
     assert_eq!(days[0].identity, s1);
     assert_eq!(days[0].day.model, "opus");
     assert_eq!(days[0].day.cost, 3.5);
     assert_eq!(days[0].day.input_tokens, 35);
-    assert_eq!(days[1].identity, s2);
+    // 2026-11-02 is not in the live set any more (its source file was
+    // deleted): the stored day stays.
+    assert_eq!(days[1].identity, s1);
+    assert_eq!(
+        (days[1].day.date.as_str(), days[1].day.cost),
+        ("2026-11-02", 2.0)
+    );
+    assert_eq!(days[2].identity, s2);
     // An empty list deletes nothing.
-    assert!(!index.replace_cost_days(&s1, &[], 3).unwrap());
+    assert!(!index.merge_cost_days(&s1, &[], 3).unwrap());
     assert_eq!(
         index
             .cost_days_for(std::slice::from_ref(&s1))
             .unwrap()
             .len(),
-        1
+        2
     );
     // The bare session row exists, so the read path can find it.
     assert!(index.get_session(&s2).unwrap().is_some());
@@ -471,7 +478,7 @@ fn cost_days_are_replaced_per_session() {
     let input = SessionMetaInput::from_cost_record(&record).unwrap();
     index.upsert_session(&input, 4).unwrap();
     index
-        .replace_cost_days(&input.identity, &[CostDayInput::from_record(&record)], 4)
+        .merge_cost_days(&input.identity, &[CostDayInput::from_record(&record)], 4)
         .unwrap();
     let session = index.get_session(&input.identity).unwrap();
     let back = index
@@ -599,11 +606,11 @@ fn prune_uses_the_given_clock_and_the_retention() {
     index.mark_source_gone(&gone, 2).unwrap();
     let older = id(SessionProvider::ClaudeCode, "older");
     index
-        .replace_cost_days(&older, &[day("2026-01-01", "m", 1.0, 1)], 1)
+        .merge_cost_days(&older, &[day("2026-01-01", "m", 1.0, 1)], 1)
         .unwrap();
     // A bare row with only its first-indexed time.
     index
-        .replace_cost_days(
+        .merge_cost_days(
             &id(SessionProvider::Pi, "bare"),
             &[day("2026-01-01", "m", 1.0, 1)],
             now,
@@ -783,7 +790,7 @@ fn conversation_content_never_reaches_the_file() {
             .upsert_session(&SessionMetaInput::from_cost_record(&record).unwrap(), 1)
             .unwrap();
         index
-            .replace_cost_days(&input.identity, &[CostDayInput::from_record(&record)], 1)
+            .merge_cost_days(&input.identity, &[CostDayInput::from_record(&record)], 1)
             .unwrap();
         index
             .set_activity(&input.identity, &summary(4), "fp", 1)
@@ -836,4 +843,39 @@ fn directory_and_files_are_private() {
     LocalIndex::open(&shared.join(INDEX_FILE_NAME)).unwrap();
     assert_eq!(mode(&shared), 0o755);
     assert_eq!(mode(&shared.join(INDEX_FILE_NAME)), 0o600);
+}
+
+/// Review item 6: processes creating the index at the same moment all
+/// open it: the empty-file check runs under the write lock and the switch
+/// to WAL is retried while another connection holds a lock.
+#[test]
+fn many_threads_create_a_fresh_index_at_once() {
+    let dir = temp();
+    for round in 0..15 {
+        let path = index_in(&dir.path().join(format!("r{round}")));
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(6));
+        let threads: Vec<_> = (0..6)
+            .map(|t| {
+                let path = path.clone();
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    let mut index = LocalIndex::open(&path)
+                        .map_err(|e| format!("round {round} thread {t}: {e}"))?;
+                    index
+                        .upsert_session(&meta(&format!("t{t}"), DAY), 1)
+                        .map_err(|e| format!("round {round} thread {t} write: {e}"))?;
+                    Ok::<_, String>(())
+                })
+            })
+            .collect();
+        let errors: Vec<String> = threads
+            .into_iter()
+            .filter_map(|thread| thread.join().unwrap().err())
+            .collect();
+        assert!(errors.is_empty(), "{errors:?}");
+        let index = LocalIndex::open(&path).unwrap();
+        assert_eq!(index.stats().unwrap().sessions, 6);
+        assert_eq!(index.schema_version(), SCHEMA_VERSION);
+    }
 }

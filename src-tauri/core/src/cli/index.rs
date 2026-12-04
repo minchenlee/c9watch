@@ -210,17 +210,28 @@ mod tests {
         std::fs::create_dir_all(&home).unwrap();
         let path = index_path_in(&dir.path().join("data"));
         let value = index_update(&home, &home.join("cost-cache.json"), &path, 1_000).unwrap();
-        for key in [
-            "sessionsSeen",
-            "sessionsChanged",
-            "costSessionsChanged",
-            "activityExtracted",
-            "markedGone",
-            "pruned",
-            "activityPending",
-        ] {
-            assert!(value.get(key).is_some(), "{key} missing from {value}");
-        }
+        // The whole shape: counts and flags only, nothing else.
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "sessionsSeen": 0,
+                "sessionsChanged": 0,
+                "costSessionsChanged": 0,
+                "activityExtracted": 0,
+                "markedGone": 0,
+                "pruned": 0,
+                "activityPending": false,
+                "skippedRetention": 0,
+                "markedPresent": 0,
+                "activityFailed": 0,
+                "activityDeferred": 0,
+                "pruneSkipped": false,
+            })
+        );
         assert!(path.exists());
+
+        // A clock before the previous update: pruning is skipped.
+        let value = index_update(&home, &home.join("cost-cache.json"), &path, 500).unwrap();
+        assert_eq!(value["pruneSkipped"], true);
     }
 }

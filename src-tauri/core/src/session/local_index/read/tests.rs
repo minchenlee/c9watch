@@ -58,7 +58,7 @@ impl Fixture {
             total_tokens: 10,
             ..CostDayInput::default()
         };
-        index.replace_cost_days(&identity, &[day], 1).unwrap();
+        index.merge_cost_days(&identity, &[day], 1).unwrap();
         let summary = ActivitySummary {
             turns: 2,
             files_changed: vec!["/work/app/a.rs".into()],
@@ -246,10 +246,13 @@ fn cost_adds_gone_sessions_once_and_never_doubles_a_live_one() {
     let missing_a = f.source("a.jsonl", false);
     let missing_b = f.source("b.jsonl", false);
     // `a` is still in the live data (the Claude Code cost cache keeps the
-    // records of deleted transcripts), `b` is only in the index.
+    // records of deleted transcripts) for the same date as its stored day,
+    // `b` is only in the index.
     f.add(SessionProvider::ClaudeCode, "a", &missing_a, true, 5_000);
     f.add(SessionProvider::ClaudeCode, "b", &missing_b, true, 6_000);
-    let live = vec![live_record("claudeCode", "a", 1.0)];
+    let mut live_a = live_record("claudeCode", "a", 1.0);
+    live_a.date = "2026-11-02".into();
+    let live = vec![live_a];
     let merged = merge_cost_records(live, Some(&f.index_path));
     assert_eq!(merged.len(), 2);
     assert!(!merged[0].source_gone);
@@ -339,4 +342,75 @@ fn history_and_cost_with_index_on_an_empty_home() {
     .unwrap();
     assert_eq!(cost.total_cost, 2.0);
     assert!(!home.join("cost-cache.json").exists());
+}
+
+/// Review item 4: merging the cost of many gone sessions is linear. At
+/// 20,000 gone sessions the per-day lookup through every gone session took
+/// about 14 s (debug build); one pass over a map takes well under a second.
+#[test]
+fn merging_the_cost_of_many_gone_sessions_is_fast() {
+    let f = Fixture::new();
+    let n = 20_000usize;
+    drop(LocalIndex::open(&f.index_path).unwrap());
+    {
+        let mut raw = rusqlite::Connection::open(&f.index_path).unwrap();
+        let tx = raw.transaction().unwrap();
+        for i in 0..n {
+            let id = format!("s{i:08}");
+            tx.execute(
+                "INSERT INTO sessions (provider, session_id, first_indexed_ms, updated_ms, \
+                 source_path, source_gone_ms, last_activity_ms) \
+                 VALUES ('claudeCode', ?1, 1, 1, ?2, 1, ?3)",
+                rusqlite::params![id, format!("/nonexistent/{id}.jsonl"), 1_000 + i as i64],
+            )
+            .unwrap();
+            for d in 1..=3 {
+                tx.execute(
+                    "INSERT INTO cost_days VALUES ('claudeCode', ?1, ?2, 'm', 't', 1.0, 1, \
+                     1, 1, 1, 0, 2)",
+                    rusqlite::params![id, format!("2026-01-0{d}")],
+                )
+                .unwrap();
+            }
+        }
+        tx.commit().unwrap();
+    }
+    let started = std::time::Instant::now();
+    let merged = merge_cost_records(Vec::new(), Some(&f.index_path));
+    let elapsed = started.elapsed();
+    assert_eq!(merged.len(), 3 * n);
+    assert!(merged.iter().all(|r| r.source_gone && r.project.is_empty()));
+    assert!(
+        elapsed < std::time::Duration::from_secs(5),
+        "merge_cost_records took {elapsed:?}"
+    );
+}
+
+/// Review item 1: a session that is partly live gets its stored days whose
+/// date live data no longer has, and only those.
+#[test]
+fn a_partly_live_session_gets_only_its_missing_dates() {
+    let f = Fixture::new();
+    let source = f.source("a.jsonl", true);
+    f.add(SessionProvider::ClaudeCode, "a", &source, false, 5_000);
+    // Live has 2026-11-03 only; the index has 2026-11-02 (from `add`).
+    let live = vec![live_record("claudeCode", "a", 1.0)];
+    let merged = merge_cost_records(live, Some(&f.index_path));
+    assert_eq!(merged.len(), 2);
+    assert!(!merged[0].source_gone);
+    let added = &merged[1];
+    assert_eq!(
+        (added.date.as_str(), added.source_gone),
+        ("2026-11-02", true)
+    );
+    // Session fields come from the live record.
+    assert_eq!(added.session_name, "live");
+    assert_eq!(crate::session::cost::aggregate(&merged).total_cost, 3.0);
+
+    // Same date live and stored: live only.
+    let mut same_day = live_record("claudeCode", "a", 1.0);
+    same_day.date = "2026-11-02".into();
+    let merged = merge_cost_records(vec![same_day], Some(&f.index_path));
+    assert_eq!(merged.len(), 1);
+    assert_eq!(crate::session::cost::aggregate(&merged).total_cost, 1.0);
 }

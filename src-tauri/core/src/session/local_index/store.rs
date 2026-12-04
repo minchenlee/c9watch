@@ -125,13 +125,20 @@ impl LocalIndex {
             drop(conn);
             return Self::open_read_only_with(path, WRITE_BUSY_TIMEOUT);
         }
-        if version == 0 && has_any_table(&conn)? {
-            // Some other database at this path: leave it alone.
-            return Err(IndexError::NotAnIndex(path.to_path_buf()));
+        if version == 0 {
+            // Decided under the write lock: another process creating the
+            // index at the same moment has either not started (no tables,
+            // version 0) or finished (version set), never half-way.
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if schema::user_version(&tx)? == 0 && has_any_table(&tx)? {
+                // Some other database at this path: leave it alone.
+                return Err(IndexError::NotAnIndex(path.to_path_buf()));
+            }
+            tx.commit()?;
         }
         // Erases deleted rows' bytes, so `clear` and `prune` leave no text.
         conn.pragma_update(None, "secure_delete", "ON")?;
-        let _mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
+        enable_wal(&conn)?;
         schema::migrate(&mut conn)?;
         let schema_version = schema::user_version(&conn)?;
         let read_only = schema_version != SCHEMA_VERSION;
@@ -263,11 +270,19 @@ impl LocalIndex {
         Ok(true)
     }
 
-    /// Replace the cost rows of one session with `days` (creating a bare
-    /// session row when there is none). Days with the same (date, model)
-    /// are summed, as `cost` aggregation would. An empty `days` is a no-op:
-    /// it never deletes stored rows. Returns whether a row changed.
-    pub fn replace_cost_days(
+    /// Merge the live cost rows `days` of one session into the stored ones
+    /// (creating a bare session row when there is none). Days with the same
+    /// (date, model) are summed, as `cost` aggregation would.
+    ///
+    /// The unit of replacement is the date: for every date in `days`, the
+    /// stored rows of that date are replaced by the live ones (so a day
+    /// whose primary model changed is not counted twice); stored dates that
+    /// `days` does not name are kept. A stored day is never deleted here,
+    /// only by [`LocalIndex::prune`] and [`LocalIndex::clear`]: the live set
+    /// shrinks when one of several source files of a session is deleted or
+    /// a folder cannot be read for a moment, and the index must not shrink
+    /// with it. Returns whether a row changed.
+    pub fn merge_cost_days(
         &mut self,
         identity: &SessionIdentity,
         days: &[CostDayInput],
@@ -280,15 +295,22 @@ impl LocalIndex {
         let tx = self
             .writer()?
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let stored = select_cost_days(&tx, identity)?;
+        let live_dates: std::collections::BTreeSet<&str> =
+            merged.iter().map(|day| day.date.as_str()).collect();
+        let stored: Vec<CostDayInput> = select_cost_days(&tx, identity)?
+            .into_iter()
+            .filter(|day| live_dates.contains(day.date.as_str()))
+            .collect();
         if same_days(&stored, &merged) {
             return Ok(false);
         }
         let provider = identity.provider.as_key();
-        tx.execute(
-            "DELETE FROM cost_days WHERE provider = ?1 AND session_id = ?2",
-            params![provider, identity.session_id],
-        )?;
+        for date in &live_dates {
+            tx.execute(
+                "DELETE FROM cost_days WHERE provider = ?1 AND session_id = ?2 AND date = ?3",
+                params![provider, identity.session_id, date],
+            )?;
+        }
         {
             let mut insert = tx.prepare(
                 "INSERT INTO cost_days (provider, session_id, date, model, timestamp, cost, \
@@ -400,9 +422,17 @@ impl LocalIndex {
     }
 
     /// Delete every session and cost row; keep `meta` (retention and the
-    /// other settings). Then give the space back (checkpoint, `VACUUM`;
-    /// best effort: with `secure_delete` on, the deleted bytes are already
-    /// zeroed). Returns the number of sessions removed.
+    /// other settings). Then give the space back (checkpoint, `VACUUM`).
+    /// Returns the number of sessions removed.
+    ///
+    /// The rows are gone for every reader at once, but their bytes are
+    /// erased from disk only when the checkpoint and `VACUUM` succeed, and
+    /// those need every other connection (another process's read included)
+    /// to have ended its transaction. While one is open, earlier copies of
+    /// the pages stay in the `-wal` file and in unvacuumed pages of the
+    /// database; they are overwritten by a later checkpoint (any writer's,
+    /// or a second `clear`) once the other readers have closed. Both steps
+    /// are best effort and never make `clear` fail.
     pub fn clear(&mut self) -> Result<usize, IndexError> {
         let conn = self.writer()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -467,16 +497,49 @@ impl LocalIndex {
         if !self.has_tables() {
             return Ok(Vec::new());
         }
+        // One query per chunk of sessions, not one per session: the read
+        // path asks for every gone session at once.
+        let mut by_session: std::collections::HashMap<SessionIdentity, Vec<CostDayInput>> =
+            std::collections::HashMap::new();
+        for chunk in identities.chunks(COST_DAYS_CHUNK) {
+            let values = vec!["(?, ?)"; chunk.len()].join(", ");
+            let sql = format!(
+                "SELECT provider, session_id, {COST_DAY_COLUMNS} FROM cost_days \
+                 WHERE (provider, session_id) IN (VALUES {values}) \
+                 ORDER BY provider, session_id, date, model"
+            );
+            let mut statement = self.conn.prepare(&sql)?;
+            let keys: Vec<(&str, &str)> = chunk
+                .iter()
+                .map(|identity| (identity.provider.as_key(), identity.session_id.as_str()))
+                .collect();
+            let params: Vec<&dyn rusqlite::ToSql> = keys
+                .iter()
+                .flat_map(|(provider, id)| {
+                    [provider as &dyn rusqlite::ToSql, id as &dyn rusqlite::ToSql]
+                })
+                .collect();
+            let mut rows = statement.query(params.as_slice())?;
+            while let Some(row) = rows.next()? {
+                let provider: String = row.get(0)?;
+                let Some(provider) = SessionProvider::from_key(&provider) else {
+                    continue;
+                };
+                let identity = SessionIdentity::new(provider, row.get::<_, String>(1)?);
+                by_session
+                    .entry(identity)
+                    .or_default()
+                    .push(cost_day_from_sql(row, 2)?);
+            }
+        }
         let mut days = Vec::new();
         for identity in identities {
-            days.extend(
-                select_cost_days(&self.conn, identity)?
-                    .into_iter()
-                    .map(|day| IndexedCostDay {
-                        identity: identity.clone(),
-                        day,
-                    }),
-            );
+            if let Some(session_days) = by_session.remove(identity) {
+                days.extend(session_days.into_iter().map(|day| IndexedCostDay {
+                    identity: identity.clone(),
+                    day,
+                }));
+            }
         }
         Ok(days)
     }
@@ -639,6 +702,30 @@ fn has_any_table(conn: &Connection) -> rusqlite::Result<bool> {
         [],
         |row| row.get(0),
     )
+}
+
+/// Switch to WAL. The switch needs a moment of exclusive access, and SQLite
+/// answers BUSY at once (without the busy handler) while another connection
+/// holds a lock, as when two processes create the index together: retry
+/// until [`WRITE_BUSY_TIMEOUT`].
+fn enable_wal(conn: &Connection) -> rusqlite::Result<()> {
+    let deadline = std::time::Instant::now() + WRITE_BUSY_TIMEOUT;
+    loop {
+        match conn.query_row("PRAGMA journal_mode = WAL", [], |row| {
+            row.get::<_, String>(0)
+        }) {
+            Ok(_) => return Ok(()),
+            Err(rusqlite::Error::SqliteFailure(error, _))
+                if matches!(
+                    error.code,
+                    rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+                ) && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 fn checkpoint(conn: &Connection) -> rusqlite::Result<()> {
@@ -902,29 +989,38 @@ fn select_cost_days(
     conn: &Connection,
     identity: &SessionIdentity,
 ) -> rusqlite::Result<Vec<CostDayInput>> {
-    let mut statement = conn.prepare_cached(
-        "SELECT date, model, timestamp, cost, cost_available, input_tokens, \
-         cached_input_tokens, output_tokens, reasoning_output_tokens, total_tokens \
-         FROM cost_days WHERE provider = ?1 AND session_id = ?2 ORDER BY date, model",
-    )?;
+    let mut statement = conn.prepare_cached(&format!(
+        "SELECT {COST_DAY_COLUMNS} FROM cost_days WHERE provider = ?1 AND session_id = ?2 \
+         ORDER BY date, model"
+    ))?;
     let rows = statement.query_map(
         params![identity.provider.as_key(), identity.session_id],
-        |row| {
-            Ok(CostDayInput {
-                date: row.get(0)?,
-                model: row.get(1)?,
-                timestamp: row.get(2)?,
-                cost: row.get(3)?,
-                cost_available: row.get(4)?,
-                input_tokens: from_sql_int(row.get(5)?),
-                cached_input_tokens: from_sql_int(row.get(6)?),
-                output_tokens: from_sql_int(row.get(7)?),
-                reasoning_output_tokens: from_sql_int(row.get(8)?),
-                total_tokens: from_sql_int(row.get(9)?),
-            })
-        },
+        |row| cost_day_from_sql(row, 0),
     )?;
     rows.collect()
+}
+
+/// Sessions per query in [`LocalIndex::cost_days_for`]: two parameters
+/// each, well under SQLite's parameter limit.
+const COST_DAYS_CHUNK: usize = 400;
+
+const COST_DAY_COLUMNS: &str = "date, model, timestamp, cost, cost_available, input_tokens, \
+     cached_input_tokens, output_tokens, reasoning_output_tokens, total_tokens";
+
+/// A [`COST_DAY_COLUMNS`] row starting at column `at`.
+fn cost_day_from_sql(row: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<CostDayInput> {
+    Ok(CostDayInput {
+        date: row.get(at)?,
+        model: row.get(at + 1)?,
+        timestamp: row.get(at + 2)?,
+        cost: row.get(at + 3)?,
+        cost_available: row.get(at + 4)?,
+        input_tokens: from_sql_int(row.get(at + 5)?),
+        cached_input_tokens: from_sql_int(row.get(at + 6)?),
+        output_tokens: from_sql_int(row.get(at + 7)?),
+        reasoning_output_tokens: from_sql_int(row.get(at + 8)?),
+        total_tokens: from_sql_int(row.get(at + 9)?),
+    })
 }
 
 /// Sum days with the same (date, model); sorted like [`select_cost_days`].

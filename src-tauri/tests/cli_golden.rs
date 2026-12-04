@@ -458,7 +458,7 @@ impl IndexHome {
             reasoning_output_tokens: 0,
             total_tokens: 1300,
         };
-        index.replace_cost_days(&gone, &[day], 1).unwrap();
+        index.merge_cost_days(&gone, &[day], 1).unwrap();
         let summary = ActivitySummary {
             started_at: Some("2025-11-02T09:50:00Z".into()),
             ended_at: Some("2025-11-02T10:00:00Z".into()),
