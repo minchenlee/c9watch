@@ -71,6 +71,10 @@ pub struct PiTranscriptSummary {
     last_message_ts_ms: Option<i64>,
     trailing_user: bool,
     pub empty: bool,
+    /// The last message is an assistant message with `stopReason: "error"`
+    /// (Pi's own marker for a failed model request). Read by the `error`
+    /// alert rule.
+    pub ended_with_error: bool,
     pub pending_tool_name: Option<String>,
     pub model: Option<String>,
     pub reasoning_effort: Option<String>,
@@ -479,6 +483,7 @@ pub(crate) fn summarize_pi_transcript(path: &Path) -> Option<PiTranscriptSummary
                 match role.as_str() {
                     "user" => {
                         summary.latest_assistant_text = None;
+                        summary.ended_with_error = false;
                         summary.message_count += 1;
                         last_role = Some(role);
                         if ts_ms.is_some() {
@@ -499,6 +504,8 @@ pub(crate) fn summarize_pi_transcript(path: &Path) -> Option<PiTranscriptSummary
                     "assistant" => {
                         summary.message_count += 1;
                         last_role = Some(role);
+                        summary.ended_with_error =
+                            message.get("stopReason").and_then(|r| r.as_str()) == Some("error");
                         if ts_ms.is_some() {
                             last_message_ts_ms = ts_ms;
                         }
@@ -551,6 +558,7 @@ pub(crate) fn summarize_pi_transcript(path: &Path) -> Option<PiTranscriptSummary
                     }
                     "toolResult" => {
                         last_role = Some(role);
+                        summary.ended_with_error = false;
                         if ts_ms.is_some() {
                             last_message_ts_ms = ts_ms;
                         }
@@ -1351,6 +1359,37 @@ mod tests {
             r#"{"id":"msg_3","timestamp":1755325671000,"type":"message","message":{"role":"toolResult","toolCallId":"call-1","toolName":"read","content":"file bytes","isError":false}}"#.to_string(),
             r#"{"id":"msg_4","timestamp":1755325672000,"type":"message","message":{"role":"assistant","model":"anthropic/claude-opus-4-6","content":[{"type":"text","text":"Done."}],"stopReason":"stop","usage":{"input":11,"output":6,"cacheRead":0,"cacheWrite":0,"reasoning":0,"totalTokens":17,"cost":{"total":0.002}}}}"#.to_string(),
         ]
+    }
+
+    /// Pi writes `stopReason: "error"` and `errorMessage` on the assistant
+    /// message of a failed request (`StopReason` in `@earendil-works/pi-ai`
+    /// 1.8.0). No real record of one is in the corpus: these lines are made
+    /// up from that type.
+    #[test]
+    fn synthetic_error_stop_reason_marks_the_end_until_another_message() {
+        let temp = TempDir::new().unwrap();
+        let mut lines = sample_lines();
+        lines.push(r#"{"id":"msg_5","timestamp":1755325673000,"type":"message","message":{"role":"user","content":[{"type":"text","text":"again"}]}}"#.to_string());
+        lines.push(r#"{"id":"msg_6","timestamp":1755325674000,"type":"message","message":{"role":"assistant","model":"m","content":[],"stopReason":"error","errorMessage":"429"}}"#.to_string());
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let path = write_transcript(&temp, "error.jsonl", &refs);
+        assert!(summarize_pi_transcript(&path).unwrap().ended_with_error);
+
+        let clean: Vec<String> = sample_lines();
+        let refs: Vec<&str> = clean.iter().map(String::as_str).collect();
+        let path = write_transcript(&temp, "clean.jsonl", &refs);
+        assert!(!summarize_pi_transcript(&path).unwrap().ended_with_error);
+
+        lines.push(r#"{"id":"msg_7","timestamp":1755325675000,"type":"message","message":{"role":"assistant","model":"m","content":[{"type":"text","text":"ok"}],"stopReason":"stop"}}"#.to_string());
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let path = write_transcript(&temp, "retried.jsonl", &refs);
+        assert!(!summarize_pi_transcript(&path).unwrap().ended_with_error);
+
+        let aborted = [
+            r#"{"id":"m","timestamp":1755325674000,"type":"message","message":{"role":"assistant","model":"m","content":[],"stopReason":"aborted"}}"#,
+        ];
+        let path = write_transcript(&temp, "aborted.jsonl", &aborted);
+        assert!(!summarize_pi_transcript(&path).unwrap().ended_with_error);
     }
 
     #[test]

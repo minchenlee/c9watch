@@ -533,6 +533,201 @@ Dated 2026-12-04. CLI contract v1. The inventory and the rules are in
   session is `Connecting`), exit 0 and an empty list, unchanged.
 - `docs/cli.md` lists `index` among the names `schema` takes.
 
+## M11
+
+Dated 2026-12-04. Alert rules. Design and provider table in
+`docs/alerts.md`; the `alert` line in `docs/cli-events.md`.
+
+### Data sources (first step)
+
+| Rule | Data source | Claude Code | Codex | Cursor | Pi | OpenCode |
+|---|---|---|---|---|---|---|
+| `stalled` (Working, no new record for N min) | status and last record time (`modified`; for Claude Code the time of the last user or assistant record) | yes | yes | yes | yes | not applicable |
+| `waiting` (waiting for the user N min) | status and last record time | yes | yes | yes | yes | not applicable |
+| `cost` (session cost over N USD) | priced cost records, `cost::session_records_in` (the Cost tab's reader), every 60 s | yes | yes (priced models only) | not applicable | yes | not applicable |
+| `error` (turn ended with an error) | the harness's error marker on the last message | yes | not applicable | not applicable | yes | not applicable |
+
+- **The "ended with an error" signal was investigated, not guessed.**
+  Claude Code: `isApiErrorMessage: true` on the synthetic assistant message
+  of a failed model request, read in the Claude Code 2.1.336 binary
+  installed on the build machine. Pi: `stopReason: "error"` (type
+  `StopReason` in `@earendil-works/pi-ai` 1.8.0, fetched from npm). Codex:
+  its error events are not written to the rollout
+  (`codex-rs/rollout/src/policy.rs` on main, fetched from GitHub on
+  2026-12-04), so not applicable. Cursor: nothing found. OpenCode: the
+  OpenCode 2 database does record failures (corpus sample: `finish:
+  "error"`, then an `idle` row with `outcome: "failed"`), but c9watch does
+  not read that database before M8, so not applicable for now.
+- **No corpus record has an error ending** for Claude Code or Pi (and none
+  in this machine's own Claude Code transcripts). The tests use lines made
+  from the shapes above and are named `synthetic_*`. No record was added to
+  `tests/corpus/`.
+- **"Ended with an error" means the last turn**, not the process: c9watch
+  cannot see a process's exit status. The rule fires when the status is
+  `WaitingForInput` and the last user or assistant message carries the
+  marker; a retry that succeeded writes a later message.
+- **OpenCode is not applicable for `stalled` and `waiting`** although its
+  sessions have a `modified` time: it is a preview over HTTP, and what that
+  time means was not checked against records. Revisit in M8.
+- **The waiting time is counted from the last record**, not from the M13
+  `waitingSince` (Claude Code and Codex only, and a full transcript read per
+  poll). When an agent stops to wait, its last record is when it stopped.
+
+### Design
+
+- **One pure function:** `AlertState::evaluate(rules, inputs, costs,
+  now_ms)` in `core/src/session/alerts.rs`. The app's poll and `watch` both
+  call it through `run_alert_poll`, which hands each alert to a `deliver`
+  callback (the notification entry).
+- **De-duplication:** per (session key, rule) a mark holding the last
+  episode that fired (or was already true when first seen). The episode is
+  the last record time (`stalled`, `waiting`, `error`) or one fixed value
+  (`cost`). An alert fires only when the condition is true for an episode
+  other than the one in the mark; a false condition keeps the mark, so the
+  same episode never fires twice (a status flip on the same record, a clock
+  stepping back: review findings, fixed). A condition already true when a
+  session is first seen, or right after its rule is turned on or its
+  threshold changed, is recorded without an alert (as the status
+  notifications seed their first poll). Unknown data (no cost read yet, a
+  session missing from a cost read, a failed read, unhealthy source,
+  unsupported provider) leaves the mark as it was. Sessions unseen for an
+  hour are forgotten; shorter gaps (a provider that did not answer) keep
+  the marks.
+- **`cost` fires once per session per threshold**, even if the cost dips
+  under it and rises again.
+- **Last record time for Claude Code:** the `timestamp` of the last user
+  or assistant record (new skipped field `Session.last_message_ms`, from
+  `status::last_message_time_ms`, set in the Claude Code branch of
+  `enrichment.rs`; used in `AlertInput::from_session`). Not the file time:
+  `sessions-index.json` can be frozen, and the file time moves for lines
+  that are not messages (c9watch's rename appends `custom-title`; Claude
+  Code writes `permission-mode`, `mode`, `last-prompt`, `cost-state`,
+  `bridge-session` lines), which re-fired the same error and wait (second
+  review). Episodes are named by that time, and `since` in the `alert`
+  line is it. `list` output is unchanged.
+- **The `stalled` clock counts from the latest of the last message, the
+  transcript file time (new skipped field `Session.transcript_modified_ms`,
+  Claude Code; `AlertInput::last_write_ms`) and when the watcher saw the
+  session turn `Working`.** Any write is activity for the clock, so a long
+  tool run writing only `progress` lines is not a stall, and the few
+  seconds of `Working` after a write (`recently_modified(8)`) are not one
+  either. The episode stays the last message time, so such a write can
+  only delay a stall alert by one threshold, never cause or repeat one: a
+  false alert is worse than a hidden stall. `waiting` and `error` use the
+  message time only.
+- **An `error` ending with no record time** is cleared by the next false
+  check, so a second such ending fires (it used to share one episode).
+- **The error marker excludes `API Error: Request was aborted.`**, which
+  Claude Code also flags as an API error when a request is cancelled on
+  purpose (an interrupt, a parked in-process teammate). Other API errors
+  count: server errors, rate-limit and usage-limit messages, refusals.
+- **An error alert replaces "Reply ready"** for its session in the same
+  poll, only when the alert was shown natively (not held back by the
+  switch, the rule, the cooldown or a failed delivery). With the error rule
+  off nothing changes.
+- **`>=` for minutes, `>` for cost:** "at least N minutes"; "over N USD".
+- **Defaults: every rule off** (hard stop: no change to the default
+  interface). Thresholds when turned on: 15 min, 30 min, 5 USD.
+- **Bounds:** `stalled` 1–180 min (under the 4 h window after which a
+  working Codex, Cursor or Pi record is stale); `waiting` 1–1440 min;
+  `cost` 0.01–10000 USD. Checked on save (all thresholds, on or off), by
+  the `watch` flags, and in the form.
+- **Uncertain or stale sessions:** only a `Fresh` source counts; `waiting`
+  also takes `Stale` (Codex, Cursor and Pi mark an idle record stale after
+  30 minutes). `Partial`, `Unavailable`, `Unknown` and no health never
+  alert. `Connecting` never alerts on the status rules. In the app, kept
+  Claude Code cards (Claude detection failing) are left out.
+- **Costs are read on a thread of their own**, every 60 s and only while
+  the cost rule is on, so the first full scan does not hold up a poll. It
+  writes `~/.claude/cost-cache.json` and `~/.codex/c9watch-archive-cache.json`
+  as the Cost tab and `c9watch cost` do, holds the Codex archive lock while
+  it checks the rollouts (a known cost; see `docs/alerts.md`), and reads
+  every Pi transcript. A failed or panicking read is logged ("the cost rule
+  is not being checked") and makes the costs unknown until the next read
+  succeeds; the thread lives on. A read still running when the rule is
+  turned off is dropped (a generation counter), so old costs never come
+  back when it is turned on again.
+  Subagent transcripts are not counted, as in the Cost tab.
+- **Settings live in `notifications.json`** under `alerts`, through the
+  existing `get_notification_preferences` / `save_notification_preferences`
+  commands. No new Tauri command, so no new registrations. Saving is
+  strict; loading reads `alerts` leniently, one rule at a time (a bad value
+  turns that rule off with its default threshold, logged), and never resets
+  the other preferences.
+- **Alerts use the existing notification path:** native through the master
+  switch, sound and cooldown (`Event::Alert(rule)` beside the three status
+  events). The desktop app is for macOS and its Settings › Notifications is
+  shown only there, so the rules can be turned on only on macOS; on other
+  platforms they are off unless `notifications.json` is edited by hand, and
+  then the same gate applies. The web broadcast with an added `alert` field
+  (the rule, class public) and `alertText` (the alert line alone, class
+  metadata) in `gateway/session_fields.json`, so a web client without
+  conversation access, which gets no `body`, still gets the alert. The
+  alert line carries only the rule and its threshold; the session name is
+  only in `body`.
+
+### CLI
+
+- **`watch` takes flags and does not read the app's settings:**
+  `--alert-stalled <MINUTES>`, `--alert-waiting <MINUTES>`, `--alert-cost
+  <USD>`, `--alert-error`. Without them nothing changes (no `alert` line,
+  no cost read), so existing scripts and the goldens are unaffected, and
+  the CLI never depends on the app (or a macOS config path).
+- **The `alert` line** (`schema: 1`, `event: "alert"`): `rule`,
+  `sessionId`, `sessionKey`, `provider`, `status`, `timestamp`; `since`
+  and `minutes` (`stalled`, `waiting`), `since` (`error`), `costUsd` and
+  `thresholdUsd` (`cost`). No `session` object: alerts carry no
+  conversation text. `wait` is unchanged.
+- **`--changes-only` and `--compact` do not change alert lines.**
+
+### On-screen strings awaiting the owner's approval
+
+- Settings › Notifications, a new group at the end of the form: `Alert
+  rules`; `Each rule is off until you turn it on. Cost: Claude Code, Codex
+  and Pi. Errors: Claude Code and Pi.`; `No new activity while working
+  for` … `min`; `Waiting for you for` … `min`; `Session cost over` …
+  `USD`; `Turn ended with an error`; the existing `On` / `Off`; errors
+  `Enter whole minutes from 1 to 180.`, `Enter whole minutes from 1 to
+  1440.`, `Enter an amount from 0.01 to 10000.`; accessible names of the
+  two rule switches whose text differs from their label: `No new activity
+  while working` and `Waiting for you` (the cost and error switches reuse
+  `Session cost over` and `Turn ended with an error`). Each error message
+  is tied to its field with `aria-describedby`, and the field is marked
+  `aria-invalid` while the value is out of bounds.
+- Notification lines: `No new activity for {n} min`, `Waiting for you for
+  {n} min`, `Cost over ${amount}` (two decimals), `Turn ended with an
+  error`. macOS body `{line} · {provider} · {project}`; web body `{session
+  name}: {line}`, and `alertText` `{line}` for clients without
+  conversation access. Titles are the existing ones.
+- Save errors (only reachable by bypassing the form):
+  `No-activity alert must be from 1 to 180 minutes`, `Waiting alert must
+  be from 1 to 1440 minutes`, `Cost alert must be from 0.01 to 10000 USD`.
+  The `watch` flags are checked by the argument parser instead (contract
+  v1, M4): a value out of bounds is a usage error, exit 2, with the
+  parser's text (`expected whole minutes from 1 to 180`, `expected US
+  dollars from 0.01 to 10000`); not promised wording. The `alert` line and
+  its fields are additive entries in `docs/schema/watch.schema.json`
+  (checked by `cli::contract` test `alert_lines_match_the_watch_schema`)
+  and listed in `docs/cli-contract.md`.
+
+### Not done / open for the owner
+
+- The screen check of the Settings group and a real notification need a
+  Mac. The group sits below the fold of the 900×600 `settings-notifications`
+  screenshot.
+- Real records that end with an error, for Claude Code and Pi, to replace
+  the synthetic lines.
+- Codex and Cursor `error`, and OpenCode for all rules: no data today.
+- Whether the first poll should also alert on conditions already true (now:
+  no). Besides a session that was already waiting when the app started,
+  this also hides: a session already over the cost threshold when the
+  first cost read finishes; a source that turns fresh while the condition
+  already holds; and turning a rule on, or lowering a threshold, while the
+  condition holds.
+- The on-screen strings above.
+- Show in the app when cost reads keep failing: today only the log says
+  that the cost rule is not being checked.
+
 ## M12
 
 Dated 2026-12-04.

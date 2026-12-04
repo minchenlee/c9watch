@@ -77,6 +77,14 @@ For each promised output:
   when the index kept a summary that did not record cache writes.
   `index update` reports `pruneSkipped` and the other counts named in its
   schema.
+- **`watch` event kinds.** `started`, `status_changed`, `stopped`, and
+  `alert` (roadmap M11, printed only with an `--alert-*` flag). An `alert`
+  line has `rule` (`stalled`, `waiting`, `cost`, `error`), `since`
+  (`stalled`, `waiting`, `error`), `minutes` (`stalled`, `waiting`),
+  `costUsd` and `thresholdUsd` (`cost`), and no `session` object; all are
+  in the [watch](schema/watch.schema.json) schema. `wait` never prints an
+  `alert` line. An `--alert-*` value out of its bounds is a usage error
+  (exit 2). Details in [cli-events.md](cli-events.md#alerts).
 
 Not promised: the order of fields in an object, whitespace, the wording of
 error messages, help text, and the values of fields the schema marks as

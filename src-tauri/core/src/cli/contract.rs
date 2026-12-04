@@ -347,6 +347,54 @@ mod tests {
         assert!(checked >= 29, "only {checked} goldens checked");
     }
 
+    /// The `alert` lines of `watch --alert-*` (roadmap M11) match the
+    /// `watch` schema, published and closed: every field they print is
+    /// named there. No golden runs `watch` with alerts (an alert needs
+    /// minutes of waiting), so each rule's line is built here.
+    #[test]
+    fn alert_lines_match_the_watch_schema() {
+        use crate::session::alerts::{Alert, AlertRule};
+        use crate::session::{SessionProvider, SessionStatus};
+        let base = Alert {
+            rule: AlertRule::Stalled,
+            session_key: "claudeCode:a".into(),
+            session_id: "a".into(),
+            provider: SessionProvider::ClaudeCode,
+            status: SessionStatus::Working,
+            since_ms: Some(1_767_225_600_000),
+            minutes: Some(15),
+            cost_usd: None,
+            threshold_usd: None,
+        };
+        let lines = [
+            base.clone(),
+            Alert {
+                rule: AlertRule::Waiting,
+                status: SessionStatus::WaitingForInput,
+                minutes: Some(30),
+                ..base.clone()
+            },
+            Alert {
+                rule: AlertRule::Cost,
+                since_ms: None,
+                minutes: None,
+                cost_usd: Some(5.42),
+                threshold_usd: Some(5.0),
+                ..base.clone()
+            },
+            Alert {
+                rule: AlertRule::Error,
+                status: SessionStatus::WaitingForInput,
+                minutes: None,
+                ..base
+            },
+        ];
+        for alert in lines {
+            let line = alert.event_json("2026-01-01T00:30:00+00:00");
+            assert_valid("watch", &line, &format!("alert {}", alert.rule.as_str()));
+        }
+    }
+
     /// `self` prints `versioned(full_session(..))`, the full form of a
     /// `list` session with `schema`. No golden runs `self` (it needs a
     /// Claude Code parent process), so the sessions of the per-provider

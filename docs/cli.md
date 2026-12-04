@@ -181,6 +181,7 @@ c9watch watch -i 1 --project c9watch             # 1s interval, filtered
 c9watch watch --compact                          # Minimal fields per event
 c9watch watch --changes-only                     # Skip initial "started" burst
 c9watch watch --compact --changes-only -i 1      # Optimal for agent polling
+c9watch watch --alert-waiting 30 --alert-error   # Add `alert` lines (see cli-events.md#alerts)
 ```
 
 **Event types:** `started`, `status_changed`, `stopped`. Every line has `"schema": 1`, `event`, `sessionId`, `sessionKey`, and `timestamp`; see [cli-events.md](cli-events.md) for all fields. `--json` is accepted and changes nothing.

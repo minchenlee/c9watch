@@ -179,6 +179,12 @@ pub fn start_polling(
         let mut stale_tracker = StaleTracker::default();
         // Keeps the Claude cards while only Claude detection fails.
         let mut claude_retention = ClaudeRetention::default();
+        // Alert rules (M11): which alerts were sent, and the session costs,
+        // read on their own thread only while the cost rule is on.
+        let mut alert_state = crate::session::alerts::AlertState::default();
+        let alert_costs = crate::session::alerts::CostReader::for_user_home()
+            .map_err(|e| crate::debug_log::log_warn(&format!("Alert rules: {e}")))
+            .ok();
 
         loop {
             // Lock the shared DetectorState only for the detection step itself,
@@ -221,10 +227,24 @@ pub fn start_polling(
 
                     crate::session::away::refresh_index(&sessions);
 
+                    // Alert rules first: an error alert delivered natively
+                    // replaces this poll's "Reply ready" for its session.
+                    let alerts = evaluate_alerts(
+                        &app_handle,
+                        &mut alert_state,
+                        alert_costs.as_ref(),
+                        &sessions,
+                        claude_failed,
+                    );
+                    let delivered_errors = send_native_alerts(&alerts, |session, alert| {
+                        crate::notifications::notify_alert(&app_handle, session, alert)
+                    });
+
                     // Process status transitions and fire notifications
-                    for session in
-                        notification_transitions(&mut previous_status, is_first_cycle, &sessions)
-                    {
+                    for session in without_error_endings(
+                        notification_transitions(&mut previous_status, is_first_cycle, &sessions),
+                        &delivered_errors,
+                    ) {
                         crate::notifications::notify(&app_handle, session);
                         // Check cooldown to prevent duplicate notifications
                         // from status flickering across poll cycles
@@ -241,6 +261,10 @@ pub fn start_polling(
                     }
                     is_first_cycle = false;
                     last_notification_time.retain(|id, _| current_session_ids.contains(id));
+
+                    for (session, alert) in &alerts {
+                        fire_alert(&notifications_tx, session, alert);
+                    }
 
                     // Serialize once; skip emit/broadcast when payload is unchanged
                     // so idle dashboards don't rerender every poll cycle.
@@ -333,6 +357,109 @@ fn fire_notification(
     }
 }
 
+/// Evaluate the saved alert rules on this poll. The caller sends each
+/// alert through the notifications: native (`notifications::notify_alert`,
+/// with the master switch and cooldown), and the same broadcast to web
+/// clients as a status notification ([`fire_alert`]).
+///
+/// While Claude detection fails, the kept Claude cards are left out: they
+/// repeat an old poll. The rules keep what they knew about those sessions.
+fn evaluate_alerts(
+    app_handle: &AppHandle,
+    state: &mut crate::session::alerts::AlertState,
+    costs: Option<&crate::session::alerts::CostReader>,
+    sessions: &[Session],
+    claude_failed: bool,
+) -> Vec<(Session, crate::session::alerts::Alert)> {
+    let rules = crate::notifications::alert_rules(app_handle);
+    if let Some(costs) = costs {
+        costs.set_wanted(rules.cost);
+    }
+    let latest_costs = costs.and_then(|c| c.latest());
+    let fresh: Vec<Session>;
+    let evaluated = if claude_failed && rules.any() {
+        fresh = sessions
+            .iter()
+            .filter(|s| s.provider != SessionProvider::ClaudeCode)
+            .cloned()
+            .collect();
+        &fresh[..]
+    } else {
+        sessions
+    };
+    let mut alerts = Vec::new();
+    crate::session::alerts::run_alert_poll(
+        state,
+        &rules,
+        evaluated,
+        latest_costs.as_ref(),
+        chrono::Utc::now().timestamp_millis(),
+        |session, alert| alerts.push((session.clone(), alert.clone())),
+    );
+    alerts
+}
+
+/// Hand each alert to native delivery (`deliver`, which says whether it
+/// was shown). Returns the session keys whose `error` alert was shown.
+fn send_native_alerts(
+    alerts: &[(Session, crate::session::alerts::Alert)],
+    mut deliver: impl FnMut(&Session, &crate::session::alerts::Alert) -> bool,
+) -> HashSet<String> {
+    let mut shown = HashSet::new();
+    for (session, alert) in alerts {
+        if deliver(session, alert) && alert.rule == crate::session::alerts::AlertRule::Error {
+            shown.insert(alert.session_key.clone());
+        }
+    }
+    shown
+}
+
+/// The status notifications of this poll, less "Reply ready" for a session
+/// whose `error` alert was shown natively in the same poll: the alert says
+/// more, and one turn should not notify twice. An error alert that was not
+/// shown (rule or master switch off, cooldown, failed delivery) drops
+/// nothing, and with the error rule off nothing changes.
+fn without_error_endings<'a>(
+    transitions: Vec<&'a Session>,
+    shown_errors: &HashSet<String>,
+) -> Vec<&'a Session> {
+    transitions
+        .into_iter()
+        .filter(|session| {
+            session.status != SessionStatus::WaitingForInput
+                || !shown_errors.contains(&session.session_key)
+        })
+        .collect()
+}
+
+/// The web broadcast of an alert. The native notification goes through
+/// `notifications::notify_alert` on every platform.
+fn fire_alert(
+    notifications_tx: &tokio::sync::broadcast::Sender<String>,
+    session: &Session,
+    alert: &crate::session::alerts::Alert,
+) {
+    let text = crate::session::notification::alert_notification_text(session, alert);
+    if let Ok(json) = serde_json::to_string(&web_alert(session, alert, text)) {
+        let _ = notifications_tx.send(json);
+    }
+}
+
+/// A status notification with the rule (`alert`, public) and the alert
+/// line (`alertText`, metadata: only the rule and its threshold, never a
+/// session name or conversation text), so a web client without access to
+/// conversations, which gets no `body`, still gets the alert.
+fn web_alert(
+    session: &Session,
+    alert: &crate::session::alerts::Alert,
+    text: crate::session::notification::NotificationText,
+) -> serde_json::Value {
+    let mut json = web_notification(session, text);
+    json["alert"] = serde_json::json!(alert.rule.as_str());
+    json["alertText"] = serde_json::json!(alert.label());
+    json
+}
+
 /// The notification the WS server broadcasts to web clients. The WS server
 /// sends `redactedTitle` instead of `title` when remote clients may not see
 /// conversation text (`title` can be the first prompt).
@@ -374,6 +501,110 @@ mod tests {
                 "provider": "claudeCode",
                 "pid": 4242,
             })
+        );
+    }
+
+    /// An alert goes to web clients as a status notification does, with the
+    /// rule added; its body holds the session name and the alert line only.
+    #[test]
+    fn web_alert_is_a_notification_with_the_rule() {
+        let s = Session::fixture("a", SessionStatus::WaitingForInput);
+        let alert = crate::session::alerts::Alert {
+            rule: crate::session::alerts::AlertRule::Error,
+            session_key: s.session_key.clone(),
+            session_id: s.id.clone(),
+            provider: s.provider,
+            status: s.status.clone(),
+            since_ms: None,
+            minutes: None,
+            cost_usd: None,
+            threshold_usd: None,
+        };
+        let text = crate::session::notification::alert_notification_text(&s, &alert);
+        assert_eq!(
+            web_alert(&s, &alert, text),
+            serde_json::json!({
+                "title": "investigate",
+                "redactedTitle": "project",
+                "body": "name-a: Turn ended with an error",
+                "sessionId": "a",
+                "sessionKey": "claudeCode:a",
+                "provider": "claudeCode",
+                "pid": 4242,
+                "alert": "error",
+                "alertText": "Turn ended with an error",
+            })
+        );
+    }
+
+    /// An error ending notifies once: the `error` alert, not also "Reply
+    /// ready". With the error rule off, "Reply ready" is sent as before.
+    #[test]
+    fn an_error_alert_replaces_reply_ready_for_its_session_in_that_poll() {
+        use crate::session::alerts::{AlertRules, AlertState};
+        let mut working = Session::fixture("a", SessionStatus::Working);
+        working.source_health = Some(crate::session::source::SourceHealth::Fresh);
+        let mut errored = Session::fixture("a", SessionStatus::WaitingForInput);
+        errored.turn_ended_with_error = true;
+        errored.source_health = Some(crate::session::source::SourceHealth::Fresh);
+        let mut other = Session::fixture("b", SessionStatus::WaitingForInput);
+        other.source_health = Some(crate::session::source::SourceHealth::Fresh);
+        let other_working = Session::fixture("b", SessionStatus::Working);
+        let polls = [
+            vec![working.clone(), other_working.clone()],
+            vec![errored.clone(), other.clone()],
+        ];
+
+        let sent = |rules: AlertRules, shown: bool| {
+            let mut previous = HashMap::new();
+            let mut state = AlertState::default();
+            let mut sent = Vec::new();
+            for (i, sessions) in polls.iter().enumerate() {
+                let mut alerts = Vec::new();
+                crate::session::alerts::run_alert_poll(
+                    &mut state,
+                    &rules,
+                    sessions,
+                    None,
+                    1_767_225_600_000 + i as i64 * 60_000,
+                    |s, a| alerts.push((s.clone(), a.clone())),
+                );
+                let shown_errors = send_native_alerts(&alerts, |_, _| shown);
+                let replies: Vec<String> = without_error_endings(
+                    notification_transitions(&mut previous, i == 0, sessions),
+                    &shown_errors,
+                )
+                .iter()
+                .map(|s| s.session_key.clone())
+                .collect();
+                sent.push((replies, alerts.len()));
+            }
+            sent
+        };
+
+        let error_on = AlertRules {
+            error: true,
+            ..AlertRules::default()
+        };
+        let on = sent(error_on.clone(), true);
+        assert_eq!(on[1], (vec!["claudeCode:b".to_string()], 1));
+        // The alert was not shown (switch off, cooldown, failure): the
+        // "Reply ready" still goes.
+        let held = sent(error_on, false);
+        assert_eq!(
+            held[1],
+            (
+                vec!["claudeCode:a".to_string(), "claudeCode:b".to_string()],
+                1
+            )
+        );
+        let off = sent(AlertRules::default(), true);
+        assert_eq!(
+            off[1],
+            (
+                vec!["claudeCode:a".to_string(), "claudeCode:b".to_string()],
+                0
+            )
         );
     }
 

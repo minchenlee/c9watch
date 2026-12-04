@@ -17,14 +17,19 @@ what the contract promises: [cli-contract.md](cli-contract.md).
 | Field | Type | In | Meaning |
 |---|---|---|---|
 | `schema` | number | all | Format version. Now `1`. It changes only for a breaking change; new fields can appear without a change. |
-| `event` | string | all | `started`, `status_changed`, or `stopped`. |
+| `event` | string | all | `started`, `status_changed`, `stopped`, or `alert` (`watch` only, when an `--alert-*` flag is given). |
 | `sessionId` | string | all | The agent's own session id. Two agents can use the same id. |
 | `sessionKey` | string | all | `provider:sessionId`. Unique. Use this to tell sessions apart. |
 | `timestamp` | string | all | RFC 3339 time of the poll. |
-| `status` | string | `started`, `status_changed` | `Working`, `NeedsAttention`, `WaitingForInput`, or `Connecting`. |
+| `status` | string | `started`, `status_changed`, `alert` | `Working`, `NeedsAttention`, `WaitingForInput`, or `Connecting`. |
 | `previousStatus` | string | `status_changed`, `stopped` | Status in the previous poll. |
-| `provider` | string | `started`, `status_changed` | `claudeCode`, `codex`, `cursor`, `pi`, or `opencode`. |
+| `provider` | string | `started`, `status_changed`, `alert` | `claudeCode`, `codex`, `cursor`, `pi`, or `opencode`. |
 | `session` | object | `started`, `status_changed` | The session as `c9watch list` shows it (`--compact` gives the short form; `wait` always uses the short form). |
+| `rule` | string | `alert` | `stalled`, `waiting`, `cost`, or `error`. See [Alerts](#alerts). |
+| `since` | string | `alert` (`stalled`, `waiting`, `error`) | RFC 3339 time of the session's last record: what the rule counts from. |
+| `minutes` | number | `alert` (`stalled`, `waiting`) | The threshold given to the flag. |
+| `costUsd` | number | `alert` (`cost`) | The session's cost in US dollars when the alert fired. |
+| `thresholdUsd` | number | `alert` (`cost`) | The threshold given to `--alert-cost`. |
 
 ### Events
 
@@ -33,6 +38,7 @@ what the contract promises: [cli-contract.md](cli-contract.md).
 | `started` | The session is seen for the first time. `watch --changes-only` skips these. |
 | `status_changed` | `status` or the pending tool (`session.pendingToolName`) changed since the previous poll. The status can stay the same when only the tool changed. |
 | `stopped` | The session is no longer in the live list (the process ended, or the session went stale). Sent once. |
+| `alert` | An alert rule turned on with a `watch --alert-*` flag fired for the session. See [Alerts](#alerts). |
 
 Statuses:
 
@@ -62,6 +68,49 @@ c9watch watch --project myapp -i 5     # one project, every 5 s
 ```
 
 Output is always NDJSON. `--json` changes nothing.
+
+### Alerts
+
+`watch` adds `alert` lines when you turn on alert rules with flags. With no
+`--alert-*` flag there are no `alert` lines and the output is as before.
+The flags are the only source: `watch` does not read the app's settings, and
+the app does not need to run.
+
+| Flag | `rule` | Fires when |
+|---|---|---|
+| `--alert-stalled <MINUTES>` (1–180) | `stalled` | A `Working` session has written no new record for this many minutes. |
+| `--alert-waiting <MINUTES>` (1–1440) | `waiting` | A session has been `NeedsAttention` or `WaitingForInput` for this many minutes, counted from its last record. |
+| `--alert-cost <USD>` (0.01–10000) | `cost` | The session's cost goes over this many US dollars. Costs are read every 60 s, the way `c9watch cost` reads them (see below). |
+| `--alert-error` | `error` | The session's last turn ended with an error and it is `WaitingForInput`. |
+
+A value out of its bounds is a usage error: exit 2, the argument parser's
+text on stderr ([cli-contract.md](cli-contract.md#exit-codes)).
+
+Each alert is sent at most once per episode: when its condition turns true
+between two polls. A condition that is already true at the first poll is
+not sent. A new record starts a new episode, so a session that works again
+and then stops again can alert again; the same episode never alerts twice.
+`cost` alerts once per session. Not every provider has the data for every
+rule; see [alerts.md](alerts.md).
+
+With `--alert-cost`, `watch` reads every 60 s what `c9watch cost` reads:
+the Claude Code transcripts under `~/.claude/projects` (the changed ones,
+not subagent transcripts), the Codex rollouts under `~/.codex/sessions`
+(the changed ones), and every Pi transcript. It writes
+`~/.claude/cost-cache.json` and `~/.codex/c9watch-archive-cache.json` when
+a transcript changed, as `c9watch cost` does. A failed read is logged and
+no `cost` alert is sent until the next read succeeds. Details in
+[alerts.md](alerts.md#cost-reads). An `alert` line carries no `session`
+object and no conversation text: join it with `list` by `sessionKey`.
+
+```bash
+c9watch watch --changes-only --alert-waiting 30 --alert-error
+```
+
+```json
+{"schema":1,"event":"alert","rule":"waiting","sessionId":"019a2b3c-…","sessionKey":"codex:019a2b3c-…","provider":"codex","status":"WaitingForInput","since":"2026-10-14T14:20:02+00:00","minutes":30,"timestamp":"2026-10-14T14:50:04+00:00"}
+{"schema":1,"event":"alert","rule":"cost","sessionId":"2503881a-…","sessionKey":"claudeCode:2503881a-…","provider":"claudeCode","status":"Working","costUsd":5.42,"thresholdUsd":5.0,"timestamp":"2026-10-14T15:01:12+00:00"}
+```
 
 ## `wait`
 
