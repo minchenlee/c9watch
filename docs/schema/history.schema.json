@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://raw.githubusercontent.com/minchenlee/c9watch/main/docs/schema/history.schema.json",
+  "$id": "https://raw.githubusercontent.com/minchenlee/c9watch/main/docs/schema/v1/history.schema.json",
   "title": "c9watch history",
   "description": "Output of `c9watch history`: a JSON array of entries, newest first (unchanged since before contract v1, so `history | jq '.[]'` keeps working). With `--envelope`: `{\"schema\": 1, \"items\": [...]}`. Fields may be added without a new schema number; ignore fields you do not know.",
   "anyOf": [

@@ -103,7 +103,7 @@ Every session also has `provider` (`claudeCode`, `codex`, `cursor`, `pi`, `openc
 | `WaitingForInput` | The agent finished its turn and waits for your next prompt (idle). |
 | `Connecting` | The session is starting, or has had no activity yet. |
 
-These are the only four values. `--status` matches them without regard to case. `watch` and `wait` use the same values ([cli-events.md](cli-events.md)).
+These are the only four values. `--status` matches them without regard to case; any other value is a usage error (exit 2) that names the four (up to v0.12.0 it printed an empty list). `watch` and `wait` use the same values ([cli-events.md](cli-events.md)).
 
 **Compact output** (`--compact`) leaves out the conversation text and the per-session details: `firstPrompt`, `latestMessage`, `messageCount`, `modified`, `customTitle`, `gitBranch`, `summary`, `pendingToolInput` and `taskProgress`. It keeps identity and state: `id`, `pid`, `status`, `projectPath`, `sessionName`, `sessionKey`, `provider`, `surface`, `kind`, `agentKind`, `canOpen`, `canStop`, `canRename`, `sourceHealth`, `pendingToolName`, and, when they are set, `entrypoint`, the parent and subagent fields (`parentThreadId`, `rootSessionId`, `agentPath`, `agentNickname`, `agentRole`, `internalKind`, `teammate`) and the agent's own titles (`codexTitle`, `cursorTitle`, `aiTitle`).
 
@@ -202,7 +202,7 @@ c9watch wait abc123 --until ended                  # the session stops
 c9watch wait abc123 --until any-change -i 1
 ```
 
-Exit codes: `0` met, `2` no single live session matches, `3` stopped before `needs-input`, `124` timeout. `done` is met at once when the session is not Working. Details: [cli-events.md](cli-events.md).
+Exit codes: `0` met, `1` error, `2` usage error, `3` stopped before `needs-input`, `4` no single live session matches (it was `2` up to v0.12.0), `124` timeout. `done` is met at once when the session is not Working. Details: [cli-events.md](cli-events.md).
 
 ### `tasks` — Session Tasks/Todos
 
@@ -522,6 +522,9 @@ In both forms c9watch sends SIGTERM only to a session its own detection reports
 as a stoppable Claude Code session (`canStop` in `list`), and only while the
 process has the start time detection saw: a PID that now belongs to another
 process is refused (`The process has changed since it was detected; not stopping it`).
+When more than one stoppable process reports the same key (a session open
+twice; `list` shows one row for it), the key form signals none of them:
+`claudeCode:<id> matches 2 processes (PIDs 4242, 5353); not stopping any: stop one by PID`.
 Refusals exit 1 with `{"error": "..."}` on stderr.
 
 ### `schema` — Field Definitions
@@ -535,7 +538,7 @@ c9watch schema error         # the {"error": ...} object on stderr
 Prints the JSON Schema (draft 2020-12) of a command's output, the file
 `docs/schema/<command>.schema.json` as it is in the repository. Names: `list`,
 `status`, `self`, `view`, `history`, `search`, `stop`, `watch`, `wait`, `tasks`,
-`activity`, `cost`, `error`. Another name is a usage error (exit 2).
+`activity`, `cost`, `index`, `error`. Another name is a usage error (exit 2).
 
 ### `hooks` — Report Permission Prompts
 

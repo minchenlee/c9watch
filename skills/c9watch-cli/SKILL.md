@@ -168,7 +168,7 @@ c9watch wait <session> --until needs-input      # NeedsAttention or WaitingForIn
 c9watch wait <session> --until done --timeout 600
 ```
 
-Blocks until one live session meets the condition (`needs-input`, `done`, `ended`, `any-change`), prints that event, and exits. Exit codes: `0` met, `2` no single live session matches, `3` stopped before `needs-input`, `124` timeout. Use it in place of polling `list` in a loop.
+Blocks until one live session meets the condition (`needs-input`, `done`, `ended`, `any-change`), prints that event, and exits. Exit codes: `0` met, `1` error, `2` usage error, `3` stopped before `needs-input`, `4` no single live session matches (it was `2` up to v0.12.0), `124` timeout. Use it in place of polling `list` in a loop.
 
 ## Output contract
 

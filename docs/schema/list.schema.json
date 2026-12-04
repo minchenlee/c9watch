@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://raw.githubusercontent.com/minchenlee/c9watch/main/docs/schema/list.schema.json",
+  "$id": "https://raw.githubusercontent.com/minchenlee/c9watch/main/docs/schema/v1/list.schema.json",
   "title": "c9watch list",
   "description": "Output of `c9watch list`: one JSON object. Fields may be added without a new schema number; ignore fields you do not know.",
   "type": "object",

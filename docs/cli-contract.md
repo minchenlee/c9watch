@@ -23,7 +23,7 @@ are described in [cli.md](cli.md); the `watch`/`wait` event line in
 | `cost` | one JSON object (no flag, `--project`/`--since`, `--session`/`--session-prefix`); a JSON array with `--daily` or `--weekly`, `{schema, items}` with `--envelope` | on objects; arrays only with `--envelope` | yes | [cost](schema/cost.schema.json) |
 | `index status`, `index update`, `index clear --yes` | one JSON object (`status` without an index: `{exists: false, path}`) | `1` | yes | [index](schema/index.schema.json) |
 | `schema <command>` | the schema file, as text (it is JSON) | none: the file is the definition | the file content is what `docs/schema/` holds | — |
-| any command, on failure | stderr: one JSON object `{"error": "..."}`, exit 1 (`wait`: exit 2 when no single live session matches) | none | the shape, not the wording | [error](schema/error.schema.json) |
+| any command, on failure | stderr: one JSON object `{"error": "..."}`, exit 1 (`wait`: exit 4 when no single live session matches) | none | the shape, not the wording | [error](schema/error.schema.json) |
 | usage errors (unknown command or flag, missing argument) | stderr: text from the argument parser, exit 2 | — | only the non-zero exit code | — |
 | `--help`, `--version` | text | — | no | — |
 | `hooks`, `usage-bridge` | text for Claude Code's hook and status-line protocols, and one line of text for `--install`/`--uninstall` | — | no: they serve Claude Code, not scripts | — |
@@ -36,7 +36,13 @@ For each promised output:
 
 - **The fields named in its schema file keep their name, type and meaning.**
   `c9watch schema <command>` prints the file; the files are in
-  [`docs/schema/`](schema/) (JSON Schema, draft 2020-12).
+  [`docs/schema/`](schema/) (JSON Schema, draft 2020-12). A file's `$id`
+  (`https://raw.githubusercontent.com/minchenlee/c9watch/main/docs/schema/v1/<command>.schema.json`)
+  is an identifier that names the schema number, not where the file is:
+  while `1` is the current number, the v1 files live at
+  `docs/schema/<command>.schema.json`. When an output gets a new schema
+  number, its v1 file is kept under `docs/schema/v1/` and the new file takes
+  its place in `docs/schema/`.
 - **`schema` is `1`.** A JSON object output carries it as a field. An array
   output (`history`, `cost --daily`, `cost --weekly`) stays a bare array, so
   `c9watch history | jq '.[]'` keeps working; `--envelope` prints
@@ -55,25 +61,43 @@ For each promised output:
 - **Field names that look old stay.** `status` prints `needsPermission`: the
   sessions whose status is `NeedsAttention`. The field keeps that name; the
   status value is `NeedsAttention`.
-- **Exit codes** are part of the contract: `0` success, `1` error (JSON on
-  stderr), `2` usage error, and for `wait` also `2` no single live session
-  matches, `3` the session stopped before `needs-input`, `124` timeout.
+- **Exit codes** are part of the contract (table below). Each code has one
+  meaning across commands; `2` is only a usage error.
 - **An unknown command never opens the app.** Any first argument that does
   not start with `-` is a command; an unknown one is a usage error (exit 2).
   The desktop app opens only when `c9watch` gets no argument, or a first
   argument that starts with `-` and is not a CLI flag.
-
 - **Records whose source is gone.** With the local index
   ([local-index.md](local-index.md)), `history`, `cost` (its records and
   `--session`) and `activity` can print sessions whose transcript was deleted;
   they carry `sourceGone: true` (the field is absent otherwise). The `cost`
   of a gone session's `activity` can carry `cacheWriteTokensUnknown: true`
-  when the index kept a summary that did not record cache writes. `index update` reports `pruneSkipped` and the
-  other counts named in its schema.
+  when the index kept a summary that did not record cache writes.
+  `index update` reports `pruneSkipped` and the other counts named in its
+  schema.
 
 Not promised: the order of fields in an object, whitespace, the wording of
 error messages, help text, and the values of fields the schema marks as
 free text (prompts, snippets, titles).
+
+### Exit codes
+
+| Code | Meaning | Commands |
+|---|---|---|
+| `0` | Success (`wait`: the condition is met; the event is on stdout) | all |
+| `1` | Error: one JSON object `{"error": "..."}` on stderr | all |
+| `2` | Usage error: text from the argument parser on stderr (an unknown command or flag, a missing or invalid argument, such as `list --status` with a value that is not one of the four statuses) | all |
+| `3` | The session stopped before `needs-input`; the `stopped` event is on stdout | `wait` |
+| `4` | No live session matches, or more than one does; JSON error on stderr | `wait` |
+| `124` | `--timeout` ran out; nothing on stdout | `wait` |
+
+`watch` runs until it is stopped; `hooks` and `usage-bridge` follow Claude
+Code's protocols and are not promised. Changed in v1: `wait`'s "no single
+live session matches" was `2` up to v0.12.0, the same code as a usage
+error; it is `4` now. `list --status <value>` with a value that is not one
+of the four statuses printed an empty list (exit 0) up to v0.12.0; it is a
+usage error now, and the message names the four values. Matching stays
+case-insensitive.
 
 ## Known behaviour
 
@@ -83,6 +107,12 @@ free text (prompts, snippets, titles).
   with `-` and is not a CLI flag: macOS passes `-psn_…` when it starts the
   app. An unknown flag in that position therefore opens the app instead of
   printing a usage error; an unknown command (no leading `-`) never does.
+- Routing changes in the desktop build that came with v1: `--pretty` as the
+  only argument is a usage error (exit 2; it used to open the app),
+  `--pretty` before a command runs the command, and `help` prints the help
+  (exit 0).
+- `--pretty` has no effect on `watch` and `wait`: they always print one
+  compact JSON object per line.
 - `index clear` without `--yes` changes nothing and prints an error (exit 1).
 - `list` goldens cover 4 of the 5 providers. OpenCode has no `list` golden:
   its corpus records are OpenCode 2 database rows, while c9watch reads
@@ -120,7 +150,10 @@ exact Claude Code key (`claudeCode:<session-id>`): what can be stopped did not
 change, and a key of another provider is refused before any process is read.
 In both forms c9watch signals only a session its own detection reports as a
 stoppable Claude Code session, and only while that process has the start time
-detection saw (a PID that now belongs to another process is refused).
+detection saw (a PID that now belongs to another process is refused). When
+more than one stoppable process reports the same key, the key form signals
+none of them and the error names their PIDs (`... matches N processes (PIDs
+...); not stopping any: stop one by PID`); one match behaves as above.
 
 ## How the contract is checked
 

@@ -16,7 +16,7 @@ event=$(c9watch wait "$session" --until done --timeout "$timeout")
 code=$?
 case $code in
   0) ;;
-  2) echo "no single live session matches '$session'" >&2; exit 2 ;;
+  4) echo "no single live session matches '$session'" >&2; exit 4 ;;
   124) echo "'$session' is still working after ${timeout}s" >&2; exit 124 ;;
   *) echo "c9watch wait failed (exit $code)" >&2; exit "$code" ;;
 esac

@@ -191,10 +191,14 @@ mod tests {
                 schema["$schema"], "https://json-schema.org/draft/2020-12/schema",
                 "{name}"
             );
-            let id = schema["$id"].as_str().unwrap_or_default();
-            assert!(
-                id.ends_with(&format!("/docs/schema/{name}.schema.json")),
-                "{name}: $id {id}"
+            // `$id` is an identifier that carries the schema number (v1),
+            // not the path of the file while v1 is current.
+            assert_eq!(
+                schema["$id"],
+                format!(
+                    "https://raw.githubusercontent.com/minchenlee/c9watch/main/docs/schema/v1/{name}.schema.json"
+                ),
+                "{name}"
             );
             assert!(schema["title"].is_string(), "{name}: title");
             assert!(schema["description"].is_string(), "{name}: description");
@@ -339,6 +343,35 @@ mod tests {
         assert!(checked >= 29, "only {checked} goldens checked");
     }
 
+    /// `self` prints `versioned(full_session(..))`, the full form of a
+    /// `list` session with `schema`. No golden runs `self` (it needs a
+    /// Claude Code parent process), so the sessions of the per-provider
+    /// `list` goldens, built from the corpus, are checked as `self` objects
+    /// against the published and the closed copy; an unnamed field fails.
+    #[test]
+    fn real_sessions_match_the_self_schema() {
+        let mut checked = 0;
+        for golden in ["list-claude-code", "list-codex", "list-cursor", "list-pi"] {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/cli-golden")
+                .join(format!("{golden}.json"));
+            let list: Value =
+                denormalize(serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap());
+            for session in list["sessions"].as_array().unwrap() {
+                let mut own = session.clone();
+                own["schema"] = Value::from(OUTPUT_SCHEMA);
+                assert_valid("self", &own, golden);
+                let mut extra = own.clone();
+                extra["unnamedField"] = Value::from(1);
+                assert!(!jsonschema::validator_for(&closed(schema_value("self")))
+                    .unwrap()
+                    .is_valid(&extra));
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 4);
+    }
+
     /// The checks above can fail: a field the schema does not name fails the
     /// closed copy, and a fifth status value fails both.
     #[test]
@@ -399,6 +432,17 @@ mod tests {
             }
         }
         assert!(seen.contains_key("session") && seen.contains_key("status"));
+
+        // `self` lists the session fields itself (so its closed copy works):
+        // they are `list`'s session plus `schema`.
+        let own = schema_value("self");
+        let session = &schema_value("list")["$defs"]["session"];
+        let mut properties = own["properties"].as_object().unwrap().clone();
+        assert!(properties.remove("schema").is_some());
+        assert_eq!(&Value::Object(properties), &session["properties"]);
+        let mut required = own["required"].as_array().unwrap().clone();
+        assert_eq!(required.remove(0), "schema");
+        assert_eq!(&Value::Array(required), &session["required"]);
     }
 
     /// The frozen status values are the ones the code serializes.

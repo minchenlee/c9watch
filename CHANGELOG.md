@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Running Agent SDK programs show up.** A Python or TypeScript program built on the Claude Agent SDK (`sdk-py`, `sdk-ts`) is now listed in `list`, `watch` and the Monitor while it runs, with its waits, when it writes a project transcript (the SDK's default). Integrations that keep none, such as editors or `persistSession: false`, stay out as before.
 
 ### Changed
+- **Breaking: `wait` exits `4` when no single live session matches.** It exited `2` up to v0.12.0, the same code as a usage error, so a script could not tell a typo in its flags from a session that is gone. The JSON error on stderr is unchanged. Scripts that test for `2` after `c9watch wait` need `4` (`docs/cli-events.md`, `scripts/examples/wait-for-turn.sh`).
+- **Breaking: `list --status` with an unknown value is a usage error** (exit 2, the message names `Working`, `NeedsAttention`, `WaitingForInput` and `Connecting`). It used to print an empty list, so a misspelt or retired name such as `NeedsPermission` looked like "no such session". Matching is still case-insensitive.
 - **An unknown command is an error.** `c9watch <unknown>` (a typo, or a command from a newer version) used to open the desktop app from the app's binary, so a script waited on a window. It now prints a usage error and exits with code 2. The app opens when `c9watch` gets no argument, or a first argument that starts with `-` and is not a CLI flag (as macOS passes when it starts the app).
 
 ### Removed

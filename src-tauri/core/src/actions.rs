@@ -1287,6 +1287,23 @@ pub(crate) fn stop_session_by_key_with(
     signal: impl FnOnce(u32) -> Result<(), String>,
 ) -> Result<u32, String> {
     let sessions = resolve()?;
+    // Without a pid to agree with (`c9watch stop <key>`), a key that more
+    // than one stoppable process reports is ambiguous: `list` shows only one
+    // of them, so signal none and name the pids.
+    if expect_pid.is_none() {
+        let pids: Vec<String> = sessions
+            .iter()
+            .filter(|s| s.identity_key().as_deref() == Some(key) && is_stoppable(s))
+            .map(|s| s.pid.to_string())
+            .collect();
+        if pids.len() > 1 {
+            return Err(format!(
+                "{key} matches {} processes (PIDs {}); not stopping any: stop one by PID",
+                pids.len(),
+                pids.join(", ")
+            ));
+        }
+    }
     let session = sessions
         .iter()
         .find(|s| s.identity_key().as_deref() == Some(key))

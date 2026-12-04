@@ -1,25 +1,168 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://raw.githubusercontent.com/minchenlee/c9watch/main/docs/schema/self.schema.json",
+  "$id": "https://raw.githubusercontent.com/minchenlee/c9watch/main/docs/schema/v1/self.schema.json",
   "title": "c9watch self",
   "description": "Output of `c9watch self`: the calling Claude Code session, in the full form of a `list` session, with `schema`. Fields may be added without a new schema number; ignore fields you do not know.",
-  "allOf": [
-    {
-      "$ref": "#/$defs/session"
-    },
-    {
-      "type": "object",
-      "required": [
-        "schema"
-      ],
-      "properties": {
-        "schema": {
-          "const": 1,
-          "description": "Output format version. 1 in contract v1."
-        }
-      }
-    }
+  "type": "object",
+  "required": [
+    "schema",
+    "id",
+    "pid",
+    "status",
+    "projectPath",
+    "sessionName",
+    "sessionKey",
+    "provider",
+    "surface",
+    "kind",
+    "agentKind",
+    "canOpen",
+    "canStop",
+    "canRename"
   ],
+  "properties": {
+    "schema": {
+      "const": 1,
+      "description": "Output format version. 1 in contract v1."
+    },
+    "id": {
+      "type": "string",
+      "description": "The agent's own session ID. Two providers can use the same ID."
+    },
+    "pid": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Process ID. 0 when there is no local process (OpenCode)."
+    },
+    "status": {
+      "$ref": "#/$defs/status"
+    },
+    "projectPath": {
+      "type": "string",
+      "description": "Project directory."
+    },
+    "sessionName": {
+      "type": "string",
+      "description": "Project directory name, or the session name."
+    },
+    "sessionKey": {
+      "type": "string",
+      "description": "`provider:id`. Unique; use it to address the session."
+    },
+    "provider": {
+      "$ref": "#/$defs/provider"
+    },
+    "surface": {
+      "type": "string",
+      "description": "Where the session runs. Known values: claudeCode, app, cli, exec, integration, cursor, unknown."
+    },
+    "kind": {
+      "type": "string",
+      "description": "Known values: interactive, background, unknown."
+    },
+    "agentKind": {
+      "type": "string",
+      "description": "Known values: root, subagent, internal."
+    },
+    "canOpen": {
+      "type": "boolean",
+      "description": "c9watch can bring the session to the front."
+    },
+    "canStop": {
+      "type": "boolean",
+      "description": "`c9watch stop` can stop the session (Claude Code only)."
+    },
+    "canRename": {
+      "type": "boolean",
+      "description": "c9watch can rename the session."
+    },
+    "entrypoint": {
+      "type": "string",
+      "description": "How the agent was started, as the agent records it."
+    },
+    "sourceHealth": {
+      "type": "string",
+      "description": "How fresh the observation is. Known values: fresh, stale, partial, unavailable, unknown."
+    },
+    "parentThreadId": {
+      "type": "string",
+      "description": "Parent thread of a subagent thread."
+    },
+    "rootSessionId": {
+      "type": "string",
+      "description": "Root session of a subagent thread."
+    },
+    "agentPath": {
+      "type": "string",
+      "description": "Path of a subagent in its tree."
+    },
+    "agentNickname": {
+      "type": "string",
+      "description": "Nickname of a subagent."
+    },
+    "agentRole": {
+      "type": "string",
+      "description": "Role of a subagent."
+    },
+    "internalKind": {
+      "type": "string",
+      "description": "Kind of an internal agent session."
+    },
+    "teammate": {
+      "$ref": "#/$defs/teammate"
+    },
+    "codexTitle": {
+      "type": "string",
+      "description": "Codex's own thread title."
+    },
+    "cursorTitle": {
+      "type": "string",
+      "description": "Cursor's own chat title."
+    },
+    "aiTitle": {
+      "type": "string",
+      "description": "Claude Code's own generated title."
+    },
+    "pendingToolName": {
+      "type": "string",
+      "description": "Tool that waits for approval."
+    },
+    "firstPrompt": {
+      "type": "string",
+      "description": "First user message, system tags removed, at most 100 characters. Full form only."
+    },
+    "messageCount": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Number of messages. Full form only."
+    },
+    "modified": {
+      "type": "string",
+      "description": "RFC 3339 time of the last change. Full form only."
+    },
+    "customTitle": {
+      "type": "string",
+      "description": "Name the user gave the session."
+    },
+    "gitBranch": {
+      "type": "string",
+      "description": "Git branch."
+    },
+    "summary": {
+      "type": "string",
+      "description": "Session summary."
+    },
+    "latestMessage": {
+      "type": "string",
+      "description": "Most recent message, system tags removed."
+    },
+    "pendingToolInput": {
+      "description": "Input of the pending tool, as the agent recorded it."
+    },
+    "taskProgress": {
+      "$ref": "#/$defs/taskProgress"
+    }
+  },
   "$defs": {
     "status": {
       "type": "string",
@@ -93,164 +236,6 @@
             "null"
           ],
           "description": "Subject of the first task in progress, or null."
-        }
-      }
-    },
-    "session": {
-      "type": "object",
-      "description": "One live session. `list --compact`, `watch --compact` and `wait` print the identity and state fields only; the full form adds firstPrompt, messageCount, modified and the optional conversation fields. Optional fields are left out when they have no value.",
-      "required": [
-        "id",
-        "pid",
-        "status",
-        "projectPath",
-        "sessionName",
-        "sessionKey",
-        "provider",
-        "surface",
-        "kind",
-        "agentKind",
-        "canOpen",
-        "canStop",
-        "canRename"
-      ],
-      "properties": {
-        "id": {
-          "type": "string",
-          "description": "The agent's own session ID. Two providers can use the same ID."
-        },
-        "pid": {
-          "type": "integer",
-          "minimum": 0,
-          "description": "Process ID. 0 when there is no local process (OpenCode)."
-        },
-        "status": {
-          "$ref": "#/$defs/status"
-        },
-        "projectPath": {
-          "type": "string",
-          "description": "Project directory."
-        },
-        "sessionName": {
-          "type": "string",
-          "description": "Project directory name, or the session name."
-        },
-        "sessionKey": {
-          "type": "string",
-          "description": "`provider:id`. Unique; use it to address the session."
-        },
-        "provider": {
-          "$ref": "#/$defs/provider"
-        },
-        "surface": {
-          "type": "string",
-          "description": "Where the session runs. Known values: claudeCode, app, cli, exec, integration, cursor, unknown."
-        },
-        "kind": {
-          "type": "string",
-          "description": "Known values: interactive, background, unknown."
-        },
-        "agentKind": {
-          "type": "string",
-          "description": "Known values: root, subagent, internal."
-        },
-        "canOpen": {
-          "type": "boolean",
-          "description": "c9watch can bring the session to the front."
-        },
-        "canStop": {
-          "type": "boolean",
-          "description": "`c9watch stop` can stop the session (Claude Code only)."
-        },
-        "canRename": {
-          "type": "boolean",
-          "description": "c9watch can rename the session."
-        },
-        "entrypoint": {
-          "type": "string",
-          "description": "How the agent was started, as the agent records it."
-        },
-        "sourceHealth": {
-          "type": "string",
-          "description": "How fresh the observation is. Known values: fresh, stale, partial, unavailable, unknown."
-        },
-        "parentThreadId": {
-          "type": "string",
-          "description": "Parent thread of a subagent thread."
-        },
-        "rootSessionId": {
-          "type": "string",
-          "description": "Root session of a subagent thread."
-        },
-        "agentPath": {
-          "type": "string",
-          "description": "Path of a subagent in its tree."
-        },
-        "agentNickname": {
-          "type": "string",
-          "description": "Nickname of a subagent."
-        },
-        "agentRole": {
-          "type": "string",
-          "description": "Role of a subagent."
-        },
-        "internalKind": {
-          "type": "string",
-          "description": "Kind of an internal agent session."
-        },
-        "teammate": {
-          "$ref": "#/$defs/teammate"
-        },
-        "codexTitle": {
-          "type": "string",
-          "description": "Codex's own thread title."
-        },
-        "cursorTitle": {
-          "type": "string",
-          "description": "Cursor's own chat title."
-        },
-        "aiTitle": {
-          "type": "string",
-          "description": "Claude Code's own generated title."
-        },
-        "pendingToolName": {
-          "type": "string",
-          "description": "Tool that waits for approval."
-        },
-        "firstPrompt": {
-          "type": "string",
-          "description": "First user message, system tags removed, at most 100 characters. Full form only."
-        },
-        "messageCount": {
-          "type": "integer",
-          "minimum": 0,
-          "description": "Number of messages. Full form only."
-        },
-        "modified": {
-          "type": "string",
-          "description": "RFC 3339 time of the last change. Full form only."
-        },
-        "customTitle": {
-          "type": "string",
-          "description": "Name the user gave the session."
-        },
-        "gitBranch": {
-          "type": "string",
-          "description": "Git branch."
-        },
-        "summary": {
-          "type": "string",
-          "description": "Session summary."
-        },
-        "latestMessage": {
-          "type": "string",
-          "description": "Most recent message, system tags removed."
-        },
-        "pendingToolInput": {
-          "description": "Input of the pending tool, as the agent recorded it."
-        },
-        "taskProgress": {
-          "$ref": "#/$defs/taskProgress"
         }
       }
     }

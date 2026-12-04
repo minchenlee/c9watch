@@ -193,6 +193,14 @@ fn list_status_and_wait_match_the_golden_output() {
         ("list-compact", &["list", "--compact"]),
         ("list-status-match", &["list", "--status", "connecting"]),
         ("list-status-none", &["list", "--status", "Working"]),
+        // `list-status-none`: a valid status no live session has (the
+        // stand-in session is Connecting), so an empty list with exit 0.
+        // A status name that is not one of the four is a usage error
+        // (exit 2, text naming the four values), not an empty list.
+        (
+            "list-status-unknown",
+            &["list", "--status", "NeedsPermission"],
+        ),
         (
             "list-project-none",
             &["list", "--project", "no-such-project"],
@@ -619,7 +627,7 @@ fn example_wait_script_runs() {
         format!("claudeCode:{SID} is Connecting\nno activity record for claudeCode:{SID}\n")
     );
     let out = run("9999");
-    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(out.status.code(), Some(4));
     assert_eq!(out.stdout, b"");
 }
 

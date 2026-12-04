@@ -199,7 +199,7 @@ pub enum Commands {
 
         /// Filter by session status: Working, NeedsAttention, WaitingForInput or
         /// Connecting (case-insensitive)
-        #[arg(long)]
+        #[arg(long, value_parser = parse_status_filter)]
         status: Option<String>,
 
         /// Compact output: identity, status and provider fields, without the
@@ -811,6 +811,24 @@ const STOP_TARGET_HELP: &str = "a PID or a session key such as claudeCode:<sessi
 
 /// Reads the target of `stop`. A key of another provider is refused here,
 /// before any process is read: only Claude Code sessions can be stopped.
+/// The four status values `list --status` takes (contract v1).
+const STATUS_VALUES: [&str; 4] = ["Working", "NeedsAttention", "WaitingForInput", "Connecting"];
+
+/// `list --status`: one of the four status values, in any letter case.
+/// Another value is a usage error (exit 2) instead of an empty list.
+fn parse_status_filter(value: &str) -> Result<String, String> {
+    STATUS_VALUES
+        .iter()
+        .find(|status| status.eq_ignore_ascii_case(value))
+        .map(|status| status.to_string())
+        .ok_or_else(|| {
+            format!(
+                "expected one of {} (any letter case)",
+                STATUS_VALUES.join(", ")
+            )
+        })
+}
+
 fn parse_stop_target(target: &str) -> Result<StopTarget, String> {
     let target = target.trim();
     if target.is_empty() {
@@ -1366,11 +1384,17 @@ mod dispatch_tests {
             assert!(matches!(route(&["list"], gui), Entry::Run(_)));
             assert!(matches!(route(&["--pretty", "status"], gui), Entry::Run(_)));
             assert!(matches!(route(&["schema", "list"], gui), Entry::Run(_)));
-            for flag in ["--help", "--version"] {
+            for flag in ["--help", "--version", "help"] {
                 match route(&[flag], gui) {
                     Entry::Exit(error) => assert_eq!(error.exit_code(), 0, "{flag}"),
                     _ => panic!("{flag} must print and exit"),
                 }
+            }
+            // `--pretty` alone is a CLI flag without a command: a usage
+            // error in the desktop build too (it used to open the app).
+            match route(&["--pretty"], gui) {
+                Entry::Exit(error) => assert_eq!(error.exit_code(), 2, "gui={gui}"),
+                _ => panic!("--pretty alone must be a usage error (gui={gui})"),
             }
         }
     }
@@ -1469,6 +1493,38 @@ mod dispatch_tests {
         }
     }
 
+    /// Two live processes report the same session id (a resumed session
+    /// still open twice). `list` shows one row for the key, so the key form
+    /// signals neither and names both PIDs, whichever detection lists first.
+    #[test]
+    fn stop_by_key_refuses_a_key_two_processes_report() {
+        let key = format!("claudeCode:{STOP_ID}");
+        for detected in [
+            vec![claude_session(4242), claude_session(5353)],
+            vec![claude_session(5353), claude_session(4242)],
+        ] {
+            let first = detected[0].pid;
+            let second = detected[1].pid;
+            let (result, signalled, _) = stop_with(&key, detected, 1_000);
+            assert_eq!(
+                result,
+                Err(format!(
+                    "{key} matches 2 processes (PIDs {first}, {second}); \
+                     not stopping any: stop one by PID"
+                ))
+            );
+            assert!(signalled.is_empty());
+        }
+        // Each one can still be stopped by its PID.
+        let (result, signalled, _) = stop_with(
+            "5353",
+            vec![claude_session(4242), claude_session(5353)],
+            1_000,
+        );
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(signalled, [5353]);
+    }
+
     /// The process detection saw has ended and its PID now belongs to
     /// another process (another start time): nothing is signalled.
     #[test]
@@ -1493,7 +1549,10 @@ mod dispatch_tests {
             s.can_stop = false;
             s
         };
-        let cases: [(&str, Vec<session::DetectedSession>); 7] = [
+        // A prefix of the live session's key: `stop` takes no prefix.
+        let prefix_key = format!("claudeCode:{}", &STOP_ID[..8]);
+        let cases: [(&str, Vec<session::DetectedSession>); 8] = [
+            (prefix_key.as_str(), vec![claude_session(4242)]),
             ("", vec![claude_session(4242)]),
             ("abc", vec![claude_session(4242)]),
             ("gemini:abc", vec![claude_session(4242)]),
@@ -1506,6 +1565,63 @@ mod dispatch_tests {
             let (result, signalled, _) = stop_with(target, detected, 1_000);
             assert!(result.is_err(), "{target:?}: {result:?}");
             assert!(signalled.is_empty(), "{target:?}");
+        }
+    }
+
+    /// `list --status` takes the four status values in any letter case and
+    /// refuses anything else as a usage error (exit 2) naming the four.
+    #[test]
+    fn list_status_takes_only_the_four_values() {
+        let status_of =
+            |value: &str| match Cli::try_parse_from(["c9watch", "list", "--status", value]) {
+                Ok(Cli {
+                    command: Commands::List { status, .. },
+                    ..
+                }) => Ok(status.unwrap()),
+                Ok(_) => panic!("not list"),
+                Err(error) => Err(error),
+            };
+        for status in [
+            session::SessionStatus::Working,
+            session::SessionStatus::NeedsAttention,
+            session::SessionStatus::WaitingForInput,
+            session::SessionStatus::Connecting,
+        ] {
+            let value = serde_json::to_value(&status).unwrap();
+            let value = value.as_str().unwrap();
+            let mixed: String = value
+                .chars()
+                .enumerate()
+                .map(|(i, c)| {
+                    if i % 2 == 0 {
+                        c.to_ascii_lowercase()
+                    } else {
+                        c.to_ascii_uppercase()
+                    }
+                })
+                .collect();
+            for given in [
+                value.to_string(),
+                value.to_lowercase(),
+                value.to_uppercase(),
+                mixed,
+            ] {
+                assert_eq!(status_of(&given).unwrap(), value, "{given}");
+            }
+        }
+        for bad in [
+            "NeedsPermission",
+            "idle",
+            "",
+            "Working ",
+            "working,connecting",
+        ] {
+            let error = status_of(bad).unwrap_err();
+            assert_eq!(error.exit_code(), 2, "{bad:?}");
+            let text = error.to_string();
+            for allowed in STATUS_VALUES {
+                assert!(text.contains(allowed), "{bad:?}: {text}");
+            }
         }
     }
 

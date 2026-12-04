@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://raw.githubusercontent.com/minchenlee/c9watch/main/docs/schema/cost.schema.json",
+  "$id": "https://raw.githubusercontent.com/minchenlee/c9watch/main/docs/schema/v1/cost.schema.json",
   "title": "c9watch cost",
   "description": "Output of `c9watch cost`. Its form depends on the flags: no filter gives `all`; `--project` or `--since` gives `filtered`; `--session`/`--session-prefix` gives `session`; `--daily` and `--weekly` give a JSON array of rows (unchanged since before contract v1), or `{\"schema\": 1, \"items\": [...]}` with `--envelope`. Fields may be added without a new schema number; ignore fields you do not know.",
   "anyOf": [

@@ -469,3 +469,65 @@ Dated 2026-12-04. CLI contract v1. The inventory and the rules are in
   `index-clear`, `index-update` (an empty home, so no count depends on the
   clock against the retention). The goldens `index-gone-<command>` are
   validated against `<command>`'s schema.
+
+### Review fixes
+
+- **`stop <key>` with a key two processes report** (a session open twice:
+  `list` collapses them to one row, newest wins, but the key form signalled
+  the first raw detected process). Owner's decision: when more than one
+  stoppable detected session matches the key, signal none, and the error
+  says the key matches N processes, lists the PIDs and says to stop by PID.
+  One match behaves as before. Only the CLI's key form (no expected PID) is
+  changed; the app's stop passes the card's PID and is unchanged. Test:
+  `stop_by_key_refuses_a_key_two_processes_report` (both orders; each PID
+  can still be stopped by PID).
+- **Versioned `$id`.** Every schema's `$id` is now
+  `https://raw.githubusercontent.com/minchenlee/c9watch/main/docs/schema/v1/<cmd>.schema.json`,
+  an identifier that names the schema number. The files stay at
+  `docs/schema/<cmd>.schema.json` (the roadmap check reads that path) while
+  1 is current; when an output gets a new number its v1 file is kept under
+  `docs/schema/v1/`. `every_schema_file_is_a_json_schema_with_a_matching_id`
+  checks the exact identifier.
+- **`self.schema.json` lists its fields** (the `list` session's properties
+  and required fields, plus `schema`) instead of `allOf` of the session and
+  `{schema}`, so the closed copy can check it. No golden runs `self` (it
+  needs a Claude Code parent process); `real_sessions_match_the_self_schema`
+  checks the corpus sessions of the four per-provider `list` goldens as
+  `self` objects, and the shared-definitions test checks that `self`'s
+  fields are `list`'s session plus `schema`.
+- **`stop` takes no prefix:** `stop_refuses_unknown_and_malformed_targets`
+  now has a prefix of a live key (a prefix-matching mutant survived before).
+- **Written down as known behaviour** (contract and here): `--pretty` alone
+  is a usage error in the desktop build (exit 2; it used to open the app;
+  the owner keeps it, document only); `help` prints the help; `--pretty`
+  has no effect on `watch` and `wait`. The routing cases are in
+  `the_app_opens_only_without_a_command`.
+
+### Owner decisions before v1 is frozen (2026-12-04)
+
+- **`wait`: "no single live session matches" exits `4`** (was `2` up to
+  v0.12.0, the same as a usage error). `0` met, `1` error, `2` usage error
+  (clap), `3` stopped before `needs-input`, `124` timeout stay. `4` was
+  unused: the CLI's only exit codes are `watch::EXIT_*`, `1` from the error
+  path and clap's `0`/`2`. The stderr JSON is unchanged. A deliberate
+  change, marked breaking in the CHANGELOG; the exit-code table for every
+  command is in `docs/cli-contract.md`. Updated: `watch::EXIT_NOT_FOUND`,
+  the golden `wait-missing.json` (`exit` 2 → 4), `example_wait_script_runs`
+  (the script's missing-session exit, 2 → 4), `scripts/examples/wait-for-turn.sh`,
+  `docs/cli.md`, `docs/cli-events.md` (table and shell example), the skill,
+  and the `wait`/`error` schema descriptions. Not changed: the CHANGELOG
+  entry for v0.12.0 and its copy in `website/src/content/docs/changelog.md`
+  (history: "an unknown session exits 2" was true then). The M12 branch
+  (`wait --children`) uses 4 as well.
+- **`list --status <value>` with a value that is not one of the four is a
+  usage error** (exit 2, clap's text naming the four values), matched
+  case-insensitively as before (`parse_status_filter`). Reading of the
+  owner's words: "an error instead of a silent empty list"; a usage error
+  is the code for a bad argument value, so `2`, not `1`. `list` is the only
+  command with `--status` (`watch` and `status` have none). Tests:
+  `list_status_takes_only_the_four_values` (each value in four letter
+  cases, five bad values); golden `list-status-unknown.json`
+  (`--status NeedsPermission`: exit 2, the message). `list-status-none`
+  still means a valid status no live session has (`Working`; the stand-in
+  session is `Connecting`), exit 0 and an empty list, unchanged.
+- `docs/cli.md` lists `index` among the names `schema` takes.
