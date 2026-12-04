@@ -1,0 +1,37 @@
+{
+  "provider": "pi",
+  "sanitizedOn": "2026-12-04",
+  "origin": "One real session recorded on macOS, then sanitized. See ../README.md for the rules.",
+  "harnessVersion": null,
+  "harnessVersionSource": "not recorded in the record. Session format version is 3. Recorded in 2026-10.",
+  "latestVersionSource": {
+    "type": "npm",
+    "package": "@earendil-works/pi-coding-agent",
+    "distTag": "latest"
+  },
+  "samples": [
+    {
+      "name": "idle-after-write-and-command",
+      "file": "home/.pi/agent/sessions/--Users-dev-project--/2026-01-01T00-00-00-000Z_00000000-0000-7000-8000-000000020001.jsonl",
+      "layout": "~/.pi/agent/sessions/<encoded-cwd>/<timestamp>_<session-id>.jsonl",
+      "sessionId": "00000000-0000-7000-8000-000000020001",
+      "cwd": "/Users/dev/project",
+      "scenario": "idle",
+      "expectedStatus": "WaitingForInput",
+      "expectedStatusBasis": "docs/accuracy-matrix.md: Pi x idle is listed as WaitingForInput. The record ends with a finished turn and every timestamp is old. The row is only listed when the test injects a live process for the session.",
+      "replayTests": [
+        "session::corpus_replay::pi_record_replays_to_the_expected_status"
+      ],
+      "lines": 12,
+      "conversationMessages": 9,
+      "toolCalls": {
+        "read": 1,
+        "bash": 1,
+        "write": 1
+      },
+      "notes": [
+        "The last assistant message has stopReason stop."
+      ]
+    }
+  ]
+}

@@ -2066,7 +2066,7 @@ pub fn find_codex_conversation_with_progress(
     )
 }
 
-fn find_codex_conversation_under_with_progress(
+pub(crate) fn find_codex_conversation_under_with_progress(
     sessions_root: &Path,
     thread_id: &str,
     include_tools: bool,
