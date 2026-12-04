@@ -1,13 +1,23 @@
 # Capturing real hook events for the `report` replay tests
 
 The M10 acceptance asks for replays of **real** hook events from Codex and
-Cursor. The build container has neither harness, so the only events in the
+a second harness. The second harness is now Grok Build, which replaces
+Cursor (owner decision, 2026-12-04); c9watch has no Grok Build adapter yet.
+The build container has none of these harnesses, so the only events in the
 repository today are written by hand from the documentation:
 `src-tauri/core/tests/fixtures/hook-events/synthetic-from-docs/`. Until real
 captures replace them, that acceptance item is not met.
 
-This guide is for a Mac with Codex and Cursor installed. It takes about 20
-minutes. Nothing here changes c9watch; the capture hook only writes files in
+This guide is for a Mac with Codex installed. Section 3 (Cursor) is kept for
+reference only; for Grok Build, capture the same way: its terminal UI reads
+hooks from `~/.grok/hooks/*.json` in the same shape as Codex's, with
+Claude Code-style event names (<https://docs.grok.com/build/features/hooks>,
+read 2026-12-04). Its docs name no "waiting for approval" event, so note
+whether any event (for example `Notification`) arrives when an approval
+prompt appears. Codex takes about 20 minutes.
+
+To install the Codex hooks that `report` needs (not the capture hook below),
+`c9watch report --install codex` is enough; see [report.md](report.md). Nothing here changes c9watch; the capture hook only writes files in
 your home folder.
 
 ## 1. A capture hook

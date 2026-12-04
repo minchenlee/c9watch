@@ -257,18 +257,18 @@ pub fn merge_cli_activity(
 /// Detect sessions and enrich them with status and conversation data.
 /// Uses the configured backend (CLI or Legacy) via the factory.
 ///
-/// Reports (`c9watch report`) on Codex and Cursor sessions are applied;
-/// sessions of sources without an adapter are not added (the app does not
-/// show them).
+/// Reports (`c9watch report`) on Codex and Cursor sessions are applied, and
+/// sessions of sources without an adapter are appended (provider
+/// `reported`), as in the CLI.
 pub fn detect_and_enrich_sessions() -> Result<(Vec<Session>, DetectionDiagnostics), String> {
     let (detected, diagnostics) = detect_providers(ProviderFilter::ALL, &mut LiveDetectors)?;
     enrich_detected_sessions(detected, diagnostics)
 }
 
-/// The CLI's detection pass: [`detect_and_enrich_sessions`] for only the
-/// providers in `filter`. A provider left out is not detected at all (CLI
-/// `--provider`). Without `--provider`, sessions that only `c9watch report`
-/// knows (sources without an adapter) are appended.
+/// [`detect_and_enrich_sessions`] for only the providers in `filter`. A
+/// provider left out is not detected at all (CLI `--provider`). Without
+/// `--provider`, sessions that only `c9watch report` knows (sources without
+/// an adapter) are appended.
 pub fn detect_and_enrich_sessions_for(
     filter: ProviderFilter,
 ) -> Result<(Vec<Session>, DetectionDiagnostics), String> {
@@ -356,14 +356,19 @@ pub(crate) fn detect_providers(
     .map_err(|error| format!("Failed to detect sessions: {error}"))
 }
 
-/// Enrichment-only: takes already-detected sessions and adds JSONL-derived fields.
-/// Split out so callers can drop a lock before doing slow JSONL parsing.
+/// Enrichment-only: takes already-detected sessions (of every provider) and
+/// adds JSONL-derived fields. Split out so callers can drop a lock before
+/// doing slow JSONL parsing. Reports are applied, and sessions of sources
+/// without an adapter are appended (the app lists them, as the CLI does).
 pub fn enrich_detected_sessions(
     detected_sessions: Vec<DetectedSession>,
     diagnostics: DetectionDiagnostics,
 ) -> Result<(Vec<Session>, DetectionDiagnostics), String> {
     let reports = crate::session::report::live_snapshot();
-    enrich_detected_sessions_with_reports(detected_sessions, diagnostics, &reports)
+    let (mut sessions, diagnostics) =
+        enrich_detected_sessions_with_reports(detected_sessions, diagnostics, &reports)?;
+    sessions.extend(reports.unregistered_sessions());
+    Ok((sessions, diagnostics))
 }
 
 /// [`enrich_detected_sessions`] with the `c9watch report` state given, so

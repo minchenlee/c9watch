@@ -26,24 +26,45 @@ pub enum StateArg {
     Ended,
 }
 
+/// A harness whose hook config `--install`/`--uninstall` can edit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum InstallTarget {
+    Codex,
+}
+
 #[derive(clap::Args, Debug, Clone)]
 pub struct ReportArgs {
     /// Read one hook event on stdin, as this harness sends it (codex, cursor).
     /// Prints nothing and exits 0 whatever happens, so the hook never decides
     /// anything
-    #[arg(long, value_enum, conflicts_with_all = ["source", "session", "state", "tool", "project"])]
+    #[arg(long, value_enum, conflicts_with_all = ["source", "session", "state", "tool", "project", "install", "uninstall", "dry_run"])]
     pub from: Option<FromHarness>,
 
+    /// Add c9watch's hooks to the harness's hook file (~/.codex/hooks.json),
+    /// printing exactly what is added. Backs up the previous file; other
+    /// entries stay as they are
+    #[arg(long, value_enum, conflicts_with_all = ["uninstall", "source", "session", "state", "tool", "project"])]
+    pub install: Option<InstallTarget>,
+
+    /// Remove c9watch's hooks from the harness's hook file, printing what is
+    /// removed. Backs up the previous file; other entries stay as they are
+    #[arg(long, value_enum, conflicts_with_all = ["source", "session", "state", "tool", "project"])]
+    pub uninstall: Option<InstallTarget>,
+
+    /// With --install or --uninstall: print what would change and write nothing
+    #[arg(long)]
+    pub dry_run: bool,
+
     /// Source name for a harness c9watch has no adapter for: 1-32 of a-z, 0-9, '-'
-    #[arg(long, required_unless_present = "from")]
+    #[arg(long, required_unless_present_any = ["from", "install", "uninstall"])]
     pub source: Option<String>,
 
     /// Session id within the source: 1-128 of A-Z, a-z, 0-9, '_', '.', '-'
-    #[arg(long, required_unless_present = "from")]
+    #[arg(long, required_unless_present_any = ["from", "install", "uninstall"])]
     pub session: Option<String>,
 
     /// The session's state now
-    #[arg(long, value_enum, required_unless_present = "from")]
+    #[arg(long, value_enum, required_unless_present_any = ["from", "install", "uninstall"])]
     pub state: Option<StateArg>,
 
     /// With `--state waiting`: the tool that waits for approval (a name only)
@@ -56,6 +77,15 @@ pub struct ReportArgs {
 }
 
 pub(super) fn cmd_report(args: ReportArgs) -> Result<(), String> {
+    // Only this explicit command edits a harness config.
+    if let Some(InstallTarget::Codex) = args.install.or(args.uninstall) {
+        let text = crate::codex_hooks_install::run(args.install.is_some(), args.dry_run)?;
+        println!("{text}");
+        return Ok(());
+    }
+    if args.dry_run {
+        return Err("--dry-run goes with --install or --uninstall".into());
+    }
     let now_ms = chrono::Utc::now().timestamp_millis();
     let dir = report::default_report_dir();
     if let Some(harness) = args.from {
@@ -142,6 +172,9 @@ mod tests {
     fn args(source: &str, session: &str, state: StateArg, tool: Option<&str>) -> ReportArgs {
         ReportArgs {
             from: None,
+            install: None,
+            uninstall: None,
+            dry_run: false,
             source: Some(source.into()),
             session: Some(session.into()),
             state: Some(state),

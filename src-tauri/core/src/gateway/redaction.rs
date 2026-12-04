@@ -274,4 +274,16 @@ mod tests {
         assert!(!data.to_string().contains("secret"), "{data}");
         assert_eq!(data[0]["projectPath"], "/tmp/project");
     }
+    #[test]
+    fn a_reported_card_keeps_its_provider_and_shows_its_source_from_metadata_up() {
+        let card = json!([{"id":"my-agent/run-1","provider":"reported","reportedSource":"my-agent","pendingToolName":"shell"}]);
+        let mut public = card.clone();
+        legacy_sessions(&mut public, Sensitivity::Public);
+        assert_eq!(public[0]["provider"], "reported");
+        assert!(public[0].get("reportedSource").is_none(), "{public}");
+        let mut metadata = card;
+        legacy_sessions(&mut metadata, Sensitivity::Metadata);
+        assert_eq!(metadata[0]["provider"], "reported");
+        assert_eq!(metadata[0]["reportedSource"], "my-agent");
+    }
 }

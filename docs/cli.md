@@ -508,10 +508,16 @@ See [Claude Code hooks](claude-hooks.md).
 c9watch report --from codex     # in a Codex hook: reads the hook event on stdin
 c9watch report --from cursor    # in a Cursor hook
 c9watch report --source my-agent --session run-1 --state waiting --tool shell
+c9watch report --install codex [--dry-run]    # add the Codex hooks to ~/.codex/hooks.json
+c9watch report --uninstall codex [--dry-run]  # remove them
 ```
 
 Prints nothing. With `--from` it always exits 0, so the hook never decides
-anything. c9watch never edits a harness config: you add the hook yourself.
+anything. c9watch never edits a harness config on its own: you add the hook
+yourself, or run `--install codex`, which prints every entry it adds, backs
+up the file, refuses a file it cannot parse and is undone by
+`--uninstall codex`. Codex then asks you to review the hooks once in
+`/hooks`.
 Sessions of a `--source` with no adapter are listed by `list`, `status`,
 `watch` and `wait` (not with `--provider`) as `provider: "reported"`, with
 `reportedSource`. See [report.md](report.md).

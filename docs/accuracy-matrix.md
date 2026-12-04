@@ -41,6 +41,12 @@ wait ends at the tool's `PostToolUse` or the next model request, so after an
 approval a long command can show NeedsAttention until it first returns
 (at most Codex's 30 s yield).
 
+Cursor (hook) is no longer a target: Cursor is being replaced by Grok Build
+(owner decision, 2026-12-04). The row stays because `report --from cursor`
+still exists and is tested never to invent a wait; its waiting cell stays a
+gap. A Grok Build (hook) row is added only once real Grok Build hook events
+are captured.
+
 Codex and Cursor killed / pid reuse: an Agent CLI session ends when no agent process holds its transcript open and it was not written in the last 10 s (`session/agent_liveness.rs`). The cells inject the open-file evidence.
 
 <!-- accuracy-matrix:start -->

@@ -172,6 +172,36 @@ export const sessions: Session[] = [
 
 export const longSessionId = sessions[1].id;
 
+/**
+ * A session of a source with no adapter, known only from `c9watch report`
+ * (as the backend builds it: pid 0, no conversation, no actions). Served
+ * only with the harness option `reportedSession`.
+ */
+export const reportedSession: Session = {
+	...base,
+	id: 'my-agent/run-1',
+	sessionKey: 'reported:my-agent/run-1',
+	pid: 0,
+	sessionName: 'cli-tools',
+	projectPath: '/Users/visual/projects/cli-tools',
+	gitBranch: null,
+	firstPrompt: '',
+	messageCount: 0,
+	modified: iso(1),
+	status: 'NeedsAttention' as Session['status'],
+	latestMessage: '',
+	pendingToolName: 'shell',
+	waitingFor: { kind: 'approval', tool: 'shell' },
+	provider: 'reported',
+	reportedSource: 'my-agent',
+	surface: 'unknown',
+	entrypoint: null,
+	openTarget: undefined,
+	canOpen: false,
+	canStop: false,
+	canRename: false
+};
+
 /** Away counts for the waiting sessions, keyed by provider-scoped key. */
 export const awayActivity: Record<string, AwayActivity> = {
 	[`claudeCode:${sessions[0].id}`]: { sinceMs: ms(48), toolCalls: 18, filesEdited: 4, commandsRun: 6, subagentsCompleted: 2, partial: false },

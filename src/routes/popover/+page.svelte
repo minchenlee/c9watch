@@ -171,7 +171,7 @@
 					<button class="session-card" disabled={!canSessionAction(session, 'open')} onclick={() => handleOpen(session)}>
 						<div class="card-top">
 							<span class="session-dot" style="background: {getStatusColor(session.status)}"></span>
-							<ProviderBadge provider={session.provider} surface={session.surface} compact />
+							<ProviderBadge provider={session.provider} surface={session.surface} reportedSource={session.reportedSource} compact />
 							<span class="session-project">{session.sessionName}</span>
 							{#if canSessionAction(session, 'open')}
 							<svg aria-hidden="true" class="open-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -181,7 +181,7 @@
 							</svg>
 							{/if}
 						</div>
-						<div class="card-title">{sessionDisplayTitle(session)}</div>
+						<div class="card-title">{sessionDisplayTitle(session) || (session.provider === 'reported' ? session.id : '')}</div>
 						{#if session.latestMessage}
 							<div class="card-latest">{session.latestMessage}</div>
 						{/if}

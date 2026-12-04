@@ -150,7 +150,8 @@ pub enum Commands {
     /// `--from codex|cursor` reads one hook event on stdin. The flag form
     /// (`--source --session --state`) is for harnesses c9watch has no
     /// adapter for; `list` shows those sessions. Prints nothing; never
-    /// answers a permission. See docs/report.md.
+    /// answers a permission. `--install codex` / `--uninstall codex` add or
+    /// remove the Codex hook lines, only when you run them. See docs/report.md.
     Report(report::ReportArgs),
     /// List all active sessions of every provider
     List {

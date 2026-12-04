@@ -20,6 +20,7 @@
 	import SessionCard from '$lib/components/SessionCard.svelte';
 	import DenseBoard from '$lib/components/DenseBoard.svelte';
 	import ExpandedCardOverlay from '$lib/components/ExpandedCardOverlay.svelte';
+	import ReportedSessionOverlay from '$lib/components/ReportedSessionOverlay.svelte';
 	import ToastNotifications from '$lib/components/ToastNotifications.svelte';
 	import QRCodeModal from '$lib/components/QRCodeModal.svelte';
 	import ConnectionScreen from '$lib/components/ConnectionScreen.svelte';
@@ -427,7 +428,8 @@
 		const selected = untrack(() => expandedSession);
 		let cancelled = false;
 		let timer: ReturnType<typeof setTimeout>;
-		if (sessionId && selected) {
+		// A reported session has no conversation: its overlay shows the kept status.
+		if (sessionId && selected && providerOf(selected) !== 'reported') {
 			const selectedKey = sessionKeyOf(selected);
 			toolsLoadedFor.set(null);
 			async function refresh(initial: boolean) {
@@ -888,7 +890,9 @@
 	</main>
 	{/if}
 
-	{#if expandedSession}
+	{#if expandedSession && providerOf(expandedSession) === 'reported'}
+		<ReportedSessionOverlay session={expandedSession} onclose={handleClose} />
+	{:else if expandedSession}
 		<ExpandedCardOverlay
 			session={expandedSession}
 			{conversation}

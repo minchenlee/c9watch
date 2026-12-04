@@ -46,7 +46,7 @@ pub const REPORT_DIR_NAME: &str = "reports";
 /// A report on a Codex or Cursor session is used while it is this fresh.
 pub const ADAPTER_TTL_MS: i64 = 24 * 60 * 60 * 1000;
 /// A source without an adapter disappears after this long without a report.
-pub const UNREGISTERED_TTL_MS: i64 = 6 * 60 * 60 * 1000;
+pub const UNREGISTERED_TTL_MS: i64 = 60 * 60 * 1000;
 /// A wait ends when the transcript's turn ended this long after it began.
 pub const TURN_END_GRACE_MS: i64 = 2_000;
 /// State files untouched this long are removed on the next write.
@@ -770,6 +770,10 @@ fn reported_session(record: &ReportRecord, status: SessionStatus) -> Session {
         .map(str::to_string)
         .unwrap_or_else(|| record.source.clone());
     let modified = rfc3339(record.updated_ms);
+    let pending_tool_name = record
+        .open_waits()
+        .first()
+        .and_then(|w| w.tool_name.clone());
     Session {
         session_key: SessionIdentity::new(SessionProvider::Reported, id.as_str()).key(),
         id,
@@ -792,15 +796,13 @@ fn reported_session(record: &ReportRecord, status: SessionStatus) -> Session {
             (UNREGISTERED_TTL_MS / 1000) as u64,
         )),
         modified,
-        pending_tool_name: record
-            .open_waits()
-            .first()
-            .and_then(|w| w.tool_name.clone()),
+        // The away field every enriched card has (approval, attention, input).
+        waiting_for: super::away::waiting_for(&status, pending_tool_name.as_deref()),
+        pending_tool_name,
         status,
         latest_message: String::new(),
         notification_preview: None,
         pending_tool_input: None,
-        waiting_for: None,
         last_assistant_message: None,
         transcript_path: None,
         teammate: None,

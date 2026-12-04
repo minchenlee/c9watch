@@ -16,7 +16,15 @@ export const PROVIDERS = [
 	{ id: 'opencode', label: 'OPENCODE', filterLabel: 'OpenCode' }
 ] as const satisfies ReadonlyArray<{ id: SessionProvider; label: string; filterLabel: string }>;
 
-const KNOWN_PROVIDERS: readonly string[] = PROVIDERS.map((p) => p.id);
+/**
+ * `reported`: sessions of a source with no adapter, known only from
+ * `c9watch report`. Not in `PROVIDERS`, so it has no filter entry: those
+ * cards show under "All providers" only.
+ */
+const REPORTED = 'reported' as const;
+const KNOWN_PROVIDERS: readonly string[] = [...PROVIDERS.map((p) => p.id), REPORTED];
+/** Badge text when a reported card has no usable source name. */
+const REPORTED_LABEL = 'REPORTED';
 export const ALL_PROVIDERS_LABEL = 'All providers';
 
 export function isKnownProvider(value: unknown): value is SessionProvider {
@@ -45,7 +53,18 @@ export function sessionKeyOf(session: Pick<Session, 'id' | 'provider' | 'session
 }
 
 export function providerLabel(provider: SessionProvider): string {
+	if (provider === REPORTED) return REPORTED_LABEL;
 	return (providerEntry(provider) ?? PROVIDERS[0]).label;
+}
+
+/**
+ * The source name of a `reported` session, as the hook gave it, when it is
+ * one `c9watch report` accepts (1-32 of a-z, 0-9, '-'); otherwise null.
+ */
+export function reportedSourceOf(record: { provider?: SessionProvider | null; reportedSource?: string | null }): string | null {
+	if (record.provider !== REPORTED) return null;
+	const source = record.reportedSource;
+	return typeof source === 'string' && /^[a-z0-9-]{1,32}$/.test(source) ? source : null;
 }
 
 /** Short tag for dense rows; the full name goes in the tooltip. */
@@ -54,6 +73,7 @@ export function providerShortLabel(provider: SessionProvider): string {
 	if (provider === 'cursor') return 'CUR';
 	if (provider === 'pi') return 'PI';
 	if (provider === 'opencode') return 'OC';
+	if (provider === REPORTED) return 'REP';
 	return 'CC';
 }
 
@@ -149,6 +169,8 @@ export function canSessionAction(session: Session, action: SessionAction): boole
 		rename: session.canRename,
 		conversation: undefined
 	}[action];
+	// A reported session has no conversation; its card opens the kept status.
+	if (providerOf(session) === REPORTED) return action === 'conversation';
 	if (typeof directCapability === 'boolean') return directCapability;
 
 	if (providerOf(session) === 'claudeCode') return true;

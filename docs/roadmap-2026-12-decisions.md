@@ -458,7 +458,7 @@ installed: no real hook event was captured.
   locate the app data folder`), and `a reported session has no
   conversation: c9watch keeps only its status` from `view`.
 
-### Open for the owner
+### Open for the owner (first round)
 
 - Cursor waiting: accept the gap, or approve a heuristic on
   `beforeShellExecution` (which needs `report` to answer a permission hook
@@ -470,3 +470,176 @@ installed: no real hook event was captured.
   --install`).
 - The numbers: 24 h for adapter reports, 6 h for unregistered sources, 2 s
   grace, 7-day pruning.
+
+### Owner answers, 2026-12-04, and what changed
+
+**Cursor is dropped; the second harness is Grok Build, pending.** Cursor is
+being replaced by Grok Build as a provider. Grok Build is not implemented in
+this round: no real Grok Build records or hook events exist yet. From its
+docs (read only, not run): its terminal UI reads hooks from
+`~/.grok/hooks/*.json` in the Codex/Claude Code shape with Claude Code-style
+event names, and no event is documented for "waiting for approval"; whether
+`Notification` fires during an approval is unverified.
+
+- `report --from cursor` is kept: it is harmless and tested. Its tool and
+  stop events never open a wait (`cursor_events_never_wait_and_permission_hooks_are_ignored`,
+  replay case `cursor-tools-and-stop`), and it ignores Cursor's permission
+  hooks. It gets no installer.
+- Roadmap M10 check changed (rule 7, recorded here). Old:
+  `… grep … '^\| Cursor \(hook\) .*✅ NeedsAttention' …`. New: the Codex
+  (hook) grep and the end-to-end test as before, plus
+  `fn the_codex_installer_runs_only_on_its_command_and_is_removable` in
+  `src-tauri/tests` and a hook-event set with `"origin": "captured"`. The
+  last part fails until real captures are committed, so the check cannot
+  pass on synthetic events. The scope and acceptance text now say the
+  second harness is Grok Build, added (row, check) once the owner's Mac has
+  captured its events.
+- Accuracy matrix: the `Cursor (hook)` row stays with its waiting cell a
+  gap (❌), so no all-✅ Cursor (hook) row is claimed; a paragraph says
+  Cursor is no longer a target. No Grok Build row yet.
+- `hook_event_files_replay_to_the_expected_status` now requires a Codex
+  case only (it required Codex and Cursor), so a captured set without
+  Cursor can replace the synthetic one.
+
+**Opt-in installer for Codex.** Naming: `c9watch report --install codex`,
+`--uninstall codex`, each with `--dry-run`. It sits on `report` because the
+hooks it writes run `report`; `install`/`uninstall` match `hooks --install`
+/ `--uninstall`, and the value names the harness so another can be added.
+The dry run is the status form (it says "already installed" or lists what
+it would add or remove). Code: `src-tauri/core/src/codex_hooks_install.rs`.
+
+- Modelled on `c9watch hooks --install` (`claude_hooks.rs` +
+  `claude_usage::update_settings`): backup to
+  `hooks.c9watch-backup-<uuid>.json` next to the file, atomic write,
+  idempotent, refuses a symlinked file, removes only entries it recognises
+  as its own (quoted absolute path of an executable named `c9watch`, then
+  ` report --from codex`, and exactly the shape it writes), drops groups and
+  events left empty by that, replaces its entries for another c9watch path.
+- Differences from `hooks --install`: it prints the file path and every
+  group added or removed as JSON; it also refuses a `hooks` value that is
+  not an object, an event value that is not a list, a file over 1 MiB or a
+  file that is not a regular file, and a file that changed between reading
+  and writing; it does not create `~/.codex`; it counts hand-written
+  entries that run `report --from codex` and leaves them alone.
+- File: `$CODEX_HOME/hooks.json`, else `~/.codex/hooks.json` (Codex's own
+  rule; the rest of c9watch reads `~/.codex`).
+- It never runs implicitly: only the explicit command reaches it, not the
+  app, not startup, not `report --from` or the flag form. No app button in
+  this round.
+- The output and docs say Codex runs new or changed hooks only after the
+  user reviews them in `/hooks`.
+- The file is rewritten as indented JSON; key order can change (serde_json
+  without `preserve_order`; turning that on would change other outputs).
+  The backup keeps the original bytes.
+- Tests (temp folders, never the real home):
+  `codex_hooks_install::tests` (12: fresh file, existing file with other
+  hooks and backup, installed twice, another c9watch path, malformed files
+  ×5 for install and uninstall, uninstall leaves other and hand-written
+  entries, a shared group keeps the user's entry, uninstall with no file,
+  no `.codex` folder, symlinked file, dry-run uninstall, file changed after
+  planning) and, through the real binary with a temp `HOME`,
+  `the_codex_installer_runs_only_on_its_command_and_is_removable`.
+
+New CLI strings (no on-screen app strings): the `--install`,
+`--uninstall`, `--dry-run` help lines; `Codex hooks file: <path>`;
+`c9watch's Codex hooks are already installed. Nothing written.`;
+`No c9watch Codex hooks in this file. Nothing written.`;
+`The file does not exist. Nothing written.`;
+`Removes c9watch entries for another c9watch path:`;
+`Removes these entries (other entries stay as they are):`;
+`Adds one group to each of these events under "hooks" (other entries stay as they are):`;
+`Dry run: nothing written.`; `Written. The previous file is saved as <path>`;
+`Written. There was no file before.`;
+`Note: <n> other hook(s) in this file already run `report --from codex`; c9watch did not write them and leaves them as they are.`;
+`Codex runs new or changed hooks only after you review them: open Codex and run /hooks once.`;
+`To remove them: c9watch report --uninstall codex`; errors `<path> is a
+symlink; c9watch leaves it untouched. Add the hooks by hand
+(docs/report.md)`, `<path> is not a regular file`, `<path> is over 1 MiB;
+c9watch leaves it untouched`, `<path> is not valid JSON; …`, `… is not a
+JSON object; …`, `… has a `hooks` value that is not an object; …`, `… has a
+`hooks.<event>` value that is not a list; …`, `<dir> does not exist; is
+Codex installed? Nothing written`, `<path> changed while c9watch was
+reading it; nothing written. Try again`, `Cannot locate the c9watch
+executable`, `--dry-run goes with --install or --uninstall`.
+
+### Owner answers, 2026-12-04 (later): reported sessions in the app, 1 hour
+
+**The desktop app lists `reported` sessions** (sources without an
+adapter) in the Monitor, like the CLI.
+
+- Backend: `enrich_detected_sessions` (the app's poll, `get_sessions`, the
+  web gateway's `getSessions`) now appends
+  `ReportSnapshot::unregistered_sessions()`, as the CLI's pass without
+  `--provider` already did. No new Tauri command, so no registration
+  changed. A reported row now also carries `waitingFor` (approval with the
+  tool, attention or input), derived like every enriched card's, so the
+  card shows `APPROVAL: <TOOL>`.
+- Frontend: `reported` is a known provider (`provider.ts`) but not in the
+  `PROVIDERS` registry, so the provider filter has no entry for it: the
+  cards show under "All providers" only. Before this, an unknown provider
+  was read as Claude Code, so a reported row must not reach the app without
+  this change. `canSessionAction` answers false for open, stop and rename
+  for a reported session whatever the payload says, and true for
+  `conversation`, so the card can be opened.
+- Card: an ordinary `SessionCard` with the existing status wording. The
+  badge (`ProviderBadge`, new prop `reportedSource`) shows the source name
+  as given, in the existing badge shape with neutral colours and an
+  ellipsis past 24 characters; a source that does not match `report`'s own
+  rule (1-32 of `a-z`, `0-9`, `-`, `reportedSourceOf`) falls back to
+  `REPORTED`. The card title falls back to the id `<source>/<session>`
+  (a reported session has no prompt or title). Dense rows show `REP` with
+  the source as tooltip. The popover shows the same badge and title; its
+  row cannot be opened (no Open).
+- Opening the card: `ReportedSessionOverlay.svelte`, the pattern of
+  `HistoryGoneOverlay`: header with the badge and session name, one note,
+  rows Project, Status, Tool, Last active, Session. No conversation is
+  requested (`get_conversation` is not called; the test checks it).
+- Notifications: unchanged rules (`notification_transitions`, cooldown).
+  The macOS notification body names the provider label `Reported`; the
+  non-macOS title is empty-or-first-prompt as for any card without a
+  title (a reported session has none).
+- Remote web client: sees the same cards. `gateway/session_fields.json`
+  gains `reported` in `SessionProvider` (before, a reported row's provider
+  would have been projected to null) and `reportedSource` classed
+  `metadata` (a name the user's hook chose, like `pendingToolName`), so a
+  client at the `public` ceiling sees the card without the source name
+  (badge `REPORTED`), and one at `metadata` or above sees it.
+- Tests: `gateway::redaction` ›
+  `a_reported_card_keeps_its_provider_and_shows_its_source_from_metadata_up`
+  (gui feature), `scripts/test-opencode-provider.mjs` (provider rules, capability
+  override, source sanitizing), Classic visual `monitor.spec.ts` ›
+  `reported session` (two tests: card with badge and no actions; overlay
+  with the kept rows and no conversation read). Both use
+  `snapOrSkipWithoutBaseline`: `monitor-reported.png` and
+  `monitor-reported-overlay.png` need the macOS "Visual baseline" workflow.
+  Harness option `reportedSession`, fixture `reportedSession`.
+
+New on-screen strings, **awaiting the owner's approval**:
+- badge: the source name as given; fallback `REPORTED`; dense row `REP`;
+  macOS notification provider `Reported` (label of `SessionProvider::Reported`).
+- overlay note: `This session is reported by a hook (c9watch report).
+  c9watch keeps only its status, never the conversation.`
+- overlay row labels `Status`, `Tool`, `Session` (new) and `Project`,
+  `Last active` (existing, from the History "Transcript removed" overlay);
+  values reuse the existing status labels (`Approval Required` …) and the
+  card's time format.
+- card title: the id `<source>/<session>` (data, not wording).
+
+**Time limit:** a session of a source without an adapter disappears 1 hour
+after its last report (was 6 h): `UNREGISTERED_TTL_MS`. The 24 h limit
+for reports on Codex/Cursor sessions and the 7-day file pruning stay.
+Tests use the constant, so they follow it; `docs/report.md` says 1 hour.
+
+### Still unmet
+
+- Replays of **real** hook events: none exist; Codex captures from the
+  owner's Mac are needed (`docs/hook-capture-guide.md`).
+- The second harness (Grok Build): no adapter, no hook row, no check yet;
+  waits for real captures.
+- Baselines for the two new visual tests (macOS workflow).
+
+### Open for the owner
+
+- Approval of the new on-screen strings above.
+- Optional: an app button for the Codex installer (needs new on-screen
+  strings).

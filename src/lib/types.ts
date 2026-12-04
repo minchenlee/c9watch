@@ -12,7 +12,8 @@ export enum SessionStatus {
   Connecting = 'Connecting'            // Session starting up
 }
 
-export type SessionProvider = 'claudeCode' | 'codex' | 'cursor' | 'pi' | 'opencode';
+/** `reported`: a source with no adapter, known only from `c9watch report`. */
+export type SessionProvider = 'claudeCode' | 'codex' | 'cursor' | 'pi' | 'opencode' | 'reported';
 export type SessionSurface = 'claudeCode' | 'app' | 'cli' | 'exec' | 'integration' | 'cursor' | 'unknown';
 export type AgentKind = 'root' | 'subagent' | 'internal';
 /** Interactive vs. background-pinned (`claude agents --json`'s `kind`). Non-Claude-Code providers are always 'interactive'. */
@@ -117,6 +118,8 @@ export interface Session {
 
   /** Provider metadata is optional for compatibility; missing means Claude Code. */
   provider?: SessionProvider;
+  /** Provider `reported` only: the source name the hook passed to `c9watch report`. */
+  reportedSource?: string | null;
   surface?: SessionSurface;
   kind?: SessionKind;
   /**

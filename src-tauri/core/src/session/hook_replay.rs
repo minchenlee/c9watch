@@ -212,7 +212,8 @@ fn hook_event_files_replay_to_the_expected_status() {
             replay(dir, case);
         }
     }
-    assert!(harnesses.contains("codex") && harnesses.contains("cursor"));
+    // Cursor is no longer a target (replaced by Grok Build); Codex must stay.
+    assert!(harnesses.contains("codex"));
 }
 
 /// The synthetic set must say what it is: its folder name and its

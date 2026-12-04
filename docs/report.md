@@ -9,8 +9,9 @@ show at all ([accuracy-matrix.md](accuracy-matrix.md)).
 A hook is a command the harness runs on its own events. If you add one that
 runs `c9watch report`, c9watch learns those states from the harness itself.
 
-- **You choose.** c9watch never edits a harness config. You add the lines
-  below yourself and remove them the same way. Without them nothing changes.
+- **You choose.** c9watch never edits a harness config on its own. You add
+  the lines below yourself, or for Codex run `c9watch report --install codex`
+  yourself; you remove them the same way. Without them nothing changes.
 - **Status only.** `report` prints nothing and, with `--from`, always exits 0,
   so the harness sees a hook that made no decision. It never approves or
   denies anything.
@@ -24,8 +25,47 @@ runs `c9watch report`, c9watch learns those states from the harness itself.
 ## Codex
 
 Codex hooks are documented at <https://learn.chatgpt.com/docs/hooks>
-(read 2026-12-04). Add this to `~/.codex/hooks.json` (or merge the events
-into the file you have), with the path of your `c9watch`:
+(read 2026-12-04).
+
+### With the install command
+
+```bash
+c9watch report --install codex --dry-run   # print what would be added; write nothing
+c9watch report --install codex             # add it
+c9watch report --uninstall codex --dry-run # print what would be removed
+c9watch report --uninstall codex           # remove it
+```
+
+It runs only when you type it: not from the app, not at startup and not from
+a hook event. It edits `$CODEX_HOME/hooks.json` (default
+`~/.codex/hooks.json`):
+
+- It prints the file path and every group it adds or removes, as JSON.
+- It adds one group per event, the eight events listed below, running
+  `'<full path of this c9watch>' report --from codex`. Other entries, other
+  events and other keys keep their values. The file is written back as
+  indented JSON, so spacing and the order of keys can change; the backup
+  keeps the original bytes.
+- It copies the previous file to `hooks.c9watch-backup-<id>.json` next to it
+  before writing, and writes the new file in one step.
+- Running it again writes nothing. If c9watch moved, its old entries are
+  replaced.
+- `--uninstall` removes only the entries it wrote (same command, same
+  shape), and groups or events left empty by that. An entry you wrote by
+  hand is left alone, even if it runs `report --from codex`; the output
+  counts such entries.
+- It refuses, and leaves the file untouched, when the file is not valid
+  JSON (comments included), is not a JSON object, has a `hooks` value that
+  is not an object or an event value that is not a list, is over 1 MiB, is a
+  symlink, or changed while c9watch read it. It does not create `~/.codex`.
+
+**Codex runs new or changed hooks only after you review them: open Codex and
+run `/hooks` once after installing.**
+
+### By hand
+
+Add this to `~/.codex/hooks.json` (or merge the events into the file you
+have), with the path of your `c9watch`:
 
 ```json
 {
@@ -51,6 +91,7 @@ If `c9watch` is not on your `PATH`, use the full path, for example
 `/Applications/c9watch.app/Contents/MacOS/c9watch report --from codex`.
 
 To remove it, delete these entries from `~/.codex/hooks.json`.
+(`--uninstall codex` removes only entries that `--install codex` wrote.)
 
 What each event does:
 
@@ -67,6 +108,12 @@ long command, the wait ends when the command first returns (its
 `PostToolUse`), at most Codex's 30-second yield later.
 
 ## Cursor
+
+Cursor is being replaced by Grok Build (owner decision, 2026-12-04), so
+Cursor is no longer a target and has no install command. `report --from
+cursor` stays because it is harmless: its tool and stop events never open a
+wait. Grok Build support comes once real Grok Build hook events have been
+captured.
 
 Cursor's hook page (<https://cursor.com/docs/hooks>, which on 2026-12-04
 redirects to <https://docs.grok.com/build/agents-window/hooks>) documents
@@ -123,9 +170,19 @@ A bad argument exits 1 with a JSON error on stderr and writes nothing.
 
 `c9watch list` (also `status`, `watch`, `wait`) then shows the session with
 `provider: "reported"`, `id: "<source>/<session>"`, `reportedSource`, the
-status and `pendingToolName`. It is not shown with `--provider`, and the
-desktop app does not show it yet. It disappears when it reports `ended`, or
-6 hours after its last report.
+status, `pendingToolName` and `waitingFor`. It is not shown with
+`--provider`. It disappears when it reports `ended`, or 1 hour after its last
+report.
+
+The desktop app lists it in the Monitor as an ordinary card with the usual
+status words. The badge shows the source name as given (where a provider
+name normally is); the card title is `<source>/<session>`. It has no Open,
+Stop or Rename. Opening the card shows only what c9watch keeps (project,
+status, waiting tool, last report, id); there is no conversation. Its
+notifications follow the same rules as every card's. It appears under "All
+providers" only: the provider filter has no entry for it. A remote web
+client sees it like the desktop: `reportedSource` is classed `metadata` in
+`gateway/session_fields.json`, like `pendingToolName` and `projectPath`.
 
 ## Where it is stored
 
@@ -153,4 +210,4 @@ report.
 - Codex's own `request_user_input` and `request_permissions` keep showing
   as before.
 - The desktop app applies Codex and Cursor reports too (a Codex approval
-  shows and notifies at once); it does not list sessions of other sources.
+  shows and notifies at once), and lists sessions of other sources (above).

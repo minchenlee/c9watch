@@ -189,3 +189,76 @@ fn a_harness_payload_is_folded_silently_and_never_answers() {
 fn out_is_empty_stderr(out: &Output) -> bool {
     out.status.code() == Some(0) && out.stdout.is_empty() && out.stderr.is_empty()
 }
+
+#[test]
+fn the_codex_installer_runs_only_on_its_command_and_is_removable() {
+    let env = Env::new();
+    let codex = env.root.join("h/.codex");
+    std::fs::create_dir_all(&codex).unwrap();
+    let file = codex.join("hooks.json");
+    let theirs = serde_json::json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "say done"}]}]}});
+    std::fs::write(&file, theirs.to_string()).unwrap();
+
+    // Reporting never installs anything.
+    silent_success(&env.run(&[
+        "report",
+        "--source",
+        "my-agent",
+        "--session",
+        "s",
+        "--state",
+        "idle",
+    ]));
+    silent_success(&env.run_stdin(&["report", "--from", "codex"], b"{}"));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), theirs.to_string());
+
+    let dry = env.run(&["report", "--install", "codex", "--dry-run"]);
+    assert_eq!(dry.status.code(), Some(0), "{dry:?}");
+    let text = String::from_utf8(dry.stdout).unwrap();
+    assert!(
+        text.contains(&format!("Codex hooks file: {}", file.display())),
+        "{text}"
+    );
+    assert!(text.contains(" report --from codex"), "{text}");
+    assert!(text.contains("Dry run: nothing written."), "{text}");
+    assert!(text.contains("/hooks"), "{text}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), theirs.to_string());
+
+    let out = env.run(&["report", "--install", "codex"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let installed: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(installed["hooks"]["Stop"][0], theirs["hooks"]["Stop"][0]);
+    let command = installed["hooks"]["PermissionRequest"][0]["hooks"][0]["command"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(command, format!("'{BIN}' report --from codex"));
+
+    let again = env.run(&["report", "--install", "codex"]);
+    assert!(String::from_utf8(again.stdout)
+        .unwrap()
+        .contains("already installed"));
+
+    let out = env.run(&["report", "--uninstall", "codex"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let left: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(left, theirs);
+
+    // A file it cannot parse is refused and left as it is.
+    std::fs::write(&file, b"{ broken").unwrap();
+    let out = env.run(&["report", "--install", "codex"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(std::fs::read(&file).unwrap(), b"{ broken");
+
+    let out = env.run(&[
+        "report",
+        "--dry-run",
+        "--source",
+        "a",
+        "--session",
+        "s",
+        "--state",
+        "idle",
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+}
