@@ -46,6 +46,10 @@
 	import { MediaQuery } from 'svelte/reactivity';
 	import { activityRefreshFor, sessionActivity, setActivityRefresh, type SessionActivityState } from '$lib/stores/activity';
 	import { hasActivity, toolCallFacts, toolRowFacts } from '$lib/activity-utils';
+	import SessionTimeline from './SessionTimeline.svelte';
+	import SessionViewSwitch from './SessionViewSwitch.svelte';
+	import TimelineEventInspector from './TimelineEventInspector.svelte';
+	import { SessionTimelineView } from '$lib/session-timeline-view.svelte';
 	import { createSlidingWindow } from '$lib/slidingWindow.svelte';
 	import { currentConversation, expandedSessionId, codexSubagentsByParent, codexVisibleParentByChild } from '$lib/stores/sessions';
 	import { visibleSubagentsBySession } from '$lib/stores/subagents';
@@ -85,9 +89,9 @@
 		}
 		return sessionActivity.subscribe((value) => (activityState = value));
 	});
-	// Fast refreshes while the tool rows (which carry the facts) are shown,
-	// slow ones while only the summary panel is open (or, for a working
-	// session, until it has events and a panel), none otherwise.
+	// Fast refreshes while the tool rows (which carry the facts) or the
+	// timeline are shown, slow ones while only the summary panel is open (or,
+	// for a working session, until it has events and a panel), none otherwise.
 	$effect(() => {
 		setActivityRefresh(
 			activityRefreshFor({
@@ -95,7 +99,8 @@
 				showTools,
 				panelShown: activityShown,
 				panelCollapsed: activityCollapsed,
-				working: session.status === SessionStatus.Working
+				working: session.status === SessionStatus.Working,
+				timelineOpen: timelineView.open
 			})
 		);
 		return () => setActivityRefresh('off');
@@ -308,6 +313,8 @@
 	let previewTranscript = $derived(previewState.transcript);
 	let previewLoading = $derived(previewState.loading);
 	let previewError = $derived(previewState.error);
+	// Conversation / Timeline switch (the horizontal timeline, from activity).
+	const timelineView = new SessionTimelineView(() => session, () => activity, () => previewedSubagent !== null);
 
 	async function openSubagentPreview(sa: SubagentInfo) {
 		if (providerOf(sa) !== 'claudeCode' && sa.sessionId) {
@@ -316,6 +323,8 @@
 		}
 		const sid = sessionKeyOf(session);
 		const rawParentSessionId = session.id;
+		// The preview replaces the visible view (the Timeline tab hides while it
+		// is open); the session's saved Conversation/Timeline choice stays.
 		const initialState: PreviewState = {
 			selection: sa,
 			transcript: null,
@@ -392,7 +401,7 @@
 	waiting={isWaitingInput}
 >
 	<!-- Header -->
-	<header class="overlay-header" data-tauri-drag-region>
+	<header class="overlay-header" class:has-view-switch={timelineView.switchable} data-tauri-drag-region>
 		<div class="header-left" data-tauri-drag-region>
 
 			<div class="header-info">
@@ -463,6 +472,15 @@
 					</svg>
 				</button>
 			{/if}
+			{#if timelineView.switchable}
+				<SessionViewSwitch
+					view={timelineView.view}
+					messageCount={conversation?.messages.length ?? 0}
+					eventCount={timelineView.events.length}
+					errorCount={timelineView.errorCount}
+					onselect={(view) => timelineView.select(view)}
+				/>
+			{/if}
 			<div class="header-divider"></div>
 			<ConversationControls
 				{...target} bind:showTools bind:showThinking
@@ -478,8 +496,16 @@
 		</div>
 	{/if}
 
-	<!-- Conversation Area -->
-	<div class="conversation-area" bind:this={messagesContainer} onscroll={handleScroll}>
+	<!-- Conversation / Timeline -->
+	<div class="preview-stack" id="session-preview-panel">
+	<div
+		class="conversation-area"
+		class:timeline-hidden={timelineView.open}
+		aria-hidden={timelineView.open ? 'true' : undefined}
+		inert={timelineView.open}
+		bind:this={messagesContainer}
+		onscroll={handleScroll}
+	>
 		{#if previewedSubagent}
 			<div class="subagent-preview">
 				<div class="subagent-preview-header">
@@ -587,6 +613,12 @@
 			</div>
 		{/if}
 	</div>
+	{#if timelineView.open}
+		<div class="timeline-pane" role="tabpanel" aria-labelledby="session-tab-timeline">
+			<SessionTimeline {session} events={timelineView.events} onInspect={(event) => timelineView.inspect(event)} />
+		</div>
+	{/if}
+	</div>
 
 	{#snippet sidebar()}
 		<!-- Desktop: right column (navigation, tasks, and subagents) -->
@@ -604,6 +636,12 @@
 				ondblclick={onSideDblClick}
 				onkeydown={onSideKeydown}
 			></button>
+			{#if timelineView.open}
+				<!-- The timeline's event inspector takes the Navigation slot. -->
+				<div class="nav-map-side inspector-side">
+					<TimelineEventInspector event={timelineView.inspected} model={timelineView.model} bind:tab={timelineView.inspectorTab} />
+				</div>
+			{:else}
 			<!-- Navigation panel -->
 			<div class="nav-map-side" class:collapsed={navCollapsed} in:flyInX|global={{ index: 0 }}>
 				<button
@@ -622,6 +660,7 @@
 					</div>
 				{/if}
 			</div>
+			{/if}
 
 			<!-- TODOs panel (only when the session has tasks) -->
 			<TodoPanel
@@ -1186,6 +1225,46 @@
 		flex: 1;
 		overflow-y: auto;
 		padding: var(--space-xl);
+	}
+
+	/* Conversation and timeline share the area under the header. The hidden
+	   conversation keeps its scroll position. */
+	.preview-stack {
+		position: relative;
+		flex: 1;
+		min-height: 0;
+		display: flex;
+		flex-direction: column;
+	}
+
+	.conversation-area.timeline-hidden {
+		visibility: hidden;
+	}
+
+	.timeline-pane {
+		position: absolute;
+		inset: 0;
+		overflow: hidden;
+	}
+
+	/* The view switch takes room in the header: from 1100px down, the title
+	   gets its own row (as in the reference). Only when the switch is shown. */
+	@media (max-width: 1100px) {
+		.overlay-header.has-view-switch {
+			align-items: stretch;
+			flex-wrap: wrap;
+			gap: var(--space-lg);
+		}
+
+		.overlay-header.has-view-switch .header-left {
+			flex: 1 1 100%;
+			min-width: 0;
+		}
+
+		.overlay-header.has-view-switch .header-actions {
+			width: 100%;
+			justify-content: flex-end;
+		}
 	}
 
 	.messages {
