@@ -4,10 +4,12 @@ name: Harness drift
 # the one c9watch is verified against, and do the corpus records still
 # replay to the expected status.
 #
-# Green means the check ran. A harness that is behind, or one lookup that
-# returns nothing, stays green and is reported in the job summary.
+# Green means the check ran. A harness that is behind stays green and is
+# reported in the job summary. So does a lookup that fails for a passing
+# reason (timeout, network error, HTTP 5xx): it gets a warning annotation.
 # Red means the check itself is broken: a script error, an unreadable
-# manifest, no version lookup worked at all, or a corpus test failed.
+# manifest, a version source that has changed for good (HTTP 404 or 410, or
+# a reply with no version in it), or a corpus test that failed or did not run.
 #
 # No secrets, no API keys, and no harness is installed. The versions come
 # from public registries (see `latestVersionSource` in each
@@ -68,21 +70,12 @@ jobs:
       - name: Replay the corpus
         if: ${{ !cancelled() }}
         run: |
-          set -euo pipefail
+          set -uo pipefail
+          cargo_exit=0
           cargo test --manifest-path src-tauri/Cargo.toml -p c9watch-core --lib corpus_replay \
-            2>&1 | tee "$RUNNER_TEMP/corpus-replay.log"
-          # A filter that matches nothing also exits 0: require one passing
-          # test for each provider.
-          for provider in claude_code codex cursor pi opencode; do
-            if ! grep -Eq "^test session::corpus_replay::${provider}_[a-z_]+ \.\.\. ok$" "$RUNNER_TEMP/corpus-replay.log"; then
-              echo "::error::no corpus test passed for ${provider}"
-              exit 1
-            fi
-          done
-          {
-            echo '## Corpus replay'
-            echo
-            echo '```'
-            grep -E '^test (session::corpus_replay::|result:)' "$RUNNER_TEMP/corpus-replay.log"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+            2>&1 | tee "$RUNNER_TEMP/corpus-replay.log" || cargo_exit=$?
+          # A filter that matches nothing also exits 0, so the script requires
+          # every test named in a manifest's `replayTests` to have passed. It
+          # writes the "Corpus replay" block to the summary, also on failure.
+          node scripts/harness-drift.mjs \
+            --check-replay-log "$RUNNER_TEMP/corpus-replay.log" --cargo-exit "$cargo_exit"
