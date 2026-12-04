@@ -137,7 +137,7 @@ Each entry includes `firstPrompt` (read from JSONL, not the raw `/resume` comman
 
 A session whose transcript was deleted after the [local index](local-index.md)
 recorded it is still listed, with `"sourceGone": true`, empty `display` and
-`firstPrompt`, and only a title you typed. See
+`firstPrompt`, and no title (the index stores none). See
 [Sessions whose transcripts were deleted](#sessions-whose-transcripts-were-deleted).
 
 ### `watch` — Stream Status Changes
@@ -321,13 +321,11 @@ transcript does not exist now. Its output carries `"sourceGone": true`; the
 field is left out for every other session, so output for live sessions is
 unchanged.
 
-`history` (the row has no prompt; `customTitle` is a title you typed, if
-any):
+`history` (the row has no prompt and no title):
 
 ```json
 {
   "agentKind": "root",
-  "customTitle": "Release prep",
   "date": "2025-11-02T10:00:00+00:00",
   "display": "",
   "firstPrompt": "",
@@ -343,8 +341,10 @@ any):
 
 `cost`: each record of the session in `dailyCosts[].sessions` and
 `projectCosts[].sessions` has `"sourceGone": true`, and the totals include it.
-`sessionName` is a title you typed, else empty. A session that still has any
-live cost record is not taken from the index.
+`sessionName` is empty. For a session that still has live cost records,
+only the days missing from them are added from the index, and a day present
+in both comes from the side with more tokens, taken whole (from the index,
+its records have `"sourceGone": true`).
 
 `cost --session <key>` adds `"sourceGone": true` to the breakdown:
 
@@ -360,7 +360,7 @@ live cost record is not taken from the index.
   "projectName": "app",
   "provider": "claudeCode",
   "sessionId": "aaaaaaaa-0000-4000-8000-000000000001",
-  "sessionName": "Release prep",
+  "sessionName": "",
   "sourceGone": true,
   "totalCost": 1.25,
   "totalTokens": 1300,

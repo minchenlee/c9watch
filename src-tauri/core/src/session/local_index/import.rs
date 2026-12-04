@@ -24,8 +24,8 @@
 //! write of its own outside the index.
 
 use super::{
-    source_state, CostDayInput, IndexError, IndexTitle, IndexedSession, LocalIndex,
-    SessionMetaInput, SourceRef, SourceState, TitleSource,
+    source_state, title_source_is_storable, CostDayInput, IndexError, IndexTitle, IndexedSession,
+    LocalIndex, SessionMetaInput, SourceRef, SourceState, TitleSource,
 };
 use crate::session::activity::{session_activity_in, ACTIVITY_SCHEMA};
 use crate::session::source::{SessionIdentity, SessionProvider};
@@ -116,9 +116,10 @@ impl ImportReport {
 /// cost loader parses the Claude Code transcripts that changed since its
 /// cache (all of them when the cache is new) and every Pi transcript; the
 /// Codex archive refresh reads the rollouts that changed; Cursor and Pi
-/// History read each transcript's first prompt (the text is not kept). On
-/// top of that, the `custom-title` of a Claude Code transcript is read only
-/// when the transcript changed since the stored size and mtime.
+/// History read each transcript's first prompt (the text is not kept).
+/// Claude Code transcripts are not read for a title: the title policy
+/// stores none (when it does, a transcript is read for its `custom-title`
+/// only when it changed since the stored size and mtime).
 ///
 /// Times taken from records (`started`, `last activity`) are clamped to
 /// `now_ms`, so one future timestamp in a record cannot keep a row from
@@ -303,8 +304,9 @@ fn collect_sessions(
 
 /// Claude Code: the sessions of `~/.claude/history.jsonl` whose transcript
 /// exists (as History filters them), plus the cost sessions found above.
-/// Each gets its transcript as source and its user-typed title
-/// (`custom-title`); `display` is never read into the index.
+/// Each gets its transcript as source; `display` is never read into the
+/// index. Its `custom-title` is read only when the title policy stores
+/// `TitleSource::Custom`, which today it does not.
 ///
 /// A cost session whose transcript is in no project folder (the cost cache
 /// keeps records of deleted transcripts) gets the path the transcript would
@@ -313,8 +315,9 @@ fn collect_sessions(
 /// without a cwd: no source, so it is never marked gone and lives only as
 /// long as live cost data has it.
 ///
-/// The title is read again only when the transcript's size or mtime
-/// differ from the stored ones: reading it parses the whole file.
+/// When the policy stores titles, the title is read again only when the
+/// transcript's size or mtime differ from the stored ones: reading it
+/// parses the whole file.
 fn collect_claude_code(
     home: &Path,
     found: &mut FoundMap,
@@ -369,6 +372,11 @@ fn collect_claude_code(
                 session.expected_source = true;
                 continue;
             }
+        }
+        // The title policy stores no title today, so the transcript is not
+        // read for one at all (see `title_source_is_storable`).
+        if !title_source_is_storable(TitleSource::Custom) {
+            continue;
         }
         let unchanged = stored
             .get(&session.meta.identity)

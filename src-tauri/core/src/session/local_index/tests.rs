@@ -107,12 +107,15 @@ fn raw(path: &Path) -> rusqlite::Connection {
 }
 
 /// The database and its WAL, concatenated.
+/// The database, `-wal` and `-shm` bytes together.
 fn db_bytes(path: &Path) -> Vec<u8> {
     let mut bytes = fs::read(path).unwrap();
-    let mut wal = path.as_os_str().to_owned();
-    wal.push("-wal");
-    if let Ok(more) = fs::read(PathBuf::from(wal)) {
-        bytes.extend(more);
+    for suffix in ["-wal", "-shm"] {
+        let mut side = path.as_os_str().to_owned();
+        side.push(suffix);
+        if let Ok(more) = fs::read(PathBuf::from(side)) {
+            bytes.extend(more);
+        }
     }
     bytes
 }
@@ -183,7 +186,7 @@ fn reopening_keeps_the_data() {
         .unwrap()
         .unwrap();
     assert!(s1.source_gone());
-    assert_eq!(s1.title.as_deref(), Some("Release prep"));
+    assert_eq!(s1.title, None, "the title policy stores no title");
     assert_eq!(index.retention_days().unwrap(), Some(400));
     let read_only = LocalIndex::open_read_only(&path).unwrap();
     assert_eq!(read_only.list_sessions().unwrap().len(), 2);
@@ -365,8 +368,7 @@ fn metadata_upsert_never_clobbers_with_empty_values() {
     assert_eq!(row.project.as_deref(), Some("/work/app"));
     assert_eq!(row.project_name.as_deref(), Some("app"));
     assert_eq!(row.surface.as_deref(), Some("cli"));
-    assert_eq!(row.title.as_deref(), Some("Release prep"));
-    assert_eq!(row.title_source, Some(TitleSource::Custom));
+    assert_eq!((row.title, row.title_source), (None, None));
     assert_eq!(row.started_ms, Some(10 * DAY - 1000));
     assert_eq!(row.last_activity_ms, Some(10 * DAY));
     assert_eq!(row.first_indexed_ms, 100);
@@ -396,6 +398,62 @@ fn metadata_upsert_never_clobbers_with_empty_values() {
     assert_eq!(row.updated_ms, 300);
     let source = row.source.unwrap();
     assert_eq!((source.size, source.mtime_ns), (Some(9999), Some(42)));
+}
+
+/// Review follow-up B, store side: per (session, date) the side with more
+/// tokens (summed over models) is kept whole; equal totals take live.
+#[test]
+fn a_stored_day_is_replaced_only_by_a_live_day_at_least_as_large() {
+    let dir = temp();
+    let mut index = LocalIndex::open(&index_in(dir.path())).unwrap();
+    let s = id(SessionProvider::Codex, "t");
+    let stored = [
+        day("2026-11-01", "gpt", 1.0, 6),
+        day("2026-11-01", "mini", 0.5, 4),
+    ];
+    let reset = |index: &mut LocalIndex| {
+        index.clear().unwrap();
+        index.merge_cost_days(&s, &stored, 1).unwrap();
+    };
+    let day_of = |index: &LocalIndex| -> Vec<(String, f64, u64)> {
+        index
+            .cost_days_for(std::slice::from_ref(&s))
+            .unwrap()
+            .into_iter()
+            .map(|d| (d.day.model, d.day.cost, d.day.total_tokens))
+            .collect()
+    };
+    // `day` adds 2 output tokens: the stored day totals 8 + 6 = 14.
+    let kept = vec![("gpt".to_string(), 1.0, 8), ("mini".to_string(), 0.5, 6)];
+
+    // Shrinking live day (one rollout of the day deleted): stored kept.
+    reset(&mut index);
+    assert!(!index
+        .merge_cost_days(&s, &[day("2026-11-01", "gpt", 1.0, 6)], 2)
+        .unwrap());
+    assert_eq!(day_of(&index), kept);
+
+    // Growing live day: replaced whole.
+    reset(&mut index);
+    assert!(index
+        .merge_cost_days(&s, &[day("2026-11-01", "gpt", 2.0, 20)], 2)
+        .unwrap());
+    assert_eq!(day_of(&index), [("gpt".to_string(), 2.0, 22)]);
+
+    // Equal totals: live taken.
+    reset(&mut index);
+    assert!(index
+        .merge_cost_days(&s, &[day("2026-11-01", "other", 3.0, 12)], 2)
+        .unwrap());
+    assert_eq!(day_of(&index), [("other".to_string(), 3.0, 14)]);
+
+    // A model change within the day, live smaller: no model of the live
+    // side is added beside the stored ones.
+    reset(&mut index);
+    assert!(!index
+        .merge_cost_days(&s, &[day("2026-11-01", "new-model", 9.0, 9)], 2)
+        .unwrap());
+    assert_eq!(day_of(&index), kept);
 }
 
 #[test]
@@ -762,9 +820,11 @@ fn clear_removes_rows_keeps_settings_and_erases_the_bytes() {
 // ── Privacy ─────────────────────────────────────────────────────────
 
 #[test]
-fn only_user_typed_titles_are_storable() {
-    assert!(title_source_is_storable(TitleSource::Custom));
+fn no_title_source_is_storable_until_the_owner_decides() {
+    // Claude Code writes prompt text (`/fork`) and generated names
+    // (`/rename` without a name) as `custom-title` too.
     for source in [
+        TitleSource::Custom,
         TitleSource::HarnessName,
         TitleSource::Ai,
         TitleSource::Prompt,
@@ -772,7 +832,6 @@ fn only_user_typed_titles_are_storable() {
         assert!(!title_source_is_storable(source));
         assert!(IndexTitle::new("x", source).is_none());
     }
-    assert!(IndexTitle::new("  ", TitleSource::Custom).is_none());
 
     // A title stored by a build with a wider policy is not read back.
     let dir = temp();
@@ -790,6 +849,57 @@ fn only_user_typed_titles_are_storable() {
         .unwrap()
         .unwrap();
     assert_eq!((row.title, row.title_source), (None, None));
+}
+
+/// A title an earlier build of this branch stored (`custom`) is not read
+/// back, and the next upsert of its session erases it from the file.
+#[test]
+fn a_title_stored_by_an_earlier_build_is_erased_at_the_next_upsert() {
+    const OLD_TITLE: &str = "OLD-CUSTOM-TITLE-6f2d";
+    let dir = temp();
+    let path = index_in(dir.path());
+    let mut index = LocalIndex::open(&path).unwrap();
+    raw(&path)
+        .execute(
+            &format!(
+                "INSERT INTO sessions (provider, session_id, project, title, title_source, \
+                 first_indexed_ms, updated_ms) \
+                 VALUES ('claudeCode', 's', '/work/app', '{OLD_TITLE}', 'custom', 1, 1)"
+            ),
+            [],
+        )
+        .unwrap();
+    let identity = id(SessionProvider::ClaudeCode, "s");
+    let row = index.get_session(&identity).unwrap().unwrap();
+    assert_eq!((&row.title, &row.title_source), (&None, &None));
+    assert_eq!(
+        row.to_history_entry().custom_title,
+        None,
+        "not shown on read"
+    );
+
+    // An upsert with nothing new still rewrites the row without it.
+    assert!(index
+        .upsert_session(&SessionMetaInput::new(identity.clone()), 2)
+        .unwrap());
+    let stored: (Option<String>, Option<String>) = raw(&path)
+        .query_row(
+            "SELECT title, title_source FROM sessions WHERE session_id = 's'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(stored, (None, None));
+    assert!(!index
+        .upsert_session(&SessionMetaInput::new(identity), 3)
+        .unwrap());
+    drop(index);
+    let bytes = db_bytes(&path);
+    assert!(
+        !contains(&bytes, OLD_TITLE),
+        "the old title is still on disk"
+    );
+    assert!(contains(&bytes, "/work/app"), "positive control");
 }
 
 #[test]
@@ -871,8 +981,13 @@ fn conversation_content_never_reaches_the_file() {
     ] {
         assert!(!contains(&bytes, secret), "{secret} reached the index");
     }
+    // No title at all (`custom-title` can hold prompt text).
+    assert!(
+        !contains(&bytes, "KEPT-CUSTOM-55aa"),
+        "a custom title was stored"
+    );
     // The scan sees what is stored.
-    assert!(contains(&bytes, "KEPT-CUSTOM-55aa"));
+    assert!(contains(&bytes, "/work/api"));
     assert!(contains(&bytes, "/work/app/src/f0003.rs"));
     let history = index
         .get_session(&id(SessionProvider::ClaudeCode, "c1"))
@@ -880,7 +995,7 @@ fn conversation_content_never_reaches_the_file() {
         .unwrap()
         .to_history_entry();
     assert_eq!(history.display, "");
-    assert_eq!(history.custom_title.as_deref(), Some("KEPT-CUSTOM-55aa"));
+    assert_eq!(history.custom_title, None);
     assert_eq!(history.ai_title, None);
     assert_eq!(history.timestamp, 1_700_000_000_000);
 }

@@ -442,6 +442,7 @@ fn a_source_the_extractor_cannot_read_is_counted_and_skipped() {
 #[test]
 fn the_index_holds_no_prompt_display_or_command_text() {
     const MARKER: &str = "SECRET-INDEX-MARKER-41c7";
+    const TITLE_MARKER: &str = "TITLE-INDEX-MARKER-9b3e";
     let fx = Fixture::new();
     // Every prompt, assistant text and command of the corpus copies is
     // `redacted...`: put the marker there, in the temp copies only.
@@ -456,6 +457,14 @@ fn the_index_holds_no_prompt_display_or_command_text() {
         claude_id()
     );
     fs::write(fx.home.join(".claude/history.jsonl"), history).unwrap();
+    // A `custom-title` record, which `/fork` fills with prompt text.
+    let mut transcript = fs::read_to_string(fx.claude_transcript()).unwrap();
+    transcript.push_str(&format!(
+        "{{\"type\":\"custom-title\",\"customTitle\":\"{TITLE_MARKER} (Fork)\",\
+         \"sessionId\":\"{}\"}}\n",
+        claude_id()
+    ));
+    fs::write(fx.claude_transcript(), transcript).unwrap();
     set_mtimes(&fx.home, OLD_MTIME_MS);
     assert!(fs::read_to_string(fx.claude_transcript())
         .unwrap()
@@ -471,24 +480,42 @@ fn the_index_holds_no_prompt_display_or_command_text() {
         .unwrap()
         .contains(MARKER));
 
-    let wal = {
-        let mut name = fx.index_path.as_os_str().to_owned();
-        name.push("-wal");
-        PathBuf::from(name)
-    };
-    let contains = |path: &Path| {
-        fs::read(path).is_ok_and(|bytes| {
-            bytes
-                .windows(MARKER.len())
-                .any(|window| window == MARKER.as_bytes())
+    // The database, `-wal` and `-shm` files.
+    let files: Vec<PathBuf> = ["", "-wal", "-shm"]
+        .iter()
+        .map(|suffix| {
+            let mut name = fx.index_path.as_os_str().to_owned();
+            name.push(suffix);
+            PathBuf::from(name)
+        })
+        .collect();
+    let on_disk = |needle: &str| {
+        files.iter().any(|path| {
+            fs::read(path).is_ok_and(|bytes| {
+                bytes
+                    .windows(needle.len())
+                    .any(|window| window == needle.as_bytes())
+            })
         })
     };
-    assert!(!contains(&fx.index_path), "the database holds the marker");
-    assert!(!contains(&wal), "the WAL holds the marker");
-    assert!(index.dump().iter().all(|row| !row.contains(MARKER)));
+    let check = |when: &str| {
+        assert!(
+            !on_disk(MARKER),
+            "{when}: the index holds the content marker"
+        );
+        assert!(
+            !on_disk(TITLE_MARKER),
+            "{when}: the index holds the title marker"
+        );
+        assert!(on_disk("/Users/dev/project"), "{when}: positive control");
+    };
+    check("open");
+    assert!(index
+        .dump()
+        .iter()
+        .all(|row| !row.contains(MARKER) && !row.contains(TITLE_MARKER)));
     drop(index);
-    assert!(!contains(&fx.index_path), "the database holds the marker");
-    assert!(!contains(&wal), "the WAL holds the marker");
+    check("closed");
 }
 
 #[test]
@@ -589,10 +616,11 @@ fn a_deleted_rollout_of_a_live_thread_keeps_its_cost_days() {
     );
 }
 
-/// Review item 1: a date present live and stored is counted once, from
-/// live data, even when the stored rows of that date name another model.
+/// A date present live and stored is counted once, from one side taken
+/// whole: here the stored day has an extra model row (more tokens), so it
+/// replaces the live day, which is not added beside it.
 #[test]
-fn a_date_present_live_is_never_added_from_the_index() {
+fn a_larger_stored_day_replaces_the_live_day_whole() {
     let fx = Fixture::with(&["codex"]);
     let mut index = fx.open();
     fx.import(&mut index, NOW);
@@ -614,15 +642,75 @@ fn a_date_present_live_is_never_added_from_the_index() {
     tx.commit().unwrap();
     drop(raw);
 
+    let stored = stored_days(&index, &codex());
+    let stored_tokens: u64 = stored.iter().map(|d| d.total_tokens).sum();
     let live = live_records_of(&fx, &codex());
-    let merged = read::merge_cost_records(live.clone(), Some(&fx.index_path));
-    assert_eq!(merged.len(), live.len(), "a live date was added again");
-    assert!(merged.iter().all(|r| !r.source_gone));
+    let live_tokens: u64 = live.iter().map(|r| r.total_tokens).sum();
+    assert_eq!(stored_tokens, live_tokens + 2);
 
-    // The next import puts the live rows of that date back in place.
+    let merged = read::merge_cost_records(live.clone(), Some(&fx.index_path));
+    assert_eq!(
+        merged.len(),
+        stored.len(),
+        "both sides of one day were kept"
+    );
+    assert!(merged.iter().all(|r| r.source_gone));
+    assert_eq!(
+        crate::session::cost::aggregate(&merged).total_tokens,
+        stored_tokens
+    );
+
+    // The import keeps the larger stored day as it is.
     let report = fx.import(&mut index, NOW);
-    assert_eq!(report.cost_sessions_changed, 1, "{report:?}");
-    assert_eq!(stored_days(&index, &codex()).len(), live.len());
+    assert_eq!(report.cost_sessions_changed, 0, "{report:?}");
+    assert_eq!(stored_days(&index, &codex()), stored);
+}
+
+/// Review follow-up B: a Codex thread with two rollout files on the SAME
+/// date keeps the full day when one file is deleted.
+#[test]
+fn a_deleted_rollout_sharing_a_date_keeps_the_full_day() {
+    let fx = Fixture::with(&["codex"]);
+    let first = fx.codex_rollout();
+    let second = first.with_file_name(format!("rollout-2026-01-01T05-00-00-{}.jsonl", codex_id()));
+    let text = fs::read_to_string(&first).unwrap();
+    fs::write(
+        &second,
+        text.replace("\"2026-01-01T00:", "\"2026-01-01T05:"),
+    )
+    .unwrap();
+    set_mtimes(&fx.home, OLD_MTIME_MS);
+
+    let mut index = fx.open();
+    fx.import(&mut index, NOW);
+    let full = stored_days(&index, &codex());
+    assert_eq!(dates(&full), ["2026-01-01"]);
+    let full_tokens: u64 = full.iter().map(|d| d.total_tokens).sum();
+    let one_file: u64 =
+        crate::session::cost::aggregate(&live_records_of(&fx, &codex())).total_tokens;
+    assert_eq!(full_tokens, one_file, "the stored day is the live day");
+
+    // Delete the rollout the index does not record as the source.
+    let recorded = session(&index, &codex()).source.unwrap().path;
+    let other = if Path::new(&recorded) == first {
+        &second
+    } else {
+        &first
+    };
+    fs::remove_file(other).unwrap();
+    let live = live_records_of(&fx, &codex());
+    let live_tokens: u64 = live.iter().map(|r| r.total_tokens).sum();
+    assert!(live_tokens < full_tokens, "the live day shrank");
+
+    let report = fx.import(&mut index, NOW);
+    assert_eq!(report.cost_sessions_changed, 0, "{report:?}");
+    assert_eq!(stored_days(&index, &codex()), full);
+    let merged = read::merge_cost_records(live, Some(&fx.index_path));
+    assert_eq!(
+        crate::session::cost::aggregate(&merged).total_tokens,
+        full_tokens
+    );
+    assert!(merged.iter().all(|r| r.source_gone));
 }
 
 /// Review item 2: a clock far in the future (and back) prunes nothing;
@@ -787,10 +875,10 @@ fn a_dangling_symlinked_transcript_is_gone_and_shown() {
     assert!(cost.total_cost > 0.0);
 }
 
-/// Review item 7: the `custom-title` of a Claude Code transcript is read
-/// only when the transcript's size or mtime changed.
+/// No title is read or stored (the title policy stores none): a
+/// `custom-title` record, unchanged or new, never reaches the index.
 #[test]
-fn the_title_is_read_again_only_when_the_transcript_changed() {
+fn a_custom_title_is_never_read_into_the_index() {
     let fx = Fixture::with(&["claude-code"]);
     let mut index = fx.open();
     fx.import(&mut index, NOW);
@@ -809,10 +897,20 @@ fn the_title_is_read_again_only_when_the_transcript_changed() {
     fx.import(&mut index, NOW);
     assert!(session(&index, &claude()).title.is_none());
 
-    // A new mtime: read.
+    // A new mtime: still not read.
     set_mtime(&fx.claude_transcript(), OLD_MTIME_MS + 1000);
     fx.import(&mut index, NOW);
-    assert_eq!(session(&index, &claude()).title.as_deref(), Some("Typed"));
+    assert_eq!(session(&index, &claude()).title, None);
+    drop(index);
+    let mut bytes = Vec::new();
+    for suffix in ["", "-wal", "-shm"] {
+        let mut side = fx.index_path.as_os_str().to_owned();
+        side.push(suffix);
+        bytes.extend(fs::read(PathBuf::from(side)).unwrap_or_default());
+    }
+    let has = |needle: &str| bytes.windows(needle.len()).any(|w| w == needle.as_bytes());
+    assert!(!has("Typed"));
+    assert!(has("/Users/dev/project"), "positive control");
 }
 
 /// Review item 8: the provider-root guard, through the injected listing

@@ -5,7 +5,6 @@
     [
       {
         "agentKind": "root",
-        "customTitle": "Release prep",
         "date": "2025-11-02T10:00:00+00:00",
         "display": "",
         "firstPrompt": "",

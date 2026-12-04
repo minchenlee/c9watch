@@ -23,6 +23,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 /// Planted in the temp copies only: as the `display` of `history.jsonl`, as
 /// prompt and assistant text, as command text and as subagent descriptions.
 const SECRET: &str = "SECRET-SURVIVAL-MARKER-9f3e";
+/// Planted as a `custom-title` record, which `/fork` fills with prompt text.
+const TITLE_SECRET: &str = "TITLE-SURVIVAL-MARKER-c81a";
 
 /// 2026-01-02T00:00:00Z: the mtime of every staged file, so no source is in
 /// the quiet window. The corpus records are from 2026-01-01.
@@ -75,6 +77,13 @@ impl Fixture {
             assert_ne!(planted, text, "nothing planted in {}", source.display());
             fs::write(&source, planted).unwrap();
         }
+        let mut transcript = fs::read_to_string(fx.claude_transcript()).unwrap();
+        transcript.push_str(&format!(
+            "{{\"type\":\"custom-title\",\"customTitle\":\"{TITLE_SECRET} (Fork)\",\
+             \"sessionId\":\"{}\"}}\n",
+            claude_id()
+        ));
+        fs::write(fx.claude_transcript(), transcript).unwrap();
         // The corpus has no History file: two prompts of the sample, typed
         // text in `display`.
         let history = [
@@ -426,7 +435,7 @@ fn history_survives_transcript_cleanup() {
     for identity in sessions() {
         let row = reopened.get_session(&identity).unwrap().unwrap();
         assert_eq!(row.source_gone_ms, Some(NOW + DAY), "{identity:?}");
-        assert!(row.title.is_none(), "no user-typed title in the corpus");
+        assert!(row.title.is_none(), "the title policy stores no title");
     }
     drop(reopened);
 
@@ -538,6 +547,10 @@ fn history_survives_transcript_cleanup() {
         assert!(
             !contains(bytes, SECRET),
             "{when}: the index holds the secret"
+        );
+        assert!(
+            !contains(bytes, TITLE_SECRET),
+            "{when}: the index holds the custom title"
         );
         for text in &staged_text {
             assert!(!contains(bytes, text), "{when}: the index holds {text:?}");

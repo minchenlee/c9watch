@@ -11,8 +11,9 @@
 //!   filtered the session for another reason) or that cannot be checked
 //!   (permission denied, no recorded path) is not brought back.
 //!
-//! Cost adds one rule for a session that is partly live: its stored days
-//! whose date live data no longer has are added (see
+//! Cost adds rules per date for a session that is partly live: its stored
+//! days whose date live data no longer has are added, and a stored day
+//! with more tokens than the live day of that date replaces it (see
 //! [`merge_cost_records`]).
 //!
 //! Reads never fail or wait because of the index: a missing file is
@@ -107,9 +108,12 @@ pub fn merge_history(
 /// live data no longer has, marked `source_gone`. The unit is the date:
 ///
 /// - a session with live records gets the stored days whose date none of
-///   its live records has (one of its source files was deleted); a date
-///   that live data has is never added, so nothing is counted twice, even
-///   when the stored rows of that date name another model;
+///   its live records has (one of its source files was deleted);
+/// - for a date both sides have, one side is taken whole, never a mix of
+///   models: the stored rows when the stored day used more tokens than the
+///   live day (a source that held part of that day was deleted; the store
+///   keeps the larger day by the same rule, `store::stored_day_wins`), the
+///   live records otherwise. Nothing is counted twice;
 /// - a session with no live record gets all its stored days when it is
 ///   gone and its source is missing (the rule of [`merge_history`]).
 ///
@@ -121,17 +125,20 @@ pub fn merge_cost_records(
     let Some(index) = index_path.and_then(open_for_read) else {
         return records;
     };
-    // Live dates per session, and one live record per session to copy the
-    // session fields from.
-    let mut live: HashMap<SessionIdentity, (HashSet<String>, usize)> = HashMap::new();
+    // Live token totals per session and date, and one live record per
+    // session to copy the session fields from.
+    let mut live: HashMap<SessionIdentity, (HashMap<String, u64>, usize)> = HashMap::new();
     for (at, record) in records.iter().enumerate() {
-        let Some(provider) = SessionProvider::from_key(&record.provider) else {
+        let Some(identity) = record_identity(record) else {
             continue;
         };
-        live.entry(SessionIdentity::new(provider, record.session_id.clone()))
-            .or_insert_with(|| (HashSet::new(), at))
+        let total = live
+            .entry(identity)
+            .or_insert_with(|| (HashMap::new(), at))
             .0
-            .insert(record.date.clone());
+            .entry(record.date.clone())
+            .or_default();
+        *total = total.saturating_add(record.total_tokens);
     }
     let live_keys: HashSet<String> = records
         .iter()
@@ -156,10 +163,28 @@ pub fn merge_cost_records(
     };
     let gone_by_id: HashMap<&SessionIdentity, &IndexedSession> =
         gone.iter().map(|s| (&s.identity, s)).collect();
+    // The (session, date) pairs where the stored day wins over live data.
+    let mut stored_totals: HashMap<(&SessionIdentity, &str), u64> = HashMap::new();
+    for day in days.iter().filter(|day| live.contains_key(&day.identity)) {
+        let total = stored_totals
+            .entry((&day.identity, day.day.date.as_str()))
+            .or_default();
+        *total = total.saturating_add(day.day.total_tokens);
+    }
+    let stored_wins: HashSet<(SessionIdentity, String)> = stored_totals
+        .iter()
+        .filter(|((identity, date), stored)| {
+            live[*identity].0.get(*date).is_some_and(|live_total| {
+                super::store::stored_day_wins(Some(**stored), *live_total)
+            })
+        })
+        .map(|((identity, date), _)| ((*identity).clone(), date.to_string()))
+        .collect();
     let mut added = Vec::new();
     for day in &days {
         if let Some((dates, at)) = live.get(&day.identity) {
-            if dates.contains(&day.day.date) {
+            let live_date = dates.contains_key(&day.day.date);
+            if live_date && !stored_wins.contains(&(day.identity.clone(), day.day.date.clone())) {
                 continue;
             }
             let like = &records[*at];
@@ -177,8 +202,19 @@ pub fn merge_cost_records(
             added.push(record);
         }
     }
+    if !stored_wins.is_empty() {
+        records.retain(|record| {
+            record_identity(record)
+                .is_none_or(|identity| !stored_wins.contains(&(identity, record.date.clone())))
+        });
+    }
     records.extend(added);
     records
+}
+
+fn record_identity(record: &SessionCostRecord) -> Option<SessionIdentity> {
+    SessionProvider::from_key(&record.provider)
+        .map(|provider| SessionIdentity::new(provider, record.session_id.clone()))
 }
 
 /// The stored activity summary of `provider:session_id` (no events), marked

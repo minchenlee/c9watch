@@ -274,10 +274,14 @@ impl LocalIndex {
     /// (creating a bare session row when there is none). Days with the same
     /// (date, model) are summed, as `cost` aggregation would.
     ///
-    /// The unit of replacement is the date: for every date in `days`, the
-    /// stored rows of that date are replaced by the live ones (so a day
-    /// whose primary model changed is not counted twice); stored dates that
-    /// `days` does not name are kept. A stored day is never deleted here,
+    /// The unit of replacement is the date, never a mix of models from both
+    /// sides (so a day whose primary model changed is not counted twice):
+    /// for every date in `days`, the stored rows of that date are replaced
+    /// by the live ones, unless the stored day's total tokens (summed over
+    /// its models) are greater than the live day's ([`stored_day_wins`]):
+    /// a session-day's usage only grows unless one of its source files was
+    /// deleted, so the larger day is the more complete one. Equal totals
+    /// take the live rows. Stored dates that `days` does not name are kept. A stored day is never deleted here,
     /// only by [`LocalIndex::prune`] and [`LocalIndex::clear`]: the live set
     /// shrinks when one of several source files of a session is deleted or
     /// a folder cannot be read for a moment, and the index must not shrink
@@ -295,11 +299,25 @@ impl LocalIndex {
         let tx = self
             .writer()?
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let live_dates: std::collections::BTreeSet<&str> =
-            merged.iter().map(|day| day.date.as_str()).collect();
-        let stored: Vec<CostDayInput> = select_cost_days(&tx, identity)?
+        let stored_all = select_cost_days(&tx, identity)?;
+        let stored_totals = day_totals(&stored_all);
+        let live_totals = day_totals(&merged);
+        // The dates whose live rows replace the stored ones: every live
+        // date, unless the stored day used more tokens (see above).
+        let live_dates: std::collections::BTreeSet<String> = live_totals
+            .iter()
+            .filter(|(date, live)| !stored_day_wins(stored_totals.get(*date).copied(), **live))
+            .map(|(date, _)| date.to_string())
+            .collect();
+        drop(live_totals);
+        let merged: Vec<CostDayInput> = merged
             .into_iter()
-            .filter(|day| live_dates.contains(day.date.as_str()))
+            .filter(|day| live_dates.contains(&day.date))
+            .collect();
+        let stored: Vec<CostDayInput> = stored_all
+            .iter()
+            .filter(|day| live_dates.contains(&day.date))
+            .cloned()
             .collect();
         if same_days(&stored, &merged) {
             return Ok(false);
@@ -889,6 +907,13 @@ impl SessionRow {
             self.title = Some(title.text().to_string());
             self.title_source = Some(title.source().as_str().to_string());
         }
+        // A title an earlier, wider policy stored goes at this write: the
+        // row then differs, so the upsert rewrites it (and `secure_delete`
+        // zeroes the old cell).
+        if self.storable_title().0.is_none() {
+            self.title = None;
+            self.title_source = None;
+        }
         self.started_ms = match (self.started_ms, input.started_ms) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
@@ -907,6 +932,21 @@ impl SessionRow {
                 None
             });
             self.source_path = Some(source.path.clone());
+        }
+    }
+
+    /// The stored title and its source, when the policy allows that source;
+    /// `(None, None)` otherwise.
+    fn storable_title(&self) -> (Option<&String>, Option<&String>) {
+        let storable = self
+            .title_source
+            .as_deref()
+            .and_then(TitleSource::parse)
+            .is_some_and(title_source_is_storable);
+        if storable && self.title.is_some() {
+            (self.title.as_ref(), self.title_source.as_ref())
+        } else {
+            (None, None)
         }
     }
 
@@ -962,6 +1002,8 @@ fn select_row(
 }
 
 fn write_row(conn: &Connection, row: &SessionRow) -> rusqlite::Result<()> {
+    // Every write leaves out a title the policy refuses.
+    let (title, title_source) = row.storable_title();
     conn.execute(
         &format!(
             "INSERT INTO sessions ({SESSION_COLUMNS}) VALUES \
@@ -985,8 +1027,8 @@ fn write_row(conn: &Connection, row: &SessionRow) -> rusqlite::Result<()> {
             row.surface,
             row.agent_kind,
             row.parent_session_id,
-            row.title,
-            row.title_source,
+            title,
+            title_source,
             row.started_ms,
             row.last_activity_ms,
             row.first_indexed_ms,
@@ -1041,6 +1083,24 @@ fn cost_day_from_sql(row: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<Cos
         reasoning_output_tokens: from_sql_int(row.get(at + 8)?),
         total_tokens: from_sql_int(row.get(at + 9)?),
     })
+}
+
+/// Total tokens per date, summed over models.
+pub(crate) fn day_totals(days: &[CostDayInput]) -> BTreeMap<&str, u64> {
+    let mut totals: BTreeMap<&str, u64> = BTreeMap::new();
+    for day in days {
+        let total = totals.entry(day.date.as_str()).or_default();
+        *total = total.saturating_add(day.total_tokens);
+    }
+    totals
+}
+
+/// Whether a stored day is kept instead of the live day of the same date:
+/// only when it has strictly more tokens. The kept day is the larger of the
+/// two, not their union: the cost of a deleted source that was never the
+/// larger part of a shared day is not added.
+pub(crate) fn stored_day_wins(stored_total: Option<u64>, live_total: u64) -> bool {
+    stored_total.is_some_and(|stored| stored > live_total)
 }
 
 /// Sum days with the same (date, model); sorted like [`select_cost_days`].

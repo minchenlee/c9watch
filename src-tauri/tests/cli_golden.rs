@@ -439,6 +439,8 @@ impl IndexHome {
             project_name: Some("app".into()),
             surface: Some("cli".into()),
             agent_kind: Some("root".into()),
+            // `None`: the title policy stores no title, so the gone rows
+            // in the goldens have none.
             title: IndexTitle::new("Release prep", TitleSource::Custom),
             started_ms: Some(1_762_077_000_000),
             last_activity_ms: Some(1_762_077_600_000),

@@ -65,8 +65,10 @@ pub fn index_path_in(data_dir: &Path) -> PathBuf {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum TitleSource {
-    /// Typed by the user: a c9watch rename or the harness's own rename
-    /// command (Claude Code `custom-title`, `HistoryEntry::custom_title`).
+    /// The harness's rename record (Claude Code `custom-title`,
+    /// `HistoryEntry::custom_title`), also written by a c9watch rename.
+    /// Usually typed by the user, but Claude Code also fills it from the
+    /// first prompt (`/fork`) or a model (`/rename` without a name).
     Custom,
     /// The harness's thread name (Codex `session_index.jsonl`, Cursor
     /// composer name). Often generated from the conversation.
@@ -96,12 +98,23 @@ impl TitleSource {
 
 /// THE title policy: which title sources may be stored in the index.
 ///
-/// Every title field is `conversation` class in `gateway/session_fields.json`
-/// and roadmap decision 7 names "title" without saying which. Until the owner
-/// decides, only titles the user typed are stored. Widen it here, and only
-/// here.
+/// None, until the owner decides. Every title field is `conversation` class
+/// in `gateway/session_fields.json`, and even Claude Code's `custom-title`
+/// is not always typed by the user: Claude Code 2.1.42 writes the first
+/// user message (up to 100 characters) plus " (Fork)" as `custom-title` on
+/// `/fork` without a name, and a model-generated name on `/rename` without
+/// an argument, through the same record as a typed `/rename <name>`. The
+/// index must not hold conversation content, so no source is storable.
+///
+/// Widen it here, and only here (for typed titles: `TitleSource::Custom`).
+/// A stored title whose source this refuses is never read back, and the
+/// next write of its row erases it.
 pub const fn title_source_is_storable(source: TitleSource) -> bool {
-    matches!(source, TitleSource::Custom)
+    match source {
+        TitleSource::Custom | TitleSource::HarnessName | TitleSource::Ai | TitleSource::Prompt => {
+            false
+        }
+    }
 }
 
 /// A title that the policy allows to be stored. The only way to build one is
@@ -357,10 +370,13 @@ impl IndexedSession {
     }
 
     /// The row as a History entry. `display` is empty: the index holds no
-    /// prompt. A custom title fills `custom_title`.
+    /// prompt. A custom title, when the policy stores one, fills
+    /// `custom_title` (under today's policy there is none).
     pub fn to_history_entry(&self) -> HistoryEntry {
         let custom_title = match self.title_source {
-            Some(TitleSource::Custom) => self.title.clone(),
+            Some(TitleSource::Custom) if title_source_is_storable(TitleSource::Custom) => {
+                self.title.clone()
+            }
             _ => None,
         };
         HistoryEntry {

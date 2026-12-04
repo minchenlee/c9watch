@@ -45,7 +45,7 @@ Three tables (schema version 1):
 | `project`, `project_name` | The working directory and its last path part |
 | `surface`, `agent_kind` | Where the session ran (for example `cli`) and whether it is a root session or a subagent |
 | `parent_session_id` | The parent thread of a Codex subagent |
-| `title`, `title_source` | A title you typed yourself, and nothing else (see below) |
+| `title`, `title_source` | Empty: no title is stored today (see below) |
 | `started_ms`, `last_activity_ms` | Earliest start and latest activity seen, in milliseconds |
 | `first_indexed_ms`, `updated_ms` | When the row was first written and last changed |
 | `source_path`, `source_size`, `source_mtime_ns` | The transcript file the row was read from, with its size and modification time |
@@ -65,11 +65,17 @@ shows: `date`, `model`, `timestamp` (the earliest usage of the day), `cost`
 `cached_input_tokens`, `output_tokens`, `reasoning_output_tokens`,
 `total_tokens`. Claude Code and Pi have one row per session and day (with
 the day's main model), Codex one per session, day and model. Cursor has no
-cost data. An import replaces the rows of a day with the live rows of that
-day while the day is still in the live data, and keeps the rows of a day
-that is not: a stored day is removed only by retention or by clearing (a
-Codex thread written to two rollout files keeps the days of the file that
-was deleted).
+cost data. An import compares each day of a session, live against stored,
+by its total tokens over all models. The side with more tokens is kept
+whole: the live rows replace the stored ones when the live day has at least
+as many tokens, else the stored rows stay. The two sides are never mixed,
+so a day whose model changed is not counted twice. A stored day that is not
+in the live data at all is kept. A stored day is removed only by retention
+or by clearing. So a Codex thread written to two rollout files keeps its
+cost when one file is deleted, also when both files have the same date.
+This is not exact: the kept day is the larger of the two, not their union.
+When a day lost one file and gained new usage in the other, it shows
+whichever side has more tokens.
 
 **`meta`**: `retention_days`, `last_prune_ms`, `last_import_ms`.
 
@@ -78,22 +84,32 @@ was deleted).
 - prompts, History's `display` and `firstPrompt`, or any part of a prompt;
 - messages, assistant text, reasoning, tool input or output;
 - command text, subagent descriptions, activity events;
-- titles a model or the harness generated: Claude Code's AI title, Codex
-  thread names, Cursor chat names;
+- titles of any kind (see below);
 - the session name `cost` shows for a Claude Code session without a title,
   which is the start of its first prompt.
 
-The only title stored is one you typed: a Claude Code `custom-title` (set
-with Claude Code's rename command, or by renaming the session in c9watch,
-which writes the same record into the transcript). c9watch's own fallback
-file `~/.claude/session-monitor-titles.json` is not read by the import.
+No title is stored: not Claude Code's AI title, Codex thread names or
+Cursor chat names, and not Claude Code's `custom-title` either. Claude Code
+writes `custom-title` for titles you typed, but also for a name a model
+generated (its rename command without a name) and for the start of your
+first prompt (forking a session without a name), and the record does not
+say which. The import does not read it. c9watch's own fallback file
+`~/.claude/session-monitor-titles.json` is not read by the import. A title
+an earlier build stored is not shown, and the next import that writes the
+session's row erases it.
+
+A History row whose transcript was deleted therefore shows no title: the
+row shows "Prompt not kept" in place of the prompt, with its project and
+time, and its detail view is headed with the project name. In `cost` its
+`sessionName` is empty.
 
 The code enforces this at the write API: its inputs have no field for any
 of the above, and a title is accepted only from a source the title policy
 allows (`title_source_is_storable` in
-`src-tauri/core/src/session/local_index/mod.rs`, user-typed titles only).
+`src-tauri/core/src/session/local_index/mod.rs`, which allows none today).
 The test `history_survives_transcript_cleanup` scans the database, `-wal`
-and `-shm` files for planted prompt and command text after an import.
+and `-shm` files for planted prompt, command and `custom-title` text after
+an import.
 
 ## When it is filled
 
@@ -125,8 +141,7 @@ An import:
    Code session that only the cost cache still knows (its transcript was
    deleted before an import saw it) is recorded with the path its
    transcript had, `~/.claude/projects/<encoded project>/<id>.jsonl`.
-   The `custom-title` of a Claude Code transcript is read again only when
-   the transcript's size or modification time changed.
+   The transcript is not read for a title.
 2. Marks a session gone when its transcript file no longer exists, and
    present again when it is back. A transcript that is a symbolic link
    counts as gone when the file it points to is gone. If a harness folder
@@ -184,7 +199,7 @@ transcripts only.
 
 Survives:
 
-- the History row: id, project, time, kinds, and a title you typed;
+- the History row: id, project, time and kinds, with no title;
 - cost per session, day and model, in `cost`, `cost --session` and the
   Cost tab;
 - the activity summary (counts, times, files changed, cost), with an empty
@@ -197,7 +212,7 @@ Does not survive:
 - full-text search: `c9watch search` and History's search read the
   transcripts when you search;
 - activity events (the timeline);
-- the first prompt and generated titles;
+- the first prompt and every title, typed or generated;
 - sessions deleted before any import saw them (except Claude Code sessions
   the cost cache still remembered at the first import: their metadata and
   cost are kept, with no activity summary);
@@ -209,8 +224,10 @@ Does not survive:
   deletion: in between, the session is missing from History.
 
 A day that still has a cost record in the live data takes its cost from
-there, not from the index (the Claude Code cost cache keeps records of
-deleted transcripts until the cache is rebuilt).
+there (the Claude Code cost cache keeps records of deleted transcripts
+until the cache is rebuilt), unless the stored day has more tokens: then
+the stored rows of that day are shown instead, marked as from the index.
+As in the import, one side is shown whole, never both.
 
 ## Retention
 

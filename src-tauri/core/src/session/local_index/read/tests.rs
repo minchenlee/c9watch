@@ -140,7 +140,10 @@ fn a_gone_session_whose_source_is_missing_is_added_and_marked() {
     );
     let gone = &merged[1];
     assert_eq!(gone.display, "");
-    assert_eq!(gone.custom_title.as_deref(), Some("Kept title"));
+    // No title is stored (the title policy stores none): a gone row has
+    // only its id, project and time.
+    assert_eq!(gone.custom_title, None);
+    assert_eq!(gone.project_name, "app");
     assert_eq!(gone.timestamp, 5_000);
     assert_eq!(serde_json::to_value(gone).unwrap()["sourceGone"], true);
     // Additive: a live entry's JSON has no such key.
@@ -252,17 +255,19 @@ fn cost_adds_gone_sessions_once_and_never_doubles_a_live_one() {
     f.add(SessionProvider::ClaudeCode, "b", &missing_b, true, 6_000);
     let mut live_a = live_record("claudeCode", "a", 1.0);
     live_a.date = "2026-11-02".into();
+    // As many tokens as the stored day: the live day wins.
+    live_a.total_tokens = 10;
     let live = vec![live_a];
     let merged = merge_cost_records(live, Some(&f.index_path));
     assert_eq!(merged.len(), 2);
     assert!(!merged[0].source_gone);
     let b = &merged[1];
     assert_eq!((b.session_id.as_str(), b.source_gone), ("b", true));
-    assert_eq!(b.session_name, "Kept title");
+    assert_eq!(b.session_name, "", "no title is stored");
     assert_eq!(b.project, "/work/app");
     let data = crate::session::cost::aggregate(&merged);
     assert_eq!(data.total_cost, 3.0);
-    assert_eq!(data.total_tokens, 15);
+    assert_eq!(data.total_tokens, 20);
     let json = serde_json::to_value(&data).unwrap();
     let sessions = json["projectCosts"][0]["sessions"].as_array().unwrap();
     let marked: Vec<_> = sessions
@@ -407,10 +412,69 @@ fn a_partly_live_session_gets_only_its_missing_dates() {
     assert_eq!(added.session_name, "live");
     assert_eq!(crate::session::cost::aggregate(&merged).total_cost, 3.0);
 
-    // Same date live and stored: live only.
+    // Same date live and stored, equal tokens: live only.
     let mut same_day = live_record("claudeCode", "a", 1.0);
     same_day.date = "2026-11-02".into();
+    same_day.total_tokens = 10;
     let merged = merge_cost_records(vec![same_day], Some(&f.index_path));
     assert_eq!(merged.len(), 1);
+    assert!(!merged[0].source_gone);
     assert_eq!(crate::session::cost::aggregate(&merged).total_cost, 1.0);
+}
+
+/// One day, both sides (review follow-up B): the stored day (2026-11-02,
+/// `claude-sonnet-4-5`, 10 tokens, 2.0 USD from `add`) against a live day.
+fn same_day_merge(model: &str, live_tokens: u64) -> Vec<SessionCostRecord> {
+    let f = Fixture::new();
+    let source = f.source("a.jsonl", true);
+    f.add(SessionProvider::ClaudeCode, "a", &source, false, 5_000);
+    let mut live = live_record("claudeCode", "a", 1.0);
+    live.date = "2026-11-02".into();
+    live.model = model.into();
+    live.total_tokens = live_tokens;
+    let other_day = live_record("claudeCode", "a", 0.5);
+    merge_cost_records(vec![live, other_day], Some(&f.index_path))
+}
+
+#[test]
+fn a_live_day_that_shrank_gives_way_to_the_stored_day() {
+    let merged = same_day_merge("claude-sonnet-4-5", 4);
+    let day: Vec<_> = merged.iter().filter(|r| r.date == "2026-11-02").collect();
+    assert_eq!(day.len(), 1);
+    assert_eq!((day[0].cost, day[0].total_tokens), (2.0, 10));
+    assert!(day[0].source_gone, "the stored day is marked");
+    // The other live day is untouched.
+    let other: Vec<_> = merged.iter().filter(|r| r.date == "2026-11-03").collect();
+    assert_eq!(other.len(), 1);
+    assert!(!other[0].source_gone);
+    assert_eq!(crate::session::cost::aggregate(&merged).total_cost, 2.5);
+}
+
+#[test]
+fn a_live_day_that_grew_replaces_the_stored_day() {
+    let merged = same_day_merge("claude-sonnet-4-5", 30);
+    let day: Vec<_> = merged.iter().filter(|r| r.date == "2026-11-02").collect();
+    assert_eq!(day.len(), 1);
+    assert_eq!((day[0].cost, day[0].total_tokens), (1.0, 30));
+    assert!(!day[0].source_gone);
+}
+
+#[test]
+fn equal_day_totals_take_the_live_day() {
+    let merged = same_day_merge("claude-sonnet-4-5", 10);
+    let day: Vec<_> = merged.iter().filter(|r| r.date == "2026-11-02").collect();
+    assert_eq!(day.len(), 1);
+    assert_eq!(day[0].cost, 1.0);
+    assert!(!day[0].source_gone);
+}
+
+#[test]
+fn a_model_change_within_a_day_is_never_counted_twice() {
+    // Live names another model for the day. Either side is taken whole.
+    for (live_tokens, want_cost, want_tokens) in [(8, 2.0, 10), (12, 1.0, 12)] {
+        let merged = same_day_merge("claude-opus-4-5", live_tokens);
+        let day: Vec<_> = merged.iter().filter(|r| r.date == "2026-11-02").collect();
+        assert_eq!(day.len(), 1, "both models of one day were kept");
+        assert_eq!((day[0].cost, day[0].total_tokens), (want_cost, want_tokens));
+    }
 }
