@@ -104,6 +104,26 @@ export function isCodexSubagent(session: Session): boolean {
 	return (provider === 'codex' || provider === 'cursor' || provider === 'opencode') && session.agentKind === 'subagent' && !isHiddenInternalSession(session);
 }
 
+/**
+ * A Codex subagent's approval wait that its parent's row also shows: the
+ * Monitor nests the subagent inside the parent's card, and the backend
+ * shows the subagent's reported wait on both rows. The parent counts as
+ * needing attention for it; the subagent's row does not, so one prompt is
+ * one item. With no parent listed, or a parent that does not show
+ * NeedsAttention, the subagent's row counts (never none). Same rule as the
+ * backend's `attention_shown_by_parent` (notifications, alerts).
+ */
+export function attentionShownByParent(session: Session, sessions: Session[]): boolean {
+	const needsAttention = (s: Session) => (s.status as string) === 'NeedsAttention';
+	if (providerOf(session) !== 'codex' || session.agentKind !== 'subagent') return false;
+	if (!needsAttention(session)) return false;
+	const parent = session.parentThreadId?.toLowerCase();
+	if (!parent) return false;
+	return sessions.some(
+		(s) => providerOf(s) === 'codex' && s.id.toLowerCase() === parent && needsAttention(s)
+	);
+}
+
 export interface CodexHierarchy {
 	topLevelIds: Set<string>;
 	subagentsByParent: Map<string, Session[]>;

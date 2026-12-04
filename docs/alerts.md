@@ -111,6 +111,11 @@ used only by the rules (`AlertInput::from_session`); `list` is unchanged.
   poll is not sent: one turn notifies once. If the alert is not shown (the
   master switch or the rule off, its cooldown, a failed delivery), "Reply
   ready" goes as usual. With the `error` rule off, nothing changes.
+- A Codex subagent's approval wait reported by the hook
+  ([report.md](report.md)) shows on the subagent's row and on its
+  parent's. The `waiting` alert for it goes to the parent only; the
+  subagent's row gets it when its parent is not listed or does not show
+  `NeedsAttention`.
 
 ## Sessions c9watch is not sure about
 

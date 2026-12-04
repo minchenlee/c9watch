@@ -7,7 +7,7 @@
   "howCaptured": "capture-notes.json: Codex CLI 0.174.0 TUI driven through tmux, launched with -a on-request -s workspace-write, approvals_reviewer=\"user\", memories disabled; a project-level .codex/hooks.json ran one command hook on all 14 events and saved each payload as it arrived (docs/hook-capture-guide.md).",
   "sanitized": "Yes, before commit: a closed allowlist of fields and values; every id, path, prompt, message, tool input and tool output replaced (capture-notes.json, sanitization). The files are kept exactly as committed by the owner.",
   "transcriptFixture": "As in synthetic-from-docs: the replay builds a Codex rollout for each session id the events name (the subagent's as a thread_spawn child of its parent), mid-turn and held open, so install-free detection says Working throughout; the hooks decide only whether a session waits for approval.",
-  "expectedFrom": "capture-notes.json timelines and findings: what Codex showed and what the owner did, per line. Values: a status; notWaitingForApproval (no approval prompt was showing; the idle status after a turn end is the adapter's, not the hook's); null (not asserted: see notAsserted).",
+  "expectedFrom": "capture-notes.json timelines and findings: what Codex showed and what the owner did, per line. Values: a status; notWaitingForApproval (no approval prompt was showing; the idle status after a turn end is the adapter's, not the hook's); null (not asserted: see notAsserted). knownMismatch lists lines where the expected status is the true one but c9watch is known to show another (adapterShows); the replay checks that c9watch still shows that, so the list fails when it goes stale either way.",
   "cases": [
     {
       "name": "captured-codex-approval-approved",
@@ -100,15 +100,15 @@
         "Working",
         "Working",
         "NeedsAttention",
-        null,
-        null,
-        null,
-        null,
-        null,
-        null,
-        null,
-        null,
-        null,
+        "notWaitingForApproval",
+        "notWaitingForApproval",
+        "notWaitingForApproval",
+        "notWaitingForApproval",
+        "notWaitingForApproval",
+        "notWaitingForApproval",
+        "notWaitingForApproval",
+        "notWaitingForApproval",
+        "notWaitingForApproval",
         "Working",
         "Working",
         "Working",
@@ -155,15 +155,15 @@
           "Working",
           "Working",
           "NeedsAttention",
-          null,
-          null,
-          null,
-          null,
-          null,
-          null,
-          null,
-          null,
-          null,
+          "notWaitingForApproval",
+          "notWaitingForApproval",
+          "notWaitingForApproval",
+          "notWaitingForApproval",
+          "notWaitingForApproval",
+          "notWaitingForApproval",
+          "notWaitingForApproval",
+          "notWaitingForApproval",
+          "notWaitingForApproval",
           "Working",
           "Working",
           "Working",
@@ -198,21 +198,26 @@
       "why": "The subagent's events name its own rollout in transcript_path, so they key to the subagent's thread (a Codex child session); their session_id is the parent's, and c9watch also shows the subagent's wait on the parent (Codex shows the prompt in the parent's TUI). expectedStatus is the parent's row, expectedStatusOf the subagent's. Line 14: the subagent's PermissionRequest (agent_id set); denied with Esc about 10 s later, with no event. Line 24: the subagent's next PreModelRequest (same agent_id). Line 30: its second PermissionRequest; the prompt still showed when the parent's turn ended (Stop, line 46) and was approved about 70 s after it appeared; line 47 is the subagent's PreModelRequest after the approved call, line 48 its PostToolUse.",
       "notAsserted": [
         {
-          "session": "00000000-0000-7000-8000-000000000027",
-          "lines": "15-23",
-          "reason": "The first request had been denied (Esc about 10 s after the prompt, before line 15 at 34819 ms), so nothing waited any more; no event marks a denial inside a subagent, so c9watch keeps showing NeedsAttention until the subagent's next PreModelRequest (line 24, 40678 ms), roughly 13-23 s late. A known limit, not asserted."
-        },
-        {
           "session": "00000000-0000-7000-8000-000000000034",
           "lines": "1-7",
           "reason": "The subagent did not exist yet (SubagentStart is line 8)."
+        }
+      ],
+      "knownMismatch": [
+        {
+          "session": "00000000-0000-7000-8000-000000000027",
+          "lines": "15-23",
+          "adapterShows": "NeedsAttention",
+          "reason": "Settled by the notes: the first request was denied with Esc about 10 s after the prompt (near 18 s; line 15 is at 34819 ms), so no approval prompt showed. No event marks a denial inside a subagent, so c9watch shows NeedsAttention until the subagent's next PreModelRequest (line 24, 40678 ms), roughly 13-23 s late. A known limit."
         },
         {
           "session": "00000000-0000-7000-8000-000000000034",
           "lines": "15-23",
-          "reason": "The first request had been denied (Esc about 10 s after the prompt, before line 15 at 34819 ms), so nothing waited any more; no event marks a denial inside a subagent, so c9watch keeps showing NeedsAttention until the subagent's next PreModelRequest (line 24, 40678 ms), roughly 13-23 s late. A known limit, not asserted."
+          "adapterShows": "NeedsAttention",
+          "reason": "Settled by the notes: the first request was denied with Esc about 10 s after the prompt (near 18 s; line 15 is at 34819 ms), so no approval prompt showed. No event marks a denial inside a subagent, so c9watch shows NeedsAttention until the subagent's next PreModelRequest (line 24, 40678 ms), roughly 13-23 s late. A known limit."
         }
-      ]
+      ],
+      "designChoice": "The parent row's NeedsAttention at lines 14 and 30-46 follows c9watch's design, not the notes: the notes say where the prompt showed (in the parent's TUI) but not what a dashboard row should show. c9watch shows a subagent's wait on its parent's row as well as on the subagent's own (the app nests the subagent inside the parent's card), and notifies for it once, on the parent (docs/roadmap-2026-12-decisions.md, ## M10)."
     }
   ]
 }

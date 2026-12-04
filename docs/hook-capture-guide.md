@@ -72,6 +72,24 @@ exit 0
      on, let Codex start its background memory session, and keep its
      events in a separate file. c9watch does not filter these sessions
      today because no captured field marks every one of their events.
+
+   Rules c9watch follows today without a capture (tested only on captured
+   lines put together in a new order). A capture of each would test them
+   directly; each needs a subagent waiting at its approval prompt first:
+   - **interrupt while a subagent waits**: press Esc in the parent (not at
+     the subagent's prompt); note what arrives, and whether the subagent's
+     prompt stays up.
+   - **prompt while a subagent waits**: send the parent a new prompt, if
+     Codex lets you.
+   - **main-thread tool while a subagent waits**: let the main thread run a
+     command of its own (no approval) meanwhile.
+   - **subagent denied, never continues**: deny the subagent's prompt and
+     do not send it a follow-up; wait a few minutes, then end the session.
+     Note whether its rollout records a turn end, and whether
+     `SubagentStop` comes.
+   - **bypassPermissions / memory session**: see **memories** above; also a
+     session started with `--dangerously-bypass-approvals-and-sandbox` or
+     `-a never`, to see which events carry `permission_mode`.
    - **subagent-denied**: a prompt that makes a subagent run a command that
      needs approval. Wait 10 s, then deny. Note which events arrive after
      the denial, and with which `agent_id`. (Codex 0.174.0, captured in

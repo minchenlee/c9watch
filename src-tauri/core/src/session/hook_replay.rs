@@ -58,6 +58,10 @@ struct Case {
     /// Why each `null` entry is not asserted.
     #[serde(default)]
     not_asserted: Vec<NotAsserted>,
+    /// Lines where the expected (true) status is known to differ from what
+    /// c9watch shows, and what it shows instead.
+    #[serde(default)]
+    known_mismatch: Vec<KnownMismatch>,
 }
 
 #[derive(Deserialize)]
@@ -65,6 +69,21 @@ struct NotAsserted {
     session: String,
     /// `"14"` or `"30-46"` (1-based line numbers).
     lines: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct KnownMismatch {
+    session: String,
+    lines: String,
+    /// The status c9watch shows there today.
+    adapter_shows: SessionStatus,
+}
+
+/// Whether `lines` (`"14"` or `"30-46"`) holds the 1-based `line`.
+fn covers(lines: &str, line: usize) -> bool {
+    let (a, b) = lines.split_once('-').unwrap_or((lines, lines));
+    (a.parse::<usize>().unwrap()..=b.parse::<usize>().unwrap()).contains(&line)
 }
 
 /// What one manifest entry asserts.
@@ -273,6 +292,28 @@ fn replay(set: &Path, case: &Case) {
                 i + 1,
                 first_event_name(line)
             );
+            let mismatch = case
+                .known_mismatch
+                .iter()
+                .find(|m| m.session.eq_ignore_ascii_case(session_id) && covers(&m.lines, i + 1));
+            if let Some(mismatch) = mismatch {
+                // A known limit: c9watch must still show what the entry
+                // says, so the list fails when it goes stale either way.
+                assert_eq!(
+                    session.status, mismatch.adapter_shows,
+                    "{at}: listed as a known mismatch; if c9watch now shows the expected \
+                     status, remove the entry"
+                );
+                let holds = match want {
+                    Expect::Status(status) => session.status == *status,
+                    Expect::NotWaitingForApproval => {
+                        session.status != SessionStatus::NeedsAttention
+                    }
+                };
+                assert!(!holds, "{at}: a known mismatch that is no mismatch");
+                asserted += 1;
+                continue;
+            }
             match want {
                 Expect::Status(status) => assert_eq!(&session.status, status, "{at}: status"),
                 Expect::NotWaitingForApproval => assert_ne!(
@@ -355,11 +396,7 @@ fn the_captured_codex_set_is_replayed_and_explains_what_it_skips() {
                     }
                     let line = i + 1;
                     let listed = case.not_asserted.iter().any(|n| {
-                        n.session.eq_ignore_ascii_case(&session) && {
-                            let (a, b) = n.lines.split_once('-').unwrap_or((&n.lines, &n.lines));
-                            (a.parse::<usize>().unwrap()..=b.parse::<usize>().unwrap())
-                                .contains(&line)
-                        }
+                        n.session.eq_ignore_ascii_case(&session) && covers(&n.lines, line)
                     });
                     assert!(
                         listed,
@@ -424,4 +461,79 @@ fn waits_are_entered_left_and_never_invented() {
             }
         }
     }
+}
+
+/// The captured subagent case through the whole pipeline: each approval
+/// prompt of the subagent (lines 14 and 30) shows on the parent's row and
+/// the subagent's, and gives one notification, one item needing attention
+/// and one `waiting` alert, all on the parent.
+#[test]
+fn a_captured_subagent_prompt_notifies_counts_and_alerts_once() {
+    use super::alerts::{run_alert_poll, AlertRules, AlertState};
+    use super::transitions::{attention_shown_by_parent, notification_transitions};
+    let parent = "00000000-0000-7000-8000-000000000027";
+    let child = "00000000-0000-7000-8000-000000000034";
+    let set = sets_root().join("captured-2026-12-04");
+    let lines: Vec<String> =
+        std::fs::read_to_string(set.join("codex/subagent-denied-then-approved.jsonl"))
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect();
+    let tmp = tempfile::tempdir().unwrap();
+    let reports_dir = tmp.path().join("reports");
+    let detected = codex_detected(tmp.path(), &[parent.to_string(), child.to_string()]);
+    let rules = AlertRules {
+        waiting: true,
+        waiting_minutes: 1,
+        ..AlertRules::default()
+    };
+    let mut alerts = AlertState::default();
+    let mut prev = std::collections::HashMap::new();
+    let mut notified = Vec::new();
+    let mut alerted = Vec::new();
+    let start = chrono::Utc::now().timestamp_millis();
+    for (i, line) in lines.iter().enumerate() {
+        let now = start + i as i64;
+        report::ingest(Harness::Codex, line.as_bytes(), &reports_dir, now).unwrap();
+        let (sessions, _) = enrich_detected_sessions_with_reports(
+            detected.clone(),
+            DetectionDiagnostics::default(),
+            &ReportSnapshot::load(&reports_dir, now),
+        )
+        .unwrap();
+        for s in notification_transitions(&mut prev, i == 0, &sessions) {
+            notified.push((i + 1, s.id.clone()));
+        }
+        let needing: Vec<&str> = sessions
+            .iter()
+            .filter(|s| s.status == SessionStatus::NeedsAttention)
+            .filter(|s| !attention_shown_by_parent(s, &sessions))
+            .map(|s| s.id.as_str())
+            .collect();
+        let both = sessions
+            .iter()
+            .filter(|s| s.status == SessionStatus::NeedsAttention)
+            .count();
+        if both > 0 {
+            assert_eq!(both, 2, "line {}: both rows show the wait", i + 1);
+            assert_eq!(needing, [parent], "line {}: counted once", i + 1);
+        }
+        // The `waiting` alert, a minute later, for each prompt.
+        run_alert_poll(&mut alerts, &rules, &sessions, None, now, |_, _| {});
+        run_alert_poll(
+            &mut alerts,
+            &rules,
+            &sessions,
+            None,
+            now + 61_000,
+            |s, _| alerted.push((i + 1, s.id.clone())),
+        );
+    }
+    assert_eq!(
+        notified,
+        [(14, parent.to_string()), (30, parent.to_string())]
+    );
+    assert!(!alerted.is_empty());
+    assert!(alerted.iter().all(|(_, id)| id == parent), "{alerted:?}");
 }

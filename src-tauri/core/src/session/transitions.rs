@@ -2,11 +2,33 @@
 //! engine's detection, which each keep their own `prev` map: the GUI fires
 //! native and web notifications, the engine emits `notification.*` events.
 
+use crate::session::source::{AgentKind, SessionProvider};
 use crate::session::{Session, SessionStatus};
 use std::collections::{HashMap, HashSet};
 
+/// A Codex subagent's approval wait that its parent's row also shows: the
+/// app nests the subagent inside the parent's card, and c9watch shows the
+/// subagent's reported wait on both rows (`report::codex_wait`). The parent
+/// is the one that notifies, counts as needing attention and gets the
+/// `waiting` alert for it; the subagent's row does not, so one prompt gives
+/// one of each. When the parent is not listed or does not show
+/// `NeedsAttention`, the subagent's row keeps them (never none).
+pub fn attention_shown_by_parent(session: &Session, sessions: &[Session]) -> bool {
+    session.provider == SessionProvider::Codex
+        && session.agent_kind == AgentKind::Subagent
+        && session.status == SessionStatus::NeedsAttention
+        && session.parent_thread_id.as_deref().is_some_and(|parent| {
+            sessions.iter().any(|p| {
+                p.provider == SessionProvider::Codex
+                    && p.id.eq_ignore_ascii_case(parent)
+                    && p.status == SessionStatus::NeedsAttention
+            })
+        })
+}
+
 /// Update `prev` with this cycle's statuses and return the sessions that
-/// moved from `Working` to `NeedsAttention` or `WaitingForInput`.
+/// moved from `Working` to `NeedsAttention` or `WaitingForInput`, except a
+/// subagent whose wait its parent shows ([`attention_shown_by_parent`]).
 ///
 /// On the first cycle the map is only seeded and nothing is returned.
 /// Keys of sessions that are no longer present are pruned.
@@ -32,7 +54,7 @@ pub fn notification_transitions<'a>(
                     SessionStatus::NeedsAttention | SessionStatus::WaitingForInput,
                 )
             );
-            if should_notify {
+            if should_notify && !attention_shown_by_parent(session, sessions) {
                 transitioned.push(session);
             }
         }
@@ -115,6 +137,51 @@ mod tests {
             keys(notification_transitions(&mut prev, false, &back)),
             vec!["a"]
         );
+    }
+
+    fn codex(id: &str, status: SessionStatus, parent: Option<&str>) -> Session {
+        let mut s = Session::fixture(id, status);
+        s.provider = SessionProvider::Codex;
+        s.session_key = format!("codex:{id}");
+        if let Some(parent) = parent {
+            s.agent_kind = AgentKind::Subagent;
+            s.parent_thread_id = Some(parent.to_string());
+        }
+        s
+    }
+
+    #[test]
+    fn a_subagents_wait_notifies_once_on_its_parent() {
+        let mut prev = HashMap::new();
+        let working = [
+            codex("p", SessionStatus::Working, None),
+            codex("c", SessionStatus::Working, Some("P")),
+        ];
+        notification_transitions(&mut prev, false, &working);
+        let waiting = [
+            codex("p", SessionStatus::NeedsAttention, None),
+            codex("c", SessionStatus::NeedsAttention, Some("P")),
+        ];
+        assert_eq!(
+            keys(notification_transitions(&mut prev, false, &waiting)),
+            vec!["codex:p"]
+        );
+    }
+
+    #[test]
+    fn a_subagents_wait_notifies_on_its_own_row_when_the_parent_does_not_show_it() {
+        for parent in [vec![codex("p", SessionStatus::Working, None)], vec![]] {
+            let mut prev = HashMap::new();
+            let mut before = parent.clone();
+            before.push(codex("c", SessionStatus::Working, Some("p")));
+            notification_transitions(&mut prev, false, &before);
+            let mut after = parent.clone();
+            after.push(codex("c", SessionStatus::NeedsAttention, Some("p")));
+            assert_eq!(
+                keys(notification_transitions(&mut prev, false, &after)),
+                vec!["codex:c"]
+            );
+        }
     }
 
     #[test]

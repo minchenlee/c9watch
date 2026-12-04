@@ -138,7 +138,8 @@ fn captured(file: &str, lines: &[usize]) -> Vec<serde_json::Value> {
 /// captured approved case: PostToolUse, then PreModelRequest, both without
 /// `agent_id`), and a subagent's model request does not end it.
 ///
-/// Composed from captured payloads: approval-approved.jsonl lines 1-6 (the
+/// Recombined from captured payloads (not a captured sequence):
+/// approval-approved.jsonl lines 1-6 (the
 /// main thread's PermissionRequest, no `agent_id`), then the subagent's
 /// PreModelRequest from subagent-denied-then-approved.jsonl line 24 moved
 /// onto that session (its `session_id` and `transcript_path` set to the
@@ -177,32 +178,93 @@ fn a_main_thread_wait_survives_a_subagents_model_request() {
 const CAPTURED_PARENT: &str = "00000000-0000-7000-8000-000000000027";
 const CAPTURED_CHILD: &str = "00000000-0000-7000-8000-000000000034";
 
-/// Lines (1-based) of subagent-denied-then-approved.jsonl at which the
-/// record of `session` has an open wait, after feeding `lines` in order.
+/// The captured parent and subagent as a detection pass lists them: both
+/// live and mid-turn, the subagent spawned by the parent.
+fn captured_threads() -> HashMap<String, CodexThread> {
+    HashMap::from([
+        (CAPTURED_PARENT.to_string(), CodexThread::default()),
+        (
+            CAPTURED_CHILD.to_string(),
+            CodexThread {
+                parent: Some(CAPTURED_PARENT.to_string()),
+                turn_ended_at_ms: None,
+            },
+        ),
+    ])
+}
+
+/// Whether the row of `session` shows a reported wait.
+fn row_waits(
+    dir: &Path,
+    now_ms: i64,
+    threads: &HashMap<String, CodexThread>,
+    session: &str,
+) -> bool {
+    codex_wait(&ReportSnapshot::load(dir, now_ms), threads, session).is_some()
+}
+
+/// Feeds `payloads` (line `n` at `T0 + n`) and returns, per row, whether it
+/// shows a wait after the last one: (parent, subagent).
+fn rows_after(payloads: &[(usize, serde_json::Value)]) -> (bool, bool) {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("reports");
+    let mut now = T0;
+    for (n, payload) in payloads {
+        now = T0 + *n as i64;
+        codex(&dir, payload.clone(), now);
+    }
+    let threads = captured_threads();
+    (
+        row_waits(&dir, now, &threads, CAPTURED_PARENT),
+        row_waits(&dir, now, &threads, CAPTURED_CHILD),
+    )
+}
+
+/// Lines (1-based) of subagent-denied-then-approved.jsonl after which the
+/// row of `session` shows a wait, feeding `lines` in order.
 fn waits_after_each(lines: &[usize], session: &str) -> Vec<usize> {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("reports");
+    let threads = captured_threads();
     let all = captured("subagent-denied-then-approved.jsonl", lines);
     let mut out = Vec::new();
     for (payload, n) in all.into_iter().zip(lines) {
         codex(&dir, payload, T0 + *n as i64);
-        let waiting = ReportSnapshot::load(&dir, T0 + *n as i64)
-            .records
-            .iter()
-            .any(|r| r.session_id == session && !r.open_waits().is_empty());
-        if waiting {
+        if row_waits(&dir, T0 + *n as i64, &threads, session) {
             out.push(*n);
         }
     }
     out
 }
 
-/// The subagent case as captured (Codex 0.174.0): its PermissionRequest
-/// carries `agent_id` and names its own rollout, and its `session_id` is
-/// the parent's. The wait is kept on the subagent's thread and on the
-/// parent; the parent's own model requests and its Stop (line 46, before
-/// the approval) leave it; only the subagent's next PreModelRequest ends it
-/// (line 24 after the silent denial, line 47 after the approval).
+/// The subagent lines before its first prompt is answered (1-14), as
+/// `(line, payload)` for [`rows_after`].
+fn subagent_waiting() -> Vec<(usize, serde_json::Value)> {
+    let lines: Vec<usize> = (1..=14).collect();
+    lines
+        .iter()
+        .copied()
+        .zip(captured("subagent-denied-then-approved.jsonl", &lines))
+        .collect()
+}
+
+/// A main-thread payload of another captured file, moved onto the captured
+/// parent (its `session_id` and `transcript_path`), as line `n`.
+fn on_parent(file: &str, line: usize, n: usize) -> (usize, serde_json::Value) {
+    let parent = captured("subagent-denied-then-approved.jsonl", &[1]).remove(0);
+    let mut payload = captured(file, &[line]).remove(0);
+    assert!(payload.get("agent_id").is_none(), "a main-thread line");
+    payload["session_id"] = parent["session_id"].clone();
+    payload["transcript_path"] = parent["transcript_path"].clone();
+    (n, payload)
+}
+
+/// The subagent case as captured (Codex 0.174.0), every line in order: its
+/// PermissionRequest carries `agent_id` and names its own rollout, so the
+/// wait is on the subagent's record; the parent's row shows it too. The
+/// parent's own model requests and its Stop (line 46, before the approval)
+/// leave it; only the subagent's next PreModelRequest ends it (line 24
+/// after the silent denial, line 47 after the approval).
 #[test]
 fn a_captured_subagent_wait_ends_only_at_its_own_model_request() {
     let every: Vec<usize> = (1..=52).collect();
@@ -212,26 +274,211 @@ fn a_captured_subagent_wait_ends_only_at_its_own_model_request() {
     assert_eq!(waits_after_each(&every, CAPTURED_PARENT), want);
 }
 
-/// A subagent that stops (SubagentStop, keyed to the parent, naming the
-/// subagent's rollout in `agent_transcript_path`) ends its waits on both
-/// sessions. Composed from captured lines: the subagent file up to its
-/// first PermissionRequest (line 14), then its SubagentStop (line 52), as
-/// when a subagent is closed after a silent denial.
+/// Each event writes one record: the subagent's wait is on its own record
+/// only, never copied to the parent's file, so no failed second write can
+/// leave it on one side.
 #[test]
-fn a_subagents_stop_ends_its_waits_everywhere() {
+fn a_subagents_wait_is_written_to_its_own_record_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("reports");
+    for (n, payload) in subagent_waiting() {
+        codex(&dir, payload, T0 + n as i64);
+    }
+    let snapshot = ReportSnapshot::load(&dir, T0 + 14);
+    let waits = |id: &str| {
+        snapshot
+            .records
+            .iter()
+            .find(|r| r.session_id == id)
+            .map(|r| r.waits.len())
+    };
+    assert_eq!(waits(CAPTURED_CHILD), Some(1));
+    assert_eq!(waits(CAPTURED_PARENT), Some(0));
+}
+
+/// Recombined from captured lines (not a captured sequence): a subagent
+/// that stops (SubagentStop, keyed to the parent, naming the subagent's
+/// rollout in `agent_transcript_path`) ends its wait on both rows. The
+/// subagent file up to its first PermissionRequest (line 14), then its
+/// SubagentStop (line 52), as when a subagent is closed after a silent
+/// denial and never continues.
+#[test]
+fn recombined_a_subagents_stop_ends_its_wait_on_both_rows() {
     let mut lines: Vec<usize> = (1..=14).collect();
     lines.push(52);
     assert_eq!(waits_after_each(&lines, CAPTURED_PARENT), [14]);
     assert_eq!(waits_after_each(&lines, CAPTURED_CHILD), [14]);
 }
 
-/// The parent's row while a subagent waits, from the captured records:
-/// its own turn has ended (Stop, line 46, before the approval), and it
-/// still shows the subagent's approval wait while the subagent's thread is
-/// live and mid-turn. The wait is dropped when the subagent's thread is no
-/// longer live, or when the subagent's own turn ended after the wait began
-/// (how a silent denial ends there, if Codex records the turn end in the
-/// subagent's rollout: not captured).
+/// Recombined from captured lines: the subagent's own PostToolUse (line 48)
+/// right after its PermissionRequest (line 14) ends its wait on both rows,
+/// without a model request in between.
+#[test]
+fn recombined_a_subagents_tool_result_ends_its_wait_on_both_rows() {
+    let mut payloads = subagent_waiting();
+    payloads.push((
+        48,
+        captured("subagent-denied-then-approved.jsonl", &[48]).remove(0),
+    ));
+    assert_eq!(rows_after(&payloads), (false, false));
+}
+
+/// Recombined from captured lines: while the subagent waits (lines 1-14),
+/// the main thread runs a Bash command of its own with no prompt
+/// (approval-approved.jsonl lines 5 and 7, PreToolUse and PostToolUse, moved
+/// onto the parent). The main thread's PostToolUse has no `agent_id` and
+/// must not end the subagent's Bash wait.
+#[test]
+fn recombined_a_main_thread_tool_result_leaves_a_subagents_wait() {
+    let mut payloads = subagent_waiting();
+    payloads.push(on_parent("approval-approved.jsonl", 5, 15));
+    payloads.push(on_parent("approval-approved.jsonl", 7, 16));
+    assert_eq!(rows_after(&payloads), (true, true));
+}
+
+/// Recombined from captured lines: one record holding a main-thread wait
+/// and a subagent's (a subagent payload with no rollout path is keyed to its
+/// `session_id`, the parent's). The main thread's PostToolUse for the same
+/// tool ends only the main thread's wait; the subagent's own ends its own.
+#[test]
+fn recombined_a_tool_result_ends_only_a_wait_of_the_same_agent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("reports");
+    let (_, main_ask) = on_parent("approval-approved.jsonl", 6, 1);
+    let (_, main_done) = on_parent("approval-approved.jsonl", 7, 3);
+    let mut sub = captured("subagent-denied-then-approved.jsonl", &[14, 48]);
+    for payload in &mut sub {
+        payload.as_object_mut().unwrap().remove("transcript_path");
+    }
+    let parent_waits = |now| {
+        ReportSnapshot::load(&dir, now)
+            .for_session(SessionProvider::Codex, CAPTURED_PARENT)
+            .unwrap()
+            .waits
+            .clone()
+    };
+    // The subagent asks first, so its wait is the first with that tool name.
+    codex(&dir, sub[0].clone(), T0 + 1);
+    codex(&dir, main_ask, T0 + 2);
+    assert_eq!(parent_waits(T0 + 2).len(), 2);
+    codex(&dir, main_done, T0 + 3);
+    let left = parent_waits(T0 + 3);
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].agent_id.as_deref(), Some(CAPTURED_CHILD));
+    codex(&dir, sub[1].clone(), T0 + 4);
+    assert!(parent_waits(T0 + 4).is_empty());
+}
+
+/// Recombined from captured lines: the main thread and the subagent both
+/// wait on Bash (approval-approved.jsonl line 6 moved onto the parent);
+/// the main thread's PostToolUse (line 7) ends only the main thread's wait.
+#[test]
+fn recombined_a_main_thread_tool_result_ends_only_its_own_wait() {
+    let mut payloads = subagent_waiting();
+    payloads.push(on_parent("approval-approved.jsonl", 6, 15));
+    payloads.push(on_parent("approval-approved.jsonl", 7, 16));
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("reports");
+    for (n, payload) in &payloads {
+        codex(&dir, payload.clone(), T0 + *n as i64);
+    }
+    let snapshot = ReportSnapshot::load(&dir, T0 + 16);
+    let threads = captured_threads();
+    let parent = codex_wait(&snapshot, &threads, CAPTURED_PARENT).unwrap();
+    assert_eq!(parent.agent_id.as_deref(), Some(CAPTURED_CHILD));
+    let parent_record = snapshot
+        .for_session(SessionProvider::Codex, CAPTURED_PARENT)
+        .unwrap();
+    assert!(parent_record.waits.is_empty());
+}
+
+/// Recombined from captured lines, for what Codex does to a waiting
+/// subagent when the parent gets a prompt, is interrupted, starts again or
+/// ends: not captured. Rule: each ends the subagent's wait on both rows (a
+/// wait the user can no longer see is never shown); Stop does not (the
+/// captured parent's Stop came before the subagent's approval). A real
+/// prompt hidden this way falls back to install-free detection on the
+/// subagent's row (the 35 s escalation guess).
+#[test]
+fn recombined_the_parents_prompt_interrupt_start_or_end_ends_a_subagents_wait() {
+    let enders = [
+        (
+            "UserPromptSubmit",
+            on_parent("approval-approved.jsonl", 2, 15),
+        ),
+        ("Interrupt", on_parent("approval-denied.jsonl", 7, 15)),
+        ("SessionStart", on_parent("approval-approved.jsonl", 1, 15)),
+        ("SessionEnd", on_parent("approval-approved.jsonl", 11, 15)),
+    ];
+    for (name, ender) in enders {
+        assert_eq!(ender.1["hook_event_name"], name);
+        let mut payloads = subagent_waiting();
+        payloads.push(ender);
+        assert_eq!(rows_after(&payloads), (false, false), "{name}");
+    }
+    // Stop (captured parent line 46) leaves it on both rows.
+    let mut payloads = subagent_waiting();
+    payloads.push((
+        46,
+        captured("subagent-denied-then-approved.jsonl", &[46]).remove(0),
+    ));
+    assert_eq!(rows_after(&payloads), (true, true));
+    // A subagent prompt that comes after the parent's interrupt shows again.
+    let mut payloads = subagent_waiting();
+    payloads.push(on_parent("approval-denied.jsonl", 7, 15));
+    payloads.push((
+        30,
+        captured("subagent-denied-then-approved.jsonl", &[30]).remove(0),
+    ));
+    assert_eq!(rows_after(&payloads), (true, true));
+}
+
+/// A subagent's wait shows for at most [`SUBAGENT_WAIT_MAX_MS`] from when it
+/// began, whatever else the parent does meanwhile (a denial inside a
+/// subagent sends no event). Captured lines 1-14, then the parent keeps
+/// working (its line 16, PreModelRequest, much later).
+#[test]
+fn a_subagents_wait_has_a_bounded_life() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("reports");
+    for (n, payload) in subagent_waiting() {
+        codex(&dir, payload, T0 + n as i64);
+    }
+    let threads = captured_threads();
+    let since = T0 + 14;
+    let parent_line = captured("subagent-denied-then-approved.jsonl", &[16]).remove(0);
+    codex(&dir, parent_line.clone(), since + SUBAGENT_WAIT_MAX_MS);
+    assert!(row_waits(
+        &dir,
+        since + SUBAGENT_WAIT_MAX_MS,
+        &threads,
+        CAPTURED_PARENT
+    ));
+    assert!(row_waits(
+        &dir,
+        since + SUBAGENT_WAIT_MAX_MS,
+        &threads,
+        CAPTURED_CHILD
+    ));
+    codex(&dir, parent_line, since + SUBAGENT_WAIT_MAX_MS + 1);
+    for row in [CAPTURED_PARENT, CAPTURED_CHILD] {
+        assert!(!row_waits(
+            &dir,
+            since + SUBAGENT_WAIT_MAX_MS + 1,
+            &threads,
+            row
+        ));
+    }
+}
+
+/// The parent's row while a subagent waits, from the captured lines 1-46:
+/// the parent's own turn has ended (Stop, line 46, before the approval),
+/// and it still shows the subagent's wait while the subagent's thread is
+/// listed and mid-turn. The listing and turn-end values below are set by
+/// the test, not captured: the wait is dropped on both rows when the
+/// subagent's thread is no longer listed, or when the subagent's own turn
+/// ended after the wait began (if Codex records that after a silent denial:
+/// not captured).
 #[test]
 fn the_parent_shows_a_subagent_wait_after_its_own_turn_ended() {
     let tmp = tempfile::tempdir().unwrap();
@@ -247,44 +494,26 @@ fn the_parent_shows_a_subagent_wait_after_its_own_turn_ended() {
     }
     let now = T0 + 60_000;
     let snapshot = ReportSnapshot::load(&dir, now);
-    let parent = snapshot
-        .for_session(SessionProvider::Codex, CAPTURED_PARENT)
-        .unwrap();
-    let wait_since = parent.open_waits()[0].since_ms;
-    let parent_turn_ended = Some(now);
-    let status = |child: Option<Option<i64>>| {
-        overlay_with_agents(
-            SessionStatus::WaitingForInput,
-            None,
-            Some(parent),
-            parent_turn_ended,
-            None,
-            |agent| {
-                assert!(agent.eq_ignore_ascii_case(CAPTURED_CHILD));
-                child
-            },
-        )
-        .0
-    };
-    assert_eq!(status(Some(None)), SessionStatus::NeedsAttention);
-    assert_eq!(status(None), SessionStatus::WaitingForInput);
+    let mut threads = captured_threads();
+    threads.get_mut(CAPTURED_PARENT).unwrap().turn_ended_at_ms = Some(now);
+    let wait = codex_wait(&snapshot, &threads, CAPTURED_PARENT).unwrap();
     assert_eq!(
-        status(Some(Some(wait_since + TURN_END_GRACE_MS + 1))),
-        SessionStatus::WaitingForInput
+        overlay_wait(SessionStatus::WaitingForInput, None, None, Some(wait), None).0,
+        SessionStatus::NeedsAttention
     );
-    // The plain overlay (no agent lookup) would have hidden it behind the
-    // parent's turn end: the case the captured Stop-before-approval shows.
-    assert_eq!(
-        overlay(
-            SessionStatus::WaitingForInput,
-            None,
-            Some(parent),
-            parent_turn_ended,
-            None
-        )
-        .0,
-        SessionStatus::WaitingForInput
-    );
+    let since = wait.since_ms;
+
+    let mut child_ended = threads.clone();
+    child_ended
+        .get_mut(CAPTURED_CHILD)
+        .unwrap()
+        .turn_ended_at_ms = Some(since + TURN_END_GRACE_MS + 1);
+    let mut child_gone = threads.clone();
+    child_gone.remove(CAPTURED_CHILD);
+    for threads in [&child_ended, &child_gone] {
+        assert!(codex_wait(&snapshot, threads, CAPTURED_PARENT).is_none());
+        assert!(codex_wait(&snapshot, threads, CAPTURED_CHILD).is_none());
+    }
 }
 
 /// A report never makes a card: the captured approval case, fed for a
@@ -358,6 +587,9 @@ fn a_session_start_clears_waits() {
     assert!(load_one(&dir, T0 + 1).waits.is_empty());
 }
 
+/// Interrupt, Stop and a prompt end a main-thread wait; only Interrupt and
+/// a prompt (not Stop) also end the subagents' waits
+/// (`recombined_the_parents_prompt_interrupt_start_or_end_ends_a_subagents_wait`).
 #[test]
 fn interrupt_and_prompt_end_waits() {
     for ender in ["Interrupt", "Stop", "UserPromptSubmit"] {
@@ -970,6 +1202,7 @@ fn reported_sessions_alert_only_for_waiting_from_the_waits_start() {
         updated_ms: updated,
         progress_ms: None,
         waits,
+        subagent_waits_cleared_ms: None,
         project_path: Some("/work/demo".into()),
     };
     let wait = ReportWait {

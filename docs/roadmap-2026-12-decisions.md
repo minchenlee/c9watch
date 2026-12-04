@@ -1204,38 +1204,94 @@ What the captures showed, against what c9watch assumed:
   line 46, the subagent's approval at about line 47, its `PostToolUse` at
   48, `SubagentStop` at 52.
 
-What changed in the adapter (`session/report.rs`, `enrichment.rs`):
+What changed in the adapter (`session/report.rs`, `enrichment.rs`). The
+first version (d647204) copied a subagent's waits onto the parent's
+record; an independent review found that a main-thread `PostToolUse`
+ended the copy, that the parent's prompt, interrupt or start cleared the
+copy but not the subagent's record (the rows disagreed), that the copy
+never aged out while the parent kept working, that a failed second write
+could leave a wait on one side, and that one prompt notified twice. The
+rules below are the second version.
 
 1. **Round-3 rule removed.** "Any `PreModelRequest` ends every wait with no
    agent id" rested on the false premise. Its cost was real: a subagent's
    model request would end a real main-thread wait (test
-   `a_main_thread_wait_survives_a_subagents_model_request`, composed from
+   `a_main_thread_wait_survives_a_subagents_model_request`, recombined from
    captured lines, fails under the old rule). Now a `PreModelRequest`
    ends only the waits of the same agent (none = main thread). That is
-   still how a subagent's silent denial ends (captured lines 14 → 24).
-2. **`Stop` ends only main-thread waits**; a subagent's wait stays (line
-   46 comes before the approval). Before, `Stop` cleared every wait.
-3. **`Interrupt` ends every wait** (main-thread denial, line 7), as before;
-   it is now its own event, separate from `Stop`. Not captured: an
-   `Interrupt` while a subagent waits (it clears that wait too).
-4. **`SubagentStop` ends that subagent's waits** (it only marked the
-   session busy before).
-5. **A subagent's wait is shown on the parent too.** Its events key to the
-   subagent's thread, and the app nests a Codex subagent under its
-   parent's card, so a wait only on the child would not be seen on the
-   board. `report` also writes the subagent's `PermissionRequest`,
-   `PostToolUse` and `PreModelRequest` (and `SubagentStop`, from the other
-   side) to the parent's record, changing only that agent's waits.
-6. **The parent's turn end does not hide a subagent's wait.** The overlay
-   dropped a wait when the session's turn ended after it began; for a wait
-   of another agent it now uses that agent's thread
-   (`overlay_with_agents`): the wait counts while the subagent's thread is
-   listed and its own turn has not ended since the wait began; it is
-   dropped when the thread is no longer listed. Test
-   `the_parent_shows_a_subagent_wait_after_its_own_turn_ended`. Whether
-   Codex records a turn end in the subagent's rollout after a silent
-   denial is not captured (still an assumption; it would only end the wait
-   sooner).
+   how a subagent's silent denial ends (captured lines 14 → 24).
+2. **`PostToolUse` ends a wait of the same agent only** (none matches only
+   none), for the same tool name. Before, it took the first wait with that
+   tool name, whoever's it was. Tests (recombined):
+   `recombined_a_tool_result_ends_only_a_wait_of_the_same_agent` (one
+   record holding both waits),
+   `recombined_a_main_thread_tool_result_leaves_a_subagents_wait`,
+   `recombined_a_main_thread_tool_result_ends_only_its_own_wait`,
+   `recombined_a_subagents_tool_result_ends_its_wait_on_both_rows`.
+3. **One record per event.** A subagent's events key to its own thread's
+   record (their `transcript_path` is the subagent's rollout), and nothing
+   is copied to the parent's record. `SubagentStop`, keyed to the parent,
+   writes only the subagent's record (named by `agent_transcript_path`). So
+   no failed second write can leave a wait on one side (test
+   `a_subagents_wait_is_written_to_its_own_record_only`).
+4. **Every row reads the same records** (`report::codex_wait`). A Codex
+   thread's row shows its own wait or a wait of one of its subagents at any
+   depth (the detection pass's `parent_thread_id`): Codex shows a
+   subagent's prompt in the parent's TUI, and the app nests the subagent in
+   the parent's card. A parent and its subagent therefore always agree.
+5. **How a wait ends**, every way, on both rows:
+   - main thread: its `PostToolUse` (same tool) or `PreModelRequest`, its
+     `Stop`, `Interrupt` (captured: the only event of a main-thread
+     denial), a prompt, a start, the session's end; its turn ending in the
+     rollout more than 2 s after the wait began;
+   - subagent: its own `PostToolUse` (same tool) or `PreModelRequest`
+     (captured, lines 47 and 24), its `SubagentStop` (recombined: not
+     captured while a wait was open); its thread no longer listed, or its
+     own turn ending in its rollout after the wait began (not captured);
+     **the parent's (or any ancestor's) prompt, `Interrupt`, start or end**
+     (not captured; see 6); after **1 hour** (see 7);
+   - not: the parent's `Stop` (captured: line 46 comes before the
+     subagent's approval), the parent's own model requests or tool results.
+6. **The parent's prompt, interrupt, start or end end its subagents'
+   waits** (`subagent_waits_cleared_ms` on the parent's record; a
+   subagent's wait begun until then no longer counts on either row). What
+   Codex does to a waiting subagent then is not captured. This rule cannot
+   leave a false "waiting" on either row; it can hide a prompt that is in
+   fact still up, until the subagent asks again (a new `PermissionRequest`
+   shows at once) or, for an escalated command, the install-free 35 s guess
+   on the subagent's row shows it. Keeping the wait instead could leave a
+   false "waiting" for up to an hour. Test:
+   `recombined_the_parents_prompt_interrupt_start_or_end_ends_a_subagents_wait`
+   (also checks that `Stop` does not, so treating `Interrupt` as `Stop`
+   fails it).
+7. **A subagent's wait shows for at most 1 hour from when it began**
+   (`SUBAGENT_WAIT_MAX_MS`), counted from the wait itself, not from the
+   last report: a subagent denied that never continues sends nothing more,
+   and its thread can stay listed. **Open for the owner** (the number).
+   Test: `a_subagents_wait_has_a_bounded_life`. A main-thread wait keeps
+   the existing 24 h limit of a Codex report.
+8. **One notification, one attention item, one `waiting` alert per
+   prompt.** Both rows show a subagent's wait; the parent is the one that
+   counts. A Codex subagent row showing `NeedsAttention` whose parent is
+   listed and also shows `NeedsAttention` does not notify
+   (`notification_transitions`), is not counted (`attentionCount`,
+   `attentionInbox` in `src/lib/data/stores/sessions.ts`) and gets no
+   `waiting` alert (`AlertInput::attention_shown_by_parent`). With no
+   parent listed, or a parent not showing it, the subagent's row keeps all
+   three (never none). Known edge: when the parent already shows
+   `NeedsAttention` for its own prompt, a subagent prompt that comes while
+   it does gives no second notification. Tests:
+   `transitions::tests::a_subagents_wait_notifies_once_on_its_parent`,
+   `…_notifies_on_its_own_row_when_the_parent_does_not_show_it`,
+   `alerts::tests::a_subagents_wait_alerts_once_on_its_parent`,
+   `hook_replay::a_captured_subagent_prompt_notifies_counts_and_alerts_once`
+   (the captured file through the whole pipeline: notifications at lines 14
+   and 30, on the parent only), and in `scripts/test-attention-return.mjs`
+   (now in the CI node line) the inbox and count cases.
+9. **The parent's turn end does not hide a subagent's wait** (captured:
+   Stop before the approval). Test
+   `the_parent_shows_a_subagent_wait_after_its_own_turn_ended` (captured
+   lines 1-46; the listing and turn-end values are set by the test).
 
 Replay (`session/hook_replay.rs`,
 `hook_event_files_replay_to_the_expected_status`, and through the real
@@ -1244,25 +1300,33 @@ captured files, with `captured-2026-12-04/manifest.json` (`"origin":
 "captured"`, `harnessVersion` `0.174.0`). Expected statuses come from the
 timelines in the notes, not from what the adapter printed. The replay
 fixture is a mid-turn rollout, so after `Stop`, `Interrupt` or `SessionEnd`
-only "not waiting for approval" is asserted. Lines not asserted (each
-listed in the manifest's `notAsserted` with its reason; the test fails if
-an unasserted line is not listed):
+only "not waiting for approval" is asserted.
 
-- `subagent-denied-then-approved.jsonl` lines 15-23, parent and subagent:
-  the first request had been denied before line 15 (34819 ms), but no event
-  says so; c9watch shows `NeedsAttention` until line 24 (40678 ms), about
-  13-23 s late. A known limit.
-- the same file, lines 1-7 for the subagent: it did not exist yet.
+- **Known mismatch** (manifest `knownMismatch`, checked by the replay:
+  c9watch must still show `NeedsAttention` there, so the entry fails when
+  it goes stale either way): `subagent-denied-then-approved.jsonl` lines
+  15-23, parent and subagent. The notes settle them: the request was
+  denied with Esc about 10 s after the prompt, so nothing waited
+  (`notWaitingForApproval`). No event marks that denial; c9watch shows
+  `NeedsAttention` until line 24 (40678 ms), about 13-23 s late.
+- **Not asserted** (manifest `notAsserted`): the same file, lines 1-7 for
+  the subagent (it did not exist yet).
+- **Design, not notes:** the parent row's `NeedsAttention` at lines 14 and
+  30-46 follows c9watch's choice to show a subagent's wait on the parent
+  (manifest `designChoice`).
 
 Cases covered by real data: approved (`approval-approved`), denied on the
 main thread (`approval-denied`), `apply_patch` (`apply-patch-approval`),
 tools with no approval (`tools-without-approval`), subagent denied then
 approved, with the parent's `Stop` before the approval
-(`subagent-denied-then-approved`). Unit tests built from captured lines:
-`a_captured_subagent_wait_ends_only_at_its_own_model_request`,
-`a_subagents_stop_ends_its_waits_everywhere`,
-`a_main_thread_wait_survives_a_subagents_model_request`. Not captured: an
-interrupt with no prompt open, a subagent run with no approval.
+(`subagent-denied-then-approved`). Rules tested only on recombined captured
+lines (named `recombined_…`): `SubagentStop` ending a wait, a subagent's
+`PostToolUse` alone, a main-thread tool run while a subagent waits, the
+parent's prompt / interrupt / start / end while a subagent waits. The
+overlay's turn-end and listing rules use captured lines with set values.
+`docs/hook-capture-guide.md` lists the captures that would test these
+directly. Not captured either: an interrupt with no prompt open, a subagent
+run with no approval.
 
 The synthetic Codex cases (`synthetic-from-docs/codex/`) were removed: the
 captures cover the same four scenarios. The Cursor case stays there,
@@ -1313,10 +1377,14 @@ None of that exists.
 
 ### Still unmet
 
-- The second harness (Grok Build): no capture, no adapter, no hook row, no
-  replay, no check. M10 stays ⏸ for this alone.
-- Baselines for the two new visual tests (macOS workflow).
-- The Swift widget change is not compiled here (macOS CI).
+The roadmap's M10 line carries the same list after its ⏸.
+
+- The second harness (Grok Build): not captured (not installed on the
+  capture machine), so no adapter, hook row, replay or check. This is what
+  keeps M10 ⏸.
+- Not blocking the ⏸, but not done: baselines for the two new visual
+  tests (macOS workflow); the Swift widget change is not compiled here
+  (macOS CI); the new on-screen strings await the owner's approval.
 
 ### Open for the owner
 
@@ -1327,6 +1395,9 @@ None of that exists.
 - A subagent's silent denial shows as waiting for about 13-23 s in the
   capture (until its next model request). Accept, or capture more to find
   another end signal?
+- The 1-hour limit on a subagent's wait (item 7 above), and the rule that
+  the parent's prompt, interrupt, start or end ends its subagents' waits
+  (item 6; not captured).
 - Memory sessions: capture once with memories enabled (hooks on) if a
   filter is wanted; see above.
 - Optional: an app button for the Codex installer (needs new on-screen

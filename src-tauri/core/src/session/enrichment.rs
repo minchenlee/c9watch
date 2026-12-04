@@ -455,15 +455,27 @@ pub fn enrich_detected_sessions_with_reports(
     };
     let mut sessions = Vec::new();
     let now_ms = Utc::now().timestamp_millis();
-    // Live Codex threads and when their turn ended: a parent shows a
-    // subagent's reported wait only while that subagent's thread is live
-    // and its turn has not ended since.
-    let codex_turn_ends: HashMap<String, Option<i64>> = detected_sessions
+    // The listed Codex threads, their parents and when their turn ended: a
+    // thread shows its own reported wait and its subagents'
+    // (`report::codex_wait`).
+    let codex_threads: HashMap<String, crate::session::report::CodexThread> = detected_sessions
         .iter()
         .filter_map(|d| {
             let summary = d.codex_summary.as_ref()?;
             let id = d.identity()?.session_id.to_ascii_lowercase();
-            Some((id, codex_turn_ended_at_ms(summary)))
+            let parent = d
+                .parent_thread_id
+                .as_deref()
+                .or(summary.parent_thread_id.as_deref())
+                .map(str::to_ascii_lowercase)
+                .filter(|parent| *parent != id);
+            Some((
+                id,
+                crate::session::report::CodexThread {
+                    parent,
+                    turn_ended_at_ms: codex_turn_ended_at_ms(summary),
+                },
+            ))
         })
         .collect();
 
@@ -479,7 +491,7 @@ pub fn enrich_detected_sessions_with_reports(
                 summary,
                 now_ms,
                 reports.for_session(SessionProvider::Codex, session_id),
-                &codex_turn_ends,
+                crate::session::report::codex_wait(reports, &codex_threads, session_id),
             );
             sessions.push(Session {
                 session_name: default_session_name(&detected, &custom_names, session_id),
@@ -1105,7 +1117,7 @@ fn codex_status_reported(
     summary: &crate::session::codex::CodexRolloutSummary,
     now_ms: i64,
     report: Option<&crate::session::report::ReportRecord>,
-    live_turn_ends: &HashMap<String, Option<i64>>,
+    wait: Option<&crate::session::report::ReportWait>,
 ) -> (SessionStatus, Option<String>) {
     let pending = summary.pending_tool_name(now_ms).map(str::to_string);
     let heuristic_since_ms = summary
@@ -1115,13 +1127,12 @@ fn codex_status_reported(
             pending.is_some() && action.kind == crate::session::codex::CodexPendingKind::Escalation
         })
         .and_then(|action| action.since_ms);
-    crate::session::report::overlay_with_agents(
+    crate::session::report::overlay_wait(
         codex_status(summary, now_ms),
         pending,
         report,
-        codex_turn_ended_at_ms(summary),
+        wait,
         heuristic_since_ms,
-        |agent| live_turn_ends.get(&agent.to_ascii_lowercase()).copied(),
     )
 }
 

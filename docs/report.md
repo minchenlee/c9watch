@@ -106,29 +106,45 @@ What each event does:
 | Event | Effect |
 |---|---|
 | `PermissionRequest` | the session waits for you (`NeedsAttention`, with the tool name) |
-| `PostToolUse` | ends a wait of the same agent for the same tool name |
+| `PostToolUse` | ends a wait of the same agent (none = the main thread) for the same tool name |
 | `PreModelRequest` | ends the waits of the same agent (none = the main thread): the model got its tool results, approved or denied |
 | `Stop` | ends the main thread's waits; a subagent's wait stays |
-| `Interrupt` | ends every wait (Codex sends only this when you deny from the main thread's prompt) |
+| `Interrupt` | ends every wait, the subagents' too (Codex sends only this when you deny from the main thread's prompt) |
 | `SubagentStop` | ends that subagent's waits |
-| `UserPromptSubmit` | ends every wait |
-| `SessionStart`, `SessionEnd` | start (ends any wait) and end; whether the session is listed is still decided from its files and process |
+| `UserPromptSubmit` | ends every wait, the subagents' too |
+| `SessionStart`, `SessionEnd` | start and end; each ends every wait, the subagents' too; whether the session is listed is still decided from its files and process |
 
 These rules come from real events captured from Codex CLI 0.174.0
 (`src-tauri/core/tests/fixtures/hook-events/captured-2026-12-04/`), which
-the tests replay.
+the tests replay. Some were not captured and are marked so below.
 
-**Subagents.** A subagent's events carry its `agent_id`, and name the
-subagent's own rollout, so they apply to the subagent's thread. The app
-shows a Codex subagent inside its parent's card, so c9watch also shows the
-subagent's approval wait on the parent. The parent keeps showing it after
-the parent's own turn ends (Codex can end the parent's turn while a
-subagent still waits), until that subagent's wait ends, its thread stops,
-or its own turn ends.
+**Subagents.** A subagent's events carry its `agent_id` and name the
+subagent's own rollout, so `report` writes them to the subagent's thread
+only. The app shows a Codex subagent inside its parent's card, so the
+parent's row also shows the subagent's approval wait; both rows read the
+same record, so they always agree. You get one notification, one attention
+item and one `waiting` alert for it, on the parent; the subagent's row
+gets them only when its parent is not listed or does not show the wait.
+
+A subagent's wait ends, on both rows, when:
+
+- that subagent's tool returns (`PostToolUse`, same tool) or it makes its
+  next model request (`PreModelRequest`; captured);
+- it stops (`SubagentStop`; not captured while a wait was open);
+- its thread is no longer listed, or its own turn ends in its rollout
+  after the wait began (not captured);
+- the parent gets a prompt, is interrupted, starts again or ends (not
+  captured: what Codex does to a waiting subagent then is unknown, so
+  c9watch ends the wait rather than risk showing a prompt that is gone);
+- 1 hour has passed since the wait began (a subagent that was denied and
+  never continues sends nothing more).
+
+The parent's `Stop` does not end it: Codex can end the parent's turn while
+a subagent still waits (captured).
 
 Known limit: when you deny a subagent's request, Codex sends no event. The
 wait ends at that subagent's next model request; in the capture that came
-about 13-23 s after the denial, so the session showed `NeedsAttention` that
+about 13-23 s after the denial, so both rows showed `NeedsAttention` that
 much longer.
 
 **Background sessions.** Codex can start sessions by itself (for example to

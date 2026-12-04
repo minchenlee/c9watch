@@ -403,15 +403,39 @@ fn captured_codex_hook_files_run_end_to_end() {
                 sessions.push((id.to_ascii_lowercase(), list.as_array().unwrap().clone()));
             }
         }
+        let mismatch = |id: &str, line: usize| {
+            case["knownMismatch"].as_array().and_then(|list| {
+                list.iter().find_map(|m| {
+                    let (a, b) = m["lines"].as_str().unwrap().split_once('-').unwrap();
+                    let range = a.parse::<usize>().unwrap()..=b.parse::<usize>().unwrap();
+                    (m["session"].as_str().unwrap().eq_ignore_ascii_case(id)
+                        && range.contains(&line))
+                    .then(|| m["adapterShows"].as_str().unwrap().to_string())
+                })
+            })
+        };
         let env = Env::new();
         let mut asserted = 0;
         for (i, line) in lines.iter().enumerate() {
             silent_success(&env.run_stdin(&["report", "--from", "codex"], line.as_bytes()));
-            for (id, list) in &sessions {
+            // What `report` wrote. A subagent's wait is on its own record
+            // only; the parent's row shows it as well when the records are
+            // read (`report::codex_wait`, tested with a detection pass in
+            // `hook_replay`), so the parent counts its subagents' files.
+            let own: Vec<bool> = sessions
+                .iter()
+                .map(|(id, _)| env.open_waits(&format!("codex.{id}.")))
+                .collect();
+            for (k, (id, list)) in sessions.iter().enumerate() {
                 let Some(want) = list[i].as_str() else {
                     continue;
                 };
-                let waits = env.open_waits(&format!("codex.{id}."));
+                let waits = if k == 0 {
+                    own.iter().any(|w| *w)
+                } else {
+                    own[k]
+                };
+                let want = mismatch(id, i + 1).unwrap_or_else(|| want.to_string());
                 assert_eq!(
                     waits,
                     want == "NeedsAttention",

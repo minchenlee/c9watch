@@ -37,6 +37,7 @@ use super::source::{
 };
 use super::SessionStatus;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// Version of the state file. A file with another version is ignored.
@@ -49,6 +50,11 @@ pub const ADAPTER_TTL_MS: i64 = 24 * 60 * 60 * 1000;
 pub const UNREGISTERED_TTL_MS: i64 = 60 * 60 * 1000;
 /// A wait ends when the transcript's turn ended this long after it began.
 pub const TURN_END_GRACE_MS: i64 = 2_000;
+/// How long a subagent's approval wait can show, from when it began. A
+/// denial inside a Codex subagent sends no event (captured, Codex 0.174.0):
+/// a subagent that is denied and never continues would otherwise show
+/// waiting for as long as its thread is live.
+pub const SUBAGENT_WAIT_MAX_MS: i64 = 60 * 60 * 1000;
 /// State files untouched this long are removed on the next write or read.
 const STALE_FILE_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 /// A report dated more than this after now is not used, and its file is
@@ -132,6 +138,11 @@ pub struct ReportRecord {
     pub progress_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub waits: Vec<ReportWait>,
+    /// When a start, a prompt, an interrupt or the end of this session last
+    /// ended its waits. Its subagents' waits begun until then end too
+    /// (read with the subagents' own records, [`codex_wait`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_waits_cleared_ms: Option<i64>,
     /// Only for a source without an adapter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_path: Option<String>,
@@ -148,6 +159,7 @@ impl ReportRecord {
             updated_ms: now_ms,
             progress_ms: None,
             waits: Vec::new(),
+            subagent_waits_cleared_ms: None,
             project_path: None,
         }
     }
@@ -245,9 +257,13 @@ pub fn apply(
     };
     match event {
         // A new or resumed session has nothing waiting yet.
-        Event::Start => record.waits.clear(),
+        Event::Start => {
+            record.waits.clear();
+            record.subagent_waits_cleared_ms = Some(now_ms);
+        }
         Event::Prompt => {
             record.waits.clear();
+            record.subagent_waits_cleared_ms = Some(now_ms);
             record.progress_ms = Some(now_ms);
             record.set_state(BaseState::Working, now_ms);
         }
@@ -266,15 +282,14 @@ pub fn apply(
         }
         Event::ToolDone {
             tool_name,
-            agent_id: _,
+            agent_id,
         } => {
-            // Tool names only: Codex's PermissionRequest carries no call id
-            // (`tool_use_id` is on PreToolUse and PostToolUse only).
-            if let Some(i) = record
-                .waits
-                .iter()
-                .position(|w| w.tool_name.is_none() || w.tool_name == *tool_name)
-            {
+            // The first wait of the same agent (none = the main thread) for
+            // the same tool name: Codex's PermissionRequest carries no call
+            // id (`tool_use_id` is on PreToolUse and PostToolUse only).
+            if let Some(i) = record.waits.iter().position(|w| {
+                w.agent_id == *agent_id && (w.tool_name.is_none() || w.tool_name == *tool_name)
+            }) {
                 record.waits.remove(i);
             }
             record.progress_ms = Some(now_ms);
@@ -304,11 +319,13 @@ pub fn apply(
         }
         Event::Interrupted => {
             record.waits.clear();
+            record.subagent_waits_cleared_ms = Some(now_ms);
             record.progress_ms = Some(now_ms);
             record.set_state(BaseState::Idle, now_ms);
         }
         Event::End => {
             record.waits.clear();
+            record.subagent_waits_cleared_ms = Some(now_ms);
             record.set_state(BaseState::Ended, now_ms);
         }
         Event::Ignore => unreachable!(),
@@ -509,107 +526,58 @@ fn ingest_limited(
         return Ok(());
     }
     let session_id = harness_session_id(harness, &payload).ok_or("no session id")?;
-    let ctx = Ctx {
-        source: harness.source().to_string(),
-        session_id: session_id.clone(),
-        project_path: None,
-    };
-    update(dir, &ctx, |current| apply(current, &event, &ctx, now_ms))?;
-    // A Codex subagent's events name its own rollout, so they key to the
-    // subagent's thread; their `session_id` is the parent's (captured, Codex
-    // 0.174.0). The parent shows the subagent's approval wait too: Codex
-    // shows the prompt in the parent's TUI, and the app nests a subagent
-    // under its parent's card.
-    if let Some(parent) = mirror_target(harness, &payload, &event, &session_id) {
-        let ctx = Ctx {
-            source: harness.source().to_string(),
-            session_id: parent,
-            project_path: None,
-        };
-        update(dir, &ctx, |current| {
-            apply_agent_wait(current, &event, &ctx, now_ms)
-        })?;
-    }
-    Ok(())
-}
-
-/// The other session a Codex subagent's event also applies to: the parent
-/// (`session_id`) of an event keyed to the subagent's thread, or the
-/// subagent's thread (`agent_transcript_path`) of a `SubagentStop` keyed to
-/// the parent. Only events that change a subagent's waits.
-fn mirror_target(
-    harness: Harness,
-    payload: &HarnessPayload,
-    event: &Event,
-    keyed: &str,
-) -> Option<String> {
-    if harness != Harness::Codex || payload.agent_id.is_none() {
-        return None;
-    }
-    let other = match event {
-        Event::AskApproval { .. } | Event::ToolDone { .. } | Event::ModelRequest { .. } => {
-            payload.session_id.as_deref().and_then(clean_id)
-        }
-        Event::AgentDone { .. } => payload
+    // Every event writes one record, so no write can leave a wait on one
+    // side only. A Codex subagent's events name its own rollout, so they
+    // key to the subagent's thread (their `session_id` is the parent's;
+    // captured, Codex 0.174.0); the parent shows the subagent's waits when
+    // the records are read ([`codex_wait`]). `SubagentStop` is keyed to the
+    // parent and names the subagent's rollout: it ends that record's waits.
+    if let Event::AgentDone { .. } = event {
+        let Some(agent) = payload
             .agent_transcript_path
             .as_deref()
-            .and_then(rollout_thread_id),
-        _ => None,
-    }?
-    .to_ascii_lowercase();
-    (other != keyed).then_some(other)
+            .filter(|_| harness == Harness::Codex)
+            .and_then(rollout_thread_id)
+        else {
+            return Ok(());
+        };
+        let ctx = Ctx {
+            source: harness.source().to_string(),
+            session_id: agent.to_ascii_lowercase(),
+            project_path: None,
+        };
+        return update(dir, &ctx, |current| {
+            end_agent_waits(current, &event, now_ms)
+        });
+    }
+    let ctx = Ctx {
+        source: harness.source().to_string(),
+        session_id,
+        project_path: None,
+    };
+    update(dir, &ctx, |current| apply(current, &event, &ctx, now_ms))
 }
 
-/// A subagent's event on the other session's record ([`mirror_target`]):
-/// only that agent's waits change, never the state or progress of the
-/// session (a subagent's model request does not answer the parent's own
-/// tool call). An event that ends a wait writes nothing where there is none.
-fn apply_agent_wait(
+/// `SubagentStop` on the subagent's own record: its waits end; nothing
+/// else changes, and nothing is written where there is no such wait.
+fn end_agent_waits(
     record: Option<ReportRecord>,
     event: &Event,
-    ctx: &Ctx,
     now_ms: i64,
 ) -> Option<ReportRecord> {
-    let mut record = match record {
-        Some(r) if r.state != BaseState::Ended => r,
-        Some(_) => return None,
-        None if matches!(event, Event::AskApproval { .. }) => {
-            let mut r = ReportRecord::new(&ctx.source, &ctx.session_id, now_ms);
-            r.state = BaseState::Working;
-            r
-        }
-        None => return None,
+    let Event::AgentDone {
+        agent_id: Some(agent_id),
+    } = event
+    else {
+        return None;
     };
-    match event {
-        Event::AskApproval {
-            tool_name,
-            agent_id,
-        } => {
-            if record.waits.len() < MAX_WAITS {
-                record.waits.push(ReportWait {
-                    tool_name: tool_name.clone(),
-                    agent_id: agent_id.clone(),
-                    since_ms: now_ms,
-                });
-            }
-        }
-        Event::ToolDone {
-            tool_name,
-            agent_id,
-        } => {
-            let i = record.waits.iter().position(|w| {
-                w.agent_id == *agent_id && (w.tool_name.is_none() || w.tool_name == *tool_name)
-            })?;
-            record.waits.remove(i);
-        }
-        Event::ModelRequest { agent_id } | Event::AgentDone { agent_id } => {
-            let before = record.waits.len();
-            record.waits.retain(|w| w.agent_id != *agent_id);
-            if record.waits.len() == before {
-                return None;
-            }
-        }
-        _ => return None,
+    let mut record = record.filter(|r| r.state != BaseState::Ended)?;
+    let before = record.waits.len();
+    record
+        .waits
+        .retain(|w| w.agent_id.as_deref() != Some(agent_id.as_str()));
+    if record.waits.len() == before {
+        return None;
     }
     record.updated_ms = now_ms;
     Some(record)
@@ -921,6 +889,15 @@ impl ReportSnapshot {
         })
     }
 
+    /// The fresh Codex record of `session_id` (lower case), ended or not.
+    fn codex_record(&self, session_id: &str) -> Option<&ReportRecord> {
+        self.records.iter().find(|r| {
+            r.source == Harness::Codex.source()
+                && r.session_id == session_id
+                && self.fresh(r, ADAPTER_TTL_MS)
+        })
+    }
+
     /// Sessions of sources without an adapter: not ended, and reported
     /// within [`UNREGISTERED_TTL_MS`]. Sorted by key.
     pub fn unregistered_sessions(&self) -> Vec<Session> {
@@ -1077,57 +1054,116 @@ pub fn overlay(
     turn_ended_at_ms: Option<i64>,
     heuristic_since_ms: Option<i64>,
 ) -> (SessionStatus, Option<String>) {
-    overlay_with_agents(
-        base,
-        base_pending,
-        report,
-        turn_ended_at_ms,
-        heuristic_since_ms,
-        |_| Some(turn_ended_at_ms),
-    )
+    let wait = report.and_then(|report| {
+        report
+            .open_waits()
+            .iter()
+            .find(|wait| wait_outlives_turn_end(wait, turn_ended_at_ms))
+    });
+    overlay_wait(base, base_pending, report, wait, heuristic_since_ms)
 }
 
-/// [`overlay`] for a session whose record can hold waits of other agents
-/// (a Codex parent showing its subagents' waits). `agent_turn_end(id)`:
-/// `None` when the agent's own session (thread) is not live, so its wait is
-/// dropped; else when that thread's turn ended, if it did. A wait counts
-/// only while the turn it belongs to has not ended after it began; the
-/// parent's turn end does not end a subagent's wait.
-pub fn overlay_with_agents(
+/// [`overlay`] with the wait already chosen (for Codex, [`codex_wait`]):
+/// a wait shows at once; with none, the escalation guess yields to a report
+/// that saw the session move on after the call.
+pub fn overlay_wait(
     base: SessionStatus,
     base_pending: Option<String>,
     report: Option<&ReportRecord>,
-    turn_ended_at_ms: Option<i64>,
+    wait: Option<&ReportWait>,
     heuristic_since_ms: Option<i64>,
-    agent_turn_end: impl Fn(&str) -> Option<Option<i64>>,
 ) -> (SessionStatus, Option<String>) {
-    let Some(report) = report else {
-        return (base, base_pending);
-    };
-    let wait = report.open_waits().iter().find(|wait| {
-        let ended = match wait.agent_id.as_deref() {
-            Some(agent) if !agent.eq_ignore_ascii_case(&report.session_id) => {
-                match agent_turn_end(agent) {
-                    Some(ended) => ended,
-                    None => return false,
-                }
-            }
-            _ => turn_ended_at_ms,
-        };
-        ended.is_none_or(|ended| ended <= wait.since_ms + TURN_END_GRACE_MS)
-    });
     if let Some(wait) = wait {
         return (
             SessionStatus::NeedsAttention,
             wait.tool_name.clone().or(base_pending),
         );
     }
-    if let (Some(call), Some(progress)) = (heuristic_since_ms, report.progress_ms) {
+    let progress = report.and_then(|r| r.progress_ms);
+    if let (Some(call), Some(progress)) = (heuristic_since_ms, progress) {
         if progress > call {
             return (SessionStatus::Working, None);
         }
     }
     (base, base_pending)
+}
+
+/// A wait counts while the turn it belongs to has not ended after it began.
+fn wait_outlives_turn_end(wait: &ReportWait, turn_ended_at_ms: Option<i64>) -> bool {
+    turn_ended_at_ms.is_none_or(|ended| ended <= wait.since_ms + TURN_END_GRACE_MS)
+}
+
+/// A Codex thread as one detection pass lists it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CodexThread {
+    /// The thread that spawned it (lower case), for a subagent.
+    pub parent: Option<String>,
+    /// When its rollout shows its turn ended, if it did.
+    pub turn_ended_at_ms: Option<i64>,
+}
+
+/// The open wait the Codex thread `id` shows: its own, or one of its
+/// subagents' at any depth (the app shows a subagent inside its parent's
+/// card, and Codex shows a subagent's prompt in the parent's TUI). Every
+/// row reads the same records, so a parent and its subagent never disagree.
+///
+/// A thread's wait counts while:
+/// - the thread is listed in `threads` (a subagent no longer listed shows
+///   nothing, on its own row or its parent's);
+/// - its own turn has not ended after the wait began (a parent's turn end
+///   does not end a subagent's wait: captured, Codex can end the parent's
+///   turn while a subagent waits);
+/// - no ancestor started, got a prompt, was interrupted or ended since it
+///   began (`subagent_waits_cleared_ms`; not captured, see decisions M10);
+/// - for a subagent's wait, it began less than [`SUBAGENT_WAIT_MAX_MS`] ago.
+pub fn codex_wait<'a>(
+    reports: &'a ReportSnapshot,
+    threads: &HashMap<String, CodexThread>,
+    id: &str,
+) -> Option<&'a ReportWait> {
+    let id = id.to_ascii_lowercase();
+    let ancestors = |thread: &str| -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        let mut cursor = thread.to_string();
+        while let Some(parent) = threads.get(&cursor).and_then(|t| t.parent.clone()) {
+            if parent == thread || out.contains(&parent) || out.len() >= 32 {
+                break;
+            }
+            out.push(parent.clone());
+            cursor = parent;
+        }
+        out
+    };
+    let mut candidates: Vec<&String> = threads
+        .keys()
+        .filter(|thread| **thread == id || ancestors(thread).contains(&id))
+        .collect();
+    candidates.sort();
+    candidates
+        .into_iter()
+        .filter_map(|thread| {
+            let record = reports.for_session(SessionProvider::Codex, thread)?;
+            let turn_ended = threads.get(thread).and_then(|t| t.turn_ended_at_ms);
+            let cleared = ancestors(thread)
+                .iter()
+                .filter_map(|a| reports.codex_record(a)?.subagent_waits_cleared_ms)
+                .max();
+            Some(record.open_waits().iter().filter(move |wait| {
+                // A record holds its own thread's waits only: none for the
+                // main thread, the subagent's id for a subagent.
+                let own = wait
+                    .agent_id
+                    .as_deref()
+                    .is_none_or(|agent| agent.eq_ignore_ascii_case(thread));
+                let fresh = wait.agent_id.is_none()
+                    || reports.now_ms.saturating_sub(wait.since_ms) <= SUBAGENT_WAIT_MAX_MS;
+                own && fresh
+                    && wait_outlives_turn_end(wait, turn_ended)
+                    && cleared.is_none_or(|cleared| cleared < wait.since_ms)
+            }))
+        })
+        .flatten()
+        .min_by_key(|wait| wait.since_ms)
 }
 
 /// Milliseconds of an RFC 3339 time.
