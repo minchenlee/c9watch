@@ -554,7 +554,7 @@ mod tests {
     fn the_corpus_reads_with_record_versions_only() {
         let tmp = tempfile::tempdir().unwrap();
         let report = super::report(&env(corpus_home(tmp.path())));
-        assert_eq!(report.providers.len(), 5);
+        assert_eq!(report.providers.len(), registry().providers.len());
         let claude = by_provider(&report, SessionProvider::ClaudeCode);
         assert_eq!(claude.state, HarnessState::Verified);
         assert_eq!(claude.installed_version.as_deref(), Some("2.1.329"));

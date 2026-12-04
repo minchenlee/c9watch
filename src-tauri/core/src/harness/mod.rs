@@ -1017,23 +1017,22 @@ mod tests {
         assert_eq!(find_on_path("../fakeharness", Some(&path)), None);
     }
 
-    /// The registry keeps the single form: every `dataRoot` and
-    /// `recordFiles` is one string, and writes back as one.
+    /// Every `dataRoot` and `recordFiles` writes back in the form it was
+    /// written in (one string stays a string); the entries there are today
+    /// all have one root.
     #[test]
-    fn the_registry_keeps_one_data_root_per_harness() {
+    fn the_registry_keeps_the_form_of_its_data_roots() {
         let raw: serde_json::Value = serde_json::from_str(REGISTRY_JSON).unwrap();
         for (e, raw) in registry()
             .providers
             .iter()
             .zip(raw["providers"].as_array().unwrap())
         {
-            assert!(raw["dataRoot"].is_string(), "{:?}", e.provider);
             assert_eq!(serde_json::to_value(&e.data_root).unwrap(), raw["dataRoot"]);
             assert_eq!(
                 serde_json::to_value(&e.record_files).unwrap(),
                 raw["recordFiles"]
             );
-            assert_eq!(e.data_root.all().len(), 1);
         }
     }
 

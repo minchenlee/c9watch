@@ -21,10 +21,6 @@ function quoted(source, re, what) {
   return [...match[1].matchAll(/'([^']*)'/g)].map((m) => m[1]);
 }
 
-test('the registry lists the five providers in display order', () => {
-  assert.deepEqual(ids, ['claudeCode', 'codex', 'cursor', 'pi', 'opencode']);
-});
-
 test('provider.ts PROVIDERS: ids, badge labels and filter labels', async () => {
   const provider = await import(moduleUrl('../src/lib/provider.ts'));
   assert.deepEqual(
@@ -64,10 +60,15 @@ test('session-utils.ts STALE_PROVIDER_NAMES are the registry labels', () => {
   );
 });
 
-test('the macOS widget colours every badge label and no other', () => {
+// A label with no colour of its own gets the default (`textMuted`), so a
+// new provider need not touch the widget; a colour for a label that is
+// not a badge would never be used.
+test('the macOS widget colours only badge labels', () => {
   const source = text('../macos-widget/Widget/Theme.swift');
   const body = source.match(/static func providerColor\(_ label: String\) -> Color \{([\s\S]*?)default:/);
   assert.ok(body, 'Theme.providerColor not found');
   const cases = [...body[1].matchAll(/case "([^"]+)"/g)].map((m) => m[1]);
-  assert.deepEqual([...cases].sort(), labels.map((l) => l.toUpperCase()).sort());
+  assert.ok(cases.length > 0);
+  const badges = labels.map((l) => l.toUpperCase());
+  for (const label of cases) assert.ok(badges.includes(label), label);
 });

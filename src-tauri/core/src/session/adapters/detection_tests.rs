@@ -115,14 +115,12 @@ fn a_failed_provider_is_an_unreadable_source() {
     }
     let (sessions, diagnostics) =
         detect_providers(ProviderFilter::ALL, &mut Failing(Recording::default())).unwrap();
-    assert_eq!(
-        providers(&sessions),
-        [
-            SessionProvider::ClaudeCode,
-            SessionProvider::Cursor,
-            SessionProvider::Pi
-        ]
-    );
+    // Every provider but the two that failed, in display order.
+    let answered: Vec<_> = SessionProvider::ALL
+        .into_iter()
+        .filter(|p| !matches!(p, SessionProvider::Codex | SessionProvider::Opencode))
+        .collect();
+    assert_eq!(providers(&sessions), answered);
     let unreadable: Vec<_> = diagnostics
         .unreadable_sources
         .iter()
