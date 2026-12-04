@@ -80,7 +80,8 @@ export function activitySummaryLabel(summary: ActivitySummary | null | undefined
 /**
  * `Waiting since {time}` when the record ends with the agent waiting for the
  * user (`summary.waitingSince`); on another day than `now`, the date comes
- * first, as the History list writes older days (`toLocaleDateString()`).
+ * first, as the History list writes older days, in `en-US` like the rest
+ * of the app's dates (`1/1/2026`).
  * `null` when the field is absent or does not parse. It describes the
  * record, not whether the session still runs.
  */
@@ -91,7 +92,7 @@ export function waitingSinceLabel(summary: ActivitySummary | null | undefined, n
 	const date = new Date(since);
 	const today = new Date(now);
 	const sameDay = date.getFullYear() === today.getFullYear() && date.getMonth() === today.getMonth() && date.getDate() === today.getDate();
-	return sameDay ? `Waiting since ${time}` : `Waiting since ${date.toLocaleDateString()} ${time}`;
+	return sameDay ? `Waiting since ${time}` : `Waiting since ${date.toLocaleDateString('en-US')} ${time}`;
 }
 
 /** Whether there is anything to show for this session: at least one event. */

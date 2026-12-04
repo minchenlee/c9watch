@@ -86,10 +86,17 @@
 		return sessionActivity.subscribe((value) => (activityState = value));
 	});
 	// Fast refreshes while the tool rows (which carry the facts) are shown,
-	// slow ones while only the summary panel is open, none otherwise.
+	// slow ones while only the summary panel is open (or, for a working
+	// session, until it has events and a panel), none otherwise.
 	$effect(() => {
 		setActivityRefresh(
-			activityRefreshFor({ narrow: narrow.current, showTools, panelOpen: activityShown && !activityCollapsed })
+			activityRefreshFor({
+				narrow: narrow.current,
+				showTools,
+				panelShown: activityShown,
+				panelCollapsed: activityCollapsed,
+				working: session.status === SessionStatus.Working
+			})
 		);
 		return () => setActivityRefresh('off');
 	});

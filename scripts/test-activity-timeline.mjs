@@ -84,11 +84,21 @@ test('"Waiting since" names the start of the open wait, with the date when it is
   assert.equal(utils.waitingSinceLabel(sample.summary, sameDay), `Waiting since ${utils.formatActivityClock(sample.summary.waitingSince)}`);
   assert.match(utils.waitingSinceLabel(sample.summary, sameDay), /^Waiting since 12:05\sAM$/u);
   // Another day: the date as the History list writes older days, then the time.
-  const date = new Date(sample.summary.waitingSince).toLocaleDateString();
+  const date = new Date(sample.summary.waitingSince).toLocaleDateString('en-US');
   for (const now of [Date.parse('2026-01-02T00:00:00Z'), Date.parse('2025-01-01T12:00:00Z'), Date.parse('2026-03-10T12:00:00Z')]) {
     const label = utils.waitingSinceLabel(sample.summary, now);
     assert.equal(label, `Waiting since ${date} ${utils.formatActivityClock(sample.summary.waitingSince)}`);
     assert.match(label, /^Waiting since 1\/1\/2026 12:05\sAM$/u);
+  }
+  // Always en-US, whatever the machine's locale.
+  const toLocaleDateString = Date.prototype.toLocaleDateString;
+  Date.prototype.toLocaleDateString = function (locale, options) {
+    return toLocaleDateString.call(this, locale ?? 'de-DE', options);
+  };
+  try {
+    assert.match(utils.waitingSinceLabel(sample.summary, Date.parse('2026-03-10T12:00:00Z')), /^Waiting since 1\/1\/2026 12:05\sAM$/u);
+  } finally {
+    Date.prototype.toLocaleDateString = toLocaleDateString;
   }
   // Without `now`, today's clock decides.
   assert.match(utils.waitingSinceLabel(sample.summary), /^Waiting since 1\/1\/2026 12:05\sAM$/u);
@@ -405,13 +415,22 @@ test('store: a read longer than the cap is still followed by the full pause', as
 
 test('store: the card asks for fast refreshes with tool rows, slow ones with only the panel open, else none', () => {
   const h = storeHarness();
-  const mode = (narrow, showTools, panelOpen) => h.exports.activityRefreshFor({ narrow, showTools, panelOpen });
-  assert.equal(mode(false, true, true), 'fast');
-  assert.equal(mode(false, true, false), 'fast');
-  assert.equal(mode(false, false, true), 'slow');
-  assert.equal(mode(false, false, false), 'off');
-  assert.equal(mode(true, true, true), 'off');
-  assert.equal(mode(true, false, true), 'off');
+  const mode = (view) => h.exports.activityRefreshFor({
+    narrow: false, showTools: false, panelShown: true, panelCollapsed: false, working: false, ...view
+  });
+  assert.equal(mode({ showTools: true }), 'fast');
+  assert.equal(mode({ showTools: true, panelCollapsed: true }), 'fast');
+  assert.equal(mode({ showTools: true, panelShown: false }), 'fast');
+  assert.equal(mode({}), 'slow');
+  assert.equal(mode({ working: true }), 'slow');
+  assert.equal(mode({ panelCollapsed: true }), 'off');
+  assert.equal(mode({ panelCollapsed: true, working: true }), 'off', 'a collapsed panel is the user\'s choice');
+  // No panel yet (no events): a working session waits for its first events.
+  assert.equal(mode({ panelShown: false, working: true }), 'slow');
+  assert.equal(mode({ panelShown: false, working: false }), 'off');
+  for (const view of [{ showTools: true }, {}, { panelShown: false, working: true }]) {
+    assert.equal(mode({ ...view, narrow: true }), 'off', JSON.stringify(view));
+  }
 });
 
 test('store: slow refreshes wait at least 30 s after the end of the last read', async () => {
