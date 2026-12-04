@@ -149,6 +149,9 @@ struct Cell {
     /// The cell passes, but the detection is a heuristic with these known
     /// errors.
     heuristic: Option<&'static str>,
+    /// The cell passes; a limit of the expected status the reader should
+    /// know about.
+    note: Option<&'static str>,
 }
 
 const fn cell(source: Source, scenario: Scenario, expect: Expect) -> Cell {
@@ -158,6 +161,7 @@ const fn cell(source: Source, scenario: Scenario, expect: Expect) -> Cell {
         expect,
         gap: None,
         heuristic: None,
+        note: None,
     }
 }
 
@@ -168,6 +172,7 @@ const fn gap(source: Source, scenario: Scenario, expect: Expect, why: &'static s
         expect,
         gap: Some(why),
         heuristic: None,
+        note: None,
     }
 }
 
@@ -183,6 +188,18 @@ const fn heuristic(
         expect,
         gap: None,
         heuristic: Some(errors),
+        note: None,
+    }
+}
+
+const fn noted(source: Source, scenario: Scenario, expect: Expect, note: &'static str) -> Cell {
+    Cell {
+        source,
+        scenario,
+        expect,
+        gap: None,
+        heuristic: None,
+        note: Some(note),
     }
 }
 
@@ -193,6 +210,7 @@ const fn not_applicable(source: Source, scenario: Scenario, why: &'static str) -
         expect: Expect::NotApplicable(why),
         gap: None,
         heuristic: None,
+        note: None,
     }
 }
 
@@ -215,6 +233,12 @@ keeps running (the shared `opencode serve` the TUI starts, or a TUI that outlive
 leaves its claim: Working until nothing was written to the session or its child sessions for 10 \
 minutes, then uncertain; (b) a turn that a new OpenCode resumes at start is hidden until its \
 first write";
+
+const OPENCODE_LONG_TURN_NOTE: &str = "OpenCode writes nothing while a tool runs or a \
+permission request waits. A turn in flight with no write to the session or its child sessions for \
+10 minutes (`STALE_CLAIM_MS`) shows as uncertain, not Working: a tool run or a permission wait \
+longer than that shows uncertain until OpenCode writes again (the shell tool's own timeout is 2 \
+minutes by default)";
 
 const CURSOR_HOOK_GAP: &str = "no documented Cursor hook event marks a wait for approval \
 (cursor.com/docs/hooks, read 2026-12-04). `beforeShellExecution` and `beforeMCPExecution` run \
@@ -291,7 +315,12 @@ user, assistant and toolResult messages (pi.rs:8-10). Only an extension can ask 
         "Pi 0.87.1 has no built-in subagents (none in its docs); every Pi session is a root \
 (pi.rs:317)",
     ),
-    cell(So::Opencode, Sc::Working, Listed(Working)),
+    noted(
+        So::Opencode,
+        Sc::Working,
+        Listed(Working),
+        OPENCODE_LONG_TURN_NOTE,
+    ),
     gap(
         So::Opencode,
         Sc::Waiting,
@@ -1017,10 +1046,11 @@ fn render_cell(cell: &Cell) -> String {
         Hidden => "hidden".to_string(),
         Expect::NotApplicable(_) => return "➖ n/a".to_string(),
     };
-    match (cell.gap, cell.heuristic) {
-        (Some(_), _) => format!("❌ gap (want {expect})"),
-        (None, Some(_)) => format!("⚠️ {expect} (heuristic)"),
-        (None, None) => format!("✅ {expect}"),
+    match (cell.gap, cell.heuristic, cell.note) {
+        (Some(_), _, _) => format!("❌ gap (want {expect})"),
+        (None, Some(_), _) => format!("⚠️ {expect} (heuristic)"),
+        (None, None, Some(_)) => format!("✅ {expect} (note)"),
+        (None, None, None) => format!("✅ {expect}"),
     }
 }
 
@@ -1064,6 +1094,9 @@ fn render_table() -> String {
         "Heuristic cells (the test passes; known errors):",
         |c| c.heuristic,
     );
+    section(&mut out, "Notes (the test passes; a limit to know):", |c| {
+        c.note
+    });
     section(&mut out, "Not applicable (no test):", |c| match c.expect {
         Expect::NotApplicable(why) => Some(why),
         _ => None,
@@ -1086,6 +1119,14 @@ fn matrix_has_one_cell_per_source_and_scenario() {
             assert_eq!(count, 1, "{source:?} × {scenario:?}");
         }
     }
+}
+
+/// The OpenCode Working note names the stale-claim limit; keep it true.
+#[test]
+fn opencode_long_turn_note_matches_the_stale_claim_limit() {
+    assert_eq!(super::opencode_db::STALE_CLAIM_MS, 10 * 60 * 1000);
+    assert!(OPENCODE_LONG_TURN_NOTE.contains("10 minutes"));
+    assert!(OPENCODE_LONG_TURN_NOTE.contains("uncertain"));
 }
 
 #[test]

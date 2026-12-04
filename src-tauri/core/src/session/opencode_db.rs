@@ -115,26 +115,13 @@ const MESSAGE_COLUMNS: [&str; 6] = [
     "time_updated",
     "data",
 ];
-/// A `session_v2` row whose value is not of the type this reader reads is
-/// a layout c9watch does not know too (finds one, or none).
-const SESSION_TYPE_CHECK: &str = "SELECT 1 FROM session_v2 WHERE \
-     typeof(id) <> 'text' OR typeof(directory) <> 'text' \
-     OR typeof(time_created) <> 'integer' OR typeof(time_updated) <> 'integer' \
-     OR typeof(parent_id) NOT IN ('text', 'null') OR typeof(title) NOT IN ('text', 'null') \
-     OR typeof(version) NOT IN ('text', 'null') \
-     OR typeof(time_idle) NOT IN ('integer', 'null') \
-     OR typeof(idle_outcome) NOT IN ('text', 'null') \
-     OR typeof(time_archived) NOT IN ('integer', 'null') \
-     OR typeof(time_suspended) NOT IN ('integer', 'null') \
-     LIMIT 1";
-
 /// Why the database cannot be read (roadmap M2 case (c)).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DbProblem {
     /// A writer holds the lock longer than [`BUSY_TIMEOUT`].
     Locked,
-    /// OpenCode 2 tables without a column this reader needs, or with a
-    /// value of another type.
+    /// OpenCode 2 tables without a column this reader needs, or a row it
+    /// reads with a value of another type.
     UnknownLayout,
     /// Not a database, or it cannot be opened.
     CannotOpen,
@@ -217,7 +204,8 @@ fn side_file(path: &Path, suffix: &str) -> PathBuf {
 
 /// Whether opening `path` would create files next to it: a WAL-mode
 /// database (header bytes 18 and 19 are 2) whose `-wal` or `-shm` file is
-/// missing. Reads the 100-byte header only.
+/// missing. Reads the 100-byte header only. `path` is resolved (no
+/// symbolic link): SQLite keeps the side files next to the real file.
 fn opening_would_create_files(path: &Path) -> Result<bool, DbProblem> {
     let mut header = Vec::with_capacity(20);
     std::fs::File::open(path)
@@ -236,17 +224,25 @@ fn opening_would_create_files(path: &Path) -> Result<bool, DbProblem> {
 /// Whether OpenCode runs is not asked (`doctor`); everything else uses
 /// [`open_while_running`].
 pub(crate) fn open(path: &Path) -> Result<Opened, DbProblem> {
-    match std::fs::metadata(path) {
+    // The real file: a symbolic link (to the file or a parent folder) is
+    // resolved once, and the side-file check and the open use the result.
+    // A dangling link is no database.
+    let path = match std::fs::canonicalize(path) {
+        Ok(resolved) => resolved,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Opened::Missing),
+        Err(_) => return Err(DbProblem::CannotOpen),
+    };
+    match std::fs::metadata(&path) {
         Ok(meta) if meta.is_file() => {}
         Ok(_) => return Err(DbProblem::CannotOpen),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Opened::Missing),
         Err(_) => return Err(DbProblem::CannotOpen),
     }
-    if opening_would_create_files(path)? {
+    if opening_would_create_files(&path)? {
         return Ok(Opened::NotNow);
     }
     let conn = Connection::open_with_flags(
-        path,
+        &path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .map_err(problem)?;
@@ -270,7 +266,7 @@ pub(crate) fn open_while_running(
     processes: &OpencodeProcesses,
 ) -> Result<Opened, DbProblem> {
     if !opencode_may_be_running(processes) {
-        return Ok(match std::fs::symlink_metadata(path) {
+        return Ok(match std::fs::metadata(path) {
             Ok(_) => Opened::NotNow,
             Err(_) => Opened::Missing,
         });
@@ -301,13 +297,8 @@ pub(crate) fn layout(conn: &Connection) -> Result<Layout, DbProblem> {
     if !(has_all(&sessions, &SESSION_COLUMNS) && has_all(&messages, &MESSAGE_COLUMNS)) {
         return Err(DbProblem::UnknownLayout);
     }
-    let mistyped = conn
-        .query_row(SESSION_TYPE_CHECK, [], |_| Ok(()))
-        .optional()
-        .map_err(problem)?;
-    if mistyped.is_some() {
-        return Err(DbProblem::UnknownLayout);
-    }
+    // The values' types are checked on the rows actually read
+    // ([`read_rows`]): an odd archived or old row costs nothing.
     Ok(Layout::V2)
 }
 
@@ -332,10 +323,17 @@ pub(crate) fn inspect(path: &Path) -> Result<Inspected, DbProblem> {
         Opened::Open(conn) => conn,
     };
     let layout = layout(&conn)?;
+    if layout == Layout::V2 {
+        // The rows a detection pass would read now: a value of another
+        // type there is an unknown layout, for `doctor` as for `list`.
+        let now = chrono::Utc::now().timestamp_millis();
+        read_rows(&conn, now.saturating_sub(IDLE_FRESHNESS_MS))?;
+    }
     let version = match layout {
         Layout::V2 => conn
             .query_row(
-                "SELECT version FROM session_v2 ORDER BY time_updated DESC, id DESC LIMIT 1",
+                "SELECT CASE WHEN typeof(version) = 'text' THEN version END FROM session_v2 \
+                 ORDER BY time_updated DESC, id DESC LIMIT 1",
                 [],
                 |row| row.get::<_, Option<String>>(0),
             )
@@ -577,18 +575,29 @@ fn children_last_write(conn: &Connection, id: &str) -> Result<Option<i64>, DbPro
 /// The text of the newest user or assistant message that has some, cut
 /// short. Shown on the card only; never stored. SQLite extracts the text
 /// from each message's JSON, newest first, and stops at the first that has
-/// some: no message body is copied out of SQLite.
+/// some: no message body is copied out of SQLite. A message of another
+/// shape has no text: every JSON function is reached through a `CASE`
+/// that has checked the value's type first (SQLite evaluates `CASE` in
+/// order, but not the terms of an `AND`), so none can fail on it.
 fn latest_text(conn: &Connection, id: &str) -> Result<String, DbProblem> {
     let text = conn
         .query_row(
             "SELECT t FROM ( \
                SELECT CASE WHEN NOT json_valid(m.data) THEN NULL \
-                 WHEN m.type = 'user' THEN substr(trim(json_extract(m.data, '$.text')), 1, ?2) \
-                 ELSE (SELECT substr(trim(json_extract(p.value, '$.text')), 1, ?2) \
-                         FROM json_each(m.data, '$.content') p \
-                        WHERE json_extract(p.value, '$.type') = 'text' \
-                          AND trim(coalesce(json_extract(p.value, '$.text'), '')) <> '' \
-                        ORDER BY p.key DESC LIMIT 1) \
+                 WHEN m.type = 'user' THEN \
+                   CASE WHEN json_type(m.data, '$.text') = 'text' \
+                     THEN substr(trim(json_extract(m.data, '$.text')), 1, ?2) END \
+                 WHEN json_type(m.data, '$.content') = 'array' THEN \
+                   (SELECT x FROM ( \
+                      SELECT p.key AS k, \
+                        CASE WHEN p.type = 'object' THEN \
+                          CASE WHEN json_type(p.value, '$.type') = 'text' \
+                            AND json_type(p.value, '$.text') = 'text' \
+                            AND json_extract(p.value, '$.type') = 'text' \
+                            THEN substr(trim(json_extract(p.value, '$.text')), 1, ?2) END \
+                        END AS x \
+                      FROM json_each(m.data, '$.content') p) \
+                    WHERE x IS NOT NULL AND x <> '' ORDER BY k DESC LIMIT 1) \
                  END AS t \
                FROM session_message m \
                WHERE m.session_id = ?1 AND m.type IN ('user', 'assistant') \
@@ -677,7 +686,13 @@ pub(crate) fn detect_in(
         detected.opencode_summary = Some(OpenCodeSummary {
             modified: timestamp(last_write),
             status,
-            diagnostic: latest_text(&conn, &row.id)?,
+            // A message c9watch cannot take text from costs only the
+            // card's text, never the read; a lock still fails it.
+            diagnostic: match latest_text(&conn, &row.id) {
+                Ok(text) => text,
+                Err(DbProblem::Locked) => return Err(DbProblem::Locked),
+                Err(_) => String::new(),
+            },
             uncertain,
             stale: false,
         });
@@ -841,7 +856,9 @@ pub(crate) fn session_ids_with_prefix(
 ) -> Result<Vec<String>, String> {
     let conn = match open_while_running(db, processes).map_err(|p| p.reason(shown_root))? {
         Opened::Missing => return Ok(Vec::new()),
-        Opened::NotNow => return Err(not_now_reason(shown_root)),
+        // Not running is the normal state, not a read failure: a reference
+        // that matches nothing says nothing about OpenCode then.
+        Opened::NotNow => return Ok(Vec::new()),
         Opened::Open(conn) => conn,
     };
     if layout(&conn).map_err(|p| p.reason(shown_root))? != Layout::V2 {
@@ -1652,6 +1669,210 @@ mod tests {
         assert_eq!(
             session_presence(&db, "ses_here", &OpencodeProcesses::Live(vec![])),
             SourceState::Unknown
+        );
+    }
+
+    /// Pass-2 review, finding 1: a message of any valid JSON shape never
+    /// fails the read; a session whose messages have no text just has
+    /// none, and the other sessions keep theirs.
+    #[test]
+    fn a_message_of_any_shape_never_fails_the_read() {
+        let shapes = [
+            ("string", r#"{"content":"a string"}"#),
+            ("object", r#"{"content":{"type":"text","text":"hi"}}"#),
+            ("strings", r#"{"content":["a","b"]}"#),
+            (
+                "mixed",
+                r#"{"content":["a",1,null,[2],{"type":"text"},{"type":"text","text":3},{"type":5,"text":"x"},{"text":"no type"}]}"#,
+            ),
+            ("null", r#"{"content":null}"#),
+            ("number", r#"{"content":7}"#),
+            (
+                "nested",
+                r#"{"content":[[[{"type":"text","text":"deep"}]]],"x":{"y":{"z":[1,{"a":[]}]}}}"#,
+            ),
+            ("missing", r#"{"other":true}"#),
+            ("top-level array", r#"[1,2,3]"#),
+            ("top-level string", r#""just a string""#),
+            ("user object text", r#"{"text":{"not":"a string"}}"#),
+        ];
+        let tmp = tempfile::tempdir().unwrap();
+        let mut rows = vec![
+            session_row("ses_good", None, NOW - 60_000, "idle_outcome='succeeded'"),
+            message_row(
+                "m_good",
+                "ses_good",
+                1,
+                "assistant",
+                NOW - 60_000,
+                r#"{"content":[{"type":"text","text":"fine"}]}"#,
+            ),
+        ];
+        for (i, (_, data)) in shapes.iter().enumerate() {
+            let id = format!("ses_odd{i}");
+            rows.push(session_row(
+                &id,
+                None,
+                NOW - 60_000,
+                "idle_outcome='succeeded'",
+            ));
+            let kind = if data.contains("user object") || data.contains("\"text\":{") {
+                "user"
+            } else {
+                "assistant"
+            };
+            rows.push(message_row(
+                &format!("m_odd{i}"),
+                &id,
+                1,
+                kind,
+                NOW - 60_000,
+                data,
+            ));
+        }
+        let db = synthetic_db(tmp.path(), &rows.concat());
+        let found = detect_in(&db, &live(NOW - 3_600_000), NOW).unwrap();
+        assert_eq!(found.len(), shapes.len() + 1);
+        for session in &found {
+            let id = session.session_id.as_deref().unwrap();
+            let text = &session.opencode_summary.as_ref().unwrap().diagnostic;
+            if id == "ses_good" {
+                assert_eq!(text, "fine");
+            } else {
+                assert_eq!(text, "", "{id}");
+            }
+        }
+        // Each shape alone, as the newest message over a good one.
+        let conn = Connection::open(&db).unwrap();
+        for (i, (name, data)) in shapes.iter().enumerate() {
+            conn.execute_batch(&message_row(
+                &format!("m_over{i}"),
+                "ses_good",
+                10 + i as i64,
+                "assistant",
+                NOW - 30_000,
+                data,
+            ))
+            .unwrap();
+            assert_eq!(latest_text(&conn, "ses_good").unwrap(), "fine", "{name}");
+            conn.execute(
+                "DELETE FROM session_message WHERE id = ?1",
+                [format!("m_over{i}")],
+            )
+            .unwrap();
+        }
+    }
+
+    /// Pass-2 review, finding 6: an odd value in a row no pass reads (an
+    /// archived or an old session) does not hide the other sessions.
+    #[test]
+    fn an_odd_row_that_is_not_read_costs_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = synthetic_db(
+            tmp.path(),
+            &[
+                session_row("ses_live", None, NOW - 60_000, "idle_outcome='succeeded'"),
+                session_row("ses_archived", None, NOW - 60_000, "time_suspended='yes'"),
+                "UPDATE session_v2 SET time_archived = 1 WHERE id = 'ses_archived';".to_string(),
+                session_row(
+                    "ses_old",
+                    None,
+                    NOW - 2 * IDLE_FRESHNESS_MS,
+                    "idle_outcome='succeeded'",
+                ),
+                "UPDATE session_v2 SET title = 42, directory = 7 WHERE id = 'ses_old';".to_string(),
+            ]
+            .concat(),
+        );
+        assert_eq!(
+            statuses(&db, &live(NOW - 3_600_000)),
+            [("ses_live".to_string(), SessionStatus::WaitingForInput)]
+        );
+        assert!(matches!(
+            inspect(&db).unwrap(),
+            Inspected::Read(Layout::V2, _)
+        ));
+    }
+
+    /// Pass-2 review, finding 7: OpenCode not running is not a read
+    /// failure; a reference that matches nothing says nothing about it.
+    #[test]
+    fn a_reference_while_opencode_is_not_running_is_no_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = synthetic_db(
+            tmp.path(),
+            &session_row("ses_idle", None, NOW - 60_000, "idle_outcome='succeeded'"),
+        );
+        assert_eq!(
+            session_ids_with_prefix(&db, SHOWN, "ses_", &OpencodeProcesses::Live(vec![])),
+            Ok(Vec::new())
+        );
+    }
+
+    /// Pass-2 review, finding 2: a database reached through a symbolic
+    /// link (to the file, or a parent folder) is read where SQLite keeps
+    /// its side files, next to the real file; stray side files next to the
+    /// link do not count; a dangling link is no database.
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_database_is_checked_at_its_real_file() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let real_dir = tmp.path().join("real");
+        std::fs::create_dir(&real_dir).unwrap();
+        let real = wal_db(&real_dir);
+        let processes = live(NOW - 3_600_000);
+
+        // A link to the file. OpenCode holds the real file open.
+        let links = tmp.path().join("links");
+        std::fs::create_dir(&links).unwrap();
+        let link = links.join("opencode.db");
+        symlink(&real, &link).unwrap();
+        let opencode = Connection::open(&real).unwrap();
+        opencode
+            .execute_batch("SELECT count(*) FROM session_v2;")
+            .unwrap();
+        assert!(side_file(&real, "-wal").exists() && side_file(&real, "-shm").exists());
+        let before = (snapshot(&links), snapshot(&real_dir).len());
+        assert_eq!(statuses(&link, &processes).len(), 1);
+        conversation(&link, SHOWN, "ses_idle", true, &processes).unwrap();
+        assert!(matches!(
+            inspect(&link).unwrap(),
+            Inspected::Read(Layout::V2, _)
+        ));
+        assert_eq!((snapshot(&links), snapshot(&real_dir).len()), before);
+
+        // A link to a parent folder.
+        let parent_link = tmp.path().join("parent-link");
+        symlink(&real_dir, &parent_link).unwrap();
+        assert_eq!(
+            statuses(&parent_link.join("opencode.db"), &processes).len(),
+            1
+        );
+        drop(opencode);
+        assert!(!side_file(&real, "-wal").exists());
+
+        // Stray side files next to the link, none at the real file: not
+        // opened, and nothing is created at the real file.
+        std::fs::write(side_file(&link, "-wal"), b"").unwrap();
+        std::fs::write(side_file(&link, "-shm"), b"").unwrap();
+        let before = (snapshot(&links), snapshot(&real_dir));
+        assert!(statuses(&link, &processes).is_empty());
+        assert_eq!(inspect(&link).unwrap(), Inspected::NotNow);
+        assert_eq!((snapshot(&links), snapshot(&real_dir)), before);
+
+        // A dangling link.
+        let dangling = links.join("dangling.db");
+        symlink(tmp.path().join("gone.db"), &dangling).unwrap();
+        assert!(statuses(&dangling, &processes).is_empty());
+        assert_eq!(inspect(&dangling).unwrap(), Inspected::Missing);
+        assert_eq!(
+            conversation(&dangling, SHOWN, "ses_idle", true, &processes).unwrap_err(),
+            "OpenCode has no database to read"
+        );
+        assert_eq!(
+            session_presence(&dangling, "ses_idle", &processes),
+            SourceState::Missing
         );
     }
 

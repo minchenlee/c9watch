@@ -1089,12 +1089,13 @@ wrote the corpus sample. Not observed on a running OpenCode.
   `firstPrompt` are the session title, as on the server path.
 - **Case (c):** a database a writer keeps locked past the busy timeout,
   a `session_v2` or `session_message` table without a column the reader
-  needs, a `session_v2` value of another type (checked with `typeof`;
-  a value of another type read anywhere else is the same problem), or a
+  needs, a value of another type in a `session_v2` row a pass reads
+  (checked with `typeof` on those rows only, after review pass 2), or a
   file that does not open, is an unreadable source in `list`, the app's
   poll and `doctor`, with a reason; no OpenCode status is shown. With no
   `opencode` running only `doctor` checks it. `view` names the problem,
-  and a session reference that matches nothing names it after the "No
+  and a session reference that matches nothing names a read failure (not
+  OpenCode not running, after review pass 2) after the "No
   session found" text, which now lists the providers searched from the
   registry ("across Claude Code, Codex, Cursor, Pi and OpenCode"; it
   said "across Claude Code, Codex, and Cursor"). An
@@ -1145,6 +1146,56 @@ wrote the corpus sample. Not observed on a running OpenCode.
   `DetectorState::detect` (the app's poll) with the same owners, and
   compares id, status and project.
 
+### Review pass 2
+
+- **A message of any shape costs only the card's text (finding 1):**
+  `latest_text` reaches every JSON function through a `CASE` that has
+  checked the value's type first (SQLite evaluates a `CASE` in order,
+  not the terms of an `AND`): a user message's `text` must be a string,
+  an assistant message's `content` an array, and only its object parts
+  with a string `type` of `text` and a string `text` count. Any other
+  error there gives the card no text and never fails the read; a lock
+  still fails it. Test `a_message_of_any_shape_never_fails_the_read`
+  (string, object, array of strings, mixed array, null, number, deeply
+  nested, missing `content`, a top-level array and string, a user
+  message whose `text` is an object; each as its own session and as the
+  newest message over a good one).
+- **Symbolic links (finding 2):** the database path is resolved once
+  (`std::fs::canonicalize`) and the side-file check and the open both
+  use the real file, where SQLite keeps `-wal` and `-shm`. Before, a
+  link to the database was never read when OpenCode ran, and stray side
+  files next to a link (none at the real file) let it be opened and
+  create files. A dangling link is no database. With no `opencode`
+  running the check follows links. Test
+  `a_symlinked_database_is_checked_at_its_real_file` (link to the file,
+  link to a parent folder, stray side files next to the link, dangling
+  link).
+- **Type check on the rows read (finding 6):** the layout check no
+  longer scans every `session_v2` row; the rows a pass reads are
+  checked (`read_rows`), and `doctor` runs that read too. An odd value
+  in an archived or old row no longer hides the other sessions. Test
+  `an_odd_row_that_is_not_read_costs_nothing`.
+- **Not running is not a read failure (finding 7):** a reference that
+  matches nothing while no `opencode` runs gets the plain "No session
+  found" text, with no OpenCode reason. Test
+  `a_reference_while_opencode_is_not_running_is_no_error`.
+- **Matrix note (finding 8):** the OpenCode Working cell is "✅ Working
+  (note)": a tool run or permission wait with no write for over 10
+  minutes shows uncertain. The matrix gained a `note` kind of cell and a
+  Notes section. Test
+  `opencode_long_turn_note_matches_the_stale_claim_limit` keeps the note
+  in step with `STALE_CLAIM_MS`.
+- **Known, not changed:** (finding 4) while the database stays
+  unreadable the poll keeps its last cards with no expiry: they show
+  stale, then after 3 failed polls uncertain ("the OpenCode database
+  could not be read for several polls"), until a read succeeds; a
+  session that ended meanwhile then drops. (Finding 5) only one level of
+  child sessions counts toward a parent's last write: a grandchild's
+  work alone turns the root uncertain after 10 minutes; that is the
+  conservative side (uncertain, not a wrong Working or idle).
+- **`watch`/`wait` during a lock (finding 3):** not fixed; see Open for
+  the owner.
+
 ### Corpus, goldens and fixtures
 
 - `opencode.sql` is unchanged. `opencode/manifest.json` changed:
@@ -1192,7 +1243,7 @@ Reasons from the backend (Settings › About & updates, the Monitor,
   next check."
 - "{root} has an OpenCode database layout c9watch does not know."
 - "c9watch reads {root} only while OpenCode is running." (`doctor`,
-  `view`, a reference that matches nothing)
+  `view`)
 - "OpenCode has written nothing for this turn in over 10 minutes"
   (uncertain status)
 - "the OpenCode database could not be read for several polls"
@@ -1232,7 +1283,19 @@ to read an OpenCode 1 server instead."
 - **The 10-minute bound on a claim** (`STALE_CLAIM_MS`): shorter shows a
   dead turn as uncertain sooner but also a long command or a permission
   wait; longer keeps a dead turn Working longer. Only one level of
-  child sessions counts.
+  child sessions counts (review pass 2, finding 5: known, conservative).
+- **`watch` and `wait` print `stopped` during a lock (review pass 2,
+  finding 3):** the commands read through the one-shot detection, which
+  drops a provider whose source fails that read (and names it). So
+  while another program holds the OpenCode database locked past the
+  200 ms busy timeout, `watch` prints `stopped` for each OpenCode
+  session and, when the lock clears, a new event for each as it comes
+  back; `wait --until done|ended` ends early with exit 0 on that false
+  `stopped`. The same holds for any provider whose source fails one
+  read. The fix is in the shared command polling (`poll_sessions` and
+  `diff_sessions`: keep the last snapshot of a provider named
+  unreadable in that read), not in the OpenCode adapter or the owners,
+  and it changes `watch` output for every provider; not done in M8.
 - **Kept cards over a failed poll:** 3 failed polls (about 10 s) before
   the kept status turns uncertain, as Claude Code's retention does.
 - **A configured OpenCode 2 server** still wins over the database and
