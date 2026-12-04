@@ -8,7 +8,7 @@
  */
 import { mockIPC, mockWindows } from '@tauri-apps/api/mocks';
 import * as fx from '../classic/fixtures';
-import { activity } from '../classic/fixtures/activity';
+import { activity, activityConversations } from '../classic/fixtures/activity';
 
 export interface VisualOptions {
 	/** Tauri window label: `main` or `popover`. */
@@ -57,6 +57,7 @@ function handle(cmd: string, args: Args): unknown {
 			return fx.diagnostics;
 		case 'get_conversation': {
 			const id = String(args?.sessionId);
+			if (options.activity && activityConversations[id]) return activityConversations[id];
 			return fx.conversations[id] ?? { sessionId: id, provider: args?.provider, messages: [] };
 		}
 		case 'get_away_activity': {

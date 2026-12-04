@@ -35,80 +35,19 @@ test('the sample covers every known kind', () => {
   assert.deepEqual([...kinds].sort(), ['command', 'fileEdit', 'prompt', 'subagent', 'turnEnd', 'wait']);
 });
 
-test('events are grouped by turn, in the given order', () => {
-  const turns = utils.groupByTurn(sample.events);
-  assert.deepEqual(turns.map((turn) => turn.number), [1, 2]);
-  assert.deepEqual(turns.map((turn) => turn.startedAt), ['2026-01-01T00:00:01.000Z', '2026-01-01T00:03:00.000Z']);
-  assert.deepEqual(turns[0].events.map((event) => event.seq), [1, 2, 3, 4, 5, 6, 7, 8]);
-  assert.deepEqual(turns[1].events.map((event) => event.seq), [10, 11, 12]);
-  assert.ok(turns.every((turn) => turn.events.every((event) => event.kind !== 'prompt')));
-});
-
-test('events before any prompt form turn 0 without a heading', () => {
-  const events = [
-    { seq: 0, timestamp: '2026-01-01T00:00:00.000Z', kind: 'command', tool: 'Bash' },
-    { seq: 1, timestamp: '2026-01-01T00:00:05.000Z', kind: 'prompt' },
-    { seq: 2, timestamp: '2026-01-01T00:00:06.000Z', kind: 'turnEnd' }
-  ];
-  assert.deepEqual(utils.groupByTurn(events).map((turn) => [turn.number, turn.events.length]), [[0, 1], [1, 1]]);
-  assert.deepEqual(utils.timelineRows(events).map((row) => row.type), ['event', 'turn', 'event']);
-});
-
-test('rows are a heading per turn followed by its events, with unique keys', () => {
-  const rows = utils.timelineRows(sample.events);
-  assert.equal(rows.length, 13);
-  assert.deepEqual(rows.filter((row) => row.type === 'turn').map((row) => row.number), [1, 2]);
-  assert.equal(rows[0].type, 'turn');
-  assert.equal(new Set(rows.map((row) => row.key)).size, rows.length);
-});
-
 test('an empty or missing timeline gives nothing to show', () => {
-  for (const events of [[], null, undefined]) {
-    assert.deepEqual(utils.groupByTurn(events), []);
-    assert.deepEqual(utils.timelineRows(events), []);
-  }
   assert.equal(utils.hasActivity(null), false);
   assert.equal(utils.hasActivity(undefined), false);
   assert.equal(utils.hasActivity({ events: [], summary: {} }), false);
   // An open wait without events shows nothing, parseable or not.
   assert.equal(utils.hasActivity({ events: [], summary: { waitingSince: '2026-01-01T00:05:00.000Z' } }), false);
-  assert.equal(utils.hasActivity({ events: [], summary: { waitingSince: 'not a time' } }), false);
+  assert.equal(utils.hasActivity({ events: 'x', summary: {} }), false);
   assert.equal(utils.hasActivity(sample), true);
   assert.equal(utils.activitySummaryLabel(null), 'No activity');
   assert.equal(
     utils.activitySummaryLabel({ turns: 0, filesChanged: [], fileEdits: 0, commands: 0, subagents: 0, waits: 0, waitMs: 0, activeMs: 0 }),
     'No activity'
   );
-});
-
-test('the header counts the listed events, not the turn headings', () => {
-  const rows = utils.timelineRows(sample.events);
-  assert.equal(utils.countEventRows(rows), 11);
-  assert.equal(utils.countEventRows([]), 0);
-});
-
-test('a long list is cut to its latest events', () => {
-  // 3 turns of 150 events each: 3 headings + 450 events.
-  const events = [];
-  for (let turn = 0; turn < 3; turn++) {
-    events.push({ seq: events.length, timestamp: '2026-01-01T00:00:00.000Z', kind: 'prompt' });
-    for (let i = 0; i < 150; i++) events.push({ seq: events.length, timestamp: '2026-01-01T00:00:00.000Z', kind: 'command', tool: 'Bash', command: `c${turn}-${i}` });
-  }
-  const rows = utils.timelineRows(events);
-  const page = utils.latestRows(rows, 200);
-  assert.equal(page.hidden, 250, 'earlier events, headings not counted');
-  assert.equal(utils.countEventRows(page.rows), 200);
-  assert.equal(page.rows[0].event.command, 'c1-100');
-  assert.equal(page.rows.at(-1).event.command, 'c2-149');
-  // A heading stays when its whole turn is shown.
-  const whole = utils.latestRows(rows, 150);
-  assert.equal(whole.hidden, 300);
-  assert.deepEqual([whole.rows[0].type, whole.rows[0].number], ['turn', 3]);
-  assert.deepEqual(utils.latestRows(rows, 1000), { hidden: 0, rows });
-  assert.equal(utils.latestRows(rows, 0).hidden, 450);
-  assert.equal(utils.latestRows(rows, NaN).hidden, 450);
-  assert.equal(utils.earlierEventsLabel(250), '250 earlier events');
-  assert.equal(utils.earlierEventsLabel(1), '1 earlier event');
 });
 
 test('summary line: files, commands, subagents, waited, cost', () => {
@@ -139,9 +78,15 @@ test('summary uses the app\'s unpriced wording when the model has no price', () 
   assert.equal(utils.activityCostLabel(undefined), null);
 });
 
-test('the summary has no open-wait line', () => {
-  assert.equal('openWaitLabel' in utils, false);
-  assert.equal(utils.activitySummaryLabel(sample.summary).includes('Waiting'), false);
+test('"Waiting since" names the start of the open wait, in the panel\'s time format', () => {
+  assert.equal(utils.waitingSinceLabel(sample.summary), `Waiting since ${utils.formatActivityClock(sample.summary.waitingSince)}`);
+  assert.match(utils.waitingSinceLabel(sample.summary), /^Waiting since 12:05\sAM$/u);
+  // Only when the field is present (and parses); never a duration.
+  for (const waitingSince of [undefined, '', 'not a time', 5]) {
+    assert.equal(utils.waitingSinceLabel({ ...sample.summary, waitingSince }), null, String(waitingSince));
+  }
+  assert.equal(utils.waitingSinceLabel(null), null);
+  assert.equal(utils.activitySummaryLabel(sample.summary).includes('Waiting'), false, 'a line of its own');
 });
 
 test('durations round to whole units before they are split', () => {
@@ -171,118 +116,84 @@ test('clock times are the conversation\'s message times', () => {
   assert.ok(bubble.includes('formatMessageTime(message.timestamp)'));
 });
 
-test('each kind of the sample has its row text', () => {
-  const project = sample.projectPath;
-  const bySeq = (seq) => utils.describeEvent(sample.events.find((event) => event.seq === seq), project);
-  const fields = ({ label, detail, meta, tone }) => ({ label, detail, meta, tone });
+// ── Tool rows of the conversation ───────────────────────────────────
 
-  assert.deepEqual(fields(bySeq(0)), { label: 'Prompt', detail: '', meta: [], tone: 'normal' });
-  assert.deepEqual(fields(bySeq(1)), { label: 'Ran', detail: 'cargo test --workspace', meta: [], tone: 'normal' });
-  assert.deepEqual(fields(bySeq(2)), { label: 'Wrote', detail: 'src/b.rs', meta: [], tone: 'normal' });
-  assert.equal(bySeq(2).title, '/Users/dev/sample-project/src/b.rs');
-  assert.deepEqual(fields(bySeq(3)), {
-    label: 'Subagent', detail: 'Find the config loader', meta: ['Explore', '45.0s'], tone: 'normal'
-  });
-  assert.deepEqual(fields(bySeq(4)), { label: 'Edited', detail: 'src/a.rs', meta: [], tone: 'normal' });
-  assert.deepEqual(fields(bySeq(6)), { label: 'Edited', detail: 'src/denied.rs', meta: ['failed'], tone: 'error' });
-  assert.deepEqual(fields(bySeq(7)), { label: 'Turn ended', detail: '', meta: ['1m 59s'], tone: 'muted' });
-  assert.deepEqual(fields(bySeq(8)), { label: 'Waited for you', detail: '', meta: ['1m 0s'], tone: 'muted' });
-  assert.deepEqual(fields(bySeq(10)), { label: 'Waited on a question', detail: '', meta: ['30.0s'], tone: 'muted' });
-  assert.deepEqual(fields(bySeq(11)), { label: 'Ran', detail: 'npm run check', meta: ['12.0s', 'failed'], tone: 'error' });
-  assert.deepEqual(fields(bySeq(12)), { label: 'Turn ended', detail: '', meta: ['2m 0s', '$0.01'], tone: 'muted' });
+const toolUse = (tool, id, input = '{}') => ({ messageType: 'ToolUse', content: `[${tool}] ${id} - ${input}`, timestamp: '2026-01-01T00:00:00.000Z' });
+
+test('tool rows: the call id comes from the core\'s tool-use text', () => {
+  assert.equal(utils.toolUseIdOf(toolUse('Bash', 'toolu_01abc', '{\n  "command": "ls"\n}')), 'toolu_01abc');
+  assert.equal(utils.toolUseIdOf(toolUse('exec_command', 'call_xyz', '{"cmd":"ls"}')), 'call_xyz');
+  assert.equal(utils.toolUseIdOf(toolUse('web_search', 'unknown')), null, 'Codex writes unknown when there is no id');
+  for (const message of [
+    { messageType: 'ToolResult', content: '[Result] toolu_01abc: ok' },
+    { messageType: 'ToolUse', content: 'Read src/index.ts' },
+    { messageType: 'ToolUse', content: '[Bash]  - {}' },
+    { messageType: 'Assistant', content: '[Bash] toolu_01abc - {}' },
+    { messageType: 'ToolUse', content: 5 },
+    null
+  ]) assert.equal(utils.toolUseIdOf(message), null, JSON.stringify(message));
 });
 
-test('row text for the shapes the sample does not hold', () => {
-  const at = { seq: 1, timestamp: '2026-01-01T00:00:00.000Z' };
-  const row = (event, project) => utils.describeEvent({ ...at, ...event }, project);
-
-  // Codex paths are relative already; a path outside the project stays whole.
-  assert.equal(row({ kind: 'fileEdit', tool: 'apply_patch', op: 'add', path: 'src/file-1.md' }, '/Users/dev/project').detail, 'src/file-1.md');
-  assert.equal(row({ kind: 'fileEdit', tool: 'Write', op: 'write', path: '/etc/hosts' }, '/Users/dev/project').detail, '/etc/hosts');
-  assert.equal(row({ kind: 'fileEdit', tool: 'Write', op: 'write', path: '/Users/dev/project-2/a' }, '/Users/dev/project').detail, '/Users/dev/project-2/a');
-  const move = row({ kind: 'fileEdit', tool: 'apply_patch', op: 'move', path: 'b.rs', fromPath: 'a.rs' });
-  assert.equal(move.label, 'Moved');
-  assert.equal(move.title, 'a.rs → b.rs');
-  assert.equal(row({ kind: 'fileEdit', tool: 'x', op: 'somethingNew', path: 'a' }).label, 'Changed');
-  assert.deepEqual(row({ kind: 'fileEdit', tool: 'Edit', op: 'edit', path: 'a', status: 'pending' }).meta, ['pending']);
-
-  // Unknown ops, own-property checked: prototype names are unknown ops too.
-  for (const op of ['__proto__', 'constructor', 'toString', 'hasOwnProperty', 7, undefined]) {
-    const r = row({ kind: 'fileEdit', tool: 'x', op, path: 'a' });
-    assert.deepEqual([r.glyph, r.label], ['~', 'Changed'], String(op));
-  }
-
-  // A cut command is marked. A command whose text is unknown (left out, empty
-  // or blank) says so; the tool's name is a trailing fact, never the command.
-  assert.equal(row({ kind: 'command', tool: 'Bash', command: 'echo', truncated: true }).detail, 'echo…');
-  for (const command of [undefined, '', '   ']) {
-    const r = row({ kind: 'command', tool: 'exec_command', durationMs: 2_000, ...(command === undefined ? {} : { command }) });
-    assert.deepEqual(
-      { label: r.label, detail: r.detail, detailMuted: r.detailMuted, meta: r.meta, title: r.title },
-      { label: 'Ran a command', detail: '(command text not recorded)', detailMuted: true, meta: ['exec_command', '2.0s'], title: '' },
-      JSON.stringify(command)
-    );
-  }
-  assert.deepEqual(row({ kind: 'command' }).meta, []);
-  // A Codex execution record without text: its generic tool name is not shown.
-  const execution = row({ kind: 'command', tool: 'CommandExecution', recordedAs: 'execution', durationMs: 1_500, status: 'ok' });
-  assert.deepEqual([execution.label, execution.detail, execution.meta], ['Ran a command', '(command text not recorded)', ['1.5s']]);
-  // With text it reads like any command; `recordedAs` adds no wording.
-  const withText = row({ kind: 'command', tool: 'CommandExecution', recordedAs: 'execution', command: 'cargo test' });
-  assert.deepEqual([withText.label, withText.detail, withText.meta], ['Ran', 'cargo test', []]);
-  const callSite = row({ kind: 'command', tool: 'exec_command', recordedAs: 'scriptCallSite', command: 'ls' });
-  assert.deepEqual([callSite.label, callSite.detail, callSite.meta], ['Ran', 'ls', []]);
-  assert.equal(row({ kind: 'command', tool: 'Bash', command: 'ls' }).detailMuted, false);
-
-  assert.equal(row({ kind: 'subagent', agentType: 'Explore' }).detail, 'Explore');
-  assert.deepEqual(row({ kind: 'subagent', agentType: 'Explore' }).meta, []);
-  assert.deepEqual(row({ kind: 'subagent', description: 'Look', status: 'pending' }).meta, ['running']);
-  assert.equal(row({ kind: 'subagent' }).detail, '');
-
-  // A turn whose model has no price shows its tokens instead of an amount.
-  const unpriced = { cost: null, costAvailable: false, inputTokens: 0, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 0, reasoningOutputTokens: 0, totalTokens: 1202314 };
-  assert.deepEqual(row({ kind: 'turnEnd', durationMs: 173739, cost: unpriced }).meta, ['2m 54s', '1.20M tokens']);
-  assert.deepEqual(row({ kind: 'turnEnd', cost: { ...unpriced, totalTokens: 0 } }).meta, ['USD pricing unavailable']);
-  assert.deepEqual(row({ kind: 'turnEnd' }).meta, []);
-  // Without a total, input + output; cache reads and writes are not added.
-  assert.deepEqual(
-    row({ kind: 'turnEnd', cost: { ...unpriced, totalTokens: 0, inputTokens: 1000, outputTokens: 500, cachedInputTokens: 9000, cacheWriteTokens: 2000 } }).meta,
-    ['1.5k tokens']
-  );
-  assert.equal(utils.activityTokens({ ...unpriced, inputTokens: 'x' }), 1202314);
-  assert.equal(sample.summary.cost.cacheWriteTokens, 100, 'the sample has the field');
-
-  // A turn the user stopped reads as interrupted, in neutral words.
-  const aborted = row({ kind: 'turnEnd', aborted: true, durationMs: 5_000 });
-  assert.deepEqual([aborted.glyph, aborted.label, aborted.tone, aborted.meta], ['×', 'Turn interrupted', 'muted', ['5.0s']]);
-  assert.equal(row({ kind: 'turnEnd', aborted: false }).label, 'Turn ended');
+test('tool rows: facts per call id, only where the match is sound', () => {
+  const at = { timestamp: '2026-01-01T00:00:00.000Z' };
+  const facts = utils.toolCallFacts([
+    { ...at, seq: 0, kind: 'prompt' },
+    { ...at, seq: 1, kind: 'command', tool: 'Bash', command: 'ls', callId: 'one', durationMs: 1_500, status: 'ok' },
+    { ...at, seq: 2, kind: 'command', tool: 'Bash', command: 'false', callId: 'bad', durationMs: 200, status: 'error' },
+    { ...at, seq: 3, kind: 'fileEdit', tool: 'Edit', op: 'edit', path: '/p/a.ts', callId: 'edit', status: 'ok' },
+    { ...at, seq: 4, kind: 'fileEdit', tool: 'apply_patch', op: 'add', path: 'b.ts', callId: 'patch' },
+    { ...at, seq: 5, kind: 'fileEdit', tool: 'apply_patch', op: 'edit', path: 'c.ts', callId: 'patch' },
+    { ...at, seq: 6, kind: 'fileEdit', tool: 'Write', op: 'write', path: '/p/denied.ts', callId: 'denied', status: 'error' },
+    // A script with two commands, and one with a command and an edit: no match.
+    { ...at, seq: 7, kind: 'command', tool: 'exec_command', command: 'a', callId: 'script', recordedAs: 'scriptCallSite' },
+    { ...at, seq: 8, kind: 'command', tool: 'exec_command', command: 'b', callId: 'script', recordedAs: 'scriptCallSite' },
+    { ...at, seq: 9, kind: 'command', tool: 'exec_command', command: 'c', callId: 'mixed', recordedAs: 'scriptCallSite' },
+    { ...at, seq: 10, kind: 'fileEdit', tool: 'apply_patch', op: 'edit', path: 'd.ts', callId: 'mixed' },
+    // No id (a sanitized Codex execution record): never matched.
+    { ...at, seq: 11, kind: 'command', tool: 'CommandExecution', recordedAs: 'execution', durationMs: 900 },
+    { ...at, seq: 12, kind: 'subagent', agentType: 'Explore', callId: 'agent', durationMs: 5_000 },
+    null, 'x'
+  ]);
+  assert.deepEqual([...facts.keys()].sort(), ['bad', 'denied', 'edit', 'one', 'patch']);
+  assert.deepEqual(facts.get('one'), { durationMs: 1_500, failed: false, paths: [] });
+  assert.deepEqual(facts.get('bad'), { durationMs: 200, failed: true, paths: [] });
+  assert.deepEqual(facts.get('patch'), { failed: false, paths: ['b.ts', 'c.ts'] });
+  assert.deepEqual(facts.get('denied'), { failed: true, paths: ['/p/denied.ts'] });
+  assert.deepEqual(utils.toolCallFacts(undefined), new Map());
+  // The sample: every tool call has its own id.
+  assert.equal(utils.toolCallFacts(sample.events).size, 6);
 });
 
-test('an unknown kind renders generically and never throws', () => {
-  const event = { seq: 3, timestamp: '2026-01-01T00:00:00.000Z', kind: 'webFetch', url: 'https://example.com' };
-  const row = utils.describeEvent(event, '/p');
-  assert.equal(row.label, 'Web fetch');
-  assert.equal(row.detail, '');
-  assert.equal(row.tone, 'muted');
-  assert.equal(utils.kindLabel('mcp_tool-call'), 'Mcp tool call');
-  assert.equal(utils.kindLabel('MCPToolCall'), 'MCP tool call');
-  assert.equal(utils.kindLabel('mcpToolCall'), 'Mcp tool call');
-  assert.equal(utils.kindLabel('webFetch2'), 'Web fetch2');
-  assert.equal(utils.kindLabel('__proto__'), 'Proto');
-  assert.equal(utils.kindLabel('constructor'), 'Constructor');
-  assert.equal(utils.kindLabel('___'), 'Event');
+test('tool rows: only what the row does not show yet, nothing for an unmatched row', () => {
+  const facts = new Map([
+    ['one', { durationMs: 1_500, failed: false, paths: [] }],
+    ['bad', { durationMs: 200, failed: true, paths: [] }],
+    ['none', { failed: false, paths: [] }],
+    ['edit', { failed: false, paths: ['/p/src/a.ts'] }],
+    ['patch', { failed: true, paths: ['src/b.ts', 'src/c.ts'] }]
+  ]);
+  const row = (message) => utils.toolRowFacts(message, facts, '/p');
+  assert.deepEqual(row(toolUse('Bash', 'one')), { facts: ['1.5s'], failed: false });
+  assert.deepEqual(row(toolUse('Bash', 'bad')), { facts: ['200ms'], failed: true });
+  assert.equal(row(toolUse('Bash', 'none')), null, 'nothing to add');
+  // The Edit input names the file already; a row that does not gets the path, relative.
+  assert.equal(row(toolUse('Edit', 'edit', '{"file_path": "/p/src/a.ts"}')), null);
+  assert.deepEqual(row(toolUse('Edit', 'edit', '{"old_string": "x"}')), { facts: ['src/a.ts'], failed: false });
+  assert.deepEqual(row(toolUse('apply_patch', 'patch', '*** Update File: src/b.ts')), { facts: ['src/c.ts'], failed: true });
+  // Unmatched rows and other rows stay as they are.
+  assert.equal(row(toolUse('Bash', 'other')), null);
+  assert.equal(row({ messageType: 'ToolResult', content: '[Error] bad: no' }), null);
+  assert.equal(row({ messageType: 'ToolUse', content: 'Read src/index.ts' }), null);
+  assert.equal(utils.toolRowFacts(toolUse('Bash', 'one'), null, '/p'), null, 'no activity (remote, other providers)');
+  assert.equal(utils.TOOL_FAILED_LABEL, 'failed');
+});
 
-  const mixed = [...sample.events.slice(0, 2), event, ...sample.events.slice(2)];
-  const rows = utils.timelineRows(mixed);
-  assert.equal(rows.length, 14);
-  assert.ok(rows.some((entry) => entry.type === 'event' && entry.event.kind === 'webFetch'));
-
-  for (const broken of [null, undefined, {}, { kind: 7 }, { kind: '' }, { kind: 'command', command: 5, durationMs: 'x' }, 'text', 3]) {
-    assert.doesNotThrow(() => utils.describeEvent(broken, '/p'));
-    assert.doesNotThrow(() => utils.timelineRows([broken]));
+test('the event list and its helpers are gone', () => {
+  for (const name of ['groupByTurn', 'timelineRows', 'latestRows', 'countEventRows', 'earlierEventsLabel', 'describeEvent', 'kindLabel']) {
+    assert.equal(name in utils, false, name);
   }
-  assert.equal(utils.describeEvent({}).label, 'Event');
-  assert.deepEqual(utils.timelineRows([null, 'text', 3]), []);
+  const panel = readFileSync(new URL('../src/lib/components/ActivityPanel.svelte', import.meta.url), 'utf8');
+  assert.equal(/<ol|<li|tabindex|earlier/.test(panel), false);
 });
 
 // ── Store ───────────────────────────────────────────────────────────
@@ -451,29 +362,29 @@ test('store: a read longer than the cap is still followed by the full pause', as
   stop();
 });
 
-test('store: a closed panel reads once and refreshes only when opened', async () => {
+test('store: one read when the card opens; refreshes only while the card turns them on', async () => {
   const h = storeHarness();
   h.sessions.set([live('a', 'claudeCode', 'm0')]);
   h.expandedSessionId.set('claudeCode:a');
   let value;
   const stop = h.exports.sessionActivity.subscribe((next) => { value = next; });
-  assert.equal(h.requests.length, 1, 'the first read says whether the panel shows');
+  assert.equal(h.requests.length, 1, 'the first read says whether there is activity');
   h.requests[0].resolve(timeline('a'));
   await h.settle();
   assert.equal(value.sessionKey, 'claudeCode:a');
 
   h.sessions.set([live('a', 'claudeCode', 'm1')]);
   h.advance(10 * h.exports.MAX_REFRESH_MS);
-  assert.equal(h.requests.length, 1, 'no refresh while the list is closed');
+  assert.equal(h.requests.length, 1, 'no refresh while refreshing is off');
   assert.equal(h.timers.length, 0);
 
-  // Opening it reads the change at once (the pause is long over).
+  // Turning it on reads the change at once (the pause is long over).
   h.exports.setActivityRefresh(true);
   assert.equal(h.requests.length, 2);
   h.requests[1].resolve(timeline('a'));
   await h.settle();
 
-  // Closing it again cancels a pending refresh.
+  // Turning it off again cancels a pending refresh.
   h.sessions.set([live('a', 'claudeCode', 'm2')]);
   assert.equal(h.timers.length, 1);
   h.exports.setActivityRefresh(false);

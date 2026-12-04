@@ -3,13 +3,13 @@
  *
  * Extraction reads the session's whole transcript, so this store is careful
  * about when it asks:
- * - only while the store has a subscriber (the overlay's activity panel, which
- *   subscribes only while it can be seen) and an expanded card is open for a
- *   Claude Code or Codex session;
- * - once when the card opens (the panel needs it to know whether to show at
- *   all), then again only while refreshing is on (`setActivityRefresh`: the
- *   panel is open) and after the session's own update signal (`modified`,
- *   `messageCount`, `status`) has changed;
+ * - only while the store has a subscriber (the expanded card, which
+ *   subscribes only while its side column can be seen) and an expanded card
+ *   is open for a Claude Code or Codex session;
+ * - once when the card opens, then again only while refreshing is on
+ *   (`setActivityRefresh`: the card is open and wide) and after the
+ *   session's own update signal (`modified`, `messageCount`, `status`) has
+ *   changed;
  * - never two reads at once, across sessions too: switching cards while a read
  *   runs waits for it, then reads only the card open at that point;
  * - at least `MIN_REFRESH_MS` between the end of one read and the start of
@@ -61,7 +61,7 @@ let inFlight = false;
 let timer: ReturnType<typeof setTimeout> | null = null;
 /** Bumped whenever the target changes; a read from an older one is stale. */
 let generation = 0;
-/** Re-read after session changes (the panel is open). The first read happens regardless. */
+/** Re-read after session changes (the card is open). The first read happens regardless. */
 let refresh = false;
 
 /**
@@ -81,7 +81,7 @@ export const sessionActivity = writable<SessionActivityState | null>(null, () =>
 });
 
 /**
- * Turn re-reads after session changes on (the panel is open) or off. Turning
+ * Turn re-reads after session changes on (the card is open) or off. Turning
  * it on reads at once if the session changed since the last read, within the
  * usual pause.
  */

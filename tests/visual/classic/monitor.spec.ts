@@ -1,6 +1,5 @@
-import { existsSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
-import { expectNoUnhandledCommands, openClassic, openTab, settle, snap } from '../harness/classic';
+import { expectNoUnhandledCommands, openClassic, openTab, settle, snap, snapOrSkipWithoutBaseline } from '../harness/classic';
 
 const card = (page: Page, title: string) => page.locator('.session-card', { hasText: title });
 
@@ -154,41 +153,50 @@ test.describe('expanded card overlay', () => {
 		await snap(page, 'overlay-narrow');
 	});
 
-	test('activity timeline', async ({ page }, testInfo) => {
+	test('activity summary', async ({ page }, testInfo) => {
 		await openClassic(page, { activity: true });
 		await card(page, 'OAuth2 login with Google and GitHub').click();
 		await settle(page);
 		const panel = page.locator('.activity-side-panel');
 		const header = panel.getByRole('button', { name: /Activity/ });
-		// Closed (the default): the header alone, counting the listed events.
-		await expect(header).toHaveAttribute('aria-expanded', 'false');
-		await expect(header).toContainText('11');
-		await expect(panel).not.toContainText('files changed');
-		await expect(panel.getByRole('region')).toHaveCount(0);
-		await header.click();
-		await settle(page);
+		// Open by default: the summary, and the open wait of the record.
+		await expect(header).toHaveAttribute('aria-expanded', 'true');
 		await expect(panel).toContainText('2 files changed · 2 commands · 1 subagent · waited 1m 30s · $0.03');
-		await expect(panel).not.toContainText('Waiting for you');
-		const region = page.getByRole('region', { name: 'Activity timeline' });
-		await expect(region).toHaveAttribute('tabindex', '0');
-		await expect(region.getByRole('listitem')).toHaveCount(13);
-		await expect(region.locator('time').first()).toHaveText(/^\d\d:\d\d\s[AP]M$/);
+		await expect(panel).toContainText(/Waiting since 12:05\sAM/);
+		// No event list any more.
+		await expect(panel.locator('ol, li, [role="region"]')).toHaveCount(0);
+		await header.click();
+		await expect(header).toHaveAttribute('aria-expanded', 'false');
+		await expect(panel).not.toContainText('files changed');
+		await header.click();
 		await expectNoUnhandledCommands(page);
-		// The baseline comes from macOS CI only (the "Visual baseline" workflow).
-		// Until the PNG is committed, a comparing run checks the content above
-		// and skips the screenshot, visibly; a run that may write snapshots
-		// (--update-snapshots=missing, changed or all) writes it.
-		const hasBaseline = existsSync(testInfo.snapshotPath('overlay-activity.png'));
-		const canWrite = ['missing', 'changed', 'all'].includes(testInfo.config.updateSnapshots);
-		if (!hasBaseline && !canWrite) {
-			const note = 'overlay-activity.png has no committed baseline, so its screenshot is not compared yet. Make it with the "Visual baseline" workflow (tests/visual/README.md).';
-			if (process.env.CI) console.log(`::warning title=Visual baseline missing::${note}`);
-			test.skip(true, note);
-		}
-		await snap(page, 'overlay-activity');
+		await snapOrSkipWithoutBaseline(page, testInfo, 'overlay-activity');
 	});
 
-	test('activity timeline is not read in the narrow layout', async ({ page }) => {
+	test('tool rows show duration, failure and changed file from the activity', async ({ page }, testInfo) => {
+		await openClassic(page, { activity: true });
+		await card(page, 'OAuth2 login with Google and GitHub').click();
+		await settle(page);
+		await page.getByRole('dialog').getByTitle('Show Tools', { exact: true }).click();
+		await settle(page);
+		const row = (id: string) => page.locator('.message-bubble.tool-use', { hasText: `] ${id} - ` });
+		const facts = (id: string) => row(id).locator('.message-facts');
+		await expect(facts('call-8')).toHaveText('12.0s · failed');
+		await expect(facts('call-8').locator('.message-failed')).toHaveText('failed');
+		await expect(facts('call-6')).toHaveText('failed');
+		await expect(facts('call-3')).toHaveText('src/b.rs');
+		// Matched without anything to add, and not matched: unchanged rows.
+		await expect(row('call-1')).toHaveCount(1);
+		await expect(facts('call-1')).toHaveCount(0);
+		await expect(facts('call-99')).toHaveCount(0);
+		// Results and other rows gain nothing.
+		await expect(page.locator('.message-bubble:not(.tool-use) .message-facts')).toHaveCount(0);
+		await expectNoUnhandledCommands(page);
+		await page.locator('.conversation-area').evaluate((element) => (element.scrollTop = element.scrollHeight));
+		await snapOrSkipWithoutBaseline(page, testInfo, 'overlay-activity-tool-rows');
+	});
+
+	test('activity is not read in the narrow layout', async ({ page }) => {
 		await openClassic(page, { activity: true });
 		await page.setViewportSize({ width: 600, height: 700 });
 		await card(page, 'OAuth2 login with Google and GitHub').click();

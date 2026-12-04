@@ -43,6 +43,9 @@
 	import MessageNavMap from './MessageNavMap.svelte';
 	import TodoPanel from './TodoPanel.svelte';
 	import ActivityPanel from './ActivityPanel.svelte';
+	import { MediaQuery } from 'svelte/reactivity';
+	import { sessionActivity, setActivityRefresh, type SessionActivityState } from '$lib/stores/activity';
+	import { toolCallFacts, toolRowFacts } from '$lib/activity-utils';
 	import { createSlidingWindow } from '$lib/slidingWindow.svelte';
 	import { currentConversation, expandedSessionId, codexSubagentsByParent, codexVisibleParentByChild } from '$lib/stores/sessions';
 	import { visibleSubagentsBySession } from '$lib/stores/subagents';
@@ -69,6 +72,27 @@
 	}
 
 	let { session, conversation, loadError = null, conversationsOff = false, onretry, onclose, onstop, onopen }: Props = $props();
+
+	// Activity of this session: the side panel's summary, and the duration,
+	// failure and changed files of the conversation's tool rows. The side
+	// column is hidden below this width; then nothing is read.
+	const narrow = new MediaQuery('(max-width: 768px)', false);
+	let activityState = $state<SessionActivityState | null>(null);
+	$effect(() => {
+		if (narrow.current) {
+			activityState = null;
+			return;
+		}
+		const stop = sessionActivity.subscribe((value) => (activityState = value));
+		setActivityRefresh(true);
+		return () => {
+			setActivityRefresh(false);
+			stop();
+		};
+	});
+	// The store holds one session; never use another session's activity.
+	let activity = $derived(activityState?.sessionKey === sessionKeyOf(session) ? activityState.activity : null);
+	let callFacts = $derived(toolCallFacts(activity?.events));
 
 	let messagesContainer = $state<HTMLDivElement>(undefined!);
 	let hasScrolledToBottom = $state(false);
@@ -544,7 +568,7 @@
 				{#each visibleMessages as message, i (sw.startIndex + i)}
 					{#if isMessageVisible(message, showTools, showThinking)}
 						<div data-msg-index={sw.startIndex + i} in:messageIn={{ index: Math.min(i, 15) }}>
-							<MessageBubble {message} />
+							<MessageBubble {message} toolFacts={toolRowFacts(message, callFacts, activity?.projectPath)} />
 						</div>
 					{/if}
 				{/each}
@@ -642,7 +666,7 @@
 			{/if}
 
 			<!-- Activity timeline (only when the session has one) -->
-			<ActivityPanel {session} transitionIndex={2} />
+			<ActivityPanel {activity} transitionIndex={2} />
 		</div>
 	{/snippet}
 

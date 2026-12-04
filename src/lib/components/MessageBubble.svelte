@@ -2,12 +2,15 @@
 	import type { Message } from '$lib/types';
 	import { renderMarkdown } from '$lib/markdown';
 	import { formatMessageTime } from '$lib/time-utils';
+	import { TOOL_FAILED_LABEL, type ToolRowFacts } from '$lib/activity-utils';
 
 	interface Props {
 		message: Message;
+		/** Duration, failure and changed files of this tool call, from the session's activity. */
+		toolFacts?: ToolRowFacts | null;
 	}
 
-	let { message }: Props = $props();
+	let { message, toolFacts = null }: Props = $props();
 
 	let isUser = $derived(message.messageType === 'User');
 	let isAssistant = $derived(message.messageType === 'Assistant');
@@ -71,6 +74,9 @@
 	<div class="message-header">
 		<span class="message-icon">{roleIcon}</span>
 		<span class="message-role">{roleLabel}</span>
+		{#if toolFacts}
+			<span class="message-facts">{toolFacts.facts.join(' · ')}{#if toolFacts.failed}{toolFacts.facts.length ? ' · ' : ''}<span class="message-failed">{TOOL_FAILED_LABEL}</span>{/if}</span>
+		{/if}
 		<span class="message-time">{formatMessageTime(message.timestamp)}</span>
 	</div>
 
@@ -184,6 +190,27 @@
 		color: var(--text-muted);
 		font-family: var(--font-mono);
 		letter-spacing: 0.05em;
+	}
+
+	/* Facts from the activity, in the time's style, before the time. */
+	.message-facts {
+		margin-left: auto;
+		min-width: 0;
+		overflow-wrap: anywhere;
+		text-align: right;
+		font-size: 12px;
+		color: var(--text-muted);
+		font-family: var(--font-mono);
+		letter-spacing: 0.05em;
+	}
+
+	.message-facts + .message-time {
+		margin-left: 0;
+		flex-shrink: 0;
+	}
+
+	.message-failed {
+		color: var(--accent-red);
 	}
 
 	.message-content {
