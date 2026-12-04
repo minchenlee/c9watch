@@ -54,7 +54,12 @@ claimed before a replay exists.
 `.github/workflows/harness-drift.yml` runs once a day. It runs `scripts/harness-drift.mjs`,
 which compares `harnessVersion` in each manifest (the last version c9watch is verified against)
 with the latest released version, and writes a table to the job summary. Then it runs the
-replay tests. A harness that is behind does not fail the workflow.
+replay tests and requires every test named in a manifest's `replayTests` to have passed.
+
+A harness that is behind does not fail the workflow. A lookup that fails for a passing reason
+(timeout, network error, HTTP 5xx) does not either; it shows as "unknown" with a warning. The
+workflow fails when a source has changed for good (HTTP 404 or 410, or a reply with no version
+in it), because then the check would stay blind until someone fixes `latestVersionSource`.
 
 `latestVersionSource` in each manifest says where the latest version is looked up. All sources
 are public and need no account:

@@ -485,10 +485,14 @@ fn cursor_record_replays_to_the_expected_status() {
     let staged = corpus.stage(tmp.path());
     let projects_root = staged.home.join(".cursor").join("projects");
     let id = corpus.str("sessionId").to_string();
-    // The chat store of an Agent CLI chat: `chats/<md5(cwd)>/<id>/`. The
-    // injected process holds it open.
+    // The chat store folder of an Agent CLI chat, `chats/<hash>/<id>/`, which
+    // the injected process holds open. The core never computes `<hash>`: it
+    // lists every folder under `chats/` and keys a chat by `<id>` only
+    // (`cli_chat_ids`), so the folder name does not affect the result. The
+    // name used here is the md5 of the manifest's cwd, `/Users/dev/project`,
+    // which is what Cursor names the folder.
     let chats = staged.home.join(".cursor").join("chats");
-    std::fs::create_dir_all(chats.join("0b5e5d5b0ec0f4f2f7f5a1c3b0d0c0de").join(&id)).unwrap();
+    std::fs::create_dir_all(chats.join("9ee4496e04c03ffd37051cea68b03998").join(&id)).unwrap();
     let detect = |open: HashSet<String>| {
         let mut source = super::cursor::CursorSessionSource::at_root(projects_root.clone())
             .with_process_probe(Box::new(FixedOpenFiles(open)), chats.clone());
