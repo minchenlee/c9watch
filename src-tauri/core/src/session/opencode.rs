@@ -57,6 +57,9 @@ pub struct OpenCodeSummary {
     /// Why the status cannot be trusted (roadmap M2 case (b)): the server
     /// reported a status c9watch does not know, or stopped answering.
     pub uncertain: Option<String>,
+    /// The database reader could not read this poll: the card is the last
+    /// one read, kept (M8). Its source health is stale.
+    pub stale: bool,
 }
 
 #[derive(Clone)]
@@ -335,6 +338,7 @@ fn snapshot(connection: &Connection, client: &Client) -> Result<Vec<DetectedSess
                     "busy" | "idle" | "retry" => None,
                     _ => Some("a status OpenCode reported that c9watch does not know".into()),
                 },
+                stale: false,
             });
             detected
         })

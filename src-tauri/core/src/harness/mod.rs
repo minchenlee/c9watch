@@ -765,9 +765,28 @@ pub fn compatibility_table() -> String {
             (e.verified_version.clone(), range)
         };
         let root = match (e.record_files.as_ref(), e.data_root_base) {
-            // No record files: c9watch reads the harness's server only
-            // (OpenCode). Its data root is checked, never read for status.
-            (None, _) => format!("The {} server you connect", e.label),
+            // No record files: a database, read-only, or the harness's
+            // server when the user sets one (OpenCode, M8).
+            (None, DataRootBase::XdgData) => format!(
+                "{} (or under `$XDG_DATA_HOME`), read-only; or the {} server you set",
+                e.data_root
+                    .all()
+                    .iter()
+                    .map(|root| format!("`~/.local/share/{root}`"))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                e.label
+            ),
+            (None, DataRootBase::Home) => format!(
+                "{}, read-only; or the {} server you set",
+                e.data_root
+                    .all()
+                    .iter()
+                    .map(|root| format!("`~/{root}`"))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                e.label
+            ),
             (Some(_), DataRootBase::Home) => e
                 .data_root
                 .all()
@@ -804,9 +823,10 @@ mod tests {
     use crate::session::SessionProvider;
 
     /// Owner, 2026-12-04: the Monitor hint never names Cursor (until Grok
-    /// Build), and OpenCode has no verified version until M8.
+    /// Build). OpenCode is verified since M8 but stays out of the hint until
+    /// the owner decides (M8 review).
     #[test]
-    fn cursor_and_opencode_are_left_out_of_the_hint_and_not_verified() {
+    fn cursor_and_opencode_are_left_out_of_the_hint() {
         let hinted: Vec<SessionProvider> = registry()
             .providers
             .iter()
@@ -818,10 +838,10 @@ mod tests {
             [
                 SessionProvider::ClaudeCode,
                 SessionProvider::Codex,
-                SessionProvider::Pi
+                SessionProvider::Pi,
             ]
         );
-        assert_eq!(entry(SessionProvider::Opencode).verified_version, "");
+        assert_eq!(entry(SessionProvider::Opencode).verified_version, "2.0.15");
         assert_eq!(entry(SessionProvider::Cursor).verified_version, "");
     }
 
@@ -846,9 +866,11 @@ mod tests {
         let start = doc.find(COMPAT_START).expect("start marker") + COMPAT_START.len();
         let end = doc.find(COMPAT_END).expect("end marker");
         let expected = compatibility_table();
-        // Review of M2: OpenCode is read through its server, not the file.
-        assert!(expected.contains("| The OpenCode server you connect |\n"));
-        assert!(!expected.contains("opencode.db"));
+        // M8: OpenCode is read from its database, or from a server the user
+        // sets.
+        assert!(expected.contains(
+            "| `~/.local/share/opencode/opencode.db` (or under `$XDG_DATA_HOME`), read-only; or the OpenCode server you set |\n"
+        ));
         assert!(
             doc[start..end] == expected,
             "compatibility.md is out of date; replace the text between the markers with:\n\n{expected}"
@@ -885,13 +907,13 @@ mod tests {
     }
 
     /// The `--help` line is built from the registry. The first five entries
-    /// give the text M1 wrote by hand, byte for byte; a provider added
-    /// after them is appended.
+    /// give the hand-written text, byte for byte (M1's, and M8's with
+    /// OpenCode supported); a provider added after them is appended.
     #[test]
     fn the_help_about_line_is_built_from_the_registry() {
         assert_eq!(
             about_line(&registry().providers[..5]),
-            "Monitor coding-agent sessions: Claude Code, Codex, Cursor Agent, Pi and OpenCode (preview)"
+            "Monitor coding-agent sessions: Claude Code, Codex, Cursor Agent, Pi and OpenCode"
         );
         assert_eq!(cli_about(), about_line(&registry().providers));
         assert_eq!(
@@ -930,8 +952,8 @@ mod tests {
                 serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
             assert_eq!(manifest["provider"], corpus_dir.as_str(), "{path:?}");
             let want = manifest["harnessVersion"].as_str().unwrap_or("");
-            // Empty: nothing verified on purpose (OpenCode until M8). Never a
-            // version the corpus does not hold.
+            // Empty: nothing verified on purpose (Cursor). Never a version
+            // the corpus does not hold.
             if !e.verified_version.is_empty() {
                 assert_eq!(e.verified_version, want, "{:?}", e.provider);
             }

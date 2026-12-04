@@ -14,14 +14,14 @@ description: >
 
 # c9watch CLI
 
-c9watch is a CLI tool that lets you monitor the coding-agent sessions running on the machine: <!-- harness:agents -->Claude Code, Codex, Cursor Agent, Pi, OpenCode (preview), GitHub Copilot CLI (preview) and Grok Build CLI (preview)<!-- /harness:agents -->. Every command outputs JSON. Use it to see what other sessions are doing, search past work, track costs, and coordinate with sibling agents.
+c9watch is a CLI tool that lets you monitor the coding-agent sessions running on the machine: <!-- harness:agents -->Claude Code, Codex, Cursor Agent, Pi, OpenCode, GitHub Copilot CLI (preview) and Grok Build CLI (preview)<!-- /harness:agents -->. Every command outputs JSON. Use it to see what other sessions are doing, search past work, track costs, and coordinate with sibling agents.
 
 Every session carries a `provider` (<!-- harness:keys -->`claudeCode`, `codex`, `cursor`, `pi`, `opencode`, `copilot`, `grokBuild`<!-- /harness:keys -->) and a provider-scoped `sessionKey` (`provider:id`, e.g. `pi:01a06659-...`). Use the `sessionKey` with `view` whenever an ID could collide across providers.
 
 ## Provider support
 
 <!-- harness:coverage:start -->
-| Command | Claude Code | Codex | Cursor Agent | Pi | OpenCode (preview) | GitHub Copilot CLI (preview) | Grok Build CLI (preview) |
+| Command | Claude Code | Codex | Cursor Agent | Pi | OpenCode | GitHub Copilot CLI (preview) | Grok Build CLI (preview) |
 |---|---|---|---|---|---|---|---|
 | `list`, `status`, `watch`, `wait`, `tree`, `wait --children` | yes | yes | yes | yes | yes | yes | yes |
 | `view` | yes | yes | yes | yes | yes | yes | no |
@@ -31,14 +31,14 @@ Every session carries a `provider` (<!-- harness:keys -->`claudeCode`, `codex`, 
 | `tasks`, `stop`, `self` | yes | no | no | no | no | no | no |
 <!-- harness:coverage:end -->
 
-OpenCode's "yes" holds only when it is configured (below).
+**OpenCode needs no setup.** c9watch reads OpenCode 2's own database (`~/.local/share/opencode/opencode.db`, or under `$XDG_DATA_HOME`) read-only, while an `opencode` process runs. If `C9WATCH_OPENCODE_URL` is set, c9watch reads that OpenCode 1 server instead.
 
-**OpenCode is a preview.** c9watch does not discover OpenCode by itself. It reads one OpenCode HTTP server, and only when `C9WATCH_OPENCODE_URL` is set in the environment that runs `c9watch` (the user starts that server, for example `opencode --port 4096`). Without it, no OpenCode session appears, and that does not mean none is running. When it is set:
-
-- OpenCode sessions show `Working`, `WaitingForInput` or `Connecting`. They never show `NeedsAttention`: a permission wait can still look like `Working`.
+- OpenCode sessions show `Working`, `WaitingForInput` or `Connecting`. They never show `NeedsAttention`: a permission wait looks like `Working`, because OpenCode does not write it to its database.
+- A finished session is listed for 30 minutes after its last write. A child session is a subagent of its parent. A turn with nothing written for 10 minutes shows `Connecting` with `statusCertainty: "uncertain"`.
+- c9watch opens the database only while OpenCode runs, and never when that would create a file next to it.
+- If the database is locked or has a layout c9watch does not know, it is named in `diagnostics.unreadableSources` and no OpenCode status is shown: an empty result then does not mean no OpenCode session is running.
 - `view opencode:<session-id>` reads the conversation. `history`, `search`, `cost` and `tasks` have no OpenCode data.
 - They cannot be opened, stopped or renamed (`pid` is 0).
-- OpenCode 2 is not read yet: pointed at an OpenCode 2 server, `list` returns no OpenCode sessions and no error. An empty result does not mean no OpenCode session is running.
 
 ## Before you start
 

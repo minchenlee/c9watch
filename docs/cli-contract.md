@@ -139,11 +139,9 @@ case-insensitive.
   `reportedSource`. Additive in v1 (a new value of the open provider set, a
   new field); not shown with `--provider`. `view` and `activity` on one
   exit 1 ("a reported session has no conversation").
-- Not every provider has a `list` golden (the `list-<provider>.json` files
-  say which do). OpenCode has none: its corpus records are OpenCode 2
-  database rows, while c9watch reads OpenCode through the OpenCode 1 HTTP
-  API, and serving them would mean inventing records. It stays undone until
-  roadmap M8.
+- Not every provider has to have a `list` golden (the `list-<provider>.json`
+  files say which do). OpenCode's (`list-opencode.json`, added in M8) comes
+  from its corpus database rows, read by the database reader.
 
 ## How outputs change
 
@@ -198,8 +196,8 @@ none of them and the error names their PIDs (`... matches N processes (PIDs
   record can be replayed (from `session::corpus_replay`). A provider with no
   real record yet gets its golden from a fixture under `tests/fixtures/`
   labelled synthetic, made in its adapter's tests; the provider is then
-  unverified (`doctor`). OpenCode has none until M8 (see Known behaviour and
-  [roadmap-2026-12-decisions.md](roadmap-2026-12-decisions.md#m4)). Every
+  unverified (`doctor`). OpenCode's was added in M8 (see
+  [roadmap-2026-12-decisions.md](roadmap-2026-12-decisions.md#m8)). Every
   per-provider golden is also checked as `self` objects
   (`cli::contract::tests::list_golden_sessions_match_the_self_schema`).
 - Reported rows are checked against the `list`, `self` and `tree` files

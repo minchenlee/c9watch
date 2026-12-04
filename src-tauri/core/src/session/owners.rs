@@ -8,6 +8,7 @@
 
 use super::codex::CodexSessionSource;
 use super::cursor::CursorSessionSource;
+use super::opencode_db::OpencodeDbSource;
 use super::pi::PiSessionSource;
 use super::source::{DetectedSession, DetectionDiagnostics, SessionDetectorError, SessionSource};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -19,6 +20,8 @@ pub struct ProviderSourceOwners {
     pub(crate) codex: SharedSource<CodexSessionSource>,
     pub(crate) cursor: SharedSource<CursorSessionSource>,
     pub(crate) pi: SharedSource<PiSessionSource>,
+    /// OpenCode's database reader (M8), used when no server is configured.
+    pub(crate) opencode_db: SharedSource<OpencodeDbSource>,
     initialize_defaults: bool,
 }
 
@@ -28,6 +31,7 @@ impl ProviderSourceOwners {
             codex: Arc::new(Mutex::new(None)),
             cursor: Arc::new(Mutex::new(None)),
             pi: Arc::new(Mutex::new(None)),
+            opencode_db: Arc::new(Mutex::new(None)),
             initialize_defaults: true,
         }
     }
@@ -100,6 +104,39 @@ impl ProviderSourceOwners {
         self.detect_checked(&self.pi, PiSessionSource::new)
     }
 
+    /// One pass of OpenCode's database reader. An `Err` is the reason the
+    /// database could not be read (M2 case (c)). Without a source (test
+    /// owners) it is an empty success.
+    pub(crate) fn detect_opencode_db(&self) -> Result<Vec<DetectedSession>, String> {
+        self.with_source(
+            &self.opencode_db,
+            OpencodeDbSource::new,
+            OpencodeDbSource::detect,
+        )
+        .unwrap_or_else(|| Ok(Vec::new()))
+    }
+
+    /// One pass of the database reader for the app's poll: a pass that
+    /// cannot read the database keeps the last sessions, marked stale
+    /// ([`OpencodeDbSource::poll`]).
+    pub(crate) fn poll_opencode_db(&self) -> Vec<DetectedSession> {
+        self.with_source(
+            &self.opencode_db,
+            OpencodeDbSource::new,
+            OpencodeDbSource::poll,
+        )
+        .unwrap_or_default()
+    }
+
+    /// Why the database reader's last pass could not read the database.
+    pub(crate) fn opencode_db_error(&self) -> Option<String> {
+        let source = self
+            .opencode_db
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        source.as_ref().and_then(OpencodeDbSource::last_error)
+    }
+
     pub(crate) fn detect_opencode(&self) -> Vec<DetectedSession> {
         if !self.initialize_defaults {
             return Vec::new();
@@ -151,8 +188,19 @@ impl ProviderSourceOwners {
             codex: Arc::new(Mutex::new(codex)),
             cursor: Arc::new(Mutex::new(cursor)),
             pi: Arc::new(Mutex::new(pi)),
+            opencode_db: Arc::new(Mutex::new(None)),
             initialize_defaults: false,
         }
+    }
+
+    /// Tests: read OpenCode from `source` instead of finding nothing.
+    #[cfg(test)]
+    pub(crate) fn with_opencode_db(self, source: OpencodeDbSource) -> Self {
+        *self
+            .opencode_db
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(source);
+        self
     }
 }
 

@@ -116,14 +116,32 @@ impl ProviderAdapter for CopilotAdapter {
     }
 
     fn reference_ids(&self, home: &Path, prefix: &str) -> Vec<String> {
-        let mut ids: Vec<String> = session_logs(&sessions_root(home))
-            .unwrap_or_default()
+        self.reference_ids_checked(home, prefix).unwrap_or_default()
+    }
+
+    /// A session folder that cannot be listed is named, not read as "no
+    /// such session"; a missing one holds no session.
+    fn reference_ids_checked(&self, home: &Path, prefix: &str) -> Result<Vec<String>, String> {
+        let mut ids: Vec<String> = session_logs(&sessions_root(home))?
             .into_iter()
             .map(|(id, _)| id)
             .filter(|id| id.starts_with(prefix))
             .collect();
         ids.sort();
-        ids
+        Ok(ids)
+    }
+
+    /// The session's `events.jsonl` (`path`): gone when it or its session
+    /// folder is missing, unknown when either cannot be read (a file where
+    /// the folder should be, no permission). Copilot sessions are not in
+    /// the local index yet (no `history`); this is what its sweep would
+    /// ask.
+    fn source_state(
+        &self,
+        path: &Path,
+        _session_id: &str,
+    ) -> crate::session::local_index::SourceState {
+        crate::session::local_index::source_state(path)
     }
 
     fn enrich(
@@ -1004,6 +1022,54 @@ mod tests {
         assert!(other_provider_has_session_under(tmp.path(), id));
         assert!(!other_provider_has_session_under(tmp.path(), &id[..8]));
         assert!(!other_provider_has_session_under(tmp.path(), "missing"));
+    }
+
+    /// `source_state`: present with its log, gone with no session folder
+    /// (or no log in it), unknown when a file stands where the folder
+    /// should be.
+    #[test]
+    fn source_state_follows_the_session_folder() {
+        use crate::session::local_index::SourceState;
+        let tmp = tempfile::tempdir().unwrap();
+        let id = "0b7e4c2a-0000-4000-8000-0000000000bb";
+        let start = event(
+            "session.start",
+            json!({"sessionId": "s", "version": 1, "producer": "p", "copilotVersion": "1.0.121", "startTime": "2026-01-01T00:00:00Z"}),
+        );
+        write_log(tmp.path(), id, &[start], Duration::ZERO);
+        let root = sessions_root(tmp.path());
+        let log = root.join(id).join("events.jsonl");
+        let state = |path: &Path| CopilotAdapter.source_state(path, id);
+        assert_eq!(state(&log), SourceState::Present);
+        assert_eq!(
+            state(&root.join("gone").join("events.jsonl")),
+            SourceState::Missing
+        );
+        std::fs::remove_file(&log).unwrap();
+        assert_eq!(state(&log), SourceState::Missing);
+        std::fs::write(root.join("a-file"), b"").unwrap();
+        assert_eq!(
+            state(&root.join("a-file").join("events.jsonl")),
+            SourceState::Unknown
+        );
+    }
+
+    /// `reference_ids_checked` names a session folder it cannot list; a
+    /// missing one holds no session.
+    #[test]
+    fn reference_ids_checked_names_an_unreadable_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(
+            CopilotAdapter.reference_ids_checked(tmp.path(), ""),
+            Ok(Vec::new())
+        );
+        let root = sessions_root(tmp.path());
+        std::fs::create_dir_all(root.parent().unwrap()).unwrap();
+        std::fs::write(&root, b"").unwrap();
+        assert!(CopilotAdapter
+            .reference_ids_checked(tmp.path(), "")
+            .is_err());
+        assert!(CopilotAdapter.reference_ids(tmp.path(), "").is_empty());
     }
 
     #[cfg(unix)]
