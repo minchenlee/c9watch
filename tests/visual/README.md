@@ -45,7 +45,7 @@ The owner still needs to eyeball the supplied images and the real WKWebView app.
 
 Two tests have no committed baseline yet: `monitor.spec.ts` › `activity
 summary` (the expanded card with the Activity panel, `overlay-activity.png`)
-and › `tool rows show duration, failure and changed file from the activity`
+and › `tool rows show duration, failure and changed files from the activity`
 (`overlay-activity-tool-rows.png`). Both use `snapOrSkipWithoutBaseline` in
 `harness/classic.ts`.
 

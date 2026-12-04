@@ -79,12 +79,19 @@ export function activitySummaryLabel(summary: ActivitySummary | null | undefined
 
 /**
  * `Waiting since {time}` when the record ends with the agent waiting for the
- * user (`summary.waitingSince`); `null` when the field is absent or does not
- * parse. It describes the record, not whether the session still runs.
+ * user (`summary.waitingSince`); on another day than `now`, the date comes
+ * first, as the History list writes older days (`toLocaleDateString()`).
+ * `null` when the field is absent or does not parse. It describes the
+ * record, not whether the session still runs.
  */
-export function waitingSinceLabel(summary: ActivitySummary | null | undefined): string | null {
-	const time = formatActivityClock(summary && typeof summary === 'object' ? summary.waitingSince : undefined);
-	return time ? `Waiting since ${time}` : null;
+export function waitingSinceLabel(summary: ActivitySummary | null | undefined, now: number = Date.now()): string | null {
+	const since = summary && typeof summary === 'object' ? summary.waitingSince : undefined;
+	const time = formatActivityClock(since);
+	if (!time || typeof since !== 'string') return null;
+	const date = new Date(since);
+	const today = new Date(now);
+	const sameDay = date.getFullYear() === today.getFullYear() && date.getMonth() === today.getMonth() && date.getDate() === today.getDate();
+	return sameDay ? `Waiting since ${time}` : `Waiting since ${date.toLocaleDateString()} ${time}`;
 }
 
 /** Whether there is anything to show for this session: at least one event. */
@@ -187,14 +194,43 @@ export function toolRowFacts(
 	const found = id && facts ? facts.get(id) : undefined;
 	if (!message || !found) return null;
 	const out: string[] = [];
-	const duration = found.durationMs === undefined ? '' : formatDurationMs(found.durationMs);
+	const duration = formatActivityDuration(found.durationMs);
 	if (duration) out.push(duration);
 	for (const path of found.paths) {
 		const shown = displayPath(path, projectPath);
-		if (!message.content.includes(path) && !message.content.includes(shown)) out.push(shown);
+		if (!textNamesPath(message.content, path) && !textNamesPath(message.content, shown)) out.push(shown);
 	}
 	if (out.length === 0 && !found.failed) return null;
 	return { facts: out, failed: found.failed };
+}
+
+/** Characters that may stand around a path in a tool row's text. */
+const PATH_EDGE = /["'`\s]/;
+/** The same inside a JSON string: an escaped quote or line break. */
+const ESCAPED_EDGES = new Set(['\\"', '\\n', '\\r', '\\t']);
+
+/**
+ * Whether `content` names `path` as a whole: as written, or as JSON writes
+ * it inside a string (the rows show tool input as JSON), with the start or
+ * end of the text, a quote or white space (also escaped) on both sides. So
+ * `src/a.ts` is not named by `src/a.tsx` or `data.ts`.
+ */
+export function textNamesPath(content: string, path: string): boolean {
+	if (typeof content !== 'string' || typeof path !== 'string' || !path) return false;
+	const edgeAt = (char: string | undefined, pair: string) =>
+		char === undefined || PATH_EDGE.test(char) || ESCAPED_EDGES.has(pair);
+	for (const form of new Set([path, JSON.stringify(path).slice(1, -1)])) {
+		for (let at = content.indexOf(form); at !== -1; at = content.indexOf(form, at + 1)) {
+			const end = at + form.length;
+			if (
+				edgeAt(at === 0 ? undefined : content[at - 1], content.slice(Math.max(0, at - 2), at)) &&
+				edgeAt(content[end], content.slice(end, end + 2))
+			) {
+				return true;
+			}
+		}
+	}
+	return false;
 }
 
 /** The failure mark of a tool row. */
