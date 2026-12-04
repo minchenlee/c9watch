@@ -1,0 +1,725 @@
+{
+  "_synthetic": "Made up for tests (roadmap M12), not real records. Each case is a set of live sessions (only the fields the tree reads), Claude Code subagents by parent key, and the expected roots, written by hand. Run by session::tree::tests::shared_cases_give_the_expected_trees (Rust) and scripts/test-session-tree.mjs (the Monitor).",
+  "cases": [
+    {
+      "name": "codex child whose rootSessionId is its own id, parent gone",
+      "about": "The self filter: the missing parent is the parentThreadId, and the session is not cut as its own cycle.",
+      "sessions": [
+        {
+          "id": "r1",
+          "provider": "codex",
+          "status": "Working",
+          "agentKind": "subagent",
+          "parentThreadId": "gone",
+          "rootSessionId": "r1"
+        }
+      ],
+      "subagents": {},
+      "roots": [
+        {
+          "key": "codex:r1",
+          "type": "session",
+          "missingParent": "codex:gone",
+          "children": []
+        }
+      ]
+    },
+    {
+      "name": "parent and root both gone",
+      "about": "missingParent names the first recorded parent (parentThreadId), not the last.",
+      "sessions": [
+        {
+          "id": "c1",
+          "provider": "codex",
+          "status": "Working",
+          "agentKind": "subagent",
+          "parentThreadId": "parent-gone",
+          "rootSessionId": "root-gone"
+        }
+      ],
+      "subagents": {},
+      "roots": [
+        {
+          "key": "codex:c1",
+          "type": "session",
+          "missingParent": "codex:parent-gone",
+          "children": []
+        }
+      ]
+    },
+    {
+      "name": "parent and root both live and different",
+      "about": "parentThreadId is tried before rootSessionId.",
+      "sessions": [
+        {
+          "id": "r",
+          "provider": "codex",
+          "status": "Working",
+          "agentKind": "root"
+        },
+        {
+          "id": "p",
+          "provider": "codex",
+          "status": "Working",
+          "agentKind": "root"
+        },
+        {
+          "id": "c",
+          "provider": "codex",
+          "status": "Working",
+          "agentKind": "subagent",
+          "parentThreadId": "p",
+          "rootSessionId": "r"
+        }
+      ],
+      "subagents": {},
+      "roots": [
+        {
+          "key": "codex:p",
+          "type": "session",
+          "children": [
+            {
+              "key": "codex:c",
+              "type": "session",
+              "relation": "thread",
+              "via": "parentThreadId",
+              "children": []
+            }
+          ]
+        },
+        {
+          "key": "codex:r",
+          "type": "session",
+          "children": []
+        }
+      ]
+    },
+    {
+      "name": "parent gone, root live",
+      "about": "rootSessionId is the fallback.",
+      "sessions": [
+        {
+          "id": "c",
+          "provider": "codex",
+          "status": "Working",
+          "agentKind": "subagent",
+          "parentThreadId": "gone",
+          "rootSessionId": "r"
+        },
+        {
+          "id": "r",
+          "provider": "codex",
+          "status": "Working",
+          "agentKind": "root"
+        }
+      ],
+      "subagents": {},
+      "roots": [
+        {
+          "key": "codex:r",
+          "type": "session",
+          "children": [
+            {
+              "key": "codex:c",
+              "type": "session",
+              "relation": "thread",
+              "via": "rootSessionId",
+              "children": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "teammate lead and parentThreadId disagree, both live",
+      "about": "The teammate lead is tried first.",
+      "sessions": [
+        {
+          "id": "L1",
+          "provider": "claudeCode",
+          "status": "Working",
+          "agentKind": "root"
+        },
+        {
+          "id": "L2",
+          "provider": "claudeCode",
+          "status": "Working",
+          "agentKind": "root"
+        },
+        {
+          "id": "k",
+          "provider": "claudeCode",
+          "status": "Working",
+          "agentKind": "subagent",
+          "parentThreadId": "L2",
+          "teammate": {
+            "agentName": "synthetic",
+            "teamName": "session-synthetic",
+            "leadSessionId": "L1"
+          }
+        }
+      ],
+      "subagents": {},
+      "roots": [
+        {
+          "key": "claudeCode:L1",
+          "type": "session",
+          "children": [
+            {
+              "key": "claudeCode:k",
+              "type": "session",
+              "relation": "teammate",
+              "via": "teammate.leadSessionId",
+              "children": []
+            }
+          ]
+        },
+        {
+          "key": "claudeCode:L2",
+          "type": "session",
+          "children": []
+        }
+      ]
+    },
+    {
+      "name": "teammate lead gone, parentThreadId live",
+      "about": "The next recorded parent that is live is used.",
+      "sessions": [
+        {
+          "id": "L2",
+          "provider": "claudeCode",
+          "status": "Working",
+          "agentKind": "root"
+        },
+        {
+          "id": "k",
+          "provider": "claudeCode",
+          "status": "Working",
+          "agentKind": "subagent",
+          "parentThreadId": "L2",
+          "teammate": {
+            "agentName": "synthetic",
+            "teamName": "session-synthetic",
+            "leadSessionId": "L1"
+          }
+        }
+      ],
+      "subagents": {},
+      "roots": [
+        {
+          "key": "claudeCode:L2",
+          "type": "session",
+          "children": [
+            {
+              "key": "claudeCode:k",
+              "type": "session",
+              "relation": "thread",
+              "via": "parentThreadId",
+              "children": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "teammate lead and parentThreadId both gone",
+      "about": "missingParent names the teammate lead, recorded first.",
+      "sessions": [
+        {
+          "id": "k",
+          "provider": "claudeCode",
+          "status": "Working",
+          "agentKind": "subagent",
+          "parentThreadId": "L2",
+          "teammate": {
+            "agentName": "synthetic",
+            "teamName": "session-synthetic",
+            "leadSessionId": "L1"
+          }
+        }
+      ],
+      "subagents": {},
+      "roots": [
+        {
+          "key": "claudeCode:k",
+          "type": "session",
+          "missingParent": "claudeCode:L1",
+          "children": []
+        }
+      ]
+    },
+    {
+      "name": "a session that is not a subagent records a parentThreadId",
+      "about": "Only agentKind subagent reads parentThreadId and rootSessionId; this one is a root with no missing parent.",
+      "sessions": [
+        {
+          "id": "p",
+          "provider": "cursor",
+          "status": "Working",
+          "agentKind": "root"
+        },
+        {
+          "id": "c",
+          "provider": "cursor",
+          "status": "Working",
+          "agentKind": "root",
+          "parentThreadId": "p",
+          "rootSessionId": "p"
+        }
+      ],
+      "subagents": {},
+      "roots": [
+        {
+          "key": "cursor:c",
+          "type": "session",
+          "children": []
+        },
+        {
+          "key": "cursor:p",
+          "type": "session",
+          "children": []
+        }
+      ]
+    },
+    {
+      "name": "duplicate keys",
+      "about": "The first session with a key wins; the later one is left out with its links.",
+      "sessions": [
+        {
+          "id": "p",
+          "provider": "cursor",
+          "status": "Working",
+          "agentKind": "root"
+        },
+        {
+          "id": "c",
+          "provider": "cursor",
+          "status": "Working",
+          "agentKind": "root"
+        },
+        {
+          "id": "c",
+          "provider": "cursor",
+          "status": "Working",
+          "agentKind": "subagent",
+          "parentThreadId": "p"
+        }
+      ],
+      "subagents": {},
+      "roots": [
+        {
+          "key": "cursor:c",
+          "type": "session",
+          "children": []
+        },
+        {
+          "key": "cursor:p",
+          "type": "session",
+          "children": []
+        }
+      ]
+    },
+    {
+      "name": "subagents listed under a provider that is not Claude Code",
+      "about": "Subagents hang only under Claude Code sessions.",
+      "sessions": [
+        {
+          "id": "p",
+          "provider": "codex",
+          "status": "Working",
+          "agentKind": "root"
+        }
+      ],
+      "subagents": {
+        "codex:p": [
+          {
+            "id": "toolu_1",
+            "agentType": "Explore",
+            "description": "synthetic",
+            "startedAt": "2026-01-01T00:00:00Z",
+            "completedAt": null,
+            "parentSessionId": "p",
+            "status": "running"
+          }
+        ]
+      },
+      "roots": [
+        {
+          "key": "codex:p",
+          "type": "session",
+          "children": []
+        }
+      ]
+    },
+    {
+      "name": "subagents come after child sessions, in transcript order",
+      "about": "Child sessions first (by key), then subagents as listed; subagent keys are <parent key>#<tool use id>.",
+      "sessions": [
+        {
+          "id": "L",
+          "provider": "claudeCode",
+          "status": "Working",
+          "agentKind": "root"
+        },
+        {
+          "id": "k",
+          "provider": "claudeCode",
+          "status": "Working",
+          "agentKind": "root",
+          "teammate": {
+            "agentName": "synthetic",
+            "teamName": "session-synthetic",
+            "leadSessionId": "L"
+          }
+        }
+      ],
+      "subagents": {
+        "claudeCode:L": [
+          {
+            "id": "toolu_b",
+            "agentType": "Explore",
+            "description": "synthetic",
+            "startedAt": "2026-01-01T00:00:00Z",
+            "completedAt": null,
+            "parentSessionId": "L",
+            "status": "running"
+          },
+          {
+            "id": "toolu_a",
+            "agentType": "Explore",
+            "description": "synthetic",
+            "startedAt": "2026-01-01T00:00:00Z",
+            "completedAt": null,
+            "parentSessionId": "L",
+            "status": "running"
+          }
+        ]
+      },
+      "roots": [
+        {
+          "key": "claudeCode:L",
+          "type": "session",
+          "children": [
+            {
+              "key": "claudeCode:k",
+              "type": "session",
+              "relation": "teammate",
+              "via": "teammate.leadSessionId",
+              "children": []
+            },
+            {
+              "key": "claudeCode:L#toolu_b",
+              "type": "subagent",
+              "relation": "subagent",
+              "via": "parentTranscript",
+              "children": []
+            },
+            {
+              "key": "claudeCode:L#toolu_a",
+              "type": "subagent",
+              "relation": "subagent",
+              "via": "parentTranscript",
+              "children": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "two-session cycle",
+      "about": "A cycle is cut at its smallest key.",
+      "sessions": [
+        {
+          "id": "b",
+          "provider": "cursor",
+          "status": "Working",
+          "agentKind": "subagent",
+          "parentThreadId": "a"
+        },
+        {
+          "id": "a",
+          "provider": "cursor",
+          "status": "Working",
+          "agentKind": "subagent",
+          "parentThreadId": "b"
+        }
+      ],
+      "subagents": {},
+      "roots": [
+        {
+          "key": "cursor:a",
+          "type": "session",
+          "children": [
+            {
+              "key": "cursor:b",
+              "type": "session",
+              "relation": "thread",
+              "via": "parentThreadId",
+              "children": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "three-session cycle with a tail",
+      "about": "Cut at codex:a; the tail stays under it.",
+      "sessions": [
+        {
+          "id": "b",
+          "provider": "codex",
+          "status": "Working",
+          "agentKind": "subagent",
+          "parentThreadId": "c"
+        },
+        {
+          "id": "c",
+          "provider": "codex",
+          "status": "Working",
+          "agentKind": "subagent",
+          "parentThreadId": "a"
+        },
+        {
+          "id": "a",
+          "provider": "codex",
+          "status": "Working",
+          "agentKind": "subagent",
+          "parentThreadId": "b"
+        },
+        {
+          "id": "d",
+          "provider": "codex",
+          "status": "Working",
+          "agentKind": "subagent",
+          "parentThreadId": "a"
+        }
+      ],
+      "subagents": {},
+      "roots": [
+        {
+          "key": "codex:a",
+          "type": "session",
+          "children": [
+            {
+              "key": "codex:c",
+              "type": "session",
+              "relation": "thread",
+              "via": "parentThreadId",
+              "children": [
+                {
+                  "key": "codex:b",
+                  "type": "session",
+                  "relation": "thread",
+                  "via": "parentThreadId",
+                  "children": []
+                }
+              ]
+            },
+            {
+              "key": "codex:d",
+              "type": "session",
+              "relation": "thread",
+              "via": "parentThreadId",
+              "children": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "links never cross providers",
+      "about": "A Cursor child names an id only a Codex session has; the same id in its own provider is its parent.",
+      "sessions": [
+        {
+          "id": "xp",
+          "provider": "codex",
+          "status": "Working",
+          "agentKind": "root"
+        },
+        {
+          "id": "c",
+          "provider": "cursor",
+          "status": "Working",
+          "agentKind": "subagent",
+          "parentThreadId": "xp"
+        },
+        {
+          "id": "x",
+          "provider": "codex",
+          "status": "Working",
+          "agentKind": "root"
+        },
+        {
+          "id": "x",
+          "provider": "cursor",
+          "status": "Working",
+          "agentKind": "root"
+        },
+        {
+          "id": "y",
+          "provider": "cursor",
+          "status": "Working",
+          "agentKind": "subagent",
+          "parentThreadId": "x"
+        }
+      ],
+      "subagents": {},
+      "roots": [
+        {
+          "key": "codex:x",
+          "type": "session",
+          "children": []
+        },
+        {
+          "key": "codex:xp",
+          "type": "session",
+          "children": []
+        },
+        {
+          "key": "cursor:c",
+          "type": "session",
+          "missingParent": "cursor:xp",
+          "children": []
+        },
+        {
+          "key": "cursor:x",
+          "type": "session",
+          "children": [
+            {
+              "key": "cursor:y",
+              "type": "session",
+              "relation": "thread",
+              "via": "parentThreadId",
+              "children": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "an internal thread is left out, also as a parent",
+      "about": "Codex internal threads are not in the tree.",
+      "sessions": [
+        {
+          "id": "g",
+          "provider": "codex",
+          "status": "Working",
+          "agentKind": "internal"
+        },
+        {
+          "id": "c",
+          "provider": "codex",
+          "status": "Working",
+          "agentKind": "subagent",
+          "parentThreadId": "g"
+        }
+      ],
+      "subagents": {},
+      "roots": [
+        {
+          "key": "codex:c",
+          "type": "session",
+          "missingParent": "codex:g",
+          "children": []
+        }
+      ]
+    },
+    {
+      "name": "empty parent ids are not parents",
+      "about": "A recorded parent with an empty id is dropped.",
+      "sessions": [
+        {
+          "id": "a",
+          "provider": "codex",
+          "status": "Working",
+          "agentKind": "subagent",
+          "parentThreadId": "",
+          "rootSessionId": ""
+        }
+      ],
+      "subagents": {},
+      "roots": [
+        {
+          "key": "codex:a",
+          "type": "session",
+          "children": []
+        }
+      ]
+    },
+    {
+      "name": "key order is code point order",
+      "about": "Rust compares UTF-8 bytes, which is code point order; U+1F600 sorts after U+FF01 (UTF-16 code units would put it first), and Z before a (not locale order).",
+      "sessions": [
+        {
+          "id": "b",
+          "provider": "pi",
+          "status": "Working",
+          "agentKind": "root"
+        },
+        {
+          "id": "😀",
+          "provider": "cursor",
+          "status": "Working",
+          "agentKind": "root"
+        },
+        {
+          "id": "！",
+          "provider": "cursor",
+          "status": "Working",
+          "agentKind": "root"
+        },
+        {
+          "id": "a",
+          "provider": "cursor",
+          "status": "Working",
+          "agentKind": "root"
+        },
+        {
+          "id": "é",
+          "provider": "cursor",
+          "status": "Working",
+          "agentKind": "root"
+        },
+        {
+          "id": "Z",
+          "provider": "cursor",
+          "status": "Working",
+          "agentKind": "root"
+        }
+      ],
+      "subagents": {},
+      "roots": [
+        {
+          "key": "cursor:Z",
+          "type": "session",
+          "children": []
+        },
+        {
+          "key": "cursor:a",
+          "type": "session",
+          "children": []
+        },
+        {
+          "key": "cursor:é",
+          "type": "session",
+          "children": []
+        },
+        {
+          "key": "cursor:！",
+          "type": "session",
+          "children": []
+        },
+        {
+          "key": "cursor:😀",
+          "type": "session",
+          "children": []
+        },
+        {
+          "key": "pi:b",
+          "type": "session",
+          "children": []
+        }
+      ]
+    }
+  ]
+}

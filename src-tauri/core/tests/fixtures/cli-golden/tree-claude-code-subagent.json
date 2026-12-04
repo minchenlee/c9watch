@@ -1,0 +1,61 @@
+{
+  "exit": 0,
+  "stderr": [],
+  "stdout": [
+    {
+      "diagnostics": {
+        "claudeProcessesFound": 0,
+        "fdaLikelyNeeded": false,
+        "hiddenClaudeSessions": [],
+        "processesWithCwd": 0
+      },
+      "roots": [
+        {
+          "children": [
+            {
+              "agentType": "Explore",
+              "children": [],
+              "description": "Synthetic: find the callers",
+              "id": "toolu_synthetic_01",
+              "key": "claudeCode:11111111-2222-3333-4444-555555555555#toolu_synthetic_01",
+              "provider": "claudeCode",
+              "relation": "subagent",
+              "startedAt": "2026-01-01T00:00:01.000Z",
+              "subagentStatus": "running",
+              "type": "subagent",
+              "via": "parentTranscript"
+            }
+          ],
+          "id": "11111111-2222-3333-4444-555555555555",
+          "key": "claudeCode:11111111-2222-3333-4444-555555555555",
+          "provider": "claudeCode",
+          "session": {
+            "agentKind": "root",
+            "canOpen": true,
+            "canRename": true,
+            "canStop": true,
+            "firstPrompt": "synthetic prompt",
+            "id": "11111111-2222-3333-4444-555555555555",
+            "kind": "interactive",
+            "latestMessage": "Executing Agent...",
+            "messageCount": 2,
+            "modified": "<TIME>",
+            "pid": "<PID>",
+            "projectPath": "<ROOT>/work/proj",
+            "provider": "claudeCode",
+            "sessionKey": "claudeCode:11111111-2222-3333-4444-555555555555",
+            "sessionName": "proj",
+            "sourceHealth": "fresh",
+            "status": "WaitingForInput",
+            "surface": "claudeCode"
+          },
+          "status": "WaitingForInput",
+          "type": "session"
+        }
+      ],
+      "schema": 1,
+      "sessions": 1,
+      "subagents": 1
+    }
+  ]
+}

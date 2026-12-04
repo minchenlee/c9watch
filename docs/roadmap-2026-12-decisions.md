@@ -727,3 +727,91 @@ Dated 2026-12-04. Alert rules. Design and provider table in
 - The on-screen strings above.
 - Show in the app when cost reads keep failing: today only the log says
   that the cost rule is not being checked.
+## M12
+
+Dated 2026-12-04.
+
+### What links what (read from the code first)
+
+| Child | Field on the child | Parent | Where it is produced |
+|---|---|---|---|
+| Claude Code subagent (Agent or Task tool call) | none: the `tool_use` in the parent's transcript, done when its `tool_result` appears | the Claude Code session whose transcript holds the call | `session/subagents.rs` (`all_subagents_by_session`) |
+| Claude Code agent-team teammate | `teammate.leadSessionId` (from the process's `--parent-session-id`) | `claudeCode:<leadSessionId>` | `session/teammates.rs`, `detector_cli.rs` (`teammate_sessions`) |
+| Codex spawned thread | `agentKind: subagent` with `parentThreadId` (`source.subagent.thread_spawn.parent_thread_id`) and `rootSessionId` (`session_id`) | `codex:<id>` | `session/codex.rs` (`apply_session_meta`) |
+| Cursor subagent chat | `agentKind: subagent`, `parentThreadId` (the folder `agent-transcripts/<parent>/subagents/<child>.jsonl`) | `cursor:<id>` | `session/cursor.rs` |
+| OpenCode child session | `agentKind: subagent`, `parentThreadId` (the server's `parentID`, scoped by directory) | `opencode:<id>` | `session/opencode.rs` |
+
+Not linkable, so never a child: Pi (every session is a root); Claude Code
+sessions started by another program (Agent SDK, `claude -p`): they record no
+parent; a Codex thread started from Claude Code (`originator: Claude Code`,
+`surface: integration`): it does not name the Claude Code session; any link
+across providers; Codex internal threads (guardian, review), which detection
+does not list. A Claude Code subagent's own transcript
+(`<session>/subagents/agent-<id>.jsonl`) is not a session in `list`, so a
+subagent is a node of its own kind, not a session. `agentPath` is read but
+not used for links: it names a place in the agent tree, not a session id.
+
+### CLI
+
+- **`c9watch tree` is one JSON object** `{schema: 1, roots, sessions, subagents, diagnostics}` (`diagnostics` added after review); nodes have `key`, `type`, `provider`, `id`, `status` or `subagentStatus`, `relation` and `via` (children), `missingParent` (roots), `session` or the subagent fields, and `children` (always present). `TREE_SCHEMA = 1`, additive like the other schemas.
+- **Subagent keys are `<parent sessionKey>#<tool use id>`.** They are not session keys; `view` does not take them.
+- **`subagentStatus` is its own field** (`running`, `completed`, as `SubagentInfo` serializes it), so the four session status values are untouched.
+- **`--compact`** prints `list --compact`'s session object and drops subagent descriptions; without it the session object is `list`'s full form. No text form: no other command has one, and `--pretty` stays pretty-printed JSON.
+- **`--provider`** is accepted, as on the other detection commands. No `--project`.
+- **A child hangs under the first live parent it records**, in this order: `teammate.leadSessionId`, `parentThreadId`, `rootSessionId`. A Codex thread whose parent has stopped hangs under its root. With none live, it is a root with `missingParent` (the first recorded parent).
+- **Order:** roots and child sessions by key (byte order); subagents after child sessions, in transcript order. A loop of links is cut at the smallest key.
+- **Subagents** are those `all_subagents_by_session` returns (running, and completed in the last 60 s), and only under a live parent.
+- **No new Tauri command.** The Monitor builds its tree in TypeScript (`src/lib/session-tree.ts`) from the sessions and subagents it already has; `scripts/test-session-tree.mjs` checks it against the Rust golden. Chosen over a shared Rust function behind a new IPC command so that the default view makes no new calls and remote clients need nothing new. The cost is two copies of the rules, pinned by that test.
+
+### `wait --children`
+
+- **Addressed node:** the one live session `<session>` resolves to, as plain `wait`. Its subtree is waited for, not its parent.
+- **Members:** the addressed session; any live session that records a member as parent (live or not); subagents of member Claude Code sessions. Sticky: a member that stops stays a member (stopped).
+- **`done`:** no member session `Working` and no member subagent `running`, in one poll; met at once when that is so at the start (as plain `done`). `Connecting` is not working.
+- **`ended`:** no member session live and no member subagent running. `needs-input` and `any-change` with `--children` are an error (exit 1): what they would mean for a tree is not defined.
+- **Exit codes:** 0, 4 (no single live session matches; also a subagent key, which is not a session), 124, 1; 2 only for usage errors, as for every command; 3 is not used. 4 follows the owner's decision of 2026-12-04, which M4 made for plain `wait`; since the merge of main, both use the one constant `watch::EXIT_NOT_FOUND`.
+- **Contract v1 (merge of main, after M4).** `tree` gets `schema` from `contract::versioned`, like the other object outputs, and its schema is `docs/schema/tree.schema.json` (`c9watch schema tree`). Its `$defs` for sessions, statuses and diagnostics are copies of `list.schema.json`'s, as the other schema files do. `wait --children` lines stay in `wait.schema.json`: `nodes` and `$defs/treeNode` were added, and the event list names `tree_done` and `tree_ended`; no new schema number, as new fields and event kinds are additive. `cli-golden/tree.json` now has `schema` first, as `tree` prints it.
+- **Output:** one line, `event: tree_done` or `tree_ended`, with `sessionId`, `sessionKey`, `nodes` (every member seen) and `timestamp`; `schema` is the event schema (1).
+- **Known limits:** a child that starts after the condition was met is not waited for; a Claude Code subagent is seen only while its parent is live (its running entries are dropped with the parent).
+
+### Fixed data
+
+- **The roadmap's fixed data is synthetic**: `src-tauri/core/tests/fixtures/synthetic-tree/input.json` (marked `_synthetic`). The corpus under `tests/corpus/` has no subagent, teammate or Codex child thread, and nothing was added there. It holds a Claude Code lead with two subagents and a teammate, a teammate whose lead is not live, a Codex root with a child thread and a thread whose parent is gone (linked by `rootSessionId`), a running subagent of a session that is not live, and a Pi session.
+- **`cli-golden/tree.json`** is that data through `tree_json` (compact session objects), written by the core test `session::tree::tests::synthetic_tree_matches_the_golden`, not by running the binary: a live teammate needs a real teammate process. `cli-golden/tree-claude-code-subagent.json` and `wait-children-done.json` come from the real binary in `cli_golden.rs`, with a synthetic transcript written by the test.
+- **Golden files written by `UPDATE_GOLDEN=1`** for the M12 goldens only (`tree.json`, `tree-claude-code-subagent.json`, `tree-claude-code-subagent-stale.json`, `wait-children-stale.json`, `wait-children-done.json`); no golden from before M12 changed.
+- **Shared rule cases** (after review): `synthetic-tree/cases.json`, 17 hand-written cases with their expected trees, run by both `session::tree::tests::shared_cases_give_the_expected_trees` and `scripts/test-session-tree.mjs`.
+
+### Monitor
+
+- **Opt-in, offered as a fourth entry of the sort menu, `Tree`.** It is the only place that adds no pixels to the default screen: a new view button would widen the header on every Monitor screen. Picking a view button leaves the tree; the choice is remembered in `monitorSort` like the other entries. This puts a view in a menu labelled "Sort sessions" (see open questions). After review: choosing the tree keeps the list sort, and leaving it (a sort or a view button) brings that sort back; it is saved in `monitorSortBeforeTree`, and a `monitorSort` of `tree` saved by the first version still loads (`src/lib/monitor-sort.ts`).
+- **Desktop only (after review).** The remote web client is not offered `Tree`: it receives no subagents (the store is desktop-only) and its session payload may leave out teammate links, so its tree would show less than the desktop's. A `tree` saved on a remote client loads as its list sort. One condition, `monitorSortOptions(desktop)`, tested in `scripts/test-session-tree.mjs`.
+- **The tree view lists child sessions as rows of their own**; the other views keep nesting Codex child threads in their parent's card, unchanged. Roots follow the attention order of the other views; children follow the tree's order.
+- **Subagent polling** runs only while the tree view is shown (the component subscribes, not the page).
+- **Status words are the existing ones** (`getSessionStatusLabel`, `getSubagentStatusLabel`); `MATE` is the card's existing teammate badge.
+- **`missingParent` is not shown on screen** (it would need a new string).
+- **New visual test** `monitor tab › tree view: children under the session that started them` uses `snapOrSkipWithoutBaseline` (`monitor-tree.png`, macOS baseline still to be made). Its extra fixture sessions (`tests/visual/classic/fixtures/tree.ts`) are served only with the harness option `tree`.
+
+### On-screen strings (the owner approves wording)
+
+- Sort menu option: `Tree`.
+- Relation badges on child rows: `SUBAGENT`, `THREAD` (new); `MATE` (already on cards).
+- Accessible name of the list: `Session tree`.
+- Everything else on a row is existing text: the session title, provider badge, project name, `getSessionStatusLabel` / `getSubagentStatusLabel` words, a subagent's description and agent type, and the connector glyphs `├─` / `└─`.
+
+### Open for the owner
+
+- Where the tree view is offered: in the sort menu (no change to the default screen) or as a fourth view button (changes the header on every screen, so a change to the default interface).
+- Whether the on-screen strings above are right.
+- Whether `wait --children` should also accept `needs-input` ("tell me when anything in the tree needs me").
+- The macOS visual baseline `monitor-tree.png`, and the screen check on a Mac.
+- Known and left as they are (review L3): the Compact toggle stays in the header while the tree is shown, where it changes nothing; the StatusBar count still counts top-level sessions only, not the child sessions and subagents the tree shows.
+
+### After the independent review (2026-12-04)
+
+- **Stale subagent calls (M1).** A Claude Code subagent call is `running` until its `tool_result`; one that never gets it stayed `running` for good, so `wait --children --until done` never ended. `subagents.rs` keeps that status for the rest of the app. In the same raw pass over the transcript it already makes (no extra read or parse), it now also notes whether a turn boundary follows the call: `SubagentInfo::turn_ended_after`, not sent to the app (`skip_serializing`). The signal is `claude_activity::is_turn_boundary`, the activity timeline's own rules, read line by line: a non-sidechain line that is a prompt (a `user` line, not `isMeta` or a compaction summary, with no `tool_result`, whose text is not system content), an interrupt line, an assistant line with `stop_reason: "end_turn"`, or a `system` `turn_duration` line. A test checks that it agrees with the timeline line by line. `tree` prints such a call with `subagentStatus: "running"` and `stale: true` (left out when false); `wait --children` does not wait for it, for `done` or `ended`. A call that really runs keeps the parent's turn open, so no boundary follows it. Not mirrored in the Monitor: the app is not sent the field, so the tree view shows such a call as running, like the cards. Limit: a parent that hangs or crashes mid-call, with nothing written after it, still leaves its call `running`; the docs recommend `--timeout`.
+- **Golden test rebuilt (M1).** `tree_and_wait_children_follow_a_running_subagent` now shows that the boundary, not the age, decides: the same 2026-01-01 call is waited for (exit 124), then a later prompt and `end_turn` without a result make it `stale` (`tree-claude-code-subagent-stale.json`, `wait-children-stale.json`, exit 0), a new call after that is waited for again (124), and its result ends the wait (`wait-children-done.json`).
+- **Key order (L4).** The TypeScript copy compares keys in code point order, which is the UTF-8 byte order Rust uses; it used UTF-16 code units, which put characters above U+FFFF before U+E000..U+FFFF.
+- **`diagnostics` (L6).** `tree` prints `list`'s `diagnostics` object, same shape and omission rules.
+- **Subagent keys (L5).** `<parent key>#<tool use id>` is a label: not parsed back (`#` may be in a tool use id), and it could equal a session key only if a session id held `#`, which no provider's ids in the corpus do (Claude Code and Codex write UUIDs).
+- **Depth (L5).** Building the tree, rendering it and dropping it no longer recurse (tested at 3,000 levels in a 2 MiB test-thread stack). Printing and dropping the nested JSON value recurse inside serde_json (tested at 500 levels there; the CLI runs on the main thread). The TypeScript copy recurses; JavaScript's stack takes thousands of levels.
+- **Accessibility (L2).** The tree view is nested lists (`ul` > `li` > `ul`), so assistive technology reads each row's level, position and count; a row whose title opens the conversation is a native button in the tab order, shows the dense board's focus mark (an inset `--border-focus` line on the row) and opens with Enter. No new visible strings. Found while testing, not changed (it is the default Monitor's behaviour): on the Monitor, Tab and Shift+Tab are the app's shortcut that opens the first session needing attention (`handleKeydown` in `+page.svelte`), so while any session waits, Tab does not move focus through the Monitor at all, in any view. Open for the owner.

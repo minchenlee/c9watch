@@ -147,6 +147,72 @@ build is about ten times slower). `--timeout` is exact even while a poll is
 running. With a timeout shorter than one poll, `wait` exits `124` before it
 can check the session.
 
+## `wait --children`
+
+```bash
+c9watch wait <session> --children --until done [--timeout <seconds>] [--interval <seconds>]
+c9watch wait <session> --children --until ended
+```
+
+Waits for a whole tree: the addressed session and everything under it, as
+[`c9watch tree`](cli.md#tree--who-started-whom) links them. To wait for a
+tree from its top, address its root.
+
+- **Which node.** `<session>` is resolved like plain `wait`: it must match
+  exactly one live session. That session and its descendants are waited for,
+  not its parent or siblings.
+- **Members.** At every poll: the addressed session; every live session that
+  records a member as its parent (`teammate.leadSessionId`, `parentThreadId`
+  or `rootSessionId`, whether or not that parent is still live); and the
+  Claude Code subagents of member sessions. A member stays a member after it
+  stops.
+- **`done`.** Met at the first poll where no member session is `Working` and
+  no member subagent is `running` (a `stale` one, below, does not count). As
+  with plain `done`, it is met at once when nothing in the tree works at the
+  start; `Connecting` does not count as working.
+- **`ended`.** Met when no member session is live and no member subagent is
+  running (again, `stale` ones do not count).
+- **A subagent call that never gets a result.** A call is `running` until its
+  result is in the parent's transcript. If the parent's transcript shows a
+  turn boundary after the call (a prompt, an interrupt line, an end of turn;
+  the rules of the activity timeline), the parent went on without the result:
+  the call is `stale` and not waited for. A call that really runs keeps the
+  parent's turn open, so nothing of that kind follows it.
+- **A child that appears later** (a new teammate, thread or subagent) becomes
+  a member while the wait goes on, and is waited for. A child that starts
+  after the condition was met is not.
+- **A child that vanishes** (its session stops, or a subagent leaves the list)
+  no longer works. A child that outlives its parent is still waited for.
+- Other conditions (`needs-input`, `any-change`) are an error with
+  `--children` (exit `1`).
+
+When the condition is met, one line is printed:
+
+```json
+{"schema":1,"event":"tree_done","sessionId":"<id>","sessionKey":"claudeCode:<id>","nodes":[{"key":"claudeCode:<id>","type":"session","status":"WaitingForInput"},{"key":"claudeCode:<id>#toolu_01","type":"subagent","subagentStatus":"completed"},{"key":"claudeCode:<teammate id>","type":"session","stopped":true,"previousStatus":"Working"}],"timestamp":"2026-10-14T15:02:40+00:00"}
+```
+
+| Field | Meaning |
+|---|---|
+| `event` | `tree_done` (`--until done`) or `tree_ended` (`--until ended`) |
+| `sessionId`, `sessionKey` | The addressed session |
+| `nodes` | Every member seen, the addressed session first, then by `key`. Sessions: `status`, or `stopped: true` with `previousStatus`. Subagents: `subagentStatus` (`running`, `completed`), plus `stale: true` for a stale call, or `stopped: true` |
+
+Exit codes: `0` met (the line is on stdout), `4` no single live session
+matches (also when `<session>` is a subagent key, which is not a session),
+`124` timeout (nothing on stdout), `1` other errors, `2` usage errors (as for
+every command). Exit `3` is not used. Each poll also reads the subagents of the live Claude Code sessions, so
+a poll takes a little longer than `c9watch list`.
+
+Limits: a Claude Code subagent is known only from its parent's transcript,
+so it is followed only while the parent session is live, and a completed
+subagent leaves the list 60 seconds after it completes. A call that never
+gets a result is still waited for while its parent's transcript shows nothing
+after it (a session that hangs or crashes mid-call, with no later prompt or
+end of turn); pass `--timeout` so such a wait ends. A session that records no
+parent (Pi; Claude Code started by another program; a Codex thread started
+from Claude Code) is never a member unless it is the one addressed.
+
 ## Shell example: notify me when a session needs me
 
 ```bash
