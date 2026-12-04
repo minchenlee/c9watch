@@ -37,6 +37,7 @@
 	import type { Session, Conversation } from '$lib/types';
 	import { SessionStatus } from '$lib/types';
 	import MessageBubble from './MessageBubble.svelte';
+	import { isStatusUncertain, uncertainStatusTitle } from '$lib/harness-utils';
 	import ConversationControls from './ConversationControls.svelte';
 	import ConversationMetadata from './ConversationMetadata.svelte';
 	import ConversationOverlay from './ConversationOverlay.svelte';
@@ -433,7 +434,11 @@
 					</span>
 				</div>
 				<div class="header-meta">
-					<span class="status-label" style="color: {getSessionStatusColor(session.status)}">{getSessionStatusLabel(session.status, session.pendingToolName)}</span>
+					{#if isStatusUncertain(session)}
+						<span class="status-label" style="color: var(--text-muted)" title={uncertainStatusTitle(session)}>Unknown</span>
+					{:else}
+						<span class="status-label" style="color: {getSessionStatusColor(session.status)}">{getSessionStatusLabel(session.status, session.pendingToolName)}</span>
+					{/if}
 					<span class="separator">·</span>
 					<span class="session-name-badge">{session.sessionName}</span>
 					<span class="separator">·</span>

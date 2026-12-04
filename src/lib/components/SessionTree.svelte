@@ -12,6 +12,7 @@
 	import { sessionDisplayTitle } from '$lib/session-utils';
 	import { canSessionAction, sessionKeyOf } from '$lib/provider';
 	import ProviderBadge from './ProviderBadge.svelte';
+	import { isStatusUncertain, uncertainStatusTitle } from '$lib/harness-utils';
 
 	interface Props {
 		/** Live sessions, in the order roots are listed. */
@@ -52,7 +53,9 @@
 				{#if node.type === 'session'}
 					{@const session = node.session}
 					{@const expandable = canSessionAction(session, 'conversation')}
-					<span class="tree-dot" style="background: {getSessionStatusColor(session.status)}"></span>
+					{@const uncertain = isStatusUncertain(session)}
+					{@const statusColor = uncertain ? 'var(--text-muted)' : getSessionStatusColor(session.status)}
+					<span class="tree-dot" style="background: {statusColor}"></span>
 					<button
 						type="button"
 						class="tree-title"
@@ -62,8 +65,8 @@
 					{#if relation}<span class="tree-relation">{relation}</span>{/if}
 					<ProviderBadge provider={session.provider} surface={session.surface} compact />
 					<span class="tree-project">{session.sessionName}</span>
-					<span class="tree-status" style="color: {getSessionStatusColor(session.status)}">
-						{getSessionStatusLabel(session.status, session.pendingToolName)}
+					<span class="tree-status" style="color: {statusColor}" title={uncertain ? uncertainStatusTitle(session) : undefined}>
+						{uncertain ? 'Unknown' : getSessionStatusLabel(session.status, session.pendingToolName)}
 					</span>
 				{:else}
 					{@const subagent = node.subagent}

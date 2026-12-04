@@ -81,7 +81,9 @@ test('data-layer commands have capabilities for each supported window', () => {
     // The local index is managed from the main window's Settings only.
     'get_local_index_status', 'get_gone_session_activity',
     'preview_local_index_retention', 'set_local_index_retention',
-    'clear_local_index'
+    'clear_local_index',
+    // Harness health (roadmap M2): Settings › About and the Monitor hint.
+    'get_harness_doctor'
   ]);
   for (const command of mainOnly) assert.ok(invoked.has(command), `stale main-only command: ${command}`);
   for (const [file, window] of [['default.json', 'main'], ['popover.json', 'popover']]) {

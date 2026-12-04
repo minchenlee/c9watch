@@ -15,7 +15,7 @@ use serde::Serialize;
 
 /// Schema number of the outputs this module versions: `list`, `status`,
 /// `self`, `view`, `history --envelope`, `search`, `stop`, `tasks`, `cost`,
-/// `index`, `tree`.
+/// `index`, `tree`, `doctor`.
 /// `watch`/`wait` (`watch::EVENT_SCHEMA`) and `activity`
 /// (`session::activity::ACTIVITY_SCHEMA`) have their own numbers. Each
 /// output's number moves on its own; all are 1 in contract v1.
@@ -114,6 +114,10 @@ pub const SCHEMAS: &[(&str, &str)] = &[
     (
         "tree",
         include_str!("../../../../docs/schema/tree.schema.json"),
+    ),
+    (
+        "doctor",
+        include_str!("../../../../docs/schema/doctor.schema.json"),
     ),
     (
         "error",
@@ -422,6 +426,54 @@ mod tests {
             }
         }
         assert_eq!(checked, 4);
+    }
+
+    /// Roadmap M2's additive fields are named in the schema files: a
+    /// golden with them still matches the closed copies. No golden prints
+    /// them (the corpus sessions are certain and readable).
+    #[test]
+    fn m2_fields_are_named_in_the_schema_files() {
+        let golden = |name: &str| -> Value {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/cli-golden")
+                .join(format!("{name}.json"));
+            denormalize(serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap())
+        };
+        let mut list = golden("list-claude-code");
+        let session = &mut list["sessions"][0];
+        session["status"] = Value::from("Connecting");
+        session["statusCertainty"] = Value::from("uncertain");
+        session["statusCertaintyReason"] = Value::from("the stop reason \"x\"");
+        list["diagnostics"]["unreadableSources"] = serde_json::json!([
+            {"provider": "codex", "reason": "~/.codex/sessions is not a folder."}
+        ]);
+        assert_valid("list", &list, "list-claude-code + M2 fields");
+
+        let mut own = list["sessions"][0].clone();
+        own["schema"] = Value::from(OUTPUT_SCHEMA);
+        assert_valid("self", &own, "self + M2 fields");
+
+        // `tree`: the session of a node is a `list` session; diagnostics
+        // are `list`'s.
+        let mut tree = golden("tree");
+        let node = &mut tree["roots"][0];
+        assert!(node["session"].is_object(), "tree golden: no session node");
+        node["status"] = Value::from("Connecting");
+        node["session"]["status"] = Value::from("Connecting");
+        node["session"]["statusCertainty"] = Value::from("uncertain");
+        node["session"]["statusCertaintyReason"] = Value::from("the stop reason \"x\"");
+        tree["diagnostics"]["unreadableSources"] = serde_json::json!([
+            {"provider": "codex", "reason": "~/.codex/sessions is not a folder."}
+        ]);
+        assert_valid("tree", &tree, "tree + M2 fields");
+
+        let mut status = golden("status")["stdout"][0].clone();
+        status["uncertain"] = Value::from(1);
+        assert_valid("status", &status, "status + uncertain");
+        status["uncertain"] = Value::from(0);
+        assert!(!jsonschema::validator_for(&schema_value("status"))
+            .unwrap()
+            .is_valid(&status));
     }
 
     /// The checks above can fail: a field the schema does not name fails the

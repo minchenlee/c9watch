@@ -21,7 +21,7 @@ mod activity;
 pub mod contract;
 mod cost;
 mod index;
-mod session_json;
+pub(crate) mod session_json;
 mod session_ref;
 mod tree;
 use activity::cmd_activity;
@@ -56,6 +56,7 @@ pub const CLI_COMMANDS: &[&str] = &[
     "cost",
     "schema",
     "index",
+    "doctor",
     "usage-bridge",
     "hooks",
     "help",
@@ -427,6 +428,15 @@ pub enum Commands {
         #[command(subcommand)]
         command: IndexCommand,
     },
+
+    /// Check each harness: installed version, last verified version, and
+    /// whether c9watch can read its records
+    ///
+    /// Prints one JSON object with `schema: 1` and one entry per provider:
+    /// `state` is `verified`, `unverified`, `unreadable` or `notInstalled`.
+    /// Runs `<harness> --version` (no other argument) when the harness is on
+    /// PATH. Nothing is sent over the network or written.
+    Doctor,
 }
 
 /// Run the CLI and return the exit code.
@@ -535,6 +545,8 @@ pub fn run(cli: Cli) {
         ),
         Commands::Schema { command } => contract::cmd_schema(&command),
         Commands::Index { command } => cmd_index(command, cli.pretty),
+        Commands::Doctor => crate::harness::doctor::doctor()
+            .and_then(|r| print_json(&contract::versioned(&r), cli.pretty)),
     };
 
     if let Err(e) = result {
@@ -629,11 +641,16 @@ fn cmd_status(
         })
         .collect();
 
+    print_json(&status_json(&filtered), pretty)
+}
+
+/// The `status` object for these sessions.
+fn status_json(filtered: &[&session::Session]) -> serde_json::Value {
     let total = filtered.len();
     let mut by_status = std::collections::HashMap::new();
     let mut by_project = std::collections::HashMap::new();
 
-    for s in &filtered {
+    for s in filtered {
         let status_str = serde_json::to_string(&s.status)
             .unwrap_or_default()
             .trim_matches('"')
@@ -657,14 +674,20 @@ fn cmd_status(
         })
         .collect();
 
-    let output = serde_json::json!({
+    let mut output = serde_json::json!({
         "schema": contract::OUTPUT_SCHEMA,
         "total": total,
         "byStatus": by_status,
         "byProject": by_project,
         "needsPermission": needs_permission,
     });
-    print_json(&output, pretty)
+    // Roadmap M2: sessions whose status c9watch cannot tell. They stay in
+    // `byStatus` under their status value (`Connecting`); omitted when 0.
+    let uncertain = filtered.iter().filter(|s| s.is_uncertain()).count();
+    if uncertain > 0 {
+        output["uncertain"] = uncertain.into();
+    }
+    output
 }
 
 fn cmd_view(session_id: &str, last: Option<usize>, pretty: bool) -> Result<(), String> {
@@ -956,6 +979,8 @@ fn poll_sessions(
             id: s.id.clone(),
             status: s.status.clone(),
             pending_tool: s.pending_tool_name.clone(),
+            uncertain: s.is_uncertain(),
+            last_certain: None,
         })
         .collect();
     Some((snapshots, sessions))
@@ -1161,6 +1186,23 @@ pub(crate) use crate::session::tasks::read_session_tasks;
 #[cfg(test)]
 mod dispatch_tests {
     use super::*;
+    /// Roadmap M2: `uncertain` counts sessions whose status c9watch cannot
+    /// tell; omitted when 0, and they stay under `Connecting` in `byStatus`.
+    #[test]
+    fn status_counts_uncertain_sessions_only_when_there_are_some() {
+        use crate::session::{Session, SessionStatus};
+        let working = Session::fixture("a", SessionStatus::Working);
+        let mut unsure = Session::fixture("b", SessionStatus::Working);
+        crate::session::enrichment::mark_uncertain(&mut unsure, "test".into());
+        let certain = super::status_json(&[&working]);
+        assert!(certain.get("uncertain").is_none());
+        let mixed = super::status_json(&[&working, &unsure]);
+        assert_eq!(mixed["uncertain"], 1);
+        assert_eq!(mixed["byStatus"]["Working"], 1);
+        assert_eq!(mixed["byStatus"]["Connecting"], 1);
+        assert_eq!(mixed["total"], 2);
+    }
+
     use clap::CommandFactory;
 
     /// The app binary routes only allowlisted first arguments to the CLI.

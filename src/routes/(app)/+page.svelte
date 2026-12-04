@@ -33,7 +33,8 @@
 	import ConnectionScreen from '$lib/components/ConnectionScreen.svelte';
 	import type { Session } from '$lib/types';
 	import { SessionStatus } from '$lib/types';
-	import { STATUS_BUCKETS, countStatusBuckets, statusBucket, type StatusBucket } from '$lib/status-utils';
+	import { countStatusBuckets, monitorBuckets, sessionBucket, type StatusBucket } from '$lib/status-utils';
+	import { isStatusUncertain } from '$lib/harness-utils';
 	import SessionHistory from '$lib/components/SessionHistory.svelte';
 	import CostTracker from '$lib/components/CostTracker.svelte';
 	import { refreshCostData } from '$lib/stores/cost';
@@ -46,9 +47,11 @@
 	import FdaBanner from '$lib/components/FdaBanner.svelte';
 	import HiddenSessionsNotice from '$lib/components/HiddenSessionsNotice.svelte';
 	import StaleSessionsNotice from '$lib/components/StaleSessionsNotice.svelte';
+	import HarnessNotice from '$lib/components/HarnessNotice.svelte';
+	import { harnessDoctor, loadHarnessDoctor } from '$lib/stores/harness';
 	import UpdateBanner from '$lib/components/UpdateBanner.svelte';
 	import DebugConsole from '$lib/components/DebugConsole.svelte';
-	import type { HiddenClaudeSession, SessionProvider } from '$lib/types';
+	import type { HiddenClaudeSession, SessionProvider, UnreadableSource } from '$lib/types';
 	import ProviderFilter from '$lib/components/ProviderFilter.svelte';
 	import { providerFilter } from '$lib/stores/provider-filter';
 	import { isHiddenInternalSession, matchesProvider, providerFilterLabel, providerSessionKey, providerOf, sessionKeyOf } from '$lib/provider';
@@ -115,6 +118,7 @@
 	let hiddenClaudeSessions = $state<HiddenClaudeSession[]>([]);
 	let sessionsStale = $state(false);
 	let staleProviders = $state<SessionProvider[]>([]);
+	let unreadableSources = $state<UnreadableSource[]>([]);
 	let showDebugConsole = $state(false);
 	let showRenameHint = $state(false);
 
@@ -150,6 +154,7 @@
 
 		refreshCostData();
 		refreshSessionHistory();
+		loadHarnessDoctor();
 
 		if (!isTauri()) return;
 
@@ -188,6 +193,7 @@
 						hiddenClaudeSessions = diag.hiddenClaudeSessions ?? [];
 						sessionsStale = diag.sessionsStale ?? false;
 						staleProviders = diag.staleProviders ?? [];
+						unreadableSources = diag.unreadableSources ?? [];
 					}
 				})
 			)
@@ -212,14 +218,15 @@
 		if (!browser) return;
 		void demoActive;
 		const request = ++diagnosticsRequest;
-		const apply = (hidden: HiddenClaudeSession[], stale: boolean, providers: SessionProvider[]) => {
+		const apply = (hidden: HiddenClaudeSession[], stale: boolean, providers: SessionProvider[], unreadable: UnreadableSource[] = []) => {
 			if (request !== diagnosticsRequest) return;
 			hiddenClaudeSessions = hidden;
 			sessionsStale = stale;
 			staleProviders = providers;
+			unreadableSources = unreadable;
 		};
 		getDetectionDiagnostics()
-			.then((d) => apply(d?.hiddenClaudeSessions ?? [], d?.sessionsStale ?? false, d?.staleProviders ?? []))
+			.then((d) => apply(d?.hiddenClaudeSessions ?? [], d?.sessionsStale ?? false, d?.staleProviders ?? [], d?.unreadableSources ?? []))
 			.catch(() => apply([], false, []));
 	});
 
@@ -312,6 +319,7 @@
 					attention: [],
 					idle: [],
 					working: [],
+					unknown: [],
 					lastModified: 0
 				};
 				groups.push(group);
@@ -322,7 +330,7 @@
 
 		if (sortMode === 'last-active') {
 			for (const group of groups) {
-				for (const { id } of STATUS_BUCKETS) group[id].sort(byLastActive);
+				for (const { id } of monitorBuckets(true)) group[id].sort(byLastActive);
 			}
 			return groups.sort((a, b) => b.lastModified - a.lastModified);
 		}
@@ -335,10 +343,10 @@
 	}
 
 	function groupSessionsByStatus(sessions: Session[]) {
-		const groups: Record<StatusBucket, Session[]> = { attention: [], idle: [], working: [] };
+		const groups: Record<StatusBucket, Session[]> = { attention: [], idle: [], working: [], unknown: [] };
 
 		sessions.forEach(session => {
-			const bucket = statusBucket(session.status);
+			const bucket = sessionBucket(session);
 			if (bucket) groups[bucket].push(session);
 		});
 
@@ -346,7 +354,7 @@
 		const sortSessions = sortMode === 'project' ? byProject :
 			sortMode === 'last-active' ? byLastActive : oldestFirst;
 
-		return STATUS_BUCKETS.map(({ id, label }) => ({
+		return monitorBuckets(groups.unknown.length > 0).map(({ id, label }) => ({
 			id,
 			label,
 			sessions: groups[id].sort(sortSessions),
@@ -360,14 +368,14 @@
 			group.lastModified = modified;
 		}
 
-		const bucket = statusBucket(session.status);
+		const bucket = sessionBucket(session);
 		if (bucket) group[bucket].push(session);
 	}
 
 	/** Count of a project's sessions in the buckets shown before `bucketIndex`. */
 	function bucketStart(group: ProjectGroup, bucketIndex: number): number {
 		let count = 0;
-		for (const { id } of STATUS_BUCKETS.slice(0, bucketIndex)) count += group[id].length;
+		for (const { id } of buckets.slice(0, bucketIndex)) count += group[id].length;
 		return count;
 	}
 
@@ -401,6 +409,8 @@
 	);
 
 	let projectGroups = $derived(groupByProjectAndStatus(filteredSessions));
+	// Roadmap M2: an Unknown column only while a session's status is uncertain.
+	let buckets = $derived(monitorBuckets(filteredSessions.some(isStatusUncertain)));
 	let allStatusGroups = $derived(groupSessionsByStatus(filteredSessions));
 
 	// Running-offset arrays so entry animations share a single index namespace
@@ -412,7 +422,7 @@
 		let acc = 0;
 		for (const g of projectGroups) {
 			offsets.push(acc);
-			acc += 1 + g.attention.length + g.idle.length + g.working.length;
+			acc += 1 + g.attention.length + g.idle.length + g.working.length + g.unknown.length;
 		}
 		return offsets;
 	});
@@ -800,6 +810,7 @@
 					</div>
 				{/if}
 				<StaleSessionsNotice stale={sessionsStale} {staleProviders} />
+				<HarnessNotice report={demoActive ? null : $harnessDoctor} unreadable={unreadableSources} />
 				<HiddenSessionsNotice hidden={hiddenClaudeSessions} />
 			</section>
 
@@ -850,12 +861,12 @@
 							<div class="project-header">
 								<span class="project-name">{group.displayName}</span>
 								<span class="project-count">
-									{group.attention.length + group.idle.length + group.working.length}
+									{group.attention.length + group.idle.length + group.working.length + group.unknown.length}
 								</span>
 							</div>
 
 							<div class="status-groups">
-								{#each STATUS_BUCKETS as bucket, bi}
+								{#each buckets as bucket, bi}
 									{@const bucketSessions = group[bucket.id]}
 									{@const bucketIdx = baseIdx + 1 + bucketStart(group, bi)}
 								<div class="status-group" class:empty={bucketSessions.length === 0} class:compact={isCompact}>
@@ -1176,6 +1187,7 @@
 	.status-header.idle { border-left-color: var(--status-input); }
 	.status-header.working { border-left-color: var(--status-working); }
 	.status-header.connecting { border-left-color: var(--status-connecting); }
+	.status-header.unknown { border-left-color: var(--text-muted); }
 
 	.status-header.all-view {
 		background: transparent;
@@ -1212,6 +1224,10 @@
 
 	.status-indicator.connecting {
 		background: var(--status-connecting);
+	}
+
+	.status-indicator.unknown {
+		background: var(--text-muted);
 	}
 
 	.status-title {

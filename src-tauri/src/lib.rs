@@ -147,6 +147,32 @@ fn get_detection_diagnostics(
 }
 
 #[cfg(all(not(mobile), feature = "gui"))]
+static HARNESS_DOCTOR: std::sync::LazyLock<c9watch_core::harness::doctor::DoctorCache> =
+    std::sync::LazyLock::new(Default::default);
+
+/// `c9watch doctor` for Settings › About and the Monitor hint (roadmap M2).
+/// The Monitor reads it at start; the report is kept for
+/// `APP_REPORT_MAX_AGE` (6 h). `refresh` (Settings › About opening, "Check
+/// now") runs the checks again. Each harness's `--version` probe runs on a
+/// blocking thread, never on the UI thread.
+#[cfg(all(not(mobile), feature = "gui"))]
+#[tauri::command]
+async fn get_harness_doctor(
+    refresh: Option<bool>,
+) -> Result<c9watch_core::harness::doctor::DoctorReport, String> {
+    use c9watch_core::harness::doctor;
+    tauri::async_runtime::spawn_blocking(move || {
+        HARNESS_DOCTOR.get(
+            refresh.unwrap_or(false),
+            doctor::APP_REPORT_MAX_AGE,
+            doctor::doctor_for_app,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[cfg(all(not(mobile), feature = "gui"))]
 #[tauri::command]
 async fn get_conversation(
     app: tauri::AppHandle,
@@ -962,6 +988,7 @@ pub fn run() {
             notifications::test_native_notification,
             get_sessions,
             get_detection_diagnostics,
+            get_harness_doctor,
             get_subscription_usage,
             get_conversation,
             get_away_activity,

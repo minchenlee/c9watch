@@ -22,6 +22,9 @@ const MAX_PAGES: usize = 128;
 const MAX_SESSIONS: usize = 512;
 const MAX_DIRECTORIES: usize = 32;
 pub(crate) const IDLE_FRESHNESS_MS: i64 = 30 * 60 * 1000;
+/// The error for a reply that is not the JSON c9watch reads. An OpenCode 2
+/// server answers the OpenCode 1 paths with an HTML page.
+pub(crate) const MALFORMED_RESPONSE: &str = "Malformed OpenCode response";
 
 /// Shared by every request in an operation, including oversized-page retries.
 struct Budget {
@@ -51,6 +54,9 @@ pub struct OpenCodeSummary {
     pub modified: String,
     pub status: SessionStatus,
     pub diagnostic: String,
+    /// Why the status cannot be trusted (roadmap M2 case (b)): the server
+    /// reported a status c9watch does not know, or stopped answering.
+    pub uncertain: Option<String>,
 }
 
 #[derive(Clone)]
@@ -159,7 +165,7 @@ impl Connection {
         }
         serde_json::from_slice(&bytes)
             .map(|value| (value, next_cursor))
-            .map_err(|_| "Malformed OpenCode response".into())
+            .map_err(|_| MALFORMED_RESPONSE.into())
     }
 }
 
@@ -325,6 +331,10 @@ fn snapshot(connection: &Connection, client: &Client) -> Result<Vec<DetectedSess
                     "busy" | "idle" => String::new(),
                     _ => "OpenCode reported an unrecognized status".into(),
                 },
+                uncertain: match kind {
+                    "busy" | "idle" | "retry" => None,
+                    _ => Some("a status OpenCode reported that c9watch does not know".into()),
+                },
             });
             detected
         })
@@ -463,26 +473,75 @@ fn apply_result(cache: &mut Cache, result: Result<Vec<DetectedSession>, String>)
                 if let Some(summary) = &mut session.opencode_summary {
                     summary.status = SessionStatus::Connecting;
                     summary.diagnostic = error.clone();
+                    summary.uncertain = Some("the OpenCode server stopped answering".into());
                 }
             }
         }
     }
 }
 
-pub(crate) fn detect_once() -> Vec<DetectedSession> {
-    let connection = CACHE
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .connection
-        .clone();
+/// One detection pass against the configured server. No server: `Ok`
+/// with no sessions. A server that cannot be read is an `Err`, so `list`
+/// can say so (roadmap M2 case (c)) instead of showing nothing.
+pub(crate) fn detect_once() -> Result<Vec<DetectedSession>, String> {
+    let (connection, error) = {
+        let cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        (cache.connection.clone(), cache.error.clone())
+    };
     let Some(connection) = connection else {
-        return Vec::new();
+        // An address that does not parse was configured on purpose.
+        return match error {
+            Some(error) if std::env::var_os("C9WATCH_OPENCODE_URL").is_some() => Err(error),
+            _ => Ok(Vec::new()),
+        };
     };
     std::thread::spawn(move || client().and_then(|client| snapshot(&connection, &client)))
         .join()
-        .ok()
-        .and_then(Result::ok)
-        .unwrap_or_default()
+        .unwrap_or_else(|_| Err("OpenCode detection failed".into()))
+}
+
+/// Whether an OpenCode server is configured (Settings or
+/// `C9WATCH_OPENCODE_URL`).
+pub(crate) fn server_configured() -> bool {
+    let cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    cache.connection.is_some() || std::env::var_os("C9WATCH_OPENCODE_URL").is_some()
+}
+
+/// Why the configured server could not be read in the background
+/// detection's last pass. `None` when no server is configured or it answered.
+pub(crate) fn cached_error() -> Option<String> {
+    let cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let configured =
+        cache.connection.is_some() || std::env::var_os("C9WATCH_OPENCODE_URL").is_some();
+    cache.error.clone().filter(|_| configured)
+}
+
+/// The configured server's version, from one health request. `None` when
+/// no server is configured.
+pub(crate) fn server_check() -> Option<Result<String, String>> {
+    let (connection, error) = {
+        let cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        (cache.connection.clone(), cache.error.clone())
+    };
+    let Some(connection) = connection else {
+        return error
+            .filter(|_| std::env::var_os("C9WATCH_OPENCODE_URL").is_some())
+            .map(Err);
+    };
+    Some(
+        std::thread::spawn(move || {
+            let client = client()?;
+            let mut budget = Budget::new(5, 1024 * 1024);
+            let (health, _): (Health, _) =
+                connection.get_page_bounded(&client, &["global", "health"], &[], &mut budget)?;
+            if !health.healthy || health.version.is_empty() {
+                return Err("OpenCode server is unhealthy".to_string());
+            }
+            Ok(health.version)
+        })
+        .join()
+        .unwrap_or_else(|_| Err("OpenCode detection failed".into())),
+    )
 }
 
 pub(crate) fn conversation(id: &str, include_tools: bool) -> Result<Conversation, String> {

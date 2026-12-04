@@ -23,8 +23,19 @@ pub enum SessionStatus {
     /// Idle, ready for next prompt
     WaitingForInput,
 
-    /// Session starting up or no recent activity
+    /// Session starting up or no recent activity. Also the status of a
+    /// session whose status c9watch cannot tell: then `statusCertainty` is
+    /// `uncertain` (roadmap M2).
     Connecting,
+}
+
+/// How sure c9watch is of a session's status. Only `Uncertain` is ever
+/// written: a certain status leaves the field out.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum StatusCertainty {
+    /// The data the status needs is not understood (roadmap M2 case (b)).
+    Uncertain,
 }
 
 /// Analyzes session entries to determine the current status

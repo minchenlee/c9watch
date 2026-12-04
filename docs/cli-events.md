@@ -22,7 +22,7 @@ what the contract promises: [cli-contract.md](cli-contract.md).
 | `sessionKey` | string | all | `provider:sessionId`. Unique. Use this to tell sessions apart. |
 | `timestamp` | string | all | RFC 3339 time of the poll. |
 | `status` | string | `started`, `status_changed`, `alert` | `Working`, `NeedsAttention`, `WaitingForInput`, or `Connecting`. |
-| `previousStatus` | string | `status_changed`, `stopped` | Status in the previous poll. |
+| `previousStatus` | string | `status_changed`, `stopped` | Status in the previous poll (an uncertain `Connecting` too). |
 | `provider` | string | `started`, `status_changed`, `alert` | `claudeCode`, `codex`, `cursor`, `pi`, or `opencode`. |
 | `session` | object | `started`, `status_changed` | The session as `c9watch list` shows it (`--compact` gives the short form; `wait` always uses the short form). |
 | `rule` | string | `alert` | `stalled`, `waiting`, `cost`, or `error`. See [Alerts](#alerts). |
@@ -47,7 +47,14 @@ Statuses:
 | `Working` | The agent runs tools or thinks. |
 | `NeedsAttention` | The agent waits for you: a permission prompt or a question. |
 | `WaitingForInput` | The agent finished its turn and waits for your next prompt. |
-| `Connecting` | The session is starting, or has had no activity yet. |
+| `Connecting` | The session is starting, or has had no activity yet. Also used when c9watch cannot understand the status: then `session.statusCertainty` is `uncertain`. |
+
+An uncertain status meets no `needs-input` or `done` condition, and a change
+between certain and uncertain is a `status_changed` event. `wait --until done`
+remembers the last certain status across an uncertain spell: `Working`, then
+uncertain, then `WaitingForInput` meets it, as `Working` then
+`WaitingForInput` would. A wait that starts while the status is uncertain is
+met when the status becomes certain and is not `Working`.
 
 ### Example
 
@@ -125,7 +132,7 @@ either, like the other commands. It must match exactly one **live** session
 | Condition | Met when |
 |---|---|
 | `needs-input` | The status is `NeedsAttention` or `WaitingForInput`. Met at once if it already is. |
-| `done` | The status changes from `Working` to anything else, or the session stops. **Met at once if the session is not `Working` at the start** (including `Connecting`). |
+| `done` | The status changes from `Working` to anything else, or the session stops. **Met at once if the session is not `Working` at the start** (including `Connecting`, unless it is uncertain). An uncertain spell in between is skipped: see [Status values](#status-values). |
 | `ended` (alias `stopped`) | A `stopped` event. |
 | `any-change` | Any `status_changed` or `stopped` event after the first poll. |
 
@@ -169,7 +176,10 @@ tree from its top, address its root.
 - **`done`.** Met at the first poll where no member session is `Working` and
   no member subagent is `running` (a `stale` one, below, does not count). As
   with plain `done`, it is met at once when nothing in the tree works at the
-  start; `Connecting` does not count as working.
+  start; `Connecting` does not count as working. A live member whose status
+  c9watch cannot tell (`statusCertainty: uncertain`) is not done either: the
+  wait goes on until its status is certain and not `Working`, as for plain
+  `done` (roadmap M2).
 - **`ended`.** Met when no member session is live and no member subagent is
   running (again, `stale` ones do not count).
 - **A subagent call that never gets a result.** A call is `running` until its

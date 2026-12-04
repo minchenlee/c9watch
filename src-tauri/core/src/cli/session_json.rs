@@ -7,7 +7,7 @@ use crate::session::sanitize::strip_system_tags;
 // ── Session formatters ──────────────────────────────────────────────
 
 /// Compact session: minimal fields for status polling.
-pub(super) fn compact_session(s: &session::enrichment::Session) -> serde_json::Value {
+pub(crate) fn compact_session(s: &session::enrichment::Session) -> serde_json::Value {
     let mut json = serde_json::json!({
         "id": s.id,
         "pid": s.pid,
@@ -35,6 +35,8 @@ pub(super) fn compact_session(s: &session::enrichment::Session) -> serde_json::V
         "cursorTitle": s.cursor_title,
         "aiTitle": s.ai_title,
         "pendingToolName": s.pending_tool_name,
+        "statusCertainty": s.status_certainty,
+        "statusCertaintyReason": s.status_certainty_reason,
     });
     json.as_object_mut()
         .unwrap()

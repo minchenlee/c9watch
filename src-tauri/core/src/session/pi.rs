@@ -83,6 +83,8 @@ pub struct PiTranscriptSummary {
     pub cached_input_tokens: u64,
     pub reasoning_tokens: u64,
     pub total_cost: f64,
+    /// Record types and status records c9watch does not understand (M2).
+    pub record_health: super::record_health::RecordHealth,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -415,6 +417,9 @@ pub(crate) fn summarize_pi_transcript(path: &Path) -> Option<PiTranscriptSummary
     let mut last_message_ts_ms: Option<i64> = None;
     let mut header_cwd: Option<String> = None;
     let mut header_ts: Option<i64> = None;
+    // `lines()` also yields a last line without its newline, which may be
+    // a record still being written: see `LineObserver`.
+    let mut observer = super::record_health::LineObserver::default();
 
     for line in reader.lines() {
         let line = line.ok()?;
@@ -423,8 +428,14 @@ pub(crate) fn summarize_pi_transcript(path: &Path) -> Option<PiTranscriptSummary
             continue;
         }
         let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+            observer.unreadable(&mut summary.record_health, SessionProvider::Pi);
             continue;
         };
+        observer.value(
+            &mut summary.record_health,
+            super::SessionProvider::Pi,
+            &value,
+        );
         match value.get("type").and_then(|t| t.as_str()) {
             Some("session") => {
                 if let Some(session) = value.get("session") {

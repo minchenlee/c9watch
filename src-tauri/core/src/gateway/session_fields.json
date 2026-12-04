@@ -376,6 +376,24 @@
           "$ref": "#/$defs/SessionStatus",
           "x-sensitivity": "public"
         },
+        "statusCertainty": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StatusCertainty"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "x-sensitivity": "public"
+        },
+        "statusCertaintyReason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-sensitivity": "metadata"
+        },
         "summary": {
           "type": [
             "string",
@@ -450,6 +468,13 @@
         "partial",
         "unavailable",
         "unknown"
+      ],
+      "type": "string",
+      "x-open-enum": true
+    },
+    "StatusCertainty": {
+      "enum": [
+        "uncertain"
       ],
       "type": "string",
       "x-open-enum": true

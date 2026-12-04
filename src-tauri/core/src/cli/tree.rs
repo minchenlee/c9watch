@@ -66,6 +66,8 @@ impl TreePoll {
                 id: s.id.clone(),
                 status: s.status.clone(),
                 pending_tool: None,
+                uncertain: s.is_uncertain(),
+                last_certain: None,
             })
             .collect()
     }
@@ -78,6 +80,8 @@ enum Member {
         /// `None` once the session is no longer live.
         status: Option<SessionStatus>,
         last: SessionStatus,
+        /// Live, and c9watch cannot tell its status (roadmap M2).
+        uncertain: bool,
     },
     Subagent {
         /// `None` once the subagent is no longer listed.
@@ -89,10 +93,15 @@ enum Member {
 }
 
 impl Member {
-    /// A session that is Working, or a subagent running and not stale.
+    /// A session that is Working, or a subagent running and not stale. A
+    /// live session whose status c9watch cannot tell counts as working: an
+    /// uncertain status meets no `done` (roadmap M2), so the tree is done
+    /// only once it is certain and not Working.
     fn working(&self) -> bool {
         match self {
-            Member::Session { status, .. } => *status == Some(SessionStatus::Working),
+            Member::Session {
+                status, uncertain, ..
+            } => *status == Some(SessionStatus::Working) || (status.is_some() && *uncertain),
             Member::Subagent { status, stale } => {
                 *status == Some(SubagentStatus::Running) && !stale
             }
@@ -150,18 +159,23 @@ impl TreeWait {
         }
 
         for key in &keys {
-            let now = live
-                .iter()
-                .find(|s| s.key() == *key)
-                .map(|s| s.status.clone());
+            let found = live.iter().find(|s| s.key() == *key);
+            let now = found.map(|s| s.status.clone());
+            let uncertain = found.is_some_and(|s| s.is_uncertain());
             let last = match (self.members.get(key), &now) {
                 (_, Some(status)) => status.clone(),
                 (Some(Member::Session { last, .. }), None) => last.clone(),
                 // Never seen live (the target before it resolves): skip.
                 _ => continue,
             };
-            self.members
-                .insert(key.clone(), Member::Session { status: now, last });
+            self.members.insert(
+                key.clone(),
+                Member::Session {
+                    status: now,
+                    last,
+                    uncertain,
+                },
+            );
         }
 
         // Subagents of member Claude Code sessions; one no longer listed has
@@ -218,7 +232,9 @@ impl TreeWait {
                 let mut node = serde_json::json!({ "key": key });
                 let obj = node.as_object_mut().expect("object");
                 match &self.members[key] {
-                    Member::Session { status, last } => {
+                    // A live uncertain member keeps the wait going, so it
+                    // is never in the line printed.
+                    Member::Session { status, last, .. } => {
                         obj.insert("type".into(), "session".into());
                         match status {
                             Some(status) => {
@@ -381,6 +397,7 @@ mod tests {
             parent_thread_id: None,
             root_session_id: None,
             teammate: None,
+            status_certainty: None,
         }
     }
 
@@ -408,6 +425,7 @@ mod tests {
             parent_thread_id: parent.map(str::to_string),
             root_session_id: Some(parent.unwrap_or(id).to_string()),
             teammate: None,
+            status_certainty: None,
         }
     }
 
@@ -451,6 +469,36 @@ mod tests {
         }
         drop(tx);
         wait_children_loop(reference, until, None, rx)
+    }
+
+    /// Roadmap M2: a member whose status c9watch cannot tell meets no
+    /// `done`. The wait goes on until it is certain and not Working.
+    #[test]
+    fn an_uncertain_child_keeps_the_tree_waiting() {
+        let uncertain = |mut s: TreeSession| {
+            s.status = Connecting;
+            s.status_certainty = Some(crate::session::StatusCertainty::Uncertain);
+            s
+        };
+        let polls = vec![
+            poll(
+                vec![cc(LEAD, WaitingForInput), uncertain(mate(Working))],
+                &[],
+            ),
+            poll(
+                vec![cc(LEAD, WaitingForInput), uncertain(mate(Working))],
+                &[],
+            ),
+            poll(vec![cc(LEAD, WaitingForInput), mate(WaitingForInput)], &[]),
+        ];
+        let (code, line) = run(LEAD, Until::Done, polls).unwrap();
+        assert_eq!(code, 0);
+        let line = line.unwrap();
+        assert!(line["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["key"] == format!("claudeCode:{MATE}") && n["status"] == "WaitingForInput"));
     }
 
     /// The roadmap's acceptance: while a child still works, `wait --children`
