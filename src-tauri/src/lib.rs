@@ -193,8 +193,10 @@ async fn get_away_activity(
 
 /// Activity timeline of one session (what `c9watch activity <key>` prints,
 /// with the command text: the same exposure as the conversation view). Reads
-/// the whole transcript, so it runs off the async runtime. Errors for a
-/// provider without activity and for a session whose records are gone.
+/// the whole transcript, so it runs off the async runtime. For a session
+/// whose records are gone it returns the summary the local index kept (no
+/// events, `sourceGone`); errors for a provider without activity and for a
+/// gone session the index does not hold.
 #[cfg(all(not(mobile), feature = "gui"))]
 #[tauri::command]
 async fn get_session_activity(
@@ -985,6 +987,7 @@ pub fn run() {
             get_debug_logs,
             get_build_channel,
             local_index_commands::get_local_index_status,
+            local_index_commands::preview_local_index_retention,
             local_index_commands::set_local_index_retention,
             local_index_commands::clear_local_index
         ]);
