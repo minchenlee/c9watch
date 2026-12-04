@@ -77,6 +77,7 @@ fn summary(files: usize) -> ActivitySummary {
             output_tokens: 3,
             reasoning_output_tokens: 0,
             total_tokens: 13,
+            cache_write_tokens_unknown: false,
         }),
     }
 }
@@ -1272,23 +1273,35 @@ fn many_threads_create_a_fresh_index_at_once() {
     }
 }
 
-/// A summary stored before the cost block had `cacheWriteTokens` (and
-/// before the other M13 fields) still reads, with 0 cache writes; the
-/// current shape round-trips through the store unchanged.
+/// Review finding 6: a summary stored before the M13 review fixes (stored
+/// version 1) read `cacheWriteTokens: 0` as a fact, and its `model` came
+/// from an earlier rule. It still reads, and the output stays valid against
+/// the M13 contract (`cacheWriteTokens` is a required number): a Claude
+/// Code cost keeps 0 with `cacheWriteTokensUnknown: true`, and `model` is
+/// left out. A Codex cost keeps its 0 (Codex records no cache writes). The
+/// current shape round-trips unchanged, without the flag.
 #[test]
 fn a_summary_stored_in_the_older_shape_still_reads() {
     let dir = temp();
     let path = index_in(dir.path());
     let mut index = LocalIndex::open(&path).unwrap();
     let s1 = id(SessionProvider::ClaudeCode, "old-shape");
+    let s2 = id(SessionProvider::Codex, "old-codex");
     let current = summary(2);
     assert!(index.set_activity(&s1, &current, "fp", 10).unwrap());
+    assert!(index.set_activity(&s2, &current, "fp", 10).unwrap());
     let mut expected = current.clone();
     expected.waiting_since = None;
     let row = index.get_session(&s1).unwrap().unwrap();
-    let stored = row.activity.unwrap().summary;
+    assert!(!row.activity_unreadable);
+    let stored = row.activity.clone().unwrap().summary;
     assert_eq!(stored, expected);
     assert_eq!(stored.cost.unwrap().cache_write_tokens, 4);
+    let json = serde_json::to_value(row.to_session_activity().unwrap()).unwrap();
+    assert!(json["summary"]["cost"]
+        .get("cacheWriteTokensUnknown")
+        .is_none());
+    assert_eq!(json["summary"]["cost"]["model"], "claude-sonnet-4-5");
 
     let old = r#"{"summary":{"startedAt":"2026-11-01T10:00:00Z","endedAt":"2026-11-01T11:00:00Z","turns":3,"filesChanged":["/work/app/a.rs"],"fileEdits":1,"commands":4,"subagents":1,"waits":2,"waitMs":5000,"activeMs":60000,"cost":{"cost":1.5,"costAvailable":true,"model":"claude-sonnet-4-5","inputTokens":10,"cachedInputTokens":2,"outputTokens":3,"reasoningOutputTokens":0,"totalTokens":13}},"filesChangedTotal":1}"#;
     raw(&path)
@@ -1298,12 +1311,61 @@ fn a_summary_stored_in_the_older_shape_still_reads() {
         )
         .unwrap();
     let row = index.get_session(&s1).unwrap().unwrap();
+    assert!(!row.activity_unreadable);
     let stored = row.activity.clone().expect("older shape unreadable");
     let cost = stored.summary.cost.clone().unwrap();
     assert_eq!(cost.cache_write_tokens, 0);
+    assert!(cost.cache_write_tokens_unknown);
+    assert_eq!(cost.model, None);
     assert_eq!(cost.cached_input_tokens, 2);
+    assert_eq!(cost.cost, Some(1.5));
     assert_eq!(stored.summary.turns, 3);
-    let activity = row.to_session_activity().unwrap();
-    let json = serde_json::to_value(&activity).unwrap();
-    assert_eq!(json["summary"]["cost"]["cacheWriteTokens"], 0);
+    let json = serde_json::to_value(row.to_session_activity().unwrap()).unwrap();
+    let cost = &json["summary"]["cost"];
+    assert_eq!(cost["cacheWriteTokens"], 0);
+    assert_eq!(cost["cacheWriteTokensUnknown"], true);
+    assert!(cost.get("model").is_none());
+    assert_eq!(json["schema"], 1, "the output schema is unchanged");
+
+    let codex = index.get_session(&s2).unwrap().unwrap();
+    let cost = codex.activity.unwrap().summary.cost.unwrap();
+    assert_eq!(cost.cache_write_tokens, 0);
+    assert!(
+        !cost.cache_write_tokens_unknown,
+        "Codex records no cache writes"
+    );
+    assert_eq!(cost.model, None);
+}
+
+/// A stored summary that does not parse is reported as unreadable, not as
+/// no summary.
+#[test]
+fn a_corrupt_stored_summary_is_marked_unreadable() {
+    let dir = temp();
+    let path = index_in(dir.path());
+    let mut index = LocalIndex::open(&path).unwrap();
+    let s1 = id(SessionProvider::ClaudeCode, "corrupt");
+    let s2 = id(SessionProvider::ClaudeCode, "none");
+    index.set_activity(&s1, &summary(2), "fp", 10).unwrap();
+    index.upsert_session(&meta("none", 5), 1).unwrap();
+    raw(&path)
+        .execute(
+            "UPDATE sessions SET activity_json = '{broken' WHERE session_id = 'corrupt'",
+            [],
+        )
+        .unwrap();
+    let row = index.get_session(&s1).unwrap().unwrap();
+    assert!(row.activity.is_none());
+    assert!(row.activity_unreadable);
+    let row = index.get_session(&s2).unwrap().unwrap();
+    assert!(row.activity.is_none());
+    assert!(!row.activity_unreadable);
+    // A summary from a newer build is not read, and not unreadable either.
+    raw(&path)
+        .execute(
+            "UPDATE sessions SET activity_schema = 99 WHERE session_id = 'corrupt'",
+            [],
+        )
+        .unwrap();
+    assert!(!index.get_session(&s1).unwrap().unwrap().activity_unreadable);
 }

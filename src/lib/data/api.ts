@@ -7,7 +7,7 @@ import { useWebSocket } from '../ws';
 import { get } from 'svelte/store';
 import { localCommand } from './platform';
 import { openLegacySession } from './ws-legacy';
-import type { LocalIndexStatus, RetentionChange, RetentionPreview } from '../local-index-utils';
+import type { GoneActivity, LocalIndexStatus, RetentionChange, RetentionPreview } from '../local-index-utils';
 export { CapabilityDisabledError } from '../ws';
 export { getServerInfo, createPairingCode, forgetPairedClients, getRemoteAccess, setRemoteAccess, revealInFileManager, getDebugLogs } from './platform';
 export type { ServerInfo, PairingCode, RemoteAccess } from './platform';
@@ -82,6 +82,11 @@ export async function connectOpenCode(url: string, username: string, password: s
 }
 /** The desktop's local history index, or `null` where this data source has
  * none (remote clients). */
+/** What the local index kept of a History session whose transcript is
+ * gone; `notKept` where this data source has no index. */
+export async function getGoneSessionActivity(sessionId: string, provider: SessionProvider): Promise<GoneActivity> {
+    return (await request('index.goneActivity', { sessionId, provider })) ?? { state: 'notKept' };
+}
 export async function getLocalIndexStatus(): Promise<LocalIndexStatus | null> {
     return (await request('index.status')) ?? null;
 }

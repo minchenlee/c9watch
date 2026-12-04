@@ -15,7 +15,7 @@ use super::{
     title_source_is_storable, CostDayInput, IndexedActivity, IndexedCostDay, IndexedSession,
     SessionMetaInput, SourceRef, TitleSource, DEFAULT_RETENTION_DAYS,
 };
-use crate::session::activity::{ActivitySummary, ACTIVITY_SCHEMA};
+use crate::session::activity::ActivitySummary;
 use crate::session::source::{SessionIdentity, SessionProvider};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use serde::Serialize;
@@ -293,7 +293,7 @@ impl LocalIndex {
         let mut row = existing
             .clone()
             .unwrap_or_else(|| SessionRow::new(identity, now_ms));
-        row.activity_schema = Some(i64::from(ACTIVITY_SCHEMA));
+        row.activity_schema = Some(i64::from(super::STORED_SUMMARY_VERSION));
         row.activity_json = Some(json);
         row.activity_fingerprint = Some(fingerprint.to_string());
         if existing.as_ref() == Some(&row) {
@@ -1217,12 +1217,17 @@ impl SessionRow {
         let title = self
             .title
             .filter(|_| title_source.is_some_and(title_source_is_storable));
-        let activity = match (self.activity_schema, self.activity_json.as_deref()) {
-            (Some(schema), Some(json)) if schema <= i64::from(ACTIVITY_SCHEMA) => {
-                IndexedActivity::from_stored_json(json)
-            }
-            _ => None,
-        };
+        let (activity, activity_unreadable) =
+            match (self.activity_schema, self.activity_json.as_deref()) {
+                (Some(version), Some(json))
+                    if version <= i64::from(super::STORED_SUMMARY_VERSION) =>
+                {
+                    let activity = IndexedActivity::from_stored_json(json, version, provider);
+                    let unreadable = activity.is_none();
+                    (activity, unreadable)
+                }
+                _ => (None, false),
+            };
         Some(IndexedSession {
             identity: SessionIdentity::new(provider, self.session_id),
             project: self.project,
@@ -1243,6 +1248,7 @@ impl SessionRow {
             }),
             source_gone_ms: self.source_gone_ms,
             activity,
+            activity_unreadable,
             activity_fingerprint: self.activity_fingerprint,
         })
     }

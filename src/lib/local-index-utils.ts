@@ -198,6 +198,15 @@ export function isSourceGone(entry: Pick<HistoryEntry, 'sourceGone'> | null | un
 	return entry?.sourceGone === true;
 }
 
+/**
+ * What `get_gone_session_activity` returns: the kept summary, nothing kept,
+ * or `unreadable` (the index or the stored summary could not be read).
+ */
+export type GoneActivity =
+	| { state: 'found'; activity: SessionActivity }
+	| { state: 'notKept' }
+	| { state: 'unreadable'; reason: string };
+
 export const SOURCE_GONE_BADGE = 'Transcript removed';
 /** Shown instead of the prompt on a gone row: the index never keeps it. */
 export const PROMPT_NOT_KEPT = 'Prompt not kept';

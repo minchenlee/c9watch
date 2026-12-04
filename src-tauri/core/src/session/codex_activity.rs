@@ -262,6 +262,7 @@ impl Usage {
             output_tokens: total.output_tokens,
             reasoning_output_tokens: total.reasoning_output_tokens,
             total_tokens: total.total_tokens,
+            cache_write_tokens_unknown: false,
         })
     }
 }

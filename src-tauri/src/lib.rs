@@ -987,6 +987,7 @@ pub fn run() {
             get_debug_logs,
             get_build_channel,
             local_index_commands::get_local_index_status,
+            local_index_commands::get_gone_session_activity,
             local_index_commands::preview_local_index_retention,
             local_index_commands::set_local_index_retention,
             local_index_commands::clear_local_index

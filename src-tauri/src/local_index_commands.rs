@@ -21,7 +21,9 @@ use crate::debug_log;
 use crate::session::local_index::{
     self,
     import::{self, ImportOptions},
-    prune_digest, IndexError, IndexStats, LocalIndex, PrunePreview, DEFAULT_RETENTION_DAYS,
+    prune_digest,
+    read::{self, GoneActivity},
+    IndexError, IndexStats, LocalIndex, PrunePreview, DEFAULT_RETENTION_DAYS,
 };
 use serde::Serialize;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -536,6 +538,40 @@ pub async fn set_local_index_retention(
     .await
 }
 
+/// What the index kept of the activity of a History session whose
+/// transcript is gone: the summary, nothing (`notKept`), or `unreadable`
+/// (the index or the stored summary could not be read; logged). The
+/// History overlay of a removed transcript tells the three apart. Never
+/// creates or writes the file.
+#[tauri::command]
+pub async fn get_gone_session_activity(
+    state: State<'_, Arc<LocalIndexState>>,
+    session_id: String,
+    provider: crate::session::SessionProvider,
+) -> Result<GoneActivity, String> {
+    with_state(&state, move |state| {
+        Ok(gone_activity_at(
+            state.path.as_deref(),
+            provider,
+            &session_id,
+        ))
+    })
+    .await
+}
+
+/// [`get_gone_session_activity`] on an explicit path; `None` (no data
+/// directory) has nothing kept.
+pub fn gone_activity_at(
+    path: Option<&Path>,
+    provider: crate::session::SessionProvider,
+    session_id: &str,
+) -> GoneActivity {
+    match path {
+        Some(path) => read::gone_activity_state(path, provider, session_id),
+        None => GoneActivity::NotKept,
+    }
+}
+
 /// Remove everything from the index. Refused unless `confirm` is true: the
 /// Settings group asks before it sends it.
 #[tauri::command]
@@ -768,6 +804,34 @@ mod tests {
         let change = set_retention_at(&path, Some(90), true, &change.removes.digest, NOW).unwrap();
         assert!(change.applied);
         assert_eq!(change.status.stats.unwrap().sessions, 1);
+    }
+
+    #[test]
+    fn the_gone_activity_of_a_session_tells_not_kept_from_unreadable() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = index_path(&dir);
+        let provider = SessionProvider::ClaudeCode;
+        assert_eq!(
+            gone_activity_at(None, provider, "s1"),
+            GoneActivity::NotKept
+        );
+        assert_eq!(
+            gone_activity_at(Some(&path), provider, "s1"),
+            GoneActivity::NotKept
+        );
+        assert!(!path.exists(), "created the file");
+        // `seeded` marks s1 gone with a missing source and no summary.
+        seeded(&path, &[10, 100]);
+        assert_eq!(
+            gone_activity_at(Some(&path), provider, "s1"),
+            GoneActivity::NotKept
+        );
+        let bytes = garbage(&path);
+        assert!(matches!(
+            gone_activity_at(Some(&path), provider, "s1"),
+            GoneActivity::Unreadable { .. }
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
     }
 
     #[test]

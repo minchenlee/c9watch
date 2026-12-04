@@ -186,6 +186,7 @@ test('the desktop transport calls one command each and forwards confirm as given
   const event = dataUrl('export const listen = () => Promise.resolve(() => {});');
   const { tauriTransport } = await import(moduleUrl('../src/lib/data/tauri-bridge.ts', { '@tauri-apps/api/core': core, '@tauri-apps/api/event': event }));
   await tauriTransport.request('index.status', {});
+  await tauriTransport.request('index.goneActivity', { sessionId: 's', provider: 'codex' });
   await tauriTransport.request('index.preview', { days: 90 });
   await tauriTransport.request('index.retention', { days: null, confirm: false, expectedDigest: 'none' });
   await tauriTransport.request('index.retention', { days: 90, confirm: true, expectedDigest: 'abc' });
@@ -193,6 +194,7 @@ test('the desktop transport calls one command each and forwards confirm as given
   await tauriTransport.request('index.clear', { confirm: true });
   assert.deepEqual(JSON.parse(JSON.stringify(globalThis.__indexInvoked)), [
     ['get_local_index_status', null],
+    ['get_gone_session_activity', { sessionId: 's', provider: 'codex' }],
     ['preview_local_index_retention', { days: 90 }],
     ['set_local_index_retention', { days: null, confirm: false, expectedDigest: 'none' }],
     ['set_local_index_retention', { days: 90, confirm: true, expectedDigest: 'abc' }],
@@ -224,6 +226,7 @@ test('the data client passes confirm through unchanged', async () => {
     ['index.clear', { confirm: false }]
   ]);
   assert.equal(await api.getLocalIndexStatus(), null);
+  assert.deepEqual(await api.getGoneSessionActivity('s', 'claudeCode'), { state: 'notKept' });
 });
 
 test('the remote transport has no index and sends nothing', async () => {
@@ -233,6 +236,7 @@ test('the remote transport has no index and sends nothing', async () => {
   const { legacyTransport } = await import(moduleUrl('../src/lib/data/ws-legacy.ts', { '../ws': ws }));
   assert.equal(await legacyTransport.request('index.status', {}), null);
   await assert.rejects(legacyTransport.request('index.preview', { days: 90 }), /unavailable/);
+  await assert.rejects(legacyTransport.request('index.goneActivity', { sessionId: 's', provider: 'codex' }), /unavailable/);
   await assert.rejects(legacyTransport.request('index.retention', { days: 90, confirm: true, expectedDigest: 'abc' }), /unavailable/);
   await assert.rejects(legacyTransport.request('index.clear', { confirm: true }), /unavailable/);
   assert.deepEqual(sent, []);
@@ -295,6 +299,12 @@ test('History opens a gone row without loading a conversation', () => {
   const overlay = read('../src/lib/components/HistoryGoneOverlay.svelte');
   assert.doesNotMatch(overlay, /getConversation|loadPreviewConversation|Loading/);
   assert.match(overlay, /\{#if load === 'failed'\}\s*<p class="gone-note">The activity summary could not be read\.<\/p>/);
+  // Review finding 9: the overlay asks the index what it kept, and tells
+  // "nothing kept" (loaded, no summary) from "could not be read" (failed).
+  assert.match(overlay, /getGoneSessionActivity\(entry\.sessionId, provider\)/);
+  assert.doesNotMatch(overlay, /getSessionActivity/);
+  assert.match(overlay, /if \(value\.state === 'unreadable'\) \{[\s\S]*?load = 'failed';\s*return;\s*\}\s*activity = value\.state === 'found' \? value\.activity : null;\s*load = 'loaded';/);
+  assert.match(overlay, /\{:else if load === 'loaded' && !summary\.hasActivity\}\s*<p class="gone-note">No activity summary was kept for this session\.<\/p>/);
   assert.match(overlay, /was removed\./);
   assert.doesNotMatch(overlay, /was deleted/);
 });

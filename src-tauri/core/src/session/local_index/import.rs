@@ -23,11 +23,12 @@
 //! existing loaders with the content they already hold; this module adds no
 //! write of its own outside the index.
 
+use super::STORED_SUMMARY_VERSION;
 use super::{
     source_state, title_source_is_storable, CostDayInput, IndexError, IndexTitle, IndexedSession,
     LocalIndex, SessionMetaInput, SourceRef, SourceState, TitleSource,
 };
-use crate::session::activity::{session_activity_in, ACTIVITY_SCHEMA};
+use crate::session::activity::session_activity_in;
 use crate::session::source::{SessionIdentity, SessionProvider};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
@@ -615,11 +616,11 @@ fn has_activity(provider: SessionProvider) -> bool {
 }
 
 /// The activity fingerprint of a source: its path, size and mtime, and the
-/// activity schema the summary was built with. A change of any of them
-/// makes the pass read the source again.
+/// stored summary version ([`STORED_SUMMARY_VERSION`]) it was built with.
+/// A change of any of them makes the pass read the source again.
 pub fn activity_fingerprint(source: &SourceRef) -> String {
     format!(
-        "a{ACTIVITY_SCHEMA}:{}:{}:{}",
+        "a{STORED_SUMMARY_VERSION}:{}:{}:{}",
         source.size.map_or_else(String::new, |s| s.to_string()),
         source.mtime_ns.map_or_else(String::new, |m| m.to_string()),
         source.path

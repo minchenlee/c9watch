@@ -467,6 +467,12 @@ export interface ActivityCost {
   outputTokens: number;
   reasoningOutputTokens: number;
   totalTokens: number;
+  /**
+   * Only on a Claude Code summary the local index kept from a build that
+   * did not record cache writes: `cacheWriteTokens` is 0 because it was not
+   * recorded, not because there were none.
+   */
+  cacheWriteTokensUnknown?: boolean;
 }
 
 export type ActivityStatus = 'ok' | 'error' | 'pending';

@@ -76,13 +76,15 @@ function handle(cmd: string, args: Args): unknown {
 			return out;
 		}
 		case 'get_session_activity':
-			if (options.historyGone && args?.sessionId === goneSessionId) {
-				const row = fx.history.find((entry) => entry.sessionId === goneSessionId);
-				return goneActivity(row?.project ?? '');
-			}
 			// A session without activity rejects in the app; the panel then shows nothing.
 			if (!options.activity) throw 'No activity fixture';
 			return activity[`${String(args?.provider)}:${String(args?.sessionId)}`] ?? null;
+		case 'get_gone_session_activity':
+			if (options.historyGone && args?.sessionId === goneSessionId) {
+				const row = fx.history.find((entry) => entry.sessionId === goneSessionId);
+				return { state: 'found', activity: goneActivity(row?.project ?? '') };
+			}
+			return { state: 'notKept' };
 		case 'get_subagents':
 			return options.sessions === 'empty' ? {} : fx.subagents;
 		case 'get_session_tasks':

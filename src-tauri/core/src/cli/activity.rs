@@ -70,6 +70,7 @@ fn gone_by_full_id(index_path: Option<&Path>, reference: &str) -> Option<Session
     if reference.len() < 32 || split_provider_scoped(reference).is_some() {
         return None;
     }
+    // `gone_activity` takes a Codex id in any case, as the live path does.
     let mut found: Vec<SessionActivity> = ACTIVITY_PROVIDERS
         .iter()
         .filter_map(|provider| gone_activity(index_path, *provider, reference))
@@ -450,5 +451,64 @@ mod tests {
         );
         assert!(tree_snapshot(&home) == before, "activity wrote to the home");
         assert_eq!(std::fs::read(&index_path).unwrap(), index_before);
+    }
+
+    /// Review finding 4 (`cli_probe6.sh`): the live path matches a Codex id
+    /// in any case, but a gone Codex session was reached only in lower
+    /// case (the index stores the id as the rollout file name gives it).
+    #[test]
+    fn a_gone_codex_session_is_reached_by_an_id_in_any_case() {
+        use crate::session::activity::ActivitySummary;
+        use crate::session::local_index::{index_path_in, LocalIndex, SessionMetaInput, SourceRef};
+
+        const CODEX_ID: &str = "0199aaaa-0000-7000-8000-00000000abcd";
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        std::fs::create_dir_all(home.join(".codex/sessions")).unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let index_path = index_path_in(data.path());
+        let identity = SessionIdentity::new(SessionProvider::Codex, CODEX_ID);
+        {
+            let mut index = LocalIndex::open(&index_path).unwrap();
+            let input = SessionMetaInput {
+                source: Some(SourceRef {
+                    path: home
+                        .join(format!(".codex/sessions/rollout-x-{CODEX_ID}.jsonl"))
+                        .to_string_lossy()
+                        .into_owned(),
+                    size: None,
+                    mtime_ns: None,
+                }),
+                ..SessionMetaInput::new(identity.clone())
+            };
+            index.upsert_session(&input, 1).unwrap();
+            let summary = ActivitySummary {
+                turns: 4,
+                ..ActivitySummary::default()
+            };
+            index.set_activity(&identity, &summary, "fp", 1).unwrap();
+            index.mark_source_gone(&identity, 2).unwrap();
+        }
+        let upper = CODEX_ID.to_ascii_uppercase();
+        for reference in [
+            format!("codex:{CODEX_ID}"),
+            format!("codex:{upper}"),
+            CODEX_ID.to_string(),
+            upper.clone(),
+        ] {
+            let activity = activity_output_with_index(&home, Some(&index_path), &reference, false)
+                .unwrap_or_else(|error| panic!("{reference}: {error}"));
+            assert!(activity.source_gone, "{reference}");
+            assert_eq!(activity.session_key, identity.key(), "{reference}");
+            assert_eq!(activity.summary.turns, 4);
+        }
+        // Claude Code ids are not changed: the lower-case rule is Codex's.
+        assert!(activity_output_with_index(
+            &home,
+            Some(&index_path),
+            &format!("claudeCode:{upper}"),
+            false
+        )
+        .is_err());
     }
 }

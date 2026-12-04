@@ -25,6 +25,7 @@ use crate::session::activity::SessionActivity;
 use crate::session::cost::SessionCostRecord;
 use crate::session::history::HistoryEntry;
 use crate::session::source::{SessionIdentity, SessionProvider};
+use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
@@ -226,29 +227,91 @@ fn record_identity(record: &SessionCostRecord) -> Option<SessionIdentity> {
         .map(|provider| SessionIdentity::new(provider, record.session_id.clone()))
 }
 
-/// The stored activity summary of `provider:session_id` (no events), marked
-/// `source_gone`, when the row is gone, its source is missing now and it
-/// has a summary. The caller uses it only after the live lookup failed.
+/// What the index holds for the activity of a session whose records are
+/// gone ([`gone_activity_state`]).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "state", rename_all = "camelCase")]
+pub enum GoneActivity {
+    /// The stored summary (no events), marked `source_gone`.
+    Found { activity: SessionActivity },
+    /// Nothing to show: no index, no gone row for this key whose source is
+    /// missing now, or a row with no summary.
+    NotKept,
+    /// The index, the row or its stored summary could not be read (logged
+    /// once). Not the same as nothing kept.
+    Unreadable { reason: String },
+}
+
+/// The id as the index stores it: Codex thread ids are in lower case (the
+/// rollout file names give them so, and the live path matches them in any
+/// case); other ids are kept as they are.
+pub(crate) fn stored_id(provider: SessionProvider, session_id: &str) -> String {
+    match provider {
+        SessionProvider::Codex => session_id.to_ascii_lowercase(),
+        _ => session_id.to_string(),
+    }
+}
+
+/// The stored activity summary of `provider:session_id` when the row is
+/// gone, its source is missing now and it has a summary; otherwise why
+/// not. The caller uses it only when the session is absent from live data.
+pub fn gone_activity_state(
+    index_path: &Path,
+    provider: SessionProvider,
+    session_id: &str,
+) -> GoneActivity {
+    let index = match LocalIndex::open_read_only(index_path) {
+        Ok(index) => index,
+        Err(super::IndexError::NotFound(_)) => return GoneActivity::NotKept,
+        Err(error) => {
+            log_read_error(&error);
+            return GoneActivity::Unreadable {
+                reason: "the local index could not be read".to_string(),
+            };
+        }
+    };
+    let identity = SessionIdentity::new(provider, stored_id(provider, session_id));
+    let session = match index.get_session(&identity) {
+        Ok(Some(session)) => session,
+        Ok(None) => return GoneActivity::NotKept,
+        Err(error) => {
+            log_read_error(&error);
+            return GoneActivity::Unreadable {
+                reason: "the local index could not be read".to_string(),
+            };
+        }
+    };
+    if !session.source_gone() || !source_is_missing(&session) {
+        return GoneActivity::NotKept;
+    }
+    if session.activity_unreadable {
+        crate::debug_log::log_warn(&format!(
+            "[local-index] the stored activity summary of {} could not be read",
+            identity.key()
+        ));
+        return GoneActivity::Unreadable {
+            reason: "the activity summary kept in the local index could not be read".to_string(),
+        };
+    }
+    match session.to_session_activity() {
+        Some(mut activity) => {
+            activity.source_gone = true;
+            GoneActivity::Found { activity }
+        }
+        None => GoneActivity::NotKept,
+    }
+}
+
+/// [`gone_activity_state`] when it found a summary.
 pub fn gone_activity(
     index_path: &Path,
     provider: SessionProvider,
     session_id: &str,
 ) -> Option<SessionActivity> {
-    let index = open_for_read(index_path)?;
-    let identity = SessionIdentity::new(provider, session_id);
-    let session = match index.get_session(&identity) {
-        Ok(session) => session?,
-        Err(error) => {
-            log_read_error(&error);
-            return None;
-        }
-    };
-    if !session.source_gone() || !source_is_missing(&session) {
-        return None;
+    match gone_activity_state(index_path, provider, session_id) {
+        GoneActivity::Found { activity } => Some(activity),
+        GoneActivity::NotKept | GoneActivity::Unreadable { .. } => None,
     }
-    let mut activity = session.to_session_activity()?;
-    activity.source_gone = true;
-    Some(activity)
 }
 
 #[cfg(test)]

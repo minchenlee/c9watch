@@ -310,6 +310,27 @@ fn activity_falls_back_to_the_stored_summary_only_after_the_live_lookup_fails() 
     assert!(codex.is_err());
 }
 
+/// Review finding 5 (`cli_probe6.sh`): the transcript is back under another
+/// project folder (the recorded path is still missing) but cannot be read.
+/// The id is in the live data, so the read rule gives the normal error,
+/// not the stored summary.
+#[test]
+fn activity_of_an_unreadable_live_transcript_is_the_normal_error() {
+    let f = Fixture::new();
+    let home = f.dir.path().join("home");
+    let id = "00000000-0000-4000-8000-0000000000ab";
+    // A directory where the transcript should be: listed, not readable.
+    std::fs::create_dir_all(home.join(format!(".claude/projects/-moved/{id}.jsonl"))).unwrap();
+    let missing = f.source("gone.jsonl", false);
+    f.add(SessionProvider::ClaudeCode, id, &missing, true, 5_000);
+
+    let live =
+        session_activity_with_index(&home, id, SessionProvider::ClaudeCode, None).unwrap_err();
+    let with_index =
+        session_activity_with_index(&home, id, SessionProvider::ClaudeCode, Some(&f.index_path));
+    assert_eq!(with_index, Err(live));
+}
+
 /// The live corpus session wins even when the index has a gone row for it,
 /// and its JSON is unchanged (no `sourceGone` key).
 #[test]
@@ -477,4 +498,109 @@ fn a_model_change_within_a_day_is_never_counted_twice() {
         assert_eq!(day.len(), 1, "both models of one day were kept");
         assert_eq!((day[0].cost, day[0].total_tokens), (want_cost, want_tokens));
     }
+}
+
+/// Review finding 9: the History overlay tells "no summary kept" from "the
+/// index or the summary could not be read"; a corrupt stored summary is
+/// logged and is not the same as nothing kept.
+#[test]
+fn the_gone_activity_state_tells_not_kept_from_unreadable() {
+    let f = Fixture::new();
+    let missing = f.source("gone.jsonl", false);
+    let present = f.source("present.jsonl", true);
+    let id = "00000000-0000-4000-8000-0000000000ac";
+    f.add(SessionProvider::ClaudeCode, id, &missing, true, 5_000);
+    f.add(SessionProvider::ClaudeCode, "live", &present, true, 5_000);
+    f.add(
+        SessionProvider::Codex,
+        "0199aaaa-0000-7000-8000-00000000abcd",
+        &missing,
+        true,
+        5_000,
+    );
+    let state = |provider, id: &str| gone_activity_state(&f.index_path, provider, id);
+
+    assert!(matches!(
+        state(SessionProvider::ClaudeCode, id),
+        GoneActivity::Found { .. }
+    ));
+    // A Codex id in any case.
+    assert!(matches!(
+        state(
+            SessionProvider::Codex,
+            "0199AAAA-0000-7000-8000-00000000ABCD"
+        ),
+        GoneActivity::Found { .. }
+    ));
+    assert_eq!(
+        state(SessionProvider::ClaudeCode, "nope"),
+        GoneActivity::NotKept
+    );
+    assert_eq!(
+        state(SessionProvider::ClaudeCode, "live"),
+        GoneActivity::NotKept
+    );
+
+    // A row with no summary: not kept.
+    {
+        let raw = rusqlite::Connection::open(&f.index_path).unwrap();
+        raw.execute(
+            "UPDATE sessions SET activity_json = NULL, activity_schema = NULL \
+             WHERE session_id = ?1",
+            [id],
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        state(SessionProvider::ClaudeCode, id),
+        GoneActivity::NotKept
+    );
+
+    // A corrupt summary: unreadable, and the activity error says so.
+    {
+        let raw = rusqlite::Connection::open(&f.index_path).unwrap();
+        raw.execute(
+            "UPDATE sessions SET activity_json = '{broken', activity_schema = 2 \
+             WHERE session_id = ?1",
+            [id],
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        state(SessionProvider::ClaudeCode, id),
+        GoneActivity::Unreadable {
+            reason: "the activity summary kept in the local index could not be read".into()
+        }
+    );
+    let home = f.dir.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let error =
+        session_activity_with_index(&home, id, SessionProvider::ClaudeCode, Some(&f.index_path))
+            .unwrap_err();
+    assert_eq!(
+        error,
+        format!(
+            "No Claude Code transcript found for session {id} \
+             (the activity summary kept in the local index could not be read)"
+        )
+    );
+
+    // A file that is not an index: unreadable, and left as it is.
+    let garbage = f.dir.path().join("garbage").join("local-index.sqlite3");
+    std::fs::create_dir_all(garbage.parent().unwrap()).unwrap();
+    std::fs::write(&garbage, vec![7u8; 4096]).unwrap();
+    assert!(matches!(
+        gone_activity_state(&garbage, SessionProvider::ClaudeCode, id),
+        GoneActivity::Unreadable { .. }
+    ));
+    assert_eq!(std::fs::read(&garbage).unwrap(), vec![7u8; 4096]);
+    // No file at all: nothing kept.
+    assert_eq!(
+        gone_activity_state(
+            &f.dir.path().join("none.sqlite3"),
+            SessionProvider::ClaudeCode,
+            id
+        ),
+        GoneActivity::NotKept
+    );
 }

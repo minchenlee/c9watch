@@ -1173,3 +1173,46 @@ fn the_root_guard_blocks_gone_marks_of_its_provider_only() {
     assert_eq!(report.marked_gone, 1);
     assert!(session(&index, &claude()).source_gone());
 }
+
+/// Review finding 6: summaries stored with version 1 (before the M13 review
+/// fixes reached the index) are read again from their transcripts at the
+/// next pass: the stored version is part of the fingerprint.
+#[test]
+fn summaries_of_an_older_stored_version_are_read_again() {
+    let fx = Fixture::new();
+    let mut index = fx.open();
+    assert_eq!(fx.import(&mut index, NOW).activity_extracted, 2);
+    assert_eq!(fx.import(&mut index, NOW).activity_extracted, 0);
+    {
+        let raw = rusqlite::Connection::open(&fx.index_path).unwrap();
+        let changed = raw
+            .execute(
+                "UPDATE sessions SET activity_schema = 1, \
+                 activity_fingerprint = 'a1' || substr(activity_fingerprint, 3) \
+                 WHERE activity_json IS NOT NULL",
+                [],
+            )
+            .unwrap();
+        assert_eq!(changed, 2);
+    }
+    let report = fx.import(&mut index, NOW);
+    assert_eq!(report.activity_extracted, 2, "{report:?}");
+    for identity in [claude(), codex()] {
+        let row = session(&index, &identity);
+        let stored = row.source.clone().unwrap();
+        assert_eq!(
+            row.activity_fingerprint.as_deref(),
+            Some(activity_fingerprint(&stored).as_str())
+        );
+        assert!(activity_fingerprint(&stored).starts_with("a2:"));
+    }
+    let raw = rusqlite::Connection::open(&fx.index_path).unwrap();
+    let versions: i64 = raw
+        .query_row(
+            "SELECT COUNT(*) FROM sessions WHERE activity_schema = 2",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(versions, 2);
+}

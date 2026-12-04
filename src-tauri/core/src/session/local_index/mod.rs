@@ -44,6 +44,19 @@ pub const INDEX_FILE_NAME: &str = "local-index.sqlite3";
 /// Retention used while the `retention_days` key is absent from `meta`.
 pub const DEFAULT_RETENTION_DAYS: u32 = 365;
 
+/// Version of a stored activity summary (the `activity_schema` column),
+/// apart from the `activity` output's `schema` (which stays 1: the output
+/// only gained fields). A summary stored with a lower version is read again
+/// from its transcript at the next import (the version is part of the
+/// fingerprint); one whose transcript is gone cannot be, and is shown as
+/// [`IndexedActivity::from_stored_json`] says.
+///
+/// - 1: written before the M13 review fixes reached the index. Claude Code
+///   cache-write tokens were not recorded (the `cost` included them), and
+///   the cost's `model` was chosen by an earlier rule.
+/// - 2: the current summary.
+pub const STORED_SUMMARY_VERSION: u32 = 2;
+
 /// At most this many paths of `files_changed` are stored per session; the
 /// full count is kept in [`IndexedActivity::files_changed_total`].
 pub const FILES_CHANGED_CAP: usize = 500;
@@ -338,16 +351,37 @@ impl IndexedActivity {
         }
     }
 
-    /// A stored `activity_json`. A summary stored before the cost block
-    /// had `cacheWriteTokens` reads with 0 there. `None` when unreadable.
-    pub(crate) fn from_stored_json(json: &str) -> Option<Self> {
+    /// A stored `activity_json` of summary `version` (see
+    /// [`STORED_SUMMARY_VERSION`]). `None` when unreadable.
+    ///
+    /// A version-1 summary cannot be read again once its transcript is
+    /// gone, and two of its cost fields are not facts: its cost `model` is
+    /// left out (chosen by an earlier rule), and a Claude Code cost keeps
+    /// `cacheWriteTokens: 0` (the field is required) with
+    /// `cacheWriteTokensUnknown: true`. Codex records no cache writes, so
+    /// its 0 stands.
+    pub(crate) fn from_stored_json(
+        json: &str,
+        version: i64,
+        provider: SessionProvider,
+    ) -> Option<Self> {
         let mut value: serde_json::Value = serde_json::from_str(json).ok()?;
+        let old = version < i64::from(STORED_SUMMARY_VERSION);
         if let Some(cost) = value
             .pointer_mut("/summary/cost")
             .and_then(serde_json::Value::as_object_mut)
         {
             cost.entry("cacheWriteTokens")
                 .or_insert(serde_json::Value::from(0));
+            if old {
+                cost.remove("model");
+            }
+            if old && provider == SessionProvider::ClaudeCode {
+                cost.insert(
+                    "cacheWriteTokensUnknown".to_string(),
+                    serde_json::Value::Bool(true),
+                );
+            }
         }
         serde_json::from_value(value).ok()
     }
@@ -373,8 +407,12 @@ pub struct IndexedSession {
     /// Set when an importer found the source gone: the first time it did.
     pub source_gone_ms: Option<i64>,
     /// `None` when absent, unreadable, or written by a newer build
-    /// (`activity_schema` above [`ACTIVITY_SCHEMA`]).
+    /// (`activity_schema` above [`STORED_SUMMARY_VERSION`]).
     pub activity: Option<IndexedActivity>,
+    /// A summary is stored (in a version this build reads) but it could
+    /// not be parsed: `activity` is `None` for that reason, not because
+    /// none was kept.
+    pub activity_unreadable: bool,
     /// Opaque, written with the summary by the importer.
     pub activity_fingerprint: Option<String>,
 }

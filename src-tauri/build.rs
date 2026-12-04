@@ -27,6 +27,7 @@ fn main() {
             "get_away_activity",
             "get_session_activity",
             "get_local_index_status",
+            "get_gone_session_activity",
             "preview_local_index_retention",
             "set_local_index_retention",
             "clear_local_index",

@@ -23,6 +23,7 @@
     "allow-get-away-activity",
     "allow-get-session-activity",
     "allow-get-local-index-status",
+    "allow-get-gone-session-activity",
     "allow-preview-local-index-retention",
     "allow-set-local-index-retention",
     "allow-clear-local-index",

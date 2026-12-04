@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import type { HistoryEntry, SessionActivity } from '$lib/types';
-	import { getSessionActivity } from '$lib/api';
+	import { getGoneSessionActivity } from '$lib/api';
 	import { supportsActivity } from '$lib/activity-utils';
 	import { SOURCE_GONE_BADGE, goneSummary } from '$lib/local-index-utils';
 	import ConversationOverlay from './ConversationOverlay.svelte';
@@ -21,7 +21,11 @@
 	let { entry, formatTime, onclose }: Props = $props();
 
 	let activity = $state<SessionActivity | null>(null);
-	/** `failed`: the read was refused or failed; nothing to show. */
+	/**
+	 * `loaded`: the summary, or nothing was kept for this session.
+	 * `failed`: the index or the kept summary could not be read, or the
+	 * request failed; not the same as nothing kept.
+	 */
 	let load = $state<'loading' | 'loaded' | 'failed'>('loading');
 	let summary = $derived(goneSummary(entry, activity, formatTime));
 	let title = $derived(entry.customTitle || entry.codexTitle || entry.cursorTitle || entry.aiTitle || entry.projectName);
@@ -30,10 +34,15 @@
 		let current = true;
 		const provider = entry.provider ?? 'claudeCode';
 		if (supportsActivity(provider)) {
-			getSessionActivity(entry.sessionId, provider)
+			getGoneSessionActivity(entry.sessionId, provider)
 				.then((value) => {
 					if (!current) return;
-					activity = value;
+					if (value.state === 'unreadable') {
+						console.error('[history] activity summary of a removed transcript:', value.reason);
+						load = 'failed';
+						return;
+					}
+					activity = value.state === 'found' ? value.activity : null;
 					load = 'loaded';
 				})
 				.catch((error) => {
