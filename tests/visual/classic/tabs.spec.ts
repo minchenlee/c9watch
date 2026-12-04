@@ -169,4 +169,28 @@ test.describe('settings tab', () => {
 		await expect(group.getByRole('button', { name: 'Clear index' })).toBeVisible();
 		await expectNoUnhandledCommands(page);
 	});
+
+	// Behaviour only: an update adds a session between the question and the
+	// answer, so the app removes nothing and the same question comes back
+	// with the new counts; confirming those applies.
+	test('history index asks again when more sessions would go than were confirmed', async ({ page }) => {
+		await openClassic(page, { retentionRace: true });
+		await openTab(page, 'SETTINGS');
+		await page.locator('.settings-nav button', { hasText: 'Integration' }).click();
+		await settle(page);
+		const group = page.locator('.index-block');
+		await group.getByRole('button', { name: '90 days' }).click();
+		await settle(page);
+		await expect(group).toContainText('Remove 121 sessions older than 90 days?');
+		await group.getByRole('button', { name: 'Remove' }).click();
+		await settle(page);
+		await expect(group).toContainText('Remove 122 sessions older than 90 days?');
+		await expect(group).toContainText('24 of them have no transcript and cannot be restored.');
+		await expect(group.getByRole('button', { name: 'Cancel' })).toBeFocused();
+		await group.getByRole('button', { name: 'Remove' }).click();
+		await settle(page);
+		await expect(group).not.toContainText('Remove 12');
+		await expect(group.getByRole('button', { name: '90 days' })).toBeFocused();
+		await expectNoUnhandledCommands(page);
+	});
 });

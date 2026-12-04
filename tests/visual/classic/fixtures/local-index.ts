@@ -6,7 +6,7 @@
  * the index; no committed baseline uses it yet.
  */
 import type { HistoryEntry, SessionActivity } from '../../../../src/lib/types';
-import type { LocalIndexStatus, RetentionPreview } from '../../../../src/lib/local-index-utils';
+import type { LocalIndexStatus, RetentionChange, RetentionPreview } from '../../../../src/lib/local-index-utils';
 import { history } from './index';
 
 const PATH = '/Users/visual/Library/Application Support/com.minchenlee.c9watch/local-index.sqlite3';
@@ -36,6 +36,16 @@ export const localIndexStatus: LocalIndexStatus = {
 /** What a retention of `days` would remove from the fixture index (1 year now). */
 export function retentionPreview(days: number | null): RetentionPreview {
 	return days === 90 ? { sessions: 121, goneSessions: 23 } : { sessions: 0, goneSessions: 0 };
+}
+
+/**
+ * What `set_local_index_retention` answers when `removes` would go now and
+ * the user confirmed `expected`: the app's rule (nothing changes when more
+ * would go). The fixture status itself never changes.
+ */
+export function retentionChange(removes: RetentionPreview, expected: RetentionPreview): RetentionChange {
+	const applied = removes.sessions <= expected.sessions && removes.goneSessions <= expected.goneSessions;
+	return { applied, removes, status: localIndexStatus };
 }
 
 /** The History row the `historyGone` option marks. */

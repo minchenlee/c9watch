@@ -48,6 +48,20 @@ export interface RetentionPreview {
 	goneSessions: number;
 }
 
+/**
+ * What `set_local_index_retention` returns. `applied: false` means more
+ * sessions would go now than the user confirmed (another update ran in
+ * between): nothing changed, and `removes` holds the counts to ask about.
+ */
+export interface RetentionChange {
+	applied: boolean;
+	removes: RetentionPreview;
+	status: LocalIndexStatus;
+}
+
+/** No sessions to remove: what a change that the preview found harmless sends. */
+export const NOTHING_REMOVED: RetentionPreview = { sessions: 0, goneSessions: 0 };
+
 /** Used while there is no index file yet (the core default). */
 export const DEFAULT_RETENTION_DAYS = 365;
 
@@ -136,7 +150,7 @@ export function retentionNeedsConfirm(preview: RetentionPreview | null | undefin
  * retention): it asks once more before it runs.
  */
 export type ConfirmStep = 'idle' | 'confirm' | 'running';
-export type ConfirmEvent = 'request' | 'confirm' | 'cancel' | 'done';
+export type ConfirmEvent = 'request' | 'confirm' | 'cancel' | 'done' | 'changed';
 
 export function nextConfirmStep(step: ConfirmStep, event: ConfirmEvent): ConfirmStep {
 	switch (event) {
@@ -148,7 +162,18 @@ export function nextConfirmStep(step: ConfirmStep, event: ConfirmEvent): Confirm
 			return step === 'confirm' ? 'idle' : step;
 		case 'done':
 			return 'idle';
+		case 'changed':
+			// The counts changed under the running action: ask again.
+			return step === 'running' ? 'confirm' : step;
 	}
+}
+
+/**
+ * After a retention change: `null` when it was applied, else the new
+ * counts the user must confirm before anything is removed.
+ */
+export function retentionReask(change: RetentionChange): RetentionPreview | null {
+	return change.applied ? null : change.removes;
 }
 
 /** The command runs only from the confirm step. */

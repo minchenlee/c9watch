@@ -15,7 +15,7 @@ export const demoTransport: Transport = {
             case 'memory.list': return { projects: [] };
             case 'index.status': return getDemoLocalIndexStatus();
             case 'index.preview': return previewDemoLocalIndexRetention(p.days);
-            case 'index.retention': return setDemoLocalIndexRetention(p.days, p.confirm);
+            case 'index.retention': return setDemoLocalIndexRetention(p.days, p.confirm, { sessions: p.expectedSessions, goneSessions: p.expectedGoneSessions });
             case 'index.clear': return clearDemoLocalIndex(p.confirm);
             case 'usage.subscriptions': return { usage: demoSubscriptionUsage() };
             case 'subagent.list': return { subagents: {} };

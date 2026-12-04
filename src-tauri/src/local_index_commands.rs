@@ -71,6 +71,18 @@ pub struct RetentionPreview {
     pub gone_sessions: u64,
 }
 
+/// What [`set_local_index_retention`] did.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RetentionChange {
+    /// False when more sessions would go now than the user confirmed:
+    /// nothing changed, and `removes` holds the new counts to ask about.
+    pub applied: bool,
+    /// The sessions the retention removed (`applied`) or would remove now.
+    pub removes: RetentionPreview,
+    pub status: LocalIndexStatus,
+}
+
 /// Shared by the commands and the worker.
 #[derive(Debug)]
 pub struct LocalIndexState {
@@ -118,8 +130,9 @@ pub fn check_clear_confirm(confirm: bool) -> Result<(), String> {
     }
 }
 
-/// A retention change that would remove sessions now needs `confirm`; one
-/// that removes nothing does not. 0 days is refused.
+/// A retention change the user was told removes sessions (`removes`, the
+/// counts they confirmed) needs `confirm`; one that removes nothing does
+/// not. 0 days is refused.
 pub fn check_retention_change(
     days: Option<u32>,
     removes: RetentionPreview,
@@ -229,16 +242,23 @@ pub fn preview_at(path: &Path, days: Option<u32>, now_ms: i64) -> Result<Retenti
 }
 
 /// Set the retention (`None` = forever) and prune at once, so the count
-/// shown afterwards matches the new setting. Refused when it would remove
-/// sessions and `confirm` is false, and on a file that cannot be read.
+/// shown afterwards matches the new setting. `expected` is what the user
+/// confirmed (0/0 when the preview said the change removes nothing). In
+/// one transaction: when more sessions, or more gone sessions, would go
+/// now than `expected`, nothing changes (the retention included) and the
+/// result carries `applied: false` and the new counts to ask about again.
+/// Refused when `expected` removes sessions and `confirm` is false, and on
+/// a file that cannot be read.
 pub fn set_retention_at(
     path: &Path,
     days: Option<u32>,
     confirm: bool,
+    expected: RetentionPreview,
     now_ms: i64,
-) -> Result<LocalIndexStatus, String> {
-    let removes = preview_at(path, days, now_ms)?;
-    check_retention_change(days, removes, confirm)?;
+) -> Result<RetentionChange, String> {
+    check_retention_change(days, expected, confirm)?;
+    // Refuse a file that is not an index before opening it for writing.
+    drop(open_existing(path)?);
     let mut index = LocalIndex::open(path).map_err(|e| {
         if is_unusable_file(&e) {
             unreadable(path, e)
@@ -246,14 +266,18 @@ pub fn set_retention_at(
             err("Failed to open the local index", e)
         }
     })?;
-    index
-        .set_retention_days(days)
-        .map_err(|e| err("Failed to save the retention", e))?;
-    index
-        .prune(now_ms)
+    let outcome = index
+        .prune_expecting(now_ms, days, expected.sessions, expected.gone_sessions)
         .map_err(|e| err("Failed to apply the retention", e))?;
     drop(index);
-    Ok(status_at(path))
+    Ok(RetentionChange {
+        applied: outcome.applied,
+        removes: RetentionPreview {
+            sessions: outcome.sessions,
+            gone_sessions: outcome.gone_sessions,
+        },
+        status: status_at(path),
+    })
 }
 
 /// Remove every session from the index at `path`. Without a file there is
@@ -473,24 +497,33 @@ pub async fn preview_local_index_retention(
     .await
 }
 
-/// `days`: `None` keeps everything forever; 0 is refused. Needs `confirm`
-/// when the change removes sessions now.
+/// `days`: `None` keeps everything forever; 0 is refused.
+/// `expected_sessions` / `expected_gone_sessions` are the counts the user
+/// confirmed (0/0 when the preview removed nothing); `confirm` is needed
+/// when they are not 0. Applies only when no more would go now; otherwise
+/// changes nothing and returns the new counts (`applied: false`).
 #[tauri::command]
 pub async fn set_local_index_retention(
     state: State<'_, Arc<LocalIndexState>>,
     days: Option<u32>,
     confirm: bool,
-) -> Result<LocalIndexStatus, String> {
+    expected_sessions: u64,
+    expected_gone_sessions: u64,
+) -> Result<RetentionChange, String> {
+    let expected = RetentionPreview {
+        sessions: expected_sessions,
+        gone_sessions: expected_gone_sessions,
+    };
     with_state(&state, move |state| {
         let path = state.path()?.to_path_buf();
         let _work = state.lock_work();
-        set_retention_at(&path, days, confirm, now_ms())
+        set_retention_at(&path, days, confirm, expected, now_ms())
     })
     .await
 }
 
 /// Remove everything from the index. Refused unless `confirm` is true: the
-/// Settings group asks twice before it sends it.
+/// Settings group asks before it sends it.
 #[tauri::command]
 pub async fn clear_local_index(
     state: State<'_, Arc<LocalIndexState>>,
@@ -540,6 +573,10 @@ mod tests {
                 index.mark_source_gone(&identity, 2).unwrap();
             }
         }
+    }
+
+    fn none() -> RetentionPreview {
+        RetentionPreview::default()
     }
 
     fn garbage(path: &Path) -> Vec<u8> {
@@ -609,22 +646,97 @@ mod tests {
                 gone_sessions: 2
             }
         );
+        let seen = preview_at(&path, Some(90), NOW).unwrap();
         // Refused without confirm, and nothing changed.
-        assert!(set_retention_at(&path, Some(90), false, NOW).is_err());
+        assert!(set_retention_at(&path, Some(90), false, seen, NOW).is_err());
         let status = status_at(&path);
         assert_eq!(status.retention_days, None);
         assert_eq!(status.stats.unwrap().sessions, 4);
+        // Sent as removing nothing although it removes sessions: nothing
+        // changes, and the counts to ask about come back.
+        let change = set_retention_at(&path, Some(90), false, none(), NOW).unwrap();
+        assert!(!change.applied);
+        assert_eq!(change.removes, seen);
+        assert_eq!(change.status.retention_days, None);
+        assert_eq!(change.status.stats.unwrap().sessions, 4);
         // A change that removes nothing needs no confirm.
         assert_eq!(preview_at(&path, Some(1000), NOW).unwrap().sessions, 0);
-        let status = set_retention_at(&path, Some(1000), false, NOW).unwrap();
-        assert_eq!(status.retention_days, Some(1000));
-        assert_eq!(status.stats.unwrap().sessions, 4);
+        let change = set_retention_at(&path, Some(1000), false, none(), NOW).unwrap();
+        assert!(change.applied);
+        assert_eq!(change.status.retention_days, Some(1000));
+        assert_eq!(change.status.stats.unwrap().sessions, 4);
         // Confirmed: removed.
-        let status = set_retention_at(&path, Some(365), true, NOW).unwrap();
-        assert_eq!(status.retention_days, Some(365));
-        assert_eq!(status.stats.unwrap().sessions, 2);
+        let seen = preview_at(&path, Some(365), NOW).unwrap();
+        let change = set_retention_at(&path, Some(365), true, seen, NOW).unwrap();
+        assert!(change.applied);
+        assert_eq!(change.removes, seen);
+        assert_eq!(change.status.retention_days, Some(365));
+        assert_eq!(change.status.stats.unwrap().sessions, 2);
         // A longer one again removes nothing.
-        assert!(set_retention_at(&path, None, false, NOW).is_ok());
+        assert!(
+            set_retention_at(&path, None, false, none(), NOW)
+                .unwrap()
+                .applied
+        );
+    }
+
+    /// Between the preview the user confirmed and the change, another
+    /// handle adds an old gone session: nothing is deleted, the retention
+    /// stays, and the new counts come back to ask about.
+    #[test]
+    fn a_session_added_after_the_preview_asks_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = index_path(&dir);
+        seeded(&path, &[10, 100, 400]);
+        let seen = preview_at(&path, Some(90), NOW).unwrap();
+        assert_eq!(
+            seen,
+            RetentionPreview {
+                sessions: 2,
+                gone_sessions: 1
+            }
+        );
+        {
+            let mut other = LocalIndex::open(&path).unwrap();
+            let identity = SessionIdentity::new(SessionProvider::ClaudeCode, "late".to_string());
+            let meta = SessionMetaInput {
+                last_activity_ms: Some(NOW - 500 * DAY),
+                ..SessionMetaInput::new(identity.clone())
+            };
+            other.upsert_session(&meta, 3).unwrap();
+            other.mark_source_gone(&identity, 4).unwrap();
+        }
+        let change = set_retention_at(&path, Some(90), true, seen, NOW).unwrap();
+        assert!(!change.applied);
+        assert_eq!(
+            change.removes,
+            RetentionPreview {
+                sessions: 3,
+                gone_sessions: 2
+            }
+        );
+        assert_eq!(change.status.retention_days, None);
+        assert_eq!(change.status.stats.unwrap().sessions, 4);
+        // Confirming the new counts applies.
+        let change = set_retention_at(&path, Some(90), true, change.removes, NOW).unwrap();
+        assert!(change.applied);
+        assert_eq!(change.status.retention_days, Some(90));
+        assert_eq!(change.status.stats.unwrap().sessions, 1);
+    }
+
+    /// Fewer to remove than confirmed (one went meanwhile) still applies.
+    #[test]
+    fn fewer_sessions_than_confirmed_applies() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = index_path(&dir);
+        seeded(&path, &[10, 100, 400]);
+        let seen = preview_at(&path, Some(90), NOW).unwrap();
+        clear_at(&path, true).unwrap();
+        seeded(&path, &[10, 100]);
+        let change = set_retention_at(&path, Some(90), true, seen, NOW).unwrap();
+        assert!(change.applied);
+        assert_eq!(change.removes.sessions, 1);
+        assert_eq!(change.status.stats.unwrap().sessions, 1);
     }
 
     #[test]
@@ -644,13 +756,17 @@ mod tests {
     fn retention_is_saved_and_zero_refused() {
         let dir = tempfile::tempdir().unwrap();
         let path = index_path(&dir);
-        assert!(set_retention_at(&path, Some(0), true, 0).is_err());
+        assert!(set_retention_at(&path, Some(0), true, none(), 0).is_err());
         assert!(!path.exists());
-        let status = set_retention_at(&path, Some(90), false, 0).unwrap();
+        let status = set_retention_at(&path, Some(90), false, none(), 0)
+            .unwrap()
+            .status;
         assert!(status.exists);
         assert_eq!(status.retention_days, Some(90));
         assert_eq!(status.stats.as_ref().unwrap().retention_days, Some(90));
-        let status = set_retention_at(&path, None, false, 0).unwrap();
+        let status = set_retention_at(&path, None, false, none(), 0)
+            .unwrap()
+            .status;
         assert_eq!(status.retention_days, None);
         assert_eq!(status_at(&path).retention_days, None);
     }
@@ -659,7 +775,7 @@ mod tests {
     fn clear_keeps_the_retention() {
         let dir = tempfile::tempdir().unwrap();
         let path = index_path(&dir);
-        set_retention_at(&path, Some(730), false, 0).unwrap();
+        set_retention_at(&path, Some(730), false, none(), 0).unwrap();
         let status = clear_at(&path, true).unwrap();
         assert!(status.exists);
         assert_eq!(status.stats.unwrap().sessions, 0);
@@ -675,7 +791,7 @@ mod tests {
         assert!(status.exists && status.unreadable && status.stats.is_none());
         assert_eq!(clear_at(&path, true).unwrap_err(), UNREADABLE_MESSAGE);
         assert_eq!(
-            set_retention_at(&path, Some(90), true, NOW).unwrap_err(),
+            set_retention_at(&path, Some(90), true, none(), NOW).unwrap_err(),
             UNREADABLE_MESSAGE
         );
         assert_eq!(

@@ -11,11 +11,14 @@
 		retentionConfirmText,
 		retentionLabel,
 		retentionNeedsConfirm,
+		retentionReask,
+		NOTHING_REMOVED,
 		retentionOption,
 		type ConfirmEvent,
 		type ConfirmStep,
 		type ConfirmText,
-		type LocalIndexStatus
+		type LocalIndexStatus,
+		type RetentionPreview
 	} from '$lib/local-index-utils';
 
 	let status = $state<LocalIndexStatus | null>(null);
@@ -28,6 +31,8 @@
 	/** A retention change (its preview included) is running. */
 	let saving = $state(false);
 	let pendingDays = $state<number | null>(null);
+	/** The counts the open question shows: sent as what the user confirmed. */
+	let pendingRemoves = $state<RetentionPreview>(NOTHING_REMOVED);
 	let retentionQuestion = $state<ConfirmText | null>(null);
 
 	let root = $state<HTMLElement>();
@@ -69,13 +74,27 @@
 		target()?.focus();
 	}
 
-	async function save(days: number | null, confirm: boolean) {
+	/** Set the retention; the new counts to ask about when more would go
+	 * now than `expected`, else `null`. */
+	async function save(days: number | null, expected: RetentionPreview, confirm: boolean): Promise<RetentionPreview | null> {
 		error = null;
 		try {
-			status = await setLocalIndexRetention(days, confirm);
+			const change = await setLocalIndexRetention(days, expected, confirm);
+			status = change.status;
+			return retentionReask(change);
 		} catch (e) {
 			error = String(e);
+			return null;
 		}
+	}
+
+	/** Show (or show again, with new counts) the retention question. */
+	function askRetention(days: number | null, removes: RetentionPreview, event: ConfirmEvent) {
+		pendingDays = days;
+		pendingRemoves = removes;
+		retentionQuestion = retentionConfirmText(days, removes);
+		retentionStep = nextConfirmStep(retentionStep, event);
+		focusLater(() => retentionCancel);
 	}
 
 	async function chooseRetention(days: number | null, index: number) {
@@ -84,14 +103,12 @@
 		error = null;
 		try {
 			const preview = await previewLocalIndexRetention(days);
+			retentionOrigin = index;
 			if (retentionNeedsConfirm(preview)) {
-				pendingDays = days;
-				retentionQuestion = retentionConfirmText(days, preview);
-				retentionOrigin = index;
-				retentionStep = nextConfirmStep(retentionStep, 'request');
-				focusLater(() => retentionCancel);
+				askRetention(days, preview, 'request');
 			} else {
-				await save(days, false);
+				const reask = await save(days, NOTHING_REMOVED, false);
+				if (reask) askRetention(days, reask, 'request');
 			}
 		} catch (e) {
 			error = String(e);
@@ -109,9 +126,10 @@
 		if (!confirmed(retentionStep)) return;
 		retentionStep = nextConfirmStep(retentionStep, 'confirm');
 		saving = true;
-		await save(pendingDays, true);
+		const reask = await save(pendingDays, pendingRemoves, true);
 		saving = false;
-		retentionEvent('done');
+		if (reask) askRetention(pendingDays, reask, 'changed');
+		else retentionEvent('done');
 	}
 
 	function clearEvent(event: ConfirmEvent) {

@@ -66,6 +66,47 @@ test('an action that removes sessions asks once more, and only the confirm step 
   assert.equal(utils.nextConfirmStep(step, 'request'), 'running');
   assert.equal(utils.nextConfirmStep(step, 'cancel'), 'running');
   assert.equal(utils.nextConfirmStep(step, 'done'), 'idle');
+  // Changed counts under a running change ask again; nowhere else.
+  assert.equal(utils.nextConfirmStep('running', 'changed'), 'confirm');
+  assert.equal(utils.nextConfirmStep('idle', 'changed'), 'idle');
+  assert.equal(utils.nextConfirmStep('confirm', 'changed'), 'confirm');
+});
+
+test('a retention change with more to remove than confirmed asks again; equal or fewer applies', () => {
+  const status = { path: '/i', exists: true, unreadable: false, stats: null, retentionDays: 90 };
+  const more = { sessions: 122, goneSessions: 24 };
+  assert.deepEqual(utils.retentionReask({ applied: false, removes: more, status }), more);
+  assert.equal(utils.retentionReask({ applied: true, removes: { sessions: 121, goneSessions: 23 }, status }), null);
+  assert.equal(utils.retentionReask({ applied: true, removes: { sessions: 3, goneSessions: 0 }, status }), null);
+  // The question comes back in the same words, with the new counts.
+  assert.deepEqual({ ...utils.retentionConfirmText(90, more) }, {
+    question: 'Remove 122 sessions older than 90 days?',
+    warning: '24 of them have no transcript and cannot be restored.'
+  });
+  assert.deepEqual({ ...utils.NOTHING_REMOVED }, { sessions: 0, goneSessions: 0 });
+});
+
+test('the demo applies the app\'s rule: more than confirmed changes nothing', async () => {
+  const demo = await import(moduleUrl('../src/lib/data/demo/data.ts', {
+    '../../types': dataUrl('export const SessionStatus = new Proxy({}, { get: (_, key) => key });'),
+    '../../status-utils': dataUrl('export const isQuestionTool = () => false;'),
+    '../samples/activity-timeline.sample.json': dataUrl('export default {};')
+  }));
+  const before = demo.getDemoLocalIndexStatus();
+  const removes = demo.previewDemoLocalIndexRetention(90);
+  assert.ok(removes.sessions > 0);
+  assert.throws(() => demo.setDemoLocalIndexRetention(90, false, removes), /needs confirmation/);
+  const fewer = { sessions: removes.sessions - 1, goneSessions: removes.goneSessions };
+  const stale = demo.setDemoLocalIndexRetention(90, true, fewer);
+  assert.equal(stale.applied, false);
+  assert.deepEqual(stale.removes, removes);
+  assert.deepEqual(stale.status, before, 'nothing changed');
+  const unconfirmed = demo.setDemoLocalIndexRetention(90, false, utils.NOTHING_REMOVED);
+  assert.equal(unconfirmed.applied, false, 'a change sent as harmless that removes sessions asks');
+  const done = demo.setDemoLocalIndexRetention(90, true, removes);
+  assert.equal(done.applied, true);
+  assert.equal(done.status.retentionDays, 90);
+  assert.equal(done.status.stats.sessions, before.stats.sessions - removes.sessions);
 });
 
 test('a retention that removes sessions now must be confirmed; one that removes nothing need not', () => {
@@ -146,15 +187,15 @@ test('the desktop transport calls one command each and forwards confirm as given
   const { tauriTransport } = await import(moduleUrl('../src/lib/data/tauri-bridge.ts', { '@tauri-apps/api/core': core, '@tauri-apps/api/event': event }));
   await tauriTransport.request('index.status', {});
   await tauriTransport.request('index.preview', { days: 90 });
-  await tauriTransport.request('index.retention', { days: null, confirm: false });
-  await tauriTransport.request('index.retention', { days: 90, confirm: true });
+  await tauriTransport.request('index.retention', { days: null, confirm: false, expectedSessions: 0, expectedGoneSessions: 0 });
+  await tauriTransport.request('index.retention', { days: 90, confirm: true, expectedSessions: 121, expectedGoneSessions: 23 });
   await tauriTransport.request('index.clear', { confirm: false });
   await tauriTransport.request('index.clear', { confirm: true });
   assert.deepEqual(JSON.parse(JSON.stringify(globalThis.__indexInvoked)), [
     ['get_local_index_status', null],
     ['preview_local_index_retention', { days: 90 }],
-    ['set_local_index_retention', { days: null, confirm: false }],
-    ['set_local_index_retention', { days: 90, confirm: true }],
+    ['set_local_index_retention', { days: null, confirm: false, expectedSessions: 0, expectedGoneSessions: 0 }],
+    ['set_local_index_retention', { days: 90, confirm: true, expectedSessions: 121, expectedGoneSessions: 23 }],
     ['clear_local_index', { confirm: false }],
     ['clear_local_index', { confirm: true }]
   ]);
@@ -173,13 +214,13 @@ test('the data client passes confirm through unchanged', async () => {
   }));
   globalThis.__indexApiCalls = calls;
   await api.previewLocalIndexRetention(90);
-  await api.setLocalIndexRetention(90, false);
-  await api.setLocalIndexRetention(null, true);
+  await api.setLocalIndexRetention(90, { sessions: 0, goneSessions: 0 }, false);
+  await api.setLocalIndexRetention(null, { sessions: 5, goneSessions: 2 }, true);
   await api.clearLocalIndex(false);
   assert.deepEqual(calls, [
     ['index.preview', { days: 90 }],
-    ['index.retention', { days: 90, confirm: false }],
-    ['index.retention', { days: null, confirm: true }],
+    ['index.retention', { days: 90, confirm: false, expectedSessions: 0, expectedGoneSessions: 0 }],
+    ['index.retention', { days: null, confirm: true, expectedSessions: 5, expectedGoneSessions: 2 }],
     ['index.clear', { confirm: false }]
   ]);
   assert.equal(await api.getLocalIndexStatus(), null);
@@ -192,7 +233,7 @@ test('the remote transport has no index and sends nothing', async () => {
   const { legacyTransport } = await import(moduleUrl('../src/lib/data/ws-legacy.ts', { '../ws': ws }));
   assert.equal(await legacyTransport.request('index.status', {}), null);
   await assert.rejects(legacyTransport.request('index.preview', { days: 90 }), /unavailable/);
-  await assert.rejects(legacyTransport.request('index.retention', { days: 90, confirm: true }), /unavailable/);
+  await assert.rejects(legacyTransport.request('index.retention', { days: 90, confirm: true, expectedSessions: 1, expectedGoneSessions: 0 }), /unavailable/);
   await assert.rejects(legacyTransport.request('index.clear', { confirm: true }), /unavailable/);
   assert.deepEqual(sent, []);
 });
@@ -211,10 +252,13 @@ test('the index group sits in the Integration section, not in the Settings nav',
 test('Clear and a shorter retention run only from their confirm step, with confirm true', () => {
   assert.equal([...group.matchAll(/clearLocalIndex\(/g)].length, 1, 'one clear call');
   assert.match(group, /if \(!confirmed\(clearStep\)\) return;[\s\S]*clearLocalIndex\(true\)/);
-  // The retention is previewed first; it is set without confirm only when the
-  // preview removes nothing, and with confirm only from the confirm step.
-  assert.match(group, /previewLocalIndexRetention\(days\);\s*if \(retentionNeedsConfirm\(preview\)\) \{[\s\S]*?\} else \{\s*await save\(days, false\);/);
-  assert.match(group, /if \(!confirmed\(retentionStep\)\) return;[\s\S]*?await save\(pendingDays, true\);/);
+  // The retention is previewed first; it is set without confirm (expecting
+  // nothing removed) only when the preview removes nothing, and with confirm
+  // and the counts shown only from the confirm step. When more would go,
+  // the question comes back with the new counts.
+  assert.match(group, /previewLocalIndexRetention\(days\);[\s\S]*?if \(retentionNeedsConfirm\(preview\)\) \{\s*askRetention\(days, preview, 'request'\);\s*\} else \{\s*const reask = await save\(days, NOTHING_REMOVED, false\);\s*if \(reask\) askRetention\(days, reask, 'request'\);/);
+  assert.match(group, /if \(!confirmed\(retentionStep\)\) return;[\s\S]*?const reask = await save\(pendingDays, pendingRemoves, true\);[\s\S]*?if \(reask\) askRetention\(pendingDays, reask, 'changed'\);\s*else retentionEvent\('done'\);/);
+  assert.match(group, /pendingRemoves = removes;\s*retentionQuestion = retentionConfirmText\(days, removes\);/);
   assert.equal([...group.matchAll(/save\(/g)].length, 3, 'one definition, two calls');
   // Clear is off with nothing to clear.
   assert.match(group, /onclick=\{\(\) => clearEvent\('request'\)\}/);

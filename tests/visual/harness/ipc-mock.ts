@@ -9,7 +9,7 @@
 import { mockIPC, mockWindows } from '@tauri-apps/api/mocks';
 import * as fx from '../classic/fixtures';
 import { activity } from '../classic/fixtures/activity';
-import { goneActivity, goneSessionId, historyWithGoneRow, localIndexStatus, retentionPreview } from '../classic/fixtures/local-index';
+import { goneActivity, goneSessionId, historyWithGoneRow, localIndexStatus, retentionChange, retentionPreview } from '../classic/fixtures/local-index';
 
 export interface VisualOptions {
 	/** Tauri window label: `main` or `popover`. */
@@ -22,6 +22,9 @@ export interface VisualOptions {
 	activity?: boolean;
 	/** Mark one History row as kept only by the local index (transcript removed). */
 	historyGone?: boolean;
+	/** One old gone session joins the index between the retention preview
+	 * and the first change, as an update running in between would add it. */
+	retentionRace?: boolean;
 	/** When set, `stop_session` rejects with this message. */
 	stopError?: string | null;
 }
@@ -44,6 +47,7 @@ const live = options.sessions === 'empty' ? [] : fx.sessions.map((session) =>
 	} : session
 );
 const unhandled: string[] = [];
+let retentionChanges = 0;
 window.__C9_VISUAL_UNHANDLED__ = unhandled;
 
 type Args = Record<string, unknown> | undefined;
@@ -102,8 +106,18 @@ function handle(cmd: string, args: Args): unknown {
 			return fx.serverInfo;
 		case 'preview_local_index_retention':
 			return retentionPreview((args?.days ?? null) as number | null);
+		case 'set_local_index_retention': {
+			const removes = retentionPreview((args?.days ?? null) as number | null);
+			if (options.retentionRace && retentionChanges++ === 0 && removes.sessions > 0) {
+				removes.sessions += 1;
+				removes.goneSessions += 1;
+			}
+			return retentionChange(removes, {
+				sessions: Number(args?.expectedSessions),
+				goneSessions: Number(args?.expectedGoneSessions)
+			});
+		}
 		case 'get_local_index_status':
-		case 'set_local_index_retention':
 		case 'clear_local_index':
 			return localIndexStatus;
 		case 'get_debug_logs':

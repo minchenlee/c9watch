@@ -266,7 +266,9 @@ now, Settings first asks "Remove {n} sessions older than {period}?", adds
 "{m} of them have no transcript and cannot be restored." when some of them
 are gone, and changes nothing until you choose Remove. A change that
 removes nothing (a longer retention, or no session that old) is saved
-without asking. Pruning goes by age only: a session whose
+without asking. The change removes no more than you were shown: if an
+update added old sessions in between, nothing is changed (the retention
+neither) and Settings asks again with the new counts. Pruning goes by age only: a session whose
 transcript still exists is removed from the index all the same (it is
 still shown from the transcript), and an import with a trusted clock does
 not add sessions that are already older than the retention.

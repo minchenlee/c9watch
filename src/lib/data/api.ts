@@ -7,7 +7,7 @@ import { useWebSocket } from '../ws';
 import { get } from 'svelte/store';
 import { localCommand } from './platform';
 import { openLegacySession } from './ws-legacy';
-import type { LocalIndexStatus, RetentionPreview } from '../local-index-utils';
+import type { LocalIndexStatus, RetentionChange, RetentionPreview } from '../local-index-utils';
 export { CapabilityDisabledError } from '../ws';
 export { getServerInfo, createPairingCode, forgetPairedClients, getRemoteAccess, setRemoteAccess, revealInFileManager, getDebugLogs } from './platform';
 export type { ServerInfo, PairingCode, RemoteAccess } from './platform';
@@ -89,10 +89,12 @@ export async function getLocalIndexStatus(): Promise<LocalIndexStatus | null> {
 export async function previewLocalIndexRetention(days: number | null): Promise<RetentionPreview> {
     return request('index.preview', { days });
 }
-/** `days`: `null` keeps everything forever. The desktop refuses a change
- * that removes sessions now unless `confirm` is true. Returns the new status. */
-export async function setLocalIndexRetention(days: number | null, confirm: boolean): Promise<LocalIndexStatus> {
-    return request('index.retention', { days, confirm });
+/** `days`: `null` keeps everything forever. `expected` is what the user
+ * confirmed (nothing for a change the preview found harmless); the desktop
+ * refuses a non-zero one unless `confirm` is true, and changes nothing
+ * (`applied: false`, new counts) when more would go now. */
+export async function setLocalIndexRetention(days: number | null, expected: RetentionPreview, confirm: boolean): Promise<RetentionChange> {
+    return request('index.retention', { days, confirm, expectedSessions: expected.sessions, expectedGoneSessions: expected.goneSessions });
 }
 /** Empties the index. The desktop refuses unless `confirm` is true. */
 export async function clearLocalIndex(confirm: boolean): Promise<LocalIndexStatus> {

@@ -6,7 +6,7 @@ import type { Session, Conversation, HistoryEntry, CostData, SessionCostRecord, 
 import { SessionStatus } from '../../types';
 import { isQuestionTool } from '../../status-utils';
 import activitySample from '../samples/activity-timeline.sample.json';
-import type { LocalIndexStatus, RetentionPreview } from '../../local-index-utils';
+import type { LocalIndexStatus, RetentionChange, RetentionPreview } from '../../local-index-utils';
 
 function minutesAgo(minutes: number): string {
 	return new Date(Date.now() - minutes * 60 * 1000).toISOString();
@@ -599,16 +599,21 @@ export function previewDemoLocalIndexRetention(days: number | null): RetentionPr
 	return { sessions, goneSessions: Math.round(sessions / 4) };
 }
 
-export function setDemoLocalIndexRetention(days: number | null, confirm: boolean): LocalIndexStatus {
+/** Same rule as the app: applies only when no more would go than `expected`. */
+export function setDemoLocalIndexRetention(days: number | null, confirm: boolean, expected: RetentionPreview): RetentionChange {
+	if (days === 0) throw 'invalid local index retention: 0 days';
+	if (expected.sessions > 0 && !confirm) throw `This retention removes ${expected.sessions} sessions now and needs confirmation`;
 	const removes = previewDemoLocalIndexRetention(days);
-	if (removes.sessions > 0 && !confirm) throw `This retention removes ${removes.sessions} sessions now and needs confirmation`;
+	if (removes.sessions > expected.sessions || removes.goneSessions > expected.goneSessions) {
+		return { applied: false, removes, status: getDemoLocalIndexStatus() };
+	}
 	demoLocalIndex.retentionDays = days;
 	if (demoLocalIndex.stats) {
 		demoLocalIndex.stats.sessions -= removes.sessions;
 		demoLocalIndex.stats.goneSessions = Math.max(0, demoLocalIndex.stats.goneSessions - removes.goneSessions);
 	}
 	if (demoLocalIndex.stats) demoLocalIndex.stats.retentionDays = days;
-	return getDemoLocalIndexStatus();
+	return { applied: true, removes, status: getDemoLocalIndexStatus() };
 }
 
 export function clearDemoLocalIndex(confirm: boolean): LocalIndexStatus {
