@@ -689,8 +689,16 @@ with the files it touches: `docs/adding-a-provider.md`.
   (`session/source.rs`). A provider registered at run time, or a string
   key, would change every JSON output and the `--provider` parsing.
   Since M7 the enum's own `as_key` and `label` are the only exhaustive
-  matches on it in the code (checked by adding a sixth variant: those
-  two were the only compile errors).
+  matches on it in the core crate (checked by adding a sixth variant in
+  a scratch copy, and by the test-only `Fake` variant, which needs arms
+  only there). The first pass claimed this for the whole code, wrongly:
+  the GUI crate's macOS-only `macos_widget::provider_label` was a third
+  exhaustive match, which a Linux build does not compile. It now reads
+  `adapters::badge_label`, the harness label in capitals (the same five
+  strings, tested). The widget's Swift `Theme.providerColor` switches on
+  that label with a default colour, so it needs no edit; a node test
+  checks that it colours only real badge labels. The other
+  `#[cfg(target_os = "macos")]` blocks hold no per-provider list.
 - **The adapters live in `src-tauri/core/src/session/adapters/`**: one
   file per provider, or a folder for the larger ones (`claude_code/`,
   `codex/`). `mod.rs` holds the trait (`ProviderAdapter`), the
@@ -701,18 +709,19 @@ with the files it touches: `docs/adding-a-provider.md`.
   types and corpus folder. An adapter reads it through `harness()`.
   Tests pin the adapter list to the registry and to
   `SessionProvider::ALL`, in the same order
-  (`adapters_follow_the_harness_registry`). They also pin
-  `data_source == Files` to `recordFiles` being set
+  (`adapters_follow_the_harness_registry`). They also pin `Files` in
+  `data_sources` to `recordFiles` being set
   (`data_sources_match_the_harness_registry`). The local index's source
   folder and the daily version check's provider list and labels now
   come from the registry too.
 - **Every capability is optional.** The defaults are "not supported", so
-  a provider with only detection and a card works, such as the
+  a provider with only supplied rows and a card works, such as the
   `Reported` pseudo-provider from PR #281 (no transcript, no
-  conversation, Open/Stop/Rename off). `open`, `rename`, `history`,
-  `subagents`, `waiting_signal` and `hooks` are declared and pinned by
-  tests, but no code reads them yet. A session's own `canOpen`,
-  `canStop` and `canRename` still decide its buttons.
+  conversation, Open/Stop/Rename off). `open`, `subagents`,
+  `waiting_signal` and `hooks` are declared, but no code reads them yet.
+  Every capability of every provider is written out in
+  `every_capability_is_pinned`. A session's own `canOpen`, `canStop`
+  and `canRename` still decide its buttons.
 - **One provider is `primary`: Claude Code.** It is the poll's swappable
   backend (CLI or legacy). On success its diagnostics are the list's;
   on failure the others become the fallback, and in the app the last
@@ -759,11 +768,25 @@ with the files it touches: `docs/adding-a-provider.md`.
   before the change).
 - **The three files the M7 check counts were kept, not renamed**:
   `enrichment.rs`, `conversation.rs` and `polling.rs`. The check's paths
-  are unchanged. Counts of `SessionProvider::`:
+  are unchanged. Counts of `SessionProvider::` (occurrences, `git grep -o`
+  over `*.rs`; the first pass's figures were miscounted and are replaced
+  here):
   - The three files: 0 (from 83 at the start of the work; the roadmap
     counted 71 when it was written).
-  - The whole repo: 387, from 442.
-  - The adapter folder: 66.
+  - The whole repo: 395 at the end of the review fixes; 455 on
+    `origin/main` (af5d940) and 392 after the first pass (13d3504). The
+    rise since the first pass is test code: the fake provider and the
+    capability tables.
+  - The adapter folder: 94.
+  - Outside the adapter folder, in code that is not a test: 25. Of
+    these, 11 are `from_key`, `parse_key` or `label` used as functions
+    (no provider named); 10 are in the providers' own readers
+    (`detector_cli.rs`, `codex.rs`, `cursor.rs`, `pi.rs`,
+    `opencode.rs`); 2 are the Memory tab (`memory.rs`: Claude Code and
+    Codex memory files); 1 is `c9watch self` (it finds the calling
+    Claude Code process); 1 is the legacy default provider of
+    `DetectedSession::with_legacy_defaults`. `docs/adding-a-provider.md`
+    ("Where generic code still names one product") lists them.
   No alias, glob import or macro hides the enum. Tests that compared
   providers moved with the code they test:
   - The Claude Code card tests went to `adapters/claude_code/enrich.rs`.
@@ -771,13 +794,98 @@ with the files it touches: `docs/adding-a-provider.md`.
   - The provider-filter tests went to `adapters/detection_tests.rs`.
   - The synthetic Cursor enrichment test went to `adapters/cursor.rs`.
 - **The fake provider test** (`adapters/fake_provider_tests.rs`)
-  registers Claude Code plus a fake file-based provider. The fake has
-  only detection and a conversation, through
-  `detect_providers_with(&registry, ..)` and
-  `enrich_detected_sessions_with(&registry, ..)`. The enum is closed,
-  so the fake borrows the `Pi` slot; none of Pi's code runs.
+  registers Claude Code plus `SessionProvider::Fake`, a variant that
+  exists only under `#[cfg(test)]` (not in `ALL`, `ProviderFilter::ALL`
+  or the live registries; `from_key` knows it in tests). The first pass
+  borrowed the `Pi` slot; the review asked for a real variant. The fake
+  has its own synthetic harness entry (two data roots) and is reached
+  through the registry in use for detection and supplied rows, the
+  payload slot, cards, the conversation, History, deep search, cost,
+  the local index and its gone sweep across both roots, the badge
+  label, the alert rules, record health, stop and unreadable sources. A
+  Reports-only variant gets cards without detection; with History and
+  Cost off, the generic code does not ask it.
 
-### Tests changed (assertions unchanged)
+### Review fixes (second pass)
+
+The review found no behaviour difference but parts of the contract that
+a new provider would still have had to edit generic code for. Fixed on
+the same branch, after merging `origin/main` (#282):
+
+- **History, deep search, cost and the local index** go through adapter
+  methods (`history`, `search`, `cost_records`, `index_sessions`,
+  `stored_id`, `old_stored_cost_lacks_cache_writes`). The generic code
+  loops over the adapters with the `history` or `cost` capability; one
+  that says no is not asked. The per-provider bodies moved unchanged:
+  the index collectors into the adapters; the History, search and cost
+  readers stayed where their tests are and are called from the
+  adapters. `cost --session <p>:<id>` scopes providers with record files
+  (the same set: all but OpenCode).
+- **A payload slot**: `DetectedSession::payload` holds a provider's own
+  detection data (`ProviderPayload`, `Arc<dyn Any>`, read back by type,
+  never serialised). The four existing `*_summary` fields stay: moving
+  them is churn with no behaviour change. `owners.rs` keeps its typed
+  slots: a generic slot map would be cheap to add but only matters for
+  a provider whose source keeps state shared between the poll and the
+  commands, so the guide lists the file as conditional instead.
+- **Supplied sessions**: `supplied_sessions` gives rows with no process
+  and no detection pass. `detect_providers_with` and
+  `DetectorState::detect` ask every registered provider in the filter,
+  detected or not, and the rows are enriched like detected ones. Every
+  shipped adapter supplies none.
+- **More than one data root**: `dataRoot` and `recordFiles` take one
+  string or a list (`harness::OneOrMany`). One value writes back as a
+  string, so `registry.json` is unchanged, and the doctor and
+  compatibility outputs for one root are byte-identical (the `doctor`
+  golden and the compatibility page test pass unchanged). With several
+  roots: every pattern is looked for under every root, a root that
+  cannot be read wins in the root check, and the shown root and the
+  compatibility page join the roots with ", ". `Capabilities::data_source`
+  became `data_sources`, a list.
+- **Remaining provider names**, each moved behind a capability or an
+  adapter method: the stop refusal and rename (`stop`, `rename`),
+  `tasks` and `taskProgress` (a new `tasks` capability and method),
+  `--full` first prompts (`full_first_prompt`), `tree` and `wait
+  --children` (a new `subagent_calls` capability and method: the
+  existing `subagents` capability is also on for Codex, Cursor and
+  OpenCode, whose children are sessions, so it could not decide where
+  Agent calls hang without changing the shared tree cases), session
+  references (`reference_ids`, `is_full_session_reference`), and
+  OpenCode's detection reason, OpenCode 2 root check and doctor checks
+  (`detection_failure_reason`, `readable_root_problem`,
+  `doctor_checks`). The refusal texts are unchanged and still name
+  Claude Code, the one provider with `stop` and `tasks`.
+- **The registry in use** reaches the shared reads that went to the
+  live registry: `EnrichContext` (c9watch titles), `AlertRule::supports_in`,
+  `actions::is_stoppable_in`, record health with an adapter (its harness
+  entry's known record types), `harness::unreadable_sources_with`, and
+  `DetectorState` (`with_registry` in tests). The live entry points
+  pass the live registry.
+- **Capabilities pinned**: `every_capability_is_pinned` writes out every
+  flag of every provider (a new field does not compile until listed);
+  `descriptive_capabilities_have_their_reasons` pins the ones no code
+  reads yet with why. Flipping Pi's `history`, `subagents` or
+  `waiting_signal` now fails (checked).
+- **Test double**: the provider-filter tests' `Recording` returns
+  OpenCode's sessions without diagnostics, as the real adapter does.
+- **Stale paths**: the corpus README, `activity.replayTest` in
+  `claude-code/manifest.json` (line 37) and `activity.basis` in
+  `codex/manifest.json` (line 36) named the activity replay tests'
+  modules from before the move. Only those strings changed.
+- **Frontend lists pinned**: `scripts/test-provider-registry.mjs` (in
+  CI's node line) checks `provider.ts`, `types.ts`, `session-tree.ts`,
+  `session-utils.ts` and the widget's `Theme.providerColor` against
+  `registry.json`, order and membership. The four frontend copies stay:
+  the modules are loaded alone as data URLs by other node tests and
+  keep no runtime imports.
+- **Tests made to read the registry** instead of listing five
+  providers, so a sixth needs no edit there: the doctor corpus test's
+  provider count, the failed-detection test's answering providers,
+  `provider_all_lists_every_serde_variant` (which allows the test-only
+  variant after `ALL`), and the shared tree check now asks the
+  `subagent_calls` capability.
+
+### Tests changed (first pass; assertions unchanged)
 
 - `ProviderDetectors` is now one method, `detect(provider)`, instead of
   one method per provider. Its test doubles were rewritten to match:
@@ -794,7 +902,8 @@ with the files it touches: `docs/adding-a-provider.md`.
 ### The M9 file count
 
 `docs/adding-a-provider.md` lists **16 files** for a new file-based
-provider:
+provider (re-counted after the review fixes by adding a sixth provider
+to a scratch copy; the tests that failed are listed in the guide):
 - 5 Rust: `source.rs`, `registry.json`, the adapter, `adapters/mod.rs`,
   and the `--help` about line.
 - 4 fixed data: the corpus manifest and record, `list-<p>.json`,
@@ -818,11 +927,25 @@ cannot import one list. M7 changes no frontend code.
   The alternative is to count the M9 PR without generated docs and
   goldens. Doing nothing (the choice that changes least) leaves M9 at
   16.
-- **Declared-only capabilities.** `open`, `rename`, `history`,
-  `subagents`, `waiting_signal` and `hooks` are not read by code yet.
-  The UI could hide a provider's Open, Stop and Rename buttons from
-  them, and from them alone, once a provider like `Reported` arrives.
-  M7 left the buttons on the per-session flags.
+- **Declared-only capabilities.** `open`, `subagents`,
+  `waiting_signal` and `hooks` are not read by code yet. The UI could
+  hide a provider's Open button from `open` once a provider like
+  `Reported` arrives. M7 left the buttons on the per-session flags.
+- **Refusal wording.** The `stop` and `tasks` refusals read the
+  capabilities but still say "Claude Code" (the `stop-not-claude-code`
+  golden pins one). A second provider with `stop` or `tasks` needs new
+  wording, which changes that golden.
+- **Output fields named for one provider.** `codexTitle` and
+  `cursorTitle` (History and session JSON) are contract fields. A new
+  provider's harness title uses `customTitle` or `aiTitle`, or needs a
+  new field.
+- **M8's sweep of a database source.** The local index marks a source
+  gone only when its provider's data roots can be listed; a root that
+  is a file (OpenCode's database) cannot. M8 needs an adapter method
+  for "is this source gone", or a rule for file roots.
+- **`DoctorEnv.opencode_server`** is the one provider-named field of the
+  doctor's environment. A second provider with a server check adds a
+  field there (`harness/doctor.rs`), or the field becomes a map.
 
 ## M11
 
