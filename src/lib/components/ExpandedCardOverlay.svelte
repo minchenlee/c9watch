@@ -310,7 +310,8 @@
 		}
 		const sid = sessionKeyOf(session);
 		const rawParentSessionId = session.id;
-		timelineView.select('conversation');
+		// The preview replaces the visible view (the Timeline tab hides while it
+		// is open); the session's saved Conversation/Timeline choice stays.
 		const initialState: PreviewState = {
 			selection: sa,
 			transcript: null,

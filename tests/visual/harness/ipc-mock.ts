@@ -8,7 +8,7 @@
  */
 import { mockIPC, mockWindows } from '@tauri-apps/api/mocks';
 import * as fx from '../classic/fixtures';
-import { activity, activityConversations } from '../classic/fixtures/activity';
+import { activity, activityConversations, activitySubagents, largeActivity } from '../classic/fixtures/activity';
 
 export interface VisualOptions {
 	/** Tauri window label: `main` or `popover`. */
@@ -19,6 +19,10 @@ export interface VisualOptions {
 	monitorMetadata?: boolean;
 	/** Serve the activity timeline fixture. Default: no session has activity. */
 	activity?: boolean;
+	/** Give the activity session a subagent too. */
+	activitySubagents?: boolean;
+	/** Replace the activity session's events with this many generated ones. */
+	activityEvents?: number;
 	/** When set, `stop_session` rejects with this message. */
 	stopError?: string | null;
 }
@@ -71,9 +75,13 @@ function handle(cmd: string, args: Args): unknown {
 		case 'get_session_activity':
 			// A session without activity rejects in the app; the panel then shows nothing.
 			if (!options.activity) throw 'No activity fixture';
-			return activity[`${String(args?.provider)}:${String(args?.sessionId)}`] ?? null;
+			{
+				const found = activity[`${String(args?.provider)}:${String(args?.sessionId)}`] ?? null;
+				return found && options.activityEvents ? largeActivity(found, options.activityEvents) : found;
+			}
 		case 'get_subagents':
-			return options.sessions === 'empty' ? {} : fx.subagents;
+			if (options.sessions === 'empty') return {};
+			return options.activitySubagents ? { ...fx.subagents, ...activitySubagents } : fx.subagents;
 		case 'get_session_tasks':
 			return fx.tasks[String(args?.sessionId)] ?? [];
 		case 'get_subagent_transcript':

@@ -4,6 +4,7 @@
 	// (`ExpandedCardOverlay.svelte`, `.header-view-switcher`).
 	import { tick } from 'svelte';
 	import type { PreviewView } from '$lib/session-timeline-view.svelte';
+	import { countLabel } from '$lib/timeline';
 
 	interface Props {
 		view: PreviewView;
@@ -14,6 +15,15 @@
 	}
 
 	let { view, messageCount, eventCount, errorCount, onselect }: Props = $props();
+
+	let conversationLabel = $derived(`Conversation, ${countLabel(messageCount, 'message', 'messages')}`);
+	let timelineLabel = $derived(
+		[
+			'Timeline',
+			countLabel(eventCount, 'event', 'events'),
+			...(errorCount > 0 ? [countLabel(errorCount, 'error', 'errors')] : [])
+		].join(', ')
+	);
 
 	let root = $state<HTMLDivElement>();
 	let conversationTab = $state<HTMLButtonElement>();
@@ -102,7 +112,7 @@
 		bind:this={conversationTab}
 		type="button"
 		role="tab"
-		aria-label={`Conversation, ${messageCount} messages`}
+		aria-label={conversationLabel}
 		aria-selected={view === 'conversation'}
 		aria-controls="session-preview-panel"
 		tabindex={view === 'conversation' ? 0 : -1}
@@ -117,7 +127,7 @@
 		bind:this={timelineTab}
 		type="button"
 		role="tab"
-		aria-label={errorCount > 0 ? `Timeline, ${errorCount} errors` : `Timeline, ${eventCount} events`}
+		aria-label={timelineLabel}
 		aria-selected={view === 'timeline'}
 		aria-controls="session-preview-panel"
 		tabindex={view === 'timeline' ? 0 : -1}
@@ -125,10 +135,10 @@
 		onclick={() => onselect('timeline')}
 	>
 		<span>Timeline</span>
+		<!-- The tab's accessible name says both counts: `Timeline, 11 events, 2 errors`. -->
+		<span class="view-count" aria-hidden="true" title={countLabel(eventCount, 'event', 'events')}>{eventCount}</span>
 		{#if errorCount > 0}
-			<span class="view-count error" aria-hidden="true">{errorCount}</span>
-		{:else if eventCount > 0}
-			<span class="view-count" aria-hidden="true">{eventCount}</span>
+			<span class="view-count error" aria-hidden="true" title={countLabel(errorCount, 'error', 'errors')}>{errorCount}</span>
 		{/if}
 	</button>
 </div>

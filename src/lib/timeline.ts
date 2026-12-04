@@ -15,6 +15,7 @@
  *   before the next prompt or the end of the record is open: it spans to its
  *   last recorded event, has no duration, and is `running` only when it is the
  *   last turn and the caller says the session is live; otherwise `neutral`.
+ *   A turn end before its prompt counts as missing: no end, no duration.
  *   A turn end without a prompt before it is a segment of its `durationMs`
  *   ending at its time, or a point when it has none.
  * - `command`: a segment of `durationMs` from its time; an `execution` record
@@ -24,13 +25,19 @@
  * - `subagent`: from its time to `endedAt`, or to its time + `durationMs`.
  * - `wait`: from its time to `endedAt` (both always given). An open wait
  *   (`summary.waitingSince`) is not shown: the card's status says it.
- * - Statuses: `ok` → `success`, `error` → `error`, `pending` → `running`
- *   while live, else `pending`; no status → `neutral` (shown as "Recorded").
+ * - Statuses: `ok` → `success`, `error` → `error`, no status → `neutral`
+ *   (shown as "Recorded"). `pending` → `running` only for an event of the
+ *   last turn while that turn is open (no turn end yet) and the caller says
+ *   the session is live; otherwise `pending`. A subagent's Content text says
+ *   "running" exactly when its status is `running`.
  * - When a duration is missing, the event is a point: its clip starts at its
  *   time and is as wide as its label, which claims no duration; the
  *   inspector shows "—". An end before its start counts as missing.
  * - Events whose time does not parse, and kinds this build does not know,
- *   are left out. The output is sorted by start time, then by input order.
+ *   are left out. A time that is not a string, or a start or end outside the
+ *   range a Date can hold (a huge duration), counts as missing: the mapping
+ *   never throws, whatever the JSON holds. The output is sorted by start
+ *   time, then by input order.
  */
 
 import type {
@@ -44,6 +51,7 @@ import type {
 	SessionActivity
 } from './types';
 import { activityCostLabel, displayPath, formatActivityDuration } from './activity-utils';
+import { formatMessageTime } from './time-utils';
 
 /** Shown instead of a command whose text the records do not hold. */
 export const COMMAND_NOT_RECORDED = '(command text not recorded)';
@@ -112,7 +120,7 @@ export function timelineFromActivity(
 ): SessionTimeline {
 	const sessionKey = typeof activity?.sessionKey === 'string' ? activity.sessionKey : '';
 	const input = Array.isArray(activity?.events) ? activity.events : [];
-	const projectPath = activity?.projectPath ?? null;
+	const projectPath = text(activity?.projectPath);
 	const live = options.live === true;
 	const events: TimelineEvent[] = [];
 
@@ -146,12 +154,12 @@ export function timelineFromActivity(
 			inferred: false
 		};
 		if (end) {
-			const endMs = Date.parse(end.timestamp);
-			const valid = Number.isFinite(endMs) && endMs >= current.startMs;
+			const endMs = timeOf(end.timestamp);
+			const valid = endMs !== null && endMs >= current.startMs;
 			events.push({
 				...base,
 				endTimestamp: valid ? end.timestamp : undefined,
-				durationMs: positive(end.durationMs),
+				durationMs: valid ? positive(end.durationMs) : undefined,
 				detail: turnEndText(end),
 				status: end.aborted === true ? 'interrupted' : 'neutral'
 			});
@@ -170,7 +178,7 @@ export function timelineFromActivity(
 	input.forEach((raw, index) => {
 		if (!raw || typeof raw !== 'object') return;
 		const event = raw as ActivityEvent;
-		const startMs = Date.parse(String(event.timestamp));
+		const startMs = timeOf(event.timestamp) ?? NaN;
 		if (event.kind === 'prompt') {
 			closeOpen(null, false);
 			promptCount += 1;
@@ -194,23 +202,35 @@ export function timelineFromActivity(
 			if (mapped) events.push(mapped);
 			return;
 		}
-		const mapped = mapEvent(event, index, turn, projectPath, live);
+		const mapped = mapEvent(event, index, turn, projectPath);
 		if (!mapped) return;
 		events.push(mapped);
 		if (open) {
 			const end = mapped.endTimestamp ?? mapped.timestamp;
-			const endMs = Date.parse(end);
-			if (Number.isFinite(endMs) && endMs > open.lastMs) {
+			const endMs = timeOf(end);
+			if (endMs !== null && endMs > open.lastMs) {
 				open.lastMs = endMs;
 				open.lastTimestamp = end;
 			}
 		}
 	});
+	const openTurn = open as OpenTurn | null;
+	const lastOpenTurn = openTurn !== null && Number.isFinite(openTurn.startMs) ? openTurn.number : null;
 	closeOpen(null, true);
 
+	// One rule for the status and the text: a pending call runs only in the
+	// last, still open turn of a live session.
+	for (const event of events) {
+		if (event.status !== 'pending' || !live || lastOpenTurn === null || event.turn !== lastOpenTurn) continue;
+		event.status = 'running';
+		if (event.eventType === 'subagent') event.detail = joinFacts(event.detail, 'running');
+	}
+
 	const sorted = events
-		.filter((event) => Number.isFinite(Date.parse(event.timestamp)))
-		.sort((left, right) => Date.parse(left.timestamp) - Date.parse(right.timestamp) || left.sequence - right.sequence);
+		.map((event) => ({ event, ms: timeOf(event.timestamp) }))
+		.filter((entry): entry is { event: TimelineEvent; ms: number } => entry.ms !== null)
+		.sort((left, right) => left.ms - right.ms || left.event.sequence - right.event.sequence)
+		.map((entry) => entry.event);
 	return { sessionKey, events: sorted };
 }
 
@@ -218,10 +238,9 @@ function mapEvent(
 	event: ActivityEvent,
 	index: number,
 	turn: number,
-	projectPath: string | null,
-	live: boolean
+	projectPath: string | null
 ): TimelineEvent | null {
-	if (!Number.isFinite(Date.parse(String(event.timestamp)))) return null;
+	if (timeOf(event.timestamp) === null) return null;
 	const base = {
 		id: `activity-${index}`,
 		sequence: index,
@@ -233,11 +252,11 @@ function mapEvent(
 	};
 	switch (event.kind) {
 		case 'command':
-			return { ...base, ...commandFields(event, live) };
+			return { ...base, ...commandFields(event) };
 		case 'fileEdit':
-			return { ...base, ...fileFields(event, projectPath, live) };
+			return { ...base, ...fileFields(event, projectPath) };
 		case 'subagent':
-			return { ...base, ...subagentFields(event, live, index) };
+			return { ...base, ...subagentFields(event, index) };
 		case 'wait':
 			return { ...base, ...waitFields(event) };
 		default:
@@ -245,20 +264,21 @@ function mapEvent(
 	}
 }
 
-function commandFields(event: ActivityCommandEvent, live: boolean) {
-	const duration = positive(event.durationMs);
+function commandFields(event: ActivityCommandEvent) {
+	let duration = positive(event.durationMs);
 	const command = text(event.command)?.trim() ? (event.command as string) : undefined;
 	const shown = command ? (event.truncated === true ? `${command}…` : command) : undefined;
 	let timestamp = event.timestamp;
 	let endTimestamp: string | undefined;
-	if (event.recordedAs === 'execution') {
-		// Written when the command ended.
-		if (duration !== undefined) {
-			timestamp = shiftIso(event.timestamp, -duration);
+	if (duration !== undefined) {
+		// An execution record is written when the command ended.
+		const execution = event.recordedAs === 'execution';
+		const other = shiftIso(event.timestamp, execution ? -duration : duration);
+		if (other === undefined) duration = undefined;
+		else if (execution) {
+			timestamp = other;
 			endTimestamp = event.timestamp;
-		}
-	} else if (duration !== undefined) {
-		endTimestamp = shiftIso(event.timestamp, duration);
+		} else endTimestamp = other;
 	}
 	const callSite = event.recordedAs === 'scriptCallSite';
 	return {
@@ -269,14 +289,14 @@ function commandFields(event: ActivityCommandEvent, live: boolean) {
 		eventType: 'command',
 		title: shown ?? COMMAND_NOT_RECORDED,
 		detail: '',
-		status: callSite ? ('neutral' as const) : mapStatus(event.status, live),
+		status: callSite ? ('neutral' as const) : mapStatus(event.status),
 		toolName: text(event.tool) ?? undefined,
 		command: shown,
 		inferred: callSite
 	};
 }
 
-function fileFields(event: ActivityFileEditEvent, projectPath: string | null, live: boolean) {
+function fileFields(event: ActivityFileEditEvent, projectPath: string | null) {
 	const path = text(event.path) ?? '';
 	const from = text(event.fromPath);
 	return {
@@ -285,7 +305,7 @@ function fileFields(event: ActivityFileEditEvent, projectPath: string | null, li
 		eventType: 'fileEdit',
 		title: displayPath(path, projectPath) || path,
 		detail: '',
-		status: mapStatus(event.status, live),
+		status: mapStatus(event.status),
 		toolName: text(event.tool) ?? undefined,
 		files: from ? [from, path] : path ? [path] : undefined,
 		// Paths come from the tool call's arguments.
@@ -293,19 +313,23 @@ function fileFields(event: ActivityFileEditEvent, projectPath: string | null, li
 	};
 }
 
-function subagentFields(event: ActivitySubagentEvent, live: boolean, index: number) {
-	const duration = positive(event.durationMs);
-	const endedMs = Date.parse(String(event.endedAt));
-	const startMs = Date.parse(event.timestamp);
+function subagentFields(event: ActivitySubagentEvent, index: number) {
+	let duration = positive(event.durationMs);
+	const endedMs = timeOf(event.endedAt);
+	const startMs = timeOf(event.timestamp) ?? NaN;
 	let endTimestamp: string | undefined;
-	if (Number.isFinite(endedMs) && endedMs >= startMs) endTimestamp = event.endedAt;
-	else if (duration !== undefined) endTimestamp = shiftIso(event.timestamp, duration);
+	if (endedMs !== null && endedMs >= startMs) endTimestamp = event.endedAt;
+	else if (duration !== undefined) {
+		endTimestamp = shiftIso(event.timestamp, duration);
+		if (endTimestamp === undefined) duration = undefined;
+	}
 	const agentType = text(event.agentType);
 	const description = text(event.description);
+	// "running" is added by `timelineFromActivity`, together with the status.
 	const facts = [
 		description && agentType ? agentType : '',
 		formatActivityDuration(duration),
-		event.status === 'error' ? 'failed' : event.status === 'pending' ? 'running' : ''
+		event.status === 'error' ? 'failed' : ''
 	];
 	return {
 		timestamp: event.timestamp,
@@ -317,17 +341,17 @@ function subagentFields(event: ActivitySubagentEvent, live: boolean, index: numb
 		detail: joinFacts('Subagent', ...facts),
 		actorId: text(event.childSessionKey) ?? text(event.callId) ?? `subagent-${index}`,
 		actorLabel: agentType ?? 'Subagent',
-		status: mapStatus(event.status, live)
+		status: mapStatus(event.status)
 	};
 }
 
 function waitFields(event: ActivityWaitEvent) {
-	const endedMs = Date.parse(String(event.endedAt));
-	const startMs = Date.parse(event.timestamp);
+	const endedMs = timeOf(event.endedAt);
+	const startMs = timeOf(event.timestamp) ?? NaN;
 	const label = event.reason === 'question' ? 'Waited on a question' : 'Waited for you';
 	return {
 		timestamp: event.timestamp,
-		endTimestamp: Number.isFinite(endedMs) && endedMs >= startMs ? event.endedAt : undefined,
+		endTimestamp: endedMs !== null && endedMs >= startMs ? event.endedAt : undefined,
 		durationMs: positive(event.durationMs),
 		category: 'wait' as const,
 		eventType: 'wait',
@@ -343,14 +367,15 @@ function loneTurnEnd(
 	index: number,
 	turn: number
 ): TimelineEvent | null {
-	const endMs = Date.parse(String(event.timestamp));
-	if (!Number.isFinite(endMs)) return null;
-	const duration = positive(event.durationMs);
+	if (timeOf(event.timestamp) === null) return null;
+	let duration = positive(event.durationMs);
+	const start = duration !== undefined ? shiftIso(event.timestamp, -duration) : undefined;
+	if (start === undefined) duration = undefined;
 	return {
 		id: `activity-${index}`,
 		sequence: index,
-		timestamp: duration !== undefined ? shiftIso(event.timestamp, -duration) : event.timestamp,
-		endTimestamp: duration !== undefined ? event.timestamp : undefined,
+		timestamp: start ?? event.timestamp,
+		endTimestamp: start !== undefined ? event.timestamp : undefined,
 		durationMs: duration,
 		category: 'conversation',
 		eventType: 'turnEnd',
@@ -377,10 +402,11 @@ function joinFacts(...parts: string[]): string {
 	return parts.filter(Boolean).join(' · ');
 }
 
-function mapStatus(status: ActivityStatus | undefined, live: boolean): TimelineStatus {
+/** `pending` becomes `running` in `timelineFromActivity`, by the turn rule. */
+function mapStatus(status: ActivityStatus | undefined): TimelineStatus {
 	if (status === 'ok') return 'success';
 	if (status === 'error') return 'error';
-	if (status === 'pending') return live ? 'running' : 'pending';
+	if (status === 'pending') return 'pending';
 	return 'neutral';
 }
 
@@ -392,9 +418,25 @@ function text(value: unknown): string | null {
 	return typeof value === 'string' && value.length > 0 ? value : null;
 }
 
-function shiftIso(timestamp: string, deltaMs: number): string {
-	const ms = Date.parse(timestamp);
-	return Number.isFinite(ms) ? new Date(ms + deltaMs).toISOString() : timestamp;
+/** Largest distance from 1970 a Date holds (ECMA-262 time values). */
+const MAX_TIME_MS = 8.64e15;
+
+/** Milliseconds of an RFC 3339 string; `null` for anything else. */
+function timeOf(value: unknown): number | null {
+	if (typeof value !== 'string' || value.length === 0) return null;
+	const ms = Date.parse(value);
+	return Number.isFinite(ms) && Math.abs(ms) <= MAX_TIME_MS ? ms : null;
+}
+
+/** ISO string of a time, or `undefined` when a Date cannot hold it. */
+function isoAt(ms: number): string | undefined {
+	return Number.isFinite(ms) && Math.abs(ms) <= MAX_TIME_MS ? new Date(ms).toISOString() : undefined;
+}
+
+/** `timestamp` moved by `deltaMs`; `undefined` when either is out of range. */
+function shiftIso(timestamp: string, deltaMs: number): string | undefined {
+	const ms = timeOf(timestamp);
+	return ms === null ? undefined : isoAt(ms + deltaMs);
 }
 
 // ── Scale and layout (from the reference, unchanged unless noted) ──────────
@@ -439,7 +481,10 @@ export interface TimelineTrackLayout {
 	shortLabel: string;
 	height: number;
 	laneCount: number;
+	/** Sorted by `x`. */
 	events: PositionedTimelineEvent[];
+	/** `ends[i]`: the largest `x + width` of `events[0..i]`, for `visibleClips`. */
+	ends: number[];
 }
 
 const IDLE_GAP_THRESHOLD_MS = 2 * 60 * 1000;
@@ -454,35 +499,65 @@ export function timelineBaseWidth(eventCount: number): number {
 	return Math.min(2600, Math.max(820, eventCount * 62 + 360));
 }
 
+/**
+ * Changed from the reference, which compressed every stretch over two
+ * minutes to 30 s: a stretch is compressed (and marked `+{d} idle`) only when
+ * no recorded span covers it. A recorded span is an event with a known start
+ * and end (a closed turn, a command or subagent with a duration, a wait); an
+ * open turn's end is only its last event, so it does not count. Inside a
+ * span the time is drawn to scale, so a long command is never drawn shorter
+ * than a short one.
+ */
 export function buildTimelineScale(events: TimelineEvent[], requestedWidth?: number, nowMs = Date.now()): TimelineScale {
-	const timestamps = events
-		.flatMap((event) => [Date.parse(event.timestamp), event.endTimestamp ? Date.parse(event.endTimestamp) : NaN])
-		.filter(Number.isFinite)
-		.sort((left, right) => left - right);
+	const timestamps: number[] = [];
+	const spans: Array<[number, number]> = [];
+	for (const event of events) {
+		const from = timeOf(event.timestamp);
+		if (from === null) continue;
+		timestamps.push(from);
+		const to = event.endTimestamp ? timeOf(event.endTimestamp) : null;
+		if (to === null) continue;
+		timestamps.push(to);
+		if (!event.open && to > from) spans.push([from, to]);
+	}
+	timestamps.sort((left, right) => left - right);
+	spans.sort((left, right) => left[0] - right[0]);
 	const unique = timestamps.filter((value, index) => index === 0 || value !== timestamps[index - 1]);
-	if (unique.length === 0) unique.push(nowMs, nowMs + 1000);
+	const safeNow = Number.isFinite(nowMs) ? nowMs : 0;
+	if (unique.length === 0) unique.push(safeNow, safeNow + 1000);
 	if (unique.length === 1) unique.push(unique[0] + 1000);
 
-	const width = requestedWidth ?? timelineBaseWidth(events.length);
-	const spans = recordedSpans(events);
+	const width = Number.isFinite(requestedWidth) && (requestedWidth as number) > 0
+		? (requestedWidth as number)
+		: timelineBaseWidth(events.length);
 	const points: TimelineScalePoint[] = [{ timestampMs: unique[0], effectiveMs: 0 }];
 	const gaps: TimelineGap[] = [];
 	let effectiveMs = 0;
+	// Sweep: `coveredTo` is the furthest end of the spans that start at or
+	// before the current stretch. Span ends are among the points, so a
+	// stretch is either inside a span or outside all of them.
+	let spanIndex = 0;
+	let coveredTo = -Infinity;
 	for (let index = 1; index < unique.length; index += 1) {
 		const startMs = unique[index - 1];
 		const endMs = unique[index];
+		while (spanIndex < spans.length && spans[spanIndex][0] <= startMs) {
+			coveredTo = Math.max(coveredTo, spans[spanIndex][1]);
+			spanIndex += 1;
+		}
 		const actualGap = Math.max(MIN_EVENT_GAP_MS, endMs - startMs);
-		const compressedGap = actualGap > IDLE_GAP_THRESHOLD_MS ? COMPRESSED_IDLE_GAP_MS : actualGap;
-		if (actualGap > IDLE_GAP_THRESHOLD_MS && !spans.some(([from, to]) => from <= startMs && to >= endMs)) {
+		const compress = actualGap > IDLE_GAP_THRESHOLD_MS && coveredTo < endMs;
+		const drawnGap = compress ? COMPRESSED_IDLE_GAP_MS : actualGap;
+		if (compress) {
 			gaps.push({
 				startMs,
 				endMs,
 				effectiveStartMs: effectiveMs,
-				effectiveEndMs: effectiveMs + compressedGap,
+				effectiveEndMs: effectiveMs + drawnGap,
 				label: `+${formatCompactDuration(actualGap)} idle`
 			});
 		}
-		effectiveMs += compressedGap;
+		effectiveMs += drawnGap;
 		points.push({ timestampMs: endMs, effectiveMs });
 	}
 	const effectiveDurationMs = Math.max(1, effectiveMs);
@@ -505,22 +580,6 @@ export function buildTimelineScale(events: TimelineEvent[], requestedWidth?: num
 	return scale;
 }
 
-/**
- * Changed from the reference: a long stretch inside a recorded span (a turn,
- * a wait, a subagent) is still compressed, but it is not labelled "idle",
- * since something was going on.
- */
-function recordedSpans(events: TimelineEvent[]): Array<[number, number]> {
-	const spans: Array<[number, number]> = [];
-	for (const event of events) {
-		if (!event.endTimestamp) continue;
-		const from = Date.parse(event.timestamp);
-		const to = Date.parse(event.endTimestamp);
-		if (Number.isFinite(from) && Number.isFinite(to) && to > from) spans.push([from, to]);
-	}
-	return spans;
-}
-
 export function xForTimestamp(timestamp: string | number, scale: TimelineScale): number {
 	const timestampMs = typeof timestamp === 'number' ? timestamp : Date.parse(timestamp);
 	if (!Number.isFinite(timestampMs)) return 0;
@@ -528,20 +587,35 @@ export function xForTimestamp(timestamp: string | number, scale: TimelineScale):
 	return (effective / scale.effectiveDurationMs) * scale.width;
 }
 
+/** Binary search over the scale's points (`effectiveMs` rises with the index). */
 export function timestampAtX(x: number, scale: TimelineScale): number {
 	const target = Math.max(0, Math.min(scale.width, x)) / scale.width * scale.effectiveDurationMs;
-	for (let index = 1; index < scale.points.length; index += 1) {
-		const left = scale.points[index - 1];
-		const right = scale.points[index];
-		if (target <= right.effectiveMs) {
-			const span = Math.max(1, right.effectiveMs - left.effectiveMs);
-			const ratio = (target - left.effectiveMs) / span;
-			return left.timestampMs + ratio * (right.timestampMs - left.timestampMs);
-		}
+	const points = scale.points;
+	if (points.length < 2 || !(target <= points[points.length - 1].effectiveMs)) return scale.endMs;
+	let low = 1;
+	let high = points.length - 1;
+	while (low < high) {
+		const middle = (low + high) >> 1;
+		if (target <= points[middle].effectiveMs) high = middle;
+		else low = middle + 1;
 	}
-	return scale.endMs;
+	const left = points[low - 1];
+	const right = points[low];
+	const span = Math.max(1, right.effectiveMs - left.effectiveMs);
+	const ratio = (target - left.effectiveMs) / span;
+	return left.timestampMs + ratio * (right.timestampMs - left.timestampMs);
 }
 
+/**
+ * Lanes: first fit, lowest free lane first, as in the reference, in
+ * O(n log n): clips come in order of `x`, so a lane that is free for one clip
+ * stays free for the next; busy lanes wait in a heap by their end, freed
+ * lanes in a heap by their number.
+ *
+ * Changed from the reference, which cut a clip at the canvas end (a last
+ * point event got no width): a clip always starts at its time and may run
+ * past the scale's width; `timelineContentWidth` adds the room.
+ */
 export function layoutTimelineTracks(
 	events: TimelineEvent[],
 	scale: TimelineScale,
@@ -552,62 +626,202 @@ export function layoutTimelineTracks(
 	const maxLabel = Math.min(scale.width, 88 + zoom * 56);
 	const minLabel = 36 + zoom * 8;
 	return TIMELINE_TRACKS.filter((track) => categories.includes(track.category)).flatMap((track) => {
-		const lanes: number[] = [];
-		const positioned = events
+		const placed = events
 			.filter((event) => event.category === track.category)
-			.sort((left, right) => Date.parse(left.timestamp) - Date.parse(right.timestamp))
-			.map((event): PositionedTimelineEvent => {
+			.map((event) => {
 				const start = xForTimestamp(event.timestamp, scale);
-				const durationWidth = event.endTimestamp
-					? Math.max(0, xForTimestamp(event.endTimestamp, scale) - start)
-					: 0;
-				const labelWidth = Math.min(maxLabel, Math.max(minLabel, event.title.length * charPx + 22));
-				const width = Math.min(scale.width, Math.max(durationWidth, labelWidth));
-				// Changed from the reference, which cut the clip at the canvas end
-				// (a last point event got no width): a clip that would run past the
-				// end is moved left to fit.
-				const x = Math.max(0, Math.min(start, scale.width - width));
-				let lane = lanes.findIndex((end) => x > end + LANE_GAP_PX);
-				if (lane === -1) {
-					lane = lanes.length;
-					lanes.push(0);
-				}
-				lanes[lane] = x + width;
-				return { ...event, x, width, lane };
-			});
-		if (positioned.length === 0) return [];
-		const laneCount = Math.max(1, lanes.length);
+				const end = event.endTimestamp ? xForTimestamp(event.endTimestamp, scale) : start;
+				return { event, start, durationWidth: Math.max(0, end - start) };
+			})
+			.sort((left, right) => left.start - right.start);
+		if (placed.length === 0) return [];
+		const busy = new MinHeap<[number, number]>((left, right) => left[0] - right[0] || left[1] - right[1]);
+		const free = new MinHeap<number>((left, right) => left - right);
+		let laneCount = 0;
+		const ends: number[] = [];
+		let furthest = 0;
+		const positioned = placed.map(({ event, start, durationWidth }): PositionedTimelineEvent => {
+			const labelWidth = Math.min(maxLabel, Math.max(minLabel, event.title.length * charPx + 22));
+			const width = Math.max(durationWidth, labelWidth);
+			const x = Math.max(0, start);
+			while (busy.size > 0 && x > busy.peek()[0] + LANE_GAP_PX) free.push(busy.pop()[1]);
+			const lane = free.size > 0 ? free.pop() : laneCount++;
+			busy.push([x + width, lane]);
+			furthest = Math.max(furthest, x + width);
+			ends.push(furthest);
+			return { ...event, x, width, lane };
+		});
+		laneCount = Math.max(1, laneCount);
 		return [{
 			...track,
 			laneCount,
 			height: TIMELINE_TRACK_PADDING * 2 + laneCount * TIMELINE_CLIP_HEIGHT,
-			events: positioned
+			events: positioned,
+			ends
 		}];
 	});
 }
 
+/** Canvas width: the scale's, plus room on the right for the last labels. */
+export function timelineContentWidth(tracks: TimelineTrackLayout[], scale: TimelineScale): number {
+	let width = scale.width;
+	for (const track of tracks) {
+		const end = track.ends[track.ends.length - 1];
+		if (end !== undefined && end > width) width = end;
+	}
+	return Math.ceil(width);
+}
+
+/**
+ * The clips of a track that reach into `[left, right]` (canvas pixels), in
+ * order of `x`. Binary search on both sides: `ends` never falls, `x` never
+ * falls.
+ */
+export function visibleClips(track: TimelineTrackLayout, left: number, right: number): PositionedTimelineEvent[] {
+	const { events, ends } = track;
+	let low = 0;
+	let high = events.length;
+	while (low < high) {
+		const middle = (low + high) >> 1;
+		if (ends[middle] < left) low = middle + 1;
+		else high = middle;
+	}
+	const first = low;
+	high = events.length;
+	while (low < high) {
+		const middle = (low + high) >> 1;
+		if (events[middle].x <= right) low = middle + 1;
+		else high = middle;
+	}
+	const shown: PositionedTimelineEvent[] = [];
+	for (let index = first; index < low; index += 1) {
+		const event = events[index];
+		if (event.x + event.width >= left) shown.push(event);
+	}
+	return shown;
+}
+
+/**
+ * Index of the last value `<= x` in `positions` (non-decreasing), or -1.
+ * Used for the event under the playhead, over the events' precomputed `x`.
+ */
+export function lastIndexAtOrBefore(positions: ArrayLike<number>, x: number): number {
+	let low = 0;
+	let high = positions.length;
+	while (low < high) {
+		const middle = (low + high) >> 1;
+		if (positions[middle] <= x) low = middle + 1;
+		else high = middle;
+	}
+	return low - 1;
+}
+
+class MinHeap<T> {
+	#items: T[] = [];
+	private readonly compare: (left: T, right: T) => number;
+	constructor(compare: (left: T, right: T) => number) {
+		this.compare = compare;
+	}
+	get size(): number {
+		return this.#items.length;
+	}
+	peek(): T {
+		return this.#items[0];
+	}
+	push(item: T): void {
+		const items = this.#items;
+		items.push(item);
+		let index = items.length - 1;
+		while (index > 0) {
+			const parent = (index - 1) >> 1;
+			if (this.compare(items[index], items[parent]) >= 0) break;
+			[items[index], items[parent]] = [items[parent], items[index]];
+			index = parent;
+		}
+	}
+	pop(): T {
+		const items = this.#items;
+		const top = items[0];
+		const last = items.pop() as T;
+		if (items.length > 0) {
+			items[0] = last;
+			let index = 0;
+			for (;;) {
+				const left = index * 2 + 1;
+				const right = left + 1;
+				let smallest = index;
+				if (left < items.length && this.compare(items[left], items[smallest]) < 0) smallest = left;
+				if (right < items.length && this.compare(items[right], items[smallest]) < 0) smallest = right;
+				if (smallest === index) break;
+				[items[index], items[smallest]] = [items[smallest], items[index]];
+				index = smallest;
+			}
+		}
+		return top;
+	}
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Clock time as the app writes it (en-US, `03:07 PM`, the conversation's
+ * `formatMessageTime`), with seconds when asked; `—` for a time a Date
+ * cannot hold.
+ */
 export function formatTimelineTime(timestamp: string | number, includeSeconds = true): string {
-	const date = new Date(timestamp);
-	if (Number.isNaN(date.getTime())) return '—';
-	return date.toLocaleTimeString([], {
-		hour: '2-digit',
-		minute: '2-digit',
-		second: includeSeconds ? '2-digit' : undefined
+	const ms = typeof timestamp === 'number' ? timestamp : timeOf(timestamp);
+	const iso = ms === null ? undefined : isoAt(ms);
+	if (iso === undefined) return '—';
+	if (!includeSeconds) return formatMessageTime(iso);
+	// One formatter for every clip label (`toLocaleTimeString` builds one per call).
+	clockWithSeconds ??= new Intl.DateTimeFormat('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+	return clockWithSeconds.format(new Date(iso));
+}
+
+let clockWithSeconds: Intl.DateTimeFormat | undefined;
+
+/** `Jan 3`, en-US, as the cost view writes dates (not upper-cased here). */
+function formatTimelineDate(ms: number): string {
+	return new Date(ms).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+}
+
+/**
+ * Labels of the ruler's ticks. When the session runs over more than one
+ * calendar day, the first tick and each tick on a new day carry the date
+ * (`Jan 3 08:00 AM`); otherwise only the time.
+ */
+export function timelineTickLabels(scale: TimelineScale): string[] {
+	const dayOf = (ms: number) => {
+		const date = new Date(ms);
+		return Number.isNaN(date.getTime()) ? null : `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
+	};
+	const multiDay = scale.endMs - scale.startMs >= DAY_MS || dayOf(scale.startMs) !== dayOf(scale.endMs);
+	let previousDay: string | null = null;
+	return scale.ticks.map((tick) => {
+		const time = formatTimelineTime(tick.timestampMs, false);
+		const day = dayOf(tick.timestampMs);
+		const showDate = multiDay && day !== null && day !== previousDay;
+		previousDay = day;
+		return showDate ? `${formatTimelineDate(tick.timestampMs)} ${time}` : time;
 	});
 }
 
 function effectiveAtTimestamp(timestampMs: number, scale: TimelineScale): number {
 	if (timestampMs <= scale.startMs) return 0;
-	for (let index = 1; index < scale.points.length; index += 1) {
-		const left = scale.points[index - 1];
-		const right = scale.points[index];
-		if (timestampMs <= right.timestampMs) {
-			const actualSpan = Math.max(1, right.timestampMs - left.timestampMs);
-			const ratio = (timestampMs - left.timestampMs) / actualSpan;
-			return left.effectiveMs + ratio * (right.effectiveMs - left.effectiveMs);
-		}
+	const points = scale.points;
+	if (points.length < 2 || timestampMs > points[points.length - 1].timestampMs) return scale.effectiveDurationMs;
+	let low = 1;
+	let high = points.length - 1;
+	while (low < high) {
+		const middle = (low + high) >> 1;
+		if (timestampMs <= points[middle].timestampMs) high = middle;
+		else low = middle + 1;
 	}
-	return scale.effectiveDurationMs;
+	const left = points[low - 1];
+	const right = points[low];
+	const actualSpan = Math.max(1, right.timestampMs - left.timestampMs);
+	const ratio = (timestampMs - left.timestampMs) / actualSpan;
+	return left.effectiveMs + ratio * (right.effectiveMs - left.effectiveMs);
 }
 
 function formatCompactDuration(durationMs: number): string {
@@ -616,6 +830,11 @@ function formatCompactDuration(durationMs: number): string {
 	const hours = Math.floor(minutes / 60);
 	const remainder = minutes % 60;
 	return remainder ? `${hours}h ${remainder}m` : `${hours}h`;
+}
+
+/** `1 event`, `2 events`. */
+export function countLabel(count: number, one: string, many: string): string {
+	return `${count} ${count === 1 ? one : many}`;
 }
 
 // ── Inspector model ─────────────────────────────────────────────────────────
@@ -642,13 +861,11 @@ export interface TimelineInspectorModel {
 	tabs: InspectorTabId[];
 }
 
+// Only the tools the activity contract records (commands and file changes).
 const TOOL_SCHEMA: Array<{ test: RegExp; description: string }> = [
-	{ test: /^(bash|shell|exec|exec_command)$/, description: 'Execute a shell command and return stdout/stderr. Each call starts a fresh shell.' },
-	{ test: /^read$/, description: 'Read a file from the workspace and return its contents.' },
+	{ test: /^(bash|shell|exec|exec_command)$/, description: 'Execute a shell command and return stdout/stderr.' },
 	{ test: /^write$/, description: 'Write file contents. The path comes from recorded tool arguments.' },
-	{ test: /^(edit|str_replace|strreplace|apply_patch)$/, description: 'Apply a patch to an existing file.' },
-	{ test: /^glob$/, description: 'Find files matching a glob pattern.' },
-	{ test: /^grep$/, description: 'Search file contents for a pattern.' }
+	{ test: /^(edit|str_replace|strreplace|apply_patch)$/, description: 'Change files by replacing text or applying a patch. A patch can also add and delete files.' }
 ];
 
 export function formatInspectorClock(timestamp: string): string {

@@ -4,7 +4,7 @@
 	// `feature/session-timeline-polish`; the activity contract holds no tool
 	// output and no message index, so there is no Result tab and no "Open in
 	// conversation" link.
-	import { formatDurationMs } from '$lib/time-utils';
+	import { formatActivityDuration } from '$lib/activity-utils';
 	import type { InspectorTabId, JsonRow, TimelineEvent, TimelineInspectorModel, TimelineStatus } from '$lib/timeline';
 
 	interface Props {
@@ -47,7 +47,7 @@
 {#snippet timingBlock(current: TimelineInspectorModel)}
 	<dl>
 		<div><dt>Started</dt><dd>{current.startedLabel}</dd></div>
-		<div><dt>Duration</dt><dd>{current.durationMs != null ? formatDurationMs(current.durationMs) : event?.status === 'running' ? 'In progress' : '—'}</dd></div>
+		<div><dt>Duration</dt><dd>{current.durationMs != null ? formatActivityDuration(current.durationMs) : event?.status === 'running' ? 'In progress' : '—'}</dd></div>
 		<div><dt>Source</dt><dd>{current.timingSource}</dd></div>
 	</dl>
 {/snippet}

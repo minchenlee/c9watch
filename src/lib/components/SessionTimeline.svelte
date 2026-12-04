@@ -10,26 +10,45 @@
 		TIMELINE_CATEGORIES,
 		TIMELINE_TRACKS,
 		buildTimelineScale,
+		countLabel,
 		formatTimelineTime,
+		lastIndexAtOrBefore,
 		layoutTimelineTracks,
 		timelineBaseWidth,
+		timelineContentWidth,
+		timelineTickLabels,
+		visibleClips,
 		xForTimestamp,
 		timestampAtX,
 		TIMELINE_CLIP_HEIGHT,
 		TIMELINE_TRACK_PADDING,
+		type PositionedTimelineEvent,
 		type TimelineCategory,
 		type TimelineEvent,
-		type TimelineStatus
+		type TimelineStatus,
+		type TimelineTrackLayout
 	} from '$lib/timeline';
 
 	interface Props {
 		session: Session;
 		events: TimelineEvent[];
-		active?: boolean;
 		onInspect?: (event: TimelineEvent | null) => void;
 	}
 
-	let { session, events, active = true, onInspect }: Props = $props();
+	let { session, events, onInspect }: Props = $props();
+
+	/**
+	 * Space plays and pauses only when focus is on the page itself or inside
+	 * the canvas and playback area, and never on a control that Space
+	 * activates or types into.
+	 */
+	const SPACE_KEEPS = 'button, a, summary, [role="tab"], [role="button"], input, textarea, select, [contenteditable]:not([contenteditable="false"])';
+	/** Clips are drawn only near the viewport: this far beyond each side… */
+	const CLIP_MARGIN_PX = 800;
+	/** …with the window moved in steps this wide, not on every scrolled pixel. */
+	const CLIP_WINDOW_STEP_PX = 400;
+	/** `--timeline-ruler-height`. */
+	const RULER_HEIGHT_PX = 32;
 
 	let selectedCategories = $state<TimelineCategory[]>([...TIMELINE_CATEGORIES]);
 	let errorsOnly = $state(false);
@@ -44,6 +63,13 @@
 	let zoomLevel = $state(1);
 	let timelineScroll = $state<HTMLDivElement>();
 	let timelineSurface = $state<HTMLDivElement>();
+	let timelineRegion = $state<HTMLElement>();
+	let timelineChart = $state<HTMLDivElement>();
+	let viewLeft = $state(0);
+	let viewWidth = $state(1600);
+	let viewTop = $state(0);
+	let viewHeight = $state(1200);
+	let focusedClipId = $state<string | null>(null);
 	let canScrollLeft = $state(false);
 	let canScrollRight = $state(false);
 	let animationFrame: number | null = null;
@@ -77,7 +103,42 @@
 	});
 
 	let scale = $derived(buildTimelineScale(events, timelineBaseWidth(events.length) * zoomLevel));
+	// Depends on events, filters and zoom only: moving the playhead does not lay out again.
 	let tracks = $derived(layoutTimelineTracks(filteredEvents, scale, selectedCategories, zoomLevel));
+	let contentWidth = $derived(timelineContentWidth(tracks, scale));
+	let tickLabels = $derived(timelineTickLabels(scale));
+	let clipWindow = $derived.by(() => {
+		const step = CLIP_WINDOW_STEP_PX;
+		return {
+			left: Math.floor(viewLeft / step) * step - CLIP_MARGIN_PX,
+			right: Math.ceil((viewLeft + viewWidth) / step) * step + CLIP_MARGIN_PX,
+			// Vertical, in the event field's coordinates (below the ruler).
+			top: Math.floor(viewTop / step) * step - CLIP_MARGIN_PX - RULER_HEIGHT_PX,
+			bottom: Math.ceil((viewTop + viewHeight) / step) * step + CLIP_MARGIN_PX - RULER_HEIGHT_PX
+		};
+	});
+	// The clips drawn: those near the viewport (both ways), plus the selected
+	// and the focused clip, so neither loses its element when scrolled away.
+	let shownClips = $derived.by(() => {
+		let trackTop = 0;
+		return tracks.map((track) => {
+			const firstLane = Math.floor((clipWindow.top - trackTop - TIMELINE_TRACK_PADDING) / TIMELINE_CLIP_HEIGHT);
+			const lastLane = Math.ceil((clipWindow.bottom - trackTop - TIMELINE_TRACK_PADDING) / TIMELINE_CLIP_HEIGHT);
+			trackTop += track.height;
+			const shown = visibleClips(track, clipWindow.left, clipWindow.right).filter(
+				(clip) => clip.lane >= firstLane && clip.lane <= lastLane
+			);
+			for (const id of [selectedEventId, focusedClipId]) {
+				if (id === null || shown.some((clip) => clip.id === id)) continue;
+				const kept = track.events.find((clip) => clip.id === id);
+				if (kept) shown.push(kept);
+			}
+			return shown.sort((left, right) => left.x - right.x);
+		});
+	});
+	// Positions of all events (sorted by time, so never falling) for the playhead lookup.
+	let eventPositions = $derived(Float64Array.from(events, (event) => xForTimestamp(event.timestamp, scale)));
+	let eventIndexById = $derived(new Map(events.map((event, index) => [event.id, index])));
 	let totalTrackHeight = $derived(tracks.reduce((total, track) => total + track.height, 0));
 	let isOverview = $derived(selectedCategories.length === TIMELINE_CATEGORIES.length);
 	let showActorFilter = $derived(actors.length > 2);
@@ -90,12 +151,9 @@
 	);
 	let playheadTime = $derived(timestampAtX(playheadX, scale));
 	let inspectedEvent = $derived.by(() => {
-		const selected = events.find((event) => event.id === selectedEventId);
-		if (selected) return selected;
-		for (let index = events.length - 1; index >= 0; index -= 1) {
-			if (xForTimestamp(events[index].timestamp, scale) <= playheadX + 1) return events[index];
-		}
-		return events[0] ?? null;
+		const selected = selectedEventId === null ? undefined : eventIndexById.get(selectedEventId);
+		if (selected !== undefined) return events[selected];
+		return events[lastIndexAtOrBefore(eventPositions, playheadX + 1)] ?? events[0] ?? null;
 	});
 
 	$effect(() => {
@@ -144,11 +202,20 @@
 
 	$effect(() => {
 		const scroller = timelineScroll;
-		const contentWidth = scale.width;
+		const width = contentWidth;
 		const visibleTracks = tracks.length;
-		void contentWidth;
+		void width;
 		void visibleTracks;
 		if (scroller) tick().then(updateScrollCues);
+	});
+
+	$effect(() => {
+		const scroller = timelineScroll;
+		if (!scroller || typeof ResizeObserver === 'undefined') return;
+		const observer = new ResizeObserver(() => updateViewport());
+		observer.observe(scroller);
+		if (timelineChart) observer.observe(timelineChart);
+		return () => observer.disconnect();
 	});
 
 	$effect(() => {
@@ -157,10 +224,6 @@
 		const handler = (event: WheelEvent) => onCanvasWheel(event);
 		scroller.addEventListener('wheel', handler, { passive: false });
 		return () => scroller.removeEventListener('wheel', handler);
-	});
-
-	$effect(() => {
-		if (!active) stopPlayback();
 	});
 
 	function resetOverview() {
@@ -189,6 +252,22 @@
 		resetOverview();
 		searchQuery = '';
 		actorFilter = 'all';
+	}
+
+	function updateViewport() {
+		if (timelineScroll) {
+			viewLeft = timelineScroll.scrollLeft;
+			viewWidth = timelineScroll.clientWidth;
+		}
+		if (timelineChart) {
+			viewTop = timelineChart.scrollTop;
+			viewHeight = timelineChart.clientHeight;
+		}
+	}
+
+	function onTimelineScroll() {
+		updateScrollCues();
+		updateViewport();
 	}
 
 	function updateScrollCues() {
@@ -309,7 +388,6 @@
 	}
 
 	function onCanvasWheel(event: WheelEvent) {
-		if (!active) return;
 		const pinch = event.ctrlKey || event.metaKey;
 		const vertical = Math.abs(event.deltaY) >= Math.abs(event.deltaX);
 		if (!pinch && (!vertical || event.shiftKey)) return;
@@ -325,14 +403,29 @@
 	}
 
 	function handleTimelineKeydown(event: KeyboardEvent) {
-		if (!active) return;
-		if (event.key === ' ' || event.code === 'Space') {
-			const target = event.target as HTMLElement | null;
-			if (target && (target.closest('input, textarea, select') || target.isContentEditable)) return;
-			event.preventDefault();
-			event.stopPropagation();
-			togglePlayback();
+		if (event.key !== ' ' && event.code !== 'Space') return;
+		if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+		const target = event.target instanceof Element ? event.target : null;
+		const onPage = target === null || target === document.body || target === document.documentElement;
+		if (!onPage) {
+			if (!timelineRegion || !target || !timelineRegion.contains(target)) return;
+			if (target.closest(SPACE_KEEPS) || (target instanceof HTMLElement && target.isContentEditable)) return;
 		}
+		event.preventDefault();
+		togglePlayback();
+	}
+
+	/** Left and right arrows on a clip move to the previous or next clip of its track. */
+	function onClipKeydown(event: KeyboardEvent, track: TimelineTrackLayout, clip: PositionedTimelineEvent) {
+		if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+		const index = track.events.findIndex((item) => item.id === clip.id);
+		const next = track.events[index + (event.key === 'ArrowRight' ? 1 : -1)];
+		event.preventDefault();
+		if (!next) return;
+		selectedEventId = next.id;
+		void tick().then(() => {
+			timelineSurface?.querySelector<HTMLElement>(`[data-clip-id="${CSS.escape(next.id)}"]`)?.focus();
+		});
 	}
 
 	function statusLabel(status: TimelineStatus): string {
@@ -385,9 +478,9 @@
 	</div>
 
 	<div class="timeline-workspace">
-		<section class="timeline-main" aria-label="Session activity timeline">
+		<section class="timeline-main" aria-label="Session activity timeline" bind:this={timelineRegion}>
 			<div class="sr-only" role="status" aria-live="polite">
-				{filteredEvents.length} of {events.length} timeline events visible.
+				{filteredEvents.length} of {countLabel(events.length, 'timeline event', 'timeline events')} visible.
 			</div>
 			{#if filteredEvents.length === 0}
 				<div class="no-filter-results" role="status">
@@ -395,9 +488,9 @@
 					<button type="button" onclick={clearFilters}>Clear filters</button>
 				</div>
 			{/if}
-			<div class="timeline-chart" style={`--tracks-height: ${totalTrackHeight}px`}>
+			<div class="timeline-chart" style={`--tracks-height: ${totalTrackHeight}px`} bind:this={timelineChart} onscroll={updateViewport}>
 				<div class="track-labels" aria-hidden="true">
-					<div class="ruler-label"><span>{filteredEvents.length}/{events.length}</span><small>events</small></div>
+					<div class="ruler-label"><span>{filteredEvents.length}/{events.length}</span><small>{events.length === 1 ? 'event' : 'events'}</small></div>
 					{#each tracks as track}
 						<div class="track-label" class:active-track={inspectedEvent?.category === track.category} style={`height:${track.height}px`}>
 							<span class={`track-dot ${track.category}`}></span>
@@ -407,16 +500,20 @@
 					{/each}
 				</div>
 				<div class="timeline-scroll-frame" class:can-scroll-left={canScrollLeft} class:can-scroll-right={canScrollRight}>
+					<!-- Focusable so the keyboard can scroll it (and use Space) without a clip. -->
+					<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
 					<div
 						class="timeline-scroll"
 						bind:this={timelineScroll}
-						onscroll={updateScrollCues}
+						onscroll={onTimelineScroll}
+						role="region"
+						tabindex="0"
 						aria-label="Timeline canvas. Scroll horizontally to view all events."
 					>
 						<!-- svelte-ignore a11y_no_static_element_interactions -->
 						<div
 							class="timeline-surface"
-							style={`width:${scale.width}px`}
+							style={`width:${contentWidth}px`}
 							bind:this={timelineSurface}
 							onpointerdown={onCanvasPointerDown}
 							onpointermove={onCanvasPointerMove}
@@ -424,9 +521,9 @@
 							onpointercancel={onCanvasPointerUp}
 						>
 						<div class="time-ruler">
-							{#each scale.ticks as tick}
+							{#each scale.ticks as tick, index}
 								<span class="ruler-tick" style={`left:${tick.x}px`}>
-									<i></i>{formatTimelineTime(tick.timestampMs, false)}
+									<i></i>{tickLabels[index]}
 								</span>
 							{/each}
 						</div>
@@ -437,16 +534,20 @@
 								</div>
 							{/each}
 							<div class="playhead" class:live={followLive} style={`transform:translate3d(${playheadX}px,0,0)`} aria-hidden="true"><span></span></div>
-							{#each tracks as track}
+							{#each tracks as track, trackIndex}
 								<div class={`timeline-track ${track.category}`} class:active-track={inspectedEvent?.category === track.category} style={`height:${track.height}px`}>
-									{#each track.events as event (event.id)}
+									{#each shownClips[trackIndex] ?? [] as event (event.id)}
 										<button
 											type="button"
+											data-clip-id={event.id}
 											class={`event-clip ${event.category} status-${event.status}`}
 											class:selected={selectedEventId === event.id}
 											aria-current={selectedEventId === event.id ? 'true' : undefined}
 											style={`left:${event.x}px;top:${TIMELINE_TRACK_PADDING + event.lane * TIMELINE_CLIP_HEIGHT}px;width:${event.width}px;height:${TIMELINE_CLIP_HEIGHT - 8}px;font-size:${(0.625 * clipLabelScale).toFixed(3)}rem`}
 											onclick={() => selectEvent(event)}
+											onkeydown={(keyEvent) => onClipKeydown(keyEvent, track, event)}
+											onfocus={() => (focusedClipId = event.id)}
+											onblur={() => { if (focusedClipId === event.id) focusedClipId = null; }}
 											aria-label={`${track.label}: ${event.title}, ${event.actorLabel}, ${statusLabel(event.status)}, ${formatTimelineTime(event.timestamp)}`}
 											title={`${event.title}\n${formatTimelineTime(event.timestamp)}`}
 										>
