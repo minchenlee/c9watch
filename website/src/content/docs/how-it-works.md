@@ -9,7 +9,7 @@ head:
 ---
 
 :::note[TL;DR]
-c9watch reads these coding agents: <!-- harness:agents -->Claude Code, Codex, Cursor Agent, Pi and OpenCode (preview)<!-- /harness:agents -->. OpenCode is read from one server that you connect; the others are found from the files and processes they leave on your machine, with no setup. A Rust core turns what it reads into one session list for the desktop app and the CLI.
+c9watch reads these coding agents: <!-- harness:agents -->Claude Code, Codex, Cursor Agent, Pi and OpenCode<!-- /harness:agents -->. All of them are found from the files, databases and processes they leave on your machine, with no setup. OpenCode is read from its own database, read-only; an OpenCode server you connect is read instead. A Rust core turns what it reads into one session list for the desktop app and the CLI.
 :::
 
 c9watch is a native macOS desktop app built with Tauri (Rust + Svelte), plus a `c9watch` CLI for macOS and Linux. It finds sessions by reading local files and OS processes. It has no telemetry and needs no API key. Finding and reading sessions makes one kind of network call: to the OpenCode server you connect, if you connect one. Two other parts of the desktop app use the network: the subscription usage meters (for Cursor, a request to Cursor's API) and the update check.

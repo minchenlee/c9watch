@@ -474,30 +474,93 @@ fn unreadable_claude_source_is_not_shown_as_a_status() {
     );
 }
 
-/// Owner decision 8, in `list` too: an OpenCode 2 database with no server
-/// configured is an unreadable source, as `doctor` says.
-#[test]
-fn opencode_2_database_without_a_server_is_an_unreadable_source() {
+/// OpenCode's real detection (the adapter, with no server configured) on
+/// the database at `.0`, with an `opencode` process running.
+struct OpencodeAt(super::owners::ProviderSourceOwners);
+
+impl OpencodeAt {
+    fn new(db: PathBuf) -> Self {
+        use super::opencode_db::{
+            test_support::FixedProcesses, OpencodeDbSource, OpencodeProcesses,
+        };
+        Self(
+            super::owners::ProviderSourceOwners::from_test_sources(None, None, None)
+                .with_opencode_db(OpencodeDbSource::at(
+                    db,
+                    "~/.local/share/opencode/opencode.db".into(),
+                    Box::new(FixedProcesses(OpencodeProcesses::Live(vec![Some(0)]))),
+                )),
+        )
+    }
+}
+
+impl ProviderDetectors for OpencodeAt {
+    fn detect(&mut self, provider: SessionProvider) -> Result<Detection, String> {
+        if provider != SessionProvider::Opencode {
+            return Ok(Detection::default());
+        }
+        super::adapters::adapter(provider).detect_checked(&self.0)
+    }
+}
+
+/// The OpenCode unreadable sources of `list` for a home whose OpenCode
+/// database is built by `make` (no server configured, OpenCode running).
+fn opencode_unreadable_sources(make: impl FnOnce(&rusqlite::Connection)) -> Vec<String> {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");
     let db = home.join(".local/share/opencode/opencode.db");
     std::fs::create_dir_all(db.parent().unwrap()).unwrap();
-    let sql = std::fs::read_to_string(corpus_root().join("opencode/opencode.sql")).unwrap();
-    rusqlite::Connection::open(&db)
-        .unwrap()
-        .execute_batch(&sql)
-        .unwrap();
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    make(&conn);
     assert!(!super::opencode::server_configured());
     let filter = ProviderFilter::only([SessionProvider::Opencode]);
-    let (_, diagnostics) = detect_providers_in(
-        filter,
-        &mut ClaudeAt(home.clone(), String::new()),
-        Some(&home),
-    )
-    .unwrap();
-    assert_eq!(diagnostics.unreadable_sources.len(), 1);
+    let (_, diagnostics) =
+        detect_providers_in(filter, &mut OpencodeAt::new(db.clone()), Some(&home)).unwrap();
+    drop(conn);
+    diagnostics
+        .unreadable_sources
+        .into_iter()
+        .map(|u| u.reason)
+        .collect()
+}
+
+/// M8 (owner decision 6): an OpenCode 2 database with no server configured
+/// is read, so it is not an unreadable source any more (M2 owner decision
+/// 8 is replaced). The corpus database is read.
+#[test]
+fn opencode_2_database_without_a_server_is_read() {
+    let sql = std::fs::read_to_string(corpus_root().join("opencode/opencode.sql")).unwrap();
     assert_eq!(
-        diagnostics.unreadable_sources[0].reason,
-        "~/.local/share/opencode/opencode.db holds OpenCode 2 data, which c9watch cannot read yet."
+        opencode_unreadable_sources(|conn| conn.execute_batch(&sql).unwrap()),
+        Vec::<String>::new()
+    );
+}
+
+/// M8: a database whose OpenCode 2 tables lack a column c9watch reads is
+/// case (c), in `list` as in `doctor`, never an empty or confident list.
+#[test]
+fn opencode_database_with_an_unknown_layout_is_an_unreadable_source() {
+    assert_eq!(
+        opencode_unreadable_sources(|conn| conn
+            .execute_batch(
+                "CREATE TABLE session_v2 (id TEXT PRIMARY KEY, directory TEXT); \
+                 CREATE TABLE session_message (id TEXT PRIMARY KEY);"
+            )
+            .unwrap()),
+        ["~/.local/share/opencode/opencode.db has an OpenCode database layout c9watch does not know."]
+    );
+}
+
+/// M8: a database a writer keeps locked is case (c) while it lasts.
+#[test]
+fn a_locked_opencode_database_is_an_unreadable_source() {
+    let sql = std::fs::read_to_string(corpus_root().join("opencode/opencode.sql")).unwrap();
+    assert_eq!(
+        opencode_unreadable_sources(|conn| {
+            conn.execute_batch(&sql).unwrap();
+            conn.execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;")
+                .unwrap();
+        }),
+        ["~/.local/share/opencode/opencode.db is locked by another program; c9watch reads it again on the next check."]
     );
 }

@@ -20,10 +20,12 @@
 //!   replays without the live process and expects no row, so a pass cannot
 //!   come from the mtime alone.
 //!
-//! OpenCode has no status replay yet: c9watch reads OpenCode over HTTP, and
-//! the HTTP status comes from the running server, not from the database the
-//! sample was taken from. Its test loads the SQL and checks the rows against
-//! the manifest. See `tests/corpus/README.md`.
+//! OpenCode keeps its sessions in SQLite. Its sample is SQL text, loaded into
+//! a database under a temp home and read by the real database reader
+//! (roadmap M8). The clock is injected instead of an mtime: the reader runs
+//! one minute after the session's last write, read from the rows. An
+//! `opencode` process is injected through the reader's process probe. See
+//! `tests/corpus/README.md`.
 //!
 //! The daily workflow `.github/workflows/harness-drift.yml` runs this module
 //! with `cargo test -p c9watch-core --lib corpus_replay`.
@@ -617,30 +619,25 @@ fn pi_record_replays_to_the_expected_status() {
 
 // ── OpenCode ────────────────────────────────────────────────────────
 
-/// Not a status replay. c9watch reads OpenCode over HTTP, and nothing in the
-/// core reads these tables yet (roadmap M8). This test checks that the SQL
-/// loads and that the rows match the manifest, and it fails when the
-/// manifest starts to claim an expected status, so the claim cannot be made
-/// without a replay.
+/// The OpenCode sample loaded into a database under a temp home and read
+/// by the database reader behind `c9watch list` with no server configured
+/// (roadmap M8): listed with its status while an `opencode` process runs,
+/// not listed without one. Also checks the rows against the manifest and
+/// reads the conversation with the function behind `c9watch view`.
 #[test]
-fn opencode_sample_loads_and_matches_its_manifest() {
+fn opencode_record_replays_to_the_expected_status() {
+    use super::opencode_db::test_support::FixedProcesses;
+    use super::opencode_db::{OpencodeDbSource, OpencodeProcesses};
     let corpus = Corpus::load("opencode");
-    assert!(
-        corpus.sample["expectedStatus"].is_null(),
-        "opencode/manifest.json: `expectedStatus` is set. Replace this test with a replay \
-         through the OpenCode database reader (roadmap M8) before claiming a status"
-    );
-    assert_eq!(
-        corpus.sample["statusReplay"].as_str(),
-        Some("blocked: waits for the OpenCode database reader (roadmap M8)"),
-        "opencode/manifest.json: `statusReplay` must say why there is no status replay"
-    );
-
-    let db = rusqlite::Connection::open_in_memory().unwrap();
-    db.execute_batch(&corpus.record_text())
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let (db, shown) = super::opencode_db::database_path(&home);
+    std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute_batch(&corpus.record_text())
         .expect("opencode.sql must load into an empty SQLite database");
     let count = |table: &str| -> usize {
-        db.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+        conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
             row.get::<_, i64>(0)
         })
         .unwrap() as usize
@@ -660,13 +657,14 @@ fn opencode_sample_loads_and_matches_its_manifest() {
             "opencode: rows in {table}"
         );
     }
-
     let id = corpus.str("sessionId");
-    let (version, directory, idle_outcome): (String, String, Option<String>) = db
+    let (version, last_write): (String, i64) = conn
         .query_row(
-            "SELECT version, directory, idle_outcome FROM session_v2 WHERE id = ?1",
+            "SELECT version, max(time_updated, coalesce(time_idle, 0), \
+             (SELECT max(time_updated) FROM session_message WHERE session_id = ?1)) \
+             FROM session_v2 WHERE id = ?1",
             [id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .unwrap_or_else(|e| panic!("opencode: session {id} is not in session_v2: {e}"));
     assert_eq!(
@@ -674,21 +672,154 @@ fn opencode_sample_loads_and_matches_its_manifest() {
         corpus.manifest["harnessVersion"].as_str(),
         "opencode: `harnessVersion` is the `version` column of the session row"
     );
-    assert_eq!(directory, corpus.str("cwd"));
-    assert_eq!(idle_outcome.as_deref(), Some("succeeded"));
+    drop(conn);
 
-    // The basis the manifest gives for a future expected status.
-    let (last_type, last_data): (String, String) = db
+    // One minute after the last write, with an OpenCode that has run for
+    // two hours.
+    let now = last_write + TRANSCRIPT_AGE.as_millis() as i64;
+    let detect = |processes: OpencodeProcesses| {
+        let mut source = OpencodeDbSource::at(
+            db.clone(),
+            shown.clone(),
+            Box::new(FixedProcesses(processes)),
+        );
+        enrich(source.detect_at(now).unwrap())
+    };
+    let live = detect(OpencodeProcesses::Live(vec![Some(
+        now - PROCESS_UPTIME_SECS * 1000,
+    )]));
+    corpus.assert_row(&live, SessionProvider::Opencode);
+    #[cfg(feature = "cli")]
+    corpus.check_list_golden(live, tmp.path());
+    corpus.assert_hidden(&detect(OpencodeProcesses::Live(vec![])));
+
+    let messages = super::opencode_db::conversation(
+        &db,
+        &shown,
+        id,
+        true,
+        &OpencodeProcesses::Live(vec![Some(0)]),
+    )
+    .unwrap();
+    let types: Vec<_> = messages
+        .messages
+        .into_iter()
+        .map(|m| m.message_type)
+        .collect();
+    corpus.assert_conversation(&types);
+}
+
+/// The OpenCode sample is the same session, with the same status, in the
+/// two paths that read OpenCode with no server configured: the commands'
+/// detection (`c9watch list`, through the adapter) and the app's poll that
+/// feeds the Monitor (`DetectorState::detect`). Both use the shared
+/// database reader of the provider source owners.
+#[test]
+fn opencode_record_is_the_same_session_in_list_and_the_monitor() {
+    use super::opencode_db::test_support::FixedProcesses;
+    use super::opencode_db::{OpencodeDbSource, OpencodeProcesses};
+    use super::owners::ProviderSourceOwners;
+    let corpus = Corpus::load("opencode");
+    assert!(
+        !super::opencode::server_configured(),
+        "this replay is for OpenCode with no server configured"
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let (db, shown) = super::opencode_db::database_path(&tmp.path().join("home"));
+    std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute_batch(&corpus.record_text()).unwrap();
+    let last_write: i64 = conn
         .query_row(
-            "SELECT type, data FROM session_message WHERE session_id = ?1 \
-             ORDER BY seq DESC LIMIT 1",
-            [id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            "SELECT max(time_updated) FROM session_message WHERE session_id = ?1",
+            [corpus.str("sessionId")],
+            |row| row.get(0),
         )
         .unwrap();
-    let last_data: Value = serde_json::from_str(&last_data).unwrap();
-    assert_eq!(last_type, "idle");
-    assert_eq!(last_data["outcome"].as_str(), Some("succeeded"));
+    drop(conn);
+    let now = last_write + TRANSCRIPT_AGE.as_millis() as i64;
+    let owners = ProviderSourceOwners::from_test_sources(None, None, None).with_opencode_db(
+        OpencodeDbSource::at(
+            db.clone(),
+            shown.clone(),
+            Box::new(FixedProcesses(OpencodeProcesses::Live(vec![Some(
+                now - PROCESS_UPTIME_SECS * 1000,
+            )]))),
+        )
+        .with_clock(now),
+    );
+
+    let listed = enrich(
+        super::adapters::adapter(SessionProvider::Opencode)
+            .detect_checked(&owners)
+            .unwrap()
+            .sessions,
+    );
+    corpus.assert_row(&listed, SessionProvider::Opencode);
+
+    struct NoClaude;
+    impl SessionSource for NoClaude {
+        fn detect(
+            &mut self,
+        ) -> Result<(Vec<DetectedSession>, DetectionDiagnostics), super::source::SessionDetectorError>
+        {
+            Ok((Vec::new(), DetectionDiagnostics::default()))
+        }
+        fn backend_name(&self) -> &'static str {
+            "none"
+        }
+    }
+    let mut monitor =
+        super::DetectorState::for_test(Box::new(NoClaude), super::BackendMode::ForceLegacy)
+            .with_provider_sources(owners);
+    let (polled, _) = monitor.detect().unwrap();
+    let polled = enrich(polled);
+    corpus.assert_row(&polled, SessionProvider::Opencode);
+    let key = |sessions: &[Session]| {
+        sessions
+            .iter()
+            .map(|s| (s.id.clone(), s.status.clone(), s.project_path.clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(key(&listed), key(&polled));
+
+    // Finding 3 of the M8 review: while a writer keeps the database
+    // locked, the poll keeps the card (stale, never gone) and names the
+    // database in its unreadable sources, from the owners it polls.
+    let writer = rusqlite::Connection::open(&db).unwrap();
+    writer
+        .execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;")
+        .unwrap();
+    let (kept, diagnostics) = monitor.detect().unwrap();
+    let kept = enrich(kept);
+    assert_eq!(key(&kept), key(&polled));
+    assert_eq!(
+        kept[0].source_health,
+        Some(super::source::SourceHealth::Stale)
+    );
+    // (The test owners have no Codex, Cursor or Pi source: those count as
+    // failed here.)
+    let opencode_unreadable = |diagnostics: &DetectionDiagnostics| {
+        diagnostics
+            .unreadable_sources
+            .iter()
+            .filter(|u| u.provider == SessionProvider::Opencode)
+            .map(|u| u.reason.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        opencode_unreadable(&diagnostics),
+        [format!(
+            "{shown} is locked by another program; c9watch reads it again on the next check."
+        )]
+    );
+    assert!(!monitor
+        .failed_providers()
+        .contains(&SessionProvider::Opencode));
+    drop(writer);
+    let (back, diagnostics) = monitor.detect().unwrap();
+    assert_eq!(key(&enrich(back)), key(&polled));
+    assert!(opencode_unreadable(&diagnostics).is_empty());
 }
 
 // ── The corpus as a whole ───────────────────────────────────────────

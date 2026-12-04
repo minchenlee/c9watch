@@ -72,6 +72,16 @@ impl ProviderAdapter for ReportedAdapter {
             .cloned()
     }
 
+    /// A reported row has no source file: the local index's gone sweep
+    /// never decides that one is gone (M8's `source_state`).
+    fn source_state(
+        &self,
+        _path: &Path,
+        _session_id: &str,
+    ) -> crate::session::local_index::SourceState {
+        crate::session::local_index::SourceState::Unknown
+    }
+
     fn conversation(
         &self,
         _home: &Path,
@@ -101,4 +111,26 @@ pub(crate) fn supplied(rows: Vec<Session>) -> Vec<DetectedSession> {
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::local_index::SourceState;
+
+    /// M8's adapter methods on a reports-only provider: a reported row is
+    /// never marked gone, and resolving a reference never fails on it.
+    #[test]
+    fn a_reported_row_is_never_gone_and_never_fails_a_reference() {
+        let tmp = tempfile::tempdir().unwrap();
+        let missing = tmp.path().join("no-such-file");
+        assert_eq!(
+            ReportedAdapter.source_state(&missing, "src/1"),
+            SourceState::Unknown
+        );
+        assert_eq!(
+            ReportedAdapter.reference_ids_checked(tmp.path(), "src"),
+            Ok(Vec::new())
+        );
+    }
 }

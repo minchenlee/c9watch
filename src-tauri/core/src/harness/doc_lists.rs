@@ -200,12 +200,13 @@ fn tasks_stop_and_self_go_together() {
 fn renderings_of_the_first_five_providers() {
     assert_eq!(
         agent_list(&registry().providers[..5]),
-        "Claude Code, Codex, Cursor Agent, Pi and OpenCode (preview)"
+        "Claude Code, Codex, Cursor Agent, Pi and OpenCode"
     );
     assert!(key_list().starts_with("`claudeCode`, `codex`, `cursor`, `pi`, `opencode`"));
     let coverage = coverage_table();
-    assert!(coverage
-        .starts_with("| Command | Claude Code | Codex | Cursor Agent | Pi | OpenCode (preview) |"));
+    assert!(
+        coverage.starts_with("| Command | Claude Code | Codex | Cursor Agent | Pi | OpenCode |")
+    );
     assert!(coverage.contains("| `cost` | yes | yes | no | yes | no |"));
     assert!(coverage.contains("| `activity` | yes | yes | no | no | no |"));
     assert!(alert_support_table()

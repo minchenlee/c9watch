@@ -1,6 +1,6 @@
 # c9watch CLI
 
-A JSON-based CLI for monitoring and querying coding-agent sessions: <!-- harness:agents -->Claude Code, Codex, Cursor Agent, Pi and OpenCode (preview)<!-- /harness:agents -->. Designed for agent-to-agent workflows — all output is structured JSON on stdout, with no stderr noise.
+A JSON-based CLI for monitoring and querying coding-agent sessions: <!-- harness:agents -->Claude Code, Codex, Cursor Agent, Pi and OpenCode<!-- /harness:agents -->. Designed for agent-to-agent workflows — all output is structured JSON on stdout, with no stderr noise.
 
 Not every command covers every provider. See [Provider coverage](#provider-coverage).
 
@@ -909,13 +909,14 @@ c9watch doctor
 |---|---|
 | `verified` | The installed version is on the verified line. |
 | `unverified` | Installed, but the version is newer or older than the verified line, or not known. |
-| `unreadable` | The data is there but c9watch cannot read it (for example an OpenCode 2 database with no server connected). |
+| `unreadable` | The data is there but c9watch cannot read it (for example an OpenCode database that another program keeps locked, or whose layout c9watch does not know). |
 | `notInstalled` | No binary on `PATH` and no data. |
 
 `verifiedLine` says how far the verified version reaches: `exact`, `minor`
 (same `major.minor`) or `major`. The installed version comes from
 `<harness> --version` (no other argument, no shell, 2 s limit), the OpenCode
-server, or the newest record. `doctor` reads up to 20 of the newest record
+server, or the newest record (for OpenCode: the `version` of the newest
+session in its database). `doctor` reads up to 20 of the newest record
 files per agent and counts record types c9watch does not know
 (`unknownRecordTypes`), lines it cannot parse (`unreadableRecords`), and files
 whose last status record it cannot understand (`uncertainSessions`). It sends
@@ -992,12 +993,12 @@ under more than one provider.
 prefix) but resolves them on its own, without writing anything; see
 [`activity`](#activity--what-a-session-did).
 
-If the prefix is ambiguous (matches multiple sessions), an error is returned. Prefix resolution scans transcript filenames directly — no process detection needed. OpenCode ids come from the configured server instead.
+If the prefix is ambiguous (matches multiple sessions), an error is returned. Prefix resolution scans transcript filenames directly — no process detection needed. OpenCode ids come from its database (or, when one is set, from the configured server) instead.
 
 ## Provider coverage
 
 <!-- harness:coverage:start -->
-| Command | Claude Code | Codex | Cursor Agent | Pi | OpenCode (preview) |
+| Command | Claude Code | Codex | Cursor Agent | Pi | OpenCode |
 |---|---|---|---|---|---|
 | `list`, `status`, `watch`, `wait`, `tree`, `wait --children` | yes | yes | yes | yes | yes |
 | `view` | yes | yes | yes | yes | yes |
@@ -1007,22 +1008,30 @@ If the prefix is ambiguous (matches multiple sessions), an error is returned. Pr
 | `tasks`, `stop`, `self` | yes | no | no | no | no |
 <!-- harness:coverage:end -->
 
-The table is generated from each provider's adapter (a test compares it). OpenCode's
-"yes" needs `C9WATCH_OPENCODE_URL` (see [OpenCode (preview)](#opencode-preview)).
+The table is generated from each provider's adapter (a test compares it).
 What `tree` links for each provider is in [`tree`](#tree--who-started-whom).
 
 `NeedsAttention` is not reported for every provider, and for Codex an approval of an escalated command is a 35-second heuristic. [accuracy-matrix.md](accuracy-matrix.md) says, for each provider, whether a test proves it. With the opt-in Codex hook ([report.md](report.md)) a Codex approval shows at once.
 
-### OpenCode (preview)
+### OpenCode
 
-c9watch does not discover OpenCode. It reads one OpenCode HTTP server that you name: set `C9WATCH_OPENCODE_URL` (and `C9WATCH_OPENCODE_USERNAME` / `C9WATCH_OPENCODE_PASSWORD` if the server asks for Basic authentication) in the environment that runs `c9watch`. Without it, no OpenCode session is listed.
+No setup. c9watch reads OpenCode 2's own database, `$XDG_DATA_HOME/opencode/opencode.db` (by default `~/.local/share/opencode/opencode.db`), read-only, and keeps no conversation text. Verified with OpenCode 2.0.15 from an idle sample (`c9watch doctor` compares your version).
 
-- Status comes from the server: `busy` is `Working`, `idle` is `WaitingForInput`, `retry`, an unknown status or an offline server is `Connecting` (an unknown status and an offline server also set `statusCertainty`). A permission wait can still show `Working`.
+What c9watch touches there:
+
+- `list`, `status`, `watch`, `wait`, `view`, references and the app open the database only while an `opencode` process runs. With none, the database is not opened at all.
+- The database is never opened when that would create a file. OpenCode keeps it in WAL mode; when OpenCode has it open, its `opencode.db-wal` and `opencode.db-shm` files exist, and c9watch reads through them as any SQLite reader does (it writes its read marks into the `-shm` shared-memory file). If either file is missing, c9watch does not open the database, because SQLite would create both and a read-only reader cannot remove them. A symbolic link to the database or a folder above it is followed first, and the check is made next to the real file. `doctor` follows the same rule whether or not OpenCode runs, and says `c9watch reads <path> only while OpenCode is running.` when it did not open it.
+- c9watch never writes to `opencode.db` or `opencode.db-wal`.
+
+Status:
+
+- A session is listed while an `opencode` process runs: a turn in flight is `Working`, a finished turn is `WaitingForInput` for 30 minutes after its last write. A child session is a subagent (`parentThreadId`). With no `opencode` process, no OpenCode session is listed.
+- A turn in flight with no write to its session or its child sessions (one level) for 10 minutes shows `Connecting` with `statusCertainty: "uncertain"` (OpenCode writes nothing while a tool runs, and an OpenCode that died next to another one leaves its turn marked in flight).
+- A permission wait shows `Working`: OpenCode does not write pending permission requests to its database. A tool run or a permission wait longer than 10 minutes shows uncertain, by the rule above. An idle outcome c9watch does not know shows `Connecting` with `statusCertainty: "uncertain"`.
+- A database that another program keeps locked, or whose layout c9watch does not know (a missing column, or a value of another type in a session it reads), is named in `list`'s `unreadableSources` and shown as `unreadable` by `doctor`; no OpenCode status is shown then. `view` and a session reference that matches nothing name it too (OpenCode not running is not such a problem: the reference just finds nothing). In the app, the last cards stay, marked stale, and their status is uncertain after three failed reads, for as long as the database cannot be read. During such a read, `watch` prints `stopped` for each OpenCode session and the session again when the read works, and `wait` can end on that `stopped`.
 - Sessions have `pid` 0 and `canOpen`, `canStop`, `canRename` all `false`.
-- `view opencode:<session-id>` reads the conversation (text and tool results). There is no history, search, cost or tasks.
-- OpenCode 2 is not read yet. Pointed at an OpenCode 2 server (checked with 2.0.15), `list` returns no OpenCode sessions and names no error; `doctor` shows OpenCode as not verified. With no server set, an OpenCode 2 database (`$XDG_DATA_HOME/opencode/opencode.db`, by default `~/.local/share/opencode/opencode.db`) is named in `list`'s `unreadableSources` and shown as unreadable by `doctor`.
-
-Details and limits: [opencode-preview.md](opencode-preview.md).
+- `view opencode:<session-id>` reads the conversation from the database (text, reasoning, tool calls and results). There is no history, search, cost or tasks.
+- A server you set still wins: with `C9WATCH_OPENCODE_URL` set (and `C9WATCH_OPENCODE_USERNAME` / `C9WATCH_OPENCODE_PASSWORD` if the server asks for Basic authentication), c9watch reads that OpenCode 1 server instead of the database, as before. The verified version applies to the database: `doctor` does not compare a server with it. Details of the server path: [opencode-preview.md](opencode-preview.md).
 
 ## Agent Workflow Examples
 
