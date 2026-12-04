@@ -677,6 +677,153 @@ Dated 2026-12-04. CLI contract v1. The inventory and the rules are in
   session is `Connecting`), exit 0 and an empty list, unchanged.
 - `docs/cli.md` lists `index` among the names `schema` takes.
 
+## M7
+
+Dated 2026-12-04. The provider adapter contract. How to add a provider,
+with the files it touches: `docs/adding-a-provider.md`.
+
+### Design
+
+- **`SessionProvider` stays a closed enum.** The adapters are keyed by
+  it, and its wire keys, labels and filter bits stay where they were
+  (`session/source.rs`). A provider registered at run time, or a string
+  key, would change every JSON output and the `--provider` parsing.
+  Since M7 the enum's own `as_key` and `label` are the only exhaustive
+  matches on it in the code (checked by adding a sixth variant: those
+  two were the only compile errors).
+- **The adapters live in `src-tauri/core/src/session/adapters/`**: one
+  file per provider, or a folder for the larger ones (`claude_code/`,
+  `codex/`). `mod.rs` holds the trait (`ProviderAdapter`), the
+  capabilities (`Capabilities`, `DataSource`) and the registry. The
+  registry is a static list in display order, not a plugin mechanism.
+- **Harness data stays in `harness/registry.json` (M2).** It holds the
+  label, binaries, version probe, data root, record files, known record
+  types and corpus folder. An adapter reads it through `harness()`.
+  Tests pin the adapter list to the registry and to
+  `SessionProvider::ALL`, in the same order
+  (`adapters_follow_the_harness_registry`). They also pin
+  `data_source == Files` to `recordFiles` being set
+  (`data_sources_match_the_harness_registry`). The local index's source
+  folder and the daily version check's provider list and labels now
+  come from the registry too.
+- **Every capability is optional.** The defaults are "not supported", so
+  a provider with only detection and a card works, such as the
+  `Reported` pseudo-provider from PR #281 (no transcript, no
+  conversation, Open/Stop/Rename off). `open`, `rename`, `history`,
+  `subagents`, `waiting_signal` and `hooks` are declared and pinned by
+  tests, but no code reads them yet. A session's own `canOpen`,
+  `canStop` and `canRename` still decide its buttons.
+- **One provider is `primary`: Claude Code.** It is the poll's swappable
+  backend (CLI or legacy). On success its diagnostics are the list's;
+  on failure the others become the fallback, and in the app the last
+  Claude Code cards are kept and later marked stale. Stop, rename, open,
+  hooks and c9watch's own names and titles belong to it alone (tested).
+  `polling.rs` asks the registry for the primary provider instead of
+  naming Claude Code. The uncertain reason is built from its label, so
+  the text is unchanged.
+- **Detection has two methods.** `detect_checked` serves a command (CLI,
+  web): an `Err` names an unreadable source (M2 case c).
+  `detect_polled` serves the app's poll: `None` is a provider that did
+  not answer. They match the two paths that existed before:
+  `*_checked` versus the plain `detect_*` of `ProviderSourceOwners`.
+  Folding them into one would change what the poll reports for a source
+  that cannot start. `polled_error` carries OpenCode's cached read
+  error.
+- **The merge rules did not change.** `state::merge_detections` merges
+  any number of providers:
+  - On primary success, the sessions come in display order.
+  - On primary failure, the sessions of detectors without diagnostics
+    come first (OpenCode's did). The first diagnostics win, and a later
+    one applies while `claude_processes_found` is 0.
+  - `merge_provider_results` stays, test-only, as a wrapper, so the
+    state tests did not change.
+- **A detected session whose provider summary is missing is still read
+  as a Claude Code transcript**, as before M7. The Codex, Cursor, Pi
+  and OpenCode adapters fall back to `enrich_claude_transcript`.
+- **c9watch's own names and titles are read lazily.** `EnrichContext`
+  loads them once per pass, only when an adapter with `c9watch_titles`
+  asks. Before M7 they were read whenever a Claude Code session was
+  present, and only Claude Code used them, so the output is the same.
+- **The M13 activity extraction moved into the adapters.**
+  `claude_activity.rs` and `codex_activity.rs` became
+  `adapters/claude_code/activity.rs` and `adapters/codex/activity.rs`.
+  `c9watch activity` lists `activity_providers()`, the providers with
+  the `activity` capability, and the "not supported" text joins their
+  labels: the same text as before.
+- **The M2 record rules moved into the adapters.** Each adapter now
+  supplies `record_type_name`, `observe_status_record` and
+  `unreadable_record_is_uncertain`. The rules moved verbatim.
+- **The alert rules and `stop` read the capabilities.** The alert rules
+  use `record_times`, `cost` and `error_marker`; `stop` uses the `stop`
+  capability. They give the same answer for every provider (tested
+  before the change).
+- **The three files the M7 check counts were kept, not renamed**:
+  `enrichment.rs`, `conversation.rs` and `polling.rs`. The check's paths
+  are unchanged. Counts of `SessionProvider::`:
+  - The three files: 0 (from 83 at the start of the work; the roadmap
+    counted 71 when it was written).
+  - The whole repo: 387, from 442.
+  - The adapter folder: 66.
+  No alias, glob import or macro hides the enum. Tests that compared
+  providers moved with the code they test:
+  - The Claude Code card tests went to `adapters/claude_code/enrich.rs`.
+  - The cross-provider card tests went to `adapters/card_tests.rs`.
+  - The provider-filter tests went to `adapters/detection_tests.rs`.
+  - The synthetic Cursor enrichment test went to `adapters/cursor.rs`.
+- **The fake provider test** (`adapters/fake_provider_tests.rs`)
+  registers Claude Code plus a fake file-based provider. The fake has
+  only detection and a conversation, through
+  `detect_providers_with(&registry, ..)` and
+  `enrich_detected_sessions_with(&registry, ..)`. The enum is closed,
+  so the fake borrows the `Pi` slot; none of Pi's code runs.
+
+### Tests changed (assertions unchanged)
+
+- `ProviderDetectors` is now one method, `detect(provider)`, instead of
+  one method per provider. Its test doubles were rewritten to match:
+  `Recording`, `Empty` and `Failing` in the provider-filter tests, and
+  `CodexAt` and `ClaudeAt` in `health_replay.rs`. Their assertions did
+  not change.
+- In `polling.rs`, the retention tests build their cards with `kept()`
+  (the primary provider) and `other()` (the first provider that is not
+  primary, Codex). The `stale_providers` JSON test uses the primary
+  provider. The session keys and JSON they assert (`claudeCode:a`,
+  `codex:b`, `["claudeCode"]`) did not change.
+- No golden, corpus file or schema file changed.
+
+### The M9 file count
+
+`docs/adding-a-provider.md` lists **16 files** for a new file-based
+provider:
+- 5 Rust: `source.rs`, `registry.json`, the adapter, `adapters/mod.rs`,
+  and the `--help` about line.
+- 4 fixed data: the corpus manifest and record, `list-<p>.json`,
+  `doctor.json`.
+- 3 docs: the accuracy matrix doc and its Rust table, the compatibility
+  page.
+- 4 frontend: `types.ts`, `provider.ts`, `session-tree.ts`,
+  `session-utils.ts`.
+
+The first 12 meet the M9 target. The frontend keeps its own provider
+lists, and two of those modules are loaded alone by node tests, so they
+cannot import one list. M7 changes no frontend code.
+
+### Open for the owner
+
+- **The M9 target of 12 files.** It is reachable only if the frontend
+  stops keeping its own provider lists. Two ways:
+  - The backend sends each provider's labels.
+  - The node test loader resolves imports between `src/lib` modules.
+
+  The alternative is to count the M9 PR without generated docs and
+  goldens. Doing nothing (the choice that changes least) leaves M9 at
+  16.
+- **Declared-only capabilities.** `open`, `rename`, `history`,
+  `subagents`, `waiting_signal` and `hooks` are not read by code yet.
+  The UI could hide a provider's Open, Stop and Rename buttons from
+  them, and from them alone, once a provider like `Reported` arrives.
+  M7 left the buttons on the per-session flags.
+
 ## M11
 
 Dated 2026-12-04. Alert rules. Design and provider table in
