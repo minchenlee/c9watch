@@ -1,0 +1,30 @@
+{
+  "exit": 0,
+  "stderr": [],
+  "stdout": [
+    {
+      "byDay": [
+        {
+          "cost": 1.25,
+          "date": "2025-11-02",
+          "model": "claude-sonnet-4-5",
+          "totalTokens": 1300
+        }
+      ],
+      "earliest": "2025-11-02T09:50:00Z",
+      "latest": "2025-11-02T09:50:00Z",
+      "models": [
+        "claude-sonnet-4-5"
+      ],
+      "project": "/work/app",
+      "projectName": "app",
+      "provider": "claudeCode",
+      "sessionId": "aaaaaaaa-0000-4000-8000-000000000001",
+      "sessionName": "",
+      "sourceGone": true,
+      "totalCost": 1.25,
+      "totalTokens": 1300,
+      "turns": 1
+    }
+  ]
+}

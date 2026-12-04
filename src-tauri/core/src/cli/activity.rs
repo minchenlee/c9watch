@@ -8,33 +8,74 @@
 //! through the archive, which writes `~/.codex/c9watch-archive-cache.json`,
 //! and probes OpenCode over HTTP. It lists only the files of the providers
 //! that have an activity extractor, by name (`session::activity::session_ids_in`).
+//!
+//! A session whose records are gone is answered from the local index (M14),
+//! opened read only: the stored summary with `events: []` and
+//! `sourceGone: true`. It is reached by a session key or a full id; a
+//! shorter prefix only matches files, so it cannot name a gone session.
 
 use super::session_ref::split_provider_scoped;
 use crate::session::activity::{
-    compact, session_activity_in, session_ids_in, SessionActivity, ACTIVITY_PROVIDERS,
+    compact, session_activity_with_index, session_ids_in, SessionActivity, ACTIVITY_PROVIDERS,
 };
+use crate::session::local_index::read::gone_activity;
 use crate::session::{SessionIdentity, SessionProvider};
 use std::path::Path;
 
 pub(super) fn cmd_activity(reference: &str, compact: bool, pretty: bool) -> Result<(), String> {
     let home = dirs::home_dir().ok_or("Failed to get home directory")?;
-    let activity = activity_output(&home, reference, compact)?;
+    let index_path = crate::session::local_index::default_index_path();
+    let activity = activity_output_with_index(&home, index_path.as_deref(), reference, compact)?;
     super::print_json(&activity, pretty)
 }
 
-/// The timeline of the session `reference` names, read under `home`.
+/// [`activity_output_with_index`] without a local index.
+#[cfg(test)]
 fn activity_output(
     home: &Path,
     reference: &str,
     drop_content: bool,
 ) -> Result<SessionActivity, String> {
-    let (session_id, provider) = resolve(home, reference)?;
-    let activity = session_activity_in(home, &session_id, provider)?;
+    activity_output_with_index(home, None, reference, drop_content)
+}
+
+/// The timeline of the session `reference` names, read under `home`; for a
+/// session whose records are gone, the summary kept in the local index at
+/// `index_path` (read only).
+fn activity_output_with_index(
+    home: &Path,
+    index_path: Option<&Path>,
+    reference: &str,
+    drop_content: bool,
+) -> Result<SessionActivity, String> {
+    let activity = match resolve(home, reference) {
+        Ok((session_id, provider)) => {
+            session_activity_with_index(home, &session_id, provider, index_path)?
+        }
+        Err(error) => gone_by_full_id(index_path, reference).ok_or(error)?,
+    };
     Ok(if drop_content {
         compact(activity)
     } else {
         activity
     })
+}
+
+/// A full id without a provider that matches no file: the gone session the
+/// index holds under that id, when exactly one provider has one. (With a
+/// key, `resolve` passes a full id on and the extractor's error leads to
+/// the same lookup.)
+fn gone_by_full_id(index_path: Option<&Path>, reference: &str) -> Option<SessionActivity> {
+    let index_path = index_path?;
+    if reference.len() < 32 || split_provider_scoped(reference).is_some() {
+        return None;
+    }
+    // `gone_activity` takes a Codex id in any case, as the live path does.
+    let mut found: Vec<SessionActivity> = ACTIVITY_PROVIDERS
+        .iter()
+        .filter_map(|provider| gone_activity(index_path, *provider, reference))
+        .collect();
+    (found.len() == 1).then(|| found.remove(0))
 }
 
 /// The session `reference` names: a session key (`provider:id`, the id or a
@@ -336,5 +377,138 @@ mod tests {
         // Both samples resolve in the merged home.
         assert!(activity_output(&home, &claude, false).is_ok());
         assert!(activity_output(&home, &codex, false).is_ok());
+    }
+
+    /// A session whose transcript is gone is answered from the local index
+    /// by a session key and by a full id, not by a shorter prefix; nothing
+    /// under the home or in the index is written.
+    #[test]
+    fn a_gone_session_is_answered_from_the_local_index() {
+        use crate::session::activity::ActivitySummary;
+        use crate::session::local_index::{index_path_in, LocalIndex, SessionMetaInput, SourceRef};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        std::fs::create_dir_all(home.join(".claude/projects/-work-app")).unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let index_path = index_path_in(data.path());
+        let identity = SessionIdentity::new(SessionProvider::ClaudeCode, FULL_ID);
+        {
+            let mut index = LocalIndex::open(&index_path).unwrap();
+            let input = SessionMetaInput {
+                project: Some("/work/app".into()),
+                source: Some(SourceRef {
+                    path: home
+                        .join(format!(".claude/projects/-work-app/{FULL_ID}.jsonl"))
+                        .to_string_lossy()
+                        .into_owned(),
+                    size: None,
+                    mtime_ns: None,
+                }),
+                ..SessionMetaInput::new(identity.clone())
+            };
+            index.upsert_session(&input, 1).unwrap();
+            let summary = ActivitySummary {
+                turns: 2,
+                commands: 3,
+                ..ActivitySummary::default()
+            };
+            index.set_activity(&identity, &summary, "fp", 1).unwrap();
+            index.mark_source_gone(&identity, 2).unwrap();
+        }
+        let before = tree_snapshot(&home);
+        let index_before = std::fs::read(&index_path).unwrap();
+        for reference in [format!("claudeCode:{FULL_ID}"), FULL_ID.to_string()] {
+            for drop_content in [false, true] {
+                let activity =
+                    activity_output_with_index(&home, Some(&index_path), &reference, drop_content)
+                        .unwrap();
+                assert!(activity.source_gone, "{reference}");
+                assert!(activity.events.is_empty());
+                assert_eq!(activity.session_key, identity.key());
+                assert_eq!(activity.summary.turns, 2);
+            }
+        }
+        // A prefix only matches files: the gone session is not found.
+        let error =
+            activity_output_with_index(&home, Some(&index_path), &FULL_ID[..8], false).unwrap_err();
+        assert!(
+            error.starts_with("No session found matching prefix"),
+            "{error}"
+        );
+        // Another provider's key does not reach this session.
+        assert!(activity_output_with_index(
+            &home,
+            Some(&index_path),
+            &format!("codex:{FULL_ID}"),
+            false
+        )
+        .is_err());
+        // Without the index, the M13 errors are unchanged.
+        assert_eq!(
+            activity_output(&home, &format!("claudeCode:{FULL_ID}"), false).unwrap_err(),
+            format!("No Claude Code transcript found for session {FULL_ID}")
+        );
+        assert!(tree_snapshot(&home) == before, "activity wrote to the home");
+        assert_eq!(std::fs::read(&index_path).unwrap(), index_before);
+    }
+
+    /// Review finding 4 (`cli_probe6.sh`): the live path matches a Codex id
+    /// in any case, but a gone Codex session was reached only in lower
+    /// case (the index stores the id as the rollout file name gives it).
+    #[test]
+    fn a_gone_codex_session_is_reached_by_an_id_in_any_case() {
+        use crate::session::activity::ActivitySummary;
+        use crate::session::local_index::{index_path_in, LocalIndex, SessionMetaInput, SourceRef};
+
+        const CODEX_ID: &str = "0199aaaa-0000-7000-8000-00000000abcd";
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        std::fs::create_dir_all(home.join(".codex/sessions")).unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let index_path = index_path_in(data.path());
+        let identity = SessionIdentity::new(SessionProvider::Codex, CODEX_ID);
+        {
+            let mut index = LocalIndex::open(&index_path).unwrap();
+            let input = SessionMetaInput {
+                source: Some(SourceRef {
+                    path: home
+                        .join(format!(".codex/sessions/rollout-x-{CODEX_ID}.jsonl"))
+                        .to_string_lossy()
+                        .into_owned(),
+                    size: None,
+                    mtime_ns: None,
+                }),
+                ..SessionMetaInput::new(identity.clone())
+            };
+            index.upsert_session(&input, 1).unwrap();
+            let summary = ActivitySummary {
+                turns: 4,
+                ..ActivitySummary::default()
+            };
+            index.set_activity(&identity, &summary, "fp", 1).unwrap();
+            index.mark_source_gone(&identity, 2).unwrap();
+        }
+        let upper = CODEX_ID.to_ascii_uppercase();
+        for reference in [
+            format!("codex:{CODEX_ID}"),
+            format!("codex:{upper}"),
+            CODEX_ID.to_string(),
+            upper.clone(),
+        ] {
+            let activity = activity_output_with_index(&home, Some(&index_path), &reference, false)
+                .unwrap_or_else(|error| panic!("{reference}: {error}"));
+            assert!(activity.source_gone, "{reference}");
+            assert_eq!(activity.session_key, identity.key(), "{reference}");
+            assert_eq!(activity.summary.turns, 4);
+        }
+        // Claude Code ids are not changed: the lower-case rule is Codex's.
+        assert!(activity_output_with_index(
+            &home,
+            Some(&index_path),
+            &format!("claudeCode:{upper}"),
+            false
+        )
+        .is_err());
     }
 }

@@ -19,10 +19,13 @@ pub enum CostSortDir {
 
 mod activity;
 mod cost;
+mod index;
 mod session_json;
 mod session_ref;
 use activity::cmd_activity;
 use cost::cmd_cost;
+use index::cmd_index;
+pub use index::IndexCommand;
 use session_json::{
     compact_session, enrich_history_entry, enrich_search_hit, full_session,
     search_hit_matches_project,
@@ -48,6 +51,7 @@ pub const CLI_COMMANDS: &[&str] = &[
     "tasks",
     "activity",
     "cost",
+    "index",
     "usage-bridge",
     "hooks",
     "help",
@@ -325,6 +329,18 @@ pub enum Commands {
         #[arg(long, conflicts_with_all = ["daily", "weekly", "project", "session"])]
         session_prefix: Option<String>,
     },
+
+    /// Keep history and cost after transcripts are deleted (local index)
+    ///
+    /// c9watch can keep session metadata, per-day cost and the activity
+    /// summary (never prompts or messages) in a local database, so History,
+    /// `cost` and `activity` still show a session after its harness deleted
+    /// the records. `history`, `cost` and `activity` read it, marking such
+    /// rows `sourceGone: true`; they never write it.
+    Index {
+        #[command(subcommand)]
+        command: IndexCommand,
+    },
 }
 
 /// Run the CLI and return the exit code.
@@ -413,6 +429,7 @@ pub fn run(cli: Cli) {
             session_prefix.as_deref(),
             cli.pretty,
         ),
+        Commands::Index { command } => cmd_index(command, cli.pretty),
     };
 
     if let Err(e) = result {

@@ -460,6 +460,7 @@ dependencies = [
  "futures-util",
  "mime_guess",
  "notify-rust",
+ "rusqlite",
  "serde",
  "serde_json",
  "tauri",

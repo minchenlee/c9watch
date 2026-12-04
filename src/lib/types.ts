@@ -246,6 +246,11 @@ export interface HistoryEntry {
   aiTitle?: string | null;
   provider?: SessionProvider;
   surface?: SessionSurface;
+  /**
+   * From the local index: the session's records were deleted. `display` is
+   * empty and no title is kept. Absent when false.
+   */
+  sourceGone?: boolean;
 }
 
 /**
@@ -275,6 +280,8 @@ export interface SessionCostRecord {
   provider?: SessionProvider;
   surface?: SessionSurface;
   agentKind?: AgentKind;
+  /** From the local index: the session's records were deleted. Absent when false. */
+  sourceGone?: boolean;
 }
 
 /**
@@ -398,6 +405,11 @@ export interface SessionActivity {
   summary: ActivitySummary;
   /** In time order; `seq` counts from 0. */
   events: ActivityEvent[];
+  /**
+   * The session's records were deleted and this is the summary the local
+   * index kept: `events` is empty. Absent when false.
+   */
+  sourceGone?: boolean;
 }
 
 /** Totals over the events. Holds no command text and no descriptions. */
@@ -455,6 +467,12 @@ export interface ActivityCost {
   outputTokens: number;
   reasoningOutputTokens: number;
   totalTokens: number;
+  /**
+   * Only on a Claude Code summary the local index kept from a build that
+   * did not record cache writes: `cacheWriteTokens` is 0 because it was not
+   * recorded, not because there were none.
+   */
+  cacheWriteTokensUnknown?: boolean;
 }
 
 export type ActivityStatus = 'ok' | 'error' | 'pending';
