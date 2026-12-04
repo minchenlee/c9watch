@@ -168,6 +168,7 @@ impl CliSessionSource {
             cursor_summary: None,
             pi_summary: None,
             opencode_summary: None,
+            payload: None,
             process_start_secs,
             teammate: None,
             transcript_file: None,

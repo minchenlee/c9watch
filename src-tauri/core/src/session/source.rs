@@ -333,6 +333,12 @@ pub struct DetectedSession {
     pub pi_summary: Option<PiTranscriptSummary>,
     #[serde(skip)]
     pub opencode_summary: Option<super::opencode::OpenCodeSummary>,
+    /// What the provider's detection keeps for its own adapter's card, of
+    /// a type only that adapter knows (`ProviderPayload::get`). A new
+    /// provider puts its detection summary here instead of adding a
+    /// `<provider>_summary` field. Never in the JSON.
+    #[serde(skip)]
+    pub payload: Option<ProviderPayload>,
     /// Start time (seconds since the epoch) of `pid` when it was detected.
     /// Stop re-reads it before signalling, so a pid the OS has since handed
     /// to another process is never killed. `None` when the backend has no
@@ -351,6 +357,29 @@ pub struct DetectedSession {
 
 fn default_true() -> bool {
     true
+}
+
+/// A provider's own detection data on a [`DetectedSession`], opaque to the
+/// rest of the code. The adapter that put it there reads it back with
+/// [`ProviderPayload::get`], naming its own type.
+#[derive(Clone)]
+pub struct ProviderPayload(std::sync::Arc<dyn std::any::Any + Send + Sync>);
+
+impl ProviderPayload {
+    pub fn new<T: std::any::Any + Send + Sync>(value: T) -> Self {
+        Self(std::sync::Arc::new(value))
+    }
+
+    /// The payload as a `T`, if it is one.
+    pub fn get<T: std::any::Any>(&self) -> Option<&T> {
+        self.0.downcast_ref::<T>()
+    }
+}
+
+impl std::fmt::Debug for ProviderPayload {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ProviderPayload(..)")
+    }
 }
 
 impl DetectedSession {
@@ -400,6 +429,7 @@ impl DetectedSession {
             cursor_summary: None,
             pi_summary: None,
             opencode_summary: None,
+            payload: None,
             process_start_secs: None,
             teammate: None,
             transcript_file: None,
@@ -686,6 +716,7 @@ mod tests {
         );
         assert!(d.codex_summary.is_none() && d.cursor_summary.is_none());
         assert!(d.pi_summary.is_none() && d.opencode_summary.is_none());
+        assert!(d.payload.is_none());
         assert_eq!(d.process_start_secs, None);
     }
 
