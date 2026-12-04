@@ -281,7 +281,7 @@ impl LocalIndex {
             .writer()?
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let stored = select_cost_days(&tx, identity)?;
-        if stored == merged {
+        if same_days(&stored, &merged) {
             return Ok(false);
         }
         let provider = identity.provider.as_key();
@@ -955,6 +955,23 @@ fn merge_days(days: &[CostDayInput]) -> Vec<CostDayInput> {
         }
     }
     merged.into_values().collect()
+}
+
+/// Whether two day lists are the same, with costs equal to within a
+/// billionth (relative). The Claude Code cost cache stores costs as JSON
+/// and serde_json's default float parsing does not round-trip exactly: the
+/// same day reads back a few ULPs off once it comes from the cache, which
+/// must not count as a change.
+fn same_days(left: &[CostDayInput], right: &[CostDayInput]) -> bool {
+    left.len() == right.len()
+        && left.iter().zip(right).all(|(a, b)| {
+            let scale = a.cost.abs().max(b.cost.abs()).max(1.0);
+            (a.cost - b.cost).abs() <= scale * 1e-9
+                && CostDayInput {
+                    cost: b.cost,
+                    ..a.clone()
+                } == *b
+        })
 }
 
 fn to_sql_int(value: u64) -> i64 {

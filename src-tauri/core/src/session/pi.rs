@@ -980,6 +980,20 @@ pub(crate) fn pi_history_entries(home: &Path) -> Vec<crate::session::history::Hi
     entries
 }
 
+/// Every transcript under `~/.pi/agent/sessions` with the session id its
+/// file name carries, as [`pi_history_entries`] and [`pi_cost_records`] key
+/// them, sorted by path. Names only; for the local index, which records
+/// where a session's source lives.
+pub(crate) fn pi_transcript_paths(home: &Path) -> Vec<(String, PathBuf)> {
+    let mut paths: Vec<(String, PathBuf)> = pi_transcripts(&pi_sessions_root(home))
+        .into_iter()
+        .flatten()
+        .filter_map(|(_, path)| Some((pi_session_id_from_filename(&path)?, path)))
+        .collect();
+    paths.sort_by(|left, right| left.1.cmp(&right.1));
+    paths
+}
+
 /// Read only the header and first user prompt for a history row. The regular
 /// summary intentionally parses the complete transcript for live monitoring,
 /// but History does not need its message counts, tool state, or usage ledger.
