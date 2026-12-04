@@ -37,7 +37,7 @@ Once installed, Claude Code can:
 - **Self-identify** — "what's my session ID?" (via `c9watch self`)
 - **Coordinate work** — "stop that other session", "what tasks is session X working on?"
 
-The skill triggers automatically when you ask about other Claude Code sessions, costs, or past work. You can also invoke it explicitly with `/c9watch-cli`.
+The skill triggers automatically when you ask about other agent sessions (Claude Code, Codex, Cursor Agent, Pi, and OpenCode as a preview), costs, or past work. You can also invoke it explicitly with `/c9watch-cli`.
 
 ## Prerequisites
 
