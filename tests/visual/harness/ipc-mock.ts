@@ -9,6 +9,7 @@
 import { mockIPC, mockWindows } from '@tauri-apps/api/mocks';
 import * as fx from '../classic/fixtures';
 import { activity, activityConversations, activitySubagents, largeActivity } from '../classic/fixtures/activity';
+import { harnessDoctor, harnessDoctorAttention, uncertainReason } from '../classic/fixtures/harness';
 import { goneActivity, goneSessionId, historyWithGoneRow, localIndexStatus, retentionChange, retentionPreview } from '../classic/fixtures/local-index';
 
 export interface VisualOptions {
@@ -31,6 +32,9 @@ export interface VisualOptions {
 	retentionRace?: boolean;
 	/** When set, `stop_session` rejects with this message. */
 	stopError?: string | null;
+	/** `attention`: two unverified harnesses, and one Claude Code session
+	 * whose status c9watch cannot tell (roadmap M2). */
+	harness?: 'attention';
 }
 
 declare global {
@@ -50,6 +54,11 @@ const live = options.sessions === 'empty' ? [] : fx.sessions.map((session) =>
 		model: 'gpt-6.1-sol',
 		reasoningEffort: 'high',
 		turnStartedAtMs: fx.FIXED_NOW - 75_000
+	} : options.harness === 'attention' && session.id === fx.longSessionId ? {
+		...session,
+		status: 'Connecting' as typeof session.status,
+		statusCertainty: 'uncertain' as const,
+		statusCertaintyReason: uncertainReason
 	} : session
 );
 const unhandled: string[] = [];
@@ -79,6 +88,8 @@ function handle(cmd: string, args: Args): unknown {
 			return live;
 		case 'get_detection_diagnostics':
 			return fx.diagnostics;
+		case 'get_harness_doctor':
+			return options.harness === 'attention' ? harnessDoctorAttention : harnessDoctor;
 		case 'get_conversation': {
 			const id = String(args?.sessionId);
 			if (options.activity && activityConversations[id]) return activityConversations[id];

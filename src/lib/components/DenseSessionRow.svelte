@@ -7,6 +7,7 @@
 	import { awayActivity } from '$lib/stores/away';
 	import { awayActivityLabel, awayActivityShortLabel } from '$lib/session-utils';
 	import { getSessionStatusShortLabel } from '$lib/status-utils';
+	import { isStatusUncertain, uncertainStatusTitle } from '$lib/harness-utils';
 	import SessionModelLabel from './SessionModelLabel.svelte';
 	import WorkingDuration from './WorkingDuration.svelte';
 	import { monitorCardPreferences } from '$lib/stores/monitor-card-preferences';
@@ -39,8 +40,10 @@
 		: session.status === SessionStatus.Connecting ? 'connecting'
 		: 'working'
 	);
+	// A status c9watch cannot tell shows as UNKNOWN (roadmap M2).
+	let uncertain = $derived(isStatusUncertain(session));
 	let statusWord = $derived(
-		getSessionStatusShortLabel(session.status, session.waitingFor, session.pendingToolName)
+		uncertain ? 'UNKNOWN' : getSessionStatusShortLabel(session.status, session.waitingFor, session.pendingToolName)
 	);
 	let title = $derived(
 		session.customTitle
@@ -126,7 +129,7 @@
 
 	<div class="body">
 		<div class="line">
-			<span class="chip">{statusWord}</span>
+			<span class="chip" title={uncertain ? uncertainStatusTitle(session) : undefined}>{statusWord}</span>
 			<span class="title" title={`${title}\n${session.id}`}>{title}</span>
 			{#if $monitorCardPreferences.gitBranch && session.gitBranch}
 				<span class="branch" title={`Branch: ${session.gitBranch}`}>{session.gitBranch}</span>

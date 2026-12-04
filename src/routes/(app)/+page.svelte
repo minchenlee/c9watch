@@ -38,9 +38,11 @@
 	import FdaBanner from '$lib/components/FdaBanner.svelte';
 	import HiddenSessionsNotice from '$lib/components/HiddenSessionsNotice.svelte';
 	import StaleSessionsNotice from '$lib/components/StaleSessionsNotice.svelte';
+	import HarnessNotice from '$lib/components/HarnessNotice.svelte';
+	import { harnessDoctor, loadHarnessDoctor } from '$lib/stores/harness';
 	import UpdateBanner from '$lib/components/UpdateBanner.svelte';
 	import DebugConsole from '$lib/components/DebugConsole.svelte';
-	import type { HiddenClaudeSession, SessionProvider } from '$lib/types';
+	import type { HiddenClaudeSession, SessionProvider, UnreadableSource } from '$lib/types';
 	import ProviderFilter from '$lib/components/ProviderFilter.svelte';
 	import { providerFilter } from '$lib/stores/provider-filter';
 	import { matchesProvider, providerFilterLabel, providerSessionKey, providerOf, sessionKeyOf } from '$lib/provider';
@@ -97,6 +99,7 @@
 	let hiddenClaudeSessions = $state<HiddenClaudeSession[]>([]);
 	let sessionsStale = $state(false);
 	let staleProviders = $state<SessionProvider[]>([]);
+	let unreadableSources = $state<UnreadableSource[]>([]);
 	let showDebugConsole = $state(false);
 	let showRenameHint = $state(false);
 
@@ -131,6 +134,7 @@
 
 		refreshCostData();
 		refreshSessionHistory();
+		loadHarnessDoctor();
 
 		if (!isTauri()) return;
 
@@ -169,6 +173,7 @@
 						hiddenClaudeSessions = diag.hiddenClaudeSessions ?? [];
 						sessionsStale = diag.sessionsStale ?? false;
 						staleProviders = diag.staleProviders ?? [];
+						unreadableSources = diag.unreadableSources ?? [];
 					}
 				})
 			)
@@ -193,14 +198,15 @@
 		if (!browser) return;
 		void demoActive;
 		const request = ++diagnosticsRequest;
-		const apply = (hidden: HiddenClaudeSession[], stale: boolean, providers: SessionProvider[]) => {
+		const apply = (hidden: HiddenClaudeSession[], stale: boolean, providers: SessionProvider[], unreadable: UnreadableSource[] = []) => {
 			if (request !== diagnosticsRequest) return;
 			hiddenClaudeSessions = hidden;
 			sessionsStale = stale;
 			staleProviders = providers;
+			unreadableSources = unreadable;
 		};
 		getDetectionDiagnostics()
-			.then((d) => apply(d?.hiddenClaudeSessions ?? [], d?.sessionsStale ?? false, d?.staleProviders ?? []))
+			.then((d) => apply(d?.hiddenClaudeSessions ?? [], d?.sessionsStale ?? false, d?.staleProviders ?? [], d?.unreadableSources ?? []))
 			.catch(() => apply([], false, []));
 	});
 
@@ -767,6 +773,7 @@
 					</div>
 				{/if}
 				<StaleSessionsNotice stale={sessionsStale} {staleProviders} />
+				<HarnessNotice report={demoActive ? null : $harnessDoctor} unreadable={unreadableSources} />
 				<HiddenSessionsNotice hidden={hiddenClaudeSessions} />
 			</section>
 

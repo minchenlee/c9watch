@@ -8,6 +8,7 @@ export const tauriTransport: Transport = {
         switch (method) {
             case 'session.views': return { sessions: await invoke('get_sessions') };
             case 'diag.detection': return invoke('get_detection_diagnostics');
+            case 'diag.harness': return invoke('get_harness_doctor');
             case 'conversation.get': {
                 const onProgress = options?.onProgress;
                 const unlisten = onProgress && await listen<any>('conversation-progress', e => {

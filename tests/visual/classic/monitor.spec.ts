@@ -206,3 +206,27 @@ test.describe('expanded card overlay', () => {
 		await expectNoUnhandledCommands(page);
 	});
 });
+
+test.describe('harness health', () => {
+	// Roadmap M2: one hint line for unverified harnesses, and a status
+	// c9watch cannot tell is shown as Unknown with its reason.
+	test('harness hint and an uncertain status', async ({ page }, testInfo) => {
+		await openClassic(page, { harness: 'attention' });
+		const notice = page.locator('.harness-notice');
+		await expect(notice).toHaveCount(1);
+		await expect(notice).toHaveText(
+			'c9watch is not verified with Codex 0.172.0, Cursor: a status may be wrong. See Settings › About & updates.'
+		);
+		const status = card(page, 'Dashboard table perf').locator('.status-label');
+		await expect(status).toHaveText('Unknown');
+		await expect(status).toHaveAttribute('title', 'Status not understood: the stop reason "new_stop_reason"');
+		await snapOrSkipWithoutBaseline(page, testInfo, 'monitor-harness-attention');
+	});
+
+	test('no harness hint when every harness is verified', async ({ page }) => {
+		await openClassic(page);
+		await settle(page);
+		await expect(page.locator('.harness-notice')).toHaveCount(0);
+		await expectNoUnhandledCommands(page);
+	});
+});

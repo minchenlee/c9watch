@@ -97,6 +97,12 @@ export interface Session {
   /** Health of the source observation; omitted by older backends. */
   sourceHealth?: SessionSourceHealth;
 
+  /** Set when c9watch cannot tell the status: `status` is then Connecting
+   * and means "not understood" (roadmap M2). Omitted when certain. */
+  statusCertainty?: 'uncertain';
+  /** Why the status is uncertain. */
+  statusCertaintyReason?: string;
+
   /** Content of the latest message */
   latestMessage: string;
 
@@ -374,6 +380,41 @@ export interface DetectionDiagnostics {
   sessionsStale?: boolean;
   /** Providers whose detection keeps failing while others answer: their cards are the last good ones. */
   staleProviders?: SessionProvider[];
+  /** Providers whose records could not be read in the last poll. */
+  unreadableSources?: UnreadableSource[];
+}
+
+export interface UnreadableSource {
+  provider: SessionProvider;
+  reason: string;
+}
+
+/** `c9watch doctor` (roadmap M2). */
+export type HarnessState = 'verified' | 'unverified' | 'unreadable' | 'notInstalled';
+
+export interface HarnessHealth {
+  provider: SessionProvider;
+  label: string;
+  support: 'supported' | 'preview';
+  state: HarnessState;
+  installedVersion: string | null;
+  installedVersionSource: 'binary' | 'server' | 'record' | null;
+  /** Empty when no version is verified yet. */
+  verifiedVersion: string;
+  verifiedLine: 'exact' | 'minor' | 'major';
+  dataRoot: string;
+  dataRootState: 'missing' | 'readable' | 'unreadable';
+  filesScanned: number;
+  recordsScanned: number;
+  unknownRecordTypes: Record<string, number>;
+  unreadableRecords: number;
+  uncertainSessions: number;
+  reasons: { code: string; message: string }[];
+}
+
+export interface HarnessDoctorReport {
+  schema: number;
+  providers: HarnessHealth[];
 }
 
 export type TaskStatus = 'pending' | 'in_progress' | 'completed';

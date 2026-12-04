@@ -146,6 +146,16 @@ fn get_detection_diagnostics(
     latest.0.lock().map(|d| d.clone()).unwrap_or_default()
 }
 
+/// `c9watch doctor` for Settings › About and the Monitor hint (roadmap M2).
+/// Runs each harness's `--version` probe, so it stays off the async runtime.
+#[cfg(all(not(mobile), feature = "gui"))]
+#[tauri::command]
+async fn get_harness_doctor() -> Result<c9watch_core::harness::doctor::DoctorReport, String> {
+    tauri::async_runtime::spawn_blocking(c9watch_core::harness::doctor::doctor)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 #[cfg(all(not(mobile), feature = "gui"))]
 #[tauri::command]
 async fn get_conversation(
@@ -962,6 +972,7 @@ pub fn run() {
             notifications::test_native_notification,
             get_sessions,
             get_detection_diagnostics,
+            get_harness_doctor,
             get_subscription_usage,
             get_conversation,
             get_away_activity,

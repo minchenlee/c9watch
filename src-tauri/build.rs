@@ -22,6 +22,7 @@ fn main() {
         tauri_build::AppManifest::new().commands(&[
             "get_sessions",
             "get_detection_diagnostics",
+            "get_harness_doctor",
             "get_subscription_usage",
             "get_conversation",
             "get_away_activity",

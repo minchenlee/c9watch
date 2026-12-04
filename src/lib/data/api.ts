@@ -1,4 +1,4 @@
-import type { Session, Conversation, AwayActivity, SessionActivity, AwayRequest, HistoryEntry, DeepSearchHit, CostData, ProjectMemory, SessionProvider, DetectionDiagnostics } from '../types';
+import type { Session, Conversation, AwayActivity, SessionActivity, AwayRequest, HistoryEntry, DeepSearchHit, CostData, ProjectMemory, SessionProvider, DetectionDiagnostics, HarnessDoctorReport } from '../types';
 import { request, transport } from './client';
 import { CapabilityDisabledError } from '../ws';
 import { sessionKeyOf } from '../provider';
@@ -17,6 +17,11 @@ export async function getSessions(): Promise<Session[]> {
 }
 export async function getDetectionDiagnostics(): Promise<DetectionDiagnostics | null> {
     return request('diag.detection');
+}
+/** `c9watch doctor` of the desktop, or `null` where this data source has
+ * none (remote clients, demo). */
+export async function getHarnessDoctor(): Promise<HarnessDoctorReport | null> {
+    return (await request('diag.harness')) ?? null;
 }
 export interface ConversationProgress { sessionId: string; provider?: SessionProvider; bytesRead: number; bytesTotal: number }
 const progressListeners = new Set<(p: ConversationProgress) => void>();
