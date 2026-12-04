@@ -534,7 +534,7 @@ Dated 2026-12-04. CLI contract v1. The inventory and the rules are in
 - **Forms:** a PID (as before), or an exact key `claudeCode:<session-id>`
   (`provider` as `--provider` takes it). No prefix: stopping is not undoable.
 - **A key of another provider is refused before detection runs**
-  (`only Claude Code sessions can be stopped; '<key>' is a <Provider> session`).
+  (`only a Claude Code session can be stopped; '<key>' is a <Provider> session`).
   A key with an unknown provider is the `--provider` error; `claudeCode:` with
   no id is an error.
 - **The key form uses `actions::stop_session_by_key`** (the one the app

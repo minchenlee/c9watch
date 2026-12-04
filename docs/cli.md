@@ -636,7 +636,7 @@ c9watch stop claudeCode:<session-id>     # session key from `list` / `watch`
 `sessionKey` is printed only for the key form. The key must be a whole Claude
 Code key (no prefix). A key of another provider is refused without reading any
 process:
-`only Claude Code sessions can be stopped; 'codex:<id>' is a Codex session`.
+`only a Claude Code session can be stopped; 'codex:<id>' is a Codex session`.
 In both forms c9watch sends SIGTERM only to a session its own detection reports
 as a stoppable Claude Code session (`canStop` in `list`), and only while the
 process has the start time detection saw: a PID that now belongs to another
