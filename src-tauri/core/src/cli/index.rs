@@ -7,7 +7,7 @@
 
 use super::print_json;
 use crate::session::local_index::import::{run_import, ImportOptions};
-use crate::session::local_index::{default_index_path, IndexError, LocalIndex};
+use crate::session::local_index::{default_index_path, IndexError, LocalIndex, SCHEMA_VERSION};
 use clap::Subcommand;
 use std::path::Path;
 
@@ -85,7 +85,10 @@ fn index_status(index_path: &Path) -> Result<serde_json::Value, String> {
         }
         Err(error) => return Err(index_error(error)),
     };
-    let stats = index.stats().map_err(index_error)?;
+    let mut stats = index.stats().map_err(index_error)?;
+    // This handle is read only by choice; report whether the file is
+    // (written by a newer build), as a writer would see it.
+    stats.read_only = index.schema_version() > SCHEMA_VERSION;
     let mut value = serde_json::to_value(stats).map_err(|e| e.to_string())?;
     if let Some(object) = value.as_object_mut() {
         object.insert("exists".to_string(), serde_json::json!(true));
@@ -168,6 +171,16 @@ mod tests {
         assert_eq!(value["exists"], true);
         assert_eq!(value["sessions"], 1);
         assert_eq!(value["goneSessions"], 0);
+        assert_eq!(value["readOnly"], false);
+
+        // A file from a newer build is read only for this one.
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .pragma_update(None, "user_version", SCHEMA_VERSION + 1)
+            .unwrap();
+        let value = index_status(&path).unwrap();
+        assert_eq!(value["readOnly"], true);
+        assert_eq!(value["sessions"], 1);
     }
 
     #[test]

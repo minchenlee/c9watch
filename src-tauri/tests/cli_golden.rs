@@ -533,6 +533,7 @@ fn index_status_and_clear_without_yes_create_nothing() {
     assert_eq!(status["exists"], true);
     assert_eq!(status["sessions"], 2);
     assert_eq!(status["goneSessions"], 2);
+    assert_eq!(status["readOnly"], false);
 
     let out = h.run(&["index", "clear", "--yes"]);
     assert_eq!(out.status.code(), Some(0));
