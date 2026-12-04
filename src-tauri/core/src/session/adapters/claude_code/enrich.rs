@@ -159,11 +159,9 @@ pub(crate) fn enrich_claude_transcript(
         let pinned = match &detected.transcript_file {
             Some(file) => {
                 let path = detected.project_path.join(format!("{}.jsonl", session_id));
-                let Some(pinned) = detected.project_path.parent().and_then(|projects| {
+                let pinned = detected.project_path.parent().and_then(|projects| {
                     crate::session::teammates::still_names(&path, projects, file)
-                }) else {
-                    return None;
-                };
+                })?;
                 Some(Pinned(pinned))
             }
             None => None,
