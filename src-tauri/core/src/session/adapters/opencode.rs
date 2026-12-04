@@ -2,9 +2,10 @@
 //! OpenCode 1 server. M8 replaces this with a reader of the local database.
 
 use super::claude_code::enrich::enrich_claude_transcript;
-use super::{Capabilities, DataSource, ProviderAdapter};
+use super::{Capabilities, DataSource, Detection, ProviderAdapter};
 use crate::session::conversation::Conversation;
 use crate::session::enrichment::{base_session, with_certainty, EnrichContext, Session};
+use crate::session::owners::ProviderSourceOwners;
 use crate::session::source::SessionProvider;
 use crate::session::source::{health_from_last_timestamp, DetectedSession, SessionIdentity};
 use std::path::Path;
@@ -24,6 +25,20 @@ impl ProviderAdapter for OpencodeAdapter {
             subagents: true,
             ..Capabilities::NONE
         }
+    }
+
+    fn detect_checked(&self, _owners: &ProviderSourceOwners) -> Result<Detection, String> {
+        crate::session::opencode::detect_once().map(Detection::sessions_only)
+    }
+
+    /// OpenCode always answers the poll; a failed read is
+    /// [`ProviderAdapter::polled_error`].
+    fn detect_polled(&self, owners: &ProviderSourceOwners) -> Option<Detection> {
+        Some(Detection::sessions_only(owners.detect_opencode()))
+    }
+
+    fn polled_error(&self) -> Option<String> {
+        crate::session::opencode::cached_error()
     }
 
     fn enrich(

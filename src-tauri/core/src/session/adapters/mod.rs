@@ -23,8 +23,11 @@
 use crate::harness::HarnessEntry;
 use crate::session::activity::RawActivity;
 use crate::session::conversation::Conversation;
-use crate::session::enrichment::{EnrichContext, Session};
-use crate::session::source::{DetectedSession, SessionIdentity, SessionProvider};
+use crate::session::enrichment::{DetectResult, EnrichContext, Session};
+use crate::session::owners::ProviderSourceOwners;
+use crate::session::source::{
+    DetectedSession, DetectionDiagnostics, SessionIdentity, SessionProvider,
+};
 use serde::Serialize;
 use std::path::Path;
 
@@ -33,6 +36,8 @@ mod card_tests;
 pub(crate) mod claude_code;
 pub(crate) mod codex;
 mod cursor;
+#[cfg(test)]
+mod detection_tests;
 mod opencode;
 mod pi;
 #[cfg(any(test, feature = "test-support"))]
@@ -116,6 +121,36 @@ impl Capabilities {
     };
 }
 
+/// What one detection pass of a provider found.
+#[derive(Debug, Default)]
+pub struct Detection {
+    pub sessions: Vec<DetectedSession>,
+    /// The detector's diagnostics, when it reports any (OpenCode's does
+    /// not). When the primary provider fails, the sessions of detectors
+    /// without diagnostics come first and the diagnostics of the others are
+    /// the list's (`state::merge_detections`).
+    pub diagnostics: Option<DetectionDiagnostics>,
+}
+
+impl From<DetectResult> for Detection {
+    fn from((sessions, diagnostics): DetectResult) -> Self {
+        Self {
+            sessions,
+            diagnostics: Some(diagnostics),
+        }
+    }
+}
+
+impl Detection {
+    /// Sessions from a detector that reports no diagnostics.
+    pub fn sessions_only(sessions: Vec<DetectedSession>) -> Self {
+        Self {
+            sessions,
+            diagnostics: None,
+        }
+    }
+}
+
 /// The contract between c9watch and one provider. Only `provider` and
 /// `capabilities` are required; every other method has a default that
 /// matches a capability left off.
@@ -129,6 +164,31 @@ pub trait ProviderAdapter: Sync {
     /// The provider's entry in `harness/registry.json`.
     fn harness(&self) -> &'static HarnessEntry {
         crate::harness::entry(self.provider())
+    }
+
+    /// One detection pass for a command (CLI, web): the shared source in
+    /// `owners`, or the provider's own reader. An `Err` is a source that
+    /// could not be read, with the reason (roadmap M2 case (c)). Needs
+    /// [`Capabilities::detection`]; the default finds nothing.
+    fn detect_checked(&self, owners: &ProviderSourceOwners) -> Result<Detection, String> {
+        let _ = owners;
+        Ok(Detection::default())
+    }
+
+    /// One detection pass of the app's poll, through the shared source in
+    /// `owners`. `None` is a provider that did not answer: a source that is
+    /// missing, could not start or failed. The primary provider is not
+    /// asked: its detection is the poll's swappable backend
+    /// (`state::DetectorState`). The default finds nothing.
+    fn detect_polled(&self, owners: &ProviderSourceOwners) -> Option<Detection> {
+        let _ = owners;
+        Some(Detection::default())
+    }
+
+    /// Why the last [`ProviderAdapter::detect_polled`] could not read the
+    /// source, for a provider that always answers. The default is none.
+    fn polled_error(&self) -> Option<String> {
+        None
     }
 
     /// The card of one detected session: status, prompt, counts, previews,

@@ -2,13 +2,14 @@
 //! replaced by Grok Build (owner, 2026-12-04).
 
 use super::claude_code::enrich::enrich_claude_transcript;
-use super::{Capabilities, DataSource, ProviderAdapter};
+use super::{Capabilities, DataSource, Detection, ProviderAdapter};
 use crate::session::conversation::{Conversation, ConversationMessage};
 use crate::session::cursor::CursorLifecycle;
 use crate::session::enrichment::{
     assistant_preview_since_last_user, base_session, modified_or_started, nickname_or_project,
     transcript_status, truncate_string, with_certainty, EnrichContext, Session,
 };
+use crate::session::owners::ProviderSourceOwners;
 use crate::session::source::SessionProvider;
 use crate::session::source::{health_from_last_timestamp, DetectedSession, SessionIdentity};
 use std::path::Path;
@@ -30,6 +31,14 @@ impl ProviderAdapter for CursorAdapter {
             record_times: true,
             ..Capabilities::NONE
         }
+    }
+
+    fn detect_checked(&self, owners: &ProviderSourceOwners) -> Result<Detection, String> {
+        owners.detect_cursor_checked().map(Detection::from)
+    }
+
+    fn detect_polled(&self, owners: &ProviderSourceOwners) -> Option<Detection> {
+        owners.detect_cursor().map(Detection::from)
     }
 
     fn enrich(

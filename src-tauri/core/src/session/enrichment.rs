@@ -1,3 +1,4 @@
+use crate::session::adapters::{self, Detection};
 use crate::session::owners::global_provider_source_owners;
 use crate::session::source::{
     AgentKind, DetectedSession, DetectionDiagnostics, ProviderFilter, SessionIdentity, SessionKind,
@@ -147,43 +148,26 @@ pub fn detect_and_enrich_sessions_for(
 
 pub(crate) type DetectResult = (Vec<DetectedSession>, DetectionDiagnostics);
 
-/// One detection step per provider, so a test can see which ones run.
+/// The detection step of each provider, so a test can see which ones run.
 /// An `Err` is a source that could not be read (roadmap M2 case (c)).
 pub(crate) trait ProviderDetectors {
-    fn claude(&mut self) -> Result<DetectResult, String>;
-    fn codex(&mut self) -> Result<DetectResult, String>;
-    fn cursor(&mut self) -> Result<DetectResult, String>;
-    fn pi(&mut self) -> Result<DetectResult, String>;
-    fn opencode(&mut self) -> Result<Vec<DetectedSession>, String>;
+    fn detect(&mut self, provider: SessionProvider) -> Result<Detection, String>;
 }
 
-/// The real detectors. Each one starts its own source, so a provider whose
-/// step is not called is never read.
+/// The real detectors: each provider's adapter. Each one starts its own
+/// source, so a provider whose step is not called is never read.
 struct LiveDetectors;
 
 impl ProviderDetectors for LiveDetectors {
-    fn claude(&mut self) -> Result<DetectResult, String> {
-        crate::session::create_session_source()
-            .detect()
-            .map_err(|error| error.to_string())
-    }
-    fn codex(&mut self) -> Result<DetectResult, String> {
-        global_provider_source_owners().detect_codex_checked()
-    }
-    fn cursor(&mut self) -> Result<DetectResult, String> {
-        global_provider_source_owners().detect_cursor_checked()
-    }
-    fn pi(&mut self) -> Result<DetectResult, String> {
-        global_provider_source_owners().detect_pi_checked()
-    }
-    fn opencode(&mut self) -> Result<Vec<DetectedSession>, String> {
-        super::opencode::detect_once()
+    fn detect(&mut self, provider: SessionProvider) -> Result<Detection, String> {
+        adapters::adapter(provider).detect_checked(&global_provider_source_owners())
     }
 }
 
-/// Run the detectors that `filter` includes, in the usual order, and merge
-/// them. A left-out Claude Code counts as an empty success, so the other
-/// providers keep their usual place and no Claude error is reported.
+/// Run the detectors that `filter` includes, in display order, and merge
+/// them. A left-out primary provider (Claude Code) counts as an empty
+/// success, so the other providers keep their usual place and no error of
+/// it is reported.
 pub(crate) fn detect_providers(
     filter: ProviderFilter,
     detectors: &mut impl ProviderDetectors,
@@ -197,60 +181,33 @@ pub(crate) fn detect_providers_in(
     detectors: &mut impl ProviderDetectors,
     home: Option<&Path>,
 ) -> Result<DetectResult, String> {
+    let registry = adapters::registry();
+    let primary = registry.primary().provider();
     let mut failures = Vec::new();
-    let claude_result = if filter.includes(SessionProvider::ClaudeCode) {
-        detectors.claude()
-    } else {
-        Ok((Vec::new(), DetectionDiagnostics::default()))
-    };
-    if let Err(error) = &claude_result {
-        failures.push(crate::harness::detection_failure(
-            SessionProvider::ClaudeCode,
-            error,
-        ));
-    }
-    let mut answered = |provider, result: Result<DetectResult, String>| match result {
-        Ok(result) => Some(result),
-        Err(error) => {
-            failures.push(crate::harness::detection_failure(provider, &error));
-            None
+    let mut primary_result = Ok((Vec::new(), DetectionDiagnostics::default()));
+    let mut others = Vec::new();
+    for provider in registry.providers_with(|c| c.detection) {
+        if !filter.includes(provider) {
+            continue;
         }
-    };
-    let codex_result = filter
-        .includes(SessionProvider::Codex)
-        .then(|| answered(SessionProvider::Codex, detectors.codex()))
-        .flatten();
-    let cursor_result = filter
-        .includes(SessionProvider::Cursor)
-        .then(|| answered(SessionProvider::Cursor, detectors.cursor()))
-        .flatten();
-    let pi_result = filter
-        .includes(SessionProvider::Pi)
-        .then(|| answered(SessionProvider::Pi, detectors.pi()))
-        .flatten();
-    let opencode_sessions = if filter.includes(SessionProvider::Opencode) {
-        detectors.opencode().unwrap_or_else(|error| {
-            failures.push(crate::harness::detection_failure(
-                SessionProvider::Opencode,
-                &error,
-            ));
-            Vec::new()
-        })
-    } else {
-        Vec::new()
-    };
-    // Claude Code failing with nothing else listed is not an error of the
-    // command: its source is named in `unreadableSources` and no session is
-    // shown with a status (roadmap M2, case c). The GUI's poll keeps its own
-    // error path (`DetectorState`), which drives the stale mark.
-    let (sessions, mut diagnostics) = crate::session::state::merge_provider_results(
-        claude_result,
-        codex_result,
-        cursor_result,
-        pi_result,
-        opencode_sessions,
-    )
-    .unwrap_or_default();
+        let result = detectors.detect(provider);
+        if let Err(error) = &result {
+            failures.push(crate::harness::detection_failure(provider, error));
+        }
+        if provider == primary {
+            primary_result =
+                result.map(|found| (found.sessions, found.diagnostics.unwrap_or_default()));
+        } else if let Ok(found) = result {
+            others.push(found);
+        }
+    }
+    // The primary provider failing with nothing else listed is not an
+    // error of the command: its source is named in `unreadableSources` and
+    // no session is shown with a status (roadmap M2, case c). The GUI's
+    // poll keeps its own error path (`DetectorState`), which drives the
+    // stale mark.
+    let (sessions, mut diagnostics) =
+        crate::session::state::merge_detections(primary_result, others).unwrap_or_default();
     diagnostics.unreadable_sources = crate::harness::unreadable_sources(filter, home, failures);
     Ok((sessions, diagnostics))
 }
@@ -268,7 +225,7 @@ pub fn enrich_detected_sessions(
         let Some(identity) = detected.identity() else {
             continue;
         };
-        let adapter = crate::session::adapters::adapter(detected.provider);
+        let adapter = adapters::adapter(detected.provider);
         if let Some(session) = adapter.enrich(detected, identity, &ctx) {
             sessions.push(session);
         }
@@ -590,163 +547,5 @@ mod tests {
     #[test]
     fn test_truncate_string_utf8_emoji() {
         assert_eq!(truncate_string("Hello 👋 World", 7), "Hello 👋...");
-    }
-}
-
-#[cfg(test)]
-mod provider_filter_tests {
-    use super::*;
-
-    /// Records which detectors ran; each returns one session of its provider.
-    #[derive(Default)]
-    struct Recording {
-        called: Vec<SessionProvider>,
-    }
-
-    fn one(provider: SessionProvider) -> Vec<DetectedSession> {
-        let mut session = DetectedSession::with_legacy_defaults(
-            1,
-            PathBuf::from("/tmp"),
-            PathBuf::from("/tmp/proj"),
-            Some(format!("{}-id", provider.as_key())),
-            "proj".to_string(),
-        );
-        session.provider = provider;
-        vec![session]
-    }
-
-    impl Recording {
-        fn run(&mut self, provider: SessionProvider) -> DetectResult {
-            self.called.push(provider);
-            (one(provider), DetectionDiagnostics::default())
-        }
-    }
-
-    impl ProviderDetectors for Recording {
-        fn claude(&mut self) -> Result<DetectResult, String> {
-            Ok(self.run(SessionProvider::ClaudeCode))
-        }
-        fn codex(&mut self) -> Result<DetectResult, String> {
-            Ok(self.run(SessionProvider::Codex))
-        }
-        fn cursor(&mut self) -> Result<DetectResult, String> {
-            Ok(self.run(SessionProvider::Cursor))
-        }
-        fn pi(&mut self) -> Result<DetectResult, String> {
-            Ok(self.run(SessionProvider::Pi))
-        }
-        fn opencode(&mut self) -> Result<Vec<DetectedSession>, String> {
-            Ok(self.run(SessionProvider::Opencode).0)
-        }
-    }
-
-    fn providers(sessions: &[DetectedSession]) -> Vec<SessionProvider> {
-        sessions.iter().map(|s| s.provider).collect()
-    }
-
-    #[test]
-    fn every_detector_runs_without_a_filter() {
-        let mut detectors = Recording::default();
-        let (sessions, _) = detect_providers(ProviderFilter::ALL, &mut detectors).unwrap();
-        assert_eq!(detectors.called, SessionProvider::ALL);
-        assert_eq!(providers(&sessions), SessionProvider::ALL);
-    }
-
-    #[test]
-    fn a_left_out_provider_is_never_detected() {
-        let mut detectors = Recording::default();
-        let filter = ProviderFilter::only([SessionProvider::Codex]);
-        let (sessions, _) = detect_providers(filter, &mut detectors).unwrap();
-        assert_eq!(detectors.called, [SessionProvider::Codex]);
-        assert_eq!(providers(&sessions), [SessionProvider::Codex]);
-    }
-
-    #[test]
-    fn several_providers_keep_the_usual_order() {
-        let mut detectors = Recording::default();
-        let filter = ProviderFilter::only([SessionProvider::Opencode, SessionProvider::ClaudeCode]);
-        let (sessions, _) = detect_providers(filter, &mut detectors).unwrap();
-        let expected = [SessionProvider::ClaudeCode, SessionProvider::Opencode];
-        assert_eq!(detectors.called, expected);
-        assert_eq!(providers(&sessions), expected);
-    }
-
-    /// Without Claude Code, no sessions is an empty result, not the error
-    /// a failed Claude detection gives.
-    #[test]
-    fn no_sessions_without_claude_is_not_an_error() {
-        struct Empty;
-        impl ProviderDetectors for Empty {
-            fn claude(&mut self) -> Result<DetectResult, String> {
-                panic!("claude detector called")
-            }
-            fn codex(&mut self) -> Result<DetectResult, String> {
-                Ok((Vec::new(), DetectionDiagnostics::default()))
-            }
-            fn cursor(&mut self) -> Result<DetectResult, String> {
-                panic!("cursor detector called")
-            }
-            fn pi(&mut self) -> Result<DetectResult, String> {
-                panic!("pi detector called")
-            }
-            fn opencode(&mut self) -> Result<Vec<DetectedSession>, String> {
-                panic!("opencode detector called")
-            }
-        }
-        let filter = ProviderFilter::only([SessionProvider::Codex]);
-        let (sessions, _) = detect_providers(filter, &mut Empty).unwrap();
-        assert!(sessions.is_empty());
-    }
-
-    /// Roadmap M2 case (c): a provider whose detection fails is named in
-    /// `unreadableSources`; the others still list their sessions.
-    #[test]
-    fn a_failed_provider_is_an_unreadable_source() {
-        struct Failing(Recording);
-        impl ProviderDetectors for Failing {
-            fn claude(&mut self) -> Result<DetectResult, String> {
-                self.0.claude()
-            }
-            fn codex(&mut self) -> Result<DetectResult, String> {
-                Err("Failed to read directory: permission denied".into())
-            }
-            fn cursor(&mut self) -> Result<DetectResult, String> {
-                self.0.cursor()
-            }
-            fn pi(&mut self) -> Result<DetectResult, String> {
-                self.0.pi()
-            }
-            fn opencode(&mut self) -> Result<Vec<DetectedSession>, String> {
-                Err(crate::session::opencode::MALFORMED_RESPONSE.into())
-            }
-        }
-        let (sessions, diagnostics) =
-            detect_providers(ProviderFilter::ALL, &mut Failing(Recording::default())).unwrap();
-        assert_eq!(
-            providers(&sessions),
-            [
-                SessionProvider::ClaudeCode,
-                SessionProvider::Cursor,
-                SessionProvider::Pi
-            ]
-        );
-        let unreadable: Vec<_> = diagnostics
-            .unreadable_sources
-            .iter()
-            .map(|u| u.provider)
-            .collect();
-        assert_eq!(
-            unreadable,
-            [SessionProvider::Codex, SessionProvider::Opencode]
-        );
-        assert_eq!(
-            diagnostics.unreadable_sources[0].reason,
-            "Codex could not be read."
-        );
-        assert!(diagnostics.unreadable_sources[1]
-            .reason
-            .contains("OpenCode 2"));
-        let json = serde_json::to_value(&diagnostics).unwrap();
-        assert_eq!(json["unreadableSources"][0]["provider"], "codex");
     }
 }

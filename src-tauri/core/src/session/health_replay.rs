@@ -15,12 +15,11 @@
 //! serializes), the notification gate (`notification_transitions`), and
 //! what `doctor` reports for the same home.
 
+use super::adapters::Detection;
 use super::enrichment::{
-    detect_providers_in, enrich_detected_sessions, DetectResult, ProviderDetectors, Session,
+    detect_providers_in, enrich_detected_sessions, ProviderDetectors, Session,
 };
-use super::source::{
-    DetectedSession, DetectionDiagnostics, ProviderFilter, SessionProvider, SessionSource,
-};
+use super::source::{DetectionDiagnostics, ProviderFilter, SessionProvider, SessionSource};
 use super::{SessionStatus, StatusCertainty};
 use crate::harness::doctor::{self, DoctorEnv, HarnessState};
 use std::collections::HashMap;
@@ -274,25 +273,17 @@ impl super::agent_liveness::OpenFileProbe for OpenRollouts {
 }
 
 impl ProviderDetectors for CodexAt {
-    fn claude(&mut self) -> Result<DetectResult, String> {
-        Ok(Default::default())
-    }
-    fn codex(&mut self) -> Result<DetectResult, String> {
+    fn detect(&mut self, provider: SessionProvider) -> Result<Detection, String> {
+        if provider != SessionProvider::Codex {
+            return Ok(Detection::default());
+        }
         super::codex::CodexSessionSource::at_root(super::codex_archive::default_sessions_root(
             &self.0,
         ))
         .with_process_probe(Box::new(OpenRollouts))
         .detect()
+        .map(Detection::from)
         .map_err(|e| e.to_string())
-    }
-    fn cursor(&mut self) -> Result<DetectResult, String> {
-        Ok(Default::default())
-    }
-    fn pi(&mut self) -> Result<DetectResult, String> {
-        Ok(Default::default())
-    }
-    fn opencode(&mut self) -> Result<Vec<DetectedSession>, String> {
-        Ok(Vec::new())
     }
 }
 
@@ -439,25 +430,16 @@ fn pi_bash_execution_and_entry_types_are_known() {
 struct ClaudeAt(PathBuf, String);
 
 impl ProviderDetectors for ClaudeAt {
-    fn claude(&mut self) -> Result<DetectResult, String> {
+    fn detect(&mut self, provider: SessionProvider) -> Result<Detection, String> {
+        if provider != SessionProvider::ClaudeCode {
+            return Ok(Detection::default());
+        }
         let start = chrono::Utc::now() - chrono::Duration::seconds(PROCESS_UPTIME_SECS);
         super::detector::test_support::try_detect_with_processes(
             &self.0.join(".claude"),
             &[(CLAUDE_PID, PathBuf::from(&self.1), start.timestamp() as u64)],
         )
-        .map(|sessions| (sessions, DetectionDiagnostics::default()))
-    }
-    fn codex(&mut self) -> Result<DetectResult, String> {
-        Ok(Default::default())
-    }
-    fn cursor(&mut self) -> Result<DetectResult, String> {
-        Ok(Default::default())
-    }
-    fn pi(&mut self) -> Result<DetectResult, String> {
-        Ok(Default::default())
-    }
-    fn opencode(&mut self) -> Result<Vec<DetectedSession>, String> {
-        Ok(Vec::new())
+        .map(|sessions| (sessions, DetectionDiagnostics::default()).into())
     }
 }
 

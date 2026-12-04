@@ -2,10 +2,11 @@
 //! `claude agents --json` (or the legacy process scan), hooks, stop and
 //! rename. The primary provider.
 
-use super::{Capabilities, DataSource, ProviderAdapter};
+use super::{Capabilities, DataSource, Detection, ProviderAdapter};
 use crate::session::activity::RawActivity;
 use crate::session::conversation::{Conversation, ConversationMessage};
 use crate::session::enrichment::{EnrichContext, Session};
+use crate::session::owners::ProviderSourceOwners;
 use crate::session::parser::parse_all_entries_with_progress;
 use crate::session::source::{DetectedSession, SessionIdentity, SessionProvider};
 use crate::session::{extract_messages, find_claude_session_file_under, MessageType};
@@ -41,6 +42,13 @@ impl ProviderAdapter for ClaudeCodeAdapter {
             c9watch_titles: true,
             primary: true,
         }
+    }
+
+    fn detect_checked(&self, _owners: &ProviderSourceOwners) -> Result<Detection, String> {
+        crate::session::create_session_source()
+            .detect()
+            .map(Detection::from)
+            .map_err(|error| error.to_string())
     }
 
     fn enrich(
