@@ -1,0 +1,229 @@
+# Local index
+
+The local index keeps a small record of your past sessions after the
+harness deletes their transcripts. Claude Code deletes transcripts after 30
+days by default; once a transcript is gone, History, Cost and the activity
+summary have nothing to read. The index is a SQLite file that c9watch fills
+from the harness folders while the transcripts still exist, so those three
+can still show the session afterwards.
+
+It keeps metadata, cost per day and the activity summary. It never keeps
+what was said or run in a session.
+
+## Where the file is
+
+`<data dir>/com.minchenlee.c9watch/local-index.sqlite3`, where `<data dir>`
+is the user data directory:
+
+| System | Path |
+|--------|------|
+| macOS | `~/Library/Application Support/com.minchenlee.c9watch/local-index.sqlite3` |
+| Linux | `$XDG_DATA_HOME/com.minchenlee.c9watch/local-index.sqlite3`, or `~/.local/share/com.minchenlee.c9watch/local-index.sqlite3` when `XDG_DATA_HOME` is not set |
+
+The folder is the desktop app's data folder (the Tauri bundle identifier).
+`c9watch index status` prints the path, and so does Settings › Integration ›
+History index in the app.
+
+Next to the database, SQLite keeps `local-index.sqlite3-wal` and
+`local-index.sqlite3-shm` (the index uses WAL mode). A writer removes them
+when it closes; a reader (`history`, `cost`, `activity`, `index status`)
+can leave an empty `-wal` and a `-shm` behind. They are part of the
+database: copy or delete the three together. When
+c9watch creates the folder it makes it readable by you only (mode 0700); it
+creates the database file with mode 0600, and SQLite gives the `-wal` and
+`-shm` files the same mode. A folder that already exists keeps its mode.
+
+## What is stored
+
+Three tables (schema version 1):
+
+**`sessions`**, one row per session:
+
+| Field | What it holds |
+|-------|---------------|
+| `provider`, `session_id` | The session's key (`claudeCode`, `codex`, `cursor`, `pi`) |
+| `project`, `project_name` | The working directory and its last path part |
+| `surface`, `agent_kind` | Where the session ran (for example `cli`) and whether it is a root session or a subagent |
+| `parent_session_id` | The parent thread of a Codex subagent |
+| `title`, `title_source` | A title you typed yourself, and nothing else (see below) |
+| `started_ms`, `last_activity_ms` | Earliest start and latest activity seen, in milliseconds |
+| `first_indexed_ms`, `updated_ms` | When the row was first written and last changed |
+| `source_path`, `source_size`, `source_mtime_ns` | The transcript file the row was read from, with its size and modification time |
+| `source_gone_ms` | When an import first found that file gone; empty while it exists |
+| `activity_schema`, `activity_json`, `activity_fingerprint` | The activity summary (Claude Code and Codex only), the summary format version, and the source version it was read from |
+
+The activity summary holds the start and end time, the number of turns,
+commands, file edits, subagents and waits, the total wait and active time,
+the session's token counts and cost, and the paths of the files changed (at
+most 500 paths per session; the full count is kept). It does not hold the
+events, so no command text and no subagent description. An open wait
+(`waitingSince`) is never stored.
+
+**`cost_days`**, one row per session, day and model, the same rows `cost`
+shows: `date`, `model`, `timestamp` (the earliest usage of the day), `cost`
+(USD), `cost_available`, and the token counts `input_tokens`,
+`cached_input_tokens`, `output_tokens`, `reasoning_output_tokens`,
+`total_tokens`. Claude Code and Pi have one row per session and day (with
+the day's main model), Codex one per session, day and model. Cursor has no
+cost data.
+
+**`meta`**: `retention_days`, `last_prune_ms`, `last_import_ms`.
+
+### What is never stored
+
+- prompts, History's `display` and `firstPrompt`, or any part of a prompt;
+- messages, assistant text, reasoning, tool input or output;
+- command text, subagent descriptions, activity events;
+- titles a model or the harness generated: Claude Code's AI title, Codex
+  thread names, Cursor chat names;
+- the session name `cost` shows for a Claude Code session without a title,
+  which is the start of its first prompt.
+
+The only title stored is one you typed: a Claude Code `custom-title` (set
+with Claude Code's rename command, or by renaming the session in c9watch,
+which writes the same record into the transcript). c9watch's own fallback
+file `~/.claude/session-monitor-titles.json` is not read by the import.
+
+The code enforces this at the write API: its inputs have no field for any
+of the above, and a title is accepted only from a source the title policy
+allows (`title_source_is_storable` in
+`src-tauri/core/src/session/local_index/mod.rs`, user-typed titles only).
+The test `history_survives_transcript_cleanup` scans the database, `-wal`
+and `-shm` files for planted prompt and command text after an import.
+
+## When it is filled
+
+Only an import writes the index. There are two ways to run one:
+
+- **The desktop app** runs an import in the background: the first 90
+  seconds after launch, then every 3 hours (every 10 minutes while
+  activity summaries are still left to read). Each pass reads the session
+  metadata and cost, then activity summaries for at most 20 seconds.
+- **`c9watch index update`** runs the same import once, with no time limit,
+  and prints what it changed.
+
+`c9watch history`, `cost` and `activity`, and the app's History and Cost
+tabs, only read the index. They never create or write it. So the CLI alone
+never fills it: run `c9watch index update` (for example from a scheduled
+job) if you do not use the app.
+
+An import:
+
+1. Reads the sessions History and Cost show today (Claude Code, Codex,
+   Cursor, Pi) with the same loaders, and writes their metadata and cost
+   rows. OpenCode has no History or Cost in c9watch and is not indexed.
+2. Marks a session gone when its transcript file no longer exists, and
+   present again when it is back. If a harness folder exists but cannot be
+   read, none of its sessions is marked gone.
+3. Removes sessions older than the retention (see below).
+4. Reads the activity summary of each Claude Code and Codex session whose
+   transcript changed since it was last read, oldest first. A transcript
+   modified in the last 10 minutes is left for a later pass, so a session
+   that is still running is read once it is quiet. A transcript that cannot
+   be read is tried again on the next pass.
+
+Besides the index, an import writes the files that History and Cost already
+write when they load: the Claude Code cost cache (`~/.claude/cost-cache.json`)
+when a transcript changed, and the Codex archive cache
+(`~/.codex/c9watch-archive-cache.json`) when a rollout changed. It adds no
+new content to them.
+
+## How History, Cost and Activity use it
+
+Live data comes first. A session from the index is shown only when all
+three hold:
+
+- the session is not in the live data (no History row, no cost record, or
+  no readable transcript for `activity`);
+- an import has marked it gone;
+- its transcript file does not exist now.
+
+Such a row carries `sourceGone: true` (the JSON field is left out
+otherwise). In the app, History shows it with a "Transcript removed" badge;
+opening it shows the kept metadata and activity summary instead of a
+conversation.
+
+The index also holds Claude Code sessions that only Cost knew (sessions with
+no line in `~/.claude/history.jsonl`, which History does not list). Once
+their transcript is gone, they appear in History as well.
+
+`activity` needs the full session key (`claudeCode:<id>` or `codex:<id>`)
+for a gone session: a short prefix is resolved against the live
+transcripts only.
+
+## What survives a transcript cleanup
+
+Survives:
+
+- the History row: id, project, time, kinds, and a title you typed;
+- cost per session, day and model, in `cost`, `cost --session` and the
+  Cost tab;
+- the activity summary (counts, times, files changed, cost), with an empty
+  event list.
+
+Does not survive:
+
+- the conversation: there is nothing to open, and `view` has nothing to
+  show;
+- full-text search: `c9watch search` and History's search read the
+  transcripts when you search;
+- activity events (the timeline);
+- the first prompt and generated titles;
+- sessions deleted before any import saw them;
+- the activity summary of a session deleted before an import read it: a
+  session whose transcript was still changing within 10 minutes of the
+  last pass, or was deleted between passes, keeps its History row and cost
+  but has no summary (or the summary of an earlier version);
+- nothing shows from the index until the next import has run after the
+  deletion: in between, the session is missing from History.
+
+A session that still has a cost record in the live data takes its cost from
+there, not from the index (the Claude Code cost cache keeps records of
+deleted transcripts until the cache is rebuilt).
+
+## Retention
+
+Sessions are kept for 365 days by default, counted from their last
+activity (else their start, else when they were first indexed). Change it
+in Settings › Integration › History index: 90 days, 1 year, 2 years or
+Forever. Forever never removes anything. The CLI has no retention command.
+
+Every import prunes: it deletes the sessions (and their cost rows) whose
+last activity is older than the retention. Changing the retention in
+Settings prunes at once. Pruning goes by age only: a session whose
+transcript still exists is removed from the index all the same (it is
+still shown from the transcript), and an import does not add sessions that
+are already older than the retention.
+
+## Clearing
+
+- In the app: Settings › Integration › History index › Clear index, then
+  confirm.
+- From the CLI: `c9watch index clear --yes`. Without `--yes` it refuses and
+  changes nothing.
+
+Clearing deletes every session and cost row and keeps the retention
+setting. Deleted rows are overwritten (SQLite `secure_delete`), and the
+file is compacted afterwards. Clearing does not touch the harness folders,
+the transcripts, or the caches c9watch keeps there
+(`~/.claude/cost-cache.json`, `~/.codex/c9watch-archive-cache.json`). The
+next import adds back every session whose transcript still exists.
+
+To remove the index completely, quit the app and delete the three files
+(`local-index.sqlite3`, `-wal`, `-shm`). The app's next pass or `index update`
+creates a new one.
+
+## Versions
+
+The index is not a cache: c9watch never deletes or rebuilds it. A newer
+c9watch upgrades the schema in place, only by adding to it. A file written
+by a newer c9watch than the one running is opened read-only: it is still
+read, nothing is written to it, and `index status` reports `readOnly:
+true`. A file at that path that is not a c9watch index (another database,
+or not a database) is an error and is left as it is.
+
+## Local only
+
+The index stays on your computer. It is not sent anywhere (c9watch has no
+telemetry), and the app's remote access server does not serve it: remote
+clients get no History, Cost, activity or index status.

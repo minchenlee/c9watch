@@ -135,6 +135,11 @@ c9watch history -n 10        # Last 10
 
 Each entry includes `firstPrompt` (read from JSONL, not the raw `/resume` command) and `date` (ISO 8601).
 
+A session whose transcript was deleted after the [local index](local-index.md)
+recorded it is still listed, with `"sourceGone": true`, empty `display` and
+`firstPrompt`, and only a title you typed. See
+[Sessions whose transcripts were deleted](#sessions-whose-transcripts-were-deleted).
+
 ### `watch` — Stream Status Changes
 
 Streams newline-delimited JSON events. Each line is independently parseable.
@@ -208,6 +213,188 @@ c9watch hooks --uninstall   # remove them
 
 With no flags, reads one Claude Code hook event from stdin; Claude Code runs it.
 See [Claude Code hooks](claude-hooks.md).
+
+### `index` — Local Index
+
+The [local index](local-index.md) keeps session metadata, cost per day and
+the activity summary after a harness deletes its transcripts. It never keeps
+prompts, messages or command text. `history`, `cost` and `activity` read it
+and never write it; only these commands (and the desktop app) do.
+
+```bash
+c9watch index update       # read the harness folders into the index now
+c9watch index status       # where it is and what it holds
+c9watch index clear --yes  # delete every session from it
+```
+
+`index update` creates the index when there is none, adds or updates every
+session the harness folders still hold, marks the ones whose transcript is
+gone, applies the retention, and reads activity summaries with no time limit.
+It prints counts only:
+
+```json
+{
+  "activityDeferred": 0,
+  "activityExtracted": 2,
+  "activityFailed": 0,
+  "activityPending": false,
+  "costSessionsChanged": 2,
+  "markedGone": 0,
+  "markedPresent": 0,
+  "pruned": 0,
+  "sessionsChanged": 2,
+  "sessionsSeen": 2,
+  "skippedRetention": 0
+}
+```
+
+| Field | Meaning |
+|-------|---------|
+| `sessionsSeen` | Sessions History or Cost shows today |
+| `sessionsChanged`, `costSessionsChanged` | Sessions whose metadata or cost rows were added or changed |
+| `activityExtracted` | Activity summaries read and stored |
+| `activityDeferred` | Transcripts modified in the last 10 minutes, left for a later run |
+| `activityFailed` | Transcripts that could not be read; tried again next run |
+| `activityPending` | Always `false` here (no time limit) |
+| `markedGone`, `markedPresent` | Sessions whose transcript was found gone, or back |
+| `pruned` | Sessions removed for being older than the retention |
+| `skippedRetention` | Sessions not added because they are already older than the retention |
+
+A second run over unchanged files prints zeros except `sessionsSeen`.
+
+`index status` never creates the index. Without one it prints:
+
+```json
+{
+  "exists": false,
+  "path": "/Users/you/Library/Application Support/com.minchenlee.c9watch/local-index.sqlite3"
+}
+```
+
+With one:
+
+```json
+{
+  "costDays": 2,
+  "exists": true,
+  "fileBytes": 45056,
+  "goneSessions": 2,
+  "lastImportMs": 1796361896759,
+  "lastPruneMs": 1796361896759,
+  "newestActivityMs": 1767225773743,
+  "oldestActivityMs": 1767225618618,
+  "path": "/Users/you/Library/Application Support/com.minchenlee.c9watch/local-index.sqlite3",
+  "readOnly": false,
+  "retentionDays": 365,
+  "schemaVersion": 1,
+  "sessions": 2,
+  "sessionsWithActivity": 2
+}
+```
+
+`fileBytes` is the database plus its `-wal` file. `retentionDays` is `null`
+when sessions are kept forever. `readOnly` is `true` when the file was
+written by a newer c9watch: it is still read, but this version does not
+write it.
+
+`index clear` deletes every session and cost row and keeps the retention.
+It does not touch the harness folders or their caches. Without `--yes` it
+changes nothing, prints this on stderr and exits 1:
+
+```json
+{"error": "index clear deletes every session from the local index: run `c9watch index clear --yes` to confirm"}
+```
+
+With `--yes`:
+
+```json
+{"path": "/Users/you/Library/Application Support/com.minchenlee.c9watch/local-index.sqlite3", "removed": 2}
+```
+
+#### Sessions whose transcripts were deleted
+
+A session from the index appears in `history`, `cost` and `activity` only when
+it is missing from the live data, an import marked it gone, and its
+transcript does not exist now. Its output carries `"sourceGone": true`; the
+field is left out for every other session, so output for live sessions is
+unchanged.
+
+`history` (the row has no prompt; `customTitle` is a title you typed, if
+any):
+
+```json
+{
+  "agentKind": "root",
+  "customTitle": "Release prep",
+  "date": "2025-11-02T10:00:00+00:00",
+  "display": "",
+  "firstPrompt": "",
+  "project": "/work/app",
+  "projectName": "app",
+  "provider": "claudeCode",
+  "sessionId": "aaaaaaaa-0000-4000-8000-000000000001",
+  "sourceGone": true,
+  "surface": "cli",
+  "timestamp": 1762077600000
+}
+```
+
+`cost`: each record of the session in `dailyCosts[].sessions` and
+`projectCosts[].sessions` has `"sourceGone": true`, and the totals include it.
+`sessionName` is a title you typed, else empty. A session that still has any
+live cost record is not taken from the index.
+
+`cost --session <key>` adds `"sourceGone": true` to the breakdown:
+
+```json
+{
+  "byDay": [
+    { "cost": 1.25, "date": "2025-11-02", "model": "claude-sonnet-4-5", "totalTokens": 1300 }
+  ],
+  "earliest": "2025-11-02T09:50:00Z",
+  "latest": "2025-11-02T09:50:00Z",
+  "models": ["claude-sonnet-4-5"],
+  "project": "/work/app",
+  "projectName": "app",
+  "provider": "claudeCode",
+  "sessionId": "aaaaaaaa-0000-4000-8000-000000000001",
+  "sessionName": "Release prep",
+  "sourceGone": true,
+  "totalCost": 1.25,
+  "totalTokens": 1300,
+  "turns": 1
+}
+```
+
+`activity <key>` returns the stored summary with `"events": []` and
+`"sourceGone": true`. Use the full key (`claudeCode:<id>` or `codex:<id>`): a
+short prefix only matches live transcripts.
+
+```json
+{
+  "events": [],
+  "projectPath": "/work/app",
+  "provider": "claudeCode",
+  "schema": 1,
+  "sessionId": "aaaaaaaa-0000-4000-8000-000000000001",
+  "sessionKey": "claudeCode:aaaaaaaa-0000-4000-8000-000000000001",
+  "sourceGone": true,
+  "summary": {
+    "activeMs": 120000,
+    "commands": 4,
+    "endedAt": "2025-11-02T10:00:00Z",
+    "fileEdits": 3,
+    "filesChanged": ["/work/app/src/main.rs"],
+    "startedAt": "2025-11-02T09:50:00Z",
+    "subagents": 0,
+    "turns": 2,
+    "waitMs": 0,
+    "waits": 0
+  }
+}
+```
+
+A session deleted after the last import is missing until the next one runs.
 
 ## Provider Filter
 
