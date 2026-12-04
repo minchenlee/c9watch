@@ -102,6 +102,8 @@ pub struct DoctorEnv {
     /// The configured OpenCode server: `None` when none is configured,
     /// else its version or why it could not be read.
     pub opencode_server: Option<Result<String, String>>,
+    /// `COPILOT_HOME`, which c9watch does not follow (M9).
+    pub copilot_home: Option<OsString>,
 }
 
 impl DoctorEnv {
@@ -115,6 +117,7 @@ impl DoctorEnv {
             install_dirs: Vec::new(),
             probe_timeout: PROBE_TIMEOUT,
             opencode_server: crate::session::opencode::server_check(),
+            copilot_home: std::env::var_os("COPILOT_HOME"),
         })
     }
 }
@@ -483,6 +486,7 @@ mod tests {
             install_dirs: Vec::new(),
             probe_timeout: Duration::from_secs(5),
             opencode_server: None,
+            copilot_home: None,
         }
     }
 

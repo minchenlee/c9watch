@@ -148,9 +148,11 @@ case-insensitive.
   for it, and a `grok` report whose session c9watch does not see on disk
   shows nowhere. `report --from grok` reads Grok Build hook events
   (`docs/report.md`).
-- Not every provider has to have a `list` golden (the `list-<provider>.json`
-  files say which do). OpenCode's (`list-opencode.json`, added in M8) comes
-  from its corpus database rows, read by the database reader.
+- The `list` goldens replayed from real records today: <!-- harness:list-goldens -->`list-claude-code.json`, `list-codex.json`, `list-cursor.json`, `list-pi.json` and `list-opencode.json`<!-- /harness:list-goldens -->
+  (a test keeps this list to the files). OpenCode's (`list-opencode.json`,
+  added in M8) comes from its corpus database rows, read by the database
+  reader. A new provider need not have one; one with no real record yet
+  may have a golden from a synthetic fixture (below).
 
 ## How outputs change
 

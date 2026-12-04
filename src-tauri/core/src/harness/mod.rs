@@ -124,6 +124,11 @@ pub struct HarnessEntry {
     /// Agent"). See [`cli_about`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub help_label: Option<String>,
+    /// What `c9watch tree` links for this harness, as the docs' coverage
+    /// table says it ("subagents, teammates"; "no links" without the
+    /// `subagents` capability, tested). Docs only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tree_links: Option<String>,
     /// The provider's folder under `tests/corpus` (roadmap M3). `null`: no
     /// real record exists yet, so nothing can be verified: the entry must
     /// then be a preview with an empty `verifiedVersion` (tested), and the
@@ -270,11 +275,32 @@ fn help_name(e: &HarnessEntry) -> String {
 /// "Claude Code, Codex and Pi": every entry's [`help_name`], in order.
 fn agent_list(entries: &[HarnessEntry]) -> String {
     let names: Vec<String> = entries.iter().map(help_name).collect();
+    and_list(&names)
+}
+
+/// "a, b and c".
+fn and_list(names: &[String]) -> String {
     match names.split_last() {
         Some((last, [])) => last.clone(),
         Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
         None => String::new(),
     }
+}
+
+/// The `list` golden of a harness, `list-<key in kebab case>`
+/// (`list-claude-code`), whether or not it exists.
+#[cfg(test)]
+pub(crate) fn list_golden_name(e: &HarnessEntry) -> String {
+    let mut name = String::from("list-");
+    for c in e.provider.as_key().chars() {
+        if c.is_ascii_uppercase() {
+            name.push('-');
+            name.push(c.to_ascii_lowercase());
+        } else {
+            name.push(c);
+        }
+    }
+    name
 }
 
 fn about_line(entries: &[HarnessEntry]) -> String {
@@ -839,6 +865,9 @@ mod tests {
                 SessionProvider::ClaudeCode,
                 SessionProvider::Codex,
                 SessionProvider::Pi,
+                // M9 review: hinted while unverified, so the hint says a
+                // status may be wrong (owner to confirm).
+                SessionProvider::Copilot,
             ]
         );
         assert_eq!(entry(SessionProvider::Opencode).verified_version, "2.0.15");

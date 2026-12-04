@@ -110,7 +110,7 @@
       "provider": "copilot",
       "label": "Copilot",
       "support": "preview",
-      "monitorHint": false,
+      "monitorHint": true,
       "state": "notInstalled",
       "installedVersion": null,
       "installedVersionSource": null,

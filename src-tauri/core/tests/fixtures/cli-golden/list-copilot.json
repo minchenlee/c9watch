@@ -19,10 +19,10 @@
       "messageCount": 3,
       "modified": "2026-01-01T00:00:12.500Z",
       "pid": 0,
-      "projectPath": "/Users/dev/project",
+      "projectPath": "/Users/dev/synthetic-copilot",
       "provider": "copilot",
       "sessionKey": "copilot:0b7e4c2a-5f1d-4e8a-9c3b-000000000001",
-      "sessionName": "project",
+      "sessionName": "synthetic-copilot",
       "sourceHealth": "stale",
       "status": "WaitingForInput",
       "surface": "cli"

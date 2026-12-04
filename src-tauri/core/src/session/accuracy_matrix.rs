@@ -283,7 +283,22 @@ during a long tool run is not known)";
 
 const GROK_SUBAGENT_GAP: &str = "a Grok Build subagent runs as its own session that names its \
 parent (1.x: `summary.json` `parent_session_id`; 2.x: a child session of the agent host), and \
-c9watch neither lists nor links it yet";
+c9watch does not link it from the files: a 1.x subagent session is not listed, and a 2.x one \
+probably lists as a separate top-level row (its `meta.json` has no parent field; not checked)";
+const COPILOT_PERMISSION_HEURISTIC: &str = "a `permission.requested` with no \
+`permission.completed` counts as waiting for the user once it has been open for 35 s \
+(`PERMISSION_GRACE_MS`, the same guess as Codex's); one with `resolvedByHook` never does, and \
+`abort`, `session.error`, a main-agent `assistant.turn_end` or a new `user.message` ends it. Known \
+errors: (a) a request that a permission rule or the allow-all mode approves is written too and \
+cannot be told apart on disk, so one whose approval takes over 35 s shows NeedsAttention until \
+its `permission.completed`; (b) a real prompt shows Working for its first 35 s. A pending \
+`ask_user` tool is a question and counts at once. A wait with no write for 10 minutes shows as \
+uncertain. Read from the 1.0.121 schema only (no real record)";
+
+const COPILOT_LONG_TURN_NOTE: &str = "a turn in flight with no write to `events.jsonl` for 10 \
+minutes (`STALE_SECS`) shows as uncertain, not Working, since a Copilot CLI that is gone looks \
+the same (no process evidence). A tool run that writes nothing for longer shows uncertain until \
+the next record; an ended turn (Idle) stays certain";
 
 const CURSOR_HOOK_GAP: &str = "no documented Cursor hook event marks a wait for approval \
 (cursor.com/docs/hooks, read 2026-12-04). `beforeShellExecution` and `beforeMCPExecution` run \
@@ -383,8 +398,18 @@ so it reads as Working",
         OPENCODE_PID_REUSE_HEURISTIC,
     ),
     cell(So::Opencode, Sc::Subagent, Listed(Working)),
-    cell(So::Copilot, Sc::Working, Listed(Working)),
-    cell(So::Copilot, Sc::Waiting, Listed(NeedsAttention)),
+    noted(
+        So::Copilot,
+        Sc::Working,
+        Listed(Working),
+        COPILOT_LONG_TURN_NOTE,
+    ),
+    heuristic(
+        So::Copilot,
+        Sc::Waiting,
+        Listed(NeedsAttention),
+        COPILOT_PERMISSION_HEURISTIC,
+    ),
     cell(So::Copilot, Sc::Idle, Listed(WaitingForInput)),
     gap(So::Copilot, Sc::Killed, Hidden, COPILOT_NO_PROCESS),
     gap(So::Copilot, Sc::PidReuse, Hidden, COPILOT_NO_PROCESS),
@@ -1417,6 +1442,18 @@ fn grok_notes_match_the_readers_limits() {
     assert!(GROK_V2_LONG_TURN_NOTE.contains("10 minutes"));
     assert_eq!(V1_GRACE_MS, 35_000);
     assert!(GROK_V1_APPROVAL_HEURISTIC.contains("35 s"));
+}
+
+/// The Copilot notes name the grace period and the stale limit; keep them
+/// true.
+#[test]
+fn copilot_notes_match_the_reader() {
+    use super::adapters::copilot::{PERMISSION_GRACE_MS, STALE_SECS};
+    assert_eq!(PERMISSION_GRACE_MS, 35_000);
+    assert!(COPILOT_PERMISSION_HEURISTIC.contains("35 s"));
+    assert_eq!(STALE_SECS, 10 * 60);
+    assert!(COPILOT_LONG_TURN_NOTE.contains("10 minutes"));
+    assert!(COPILOT_PERMISSION_HEURISTIC.contains("10 minutes"));
 }
 
 #[test]

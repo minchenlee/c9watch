@@ -1474,11 +1474,25 @@ import), for JSON only.
   the generated detection row; what `tree` links for each provider stays
   in the `tree` section. The self-schema check requires `list-opencode`
   among the corpus goldens.
+- **Review fixes (prep).** The coverage tables have M8's `tree`,
+  `wait --children` row back, rendered: "yes (<treeLinks>)" from a
+  registry field `treeLinks` (docs only; "no links" exactly when the
+  adapter has no `subagents`, tested). The providers that can or never
+  show `NeedsAttention` are rendered from `waiting_signal` in `docs/cli.md`
+  and the CLI skill (which no longer points at a file an installed skill
+  does not have). `docs/cli-contract.md` names the `list` goldens replayed
+  from real records today (rendered: registry entries with a `corpusDir`
+  whose golden exists, so a synthetic one does not change it) and says a
+  new provider need not have one. The self-schema check asserts at least
+  one session per golden. `session_ref`'s scope test pins the first five
+  providers' wording, like the other pinned tests. The schemas' `provider`
+  description already points at `c9watch list --help`; unchanged.
 
 ### The provider: GitHub Copilot CLI (preview, not verified)
 
-Branch `feature/copilot-provider`, on the preparation branch. 17 files
-(the 12-file target is not met; see "The file count" below).
+Branch `feature/copilot-provider`, on main with the preparation
+(merged as 9a14339). 20 files against main (the 12-file target is not
+met; see "The file count" below).
 
 **What the sources say (read 2026-12-04).**
 
@@ -1497,8 +1511,10 @@ Branch `feature/copilot-provider`, on the preparation branch. 17 files
   (`{type, data, id, timestamp, parentId, agentId?, ephemeral?}`) and
   mark some events `ephemeral`, "not persisted to the session event log
   on disk" (among them `session.idle`, `assistant.idle`,
-  `user_input.requested`, `elicitation.requested`). 73 event types are
-  persisted; they are the registry's `knownRecordTypes`.
+  `user_input.requested`, `elicitation.requested`). The schema's
+  `SessionEvent` union has 89 persisted event types; they are the
+  registry's `knownRecordTypes` (the first pass listed 73 and included
+  the ephemeral `external_tool.completed`; fixed in the review).
 - Not confirmed anywhere: whether a real `events.jsonl` matches the
   schema line for line, whether Copilot CLI keeps it open, and the name of
   the per-session in-use lock (the binary registers one with the pid; its
@@ -1522,9 +1538,11 @@ planned. Hooks were not used (c9watch does not install them).
   records)" and the page says what a ✅ there means.
 - **Status from the persisted events only.** `user.message`,
   `assistant.turn_start`, a started tool or a message that asks for tools:
-  working. A `permission.requested` with no `permission.completed` for its
-  `requestId`, or a running `ask_user` tool: needs you (approval of the
-  permission's `kind`, or a question). `assistant.turn_end` after a
+  working. A running `ask_user` tool: needs you (a question). A
+  `permission.requested` with no `permission.completed` for its
+  `requestId`: needs you (approval of the permission's `kind`) once it has
+  been open 35 s, working before; see "Review fixes" below for why and
+  for what ends a request. `assistant.turn_end` after a
   message that asks for no tool, `abort`, `session.task_complete`,
   `session.error`: idle (`session.error` also sets the error marker the
   `error` alert reads). `session.shutdown`: no row. `session.start` and
@@ -1552,21 +1570,30 @@ planned. Hooks were not used (c9watch does not install them).
 - **`versionProbe: false`.** `copilot --version` runs the npm loader,
   which can unpack or update its native package; the version is read from
   `session.start`'s `copilotVersion` in the records instead.
-- **`monitorHint: false`**, as Cursor and OpenCode: with no verified
-  version the hint would always name an installed Copilot CLI.
+- **`monitorHint: true`** (changed in the review; the first pass had it
+  off, as Cursor and OpenCode): while no version is verified, the hint
+  names an installed Copilot CLI and says a status may be wrong (open
+  below).
 - **`COPILOT_HOME` is not followed**: only `~/.copilot/session-state`.
-- **The whole log is read again when it changes** (size or mtime), and
-  the summary is cached per file. Simple, but a long session re-reads a
-  large file on every poll while it works; an incremental reader (as
-  Codex and Pi have) can follow once real records show the sizes.
+  `doctor` says so when the variable is set (reason
+  `copilotHomeNotFollowed`).
+- **Each log is read from where the last read stopped** (review fix; the
+  first pass re-read the whole file on every change): the cache keeps
+  the offset after the last complete line, the first 4 KiB, and the turn
+  state, so an appended log costs only the new lines. A log that is
+  shorter than the offset, or whose first 4 KiB changed, is read again
+  whole. A line over 16 MiB counts as one unreadable record and is
+  skipped without being held in memory.
 - **Badge colour: none of its own** (muted, as the preparation made the
   default), so no Svelte or Swift file changes.
 - **Capture guide** for a real record: `src-tauri/core/tests/corpus/README.md`,
   "Capturing a Copilot CLI record".
 
 **Golden, schema and doc changes.** `doctor.json`: one row for Copilot
-(adding a registry entry adds a row). `list-copilot.json`: new. No other
-golden and no schema file changed; the provider key is an open set
+(adding a registry entry adds a row; `monitorHint: true` since the
+review). `list-copilot.json`: new. No other golden changed; of the schema
+files only the description of `doctor.schema.json`'s reason `code` (its
+list of known values) changed. The provider key is an open set
 (`docs/cli-contract.md`, "Adding is not breaking"), so no schema number
 changes. `compatibility.md`: the registry table, the agent and key
 lists and the CLI coverage table (rendered), and the Copilot rows of the
@@ -1580,7 +1607,17 @@ row and a note on its origin. `c9watch --help` and the `--provider` help
 gain Copilot (rendered); the `history`, `search` and `cost` lines do not
 (no capability).
 
-**The file count.** 16 files before M8, 17 after it (`cli/session_ref.rs`, above): the 12 of the first pass and `docs/cli.md`,
+**The file count.** 20 files (`git diff --name-only origin/main...HEAD`
+after the review fixes). 16 before M8, 17 after it, 16 again once the
+preparation stopped pinning the whole scope list in
+`cli/session_ref.rs`; the review fixes add four: `harness/mod.rs` (its
+test of which harnesses the Monitor hint names gains Copilot; pinning
+only the first five there, as `session_ref.rs` does, would save it),
+`harness/doctor.rs` and `session/health_replay.rs` (`DoctorEnv` gains
+`copilot_home`, so tests set it rather than read the process), and
+`docs/schema/doctor.schema.json` (the reason code
+`copilotHomeNotFollowed` in its list of known values). The 16 are the 12
+of the first pass and `docs/cli.md`,
 `skills/c9watch-cli/SKILL.md`, `docs/alerts.md` and how-it-works, which
 the first pass left stale. The preparation now renders their provider
 lists, so they change as outputs of the registry entry and cannot go
@@ -1608,12 +1645,59 @@ session's `events.jsonl`: gone when it or its folder is missing, unknown
 when either cannot be read (tests
 `reference_ids_checked_names_an_unreadable_folder`,
 `source_state_follows_the_session_folder`; Copilot is not in the local
-index yet, so nothing asks it today). `polled_error` and `doctor_checks`
-are inherited (Copilot's poll answers nothing when its folder cannot be
-read, and it has no checks of its own). M8's scope text ("No session
-found matching prefix … across …", built from the registry) now ends
-"OpenCode and Copilot"; its test pins the whole list, so
-`cli/session_ref.rs` is a seventeenth file.
+index yet, so nothing asks it today). `polled_error` is inherited
+(Copilot's poll answers nothing when its folder cannot be read);
+`doctor_checks` is Copilot's own since the review (`COPILOT_HOME`). M8's
+scope text ("No session found matching prefix … across …", built from
+the registry) now ends "OpenCode and Copilot"; the preparation's review
+fix pins only the first five there, so `cli/session_ref.rs` no longer
+changes here.
+
+**Review fixes (M9 review, step 2).**
+
+- **A permission request is not a confident wait on its own.** A request
+  that a permission rule or the allow-all mode approves is written to the
+  log too, and nothing on disk tells it from one the user must answer
+  until its `permission.completed`. So a request counts as needs-you only
+  after 35 s open (`PERMISSION_GRACE_MS`, the same guess as Codex's
+  `CODEX_ESCALATION_APPROVAL_DELAY_MS`), timed from the record's
+  `timestamp` (the log's last write when it has none). The matrix's
+  waiting cell is a ⚠️ heuristic with its known errors, not ✅. A
+  request with `resolvedByHook: true` ("requires no client action") is
+  ignored. `abort`, `session.error`, `session.task_complete`, a
+  main-agent `assistant.turn_end` and a new `user.message` end every
+  open request (tests `a_permission_request_ends_with_its_turn`,
+  `a_permission_request_waits_only_after_the_grace_period`). In the
+  sequence prompt, tool, request, reply, `turn_end` the tool still has no
+  completion, so the session reads as working (not waiting) and turns
+  uncertain after 10 minutes.
+- **A long silent turn is uncertain.** Working or waiting with no write
+  to `events.jsonl` for over 10 minutes (`STALE_SECS`) shows as
+  `Connecting` with `statusCertainty: "uncertain"` (M2's path, no
+  notification), since a Copilot CLI that is gone looks the same. Idle
+  after `turn_end` stays certain (test
+  `a_long_silent_turn_is_uncertain_and_an_idle_one_is_not`). The matrix's
+  working cell carries this as a `note`.
+- **Incremental reads**, above (tests
+  `the_cache_follows_appends_and_rewrites`,
+  `an_overlong_line_is_unreadable_and_skipped`).
+- **An unreadable `events.jsonl`** (not a file, no permission) of a
+  session written in the last 4 hours is named in `list`'s
+  `unreadableSources`; its session is left out of the list (test
+  `an_unreadable_log_is_an_unreadable_source`).
+- **An empty `events.jsonl`** (no complete record): left out of the
+  list, not shown as uncertain. Copilot writes `session.start` first, so
+  a log with no complete line is one being created; showing it uncertain
+  would flash an unknown card for every new session. Revertible: list it
+  uncertain instead (test `an_empty_log_is_left_out`).
+- **`list-copilot.json`** shows its synthetic origin in its content: the
+  project path is `/Users/dev/synthetic-copilot` (session name
+  `synthetic-copilot`), next to the "(not from a real session)" texts.
+- **Passing the M9 command is not M9 done.** The first-layer check of M9
+  in the roadmap passes on this branch, but the acceptance item
+  "有版本標記的語料進 M3 的資料夾" stays NOT MET: no real Copilot CLI
+  record is in the corpus, and every test of the reader runs on records
+  made by hand from the schema.
 
 **New on-screen strings (awaiting the owner's approval).** Label and
 filter name "Copilot"; badge "COPILOT" (muted); short badge "CPL";
@@ -1622,6 +1706,17 @@ filter name "Copilot"; badge "COPILOT" (muted); short badge "CPL";
 other permission kinds: `write`, `read`, `mcp`, `url`, …) for a pending
 permission; the daily check's "Not checked (no real record in the corpus
 yet): Copilot."; the compatibility page's Copilot rows and sentences.
+From the review: the uncertain reason "Copilot CLI has written nothing
+for this turn in over 10 minutes"; the `unreadableSources` reasons
+"~/.copilot/session-state/<id>/events.jsonl could not be read." and
+"<n> session logs under ~/.copilot/session-state could not be read.";
+`doctor`'s "COPILOT_HOME is set, and c9watch does not follow it: it
+reads only ~/.copilot/session-state."; and, with `monitorHint` on, the
+existing Monitor notice now printed for Copilot: "c9watch is not
+verified with Copilot[ <version>]: a status may be wrong. See Settings ›
+About & updates." (or, when a Copilot source cannot be read, its
+`unreadableSources` reason followed by "See Settings › About &
+updates.").
 
 ### Open for the owner (M9)
 
@@ -1629,8 +1724,13 @@ yet): Copilot."; the compatibility page's Copilot rows and sentences.
   label (the help line says "GitHub Copilot CLI").
 - Until a real record is read, should every Copilot status show as
   uncertain ("unknown") instead of the schema-based status?
-- `monitorHint` stays off until a version is verified, as for Cursor and
+- `monitorHint` is on for Copilot while it is unverified (review
+  decision), so an installed Copilot CLI makes the Monitor print "c9watch
+  is not verified with Copilot[ <version>]: a status may be wrong. See
+  Settings › About & updates." Keep it, or turn it off as for Cursor and
   OpenCode?
+- The 35 s grace for a permission request, and 10 minutes before a
+  silent turn turns uncertain: keep these numbers?
 - Follow `COPILOT_HOME`? Read sessions the GitHub Copilot app writes
   into the same folder (they would show as CLI sessions)?
 - Liveness: once a real capture shows the in-use lock's name and whether

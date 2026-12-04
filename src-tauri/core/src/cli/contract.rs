@@ -422,21 +422,7 @@ pub(super) mod tests {
         let goldens: Vec<String> = crate::harness::registry()
             .providers
             .iter()
-            .map(|e| {
-                let kebab: String = e
-                    .provider
-                    .as_key()
-                    .chars()
-                    .flat_map(|c| {
-                        if c.is_ascii_uppercase() {
-                            vec!['-', c.to_ascii_lowercase()]
-                        } else {
-                            vec![c]
-                        }
-                    })
-                    .collect();
-                format!("list-{kebab}")
-            })
+            .map(crate::harness::list_golden_name)
             .filter(|g| dir.join(format!("{g}.json")).is_file())
             .collect();
         // The corpus replays are among them.
@@ -449,9 +435,9 @@ pub(super) mod tests {
         ] {
             assert!(goldens.iter().any(|g| g == corpus), "{corpus} is missing");
         }
-        let mut checked = 0;
         for golden in &goldens {
             let golden = golden.as_str();
+            let mut checked = 0;
             let path = dir.join(format!("{golden}.json"));
             let list: Value =
                 denormalize(serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap());
@@ -466,9 +452,9 @@ pub(super) mod tests {
                     .is_valid(&extra));
                 checked += 1;
             }
+            // Every golden is checked on at least one session.
+            assert!(checked >= 1, "{golden} has no session");
         }
-        // At least one session per golden.
-        assert!(checked >= goldens.len(), "only {checked} sessions checked");
     }
 
     /// Roadmap M2's additive fields are named in the schema files: a

@@ -249,7 +249,9 @@ mod tests {
         assert!(!error.contains(';'));
     }
 
-    /// Every provider of the registry, as the message names them.
+    /// Every provider of the registry, as the message names them. The
+    /// first five give M8's wording; a provider added after them is
+    /// appended with no edit here.
     fn all_providers() -> String {
         let labels: Vec<&str> = crate::session::adapters::registry()
             .adapters()
