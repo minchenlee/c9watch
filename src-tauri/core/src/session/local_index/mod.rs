@@ -421,4 +421,6 @@ fn non_empty(value: &str) -> Option<String> {
 }
 
 #[cfg(test)]
+mod survival_tests;
+#[cfg(test)]
 mod tests;
