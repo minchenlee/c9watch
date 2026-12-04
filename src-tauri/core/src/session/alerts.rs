@@ -14,11 +14,11 @@
 //! clock. The app (`polling.rs`) and `c9watch watch` call it through
 //! [`run_alert_poll`], each with its own state.
 //!
-//! An alert fires once per episode: when its condition turns true between
-//! two polls of the same watcher. A condition that is already true the
-//! first time a watcher sees the session, or right after the rule is turned
-//! on or its threshold changed, is recorded without an alert. See
-//! `docs/alerts.md`.
+//! An alert fires at most once per episode: when its condition turns true
+//! between two polls of the same watcher, for an episode it has not fired
+//! or recorded before. A condition that is already true the first time a
+//! watcher sees the session, or right after the rule is turned on or its
+//! threshold changed, is recorded without an alert. See `docs/alerts.md`.
 
 use crate::session::enrichment::Session;
 use crate::session::source::SourceHealth;
@@ -145,6 +145,90 @@ impl AlertRules {
         (self.enabled(rule), threshold)
     }
 
+    /// Read saved rules without failing: a rule whose switch is not a
+    /// boolean, or whose threshold is of the wrong type or out of bounds,
+    /// falls back to its default threshold and OFF; a missing value takes
+    /// its default. Returns the
+    /// rules and one line per value that was replaced (for the log). Saving
+    /// stays strict ([`AlertRules::validate`]).
+    pub fn from_saved(value: &serde_json::Value) -> (Self, Vec<String>) {
+        let defaults = Self::default();
+        let mut rules = defaults.clone();
+        let mut problems = Vec::new();
+        let Some(obj) = value.as_object() else {
+            if !value.is_null() {
+                problems.push("alerts is not an object; every rule is off".to_string());
+            }
+            return (rules, problems);
+        };
+        let switch = |key: &str, problems: &mut Vec<String>| match obj.get(key) {
+            None => false,
+            Some(serde_json::Value::Bool(on)) => *on,
+            Some(other) => {
+                problems.push(format!("alerts.{key} is {other}, not true or false; off"));
+                false
+            }
+        };
+        let minutes = |key: &str,
+                       range: &std::ops::RangeInclusive<u32>,
+                       default: u32,
+                       problems: &mut Vec<String>|
+         -> Option<u32> {
+            match obj.get(key) {
+                None => Some(default),
+                Some(v) => match v.as_u64().and_then(|m| u32::try_from(m).ok()) {
+                    Some(m) if range.contains(&m) => Some(m),
+                    _ => {
+                        problems.push(format!(
+                            "alerts.{key} is {v}, not {} to {}; default, rule off",
+                            range.start(),
+                            range.end()
+                        ));
+                        None
+                    }
+                },
+            }
+        };
+
+        rules.stalled = switch("stalled", &mut problems);
+        match minutes(
+            "stalledMinutes",
+            &STALLED_MINUTES,
+            defaults.stalled_minutes,
+            &mut problems,
+        ) {
+            Some(m) => rules.stalled_minutes = m,
+            None => rules.stalled = false,
+        }
+        rules.waiting = switch("waiting", &mut problems);
+        match minutes(
+            "waitingMinutes",
+            &WAITING_MINUTES,
+            defaults.waiting_minutes,
+            &mut problems,
+        ) {
+            Some(m) => rules.waiting_minutes = m,
+            None => rules.waiting = false,
+        }
+        rules.cost = switch("cost", &mut problems);
+        match obj.get("costUsd") {
+            None => {}
+            Some(v) => match v.as_f64() {
+                Some(usd) if usd.is_finite() && (COST_USD_MIN..=COST_USD_MAX).contains(&usd) => {
+                    rules.cost_usd = usd
+                }
+                _ => {
+                    problems.push(format!(
+                        "alerts.costUsd is {v}, not {COST_USD_MIN} to {COST_USD_MAX}; default, rule off"
+                    ));
+                    rules.cost = false;
+                }
+            },
+        }
+        rules.error = switch("error", &mut problems);
+        (rules, problems)
+    }
+
     /// Check every threshold, on or off, against its bounds.
     pub fn validate(&self) -> Result<(), String> {
         if !STALLED_MINUTES.contains(&self.stalled_minutes) {
@@ -178,8 +262,9 @@ pub struct AlertInput {
     pub provider: SessionProvider,
     pub status: SessionStatus,
     pub source_health: Option<SourceHealth>,
-    /// Time of the last record, in ms since the epoch: the session's
-    /// `modified` stamp. `None` when it is missing or does not parse.
+    /// Time of the last record, in ms since the epoch: the later of the
+    /// session's `modified` stamp and its transcript's modification time
+    /// (see [`AlertInput::from_session`]). `None` when neither is known.
     pub last_record_ms: Option<i64>,
     /// The last turn ended with an error marker (Claude Code: the last
     /// message is an API error message; Pi: `stopReason: "error"`).
@@ -187,16 +272,22 @@ pub struct AlertInput {
 }
 
 impl AlertInput {
+    /// The rule inputs of `session`. The record time is the later of
+    /// `modified` and `transcript_modified_ms`: for Claude Code, `modified`
+    /// can come from a `sessions-index.json` entry that current Claude Code
+    /// no longer updates, so it can stay frozen while the transcript grows.
+    /// What `list` prints (`modified`) is not changed.
     pub fn from_session(session: &Session) -> Self {
+        let modified_ms = chrono::DateTime::parse_from_rfc3339(&session.modified)
+            .ok()
+            .map(|t| t.timestamp_millis());
         Self {
             key: session.session_key.clone(),
             id: session.id.clone(),
             provider: session.provider,
             status: session.status.clone(),
             source_health: session.source_health,
-            last_record_ms: chrono::DateTime::parse_from_rfc3339(&session.modified)
-                .ok()
-                .map(|t| t.timestamp_millis()),
+            last_record_ms: modified_ms.max(session.transcript_modified_ms),
             turn_ended_with_error: session.turn_ended_with_error,
         }
     }
@@ -267,14 +358,18 @@ impl Alert {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Mark {
-    /// The condition was false at the last poll that could tell.
-    Armed,
-    /// The condition was true; the number names the episode (the record
-    /// time the condition counts from, or 0 for `cost`).
-    Fired(i64),
-}
+/// What a watcher knows of one rule for one session: the last episode that
+/// fired, or that was already true when the watcher started looking
+/// (`None` if none yet). An episode is named by the record time its
+/// condition counts from, or [`COST_EPISODE`] for `cost`. A condition going
+/// false keeps it, so the same episode never fires twice: not when the
+/// status flips and comes back on the same record, and not when the clock
+/// steps back and forward.
+type Mark = Option<i64>;
+
+/// The one episode of `cost`: a session alerts once for a threshold. A
+/// threshold change resets the marks, so the new threshold can alert again.
+const COST_EPISODE: i64 = 0;
 
 /// What one watcher remembers between polls: which alerts it already sent.
 #[derive(Debug, Default)]
@@ -301,13 +396,16 @@ impl AlertState {
     /// cost in US dollars; `None` means the costs are not read (yet).
     ///
     /// Rules:
-    /// - An alert fires when its condition is true now, was false at the
-    ///   last poll that could tell, and this episode did not fire before.
+    /// - An alert fires when its condition is true now for an episode that
+    ///   neither fired nor was recorded before.
     /// - A condition already true when the watcher first sees the session,
     ///   or when the rule was just turned on or changed, is recorded
     ///   without an alert.
-    /// - Repeated polls of the same episode never fire again. A new
-    ///   episode (a newer record time) re-arms the rule.
+    /// - An episode never fires twice, whatever happens between (the
+    ///   condition going false and true again on the same record, the clock
+    ///   stepping back). A new episode (a newer record time) can fire.
+    /// - `cost` has one episode per threshold. A session missing from a
+    ///   cost read is unknown, not under the threshold.
     /// - Sessions not seen for [`FORGET_AFTER_MS`] are forgotten.
     pub fn evaluate(
         &mut self,
@@ -338,14 +436,15 @@ impl AlertState {
                 match check(rule, rules, session, costs, now_ms) {
                     Check::Unknown => {}
                     Check::False => {
-                        self.marks.insert(mark_key, Mark::Armed);
+                        // Known now; keep the episode that last fired.
+                        self.marks.entry(mark_key).or_insert(None);
                     }
                     Check::True { episode, alert } => {
-                        match self.marks.insert(mark_key, Mark::Fired(episode)) {
-                            Some(Mark::Armed) => alerts.push(alert),
-                            Some(Mark::Fired(old)) if old != episode => alerts.push(alert),
+                        match self.marks.insert(mark_key, Some(episode)) {
                             // Seen for the first time: record, do not send.
-                            None | Some(Mark::Fired(_)) => {}
+                            None => {}
+                            Some(last) if last == Some(episode) => {}
+                            Some(_) => alerts.push(alert),
                         }
                     }
                 }
@@ -422,11 +521,14 @@ fn check(
                 return Check::Unknown;
             };
             match costs.get(&s.key) {
+                // Not in this read (not priced yet, or a read that missed
+                // it): unknown, not under the threshold.
+                None => Check::Unknown,
                 Some(cost) if *cost > rules.cost_usd => Check::True {
-                    episode: 0,
+                    episode: COST_EPISODE,
                     alert: alert(None, None, Some(*cost), Some(rules.cost_usd)),
                 },
-                _ => Check::False,
+                Some(_) => Check::False,
             }
         }
         AlertRule::Error => {
@@ -489,18 +591,40 @@ fn sum_costs(records: &[crate::session::cost::SessionCostRecord]) -> HashMap<Str
 /// How often [`CostReader`] reads the costs while the cost rule is on.
 pub const COST_REFRESH: Duration = Duration::from_secs(60);
 
+/// The costs a [`CostReader`] last read, and whether the read after them
+/// failed (then they are stale and [`CostReader::latest`] withholds them).
+#[derive(Debug, Default)]
+struct CostSnapshot {
+    costs: Option<HashMap<String, f64>>,
+    stale: bool,
+}
+
 /// Reads [`session_costs`] on a thread of its own, every [`COST_REFRESH`]
 /// while it is wanted, so a slow first scan never holds up a poll.
+///
+/// Each read is the Cost tab's read (see `docs/alerts.md`): it updates
+/// `~/.claude/cost-cache.json` and `~/.codex/c9watch-archive-cache.json`
+/// when transcripts changed. A read that fails or panics is logged; the last
+/// costs are then stale (every `cost` check is unknown) until the next read,
+/// one [`COST_REFRESH`] later, succeeds.
 #[derive(Clone)]
 pub struct CostReader {
-    latest: Arc<Mutex<Option<HashMap<String, f64>>>>,
+    latest: Arc<Mutex<CostSnapshot>>,
     wanted: Arc<AtomicBool>,
 }
 
 impl CostReader {
     pub fn spawn(home: PathBuf, cache_path: PathBuf) -> Self {
+        Self::spawn_with(COST_REFRESH, move || session_costs(&home, &cache_path))
+    }
+
+    /// A reader with its own interval and read function.
+    fn spawn_with(
+        refresh: Duration,
+        read: impl Fn() -> Result<HashMap<String, f64>, String> + Send + 'static,
+    ) -> Self {
         let reader = Self {
-            latest: Arc::new(Mutex::new(None)),
+            latest: Arc::new(Mutex::new(CostSnapshot::default())),
             wanted: Arc::new(AtomicBool::new(false)),
         };
         let worker = reader.clone();
@@ -511,23 +635,31 @@ impl CostReader {
                 loop {
                     if !worker.wanted.load(Ordering::Relaxed) {
                         last = None;
-                    } else if last.is_none_or(|t| t.elapsed() >= COST_REFRESH) {
+                    } else if last.is_none_or(|t| t.elapsed() >= refresh) {
                         last = Some(Instant::now());
-                        match session_costs(&home, &cache_path) {
-                            Ok(costs) => {
-                                if let Ok(mut latest) = worker.latest.lock() {
-                                    *latest = Some(costs);
-                                }
-                            }
-                            Err(e) => crate::debug_log::log_warn(&format!(
-                                "Alert rules: could not read costs: {e}"
-                            )),
-                        }
+                        worker.store(read_catching(&read));
                     }
                     std::thread::sleep(Duration::from_secs(1));
                 }
             });
         reader
+    }
+
+    fn store(&self, read: Result<HashMap<String, f64>, String>) {
+        let mut latest = self
+            .latest
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match read {
+            Ok(costs) => {
+                latest.costs = Some(costs);
+                latest.stale = false;
+            }
+            Err(e) => {
+                crate::debug_log::log_warn(&format!("Alert rules: could not read costs: {e}"));
+                latest.stale = true;
+            }
+        }
     }
 
     /// A reader of the user's home, with the Claude Code cost cache the Cost
@@ -543,16 +675,41 @@ impl CostReader {
     pub fn set_wanted(&self, wanted: bool) {
         self.wanted.store(wanted, Ordering::Relaxed);
         if !wanted {
-            if let Ok(mut latest) = self.latest.lock() {
-                *latest = None;
-            }
+            *self
+                .latest
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = CostSnapshot::default();
         }
     }
 
-    /// The last costs read, or `None` before the first read.
+    /// The last costs read, or `None` before the first read and while the
+    /// last read failed.
     pub fn latest(&self) -> Option<HashMap<String, f64>> {
-        self.latest.lock().ok().and_then(|latest| latest.clone())
+        let latest = self
+            .latest
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if latest.stale {
+            None
+        } else {
+            latest.costs.clone()
+        }
     }
+}
+
+/// Run one cost read, turning a panic into an error so the reader thread
+/// lives on.
+fn read_catching(
+    read: &impl Fn() -> Result<HashMap<String, f64>, String>,
+) -> Result<HashMap<String, f64>, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(read)).unwrap_or_else(|panic| {
+        let what = panic
+            .downcast_ref::<&str>()
+            .map(|s| s.to_string())
+            .or_else(|| panic.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "unknown".into());
+        Err(format!("the read panicked: {what}"))
+    })
 }
 
 #[cfg(test)]
@@ -631,6 +788,45 @@ mod tests {
         assert!(ok(|r| r.cost_usd = f64::INFINITY).is_err());
         assert!(ok(|r| r.cost_usd = 10_000.01).is_err());
         assert!(ok(|r| r.cost_usd = 0.01).is_ok());
+    }
+
+    #[test]
+    fn saved_rules_are_read_leniently_one_rule_at_a_time() {
+        let read = |v: serde_json::Value| AlertRules::from_saved(&v);
+        // Good values pass as they are.
+        let good = serde_json::json!({
+            "stalled": true, "stalledMinutes": 20, "waiting": true, "waitingMinutes": 60,
+            "cost": true, "costUsd": 2.5, "error": true,
+        });
+        let (rules, problems) = read(good.clone());
+        assert_eq!(rules, serde_json::from_value::<AlertRules>(good).unwrap());
+        assert!(problems.is_empty());
+        // Missing values take their defaults, silently.
+        assert_eq!(read(serde_json::json!({})), (AlertRules::default(), vec![]));
+        assert_eq!(
+            read(serde_json::Value::Null),
+            (AlertRules::default(), vec![])
+        );
+        // An out-of-range threshold turns only its own rule off.
+        let (rules, problems) = read(serde_json::json!({
+            "stalled": true, "stalledMinutes": 999, "waiting": true, "waitingMinutes": 45,
+            "cost": true, "costUsd": -1, "error": true,
+        }));
+        assert!(!rules.stalled && rules.stalled_minutes == 15);
+        assert!(rules.waiting && rules.waiting_minutes == 45);
+        assert!(!rules.cost && rules.cost_usd == 5.0);
+        assert!(rules.error);
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert_eq!(rules.validate(), Ok(()));
+        // Wrong types.
+        let (rules, problems) = read(serde_json::json!({
+            "stalled": "yes", "waiting": true, "waitingMinutes": "30", "costUsd": 1e9,
+        }));
+        assert_eq!(rules, AlertRules::default());
+        assert_eq!(problems.len(), 3, "{problems:?}");
+        let (rules, problems) = read(serde_json::json!([1]));
+        assert_eq!(rules, AlertRules::default());
+        assert_eq!(problems.len(), 1);
     }
 
     #[test]
@@ -753,6 +949,186 @@ mod tests {
         assert!(state
             .evaluate(&rules, &[s], None, T0 + 101 * MIN)
             .is_empty());
+    }
+
+    /// Alerts per poll for one session's inputs at the given times.
+    fn fired_per_poll(
+        rules: &AlertRules,
+        polls: &[(AlertInput, Option<HashMap<String, f64>>, i64)],
+    ) -> Vec<usize> {
+        let mut state = AlertState::default();
+        polls
+            .iter()
+            .map(|(s, costs, now)| {
+                state
+                    .evaluate(rules, std::slice::from_ref(s), costs.as_ref(), *now)
+                    .len()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_status_flip_on_the_same_record_does_not_fire_the_episode_again() {
+        let stalled = AlertRules {
+            stalled: true,
+            ..AlertRules::default()
+        };
+        let w = |status| input("a", SessionProvider::ClaudeCode, status);
+        let fired = fired_per_poll(
+            &stalled,
+            &[
+                (w(SessionStatus::Working), None, T0 + MIN),
+                (w(SessionStatus::Working), None, T0 + 15 * MIN), // fires
+                (w(SessionStatus::NeedsAttention), None, T0 + 16 * MIN),
+                (w(SessionStatus::Working), None, T0 + 17 * MIN),
+                (w(SessionStatus::Connecting), None, T0 + 18 * MIN),
+                (w(SessionStatus::Working), None, T0 + 19 * MIN),
+            ],
+        );
+        assert_eq!(fired, [0, 1, 0, 0, 0, 0]);
+
+        let waiting = AlertRules {
+            waiting: true,
+            ..AlertRules::default()
+        };
+        let q = |status| input("q", SessionProvider::Codex, status);
+        let fired = fired_per_poll(
+            &waiting,
+            &[
+                (q(SessionStatus::WaitingForInput), None, T0 + MIN),
+                (q(SessionStatus::WaitingForInput), None, T0 + 30 * MIN), // fires
+                (q(SessionStatus::Working), None, T0 + 31 * MIN),
+                (q(SessionStatus::WaitingForInput), None, T0 + 32 * MIN),
+            ],
+        );
+        assert_eq!(fired, [0, 1, 0, 0]);
+    }
+
+    #[test]
+    fn a_clock_stepping_back_and_forward_does_not_fire_the_episode_again() {
+        let rules = AlertRules {
+            stalled: true,
+            ..AlertRules::default()
+        };
+        let s = input("a", SessionProvider::ClaudeCode, SessionStatus::Working);
+        let fired = fired_per_poll(
+            &rules,
+            &[
+                (s.clone(), None, T0 + MIN),
+                (s.clone(), None, T0 + 15 * MIN), // fires
+                (s.clone(), None, T0 - 5 * MIN),  // the clock stepped back
+                (s, None, T0 + 16 * MIN),
+            ],
+        );
+        assert_eq!(fired, [0, 1, 0, 0]);
+    }
+
+    #[test]
+    fn cost_fires_once_per_threshold_and_a_missing_read_is_unknown() {
+        let rules = AlertRules {
+            cost: true,
+            ..AlertRules::default()
+        };
+        let s = input("c", SessionProvider::ClaudeCode, SessionStatus::Working);
+        let read = |v: Option<f64>| {
+            Some(
+                v.map(|v| HashMap::from([("claudeCode:c".to_string(), v)]))
+                    .unwrap_or_default(),
+            )
+        };
+        let fired = fired_per_poll(
+            &rules,
+            &[
+                (s.clone(), read(Some(1.0)), T0),
+                (s.clone(), read(Some(6.0)), T0 + MIN), // fires
+                (s.clone(), read(None), T0 + 2 * MIN),  // missing from a read
+                (s.clone(), read(Some(6.0)), T0 + 3 * MIN),
+                (s.clone(), read(Some(4.0)), T0 + 4 * MIN), // dips
+                (s.clone(), read(Some(6.5)), T0 + 5 * MIN),
+            ],
+        );
+        assert_eq!(fired, [0, 1, 0, 0, 0, 0]);
+        // A session missing from the first read is unknown, so a later read
+        // under the threshold arms it and crossing fires.
+        let fired = fired_per_poll(
+            &rules,
+            &[
+                (s.clone(), read(None), T0),
+                (s.clone(), read(Some(1.0)), T0 + MIN),
+                (s.clone(), read(Some(6.0)), T0 + 2 * MIN),
+            ],
+        );
+        assert_eq!(fired, [0, 0, 1]);
+        // Missing, then known only once over the threshold: nothing was
+        // known before, so it is recorded as already true (the first-seen
+        // rule; an open question for the owner).
+        let fired = fired_per_poll(
+            &rules,
+            &[(s.clone(), read(None), T0), (s, read(Some(7.0)), T0 + MIN)],
+        );
+        assert_eq!(fired, [0, 0]);
+    }
+
+    #[test]
+    fn the_record_time_is_the_later_of_modified_and_the_transcript_time() {
+        let mut s = Session::fixture("a", SessionStatus::Working);
+        s.modified = "2026-01-01T00:00:00+00:00".into();
+        assert_eq!(AlertInput::from_session(&s).last_record_ms, Some(T0));
+        // An index entry frozen behind a transcript that kept growing.
+        s.transcript_modified_ms = Some(T0 + 20 * MIN);
+        assert_eq!(
+            AlertInput::from_session(&s).last_record_ms,
+            Some(T0 + 20 * MIN)
+        );
+        s.transcript_modified_ms = Some(T0 - MIN);
+        assert_eq!(AlertInput::from_session(&s).last_record_ms, Some(T0));
+        s.modified = String::new();
+        assert_eq!(AlertInput::from_session(&s).last_record_ms, Some(T0 - MIN));
+        // `list` prints `modified` only.
+        let json = serde_json::to_value(&s).unwrap();
+        assert!(!json.to_string().contains("transcriptModified"));
+    }
+
+    #[test]
+    fn a_failed_or_panicking_cost_read_marks_the_costs_stale() {
+        let reader = CostReader::spawn_with(COST_REFRESH, || Ok(HashMap::new()));
+        // Never wanted, so the thread reads nothing; drive it by hand.
+        reader.store(read_catching(&|| {
+            Ok(HashMap::from([("pi:a".to_string(), 1.0)]))
+        }));
+        assert_eq!(reader.latest().unwrap().get("pi:a"), Some(&1.0));
+        let panicked =
+            read_catching(&|| -> Result<HashMap<String, f64>, String> { panic!("bad record") });
+        assert_eq!(panicked, Err("the read panicked: bad record".to_string()));
+        reader.store(panicked);
+        assert_eq!(reader.latest(), None, "stale costs are not used");
+        reader.store(Err("io".into()));
+        assert_eq!(reader.latest(), None);
+        reader.store(Ok(HashMap::from([("pi:a".to_string(), 2.0)])));
+        assert_eq!(reader.latest().unwrap().get("pi:a"), Some(&2.0));
+        reader.set_wanted(false);
+        assert_eq!(reader.latest(), None);
+    }
+
+    #[test]
+    fn the_cost_reader_thread_survives_a_panicking_read() {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let reader = CostReader::spawn_with(Duration::ZERO, move || {
+            if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+                panic!("first read fails");
+            }
+            Ok(HashMap::from([("pi:a".to_string(), 3.0)]))
+        });
+        reader.set_wanted(true);
+        let start = Instant::now();
+        while reader.latest().is_none() && start.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // The panic did not end the thread: the next tick read again.
+        assert!(calls.load(Ordering::SeqCst) >= 2);
+        assert_eq!(reader.latest().unwrap().get("pi:a"), Some(&3.0));
+        reader.set_wanted(false);
     }
 
     #[test]

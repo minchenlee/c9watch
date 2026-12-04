@@ -146,12 +146,7 @@ pub fn initialize(app: &AppHandle) -> Result<(), String> {
         .map_err(|e| e.to_string())?
         .join("notifications.json");
     let prefs = match std::fs::read(&path) {
-        Ok(bytes) => serde_json::from_slice::<Preferences>(&bytes)
-            .map_err(|e| {
-                crate::debug_log::log_error(&format!("Invalid notification preferences: {e}"));
-                e
-            })
-            .unwrap_or_default(),
+        Ok(bytes) => load_preferences(&bytes),
         Err(_) => Preferences::default(),
     };
     app.manage(NotificationState {
@@ -164,6 +159,28 @@ pub fn initialize(app: &AppHandle) -> Result<(), String> {
         }),
     });
     Ok(())
+}
+/// Read saved preferences. `alerts` is read on its own and leniently
+/// (`AlertRules::from_saved`): a bad alert value turns only its rule off and
+/// is logged, and never resets the other preferences.
+fn load_preferences(bytes: &[u8]) -> Preferences {
+    let parsed = serde_json::from_slice::<serde_json::Value>(bytes).and_then(|mut value| {
+        let alerts = value
+            .as_object_mut()
+            .and_then(|obj| obj.remove("alerts"))
+            .unwrap_or(serde_json::Value::Null);
+        let mut prefs = serde_json::from_value::<Preferences>(value)?;
+        let (rules, problems) = AlertRules::from_saved(&alerts);
+        for problem in problems {
+            crate::debug_log::log_warn(&format!("Notification preferences: {problem}"));
+        }
+        prefs.alerts = rules;
+        Ok(prefs)
+    });
+    parsed.unwrap_or_else(|e| {
+        crate::debug_log::log_error(&format!("Invalid notification preferences: {e}"));
+        Preferences::default()
+    })
 }
 #[tauri::command]
 pub fn get_notification_preferences(
@@ -344,25 +361,34 @@ pub fn alert_rules(app: &AppHandle) -> AlertRules {
         .and_then(|state| state.data.lock().ok().map(|d| d.prefs.alerts.clone()))
         .unwrap_or_default()
 }
-/// Send one alert (roadmap M11) as a macOS notification, through the same
-/// preferences, cooldown and delivery as the status notifications.
+/// Send one alert (roadmap M11) as a native notification, through the same
+/// preferences (master switch, rule, sound) and cooldown as the macOS
+/// status notifications. On every platform: the native alert has no other
+/// path, so the switch and cooldown hold on Windows and Linux too.
 pub fn notify_alert(app: &AppHandle, session: &Session, alert: &Alert) {
-    if !cfg!(target_os = "macos") {
-        return;
-    }
     let state = app.state::<NotificationState>();
     let Ok(mut data) = state.data.lock() else {
         return;
     };
-    if let Err(e) = send_notification(
-        &mut data,
+    if let Err(e) = send_alert(&mut data, session, alert, |title, body, sound| {
+        show(app, title, body, sound)
+    }) {
+        crate::debug_log::log_error(&format!("Alert notification failed: {e}"));
+    }
+}
+fn send_alert(
+    data: &mut StateData,
+    session: &Session,
+    alert: &Alert,
+    deliver: impl FnOnce(&str, &str, bool) -> Result<(), String>,
+) -> Result<(), String> {
+    send_notification(
+        data,
         &session.session_key,
         Event::Alert(alert.rule),
         |_| alert_content(session, alert),
-        |title, body, sound| show(app, title, body, sound),
-    ) {
-        crate::debug_log::log_error(&format!("Alert notification failed: {e}"));
-    }
+        deliver,
+    )
 }
 // Both native sources share the saved preference and successful-delivery
 // history. There is no additional fixed GUI cooldown for core events.
@@ -611,24 +637,54 @@ pub(crate) mod tests {
         };
         let mut delivered = Vec::new();
         let mut send = |data: &mut StateData| {
-            send_notification(
-                data,
-                &s.session_key,
-                Event::Alert(alert.rule),
-                |_| alert_content(&s, &alert),
-                |title, body, _| {
-                    delivered.push((title.to_string(), body.to_string()));
-                    Ok(())
-                },
-            )
+            send_alert(data, &s, &alert, |title, body, _| {
+                delivered.push((title.to_string(), body.to_string()));
+                Ok(())
+            })
             .unwrap();
         };
         send(&mut data); // the rule is off
         data.prefs.alerts.waiting = true;
+        data.prefs.enabled = false;
+        send(&mut data); // the master switch is off
+        data.prefs.enabled = true;
         send(&mut data);
         send(&mut data); // within the cooldown
         assert_eq!(delivered.len(), 1);
         assert!(delivered[0].1.starts_with("Waiting for you for 30 min"));
+    }
+
+    #[test]
+    fn a_bad_alert_value_turns_off_only_its_rule_and_keeps_other_preferences() {
+        let saved = br#"{"enabled":false,"sound":true,"cooldownSeconds":90,"detail":"brief",
+            "alerts":{"stalled":true,"stalledMinutes":0,"waiting":true,"waitingMinutes":20,
+                      "cost":true,"costUsd":"lots","error":true}}"#;
+        let p = load_preferences(saved);
+        assert!(!p.enabled && p.sound);
+        assert_eq!(p.cooldown_seconds, 90);
+        assert_eq!(p.detail, Detail::Brief);
+        assert!(!p.alerts.stalled && p.alerts.stalled_minutes == 15);
+        assert!(p.alerts.waiting && p.alerts.waiting_minutes == 20);
+        assert!(!p.alerts.cost && p.alerts.cost_usd == 5.0);
+        assert!(p.alerts.error);
+        // `alerts` of the wrong type: every rule off, the rest kept.
+        let p = load_preferences(br#"{"sound":true,"alerts":"on"}"#);
+        assert!(p.sound);
+        assert_eq!(p.alerts, AlertRules::default());
+        // Without `alerts`, and a broken file, as before.
+        assert_eq!(
+            load_preferences(br#"{"enabled":false}"#),
+            Preferences {
+                enabled: false,
+                ..Preferences::default()
+            }
+        );
+        assert_eq!(load_preferences(b"{not json"), Preferences::default());
+        // What Settings saves is still read strictly and checked.
+        assert!(serde_json::from_slice::<Preferences>(saved.as_slice()).is_err());
+        let out_of_range: Preferences =
+            serde_json::from_str(r#"{"alerts":{"stalledMinutes":0}}"#).unwrap();
+        assert!(out_of_range.alerts.validate().is_err());
     }
 
     #[test]

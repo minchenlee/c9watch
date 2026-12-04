@@ -1633,6 +1633,45 @@ mod protocol_tests {
         assert!(on.get("redactedTitle").is_none());
     }
 
+    /// An alert reaches a client without access to conversations: the rule
+    /// and its line are not conversation fields. The body (with the session
+    /// name) still is.
+    #[test]
+    fn alert_notifications_keep_the_rule_and_line_when_conversations_are_off() {
+        let push = || {
+            serde_json::json!({
+                "title": "secret prompt",
+                "redactedTitle": "proj",
+                "body": "secret name: Turn ended with an error",
+                "sessionId": "s1",
+                "sessionKey": "claudeCode:s1",
+                "provider": "claudeCode",
+                "pid": 7,
+                "alert": "error",
+                "alertText": "Turn ended with an error",
+            })
+        };
+        let mut off = push();
+        redact_notification(&mut off, &WsPolicy::default());
+        assert_eq!(off["alert"], "error");
+        assert_eq!(off["alertText"], "Turn ended with an error");
+        assert_eq!(off["title"], "proj");
+        assert!(off.get("body").is_none());
+        assert!(!off.to_string().contains("secret"));
+
+        let mut on = push();
+        redact_notification(
+            &mut on,
+            &WsPolicy {
+                allow_conversation: true,
+                allow_open: false,
+            },
+        );
+        assert_eq!(on["alert"], "error");
+        assert_eq!(on["alertText"], "Turn ended with an error");
+        assert_eq!(on["body"], "secret name: Turn ended with an error");
+    }
+
     /// The mobile client reads `data` as a session array; a `[sessions,
     /// diagnostics]` pair left it stuck on "Connecting" (#161).
     #[test]

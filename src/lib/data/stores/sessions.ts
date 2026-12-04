@@ -219,9 +219,11 @@ async function initWebSocketListeners() {
 		}
 	});
 
-	wsClient.on('notification', (data: { title: string; body: string; sessionId: string; sessionKey?: string; provider?: Session['provider']; pid: number }) => {
+	wsClient.on('notification', (data: { title: string; body?: string; alertText?: string; sessionId: string; sessionKey?: string; provider?: Session['provider']; pid: number }) => {
 		if (get(isDemoMode)) return;
-		showInAppNotification(data.title, data.body);
+		// Without conversation access `body` is withheld; an alert still
+		// carries its line in `alertText`.
+		showInAppNotification(data.title, data.body ?? data.alertText ?? '');
 	});
 }
 

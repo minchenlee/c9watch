@@ -11,6 +11,21 @@
     },
     "NotificationEvent": {
       "properties": {
+        "alert": {
+          "enum": [
+            "stalled",
+            "waiting",
+            "cost",
+            "error"
+          ],
+          "type": "string",
+          "x-open-enum": true,
+          "x-sensitivity": "public"
+        },
+        "alertText": {
+          "type": "string",
+          "x-sensitivity": "metadata"
+        },
         "body": {
           "type": "string",
           "x-sensitivity": "conversation"

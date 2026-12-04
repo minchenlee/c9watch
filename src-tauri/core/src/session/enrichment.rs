@@ -123,6 +123,12 @@ pub struct Session {
     /// rules only; not in the JSON.
     #[serde(skip)]
     pub turn_ended_with_error: bool,
+    /// Modification time of the transcript file, in ms since the epoch
+    /// (Claude Code only). `modified` can come from a `sessions-index.json`
+    /// entry that current Claude Code no longer updates; the alert rules
+    /// take the later of the two. Not in the JSON, so `list` is unchanged.
+    #[serde(skip)]
+    pub transcript_modified_ms: Option<i64>,
 }
 
 /// Cache for native titles, keyed by file path.
@@ -740,6 +746,10 @@ pub fn enrich_detected_sessions(
             notification_preview,
             pending_tool_name,
             pending_tool_input,
+            transcript_modified_ms: transcript_metadata(&pinned, &session_file_path)
+                .and_then(|m| m.modified())
+                .ok()
+                .map(|t| DateTime::<Utc>::from(t).timestamp_millis()),
             transcript_path: transcript_is_file.then_some(session_file_path),
             turn_ended_with_error: crate::session::status::turn_ended_with_api_error(&entries),
             ..base_session(detected, identity)
@@ -805,6 +815,7 @@ fn base_session(detected: DetectedSession, identity: SessionIdentity) -> Session
         can_stop: detected.can_stop,
         can_rename: detected.can_rename,
         turn_ended_with_error: false,
+        transcript_modified_ms: None,
     }
 }
 
@@ -1514,6 +1525,7 @@ impl Session {
             can_rename: false,
             teammate: None,
             turn_ended_with_error: false,
+            transcript_modified_ms: None,
         }
     }
 

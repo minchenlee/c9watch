@@ -143,6 +143,16 @@ test('every field-class $ref resolves', () => {
   for (const name of refs) assert.ok(name in fields.$defs, `dangling $ref ${name}`);
 });
 
+test('alert notification fields are not conversation fields', () => {
+  // Alerts (M11) must reach web clients without conversation access.
+  const props = fields.$defs.NotificationEvent.properties;
+  assert.equal(props.alert?.['x-sensitivity'], 'public');
+  assert.deepEqual(props.alert?.enum, ['stalled', 'waiting', 'cost', 'error']);
+  assert.equal(props.alertText?.['x-sensitivity'], 'metadata');
+  const polling = readFileSync(join(root, 'src-tauri/src/polling.rs'), 'utf8');
+  assert.match(polling, /json\["alertText"\] = serde_json::json!\(alert\.label\(\)\)/);
+});
+
 test('every session and notification field has an x-sensitivity class', () => {
   assert.ok(fields.$defs.SessionView && fields.$defs.NotificationEvent);
   const classes = new Set(['public', 'metadata', 'conversation']);

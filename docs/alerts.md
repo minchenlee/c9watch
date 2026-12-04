@@ -12,7 +12,11 @@ caller passes the sessions of one poll, the costs and the time.
 ## Rules, data and providers
 
 "Last record" is the session's `modified` time, the one `c9watch list`
-prints.
+prints, or for Claude Code the transcript file's modification time when
+that is later: `modified` can come from a `sessions-index.json` entry that
+current Claude Code no longer updates, so it can stay frozen while the
+session runs. The later time is used only by the rules
+(`AlertInput::from_session`); `list` is unchanged.
 
 | Rule | Fires when | Data source | Claude Code | Codex | Cursor | Pi | OpenCode |
 |---|---|---|---|---|---|---|---|
@@ -29,9 +33,13 @@ prints.
    `isApiErrorMessage: true` (model `<synthetic>`, `stop_reason:
    "stop_sequence"`). Checked in the Claude Code 2.1.336 binary on
    2026-12-04. Only an error on the last user or assistant message counts:
-   a retry that went through writes a later message. No record in the
-   corpus or on the build machine has one; the tests use lines made from
-   that shape.
+   a retry that went through writes a later message. Every failed request
+   counts (server errors, rate-limit and usage-limit messages, refusals),
+   except the exact text `API Error: Request was aborted.`: Claude Code
+   writes that, with the same flag, when a request is cancelled on purpose
+   (an interrupt, or an in-process teammate being parked), which is not a
+   failure. No record in the corpus or on the build machine has one; the
+   tests use lines made from that shape.
 4. Codex does not write its error events to the rollout: `EventMsg::Error`
    and `StreamError` are "transient, non-durable" in
    `codex-rs/rollout/src/policy.rs` (main, read on 2026-12-04).
@@ -48,18 +56,29 @@ prints.
 
 ## When an alert is sent
 
-- Once per episode: when the condition turns true between two polls of the
-  same watcher (the app, or one `watch` process). Repeated polls do not send
-  it again.
+- At most once per episode, per watcher (the app, or one `watch`
+  process). An episode is the last record time the condition counts from
+  (`stalled`, `waiting`, `error`). An episode that fired never fires
+  again: not when the status flips and comes back on the same record, and
+  not when the clock steps back and forward. A newer last record is a new
+  episode and can fire.
+- `cost` sends once per session for a threshold: a later dip under it, or
+  a cost read that misses the session, does not send it again. Changing
+  the threshold starts over. A session missing from a cost read is
+  unknown, not under the threshold.
 - A condition that is already true when the watcher first sees the session,
   or right after the rule is turned on or its threshold changed, is
   recorded without an alert. Starting the app does not send an alert for
-  every session that has waited for hours.
-- The rule re-arms when the condition is false at a poll, or when a newer
-  last record starts a new episode (`stalled`, `waiting`, `error`). `cost`
-  sends once per session until its threshold changes.
+  every session that has waited for hours. This also hides, for now (an
+  open question for the owner): a session already over the cost threshold
+  when the first cost read arrives; a source that turns fresh while the
+  condition already holds; and turning a rule on, or lowering a threshold,
+  while the condition holds.
 - A session missing from a few polls (a provider that did not answer) keeps
   what was sent. A session not seen for an hour is forgotten.
+- In the app, when the `error` alert fires for a session, the "Reply
+  ready" notification of that session in the same poll is not sent: one
+  turn notifies once. With the `error` rule off, nothing changes.
 
 ## Sessions c9watch is not sure about
 
@@ -76,12 +95,19 @@ prints.
 
 ## What an alert shows
 
-- Notification (macOS): the same title as the other notifications, and
-  `{alert} · {provider} · {project}`. No preview text, whatever the detail
-  setting. It goes through the master switch, the sound and the cooldown of
-  the other notifications.
+- Native notification (macOS, and Windows and Linux): the same title as the
+  other notifications, and `{alert} · {provider} · {project}`. No preview
+  text, whatever the detail setting. On every platform it goes through the
+  master switch, the sound and the cooldown of the macOS notifications.
 - Web clients: the same broadcast as the other notifications, with the body
-  `{session name}: {alert}` and an `alert` field naming the rule.
+  `{session name}: {alert}`, an `alert` field naming the rule and an
+  `alertText` field with the alert line alone. `alert` is a public field
+  and `alertText` a metadata field in `gateway/session_fields.json`: the
+  alert line holds only the rule and its threshold, never a session name,
+  title or conversation text. A client without access to conversations
+  gets no `body` (it is a conversation field, as for every notification)
+  and no session title, but still gets `alert`, `alertText` and the
+  project-name title.
 - `watch`: an `alert` line ([cli-events.md](cli-events.md#alerts)) with no
   `session` object.
 
@@ -94,4 +120,31 @@ The rules are saved with the notification preferences
 (`notifications.json`, key `alerts`): `stalled`, `stalledMinutes`,
 `waiting`, `waitingMinutes`, `cost`, `costUsd`, `error`. A missing key
 takes its default. Saving checks every threshold against its bounds, on
-or off.
+or off. Loading checks them too, one rule at a time: a value of the wrong
+type or out of bounds turns that rule off with its default threshold and
+is logged; the other rules and the other notification preferences are
+kept.
+
+## Cost reads
+
+While the `cost` rule is on (app) or `--alert-cost` is given (`watch`), a
+thread reads the costs every 60 seconds, the way the Cost tab does:
+
+- Claude Code: lists `~/.claude/projects/*/*.jsonl` and reads the files
+  whose modification time changed since the last read; the results are
+  kept in `~/.claude/cost-cache.json`, which is written when a file
+  changed (the app uses the Cost tab's file; `watch` the one `c9watch cost`
+  uses, the same path). Subagent transcripts are not counted, as in the
+  Cost tab.
+- Codex: lists the rollouts under `~/.codex/sessions` and reads the
+  changed ones, through the archive cache
+  `~/.codex/c9watch-archive-cache.json`, which is written when a rollout
+  changed. The read holds the Codex archive lock (shared with History, the
+  Cost tab and opening a Codex conversation) while it checks the rollouts;
+  those wait for it meanwhile. Shortening that is not cheap (the cache is
+  refreshed in place), so it is a known cost.
+- Pi: reads every Pi transcript in full (Pi has no cost cache).
+
+A read that fails or panics is logged; the costs are then unknown (no
+`cost` alert, and nothing re-arms) until the next read, a minute later,
+succeeds. The thread lives on.

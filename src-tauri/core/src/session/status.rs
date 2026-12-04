@@ -177,6 +177,12 @@ fn pending_tool_uses(
 /// request to the model failed. A retry that went through writes a later
 /// message, so only an error at the end counts. Used by the `error` alert
 /// rule.
+///
+/// Claude Code sets the flag on every failed request: server errors,
+/// rate-limit and usage-limit messages, and refusals all count. One form
+/// does not: [`ABORTED_REQUEST_TEXT`], which Claude Code also writes when
+/// a request is cancelled on purpose (an interrupt, an in-process teammate
+/// being parked). That is not a failure, so it is left out.
 pub fn turn_ended_with_api_error(entries: &[SessionEntry]) -> bool {
     entries
         .iter()
@@ -187,12 +193,30 @@ pub fn turn_ended_with_api_error(entries: &[SessionEntry]) -> bool {
                 SessionEntry::User { .. } | SessionEntry::Assistant { .. }
             )
         })
-        .is_some_and(|entry| {
-            matches!(
-                entry,
-                SessionEntry::Assistant { base, .. } if base.is_api_error_message == Some(true)
-            )
+        .is_some_and(|entry| match entry {
+            SessionEntry::Assistant { base, message, .. }
+                if base.is_api_error_message == Some(true) =>
+            {
+                !is_aborted_request(message)
+            }
+            _ => false,
         })
+}
+
+/// The text of the API error message Claude Code writes for a request that
+/// was cancelled rather than failed.
+pub const ABORTED_REQUEST_TEXT: &str = "API Error: Request was aborted.";
+
+fn is_aborted_request(message: &AssistantMessage) -> bool {
+    let text: String = message
+        .content
+        .iter()
+        .filter_map(|c| match c {
+            MessageContent::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    text.trim() == ABORTED_REQUEST_TEXT
 }
 
 /// Checks if the message content has a pending AskUserQuestion tool use
@@ -1114,6 +1138,27 @@ mod tests {
             SYNTHETIC_REPLY
         ])));
         assert!(!turn_ended_with_api_error(&[]));
+    }
+
+    #[test]
+    fn an_aborted_request_is_not_an_error_ending() {
+        let aborted = SYNTHETIC_API_ERROR.replace("API Error: 500", ABORTED_REQUEST_TEXT);
+        assert!(!turn_ended_with_api_error(&parse(&[
+            SYNTHETIC_PROMPT,
+            &aborted
+        ])));
+        // Other API errors still count, rate and usage limits included.
+        for text in [
+            "API Error: 429 rate limited",
+            "You've hit your usage limit",
+            "API Error: Request was aborted. Retrying",
+        ] {
+            let line = SYNTHETIC_API_ERROR.replace("API Error: 500", text);
+            assert!(
+                turn_ended_with_api_error(&parse(&[SYNTHETIC_PROMPT, &line])),
+                "{text}"
+            );
+        }
     }
 
     #[test]

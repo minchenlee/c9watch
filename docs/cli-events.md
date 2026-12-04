@@ -78,14 +78,24 @@ the app does not need to run.
 |---|---|---|
 | `--alert-stalled <MINUTES>` (1–180) | `stalled` | A `Working` session has written no new record for this many minutes. |
 | `--alert-waiting <MINUTES>` (1–1440) | `waiting` | A session has been `NeedsAttention` or `WaitingForInput` for this many minutes, counted from its last record. |
-| `--alert-cost <USD>` (0.01–10000) | `cost` | The session's cost goes over this many US dollars. Costs are read every 60 s, the way `c9watch cost` reads them (this updates `~/.claude/cost-cache.json`, as `c9watch cost` does). |
+| `--alert-cost <USD>` (0.01–10000) | `cost` | The session's cost goes over this many US dollars. Costs are read every 60 s, the way `c9watch cost` reads them (see below). |
 | `--alert-error` | `error` | The session's last turn ended with an error and it is `WaitingForInput`. |
 
-Each alert is sent once per episode: when its condition turns true between
-two polls. A condition that is already true at the first poll is not sent.
-A new record starts a new episode, so a session that works again and then
-stops again can alert again. Not every provider has the data for every
-rule; see [alerts.md](alerts.md). An `alert` line carries no `session`
+Each alert is sent at most once per episode: when its condition turns true
+between two polls. A condition that is already true at the first poll is
+not sent. A new record starts a new episode, so a session that works again
+and then stops again can alert again; the same episode never alerts twice.
+`cost` alerts once per session. Not every provider has the data for every
+rule; see [alerts.md](alerts.md).
+
+With `--alert-cost`, `watch` reads every 60 s what `c9watch cost` reads:
+the Claude Code transcripts under `~/.claude/projects` (the changed ones,
+not subagent transcripts), the Codex rollouts under `~/.codex/sessions`
+(the changed ones), and every Pi transcript. It writes
+`~/.claude/cost-cache.json` and `~/.codex/c9watch-archive-cache.json` when
+a transcript changed, as `c9watch cost` does. A failed read is logged and
+no `cost` alert is sent until the next read succeeds. Details in
+[alerts.md](alerts.md#cost-reads). An `alert` line carries no `session`
 object and no conversation text: join it with `list` by `sessionKey`.
 
 ```bash
