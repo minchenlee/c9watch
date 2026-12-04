@@ -598,6 +598,7 @@ pub fn cursor_history_entries(home_dir: &Path) -> Vec<crate::session::history::H
                 provider: "cursor".to_string(),
                 surface: Some("cursor".to_string()),
                 agent_kind: Some("root".to_string()),
+                source_gone: false,
             }
         })
         .collect();
@@ -615,6 +616,34 @@ pub fn cursor_history_entries(home_dir: &Path) -> Vec<crate::session::history::H
         }
     }
     newest.into_values().collect()
+}
+
+/// The transcript each [`cursor_history_entries`] row is read from, by
+/// session id: the newest copy of each root chat. Names and metadata only;
+/// for the local index, which records where a session's source lives.
+pub(crate) fn cursor_root_transcript_paths(home_dir: &Path) -> HashMap<String, PathBuf> {
+    let projects_root = home_dir.join(".cursor").join("projects");
+    let mut newest: HashMap<String, (i64, PathBuf)> = HashMap::new();
+    for item in collect_transcript_refs(&projects_root) {
+        if item.agent_kind != AgentKind::Root {
+            continue;
+        }
+        let modified = fs::metadata(&item.path)
+            .ok()
+            .and_then(|meta| meta.modified().ok())
+            .and_then(system_time_millis)
+            .unwrap_or(0);
+        match newest.get(&item.session_id) {
+            Some((kept, kept_path)) if (*kept, kept_path) >= (modified, &item.path) => {}
+            _ => {
+                newest.insert(item.session_id, (modified, item.path));
+            }
+        }
+    }
+    newest
+        .into_iter()
+        .map(|(id, (_, path))| (id, path))
+        .collect()
 }
 
 /// Read only through the first user turn for a history row. The conversation

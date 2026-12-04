@@ -121,6 +121,10 @@ pub struct SessionActivity {
     pub project_path: Option<String>,
     pub summary: ActivitySummary,
     pub events: Vec<ActivityEvent>,
+    /// The session's records are gone and this is the summary the local
+    /// index kept (M14): `events` is empty. Left out when false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub source_gone: bool,
 }
 
 /// Totals over [`SessionActivity::events`]. Holds no conversation content.
@@ -200,6 +204,12 @@ pub struct ActivityCost {
     pub output_tokens: u64,
     pub reasoning_output_tokens: u64,
     pub total_tokens: u64,
+    /// Set only on a Claude Code summary the local index (M14) kept from a
+    /// build that did not record cache writes: `cacheWriteTokens` is then
+    /// 0 because it was not recorded, not because there were none (`cost`
+    /// includes them). Left out when false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cache_write_tokens_unknown: bool,
 }
 
 /// The `model` of an [`ActivityCost`], the same rule for every provider:
@@ -496,7 +506,46 @@ pub fn session_activity(
     provider: SessionProvider,
 ) -> Result<SessionActivity, String> {
     let home = dirs::home_dir().ok_or("Failed to get home directory")?;
-    session_activity_in(&home, session_id, provider)
+    let index_path = super::local_index::default_index_path();
+    session_activity_with_index(&home, session_id, provider, index_path.as_deref())
+}
+
+/// [`session_activity_in`]; when that fails and the session is absent from
+/// the live data (no file of that id, [`session_ids_in`]), the summary the
+/// local index at `index_path` kept for a session whose records are gone
+/// (no events, `source_gone` set). Otherwise the original error: a
+/// transcript that is there but cannot be read is not answered from the
+/// index. When the index or its stored summary cannot be read, the
+/// original error says so.
+pub fn session_activity_with_index(
+    home: &Path,
+    session_id: &str,
+    provider: SessionProvider,
+    index_path: Option<&Path>,
+) -> Result<SessionActivity, String> {
+    use super::local_index::read::{gone_activity_state, GoneActivity};
+    let error = match session_activity_in(home, session_id, provider) {
+        Ok(activity) => return Ok(activity),
+        Err(error) => error,
+    };
+    let Some(index_path) = index_path else {
+        return Err(error);
+    };
+    if in_live_data(home, provider, session_id) {
+        return Err(error);
+    }
+    match gone_activity_state(index_path, provider, session_id) {
+        GoneActivity::Found { activity } => Ok(*activity),
+        GoneActivity::NotKept => Err(error),
+        GoneActivity::Unreadable { reason } => Err(format!("{error} ({reason})")),
+    }
+}
+
+/// Whether `provider` has a session `session_id` under `home` (a Codex id
+/// in any case), readable or not: the read rule's "present in live data".
+fn in_live_data(home: &Path, provider: SessionProvider, session_id: &str) -> bool {
+    let id = super::local_index::read::stored_id(provider, session_id);
+    session_ids_in(home, provider, &id).is_ok_and(|ids| ids.contains(&id))
 }
 
 /// [`session_activity`] with the records read under the user home `home`.
@@ -835,6 +884,7 @@ pub(crate) fn assemble(
         project_path: raw.project_path,
         summary,
         events,
+        source_gone: false,
     }
 }
 
@@ -976,6 +1026,7 @@ mod tests {
             output_tokens: 300,
             reasoning_output_tokens: 0,
             total_tokens: 1500,
+            cache_write_tokens_unknown: false,
         }
     }
 
@@ -991,6 +1042,7 @@ mod tests {
             output_tokens: 5,
             reasoning_output_tokens: 2,
             total_tokens: 15,
+            cache_write_tokens_unknown: false,
         }
     }
 

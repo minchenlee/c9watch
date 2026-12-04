@@ -77,7 +77,11 @@ test('data-layer commands have capabilities for each supported window', () => {
     'save_notification_preferences', 'test_native_notification',
     // The timeline is a panel of the expanded card, which only the main
     // window has.
-    'get_session_activity'
+    'get_session_activity',
+    // The local index is managed from the main window's Settings only.
+    'get_local_index_status', 'get_gone_session_activity',
+    'preview_local_index_retention', 'set_local_index_retention',
+    'clear_local_index'
   ]);
   for (const command of mainOnly) assert.ok(invoked.has(command), `stale main-only command: ${command}`);
   for (const [file, window] of [['default.json', 'main'], ['popover.json', 'popover']]) {
@@ -120,6 +124,15 @@ test('stop_session is invoked with a session key, not a bare pid', () => {
   const keys = call[1].split(',').map((entry) => entry.split(':')[0].trim());
   assert.ok(keys.includes('sessionKey'), `stop_session args: ${keys.join(', ')}`);
   assert.match(libRs, /async fn stop_session\([^)]*session_key: String/);
+});
+
+test('set_local_index_retention is invoked with the digest of the preview the user confirmed', () => {
+  const call = frontend.match(/\binvoke(?:<.*?>)?\(\s*'set_local_index_retention',\s*\{([^}]*)\}/);
+  assert.ok(call, "invoke('set_local_index_retention', {...}) not found");
+  const keys = call[1].split(',').map((entry) => entry.split(':')[0].trim());
+  assert.deepEqual(keys, ['days', 'confirm', 'expectedDigest']);
+  const commands = readFileSync(join(root, 'src-tauri/src/local_index_commands.rs'), 'utf8');
+  assert.match(commands, /async fn set_local_index_retention\([^)]*days: Option<u32>,\s*confirm: bool,\s*expected_digest: String,?\s*\)/);
 });
 
 const fields = JSON.parse(readFileSync(join(root, 'src-tauri/core/src/gateway/session_fields.json'), 'utf8'));
