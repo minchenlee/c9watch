@@ -274,6 +274,14 @@ pub struct SessionCostRecord {
     pub date: String,      // "2026-02-28" derived from timestamp
     #[serde(default)]
     pub session_name: String, // custom title or first user message
+    /// Set on a record from the local index whose session's source records
+    /// are gone (M14). Left out of the JSON (and the cost cache) when false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub source_gone: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 fn default_provider() -> String {
@@ -487,6 +495,7 @@ fn scan_file(path: &std::path::Path) -> Vec<SessionCostRecord> {
             timestamp: earliest_ts.clone(),
             date,
             session_name,
+            source_gone: false,
         });
     }
 
@@ -535,6 +544,7 @@ fn codex_cost_records(home_dir: &std::path::Path) -> Vec<SessionCostRecord> {
                     timestamp: day.timestamp,
                     date: day.date,
                     session_name: session_name.clone(),
+                    source_gone: false,
                 }
             })
         })
@@ -542,10 +552,28 @@ fn codex_cost_records(home_dir: &std::path::Path) -> Vec<SessionCostRecord> {
 }
 
 /// Load cache from disk, scan new/modified files, update cache, return aggregated CostData.
+/// Sessions whose records are gone come from the local index at its default
+/// path (read only, never created here).
 pub fn get_cost_data() -> Result<CostData, String> {
     let home_dir = dirs::home_dir().ok_or("Failed to get home directory")?;
     let cache_path = home_dir.join(".claude").join("cost-cache.json");
-    get_cost_data_in(&home_dir, &cache_path)
+    let index_path = super::local_index::default_index_path();
+    get_cost_data_with_index(&home_dir, &cache_path, index_path.as_deref())
+}
+
+/// [`get_cost_data_in`] with the cost rows of the local index's gone
+/// sessions (marked `source_gone`) added before aggregation, so the totals
+/// include them. A session with any live record takes nothing from the
+/// index. `None`, a missing index or an unreadable one: the live data as
+/// it is.
+pub fn get_cost_data_with_index(
+    home_dir: &std::path::Path,
+    cache_path: &std::path::Path,
+    index_path: Option<&std::path::Path>,
+) -> Result<CostData, String> {
+    let records = session_records_in(home_dir, cache_path)?;
+    let records = super::local_index::read::merge_cost_records(records, index_path);
+    Ok(aggregate(&records))
 }
 
 /// `get_cost_data` for the user home `home_dir`, with its cache at
@@ -1019,6 +1047,7 @@ mod tests {
                 timestamp: "2026-03-14T10:00:00Z".into(),
                 date: "2026-03-14".into(),
                 session_name: String::new(),
+                source_gone: false,
             },
             SessionCostRecord {
                 session_id: "s2".into(),
@@ -1038,6 +1067,7 @@ mod tests {
                 timestamp: "2026-03-14T11:00:00Z".into(),
                 date: "2026-03-14".into(),
                 session_name: String::new(),
+                source_gone: false,
             },
         ];
         let data = aggregate(&sessions);
@@ -1289,6 +1319,7 @@ mod tests {
                 timestamp: "2026-03-20T10:00:00Z".into(),
                 date: "2026-03-20".into(),
                 session_name: String::new(),
+                source_gone: false,
             },
             SessionCostRecord {
                 session_id: "s1".into(),
@@ -1308,6 +1339,7 @@ mod tests {
                 timestamp: "2026-03-21T09:00:00Z".into(),
                 date: "2026-03-21".into(),
                 session_name: String::new(),
+                source_gone: false,
             },
         ];
         let data = aggregate(&sessions);

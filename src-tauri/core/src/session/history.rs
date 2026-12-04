@@ -42,6 +42,14 @@ pub struct HistoryEntry {
     pub surface: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_kind: Option<String>,
+    /// Set on a row from the local index whose source records are gone
+    /// (M14). Left out of the JSON when false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub source_gone: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 fn default_provider() -> String {
@@ -108,6 +116,7 @@ pub fn parse_history_jsonl(content: &str) -> Vec<HistoryEntry> {
                 provider: default_provider(),
                 surface: None,
                 agent_kind: None,
+                source_gone: false,
             }
         })
         .collect();
@@ -118,9 +127,24 @@ pub fn parse_history_jsonl(content: &str) -> Vec<HistoryEntry> {
 
 /// Read ~/.claude/history.jsonl and return deduplicated entries sorted newest first.
 /// Custom titles from session-monitor-titles.json are applied when available.
+/// Sessions whose records are gone come from the local index at its
+/// default path (read only, never created here).
 pub fn get_history() -> Result<Vec<HistoryEntry>, String> {
     let home_dir = dirs::home_dir().ok_or("Failed to get home directory")?;
-    get_history_in(&home_dir)
+    let index_path = super::local_index::default_index_path();
+    get_history_with_index(&home_dir, index_path.as_deref())
+}
+
+/// [`get_history_in`], then the sessions of the local index at
+/// `index_path` whose records are gone, marked `source_gone` (see
+/// [`super::local_index::read`]). `None`, a missing index or an unreadable
+/// one: the live entries as they are.
+pub fn get_history_with_index(
+    home_dir: &Path,
+    index_path: Option<&Path>,
+) -> Result<Vec<HistoryEntry>, String> {
+    let entries = get_history_in(home_dir)?;
+    Ok(super::local_index::read::merge_history(entries, index_path))
 }
 
 /// `get_history` for the user home `home_dir`.
@@ -162,6 +186,7 @@ fn codex_history_entries(home_dir: &std::path::Path) -> Vec<HistoryEntry> {
                 provider: "codex".to_string(),
                 surface: Some(snapshot.surface.as_str().to_string()),
                 agent_kind: Some(snapshot.agent_kind.as_str().to_string()),
+                source_gone: false,
             }
         })
         .collect()
@@ -693,6 +718,7 @@ mod tests {
                 provider: default_provider(),
                 surface: None,
                 agent_kind: None,
+                source_gone: false,
             },
             HistoryEntry {
                 session_id: "drop-sid".into(),
@@ -707,6 +733,7 @@ mod tests {
                 provider: default_provider(),
                 surface: None,
                 agent_kind: None,
+                source_gone: false,
             },
         ];
 
@@ -749,6 +776,7 @@ mod tests {
             provider: default_provider(),
             surface: None,
             agent_kind: None,
+            source_gone: false,
         };
 
         let out = filter_and_enrich(vec![entry("ai-only"), entry("both")], tmp.path(), true);
@@ -774,6 +802,7 @@ mod tests {
             provider: default_provider(),
             surface: None,
             agent_kind: None,
+            source_gone: false,
         }];
         let out = filter_and_enrich(entries, tmp.path(), false);
         assert!(out.is_empty());

@@ -466,6 +466,7 @@ fn cost_days_are_replaced_per_session() {
         timestamp: "2026-11-03T00:00:00Z".into(),
         date: "2026-11-03".into(),
         session_name: "fix the login bug".into(),
+        source_gone: false,
     };
     let input = SessionMetaInput::from_cost_record(&record).unwrap();
     index.upsert_session(&input, 4).unwrap();
@@ -737,6 +738,7 @@ fn conversation_content_never_reaches_the_file() {
             provider: "claudeCode".into(),
             surface: None,
             agent_kind: None,
+            source_gone: false,
         },
         HistoryEntry {
             session_id: "x1".into(),
@@ -751,6 +753,7 @@ fn conversation_content_never_reaches_the_file() {
             provider: "codex".into(),
             surface: Some("cli".into()),
             agent_kind: Some("main".into()),
+            source_gone: false,
         },
     ];
     for entry in &entries {
@@ -774,6 +777,7 @@ fn conversation_content_never_reaches_the_file() {
             timestamp: "2026-11-01T00:00:00Z".into(),
             date: "2026-11-01".into(),
             session_name: "SECRET-SESSIONNAME-8e4c fix the".into(),
+            source_gone: false,
         };
         index
             .upsert_session(&SessionMetaInput::from_cost_record(&record).unwrap(), 1)

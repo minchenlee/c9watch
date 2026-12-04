@@ -18,6 +18,7 @@
 //! [`default_index_path`] knows where the real one lives.
 
 pub mod import;
+pub mod read;
 mod schema;
 mod store;
 
@@ -356,6 +357,7 @@ impl IndexedSession {
             provider: self.identity.provider.as_key().to_string(),
             surface: self.surface.clone(),
             agent_kind: self.agent_kind.clone(),
+            source_gone: self.source_gone(),
         }
     }
 
@@ -370,6 +372,7 @@ impl IndexedSession {
             project_path: self.project.clone(),
             summary: activity.summary.clone(),
             events: Vec::new(),
+            source_gone: self.source_gone(),
         })
     }
 }
@@ -408,6 +411,7 @@ impl IndexedCostDay {
             timestamp: day.timestamp.clone(),
             date: day.date.clone(),
             session_name: session.and_then(|s| s.title.clone()).unwrap_or_default(),
+            source_gone: session.is_some_and(IndexedSession::source_gone),
         }
     }
 }

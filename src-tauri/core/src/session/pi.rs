@@ -975,6 +975,7 @@ pub(crate) fn pi_history_entries(home: &Path) -> Vec<crate::session::history::Hi
             provider: "pi".to_string(),
             surface: Some("cli".to_string()),
             agent_kind: Some("root".to_string()),
+            source_gone: false,
         });
     }
     entries
@@ -1311,6 +1312,7 @@ pub(crate) fn pi_cost_records(home: &Path) -> Vec<crate::session::cost::SessionC
                     .map(|p| truncate_chars(p.trim(), 60))
                     .filter(|p| !p.is_empty())
                     .unwrap_or(summary.session_id.clone()),
+                source_gone: false,
             });
         }
     }

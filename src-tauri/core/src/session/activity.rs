@@ -106,6 +106,10 @@ pub struct SessionActivity {
     pub project_path: Option<String>,
     pub summary: ActivitySummary,
     pub events: Vec<ActivityEvent>,
+    /// The session's records are gone and this is the summary the local
+    /// index kept (M14): `events` is empty. Left out when false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub source_gone: bool,
 }
 
 /// Totals over [`SessionActivity::events`]. Holds no conversation content.
@@ -403,7 +407,24 @@ pub fn session_activity(
     provider: SessionProvider,
 ) -> Result<SessionActivity, String> {
     let home = dirs::home_dir().ok_or("Failed to get home directory")?;
-    session_activity_in(&home, session_id, provider)
+    let index_path = super::local_index::default_index_path();
+    session_activity_with_index(&home, session_id, provider, index_path.as_deref())
+}
+
+/// [`session_activity_in`]; when that fails, the summary the local index at
+/// `index_path` kept for a session whose records are gone (no events,
+/// `source_gone` set), else the original error.
+pub fn session_activity_with_index(
+    home: &Path,
+    session_id: &str,
+    provider: SessionProvider,
+    index_path: Option<&Path>,
+) -> Result<SessionActivity, String> {
+    session_activity_in(home, session_id, provider).or_else(|error| {
+        index_path
+            .and_then(|path| super::local_index::read::gone_activity(path, provider, session_id))
+            .ok_or(error)
+    })
 }
 
 /// [`session_activity`] with the records read under the user home `home`.
@@ -695,6 +716,7 @@ pub(crate) fn assemble(
         project_path: raw.project_path,
         summary,
         events,
+        source_gone: false,
     }
 }
 
