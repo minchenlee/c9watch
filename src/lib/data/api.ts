@@ -94,7 +94,7 @@ export async function previewLocalIndexRetention(days: number | null): Promise<R
  * refuses a non-zero one unless `confirm` is true, and changes nothing
  * (`applied: false`, new counts) when more would go now. */
 export async function setLocalIndexRetention(days: number | null, expected: RetentionPreview, confirm: boolean): Promise<RetentionChange> {
-    return request('index.retention', { days, confirm, expectedSessions: expected.sessions, expectedGoneSessions: expected.goneSessions });
+    return request('index.retention', { days, confirm, expectedDigest: expected.digest });
 }
 /** Empties the index. The desktop refuses unless `confirm` is true. */
 export async function clearLocalIndex(confirm: boolean): Promise<LocalIndexStatus> {

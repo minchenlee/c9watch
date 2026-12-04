@@ -74,8 +74,8 @@
 		target()?.focus();
 	}
 
-	/** Set the retention; the new counts to ask about when more would go
-	 * now than `expected`, else `null`. */
+	/** Set the retention; the new preview to ask about when the sessions
+	 * that would go now are not the ones in `expected`, else `null`. */
 	async function save(days: number | null, expected: RetentionPreview, confirm: boolean): Promise<RetentionPreview | null> {
 		error = null;
 		try {
@@ -107,7 +107,7 @@
 			if (retentionNeedsConfirm(preview)) {
 				askRetention(days, preview, 'request');
 			} else {
-				const reask = await save(days, NOTHING_REMOVED, false);
+				const reask = await save(days, preview, false);
 				if (reask) askRetention(days, reask, 'request');
 			}
 		} catch (e) {

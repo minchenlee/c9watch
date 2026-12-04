@@ -6,7 +6,7 @@
  * the index; no committed baseline uses it yet.
  */
 import type { HistoryEntry, SessionActivity } from '../../../../src/lib/types';
-import type { LocalIndexStatus, RetentionChange, RetentionPreview } from '../../../../src/lib/local-index-utils';
+import { NOTHING_REMOVED, type LocalIndexStatus, type RetentionChange, type RetentionPreview } from '../../../../src/lib/local-index-utils';
 import { history } from './index';
 
 const PATH = '/Users/visual/Library/Application Support/com.minchenlee.c9watch/local-index.sqlite3';
@@ -35,16 +35,17 @@ export const localIndexStatus: LocalIndexStatus = {
 
 /** What a retention of `days` would remove from the fixture index (1 year now). */
 export function retentionPreview(days: number | null): RetentionPreview {
-	return days === 90 ? { sessions: 121, goneSessions: 23 } : { sessions: 0, goneSessions: 0 };
+	return days === 90 ? { sessions: 121, goneSessions: 23, digest: 'fixture-90' } : { ...NOTHING_REMOVED };
 }
 
 /**
  * What `set_local_index_retention` answers when `removes` would go now and
- * the user confirmed `expected`: the app's rule (nothing changes when more
- * would go). The fixture status itself never changes.
+ * the user confirmed the preview with `expectedDigest`: the app's rule
+ * (nothing changes unless exactly those sessions would go). The fixture
+ * status itself never changes.
  */
-export function retentionChange(removes: RetentionPreview, expected: RetentionPreview): RetentionChange {
-	const applied = removes.sessions <= expected.sessions && removes.goneSessions <= expected.goneSessions;
+export function retentionChange(removes: RetentionPreview, expectedDigest: string): RetentionChange {
+	const applied = removes.digest === expectedDigest;
 	return { applied, removes, status: localIndexStatus };
 }
 

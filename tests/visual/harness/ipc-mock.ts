@@ -116,11 +116,9 @@ function handle(cmd: string, args: Args): unknown {
 			if (options.retentionRace && retentionChanges++ === 0 && removes.sessions > 0) {
 				removes.sessions += 1;
 				removes.goneSessions += 1;
+				removes.digest = `${removes.digest}+race`;
 			}
-			return retentionChange(removes, {
-				sessions: Number(args?.expectedSessions),
-				goneSessions: Number(args?.expectedGoneSessions)
-			});
+			return retentionChange(removes, String(args?.expectedDigest));
 		}
 		case 'get_local_index_status':
 		case 'clear_local_index':

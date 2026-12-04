@@ -772,23 +772,28 @@ fn prune_expecting_removes_no_more_than_was_confirmed() {
     let path = index_in(dir.path());
     let mut index = LocalIndex::open(&path).unwrap();
     aged_sessions(&mut index, "a", now, &[1, 20, 40, 50]);
-    let (sessions, gone) = index.count_prunable(now, Some(30)).unwrap();
-    assert_eq!((sessions, gone), (2, 1));
+    let preview = index.preview_prunable(now, Some(30)).unwrap();
+    assert_eq!((preview.sessions, preview.gone_sessions), (2, 1));
+    assert_eq!(
+        index.count_prunable(now, Some(30)).unwrap(),
+        (preview.sessions, preview.gone_sessions)
+    );
 
     // An import (another handle) adds an old gone session in between.
     let mut other = LocalIndex::open(&path).unwrap();
     aged_sessions(&mut other, "b", now, &[60]);
     drop(other);
     let outcome = index
-        .prune_expecting(now, Some(30), sessions, gone)
+        .prune_expecting(now, Some(30), &preview.digest)
         .unwrap();
+    assert!(!outcome.applied);
     assert_eq!(
-        outcome,
-        PruneOutcome {
-            applied: false,
-            sessions: 3,
-            gone_sessions: 2
-        }
+        (outcome.removes.sessions, outcome.removes.gone_sessions),
+        (3, 2)
+    );
+    assert_eq!(
+        outcome.removes,
+        index.preview_prunable(now, Some(30)).unwrap()
     );
     // Nothing changed, the retention neither.
     assert_eq!(index.stats().unwrap().sessions, 5);
@@ -798,45 +803,119 @@ fn prune_expecting_removes_no_more_than_was_confirmed() {
     );
     assert_eq!(index.last_prune_ms().unwrap(), None);
 
-    // Confirmed again with the new counts: applied.
-    let outcome = index.prune_expecting(now, Some(30), 3, 2).unwrap();
+    // Confirmed again with the new preview: applied.
+    let outcome = index
+        .prune_expecting(now, Some(30), &outcome.removes.digest)
+        .unwrap();
+    assert!(outcome.applied);
     assert_eq!(
-        outcome,
-        PruneOutcome {
-            applied: true,
-            sessions: 3,
-            gone_sessions: 2
-        }
+        (outcome.removes.sessions, outcome.removes.gone_sessions),
+        (3, 2)
     );
     assert_eq!(index.stats().unwrap().sessions, 2);
     assert_eq!(index.retention_days().unwrap(), Some(30));
     assert_eq!(index.last_prune_ms().unwrap(), Some(now));
 }
 
+/// Review finding 3: the check compared counts only, so a different old
+/// row swapped in between the preview and the change (one previewed row
+/// became recent, an unpreviewed old row arrived) was deleted unseen. The
+/// digest of the keys refuses it.
 #[test]
-fn prune_expecting_with_fewer_rows_or_forever_applies() {
+fn prune_expecting_refuses_a_swapped_row_with_the_same_counts() {
+    let now = 1_000 * DAY;
+    let dir = temp();
+    let path = index_in(dir.path());
+    let mut index = LocalIndex::open(&path).unwrap();
+    aged_sessions(&mut index, "a", now, &[1, 20, 40, 50]);
+    let preview = index.preview_prunable(now, Some(30)).unwrap();
+    let mut other = LocalIndex::open(&path).unwrap();
+    other.upsert_session(&meta("a3", now), 1).unwrap();
+    other
+        .upsert_session(&meta("swap", now - 60 * DAY), 1)
+        .unwrap();
+    drop(other);
+    let outcome = index
+        .prune_expecting(now, Some(30), &preview.digest)
+        .unwrap();
+    assert!(!outcome.applied, "{outcome:?}");
+    assert_eq!(
+        (outcome.removes.sessions, outcome.removes.gone_sessions),
+        (preview.sessions, preview.gone_sessions),
+        "same counts"
+    );
+    assert_ne!(outcome.removes.digest, preview.digest);
+    assert_eq!(index.stats().unwrap().sessions, 5, "nothing removed");
+    assert!(index
+        .get_session(&id(SessionProvider::ClaudeCode, "swap"))
+        .unwrap()
+        .is_some());
+}
+
+#[test]
+fn prune_expecting_with_other_sessions_or_forever() {
     let now = 1_000 * DAY;
     let dir = temp();
     let mut index = LocalIndex::open(&index_in(dir.path())).unwrap();
     aged_sessions(&mut index, "a", now, &[1, 40, 50]);
-    // Fewer than confirmed (a row was pruned meanwhile): still applied.
-    let outcome = index.prune_expecting(now, Some(30), 5, 5).unwrap();
-    assert!(outcome.applied);
-    assert_eq!((outcome.sessions, outcome.gone_sessions), (2, 1));
-    assert_eq!(index.stats().unwrap().sessions, 1);
-    // Forever removes nothing and stores the setting.
-    let outcome = index.prune_expecting(now, None, 0, 0).unwrap();
-    assert_eq!((outcome.applied, outcome.sessions), (true, 0));
-    assert_eq!(index.retention_days().unwrap(), None);
-    // Gone count above the confirmed one: refused even if the total is not.
-    aged_sessions(&mut index, "g", now, &[90]);
-    let outcome = index.prune_expecting(now, Some(30), 1, 0).unwrap();
+    let preview = index.preview_prunable(now, Some(30)).unwrap();
+    // Fewer than previewed (a row was pruned meanwhile): other sessions,
+    // so asked again.
+    let mut other = LocalIndex::open(&index_in(dir.path())).unwrap();
+    other.upsert_session(&meta("a1", now), 1).unwrap();
+    drop(other);
+    let outcome = index
+        .prune_expecting(now, Some(30), &preview.digest)
+        .unwrap();
     assert!(!outcome.applied);
+    assert_eq!(
+        (outcome.removes.sessions, outcome.removes.gone_sessions),
+        (1, 1)
+    );
+    let outcome = index
+        .prune_expecting(now, Some(30), &outcome.removes.digest)
+        .unwrap();
+    assert!(outcome.applied);
     assert_eq!(index.stats().unwrap().sessions, 2);
+    // Forever removes nothing and stores the setting; its preview is the
+    // digest of no sessions.
+    let forever = index.preview_prunable(now, None).unwrap();
+    assert_eq!(forever.digest, prune_digest(Vec::new()));
+    let outcome = index.prune_expecting(now, None, &forever.digest).unwrap();
+    assert_eq!((outcome.applied, outcome.removes.sessions), (true, 0));
+    assert_eq!(index.retention_days().unwrap(), None);
+    // A stale or made-up digest is refused.
+    aged_sessions(&mut index, "g", now, &[90]);
+    let outcome = index.prune_expecting(now, Some(30), "").unwrap();
+    assert!(!outcome.applied);
+    assert_eq!(index.stats().unwrap().sessions, 3);
     assert!(matches!(
-        index.prune_expecting(now, Some(0), 9, 9),
+        index.prune_expecting(now, Some(0), &forever.digest),
         Err(IndexError::InvalidRetention(0))
     ));
+}
+
+#[test]
+fn the_prune_digest_is_order_free_and_keyed_by_provider_and_id() {
+    let key = |p: &str, id: &str| (p.to_string(), id.to_string());
+    let a = prune_digest(vec![key("codex", "x"), key("claudeCode", "y")]);
+    assert_eq!(
+        a,
+        prune_digest(vec![key("claudeCode", "y"), key("codex", "x")])
+    );
+    assert_ne!(
+        a,
+        prune_digest(vec![key("claudeCode", "x"), key("codex", "y")])
+    );
+    // No two key lists run together: "ab"+"c" is not "a"+"bc".
+    assert_ne!(
+        prune_digest(vec![key("ab", "c")]),
+        prune_digest(vec![key("a", "bc")])
+    );
+    assert_eq!(
+        prune_digest(Vec::new()),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
 }
 
 /// Review item 3: a title an earlier build stored on a GONE row (never

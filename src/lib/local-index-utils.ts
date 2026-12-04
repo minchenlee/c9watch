@@ -46,12 +46,18 @@ export interface RetentionPreview {
 	sessions: number;
 	/** Of `sessions`, those whose transcript is gone: they cannot be restored. */
 	goneSessions: number;
+	/**
+	 * Digest of the sessions themselves. The change sends it back and is
+	 * applied only when it removes exactly these sessions.
+	 */
+	digest: string;
 }
 
 /**
- * What `set_local_index_retention` returns. `applied: false` means more
- * sessions would go now than the user confirmed (another update ran in
- * between): nothing changed, and `removes` holds the counts to ask about.
+ * What `set_local_index_retention` returns. `applied: false` means the
+ * sessions that would go now are not the ones the user confirmed (another
+ * update ran in between): nothing changed, and `removes` is the new preview
+ * to ask about.
  */
 export interface RetentionChange {
 	applied: boolean;
@@ -59,8 +65,11 @@ export interface RetentionChange {
 	status: LocalIndexStatus;
 }
 
-/** No sessions to remove: what a change that the preview found harmless sends. */
-export const NOTHING_REMOVED: RetentionPreview = { sessions: 0, goneSessions: 0 };
+/** The digest of no sessions (SHA-256 of nothing), as the app computes it. */
+export const NOTHING_REMOVED_DIGEST = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+
+/** No sessions to remove. */
+export const NOTHING_REMOVED: RetentionPreview = { sessions: 0, goneSessions: 0, digest: NOTHING_REMOVED_DIGEST };
 
 /** Used while there is no index file yet (the core default). */
 export const DEFAULT_RETENTION_DAYS = 365;

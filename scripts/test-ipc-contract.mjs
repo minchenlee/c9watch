@@ -125,13 +125,13 @@ test('stop_session is invoked with a session key, not a bare pid', () => {
   assert.match(libRs, /async fn stop_session\([^)]*session_key: String/);
 });
 
-test('set_local_index_retention is invoked with the counts the user confirmed', () => {
+test('set_local_index_retention is invoked with the digest of the preview the user confirmed', () => {
   const call = frontend.match(/\binvoke(?:<.*?>)?\(\s*'set_local_index_retention',\s*\{([^}]*)\}/);
   assert.ok(call, "invoke('set_local_index_retention', {...}) not found");
   const keys = call[1].split(',').map((entry) => entry.split(':')[0].trim());
-  assert.deepEqual(keys, ['days', 'confirm', 'expectedSessions', 'expectedGoneSessions']);
+  assert.deepEqual(keys, ['days', 'confirm', 'expectedDigest']);
   const commands = readFileSync(join(root, 'src-tauri/src/local_index_commands.rs'), 'utf8');
-  assert.match(commands, /async fn set_local_index_retention\([^)]*days: Option<u32>,\s*confirm: bool,\s*expected_sessions: u64,\s*expected_gone_sessions: u64,?\s*\)/);
+  assert.match(commands, /async fn set_local_index_retention\([^)]*days: Option<u32>,\s*confirm: bool,\s*expected_digest: String,?\s*\)/);
 });
 
 const fields = JSON.parse(readFileSync(join(root, 'src-tauri/core/src/gateway/session_fields.json'), 'utf8'));

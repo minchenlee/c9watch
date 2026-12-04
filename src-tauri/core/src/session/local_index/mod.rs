@@ -24,7 +24,7 @@ mod schema;
 mod store;
 
 pub use schema::SCHEMA_VERSION;
-pub use store::{IndexError, IndexStats, LocalIndex, PruneOutcome};
+pub use store::{prune_digest, IndexError, IndexStats, LocalIndex, PruneOutcome, PrunePreview};
 
 use super::activity::{ActivitySummary, SessionActivity, ACTIVITY_SCHEMA};
 use super::cost::SessionCostRecord;

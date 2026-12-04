@@ -41,18 +41,31 @@ const META_CLOCK_CANDIDATE_FIRST_MS: &str = "clock_candidate_first_ms";
 const META_CLOCK_CANDIDATE_LAST_MS: &str = "clock_candidate_last_ms";
 const META_CLOCK_CANDIDATE_PASSES: &str = "clock_candidate_passes";
 
-/// What [`LocalIndex::prune_expecting`] did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+/// What a retention would remove now: the counts and a digest of the
+/// sessions themselves ([`LocalIndex::preview_prunable`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PruneOutcome {
-    /// True when the retention was stored and the sessions removed; false
-    /// when the counts were above the expected ones and nothing changed.
-    pub applied: bool,
-    /// The sessions the retention removes at `now_ms` (removed when
-    /// `applied`), counted inside the transaction.
+pub struct PrunePreview {
     pub sessions: u64,
     /// Of `sessions`, those whose source is gone.
     pub gone_sessions: u64,
+    /// SHA-256 (hex) over the sorted keys of the sessions removed: see
+    /// [`prune_digest`]. Equal digests mean the same sessions.
+    pub digest: String,
+}
+
+/// What [`LocalIndex::prune_expecting`] did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PruneOutcome {
+    /// True when the retention was stored and the sessions removed; false
+    /// when the sessions it would remove were not the confirmed ones and
+    /// nothing changed.
+    pub applied: bool,
+    /// The sessions the retention removes at `now_ms` (removed when
+    /// `applied`), read inside the transaction: the new preview to confirm
+    /// when not applied.
+    pub removes: PrunePreview,
 }
 
 /// Why an index operation failed. Callers log it and carry on with live
@@ -521,21 +534,21 @@ impl LocalIndex {
     }
 
     /// Set the retention to `days` (`None` = forever) and prune by it at
-    /// `now_ms`, but only if that removes no more sessions, and no more gone
-    /// sessions, than the user confirmed (`expected_sessions`,
-    /// `expected_gone`, from [`LocalIndex::count_prunable`] at preview
-    /// time). Counting, storing the retention and deleting happen in one
-    /// `BEGIN IMMEDIATE` transaction, so an import that adds rows between
-    /// the preview and this call cannot make it delete more than was shown.
-    /// When the counts are greater, nothing changes (the retention neither)
-    /// and the outcome carries the new counts with `applied: false`.
-    /// `Some(0)` is refused. Records `last_prune_ms` when applied.
+    /// `now_ms`, but only if it removes exactly the sessions the user
+    /// confirmed: `expected_digest` is the [`PrunePreview::digest`] of the
+    /// preview they saw ([`LocalIndex::preview_prunable`]). Reading the
+    /// sessions, storing the retention and deleting happen in one
+    /// `BEGIN IMMEDIATE` transaction, so an import that adds, removes or
+    /// ages rows between the preview and this call cannot make it delete a
+    /// session that was not shown. When the sessions differ, nothing
+    /// changes (the retention neither) and the outcome carries the new
+    /// preview with `applied: false`. `Some(0)` is refused. Records
+    /// `last_prune_ms` when applied.
     pub fn prune_expecting(
         &mut self,
         now_ms: i64,
         days: Option<u32>,
-        expected_sessions: u64,
-        expected_gone: u64,
+        expected_digest: &str,
     ) -> Result<PruneOutcome, IndexError> {
         if days == Some(0) {
             return Err(IndexError::InvalidRetention(0));
@@ -544,15 +557,11 @@ impl LocalIndex {
             .writer()?
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let cutoff = cutoff(days, now_ms);
-        let (sessions, gone_sessions) = match cutoff {
-            None => (0, 0),
-            Some(cutoff) => count_older_than(&tx, cutoff)?,
-        };
-        if sessions > expected_sessions || gone_sessions > expected_gone {
+        let removes = preview_older_than(&tx, cutoff)?;
+        if removes.digest != expected_digest {
             return Ok(PruneOutcome {
                 applied: false,
-                sessions,
-                gone_sessions,
+                removes,
             });
         }
         set_meta(&tx, META_RETENTION_DAYS, days.map(|d| d.to_string()))?;
@@ -563,15 +572,13 @@ impl LocalIndex {
         tx.commit()?;
         Ok(PruneOutcome {
             applied: true,
-            sessions,
-            gone_sessions,
+            removes,
         })
     }
 
     /// How many sessions, and how many of them gone, [`LocalIndex::prune`]
     /// would remove at `now_ms` if the retention were `days` (`None` =
-    /// forever). Read-only: for a preview before a change. Same age rule as
-    /// `prune`.
+    /// forever). Read-only. Same age rule as `prune`.
     pub fn count_prunable(&self, now_ms: i64, days: Option<u32>) -> Result<(u64, u64), IndexError> {
         let Some(cutoff) = cutoff(days, now_ms) else {
             return Ok((0, 0));
@@ -580,6 +587,20 @@ impl LocalIndex {
             return Ok((0, 0));
         }
         count_older_than(&self.conn, cutoff)
+    }
+
+    /// [`LocalIndex::count_prunable`] with the digest of the sessions, for a
+    /// preview the user confirms before [`LocalIndex::prune_expecting`].
+    /// Read-only.
+    pub fn preview_prunable(
+        &self,
+        now_ms: i64,
+        days: Option<u32>,
+    ) -> Result<PrunePreview, IndexError> {
+        if !self.has_tables() {
+            return preview_older_than(&self.conn, None);
+        }
+        preview_older_than(&self.conn, cutoff(days, now_ms))
     }
 
     /// Delete every session and cost row; keep `meta` (retention and the
@@ -903,6 +924,47 @@ fn count_older_than(conn: &Connection, cutoff: i64) -> Result<(u64, u64), IndexE
         |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
     )?;
     Ok((from_sql_int(sessions), from_sql_int(gone)))
+}
+
+/// The sessions [`count_older_than`] counts, as a [`PrunePreview`]. `None`
+/// (keep forever) removes nothing.
+fn preview_older_than(conn: &Connection, cutoff: Option<i64>) -> Result<PrunePreview, IndexError> {
+    let mut keys: Vec<(String, String)> = Vec::new();
+    let mut gone_sessions = 0;
+    if let Some(cutoff) = cutoff {
+        let mut statement = conn.prepare(
+            "SELECT provider, session_id, source_gone_ms IS NOT NULL FROM sessions \
+             WHERE COALESCE(last_activity_ms, started_ms, first_indexed_ms) < ?1",
+        )?;
+        let mut rows = statement.query(params![cutoff])?;
+        while let Some(row) = rows.next()? {
+            keys.push((row.get(0)?, row.get(1)?));
+            if row.get::<_, bool>(2)? {
+                gone_sessions += 1;
+            }
+        }
+    }
+    Ok(PrunePreview {
+        sessions: keys.len() as u64,
+        gone_sessions,
+        digest: prune_digest(keys),
+    })
+}
+
+/// SHA-256, in lower-case hex, over the keys sorted, each written as
+/// `provider`, a 0 byte, `session_id`, a 0 byte. The empty set has the
+/// digest of no bytes.
+pub fn prune_digest(mut keys: Vec<(String, String)>) -> String {
+    use sha2::{Digest, Sha256};
+    keys.sort();
+    let mut hasher = Sha256::new();
+    for (provider, session_id) in &keys {
+        hasher.update(provider.as_bytes());
+        hasher.update([0]);
+        hasher.update(session_id.as_bytes());
+        hasher.update([0]);
+    }
+    format!("{:x}", hasher.finalize())
 }
 
 /// Delete the sessions [`count_older_than`] counts, and their cost rows.

@@ -31,7 +31,7 @@ export const tauriTransport: Transport = {
             case 'provider.opencode.status': return invoke('opencode_connection_status');
             case 'index.status': return invoke('get_local_index_status');
             case 'index.preview': return invoke('preview_local_index_retention', { days: p.days });
-            case 'index.retention': return invoke('set_local_index_retention', { days: p.days, confirm: p.confirm, expectedSessions: p.expectedSessions, expectedGoneSessions: p.expectedGoneSessions });
+            case 'index.retention': return invoke('set_local_index_retention', { days: p.days, confirm: p.confirm, expectedDigest: p.expectedDigest });
             case 'index.clear': return invoke('clear_local_index', { confirm: p.confirm });
             case 'provider.opencode.connect': return invoke('opencode_connect', { url: p.url, username: p.username, password: p.password });
             default: throw new Error(`Unknown data method: ${method}`);

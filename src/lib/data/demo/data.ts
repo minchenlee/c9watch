@@ -610,20 +610,26 @@ export function getDemoLocalIndexStatus(): LocalIndexStatus {
 export function previewDemoLocalIndexRetention(days: number | null): RetentionPreview {
 	if (days === 0) throw 'invalid local index retention: 0 days';
 	const stats = demoLocalIndex.stats;
-	if (!stats || days === null) return { sessions: 0, goneSessions: 0 };
+	// The digest stands for the app's: the same sessions give the same text.
+	if (!stats || days === null) return { sessions: 0, goneSessions: 0, digest: 'demo:none' };
 	const current = demoLocalIndex.retentionDays ?? 730;
 	const kept = Math.min(current, 730);
-	if (days >= kept) return { sessions: 0, goneSessions: 0 };
+	if (days >= kept) return { sessions: 0, goneSessions: 0, digest: 'demo:none' };
 	const sessions = Math.round((stats.sessions * (kept - days)) / kept);
-	return { sessions, goneSessions: Math.round(sessions / 4) };
+	return { sessions, goneSessions: Math.round(sessions / 4), digest: `demo:${kept}:${days}:${stats.sessions}` };
 }
 
-/** Same rule as the app: applies only when no more would go than `expected`. */
-export function setDemoLocalIndexRetention(days: number | null, confirm: boolean, expected: RetentionPreview): RetentionChange {
+/**
+ * The app's rule: applies only when it removes exactly the previewed
+ * sessions (`expectedDigest`), and needs `confirm` when those are not none.
+ */
+export function setDemoLocalIndexRetention(days: number | null, confirm: boolean, expectedDigest: string): RetentionChange {
 	if (days === 0) throw 'invalid local index retention: 0 days';
-	if (expected.sessions > 0 && !confirm) throw `This retention removes ${expected.sessions} sessions now and needs confirmation`;
 	const removes = previewDemoLocalIndexRetention(days);
-	if (removes.sessions > expected.sessions || removes.goneSessions > expected.goneSessions) {
+	if (removes.digest === expectedDigest && removes.sessions > 0 && !confirm) {
+		throw 'This retention removes sessions now and needs confirmation';
+	}
+	if (removes.digest !== expectedDigest) {
 		return { applied: false, removes, status: getDemoLocalIndexStatus() };
 	}
 	demoLocalIndex.retentionDays = days;
