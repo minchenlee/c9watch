@@ -3,13 +3,13 @@
 Real records written by the coding agents that c9watch reads, with all private content removed.
 One sample for each provider. Each provider folder has a `manifest.json` that says what the sample is.
 
-| Provider | Sample | Harness version | Scenario |
-|---|---|---|---|
-| Claude Code | `claude-code/home/.claude/projects/...` | 2.1.329 | idle |
-| Codex | `codex/home/.codex/sessions/...` | 0.171.0 | idle |
-| Pi | `pi/home/.pi/agent/sessions/...` | not recorded | idle |
-| Cursor | `cursor/home/.cursor/projects/...` | not recorded | idle |
-| OpenCode | `opencode/opencode.sql` | 2.0.15 | idle |
+| Provider | Sample | Harness version | Scenario | Test |
+|---|---|---|---|---|
+| Claude Code | `claude-code/home/.claude/projects/...` | 2.1.329 | idle | status replay |
+| Codex | `codex/home/.codex/sessions/...` | 0.171.0 | idle | status replay |
+| Pi | `pi/home/.pi/agent/sessions/...` | not recorded | idle | status replay |
+| Cursor | `cursor/home/.cursor/projects/...` | not recorded | idle | status replay |
+| OpenCode | `opencode/opencode.sql` | 2.0.15 | idle | rows only, no status replay (waits for M8) |
 
 ## Layout
 
@@ -18,6 +18,60 @@ directory. A test can point `HOME` at it, or copy the file into a temp dir.
 The session ids are unique across providers, so the four `home` trees can be merged into one.
 
 OpenCode keeps its data in SQLite. The sample is SQL text, not a database file.
+
+## Replay tests
+
+`src/session/corpus_replay.rs` (`cargo test -p c9watch-core --lib corpus_replay`) has one test
+for each sample. The expectations are read from `manifest.json` when the test runs; a missing
+or empty manifest, or a missing field, fails the test.
+
+For Claude Code, Codex, Cursor and Pi the test:
+
+1. copies `<provider>/home` into a temp dir and checks the copy of the record is byte-identical;
+2. sets the copy's modification time to one minute ago (every detector drops a transcript that
+   was not written recently). The timestamps inside the record are not changed;
+3. injects a live agent process through the seams `src/session/accuracy_matrix.rs` uses: a
+   process row and a `~/.claude/sessions/<pid>.json` row for Claude Code, open-file evidence for
+   Codex and Cursor (plus an empty chat store folder for Cursor), a process probe for Pi;
+4. runs the provider's real detector and `enrich_detected_sessions`, the code behind
+   `c9watch list`, and compares the row with `sessionId`, `expectedStatus` and `cwd`;
+5. runs it again without the live process and expects no row;
+6. reads the conversation with the function behind `c9watch view` and compares the number of
+   messages with `conversationMessages` and the number of tool calls with the sum of `toolCalls`.
+
+It also checks `lines`, and that `harnessVersion` is the version written in the record.
+
+Claude Code has a second test for the CLI backend (`claude agents --json`). There the status
+word comes from the injected CLI row, so it only shows that the record is matched and listed.
+
+The OpenCode test is not a status replay. It loads `opencode.sql` into an in-memory SQLite
+database and checks the row counts, the session id, the version column and the last message
+row against the manifest. It fails if the manifest sets `expectedStatus`, so a status cannot be
+claimed before a replay exists.
+
+## Daily version check
+
+`.github/workflows/harness-drift.yml` runs once a day. It runs `scripts/harness-drift.mjs`,
+which compares `harnessVersion` in each manifest (the last version c9watch is verified against)
+with the latest released version, and writes a table to the job summary. Then it runs the
+replay tests. A harness that is behind does not fail the workflow.
+
+`latestVersionSource` in each manifest says where the latest version is looked up. All sources
+are public and need no account:
+
+| Provider | Source |
+|---|---|
+| Claude Code | npm `@anthropic-ai/claude-code` |
+| Codex | npm `@openai/codex` |
+| Pi | npm `@earendil-works/pi-coding-agent` (`@mariozechner/pi-coding-agent` is deprecated) |
+| OpenCode | npm `@opencode/cli` (OpenCode 2; `opencode-ai` only has OpenCode 1) |
+| Cursor | the version in the download URL of `https://cursor.com/install` (the Cursor CLI installer; there is no npm package from Cursor) |
+
+To move "last verified" forward, replace the record with one written by the newer version and
+update the manifest. Do not edit `harnessVersion` alone: the replay test compares it with the
+record.
+
+Run the check locally with `node scripts/harness-drift.mjs`.
 
 ## What "sanitized" means
 
@@ -44,16 +98,24 @@ The sanitizer is closed-world: it copies a field only when the field is on an ex
 - c9watch 0.12.0 `view` returns the same number of messages, in the same order of message
   types, for the original and for the sanitized record (Claude Code 47, Codex 33, Pi 9, Cursor 25).
 - `opencode.sql` loads into an empty SQLite database.
+- The replay tests above pass on Linux (2026-12-04).
 
 ## Limits
 
 - Live status depends on the clock and on the process table. These records are old on purpose,
-  so a replay test must inject a live process, and must move the timestamps when it needs a
-  "working" or "waiting" case.
+  so the replay tests inject a live process and a recent modification time. A "working" or
+  "waiting" case would also need the timestamps inside the record moved; no test does that.
 - `expectedStatus` in the manifests comes from the idle row of `docs/accuracy-matrix.md`.
-  No replay test exists yet.
 - There is one sample for each provider and all of them are finished turns.
-- The Pi and Cursor records do not say which harness version wrote them.
-- The OpenCode sample cannot be replayed yet: c9watch reads OpenCode over HTTP today.
+- The Pi and Cursor records do not say which harness version wrote them, so the daily check
+  shows "not recorded" for them and cannot say whether they are behind.
+- The OpenCode sample has no status replay: c9watch reads OpenCode over HTTP today, and the HTTP
+  status comes from the running server, not from these tables. It waits for the database
+  reader (roadmap M8).
+- The Cursor transcript has no cwd. Without Cursor's `state.vscdb`, c9watch decodes the folder
+  name against the local file system, so the project path it shows for this sample depends on
+  the machine. The replay test does not check it.
+- The Cursor sample is replayed as an Agent CLI chat (a chat store folder is injected). The
+  record does not say whether it came from the Agent CLI or from the IDE.
 - To add or refresh a sample, sanitize a new record with the same rules and run the same checks.
   Do not commit a raw record.
