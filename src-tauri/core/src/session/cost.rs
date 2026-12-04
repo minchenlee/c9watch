@@ -555,6 +555,18 @@ pub fn get_cost_data_in(
     home_dir: &std::path::Path,
     cache_path: &std::path::Path,
 ) -> Result<CostData, String> {
+    let sessions = session_records_in(home_dir, cache_path)?;
+    Ok(aggregate(&sessions))
+}
+
+/// The flat cost records that [`get_cost_data_in`] aggregates: one per
+/// (session, day) for Claude Code and Pi, one per (session, day, model) for
+/// Codex. Updates the Claude Code cache at `cache_path` as
+/// [`get_cost_data_in`] does.
+pub fn session_records_in(
+    home_dir: &std::path::Path,
+    cache_path: &std::path::Path,
+) -> Result<Vec<SessionCostRecord>, String> {
     let projects_dir = home_dir.join(".claude").join("projects");
 
     // Load existing cache, rebuild if version mismatch (pricing/logic changed)
@@ -688,11 +700,11 @@ pub fn get_cost_data_in(
     let mut sessions = cache.sessions;
     sessions.extend(codex_cost_records(home_dir));
     sessions.extend(crate::session::pi::pi_cost_records(home_dir));
-    Ok(aggregate(&sessions))
+    Ok(sessions)
 }
 
 /// Aggregate flat session records into the CostData structure.
-fn aggregate(sessions: &[SessionCostRecord]) -> CostData {
+pub(crate) fn aggregate(sessions: &[SessionCostRecord]) -> CostData {
     let total_cost: f64 = sessions.iter().map(|s| s.cost).sum();
     let total_tokens: u64 = sessions.iter().map(|s| s.total_tokens).sum();
     let unpriced_tokens: u64 = sessions
