@@ -1,0 +1,31 @@
+{
+  "diagnostics": {
+    "claudeProcessesFound": 0,
+    "fdaLikelyNeeded": false,
+    "hiddenClaudeSessions": [],
+    "processesWithCwd": 0
+  },
+  "schema": 1,
+  "sessions": [
+    {
+      "agentKind": "root",
+      "canOpen": false,
+      "canRename": false,
+      "canStop": false,
+      "firstPrompt": "synthetic prompt 1 (not from a real session)",
+      "id": "0b7e4c2a-5f1d-4e8a-9c3b-000000000001",
+      "kind": "interactive",
+      "latestMessage": "synthetic reply 2 (not from a real session)",
+      "messageCount": 3,
+      "modified": "2026-01-01T00:00:12.500Z",
+      "pid": 0,
+      "projectPath": "/Users/dev/project",
+      "provider": "copilot",
+      "sessionKey": "copilot:0b7e4c2a-5f1d-4e8a-9c3b-000000000001",
+      "sessionName": "project",
+      "sourceHealth": "stale",
+      "status": "WaitingForInput",
+      "surface": "cli"
+    }
+  ]
+}

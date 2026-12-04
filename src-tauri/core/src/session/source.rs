@@ -49,6 +49,8 @@ pub enum SessionProvider {
     Cursor,
     Pi,
     Opencode,
+    /// GitHub Copilot CLI (roadmap M9, preview).
+    Copilot,
     /// A provider c9watch does not ship, for the tests of the adapter
     /// contract only (`session/adapters/fake_provider_tests.rs`). Not in
     /// [`SessionProvider::ALL`], the live registries or any build but the
@@ -59,12 +61,13 @@ pub enum SessionProvider {
 
 impl SessionProvider {
     /// Every provider, in declaration order.
-    pub(crate) const ALL: [SessionProvider; 5] = [
+    pub(crate) const ALL: [SessionProvider; 6] = [
         Self::ClaudeCode,
         Self::Codex,
         Self::Cursor,
         Self::Pi,
         Self::Opencode,
+        Self::Copilot,
     ];
 
     /// Wire key, identical to the serde encoding (`claudeCode`, `codex`, ...).
@@ -75,6 +78,7 @@ impl SessionProvider {
             Self::Cursor => "cursor",
             Self::Pi => "pi",
             Self::Opencode => "opencode",
+            Self::Copilot => "copilot",
             #[cfg(test)]
             Self::Fake => "fake",
         }
@@ -102,6 +106,7 @@ impl SessionProvider {
             Self::Cursor => "Cursor",
             Self::Pi => "Pi",
             Self::Opencode => "OpenCode",
+            Self::Copilot => "Copilot",
             #[cfg(test)]
             Self::Fake => "Fake",
         }
@@ -127,7 +132,7 @@ pub struct ProviderFilter {
 
 impl ProviderFilter {
     /// Every provider: the behaviour without `--provider`.
-    pub const ALL: Self = Self { mask: 0b1_1111 };
+    pub const ALL: Self = Self { mask: 0b11_1111 };
 
     /// Only `providers`. An empty list means every provider.
     pub fn only(providers: impl IntoIterator<Item = SessionProvider>) -> Self {
@@ -591,7 +596,17 @@ mod tests {
     #[test]
     fn provider_labels_are_product_names() {
         let labels: Vec<_> = SessionProvider::ALL.iter().map(|p| p.label()).collect();
-        assert_eq!(labels, ["Claude Code", "Codex", "Cursor", "Pi", "OpenCode"]);
+        assert_eq!(
+            labels,
+            [
+                "Claude Code",
+                "Codex",
+                "Cursor",
+                "Pi",
+                "OpenCode",
+                "Copilot"
+            ]
+        );
     }
 
     #[test]

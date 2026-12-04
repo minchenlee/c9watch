@@ -39,6 +39,7 @@ use std::path::Path;
 mod card_tests;
 pub(crate) mod claude_code;
 pub(crate) mod codex;
+pub(crate) mod copilot;
 mod cursor;
 #[cfg(test)]
 mod detection_tests;
@@ -487,6 +488,7 @@ static REGISTRY: std::sync::LazyLock<Registry> = std::sync::LazyLock::new(|| {
         &cursor::CursorAdapter,
         &pi::PiAdapter,
         &opencode::OpencodeAdapter,
+        &copilot::CopilotAdapter,
     ])
 });
 
@@ -660,7 +662,7 @@ mod tests {
     #[test]
     fn every_capability_is_pinned() {
         use DataSource::*;
-        let expected: [(SessionProvider, &[DataSource], &[&str]); 5] = [
+        let expected: [(SessionProvider, &[DataSource], &[&str]); 6] = [
             (
                 SessionProvider::ClaudeCode,
                 &[Files],
@@ -726,6 +728,17 @@ mod tests {
                 &[Server],
                 &["detection", "conversation", "subagents"],
             ),
+            (
+                SessionProvider::Copilot,
+                &[Files],
+                &[
+                    "detection",
+                    "conversation",
+                    "waitingSignal",
+                    "errorMarker",
+                    "recordTimes",
+                ],
+            ),
         ];
         let got: Vec<_> = registry()
             .adapters()
@@ -749,14 +762,22 @@ mod tests {
     #[test]
     fn descriptive_capabilities_have_their_reasons() {
         // Claude Code: `CliActivity::Waiting` and the prompt hooks; Codex:
-        // `request_user_input` and the escalation heuristic. Pi, Cursor and
+        // `request_user_input` and the escalation heuristic; Copilot (from
+        // its schema, not yet a real record): `permission.requested` with no
+        // `permission.completed`, and the `ask_user` tool. Pi, Cursor and
         // OpenCode write no record that says they wait for the user.
         assert_eq!(
             registry().providers_with(|c| c.waiting_signal),
-            [SessionProvider::ClaudeCode, SessionProvider::Codex]
+            [
+                SessionProvider::ClaudeCode,
+                SessionProvider::Codex,
+                SessionProvider::Copilot
+            ]
         );
         // Claude Code: Agent calls and teammates; Codex, Cursor and
-        // OpenCode: child sessions that name their parent. Pi links none.
+        // OpenCode: child sessions that name their parent. Pi links none;
+        // Copilot's subagents write into the parent's own log (`agentId`),
+        // and c9watch does not show them yet.
         assert_eq!(
             registry().providers_with(|c| c.subagents),
             [
@@ -807,7 +828,17 @@ mod tests {
             .adapters()
             .map(|a| badge_label(a.provider()))
             .collect();
-        assert_eq!(labels, ["CLAUDE CODE", "CODEX", "CURSOR", "PI", "OPENCODE"]);
+        assert_eq!(
+            labels,
+            [
+                "CLAUDE CODE",
+                "CODEX",
+                "CURSOR",
+                "PI",
+                "OPENCODE",
+                "COPILOT"
+            ]
+        );
     }
 
     /// The alert rules a provider supports follow its capabilities

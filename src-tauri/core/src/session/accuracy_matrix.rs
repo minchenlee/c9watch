@@ -45,14 +45,16 @@ enum Source {
     Codex,
     Cursor,
     Pi,
+    Copilot,
 }
 
-const SOURCES: [Source; 5] = [
+const SOURCES: [Source; 6] = [
     Source::ClaudeCli,
     Source::ClaudeLegacy,
     Source::Codex,
     Source::Cursor,
     Source::Pi,
+    Source::Copilot,
 ];
 
 impl Source {
@@ -63,6 +65,9 @@ impl Source {
             Source::Codex => "Codex",
             Source::Cursor => "Cursor",
             Source::Pi => "Pi",
+            // No real record yet: the cells run on records made from the
+            // 1.0.121 schema, and the label says so.
+            Source::Copilot => "GitHub Copilot CLI (synthetic records)",
         }
     }
 }
@@ -186,6 +191,11 @@ NeedsAttention for a short time; (b) approvals without a marker (`apply_patch` o
 writable roots, untrusted-mode prompts) stay Working. `request_user_input` is exact. See \
 docs/research/codex-approval-signal-2026-10.md";
 
+const COPILOT_NO_PROCESS: &str = "c9watch reads no process evidence for Copilot CLI (whether it \
+keeps `events.jsonl` open, and the name of its per-session in-use lock, are not confirmed), so a \
+session whose process is gone stays listed until its log is 30 min (idle) or 4 h (working or \
+waiting) old, or until `session.shutdown`";
+
 const MATRIX: &[Cell] = &[
     cell(So::ClaudeCli, Sc::Working, Listed(Working)),
     cell(So::ClaudeCli, Sc::Waiting, Listed(NeedsAttention)),
@@ -240,6 +250,18 @@ user, assistant and toolResult messages (pi.rs:8-10). Only an extension can ask 
         "Pi 0.87.1 has no built-in subagents (none in its docs); every Pi session is a root \
 (pi.rs:317)",
     ),
+    cell(So::Copilot, Sc::Working, Listed(Working)),
+    cell(So::Copilot, Sc::Waiting, Listed(NeedsAttention)),
+    cell(So::Copilot, Sc::Idle, Listed(WaitingForInput)),
+    gap(So::Copilot, Sc::Killed, Hidden, COPILOT_NO_PROCESS),
+    gap(So::Copilot, Sc::PidReuse, Hidden, COPILOT_NO_PROCESS),
+    not_applicable(
+        So::Copilot,
+        Sc::Subagent,
+        "a Copilot CLI subagent has no session of its own: its events go into the parent's \
+`events.jsonl` with an `agentId` (session event schema of @github/copilot 1.0.121), and they do \
+not move the parent's status (copilot.rs)",
+    ),
 ];
 
 fn lookup(source: Source, scenario: Scenario) -> &'static Cell {
@@ -276,6 +298,7 @@ fn observe(source: Source, scenario: Scenario) -> Expect {
         So::Codex => codex(tmp.path(), scenario),
         So::Cursor => cursor(tmp.path(), scenario),
         So::Pi => pi(tmp.path(), scenario),
+        So::Copilot => copilot(tmp.path(), scenario),
     };
     let (sessions, _) =
         enrich_detected_sessions(fixture.detected, DetectionDiagnostics::default()).unwrap();
@@ -746,6 +769,94 @@ fn pi(tmp: &Path, scenario: Scenario) -> Fixture {
     }
 }
 
+// ── GitHub Copilot CLI ──────────────────────────────────────────────
+
+const COPILOT_ID: &str = "c0b1107c-0000-4000-8000-0000000000c1";
+
+/// One `events.jsonl` line, in the shape of the 1.0.121 session event
+/// schema. Made up for the test, like every Copilot record here.
+fn copilot_event(kind: &str, ago: i64, data: serde_json::Value) -> String {
+    serde_json::json!({"type": kind, "id": format!("{kind}-{ago}"), "parentId": null,
+        "timestamp": now_rfc3339(ago), "data": data})
+    .to_string()
+}
+
+fn copilot(tmp: &Path, scenario: Scenario) -> Fixture {
+    let mut lines = vec![
+        copilot_event(
+            "session.start",
+            600,
+            serde_json::json!({"sessionId": COPILOT_ID, "version": 1,
+                "producer": "copilot-agent", "copilotVersion": "1.0.121",
+                "startTime": now_rfc3339(600),
+                "context": {"cwd": "/tmp/accuracy-matrix-copilot"}}),
+        ),
+        copilot_event(
+            "user.message",
+            590,
+            serde_json::json!({"content": "fix it"}),
+        ),
+        copilot_event(
+            "assistant.turn_start",
+            589,
+            serde_json::json!({"turnId": "0"}),
+        ),
+    ];
+    match scenario {
+        Sc::Idle => lines.extend([
+            copilot_event(
+                "assistant.message",
+                580,
+                serde_json::json!({"messageId": "m1", "content": "Done."}),
+            ),
+            copilot_event(
+                "assistant.turn_end",
+                579,
+                serde_json::json!({"turnId": "0"}),
+            ),
+        ]),
+        Sc::Subagent => unreachable!("not applicable to Copilot"),
+        // Mid-tool; for `Waiting` the shell command waits for permission.
+        _ => {
+            lines.extend([
+                copilot_event(
+                    "assistant.message",
+                    70,
+                    serde_json::json!({"messageId": "m1", "content": "",
+                        "toolRequests": [{"toolCallId": "c1", "name": "bash"}]}),
+                ),
+                copilot_event(
+                    "tool.execution_start",
+                    69,
+                    serde_json::json!({"toolCallId": "c1", "toolName": "bash"}),
+                ),
+            ]);
+            if scenario == Sc::Waiting {
+                lines.push(copilot_event(
+                    "permission.requested",
+                    68,
+                    serde_json::json!({"requestId": "r1",
+                        "permissionRequest": {"kind": "shell", "toolCallId": "c1"}}),
+                ));
+            }
+        }
+    }
+    let home = tmp.join("home");
+    let log = super::adapters::copilot::sessions_root(&home)
+        .join(COPILOT_ID)
+        .join("events.jsonl");
+    write_lines(&log, &lines);
+    // The log was last written a minute ago (Killed and PidReuse: the
+    // process that wrote it is gone; nothing tells c9watch so).
+    set_age(&log, Duration::from_secs(60));
+    let detected = super::adapters::copilot::detect_under(&home).unwrap();
+    Fixture {
+        detected,
+        subject_id: COPILOT_ID.into(),
+        root_id: None,
+    }
+}
+
 // ── Table rendering ─────────────────────────────────────────────────
 
 fn render_cell(cell: &Cell) -> String {
@@ -895,4 +1006,20 @@ scenario_tests! { Pi;
     pi_idle => Idle,
     pi_killed => Killed,
     pi_pid_reuse => PidReuse,
+}
+
+scenario_tests! { Copilot;
+    copilot_working => Working,
+    copilot_waiting => Waiting,
+    copilot_idle => Idle,
+    #[ignore = "route1-B: c9watch reads no process evidence for Copilot CLI (whether it \
+keeps `events.jsonl` open, and the name of its per-session in-use lock, are not confirmed), so a \
+session whose process is gone stays listed until its log is 30 min (idle) or 4 h (working or \
+waiting) old, or until `session.shutdown`"]
+    copilot_killed => Killed,
+    #[ignore = "route1-B: c9watch reads no process evidence for Copilot CLI (whether it \
+keeps `events.jsonl` open, and the name of its per-session in-use lock, are not confirmed), so a \
+session whose process is gone stays listed until its log is 30 min (idle) or 4 h (working or \
+waiting) old, or until `session.shutdown`"]
+    copilot_pid_reuse => PidReuse,
 }

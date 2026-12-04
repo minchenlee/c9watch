@@ -1015,6 +1015,136 @@ import), for JSON only.
   (`docs/cli.md`, the CLI skill, how-it-works, the schemas' "Known
   values") is listed as optional, not counted.
 
+### The provider: GitHub Copilot CLI (preview, not verified)
+
+Branch `feature/copilot-provider`, on the preparation branch. 12 files.
+
+**What the sources say (read 2026-12-04).**
+
+- GitHub's docs: the configuration directory is `~/.copilot`
+  (`COPILOT_HOME` replaces it); `session-state/` holds one folder per
+  session with its event log `events.jsonl`; `session-store.db` is a
+  SQLite index; hooks are agentStop, errorOccurred, notification,
+  permissionRequest, postToolUse, postToolUseFailure, preCompact,
+  preToolUse, sessionEnd, sessionStart, subagentStart, subagentStop,
+  userPromptSubmitted and userPromptTransformed
+  (docs.github.com: `cli-config-dir-reference`, `cli-hooks-reference`,
+  `copilot-cli/chronicle`).
+- The npm package `@github/copilot` 1.0.121, read without running it (no
+  login, no account): its `schemas/session-events.schema.json` and
+  `copilot-sdk/generated/session-events.d.ts` give the line shape
+  (`{type, data, id, timestamp, parentId, agentId?, ephemeral?}`) and
+  mark some events `ephemeral`, "not persisted to the session event log
+  on disk" (among them `session.idle`, `assistant.idle`,
+  `user_input.requested`, `elicitation.requested`). 73 event types are
+  persisted; they are the registry's `knownRecordTypes`.
+- Not confirmed anywhere: whether a real `events.jsonl` matches the
+  schema line for line, whether Copilot CLI keeps it open, and the name of
+  the per-session in-use lock (the binary registers one with the pid; its
+  file name starts with `inuse.`). No real record has been read.
+
+Nothing there contradicts the roadmap: the records are local files, as
+planned. Hooks were not used (c9watch does not install them).
+
+**Choices (each revertible).**
+
+- **No corpus, a synthetic fixture.** `corpusDir: null`,
+  `verifiedVersion: ""`, `support: preview`, so `doctor` shows Copilot
+  unverified (its golden row: `notInstalled` on the test machine). The
+  `list` golden (`list-copilot.json`) comes from
+  `src-tauri/core/tests/fixtures/copilot-synthetic.json`: ten records made
+  by hand from the 1.0.121 schema (each checked against it), with
+  `"origin": "synthetic"`, `"realRecord": false` and what it was built
+  from; every text in it says "not from a real session". A test checks
+  those labels and that the registry entry stays unverified. The
+  accuracy-matrix row is labelled "GitHub Copilot CLI (synthetic
+  records)" and the page says what a ✅ there means.
+- **Status from the persisted events only.** `user.message`,
+  `assistant.turn_start`, a started tool or a message that asks for tools:
+  working. A `permission.requested` with no `permission.completed` for its
+  `requestId`, or a running `ask_user` tool: needs you (approval of the
+  permission's `kind`, or a question). `assistant.turn_end` after a
+  message that asks for no tool, `abort`, `session.task_complete`,
+  `session.error`: idle (`session.error` also sets the error marker the
+  `error` alert reads). `session.shutdown`: no row. `session.start` and
+  `session.resume` clear what was pending. Events with `agentId` (a
+  subagent) do not move the main turn, but their permission prompts do.
+- **"Not understood" over a guess.** A status record whose fields are not
+  the schema's (no `toolCallId`, `requestId`, `shutdownType`, …) makes
+  the status uncertain (M2 case (b)): the card shows it as unknown and no
+  notification goes out, until a record that is understood follows. A
+  line that is not JSON counts as unreadable; an unknown type is counted
+  for `doctor`. Not done: marking every Copilot status uncertain until a
+  real record is read (open below).
+- **Liveness from the log's age, no process evidence.** Listed while
+  `events.jsonl` was written in the last 30 min (idle) or 4 h (working,
+  needs you). A killed
+  Copilot CLI stays listed until then: two ❌ gaps in the accuracy matrix
+  (killed, pid reuse) with ignored tests.
+- **Subagents: not applicable in the matrix, not shown.** A Copilot
+  subagent has no session of its own; its events go into the parent's
+  log. `subagents` stays off.
+- **Capabilities:** detection, conversation, waiting signal, error marker,
+  record times. No history, search, cost, activity, open, stop or rename.
+  The `stalled`, `waiting` and `error` alert rules follow from them
+  (`AlertRule::supports`).
+- **`versionProbe: false`.** `copilot --version` runs the npm loader,
+  which can unpack or update its native package; the version is read from
+  `session.start`'s `copilotVersion` in the records instead.
+- **`monitorHint: false`**, as Cursor and OpenCode: with no verified
+  version the hint would always name an installed Copilot CLI.
+- **`COPILOT_HOME` is not followed**: only `~/.copilot/session-state`.
+- **The whole log is read again when it changes** (size or mtime), and
+  the summary is cached per file. Simple, but a long session re-reads a
+  large file on every poll while it works; an incremental reader (as
+  Codex and Pi have) can follow once real records show the sizes.
+- **Badge colour: none of its own** (muted, as the preparation made the
+  default), so no Svelte or Swift file changes.
+- **Not edited, to stay at 12 files** (all prose or optional): the
+  `alerts.md` provider table, `docs/cli.md`, the CLI skill, how-it-works,
+  the schemas' "Known values", `docs/cli-contract.md` ("4 of 5
+  providers" in the `list` golden notes: the Copilot golden is
+  synthetic, not a corpus replay), the `self`-schema check of the
+  per-provider `list` goldens in `cli/contract.rs` (the golden is still
+  checked against the `list` schema, published and closed), and
+  `owners.rs` (`has_non_claude_session`: Copilot ids are UUIDs, and the
+  adapter keeps its cache in its own file).
+- **Capture guide** for a real record: `src-tauri/core/tests/corpus/README.md`,
+  "Capturing a Copilot CLI record".
+
+**Golden, schema and doc changes.** `doctor.json`: one row for Copilot
+(adding a registry entry adds a row). `list-copilot.json`: new. No other
+golden and no schema file changed; the provider key is an open set
+(`docs/cli-contract.md`, "Adding is not breaking"), so no schema number
+changes. `compatibility.md`: the registry table (tested) and the prose
+around it (six agents, the CLI table). `accuracy-matrix.md`: the row and
+a note on its origin.
+
+**New on-screen strings (awaiting the owner's approval).** Label and
+filter name "Copilot"; badge "COPILOT" (muted); short badge "CPL";
+`c9watch --help`: "GitHub Copilot CLI (preview)"; `--provider` help:
+"copilot" added to the keys; approval text "Approval: shell" (and the
+other permission kinds: `write`, `read`, `mcp`, `url`, …) for a pending
+permission; the daily check's "Not checked (no real record in the corpus
+yet): Copilot."; the compatibility page's Copilot rows and sentences.
+
+### Open for the owner (M9)
+
+- The strings above, and whether "Copilot" or "GitHub Copilot" is the
+  label (the help line says "GitHub Copilot CLI").
+- Until a real record is read, should every Copilot status show as
+  uncertain ("unknown") instead of the schema-based status?
+- `monitorHint` stays off until a version is verified, as for Cursor and
+  OpenCode?
+- Follow `COPILOT_HOME`? Read sessions the GitHub Copilot app writes
+  into the same folder (they would show as CLI sessions)?
+- Liveness: once a real capture shows the in-use lock's name and whether
+  it goes away when the process dies, use it to close the killed and pid
+  reuse gaps.
+- Update the prose lists named above (optional for the build).
+- The acceptance item "有版本標記的語料進 M3 的資料夾" is not met: it needs
+  a real record captured on a Mac (guide in the corpus README).
+
 ## M11
 
 Dated 2026-12-04. Alert rules. Design and provider table in

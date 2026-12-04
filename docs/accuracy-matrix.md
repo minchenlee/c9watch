@@ -31,6 +31,8 @@ Marks: ✅ proven by a test; ⚠️ proven by a test, but the detection is a heu
 
 Codex and Cursor killed / pid reuse: an Agent CLI session ends when no agent process holds its transcript open and it was not written in the last 10 s (`session/agent_liveness.rs`). The cells inject the open-file evidence.
 
+GitHub Copilot CLI (preview): no real Copilot CLI record has been read yet. Its cells run on records made by hand from the session event schema of `@github/copilot` 1.0.121, so the row is labelled "synthetic records". A ✅ there means c9watch reads that schema as intended, not that Copilot CLI writes what the schema says. The `list` golden comes from `src-tauri/core/tests/fixtures/copilot-synthetic.json`, which is labelled synthetic too.
+
 <!-- accuracy-matrix:start -->
 | Source | working | waiting | idle | killed | pid reuse | subagent |
 |---|---|---|---|---|---|---|
@@ -39,10 +41,13 @@ Codex and Cursor killed / pid reuse: an Agent CLI session ends when no agent pro
 | Codex | ✅ Working | ⚠️ NeedsAttention (heuristic) | ✅ WaitingForInput | ✅ hidden | ✅ hidden | ✅ Working |
 | Cursor | ✅ Working | ❌ gap (want NeedsAttention) | ✅ WaitingForInput | ✅ hidden | ✅ hidden | ✅ Working |
 | Pi | ✅ Working | ➖ n/a | ✅ WaitingForInput | ✅ hidden | ✅ hidden | ➖ n/a |
+| GitHub Copilot CLI (synthetic records) | ✅ Working | ✅ NeedsAttention | ✅ WaitingForInput | ❌ gap (want hidden) | ❌ gap (want hidden) | ➖ n/a |
 
 Gaps (each is an `#[ignore = "route1-B: …"]` test):
 
 - Cursor × waiting: no approval signal is known in the Cursor transcript (records are role messages and `turn_ended`); not yet checked whether a pending `tool_use` is written before the prompt
+- GitHub Copilot CLI (synthetic records) × killed: c9watch reads no process evidence for Copilot CLI (whether it keeps `events.jsonl` open, and the name of its per-session in-use lock, are not confirmed), so a session whose process is gone stays listed until its log is 30 min (idle) or 4 h (working or waiting) old, or until `session.shutdown`
+- GitHub Copilot CLI (synthetic records) × pid reuse: c9watch reads no process evidence for Copilot CLI (whether it keeps `events.jsonl` open, and the name of its per-session in-use lock, are not confirmed), so a session whose process is gone stays listed until its log is 30 min (idle) or 4 h (working or waiting) old, or until `session.shutdown`
 
 Heuristic cells (the test passes; known errors):
 
@@ -52,6 +57,7 @@ Not applicable (no test):
 
 - Pi × waiting: Pi 0.87.1 has no approval step: tools run with the process's OS permissions (pi-coding-agent docs/security.md:33, docs/how-pi-works.md:49), and the transcript has only user, assistant and toolResult messages (pi.rs:8-10). Only an extension can ask the user (docs/extensions.md:7); c9watch does not model extensions
 - Pi × subagent: Pi 0.87.1 has no built-in subagents (none in its docs); every Pi session is a root (pi.rs:317)
+- GitHub Copilot CLI (synthetic records) × subagent: a Copilot CLI subagent has no session of its own: its events go into the parent's `events.jsonl` with an `agentId` (session event schema of @github/copilot 1.0.121), and they do not move the parent's status (copilot.rs)
 <!-- accuracy-matrix:end -->
 
 ## Sessions Claude Code hides
