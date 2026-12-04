@@ -127,6 +127,11 @@ fn load_for_provider(
                 .map(|m| ConversationMessage::text(m.timestamp, m.message_type, m.content))
                 .collect()
         }
+        SessionProvider::Reported => {
+            return Err(
+                "a reported session has no conversation: c9watch keeps only its status".into(),
+            )
+        }
     };
     Ok(Conversation {
         session_id: session_id.into(),

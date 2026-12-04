@@ -159,7 +159,7 @@ const MAX_SETTINGS_BYTES: u64 = 256 * 1024;
 const WRITE_LOCK_BUDGET: Duration = Duration::from_millis(250);
 
 #[cfg(unix)]
-fn safe_directory(path: &Path, create: bool) -> Result<fs::File, String> {
+pub(crate) fn safe_directory(path: &Path, create: bool) -> Result<fs::File, String> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
     let absolute = if path.is_absolute() {
@@ -201,7 +201,7 @@ fn safe_directory(path: &Path, create: bool) -> Result<fs::File, String> {
 }
 
 #[cfg(unix)]
-fn safe_file(
+pub(crate) fn safe_file(
     directory: &fs::File,
     name: &std::ffi::OsStr,
     write: bool,
@@ -237,7 +237,7 @@ fn safe_file(
 /// Owns both descriptor and lock. Closing the parent descriptor alone is not
 /// enough when a concurrent fork inherits its open-file description before exec.
 #[cfg(unix)]
-struct LockedFile(fs::File);
+pub(crate) struct LockedFile(fs::File);
 
 #[cfg(unix)]
 impl std::ops::Deref for LockedFile {
@@ -270,7 +270,7 @@ impl Drop for LockedFile {
 }
 
 #[cfg(unix)]
-fn lock(file: fs::File, exclusive: bool) -> Result<LockedFile, String> {
+pub(crate) fn lock(file: fs::File, exclusive: bool) -> Result<LockedFile, String> {
     let op = if exclusive {
         libc::LOCK_EX
     } else {
@@ -283,7 +283,7 @@ fn lock(file: fs::File, exclusive: bool) -> Result<LockedFile, String> {
 }
 
 #[cfg(unix)]
-fn lock_writer(file: fs::File) -> Result<LockedFile, String> {
+pub(crate) fn lock_writer(file: fs::File) -> Result<LockedFile, String> {
     let started = Instant::now();
     loop {
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
@@ -303,7 +303,7 @@ fn lock_writer(file: fs::File) -> Result<LockedFile, String> {
     }
 }
 
-fn bounded_read(file: &mut fs::File, limit: u64) -> Result<Vec<u8>, String> {
+pub(crate) fn bounded_read(file: &mut fs::File, limit: u64) -> Result<Vec<u8>, String> {
     if file.metadata().map_err(|_| "Cannot inspect file")?.len() > limit {
         return Err("Hook file exceeds size limit".into());
     }

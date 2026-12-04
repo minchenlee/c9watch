@@ -27,11 +27,18 @@
 //! A new source or scenario is a new enum variant plus one cell per
 //! scenario or source; `matrix_has_one_cell_per_source_and_scenario` checks
 //! the grid is complete.
+//!
+//! The `(hook)` rows are the same fixtures with the user's opt-in hook
+//! running `c9watch report` (roadmap M10): hook events are folded into a
+//! temp report folder, read as a [`ReportSnapshot`] and passed to
+//! `enrich_detected_sessions_with_reports`. The install-free rows above them
+//! are unchanged: a hook does not remove their gaps.
 
 use super::agent_liveness::{OpenFileEvidence, OpenFileProbe};
 use super::detector::encode_path_for_matching;
-use super::enrichment::enrich_detected_sessions;
+use super::enrichment::enrich_detected_sessions_with_reports;
 use super::pi_liveness::{PiProcessEvidence, PiProcessProbe};
+use super::report::{Harness, ReportSnapshot};
 use super::source::{AgentKind, DetectedSession, DetectionDiagnostics, SessionSource};
 use super::SessionStatus;
 use std::collections::{HashMap, HashSet};
@@ -43,15 +50,21 @@ enum Source {
     ClaudeCli,
     ClaudeLegacy,
     Codex,
+    /// Codex with the user's hook running `c9watch report --from codex`.
+    CodexHook,
     Cursor,
+    /// Cursor with the user's hook running `c9watch report --from cursor`.
+    CursorHook,
     Pi,
 }
 
-const SOURCES: [Source; 5] = [
+const SOURCES: [Source; 7] = [
     Source::ClaudeCli,
     Source::ClaudeLegacy,
     Source::Codex,
+    Source::CodexHook,
     Source::Cursor,
+    Source::CursorHook,
     Source::Pi,
 ];
 
@@ -61,7 +74,9 @@ impl Source {
             Source::ClaudeCli => "Claude Code (CLI backend)",
             Source::ClaudeLegacy => "Claude Code (legacy backend)",
             Source::Codex => "Codex",
+            Source::CodexHook => "Codex (hook)",
             Source::Cursor => "Cursor",
+            Source::CursorHook => "Cursor (hook)",
             Source::Pi => "Pi",
         }
     }
@@ -186,6 +201,10 @@ NeedsAttention for a short time; (b) approvals without a marker (`apply_patch` o
 writable roots, untrusted-mode prompts) stay Working. `request_user_input` is exact. See \
 docs/research/codex-approval-signal-2026-10.md";
 
+const CURSOR_HOOK_GAP: &str = "no documented Cursor hook event marks a wait for approval \
+(cursor.com/docs/hooks, read 2026-12-04). `beforeShellExecution` and `beforeMCPExecution` run \
+before every command, approved or not, and are permission hooks that `report` must not be";
+
 const MATRIX: &[Cell] = &[
     cell(So::ClaudeCli, Sc::Working, Listed(Working)),
     cell(So::ClaudeCli, Sc::Waiting, Listed(NeedsAttention)),
@@ -210,6 +229,12 @@ const MATRIX: &[Cell] = &[
     cell(So::Codex, Sc::Killed, Hidden),
     cell(So::Codex, Sc::PidReuse, Hidden),
     cell(So::Codex, Sc::Subagent, Listed(Working)),
+    cell(So::CodexHook, Sc::Working, Listed(Working)),
+    cell(So::CodexHook, Sc::Waiting, Listed(NeedsAttention)),
+    cell(So::CodexHook, Sc::Idle, Listed(WaitingForInput)),
+    cell(So::CodexHook, Sc::Killed, Hidden),
+    cell(So::CodexHook, Sc::PidReuse, Hidden),
+    cell(So::CodexHook, Sc::Subagent, Listed(Working)),
     cell(So::Cursor, Sc::Working, Listed(Working)),
     gap(
         So::Cursor,
@@ -222,6 +247,17 @@ const MATRIX: &[Cell] = &[
     cell(So::Cursor, Sc::Killed, Hidden),
     cell(So::Cursor, Sc::PidReuse, Hidden),
     cell(So::Cursor, Sc::Subagent, Listed(Working)),
+    cell(So::CursorHook, Sc::Working, Listed(Working)),
+    gap(
+        So::CursorHook,
+        Sc::Waiting,
+        Listed(NeedsAttention),
+        CURSOR_HOOK_GAP,
+    ),
+    cell(So::CursorHook, Sc::Idle, Listed(WaitingForInput)),
+    cell(So::CursorHook, Sc::Killed, Hidden),
+    cell(So::CursorHook, Sc::PidReuse, Hidden),
+    cell(So::CursorHook, Sc::Subagent, Listed(Working)),
     cell(So::Pi, Sc::Working, Listed(Working)),
     not_applicable(
         So::Pi,
@@ -270,15 +306,31 @@ fn check(source: Source, scenario: Scenario) {
 /// What the dashboard shows for the scenario's session.
 fn observe(source: Source, scenario: Scenario) -> Expect {
     let tmp = tempfile::tempdir().unwrap();
+    let reports_dir = tmp.path().join("c9watch-reports");
     let fixture = match source {
         So::ClaudeCli => claude_cli(tmp.path(), scenario),
         So::ClaudeLegacy => claude_legacy(tmp.path(), scenario),
-        So::Codex => codex(tmp.path(), scenario),
+        So::Codex => codex(tmp.path(), scenario, 60),
+        So::CodexHook => {
+            hook_events(&reports_dir, Harness::Codex, &codex_hook_events(scenario));
+            // The escalated call was written a second ago: far inside the
+            // 35 s guess, so only the hook can show the wait.
+            codex(tmp.path(), scenario, 1)
+        }
         So::Cursor => cursor(tmp.path(), scenario),
+        So::CursorHook => {
+            hook_events(&reports_dir, Harness::Cursor, &cursor_hook_events(scenario));
+            cursor(tmp.path(), scenario)
+        }
         So::Pi => pi(tmp.path(), scenario),
     };
-    let (sessions, _) =
-        enrich_detected_sessions(fixture.detected, DetectionDiagnostics::default()).unwrap();
+    let reports = ReportSnapshot::load(&reports_dir, chrono::Utc::now().timestamp_millis());
+    let (sessions, _) = enrich_detected_sessions_with_reports(
+        fixture.detected,
+        DetectionDiagnostics::default(),
+        &reports,
+    )
+    .unwrap();
     if let Some(root) = &fixture.root_id {
         assert!(
             sessions.iter().any(|s| &s.id == root),
@@ -545,7 +597,8 @@ fn codex_rollout_name(id: &str) -> String {
     format!("rollout-2026-10-14T00-00-00-{id}.jsonl")
 }
 
-fn codex(tmp: &Path, scenario: Scenario) -> Fixture {
+/// `call_age_secs`: how long ago the escalated call of `Waiting` was written.
+fn codex(tmp: &Path, scenario: Scenario, call_age_secs: i64) -> Fixture {
     let day = tmp.join(chrono::Local::now().format("%Y/%m/%d").to_string());
     let root_meta = serde_json::json!({
         "id": CODEX_ROOT, "cwd": "/tmp/accuracy-matrix-codex", "source": "cli",
@@ -559,8 +612,8 @@ fn codex(tmp: &Path, scenario: Scenario) -> Fixture {
     codex_rollout(&day, CODEX_ROOT, root_meta, events);
     let root_path = day.join(codex_rollout_name(CODEX_ROOT));
     if scenario == Sc::Waiting {
-        // An escalated command, written 60 s ago, with no output yet: the
-        // approval dialog is open.
+        // An escalated command, written `call_age_secs` ago, with no output
+        // yet: the approval dialog is open.
         let mut file = std::fs::OpenOptions::new()
             .append(true)
             .open(&root_path)
@@ -572,7 +625,7 @@ fn codex(tmp: &Path, scenario: Scenario) -> Fixture {
             "arguments": r#"{"cmd":"touch probe.txt","sandbox_permissions":"require_escalated"}"#});
         let call = format!(
             r#"{{"timestamp":"{}","type":"response_item","payload":{payload}}}"#,
-            now_rfc3339(60)
+            now_rfc3339(call_age_secs)
         );
         std::io::Write::write_all(&mut file, format!("{call}\n").as_bytes()).unwrap();
     }
@@ -623,6 +676,116 @@ fn subject_fixture(
         subject_id,
         root_id,
     }
+}
+
+// ── Hooks (`c9watch report`) ────────────────────────────────────────
+
+/// Folds hook payloads, as the harness would send them on stdin, into the
+/// report folder through the same entry `c9watch report --from` uses.
+fn hook_events(dir: &Path, harness: Harness, payloads: &[serde_json::Value]) {
+    for payload in payloads {
+        super::report::ingest(
+            harness,
+            payload.to_string().as_bytes(),
+            dir,
+            chrono::Utc::now().timestamp_millis(),
+        )
+        .unwrap();
+    }
+}
+
+fn with_fields(mut base: serde_json::Value, extra: serde_json::Value) -> serde_json::Value {
+    base.as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    base
+}
+
+/// Codex hook payloads (fields from https://learn.chatgpt.com/docs/hooks,
+/// read 2026-12-04). Subagent hooks carry the parent's session id.
+fn codex_hook_events(scenario: Scenario) -> Vec<serde_json::Value> {
+    let event = |name: &str, extra: serde_json::Value| {
+        with_fields(
+            serde_json::json!({"session_id": CODEX_ROOT,
+                "transcript_path": format!("/fixture/{}", codex_rollout_name(CODEX_ROOT)),
+                "cwd": "/tmp/accuracy-matrix-codex", "hook_event_name": name, "model": "m"}),
+            extra,
+        )
+    };
+    let bash = serde_json::json!({"turn_id": "t1", "tool_name": "Bash",
+        "tool_input": {"command": "touch probe.txt"}, "permission_mode": "default"});
+    let mut events = vec![
+        event("SessionStart", serde_json::json!({"source": "startup"})),
+        event(
+            "UserPromptSubmit",
+            serde_json::json!({"turn_id": "t1", "prompt": "hello"}),
+        ),
+    ];
+    match scenario {
+        Sc::Working => {
+            events.push(event("PreToolUse", bash.clone()));
+            events.push(event("PostToolUse", bash));
+        }
+        Sc::Waiting => {
+            events.push(event("PreToolUse", bash.clone()));
+            events.push(event("PermissionRequest", bash));
+        }
+        Sc::Idle => events.push(event(
+            "Stop",
+            serde_json::json!({"turn_id": "t1", "stop_hook_active": false,
+                "last_assistant_message": "done"}),
+        )),
+        // The process died with an approval open: the hook said nothing more.
+        Sc::Killed | Sc::PidReuse => events.push(event("PermissionRequest", bash)),
+        Sc::Subagent => events.push(event(
+            "SubagentStart",
+            serde_json::json!({"turn_id": "t1", "agent_id": CODEX_CHILD,
+                "agent_type": "explorer"}),
+        )),
+    }
+    events
+}
+
+/// Cursor hook payloads (fields from cursor.com/docs/hooks, read
+/// 2026-12-04). Only events that are not permission hooks.
+fn cursor_hook_events(scenario: Scenario) -> Vec<serde_json::Value> {
+    let event = |name: &str, extra: serde_json::Value| {
+        with_fields(
+            serde_json::json!({"conversation_id": CURSOR_ROOT, "generation_id": "g1",
+                "model": "m", "hook_event_name": name, "cursor_version": "1.0.0",
+                "workspace_roots": ["/tmp/accuracy-matrix-cursor"]}),
+            extra,
+        )
+    };
+    let mut events = vec![event(
+        "sessionStart",
+        serde_json::json!({"session_id": CURSOR_ROOT, "is_background_agent": false,
+            "composer_mode": "agent"}),
+    )];
+    match scenario {
+        Sc::Working | Sc::Killed | Sc::PidReuse => {
+            events.push(event(
+                "afterAgentResponse",
+                serde_json::json!({"text": "on it"}),
+            ));
+            events.push(event(
+                "afterShellExecution",
+                serde_json::json!({"command": "ls", "output": "", "duration": 12,
+                    "sandbox": false}),
+            ));
+        }
+        Sc::Waiting => panic!("route1-B: {CURSOR_HOOK_GAP}"),
+        Sc::Idle => events.push(event(
+            "stop",
+            serde_json::json!({"status": "completed", "loop_count": 0}),
+        )),
+        Sc::Subagent => events.push(event(
+            "subagentStart",
+            serde_json::json!({"subagent_id": CURSOR_CHILD, "subagent_type": "explore",
+                "task": "explore", "parent_conversation_id": CURSOR_ROOT}),
+        )),
+    }
+    events
 }
 
 // ── Cursor ──────────────────────────────────────────────────────────
@@ -879,6 +1042,27 @@ scenario_tests! { Codex;
     codex_subagent => Subagent,
 }
 
+scenario_tests! { CodexHook;
+    codex_hook_working => Working,
+    codex_hook_waiting => Waiting,
+    codex_hook_idle => Idle,
+    codex_hook_killed => Killed,
+    codex_hook_pid_reuse => PidReuse,
+    codex_hook_subagent => Subagent,
+}
+
+scenario_tests! { CursorHook;
+    cursor_hook_working => Working,
+    #[ignore = "route1-B: no documented Cursor hook event marks a wait for approval \
+(cursor.com/docs/hooks, read 2026-12-04). `beforeShellExecution` and `beforeMCPExecution` run \
+before every command, approved or not, and are permission hooks that `report` must not be"]
+    cursor_hook_waiting => Waiting,
+    cursor_hook_idle => Idle,
+    cursor_hook_killed => Killed,
+    cursor_hook_pid_reuse => PidReuse,
+    cursor_hook_subagent => Subagent,
+}
+
 scenario_tests! { Cursor;
     cursor_working => Working,
     #[ignore = "route1-B: no approval signal is known in the Cursor transcript (records are role messages and \
@@ -895,4 +1079,52 @@ scenario_tests! { Pi;
     pi_idle => Idle,
     pi_killed => Killed,
     pi_pid_reuse => PidReuse,
+}
+
+// ── Hook rows: what the hook adds ───────────────────────────────────
+
+fn codex_status_with(
+    scenario: Scenario,
+    call_age_secs: i64,
+    events: &[serde_json::Value],
+) -> Expect {
+    let tmp = tempfile::tempdir().unwrap();
+    let reports_dir = tmp.path().join("c9watch-reports");
+    hook_events(&reports_dir, Harness::Codex, events);
+    let fixture = codex(tmp.path(), scenario, call_age_secs);
+    let reports = ReportSnapshot::load(&reports_dir, chrono::Utc::now().timestamp_millis());
+    let (sessions, _) = enrich_detected_sessions_with_reports(
+        fixture.detected,
+        DetectionDiagnostics::default(),
+        &reports,
+    )
+    .unwrap();
+    match sessions.iter().find(|s| s.id == fixture.subject_id) {
+        Some(s) => Listed(s.status.clone()),
+        None => Hidden,
+    }
+}
+
+/// Without the hook, the `Codex (hook) × waiting` fixture shows Working:
+/// the cell is the hook's doing, not the 35 s guess.
+#[test]
+fn codex_hook_waiting_is_the_hooks_doing() {
+    assert_eq!(codex_status_with(Sc::Waiting, 1, &[]), Listed(Working));
+}
+
+/// With the hook reporting, the escalation guess yields once the hook saw
+/// the session move on after the call; with no hook event after the call
+/// the guess stands (an approval path that runs no hook still shows).
+#[test]
+fn codex_escalation_guess_yields_to_hook_progress() {
+    let mut events = codex_hook_events(Sc::Working);
+    // The hook saw the tool result (stamped now) after the call written
+    // 60 s ago.
+    assert_eq!(codex_status_with(Sc::Waiting, 60, &events), Listed(Working));
+    // Only `SessionStart`: the hook is installed but saw no progress.
+    events.truncate(1);
+    assert_eq!(
+        codex_status_with(Sc::Waiting, 60, &events),
+        Listed(NeedsAttention)
+    );
 }

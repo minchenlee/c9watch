@@ -18,6 +18,8 @@ pub mod cursor;
 pub mod custom_names;
 pub mod detector;
 pub mod hidden_sessions;
+#[cfg(test)]
+mod hook_replay;
 mod open_files;
 pub mod opencode;
 pub mod parser;
@@ -38,6 +40,7 @@ pub mod detector_cli;
 pub use detector_cli::CliSessionSource;
 pub mod notification;
 pub mod rename;
+pub mod report;
 pub mod state;
 pub mod tasks;
 pub mod transitions;

@@ -559,9 +559,10 @@ pub fn session_activity_in(
     let raw = match provider {
         SessionProvider::ClaudeCode => super::claude_activity::extract(home, session_id)?,
         SessionProvider::Codex => super::codex_activity::extract(home, session_id)?,
-        SessionProvider::Cursor | SessionProvider::Pi | SessionProvider::Opencode => {
-            return Err(not_supported(provider))
-        }
+        SessionProvider::Cursor
+        | SessionProvider::Pi
+        | SessionProvider::Opencode
+        | SessionProvider::Reported => return Err(not_supported(provider)),
     };
     Ok(assemble(provider, session_id, raw))
 }
@@ -579,9 +580,10 @@ pub fn session_ids_in(
     match provider {
         SessionProvider::ClaudeCode => Ok(super::claude_activity::session_ids_under(home, prefix)),
         SessionProvider::Codex => Ok(super::codex_activity::thread_ids_under(home, prefix)),
-        SessionProvider::Cursor | SessionProvider::Pi | SessionProvider::Opencode => {
-            Err(not_supported(provider))
-        }
+        SessionProvider::Cursor
+        | SessionProvider::Pi
+        | SessionProvider::Opencode
+        | SessionProvider::Reported => Err(not_supported(provider)),
     }
 }
 

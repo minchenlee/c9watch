@@ -1,0 +1,191 @@
+//! `c9watch report` end to end through the real binary (roadmap M10): a
+//! report written by one process is listed by another, and a harness
+//! payload is folded in silently. Each run uses a temp HOME and data folder
+//! and a PATH with no harness on it.
+
+#![cfg(unix)]
+
+use serde_json::Value;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+const BIN: &str = env!("CARGO_BIN_EXE_c9watch");
+
+struct Env {
+    _dir: tempfile::TempDir,
+    root: PathBuf,
+}
+
+impl Env {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        std::fs::create_dir_all(root.join("h")).unwrap();
+        Env { _dir: dir, root }
+    }
+
+    fn cmd(&self, args: &[&str]) -> Command {
+        let mut c = Command::new(BIN);
+        c.args(args)
+            .env_clear()
+            .env("HOME", self.root.join("h"))
+            .env("XDG_DATA_HOME", self.root.join("xdg"))
+            .env("PATH", "/usr/bin:/bin")
+            .env("C9WATCH_ENGINE_HOME", self.root.join("e"))
+            .current_dir(&self.root);
+        c
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        self.cmd(args).stdin(Stdio::null()).output().unwrap()
+    }
+
+    fn run_stdin(&self, args: &[&str], input: &[u8]) -> Output {
+        let mut child = self
+            .cmd(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(input).unwrap();
+        child.wait_with_output().unwrap()
+    }
+
+    /// Where `dirs::data_dir()` points for this HOME.
+    fn reports_dir(&self) -> PathBuf {
+        let data = if cfg!(target_os = "macos") {
+            self.root.join("h/Library/Application Support")
+        } else {
+            self.root.join("xdg")
+        };
+        data.join("com.minchenlee.c9watch/reports")
+    }
+
+    fn reported_rows(&self) -> Vec<Value> {
+        let out = self.run(&["list", "--compact"]);
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        let list: Value = serde_json::from_slice(&out.stdout).unwrap();
+        list["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|s| s["provider"] == "reported")
+            .cloned()
+            .collect()
+    }
+}
+
+fn silent_success(out: &Output) {
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(out.stdout.is_empty(), "report printed {:?}", out.stdout);
+}
+
+#[test]
+fn a_reported_source_is_listed_updated_and_removed() {
+    let env = Env::new();
+    assert!(env.reported_rows().is_empty());
+    silent_success(&env.run(&[
+        "report",
+        "--source",
+        "my-agent",
+        "--session",
+        "run-1",
+        "--state",
+        "waiting",
+        "--tool",
+        "shell",
+        "--project",
+        "/work/demo",
+    ]));
+    let rows = env.reported_rows();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["sessionKey"], "reported:my-agent/run-1");
+    assert_eq!(rows[0]["status"], "NeedsAttention");
+    assert_eq!(rows[0]["pendingToolName"], "shell");
+    assert_eq!(rows[0]["reportedSource"], "my-agent");
+    assert_eq!(rows[0]["projectPath"], "/work/demo");
+
+    silent_success(&env.run(&[
+        "report",
+        "--source",
+        "my-agent",
+        "--session",
+        "run-1",
+        "--state",
+        "working",
+    ]));
+    assert_eq!(env.reported_rows()[0]["status"], "Working");
+
+    // `--provider` reads only adapters: report-only rows are left out.
+    let out = env.run(&["list", "--provider", "codex"]);
+    let list: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(list["sessions"].as_array().unwrap().is_empty());
+
+    silent_success(&env.run(&[
+        "report",
+        "--source",
+        "my-agent",
+        "--session",
+        "run-1",
+        "--state",
+        "ended",
+    ]));
+    assert!(env.reported_rows().is_empty());
+
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&env.reports_dir()) & 0o077, 0);
+    assert_eq!(
+        mode(&env.reports_dir().join("my-agent.run-1.json")) & 0o077,
+        0
+    );
+}
+
+#[test]
+fn a_bad_flag_report_fails_and_writes_nothing() {
+    let env = Env::new();
+    let out = env.run(&[
+        "report",
+        "--source",
+        "Bad",
+        "--session",
+        "s",
+        "--state",
+        "idle",
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    let err: Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert!(err["error"].as_str().unwrap().contains("invalid source"));
+    assert!(!env.reports_dir().exists());
+}
+
+#[test]
+fn a_harness_payload_is_folded_silently_and_never_answers() {
+    let env = Env::new();
+    let id = "019f0000-0000-7000-8000-0000000e2e01";
+    let payload = serde_json::json!({
+        "session_id": id, "cwd": "/work/demo", "hook_event_name": "PermissionRequest",
+        "model": "m", "turn_id": "t", "tool_name": "Bash",
+        "tool_input": {"command": "secret-command"}, "permission_mode": "default",
+    });
+    silent_success(&env.run_stdin(
+        &["report", "--from", "codex"],
+        payload.to_string().as_bytes(),
+    ));
+    assert!(out_is_empty_stderr(
+        &env.run_stdin(&["report", "--from", "codex"], b"garbage")
+    ));
+    let state =
+        std::fs::read_to_string(env.reports_dir().join(format!("codex.{id}.json"))).unwrap();
+    assert!(state.contains("\"toolName\":\"Bash\""), "{state}");
+    assert!(!state.contains("secret-command"), "{state}");
+    // A Codex report is not a row of its own: the Codex adapter owns it.
+    assert!(env.reported_rows().is_empty());
+}
+
+fn out_is_empty_stderr(out: &Output) -> bool {
+    out.status.code() == Some(0) && out.stdout.is_empty() && out.stderr.is_empty()
+}

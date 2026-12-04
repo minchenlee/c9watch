@@ -118,6 +118,10 @@ pub struct Session {
     pub can_open: bool,
     pub can_stop: bool,
     pub can_rename: bool,
+    /// The source name a `c9watch report` gave, for a session of a source
+    /// without an adapter (`provider: reported`). Absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reported_source: Option<String>,
 }
 
 /// Cache for native titles, keyed by file path.
@@ -252,17 +256,30 @@ pub fn merge_cli_activity(
 
 /// Detect sessions and enrich them with status and conversation data.
 /// Uses the configured backend (CLI or Legacy) via the factory.
+///
+/// Reports (`c9watch report`) on Codex and Cursor sessions are applied;
+/// sessions of sources without an adapter are not added (the app does not
+/// show them).
 pub fn detect_and_enrich_sessions() -> Result<(Vec<Session>, DetectionDiagnostics), String> {
-    detect_and_enrich_sessions_for(ProviderFilter::ALL)
+    let (detected, diagnostics) = detect_providers(ProviderFilter::ALL, &mut LiveDetectors)?;
+    enrich_detected_sessions(detected, diagnostics)
 }
 
-/// [`detect_and_enrich_sessions`] for only the providers in `filter`. A
-/// provider left out is not detected at all (CLI `--provider`).
+/// The CLI's detection pass: [`detect_and_enrich_sessions`] for only the
+/// providers in `filter`. A provider left out is not detected at all (CLI
+/// `--provider`). Without `--provider`, sessions that only `c9watch report`
+/// knows (sources without an adapter) are appended.
 pub fn detect_and_enrich_sessions_for(
     filter: ProviderFilter,
 ) -> Result<(Vec<Session>, DetectionDiagnostics), String> {
+    let reports = crate::session::report::live_snapshot();
     let (detected, diagnostics) = detect_providers(filter, &mut LiveDetectors)?;
-    enrich_detected_sessions(detected, diagnostics)
+    let (mut sessions, diagnostics) =
+        enrich_detected_sessions_with_reports(detected, diagnostics, &reports)?;
+    if filter.is_all() {
+        sessions.extend(reports.unregistered_sessions());
+    }
+    Ok((sessions, diagnostics))
 }
 
 type DetectResult = (Vec<DetectedSession>, DetectionDiagnostics);
@@ -345,6 +362,17 @@ pub fn enrich_detected_sessions(
     detected_sessions: Vec<DetectedSession>,
     diagnostics: DetectionDiagnostics,
 ) -> Result<(Vec<Session>, DetectionDiagnostics), String> {
+    let reports = crate::session::report::live_snapshot();
+    enrich_detected_sessions_with_reports(detected_sessions, diagnostics, &reports)
+}
+
+/// [`enrich_detected_sessions`] with the `c9watch report` state given, so
+/// tests never read the real data folder.
+pub fn enrich_detected_sessions_with_reports(
+    detected_sessions: Vec<DetectedSession>,
+    diagnostics: DetectionDiagnostics,
+    reports: &crate::session::report::ReportSnapshot,
+) -> Result<(Vec<Session>, DetectionDiagnostics), String> {
     // c9watch's own names and titles apply only to Claude Code sessions and
     // live in `~/.claude`: skip reading them when there is none.
     let has_claude = detected_sessions
@@ -369,6 +397,11 @@ pub fn enrich_detected_sessions(
         let session_id = identity.session_id.as_str();
 
         if let Some(summary) = detected.codex_summary.as_ref() {
+            let (status, pending_tool_name) = codex_status_reported(
+                summary,
+                now_ms,
+                reports.for_session(SessionProvider::Codex, session_id),
+            );
             sessions.push(Session {
                 session_name: default_session_name(&detected, &custom_names, session_id),
                 custom_title: claude_custom_title(detected.provider, &custom_titles, session_id),
@@ -382,7 +415,7 @@ pub fn enrich_detected_sessions(
                     .unwrap_or_else(|| "(No conversation yet)".to_string()),
                 message_count: summary.messages.len() as u32,
                 modified: modified_or_started(&summary.last_timestamp, detected.started_at_ms),
-                status: codex_status(summary, now_ms),
+                status,
                 source_health: Some(health_from_last_timestamp(
                     &summary.last_timestamp,
                     if summary.lifecycle == CodexLifecycle::Working {
@@ -401,7 +434,7 @@ pub fn enrich_detected_sessions(
                         .iter()
                         .map(|m| (&m.message_type, m.content.as_str())),
                 ),
-                pending_tool_name: summary.pending_tool_name(now_ms).map(str::to_string),
+                pending_tool_name,
                 ..base_session(detected, identity)
             });
             continue;
@@ -409,6 +442,15 @@ pub fn enrich_detected_sessions(
 
         if let Some(summary) = detected.cursor_summary.as_ref() {
             let working = summary.lifecycle == CursorLifecycle::Working;
+            let (status, pending_tool_name) = crate::session::report::overlay(
+                transcript_status(working, summary.empty),
+                None,
+                reports.for_session(SessionProvider::Cursor, session_id),
+                (!working)
+                    .then(|| crate::session::report::rfc3339_ms(&summary.last_timestamp))
+                    .flatten(),
+                None,
+            );
             sessions.push(Session {
                 session_name: default_session_name(&detected, &custom_names, session_id),
                 custom_title: claude_custom_title(detected.provider, &custom_titles, session_id)
@@ -420,7 +462,8 @@ pub fn enrich_detected_sessions(
                     .unwrap_or_else(|| "(No conversation yet)".to_string()),
                 message_count: summary.messages.len() as u32,
                 modified: modified_or_started(&summary.last_timestamp, detected.started_at_ms),
-                status: transcript_status(working, summary.empty),
+                status,
+                pending_tool_name,
                 source_health: Some(health_from_last_timestamp(
                     &summary.last_timestamp,
                     if working {
@@ -797,6 +840,7 @@ fn base_session(detected: DetectedSession, identity: SessionIdentity) -> Session
         can_open: detected.can_open,
         can_stop: detected.can_stop,
         can_rename: detected.can_rename,
+        reported_source: None,
     }
 }
 
@@ -873,6 +917,34 @@ fn codex_status(
     } else {
         SessionStatus::WaitingForInput
     }
+}
+
+/// [`codex_status`] and the pending tool, with a `c9watch report` applied:
+/// a reported wait shows at once, and the escalation guess yields to a
+/// report that saw the session move on after the call.
+fn codex_status_reported(
+    summary: &crate::session::codex::CodexRolloutSummary,
+    now_ms: i64,
+    report: Option<&crate::session::report::ReportRecord>,
+) -> (SessionStatus, Option<String>) {
+    let pending = summary.pending_tool_name(now_ms).map(str::to_string);
+    let heuristic_since_ms = summary
+        .pending_action
+        .as_ref()
+        .filter(|action| {
+            pending.is_some() && action.kind == crate::session::codex::CodexPendingKind::Escalation
+        })
+        .and_then(|action| action.since_ms);
+    let turn_ended_at_ms = (summary.lifecycle != CodexLifecycle::Working)
+        .then(|| crate::session::report::rfc3339_ms(&summary.last_timestamp))
+        .flatten();
+    crate::session::report::overlay(
+        codex_status(summary, now_ms),
+        pending,
+        report,
+        turn_ended_at_ms,
+        heuristic_since_ms,
+    )
 }
 
 /// Parse an RFC3339 `modified` stamp as an instant. Timezone offsets are
@@ -1505,6 +1577,7 @@ impl Session {
             can_stop: false,
             can_rename: false,
             teammate: None,
+            reported_source: None,
         }
     }
 

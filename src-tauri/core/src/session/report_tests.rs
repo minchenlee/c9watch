@@ -1,0 +1,592 @@
+use super::*;
+
+const T0: i64 = 1_800_000_000_000;
+const CODEX_ID: &str = "019f0000-0000-7000-8000-00000000aaaa";
+
+fn codex(dir: &Path, payload: serde_json::Value, now_ms: i64) {
+    ingest(Harness::Codex, payload.to_string().as_bytes(), dir, now_ms).unwrap();
+}
+
+fn codex_event(name: &str, extra: serde_json::Value) -> serde_json::Value {
+    let mut v = serde_json::json!({
+        "session_id": CODEX_ID,
+        "transcript_path": format!("/home/u/.codex/sessions/2026/12/04/rollout-2026-12-04T10-00-00-{CODEX_ID}.jsonl"),
+        "cwd": "/home/u/project",
+        "hook_event_name": name,
+        "model": "m",
+    });
+    v.as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    v
+}
+
+fn load_one(dir: &Path, now_ms: i64) -> ReportRecord {
+    let snapshot = ReportSnapshot::load(dir, now_ms);
+    assert_eq!(snapshot.records.len(), 1, "{:?}", snapshot.records);
+    snapshot.records[0].clone()
+}
+
+#[test]
+fn codex_approval_enters_and_leaves_waiting() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("reports");
+    codex(
+        &dir,
+        codex_event("SessionStart", serde_json::json!({"source": "startup"})),
+        T0,
+    );
+    codex(
+        &dir,
+        codex_event(
+            "UserPromptSubmit",
+            serde_json::json!({"prompt": "secret prompt"}),
+        ),
+        T0 + 1,
+    );
+    codex(
+        &dir,
+        codex_event(
+            "PreToolUse",
+            serde_json::json!({"tool_name": "Bash",
+        "tool_use_id": "call_1", "tool_input": {"command": "secret command"}}),
+        ),
+        T0 + 2,
+    );
+    let r = load_one(&dir, T0 + 2);
+    assert!(r.waits.is_empty(), "an ordinary tool event is not a wait");
+    assert_eq!(r.status(), Some(SessionStatus::Working));
+
+    codex(
+        &dir,
+        codex_event(
+            "PermissionRequest",
+            serde_json::json!({"tool_name": "Bash",
+        "tool_input": {"command": "secret command", "description": null}}),
+        ),
+        T0 + 3,
+    );
+    let r = load_one(&dir, T0 + 3);
+    assert_eq!(r.status(), Some(SessionStatus::NeedsAttention));
+    assert_eq!(r.waits[0].tool_name.as_deref(), Some("Bash"));
+
+    // Another tool's result does not answer the Bash approval.
+    codex(
+        &dir,
+        codex_event(
+            "PostToolUse",
+            serde_json::json!({"tool_name": "apply_patch",
+        "tool_use_id": "call_0", "tool_response": "secret output"}),
+        ),
+        T0 + 4,
+    );
+    assert_eq!(
+        load_one(&dir, T0 + 4).status(),
+        Some(SessionStatus::NeedsAttention)
+    );
+
+    codex(
+        &dir,
+        codex_event(
+            "PostToolUse",
+            serde_json::json!({"tool_name": "Bash",
+        "tool_use_id": "call_1", "tool_response": "secret output"}),
+        ),
+        T0 + 5,
+    );
+    let r = load_one(&dir, T0 + 5);
+    assert_eq!(r.status(), Some(SessionStatus::Working));
+    assert_eq!(r.progress_ms, Some(T0 + 5));
+
+    codex(
+        &dir,
+        codex_event(
+            "Stop",
+            serde_json::json!({"last_assistant_message": "secret reply",
+        "stop_hook_active": false}),
+        ),
+        T0 + 6,
+    );
+    assert_eq!(
+        load_one(&dir, T0 + 6).status(),
+        Some(SessionStatus::WaitingForInput)
+    );
+
+    // Nothing from the payloads but state was stored.
+    let bytes = std::fs::read(dir.join(format!("codex.{CODEX_ID}.json"))).unwrap();
+    let text = String::from_utf8(bytes).unwrap();
+    for secret in ["secret", "/home/u", "\"m\""] {
+        assert!(!text.contains(secret), "{secret} leaked into {text}");
+    }
+}
+
+#[test]
+fn a_denied_approval_ends_at_the_next_model_request() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("reports");
+    codex(
+        &dir,
+        codex_event(
+            "PermissionRequest",
+            serde_json::json!({"tool_name": "Bash"}),
+        ),
+        T0,
+    );
+    codex(
+        &dir,
+        codex_event("PreModelRequest", serde_json::json!({"agent_id": "sub-1"})),
+        T0 + 1,
+    );
+    assert_eq!(
+        load_one(&dir, T0 + 1).status(),
+        Some(SessionStatus::NeedsAttention),
+        "a subagent's model request does not answer the main thread's wait"
+    );
+    codex(
+        &dir,
+        codex_event("PreModelRequest", serde_json::json!({})),
+        T0 + 2,
+    );
+    assert_eq!(
+        load_one(&dir, T0 + 2).status(),
+        Some(SessionStatus::Working)
+    );
+}
+
+#[test]
+fn interrupt_and_prompt_end_waits() {
+    for ender in ["Interrupt", "Stop", "UserPromptSubmit"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("reports");
+        codex(
+            &dir,
+            codex_event(
+                "PermissionRequest",
+                serde_json::json!({"tool_name": "Bash"}),
+            ),
+            T0,
+        );
+        codex(&dir, codex_event(ender, serde_json::json!({})), T0 + 1);
+        assert!(load_one(&dir, T0 + 1).waits.is_empty(), "{ender}");
+    }
+}
+
+#[test]
+fn session_end_hides_and_only_a_new_start_revives() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("reports");
+    codex(
+        &dir,
+        codex_event(
+            "PermissionRequest",
+            serde_json::json!({"tool_name": "Bash"}),
+        ),
+        T0,
+    );
+    codex(
+        &dir,
+        codex_event("SessionEnd", serde_json::json!({"reason": "other"})),
+        T0 + 1,
+    );
+    let r = load_one(&dir, T0 + 1);
+    assert_eq!(r.status(), None);
+    assert!(ReportSnapshot::load(&dir, T0 + 1)
+        .for_session(SessionProvider::Codex, CODEX_ID)
+        .is_none());
+    // A late tool event does not bring it back.
+    codex(
+        &dir,
+        codex_event("PostToolUse", serde_json::json!({"tool_name": "Bash"})),
+        T0 + 2,
+    );
+    assert_eq!(load_one(&dir, T0 + 2).state, BaseState::Ended);
+    codex(
+        &dir,
+        codex_event("SessionStart", serde_json::json!({"source": "resume"})),
+        T0 + 3,
+    );
+    assert_eq!(
+        load_one(&dir, T0 + 3).status(),
+        Some(SessionStatus::WaitingForInput)
+    );
+}
+
+#[test]
+fn codex_session_id_comes_from_the_rollout_name_then_session_id() {
+    let p = |v: serde_json::Value| serde_json::from_value::<HarnessPayload>(v).unwrap();
+    let upper = CODEX_ID.to_ascii_uppercase();
+    assert_eq!(
+        harness_session_id(
+            Harness::Codex,
+            &p(serde_json::json!({"session_id": "thr_other",
+            "transcript_path": format!("/x/rollout-2026-12-04T10-00-00-{upper}.jsonl")}))
+        ),
+        Some(CODEX_ID.to_string())
+    );
+    assert_eq!(
+        harness_session_id(
+            Harness::Codex,
+            &p(serde_json::json!({"session_id": upper,
+            "transcript_path": "/x/not-a-rollout.jsonl"}))
+        ),
+        Some(CODEX_ID.to_string())
+    );
+    assert_eq!(
+        harness_session_id(
+            Harness::Codex,
+            &p(serde_json::json!({"session_id": "../etc"}))
+        ),
+        None
+    );
+    assert_eq!(
+        harness_session_id(
+            Harness::Cursor,
+            &p(serde_json::json!({"conversation_id": "c1",
+            "session_id": "s1"}))
+        ),
+        Some("c1".into())
+    );
+    assert_eq!(
+        harness_session_id(Harness::Cursor, &p(serde_json::json!({"session_id": "s1"}))),
+        Some("s1".into())
+    );
+}
+
+#[test]
+fn cursor_events_never_wait_and_permission_hooks_are_ignored() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("reports");
+    let send = |name: &str, now: i64| {
+        let payload = serde_json::json!({"conversation_id": "conv-1", "generation_id": "g",
+            "hook_event_name": name, "command": "secret command", "tool_name": "Shell",
+            "workspace_roots": ["/secret/root"], "user_email": "secret@example.com"});
+        ingest(Harness::Cursor, payload.to_string().as_bytes(), &dir, now).unwrap();
+    };
+    send("beforeShellExecution", T0);
+    assert!(
+        ReportSnapshot::load(&dir, T0).is_empty(),
+        "permission hooks write nothing"
+    );
+    send("sessionStart", T0 + 1);
+    send("afterShellExecution", T0 + 2);
+    send("postToolUse", T0 + 3);
+    let r = load_one(&dir, T0 + 3);
+    assert_eq!(r.status(), Some(SessionStatus::Working));
+    send("stop", T0 + 4);
+    assert_eq!(
+        load_one(&dir, T0 + 4).status(),
+        Some(SessionStatus::WaitingForInput)
+    );
+    send("sessionEnd", T0 + 5);
+    assert_eq!(load_one(&dir, T0 + 5).status(), None);
+    let text = std::fs::read_to_string(dir.join("cursor.conv-1.json")).unwrap();
+    assert!(!text.contains("secret"), "{text}");
+}
+
+#[test]
+fn bad_payloads_record_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("reports");
+    assert!(ingest(Harness::Codex, &b"not json"[..], &dir, T0).is_err());
+    assert!(ingest(
+        Harness::Codex,
+        serde_json::json!({"hook_event_name": "Stop"})
+            .to_string()
+            .as_bytes(),
+        &dir,
+        T0
+    )
+    .is_err());
+    // An event that means nothing does not even need a session id.
+    assert!(ingest(
+        Harness::Codex,
+        serde_json::json!({"hook_event_name": "Unknown"})
+            .to_string()
+            .as_bytes(),
+        &dir,
+        T0
+    )
+    .is_ok());
+    assert!(ReportSnapshot::load(&dir, T0).is_empty());
+}
+
+#[test]
+fn tool_names_are_kept_only_when_plain() {
+    assert_eq!(
+        clean_tool_name("mcp__server__tool"),
+        Some("mcp__server__tool".into())
+    );
+    assert_eq!(clean_tool_name("Bash"), Some("Bash".into()));
+    assert_eq!(clean_tool_name("rm -rf /"), None);
+    assert_eq!(clean_tool_name(&"x".repeat(65)), None);
+}
+
+#[test]
+fn sources_are_checked() {
+    assert!(check_source("aider").is_ok());
+    assert!(check_source("my-agent-2").is_ok());
+    for bad in ["", "Aider", "a/b", "-x", "a.b", &"x".repeat(33)] {
+        assert!(check_source(bad).is_err(), "{bad}");
+    }
+    for reserved in ["claude-code", "pi", "opencode", "reported"] {
+        assert!(check_source(reserved).is_err(), "{reserved}");
+    }
+    assert!(clean_id("abc-1.2_3").is_some());
+    for bad in ["", ".hidden", "a/b", "a b", &"x".repeat(129)] {
+        assert!(clean_id(bad).is_none(), "{bad}");
+    }
+    assert!(clean_project_path("/work/p").is_some());
+    assert!(clean_project_path("relative").is_none());
+    assert!(clean_project_path("/a\nb").is_none());
+}
+
+fn flag(dir: &Path, source: &str, session: &str, state: ReportState, tool: Option<&str>, now: i64) {
+    let ctx = Ctx {
+        source: source.into(),
+        session_id: session.into(),
+        project_path: Some("/work/agent-project".into()),
+    };
+    update(dir, &ctx, |current| {
+        Some(apply_state(
+            current,
+            state,
+            tool.map(str::to_string),
+            &ctx,
+            now,
+        ))
+    })
+    .unwrap();
+}
+
+#[test]
+fn unregistered_sources_expire_and_end() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("reports");
+    flag(&dir, "aider", "s1", ReportState::Waiting, Some("Bash"), T0);
+    flag(
+        &dir,
+        "aider",
+        "s1",
+        ReportState::Waiting,
+        Some("Bash"),
+        T0 + 10,
+    );
+    let r = load_one(&dir, T0 + 10);
+    assert_eq!(r.waits[0].since_ms, T0, "a repeated state keeps its start");
+
+    let sessions = ReportSnapshot::load(&dir, T0 + 10).unregistered_sessions();
+    assert_eq!(sessions.len(), 1);
+    let s = &sessions[0];
+    assert_eq!(s.session_key, "reported:aider/s1");
+    assert_eq!(s.status, SessionStatus::NeedsAttention);
+    assert_eq!(s.pending_tool_name.as_deref(), Some("Bash"));
+    assert_eq!(s.project_path, "/work/agent-project");
+    assert_eq!(s.session_name, "agent-project");
+    assert_eq!(s.reported_source.as_deref(), Some("aider"));
+
+    // Just inside, then just past the time limit.
+    let last = T0 + 10;
+    assert_eq!(
+        ReportSnapshot::load(&dir, last + UNREGISTERED_TTL_MS)
+            .unregistered_sessions()
+            .len(),
+        1
+    );
+    assert!(ReportSnapshot::load(&dir, last + UNREGISTERED_TTL_MS + 1)
+        .unregistered_sessions()
+        .is_empty());
+
+    flag(&dir, "aider", "s1", ReportState::Ended, None, T0 + 20);
+    assert!(ReportSnapshot::load(&dir, T0 + 20)
+        .unregistered_sessions()
+        .is_empty());
+    // Adapter sources never become rows of their own.
+    flag(&dir, "codex", CODEX_ID, ReportState::Waiting, None, T0 + 30);
+    assert!(ReportSnapshot::load(&dir, T0 + 30)
+        .unregistered_sessions()
+        .is_empty());
+}
+
+#[test]
+fn adapter_reports_go_stale_after_a_day() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("reports");
+    codex(
+        &dir,
+        codex_event(
+            "PermissionRequest",
+            serde_json::json!({"tool_name": "Bash"}),
+        ),
+        T0,
+    );
+    let at = |now| ReportSnapshot::load(&dir, now);
+    assert!(at(T0 + ADAPTER_TTL_MS)
+        .for_session(SessionProvider::Codex, CODEX_ID)
+        .is_some());
+    assert!(at(T0 + ADAPTER_TTL_MS + 1)
+        .for_session(SessionProvider::Codex, CODEX_ID)
+        .is_none());
+    assert!(at(T0)
+        .for_session(SessionProvider::Codex, &CODEX_ID.to_ascii_uppercase())
+        .is_some());
+    assert!(at(T0)
+        .for_session(SessionProvider::Cursor, CODEX_ID)
+        .is_none());
+}
+
+#[test]
+fn overlay_combines_with_install_free_detection() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("reports");
+    codex(
+        &dir,
+        codex_event(
+            "PermissionRequest",
+            serde_json::json!({"tool_name": "Bash"}),
+        ),
+        T0,
+    );
+    let waiting = load_one(&dir, T0);
+    let w = SessionStatus::Working;
+    // A wait shows at once.
+    assert_eq!(
+        overlay(w.clone(), None, Some(&waiting), None, None),
+        (SessionStatus::NeedsAttention, Some("Bash".into()))
+    );
+    // The transcript says the turn ended after the wait began: the wait is over.
+    assert_eq!(
+        overlay(
+            SessionStatus::WaitingForInput,
+            None,
+            Some(&waiting),
+            Some(T0 + 5_000),
+            None
+        )
+        .0,
+        SessionStatus::WaitingForInput
+    );
+    // ...but not within the grace time.
+    assert_eq!(
+        overlay(
+            SessionStatus::WaitingForInput,
+            None,
+            Some(&waiting),
+            Some(T0 + 1_000),
+            None
+        )
+        .0,
+        SessionStatus::NeedsAttention
+    );
+    // No report: unchanged.
+    assert_eq!(
+        overlay(
+            SessionStatus::NeedsAttention,
+            Some("exec_command".into()),
+            None,
+            None,
+            Some(T0)
+        ),
+        (SessionStatus::NeedsAttention, Some("exec_command".into()))
+    );
+    codex(
+        &dir,
+        codex_event("PostToolUse", serde_json::json!({"tool_name": "Bash"})),
+        T0 + 40_000,
+    );
+    let moved_on = load_one(&dir, T0 + 40_000);
+    // The escalation guess for a call before the last progress yields.
+    assert_eq!(
+        overlay(
+            SessionStatus::NeedsAttention,
+            Some("exec_command".into()),
+            Some(&moved_on),
+            None,
+            Some(T0)
+        ),
+        (SessionStatus::Working, None)
+    );
+    // A guess for a call after the last progress stands.
+    assert_eq!(
+        overlay(
+            SessionStatus::NeedsAttention,
+            Some("exec_command".into()),
+            Some(&moved_on),
+            None,
+            Some(T0 + 50_000)
+        ),
+        (SessionStatus::NeedsAttention, Some("exec_command".into()))
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn store_is_private_and_refuses_links() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("data").join("reports");
+    flag(&dir, "aider", "s1", ReportState::Working, None, T0);
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&dir) & 0o077, 0, "folder is 0700");
+    assert_eq!(mode(&dir.join("aider.s1.json")) & 0o077, 0, "file is 0600");
+
+    // A linked folder is refused for writes and reads nothing.
+    let linked = tmp.path().join("linked");
+    std::os::unix::fs::symlink(&dir, &linked).unwrap();
+    let ctx = Ctx {
+        source: "aider".into(),
+        session_id: "s2".into(),
+        project_path: None,
+    };
+    assert!(update(&linked, &ctx, |_| Some(ReportRecord::new(
+        "aider", "s2", T0
+    )))
+    .is_err());
+    assert!(ReportSnapshot::load(&linked, T0).is_empty());
+
+    // A linked state file is not read.
+    std::fs::write(tmp.path().join("other.json"), b"{}").unwrap();
+    std::os::unix::fs::symlink(tmp.path().join("other.json"), dir.join("aider.s3.json")).unwrap();
+    assert_eq!(ReportSnapshot::load(&dir, T0).records.len(), 1);
+}
+
+#[test]
+fn files_with_another_schema_or_name_are_ignored() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("reports");
+    flag(&dir, "aider", "s1", ReportState::Working, None, T0);
+    let good = std::fs::read_to_string(dir.join("aider.s1.json")).unwrap();
+    std::fs::write(dir.join("aider.s2.json"), &good).unwrap();
+    std::fs::write(
+        dir.join("aider.s3.json"),
+        good.replace("\"schema\":1", "\"schema\":2")
+            .replace("s1", "s3"),
+    )
+    .unwrap();
+    let records = ReportSnapshot::load(&dir, T0).records;
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].session_id, "s1");
+}
+
+#[cfg(unix)]
+#[test]
+fn stale_files_are_pruned_on_write() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("reports");
+    flag(&dir, "aider", "old", ReportState::Working, None, T0);
+    let old = dir.join("aider.old.json");
+    std::fs::File::options()
+        .write(true)
+        .open(&old)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 24 * 3600))
+        .unwrap();
+    let now = chrono::Utc::now().timestamp_millis();
+    flag(&dir, "aider", "new", ReportState::Working, None, now);
+    assert!(!old.exists());
+    assert!(dir.join("aider.new.json").exists());
+}
+
+#[test]
+fn live_snapshot_is_empty_in_unit_tests() {
+    assert!(live_snapshot().is_empty());
+}

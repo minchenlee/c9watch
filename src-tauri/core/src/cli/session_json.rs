@@ -35,6 +35,7 @@ pub(super) fn compact_session(s: &session::enrichment::Session) -> serde_json::V
         "cursorTitle": s.cursor_title,
         "aiTitle": s.ai_title,
         "pendingToolName": s.pending_tool_name,
+        "reportedSource": s.reported_source,
     });
     json.as_object_mut()
         .unwrap()

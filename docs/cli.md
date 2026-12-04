@@ -502,6 +502,20 @@ c9watch hooks --uninstall   # remove them
 With no flags, reads one Claude Code hook event from stdin; Claude Code runs it.
 See [Claude Code hooks](claude-hooks.md).
 
+### `report` — Report Status From a Hook (opt-in)
+
+```bash
+c9watch report --from codex     # in a Codex hook: reads the hook event on stdin
+c9watch report --from cursor    # in a Cursor hook
+c9watch report --source my-agent --session run-1 --state waiting --tool shell
+```
+
+Prints nothing. With `--from` it always exits 0, so the hook never decides
+anything. c9watch never edits a harness config: you add the hook yourself.
+Sessions of a `--source` with no adapter are listed by `list`, `status`,
+`watch` and `wait` (not with `--provider`) as `provider: "reported"`, with
+`reportedSource`. See [report.md](report.md).
+
 ### `index` — Local Index
 
 The [local index](local-index.md) keeps session metadata, cost per day and
@@ -745,7 +759,7 @@ If the prefix is ambiguous (matches multiple sessions), an error is returned. Pr
 | `activity` | yes | yes | no | no | no |
 | `tasks`, `stop`, `self` | yes | no | no | no | no |
 
-`NeedsAttention` is not reported for every provider: Cursor Agent, Pi and OpenCode sessions never show it, and for Codex an approval of an escalated command is a 35-second heuristic. See [accuracy-matrix.md](accuracy-matrix.md).
+`NeedsAttention` is not reported for every provider: Cursor Agent, Pi and OpenCode sessions never show it, and for Codex an approval of an escalated command is a 35-second heuristic. See [accuracy-matrix.md](accuracy-matrix.md). With the opt-in Codex hook ([report.md](report.md)) a Codex approval shows at once.
 
 ### OpenCode (preview)
 

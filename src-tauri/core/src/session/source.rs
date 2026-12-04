@@ -49,6 +49,9 @@ pub enum SessionProvider {
     Cursor,
     Pi,
     Opencode,
+    /// A session of a source without an adapter, known only from
+    /// `c9watch report` (CLI only; not in [`SessionProvider::ALL`]).
+    Reported,
 }
 
 impl SessionProvider {
@@ -69,6 +72,7 @@ impl SessionProvider {
             Self::Cursor => "cursor",
             Self::Pi => "pi",
             Self::Opencode => "opencode",
+            Self::Reported => "reported",
         }
     }
 
@@ -87,6 +91,7 @@ impl SessionProvider {
             Self::Cursor => "Cursor",
             Self::Pi => "Pi",
             Self::Opencode => "OpenCode",
+            Self::Reported => "Reported",
         }
     }
 
@@ -122,6 +127,11 @@ impl ProviderFilter {
         } else {
             Self { mask }
         }
+    }
+
+    /// Whether this is the filter of a pass without `--provider`.
+    pub fn is_all(self) -> bool {
+        self == Self::ALL
     }
 
     pub fn includes(self, provider: SessionProvider) -> bool {
@@ -519,6 +529,8 @@ mod tests {
 
     /// `ALL` is written by hand. serde's derived error lists every variant
     /// in declaration order, so a variant missing from `ALL` fails here.
+    /// `Reported` (sessions known only from `c9watch report`) is the one
+    /// variant left out on purpose: it has no adapter to detect.
     #[test]
     fn provider_all_lists_every_serde_variant() {
         let err = serde_json::from_str::<SessionProvider>("\"__not_a_provider__\"")
@@ -526,6 +538,7 @@ mod tests {
             .to_string();
         let expected = SessionProvider::ALL
             .iter()
+            .chain([SessionProvider::Reported].iter())
             .map(|p| format!("`{}`", p.as_key()))
             .collect::<Vec<_>>()
             .join(", ");

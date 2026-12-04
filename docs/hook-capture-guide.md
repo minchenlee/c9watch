@@ -1,0 +1,116 @@
+# Capturing real hook events for the `report` replay tests
+
+The M10 acceptance asks for replays of **real** hook events from Codex and
+Cursor. The build container has neither harness, so the only events in the
+repository today are written by hand from the documentation:
+`src-tauri/core/tests/fixtures/hook-events/synthetic-from-docs/`. Until real
+captures replace them, that acceptance item is not met.
+
+This guide is for a Mac with Codex and Cursor installed. It takes about 20
+minutes. Nothing here changes c9watch; the capture hook only writes files in
+your home folder.
+
+## 1. A capture hook
+
+Save as `~/c9watch-hook-capture/capture.sh` and `chmod +x` it:
+
+```sh
+#!/bin/sh
+# Usage: capture.sh codex|cursor
+# Appends the hook payload from stdin as one JSON line, and the time it
+# arrived (ms) as one line of a matching .times file. Prints nothing, so the
+# hook makes no decision.
+dir="$HOME/c9watch-hook-capture"
+mkdir -p "$dir"
+/usr/bin/python3 -c '
+import json, sys, time
+payload = json.load(sys.stdin)
+with open(sys.argv[1] + ".jsonl", "a") as f:
+    f.write(json.dumps(payload, separators=(",", ":")) + "\n")
+with open(sys.argv[1] + ".times", "a") as f:
+    f.write("%d %s\n" % (time.time() * 1000, payload.get("hook_event_name", "")))
+' "$dir/$1"
+exit 0
+```
+
+## 2. Codex
+
+1. Note the version: `codex --version`.
+2. Add `~/c9watch-hook-capture/capture.sh codex` as a hook for **every**
+   event in <https://learn.chatgpt.com/docs/hooks>: `SessionStart`,
+   `SessionEnd`, `SubagentStart`, `SubagentStop`, `PreToolUse`,
+   `PermissionRequest`, `PostToolUse`, `PreModelRequest`,
+   `PostModelRequest`, `PreCompact`, `PostCompact`, `UserPromptSubmit`,
+   `Stop`, `Interrupt` (same shape as in [report.md](report.md), not
+   `async`). Approve them in `/hooks`.
+3. Run each scenario in a fresh session in a scratch folder, then quit Codex
+   and rename the capture file to the scenario name
+   (`mv codex.jsonl codex-approved.jsonl`, same for `.times`):
+   - **approved**: default sandbox; ask for a command that needs escalation
+     (for example writing outside the folder). Wait 10 s at the prompt, then
+     approve.
+   - **denied**: the same, then deny.
+   - **apply-patch**: ask it to edit a file outside the writable folders, so
+     the patch asks for approval. Wait 10 s, approve.
+   - **no-approval**: ask it to list files and read one (no prompt).
+   - **interrupt** (optional): interrupt a turn with Esc while it waits for
+     approval.
+   - **subagent** (optional): a prompt that spawns a subagent.
+4. Check by hand, and write down for the owner: does `PermissionRequest`
+   fire for each prompt, including `apply_patch`? Is the hook's
+   `session_id` the same id as in the rollout file name
+   (`rollout-…-<id>.jsonl` under `~/.codex/sessions`)? Does any event arrive
+   between the approval and the command's end?
+
+## 3. Cursor
+
+1. Note the version (Cursor: About; CLI: `cursor-agent --version`).
+2. Add `~/c9watch-hook-capture/capture.sh cursor` to `~/.cursor/hooks.json`
+   for the events in [report.md](report.md), **and also** for
+   `beforeShellExecution` and `beforeMCPExecution`, but only for this
+   capture: for those two, change the script's last line to
+   `echo '{"permission":"ask"}'`, so Cursor shows its normal prompt (that
+   is Cursor's documented "ask" answer; do not leave it installed). Remove
+   them afterwards.
+3. Scenarios, in the Cursor app and in the Cursor CLI if you use it:
+   - **approval**: a command Cursor asks you to approve. Wait 10 s, approve.
+   - **tools-and-stop**: a turn with a command that runs without a prompt,
+     a file edit, and a reply.
+4. From the `.times` file, write down whether any event arrives when the
+   approval prompt appears, other than `beforeShellExecution` (which runs
+   before every command). This decides whether the Cursor (hook) × waiting
+   gap can be closed.
+
+## 4. Remove private content
+
+The payloads hold prompts, commands, file contents, paths and your e-mail.
+Replace them before committing, keeping the JSON shape and every field
+name:
+
+- `prompt`, `command`, `tool_input`, `tool_response`, `tool_output`,
+  `output`, `text`, `last_assistant_message`, `edits`, `content`,
+  `attachments`, `summary`, `description`, `task`: fake text of any length.
+- `cwd`, `workspace_roots`, `transcript_path`, `file_path`,
+  `agent_transcript_path`: `/Users/example/project/...`, keeping the rollout
+  file name pattern `rollout-<date>T<time>-<id>.jsonl`.
+- `user_email`: `user@example.com`.
+- Keep `hook_event_name`, `session_id`, `conversation_id`, `turn_id`,
+  `tool_name`, `tool_use_id`, `agent_id`, `agent_type`, `source`, `reason`,
+  `status`, `permission_mode` as captured (ids are random, not personal).
+
+## 5. Put them in the repository
+
+1. Folder: `src-tauri/core/tests/fixtures/hook-events/captured-<YYYY-MM-DD>/`
+   with `codex/<scenario>.jsonl` and `cursor/<scenario>.jsonl`.
+2. `manifest.json` in that folder, like the synthetic one, with
+   `"origin": "captured"`, and per case `harnessVersion` (from step 2.1 or
+   3.1) and `expectedStatus`: one status per line, what c9watch must show
+   after that event. The replay keeps the session's transcript mid-turn,
+   so outside a wait the status is `Working`; `NeedsAttention` from a
+   `PermissionRequest` until the event that ends the wait.
+3. Run `cargo test -p c9watch-core --no-default-features --features cli hook_replay`
+   from `src-tauri`. `synthetic_sets_are_labelled` checks that a folder
+   named `captured-…` says `captured`.
+4. Remove `synthetic-from-docs/` (or keep it as a documentation example; it
+   stays labelled synthetic), and add the capture facts from steps 2.4 and
+   3.4 to `docs/roadmap-2026-12-decisions.md` under M10.

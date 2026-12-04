@@ -245,3 +245,206 @@ Dated 2026-12-04.
   - *History:* rows with `sourceGone` get a quiet "Transcript removed" badge and "Prompt not kept" in place of the prompt; opening one loads no conversation and shows the kept metadata and activity summary.
   - *On-screen strings:* Settings: "History index"; "Kept on this computer"; "Keeps sessions in History and Cost after their transcripts are deleted: the session list, cost per day and an activity summary. Conversation text is never kept."; "File"; "Kept"; "{n} sessions · {size}" / "1 session · {size}" / "Nothing kept yet"; "Keep sessions for"; "Older sessions are removed from the index." (+ " Now: {n} days." for a value set elsewhere); "Saving…"; "90 days", "1 year", "2 years", "Forever"; "Remove {n} sessions older than {period}?" (period "90 days", "1 year", "2 years"; "Remove 1 session older than {period}?"); "{m} of them have no transcript and cannot be restored." ("1 of them has …"; "It has no transcript and cannot be restored." when one session is removed); "Remove", "Cancel"; "Clear index"; "Removes everything the index kept. Sessions whose transcripts are still on disk are added back at the next update."; "Remove all {n} sessions from the index?" ("Remove the 1 session from the index?"); "Clear", "Clearing…"; "This index was written by a newer c9watch and is read-only here."; "The index file could not be read. c9watch left it untouched." History: "Transcript removed"; "Prompt not kept"; "The transcript of this session was removed. c9watch kept this summary; it never keeps the conversation itself."; "Project", "Last active" (the History list's own relative time), "Activity", "Turns", "Active time", "Files changed", "and {n} more"; "No activity summary was kept for this session."; "The activity summary could not be read."; close button label "Close".
   - *Outstanding:* two new macOS baselines, `history-gone.png` and `history-gone-overlay.png` (their tests check content and stop before the screenshot until the PNGs are committed from the macOS runner).
+
+## M10
+
+Dated 2026-12-04. Built in a Linux container with neither Codex nor Cursor
+installed: no real hook event was captured.
+
+### What the harness docs say (read 2026-12-04)
+
+- **Codex** — <https://developers.openai.com/codex/hooks> redirects (308) to
+  <https://learn.chatgpt.com/docs/hooks>. Config: `hooks.json` in
+  `~/.codex/` (or `/etc/codex/`, a trusted project's `.codex/`), or `[hooks]`
+  in `config.toml`; event → matcher group → handlers (`type: "command"`,
+  `command`, `timeout`, `async`). Hooks are on by default (`[features] hooks
+  = false` turns them off; `codex_hooks` is a deprecated alias); non-managed
+  hooks must be trusted in `/hooks`. 14 events: `SessionStart`,
+  `SessionEnd`, `SubagentStart`, `SubagentStop`, `PreToolUse`,
+  `PermissionRequest`, `PostToolUse`, `PreModelRequest`,
+  `PostModelRequest`, `PreCompact`, `PostCompact`, `UserPromptSubmit`,
+  `Stop`, `Interrupt`. Common stdin fields: `session_id`, `transcript_path`,
+  `cwd`, `hook_event_name`, `model`. `PermissionRequest` adds `turn_id`,
+  `tool_name`, `tool_input` (with `description`), `permission_mode` — **no
+  `tool_use_id`**; it "runs when Codex is about to ask for approval, such as
+  a shell escalation or managed-network approval" and not for commands that
+  need none; its matcher names `Bash`, `apply_patch` (also `Edit`/`Write`)
+  and MCP tools. `PostToolUse` adds `tool_use_id` and `tool_response`.
+  `PreModelRequest`/`PostModelRequest` add `agent_id`/`agent_type` when
+  available. `session_id` is "Current Codex session id. Subagent hooks use
+  the parent session id"; the page's example value is `thr_123`. No event
+  says "the user approved". The page warns that "some specialized tool paths
+  can opt out of the default hook path". `SessionEnd` and `Interrupt`
+  default to a 1 s timeout (max 3); `async: true` runs a hook in the
+  background (up to eight). `notify` is not on that page; secondary sources
+  say the external `notify` program gets only `agent-turn-complete`, so it
+  was not used.
+- **Cursor** — <https://cursor.com/docs/hooks> (and `/docs/agent/hooks`,
+  `/docs/hooks.md`) redirect (308) to
+  <https://docs.grok.com/build/agents-window/hooks>, a page titled for
+  "Grok Build's Agents Window" that still uses `~/.cursor/hooks.json`,
+  `CURSOR_*` and `cursor_version`. Config `{"version": 1, "hooks": {<event>:
+  [{"command": …}]}}`. Common fields: `conversation_id`, `generation_id`,
+  `model`, `model_id`, `model_params`, `hook_event_name`, `cursor_version`,
+  `workspace_roots`, `user_email`, `transcript_path`. Events: `preToolUse`,
+  `postToolUse`, `postToolUseFailure`, `subagentStart`, `subagentStop`,
+  `beforeShellExecution`, `afterShellExecution`, `beforeMCPExecution`,
+  `afterMCPExecution`, `beforeReadFile`, `afterFileEdit`,
+  `beforeSubmitPrompt`, `afterAgentResponse`, `afterAgentThought`, `stop`
+  (`status`: `completed`/`aborted`/`error`), `sessionStart` (`session_id`,
+  …), `sessionEnd` (`reason`: `completed`/`aborted`/`error`/`window_close`/
+  `user_close`), `preCompact`, tab and `workspaceOpen` events. **No event
+  marks a wait for approval.** `beforeShellExecution`/`beforeMCPExecution`
+  run "before any shell command or MCP tool is executed" and return a
+  permission (`allow`/`deny`/`ask`); `afterShellExecution.duration`
+  "excludes approval wait time", so the before-hook fires before the
+  prompt, but for every command. Permission hooks "block on invalid JSON or
+  a schema mismatch". The page's Terminal UI section links to
+  <https://docs.grok.com/build/features/hooks> (PascalCase events,
+  `~/.grok/hooks/*.json`, fields `hookEventName`/`sessionId`/`cwd`/…, has a
+  `Notification` event but no approval event). The Cursor forum thread
+  <https://forum.cursor.com/t/cursor-cli-hooks/148511> (January 2026, users,
+  no staff answer) reports that the Cursor CLI fires only the shell, MCP and
+  file-edit hooks, not `stop`.
+
+### Where the docs disagree with the roadmap
+
+- **Cursor: the roadmap assumes a hook can report "waiting for approval".
+  The docs have no such event.** So `Cursor (hook) × waiting` stays a gap
+  (an ignored test), and the M10 first-layer check, which greps
+  `^\| Cursor \(hook\) .*✅ NeedsAttention`, cannot pass honestly. Not
+  closed with a guess ("a `beforeShellExecution` with no
+  `afterShellExecution` for N s"): that is the same kind of heuristic the
+  hook was meant to replace, it would show every long command as waiting,
+  and `beforeShellExecution` is a permission hook that `report` must not
+  be. For the owner.
+- **Cursor's docs now live under a Grok product name** (redirect above).
+  Whether the Cursor app and Cursor CLI still follow that page was not
+  checked.
+- **Codex: "unmarked approvals such as `apply_patch` outside writable
+  roots"** are covered only if `PermissionRequest` fires for them; the docs
+  list `apply_patch` as a matcher value but do not say it for that case.
+  The synthetic set assumes it does; a real capture must confirm it.
+- **Codex: leaving a wait has no event.** The hook knows a wait ended only
+  at the tool's `PostToolUse`, the next `PreModelRequest`, or a turn end.
+
+### Design
+
+- **Opt-in by documentation, no installer.** `docs/report.md` lists the
+  lines the user adds to `~/.codex/hooks.json` and `~/.cursor/hooks.json`.
+  No install button or command, no settings change by c9watch, so no new
+  on-screen string. (The Claude Code bridge has `hooks --install`; an
+  installer for these could come later, behind the owner's approval.)
+- **`c9watch report --from codex|cursor`** reads one payload on stdin,
+  prints nothing, exits 0 even on error (errors go to the debug log), so it
+  never makes a decision. Hooks are documented without `async`, so Codex
+  orders them; the lock budget is 250 ms (the Claude bridge's).
+- **`c9watch report --source S --session ID --state working|waiting|idle|ended [--tool T] [--project P]`**
+  for a harness without an adapter. Bad arguments exit 1 with the usual
+  JSON error and write nothing.
+- **Storage:** `dirs::data_dir()/com.minchenlee.c9watch/reports/<source>.<session>.json`,
+  next to the local index. The IO helpers of `claude_hooks.rs`
+  (`safe_directory`, `safe_file`, `lock`, `lock_writer`, `bounded_read`) were
+  made `pub(crate)` and reused: no symbolic link in any path component,
+  regular single-link files, folder 0700, files 0600, `flock`, 16 KiB per
+  file, at most 512 files read. Files untouched 7 days are deleted at the
+  next write (by the real clock; the first version used the injected clock
+  and deleted fresh files in tests).
+- **Accepted fields.** `HarnessPayload` names only `hook_event_name`,
+  `session_id`, `conversation_id`, `transcript_path`, `tool_name`,
+  `agent_id`; serde skips the rest. `transcript_path` is read only for the
+  rollout id and not stored. Stored: source, session id, base state, state
+  and update times, last "progress" time, open waits (tool name, agent id,
+  time), and for an unregistered source the project path. Tool names
+  outside `[A-Za-z0-9_.:-]{1,64}` are dropped (the wait still counts). A
+  payload larger than 64 MiB fails to parse and is ignored.
+- **Identity.** Codex: the UUID in the `transcript_path` rollout file name
+  when it has the rollout shape, else `session_id`; lower-cased, as the
+  Codex adapter keys threads. Cursor: `conversation_id`, else `session_id`.
+  Unregistered: `id = "<source>/<session>"`, `sessionKey =
+  "reported:<source>/<session>"`.
+- **Event mapping.** Codex: `PermissionRequest` opens a wait;
+  `PostToolUse` closes the first wait with the same tool name (no call id
+  exists on the request); `PreModelRequest` closes the waits of the same
+  `agent_id` (none = main thread); `UserPromptSubmit`, `Stop`, `Interrupt`
+  close all; `SessionEnd` ends. `PreToolUse`, `PostModelRequest`,
+  subagent and compact events only mark the session busy. Cursor:
+  `sessionStart`, the `after*`/`post*` events, `stop`, `sessionEnd`;
+  permission hooks (`preToolUse`, `beforeShellExecution`,
+  `beforeMCPExecution`, `beforeReadFile`) are ignored, and
+  `beforeSubmitPrompt` is not used either (its output may be read as a
+  decision). After `ended`, only a start or a prompt revives a record.
+- **Combining with install-free detection** (Codex and Cursor only):
+  reports apply only to sessions the adapter lists (liveness, killed and
+  pid reuse stay the adapter's) and only for 24 h after the last report. An
+  open wait → `NeedsAttention` with the wait's tool name, unless the
+  transcript says the turn ended more than 2 s after the wait began. The
+  Codex 35 s guess gives way when the report's last progress (tool result,
+  model request, prompt, turn end) is after the escalated call; with no
+  such event the guess stands, so approval paths that skip hooks still
+  show. `request_user_input`/`request_permissions` are unchanged. `ended`
+  on an adapter session changes nothing. Known imprecision: with parallel
+  tool calls, another tool's result after the escalated call also counts as
+  progress, and a `PostToolUse` closes the first wait with the same tool
+  name, not necessarily the call it belongs to (Codex gives the request no
+  call id).
+- **Unregistered sources** are a new `SessionProvider::Reported`
+  (`"reported"`), deliberately not in `SessionProvider::ALL`: `--provider
+  reported` is not accepted, and these rows are added only by the CLI's
+  pass without `--provider` (`detect_and_enrich_sessions_for`). The app's
+  pass (`detect_and_enrich_sessions`, `enrich_detected_sessions`) applies
+  Codex/Cursor reports but adds no such rows, so the frontend sees no new
+  provider value. Expiry: `ended`, or 6 h without a report. Rows: pid 0,
+  surface `unknown`, cannot open/stop/rename, empty prompt, `modified` =
+  last report time, `sessionName` = project folder name or the source.
+  `view`/`activity` refuse them.
+- **New output field:** `reportedSource` on sessions (compact and full),
+  omitted when unset. No existing golden changed.
+- **Tests never read the real data folder:** `live_snapshot()` returns no
+  reports under `cfg(test)`; tests use temp folders through
+  `enrich_detected_sessions_with_reports`. The binary test
+  `src-tauri/tests/cli_report.rs` sets `HOME` and `XDG_DATA_HOME`.
+- **The GUI crate's own tests** (not `cfg(test)` for the core) still read
+  the real report folder when they enrich; they only read it.
+
+### Tests
+
+- Matrix: rows `Codex (hook)` (all ✅, waiting fixture with a 1 s old call
+  so only the hook can show it; `codex_hook_waiting_is_the_hooks_doing`
+  checks it is Working without the hook) and `Cursor (hook)` (waiting ❌,
+  ignored with the reason above). The install-free Codex ⚠️ and Cursor ❌
+  cells are unchanged. `codex_escalation_guess_yields_to_hook_progress`.
+- Replay: `session/hook_replay.rs` reads every
+  `tests/fixtures/hook-events/<set>/manifest.json`, feeds each line through
+  `report::ingest` and checks the status after each line. The only set is
+  `synthetic-from-docs/` (4 Codex cases, 1 Cursor case), labelled
+  synthetic in its folder name, manifest and README;
+  `synthetic_sets_are_labelled` checks the label. **The acceptance item
+  "replay real hook events from both harnesses" is not met** until real
+  captures (`docs/hook-capture-guide.md`) replace them.
+- End to end: `unregistered_source_reports_end_to_end` (core, flag form →
+  `list` JSON, status updates, `ended`, expiry with an injected clock) and
+  `src-tauri/tests/cli_report.rs` (the real binary: report, list, ended;
+  modes; a harness payload stays out of the file).
+
+### Strings
+
+- No new on-screen (app) string. New CLI text only: the `report` help
+  lines and its error messages (`invalid source …`, `source '…' cannot
+  report here …`, `invalid session …`, `--tool goes with --state waiting`,
+  `invalid tool name …`, `--project must be an absolute path`, `cannot
+  locate the app data folder`), and `a reported session has no
+  conversation: c9watch keeps only its status` from `view`.
+
+### Open for the owner
+
+- Cursor waiting: accept the gap, or approve a heuristic on
+  `beforeShellExecution` (which needs `report` to answer a permission hook
+  with "no decision" JSON), or wait for a Cursor approval event.
+- Whether the desktop app should list `reported` sessions (needs a
+  provider badge, a new on-screen label).
+- Whether to offer an installer for the Codex/Cursor hook lines (it would
+  edit the harness config on an explicit user action, like `hooks
+  --install`).
+- The numbers: 24 h for adapter reports, 6 h for unregistered sources, 2 s
+  grace, 7-day pruning.

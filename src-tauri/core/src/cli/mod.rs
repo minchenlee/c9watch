@@ -20,6 +20,7 @@ pub enum CostSortDir {
 mod activity;
 mod cost;
 mod index;
+mod report;
 mod session_json;
 mod session_ref;
 use activity::cmd_activity;
@@ -54,6 +55,7 @@ pub const CLI_COMMANDS: &[&str] = &[
     "index",
     "usage-bridge",
     "hooks",
+    "report",
     "help",
 ];
 
@@ -143,6 +145,13 @@ pub enum Commands {
         #[arg(long)]
         uninstall: bool,
     },
+    /// Report a session's status from a harness hook you add yourself (opt-in)
+    ///
+    /// `--from codex|cursor` reads one hook event on stdin. The flag form
+    /// (`--source --session --state`) is for harnesses c9watch has no
+    /// adapter for; `list` shows those sessions. Prints nothing; never
+    /// answers a permission. See docs/report.md.
+    Report(report::ReportArgs),
     /// List all active sessions of every provider
     List {
         /// Filter by project path (substring match)
@@ -354,6 +363,7 @@ pub fn run(cli: Cli) {
             passthrough,
         } => crate::claude_usage::run(install, passthrough),
         Commands::Hooks { install, uninstall } => crate::claude_hooks::run(install, uninstall),
+        Commands::Report(args) => report::cmd_report(args),
         Commands::List {
             project,
             status,

@@ -554,7 +554,7 @@ fn provider_root(home: &Path, provider: SessionProvider) -> Option<PathBuf> {
         SessionProvider::Codex => Some(crate::session::codex_archive::default_sessions_root(home)),
         SessionProvider::Cursor => Some(home.join(".cursor").join("projects")),
         SessionProvider::Pi => Some(crate::session::pi::pi_sessions_root(home)),
-        SessionProvider::Opencode => None,
+        SessionProvider::Opencode | SessionProvider::Reported => None,
     }
 }
 
