@@ -5,6 +5,8 @@
     {
       "provider": "claudeCode",
       "label": "Claude Code",
+      "shortLabel": "CC",
+      "treeLinks": "subagents, teammates",
       "corpusDir": "claude-code",
       "support": "supported",
       "verifiedVersion": "2.1.329",
@@ -45,6 +47,8 @@
     {
       "provider": "codex",
       "label": "Codex",
+      "shortLabel": "CDX",
+      "treeLinks": "threads",
       "corpusDir": "codex",
       "support": "supported",
       "verifiedVersion": "0.171.0",
@@ -68,6 +72,9 @@
     {
       "provider": "cursor",
       "label": "Cursor",
+      "shortLabel": "CUR",
+      "treeLinks": "subagent chats",
+      "helpLabel": "Cursor Agent",
       "corpusDir": "cursor",
       "support": "supported",
       "verifiedVersion": "",
@@ -85,6 +92,8 @@
     {
       "provider": "pi",
       "label": "Pi",
+      "shortLabel": "PI",
+      "treeLinks": "no links",
       "corpusDir": "pi",
       "support": "supported",
       "verifiedVersion": "1.3.0",
@@ -118,6 +127,8 @@
     {
       "provider": "opencode",
       "label": "OpenCode",
+      "shortLabel": "OC",
+      "treeLinks": "child sessions",
       "corpusDir": "opencode",
       "support": "supported",
       "verifiedVersion": "2.0.15",

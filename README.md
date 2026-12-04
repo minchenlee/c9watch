@@ -133,7 +133,7 @@ The same `c9watch` binary doubles as a CLI for scriptable session management. Al
 # List active sessions
 c9watch list
 c9watch list --project myapp --status Working --compact
-# Read only some providers (claudeCode, codex, cursor, pi, opencode); also on status, self, watch, wait
+# Read only some providers (keys: c9watch list --help); also on status, self, watch, wait
 c9watch list --provider codex
 
 # Aggregate status summary

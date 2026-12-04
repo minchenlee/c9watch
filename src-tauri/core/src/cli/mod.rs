@@ -140,7 +140,7 @@ where
 #[derive(Parser)]
 #[command(
     name = "c9watch",
-    about = "Monitor coding-agent sessions: Claude Code, Codex, Cursor Agent, Pi and OpenCode",
+    about = crate::harness::cli_about(),
     version
 )]
 pub struct Cli {
@@ -156,9 +156,9 @@ pub struct Cli {
 /// finds sessions.
 #[derive(clap::Args, Debug, Clone, Default)]
 pub struct DetectArgs {
-    /// Read only these providers: claudeCode, codex, cursor, pi, opencode.
-    /// Repeat the flag or separate names with commas. Default: every provider
+    // The help lists every key of the harness registry.
     #[arg(
+        help = crate::harness::provider_flag_help(),
         long = "provider",
         value_name = "PROVIDER",
         value_delimiter = ',',
@@ -244,7 +244,11 @@ pub enum Commands {
         last: Option<usize>,
     },
 
-    /// List past sessions from history (Claude Code, Codex, Cursor Agent, Pi)
+    // The help names the providers with History (their adapters say).
+    #[command(about = crate::harness::help_with_providers(
+        "List past sessions from history",
+        |c| c.history
+    ))]
     History {
         /// Maximum number of entries to show
         #[arg(short = 'n', long)]
@@ -255,7 +259,10 @@ pub enum Commands {
         envelope: bool,
     },
 
-    /// Search past sessions by query string (Claude Code, Codex, Cursor Agent, Pi)
+    #[command(about = crate::harness::help_with_providers(
+        "Search past sessions by query string",
+        |c| c.history
+    ))]
     Search {
         /// Search query
         query: String,
@@ -385,10 +392,9 @@ pub enum Commands {
         compact: bool,
     },
 
-    /// Query session cost data (Claude Code, Codex, Pi)
     #[command(
         name = "cost",
-        about = "Query session cost data (Claude Code, Codex, Pi)"
+        about = crate::harness::help_with_providers("Query session cost data", |c| c.cost)
     )]
     Cost {
         /// Aggregate by day

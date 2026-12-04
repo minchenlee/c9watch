@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import ts from 'typescript';
+import { moduleUrl } from './typescript-fixture.mjs';
 
 // Load conversation-loader.ts with $lib and Tauri imports stubbed; the
 // preview loader's own dependencies are injected per test.
@@ -15,7 +16,7 @@ const stubs = {
   '$lib/data/platform': dataUrl('export const listen = async () => () => {};'),
   '$lib/api': dataUrl('export const getConversation = () => { throw new Error("not injected"); }; export const onConversationProgress = () => () => {}; export class CapabilityDisabledError extends Error {}'),
   '$lib/ws': dataUrl('export const isTauri = () => false; export const useWebSocket = () => false; export const wsClient = { on() {} };'),
-  '$lib/provider': dataUrl(transpile(read('../src/lib/provider.ts')))
+  '$lib/provider': moduleUrl('../src/lib/provider.ts')
 };
 const code = transpile(read('../src/lib/data/stores/conversation-loader.ts'))
   .replace(/from '([^']+)'/g, (_, spec) => `from '${stubs[spec] ?? spec}'`);

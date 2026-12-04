@@ -2,12 +2,13 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import ts from 'typescript';
+import { moduleUrl } from './typescript-fixture.mjs';
 
 const read = path => readFileSync(new URL(path, import.meta.url), 'utf8');
 const transpile = source => ts.transpileModule(source, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 }
 }).outputText;
-const provider = await import('data:text/javascript;base64,' + Buffer.from(transpile(read('../src/lib/provider.ts'))).toString('base64'));
+const provider = await import(moduleUrl('../src/lib/provider.ts'));
 const stores = read('../src/lib/data/stores/sessions.ts');
 const start = stores.indexOf('function attentionTime');
 const end = stores.indexOf('\n/**', start);

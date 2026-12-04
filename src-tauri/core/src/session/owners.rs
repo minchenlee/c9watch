@@ -164,6 +164,18 @@ impl ProviderSourceOwners {
                     source.contains_session_id(session_id)
                 })
                 .unwrap_or(false)
+            || self.other_provider_has_session(session_id)
+    }
+
+    /// The providers with no source here (a provider whose adapter keeps
+    /// its state in its own file, or none) answer through the adapter's
+    /// `reference_ids`, so a new one is in the rename guard with no edit.
+    /// The four above keep their own sources' answer.
+    fn other_provider_has_session(&self, session_id: &str) -> bool {
+        if !self.initialize_defaults {
+            return false;
+        }
+        dirs::home_dir().is_some_and(|home| other_provider_has_session_under(&home, session_id))
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -190,6 +202,30 @@ impl ProviderSourceOwners {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(source);
         self
     }
+}
+
+/// Whether a provider with no source in [`ProviderSourceOwners`] (and not
+/// the primary one) has a session whose whole id is `session_id` under
+/// `home`, by its adapter's `reference_ids`.
+pub(crate) fn other_provider_has_session_under(home: &std::path::Path, session_id: &str) -> bool {
+    use super::source::SessionProvider as P;
+    if session_id.is_empty() {
+        return false;
+    }
+    super::adapters::registry().adapters().any(|adapter| {
+        let caps = adapter.capabilities();
+        // A reports-only provider keeps no files under `home`.
+        !caps.primary
+            && !caps.reports_only()
+            && !matches!(
+                adapter.provider(),
+                P::Codex | P::Cursor | P::Pi | P::Opencode
+            )
+            && adapter
+                .reference_ids(home, session_id)
+                .iter()
+                .any(|id| id == session_id)
+    })
 }
 
 static GLOBAL_PROVIDER_SOURCE_OWNERS: LazyLock<ProviderSourceOwners> =

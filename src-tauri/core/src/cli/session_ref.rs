@@ -249,16 +249,20 @@ mod tests {
         assert!(!error.contains(';'));
     }
 
-    /// Every provider of the registry, as the message names them.
+    /// Every provider of the registry, as the message names them. The
+    /// first five give M8's wording; a provider added after them is
+    /// appended with no edit here.
     fn all_providers() -> String {
         let labels: Vec<&str> = crate::session::adapters::registry()
             .adapters()
             .filter(|a| !a.capabilities().reports_only())
             .map(|a| a.provider().label())
             .collect();
-        let text = scope_text(&labels);
-        assert_eq!(text, "Claude Code, Codex, Cursor, Pi and OpenCode");
-        text
+        assert_eq!(
+            scope_text(&labels[..5]),
+            "Claude Code, Codex, Cursor, Pi and OpenCode"
+        );
+        scope_text(&labels)
     }
 
     #[test]

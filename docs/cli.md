@@ -1,6 +1,6 @@
 # c9watch CLI
 
-A JSON-based CLI for monitoring and querying coding-agent sessions: Claude Code, Codex, Cursor Agent, Pi and OpenCode. Designed for agent-to-agent workflows — all output is structured JSON on stdout, with no stderr noise.
+A JSON-based CLI for monitoring and querying coding-agent sessions: <!-- harness:agents -->Claude Code, Codex, Cursor Agent, Pi and OpenCode<!-- /harness:agents -->. Designed for agent-to-agent workflows — all output is structured JSON on stdout, with no stderr noise.
 
 Not every command covers every provider. See [Provider coverage](#provider-coverage).
 
@@ -100,7 +100,7 @@ The output is one object: `schema` (`1`), `sessions` (the sessions below) and
 
 Null/empty optional fields are omitted to save tokens.
 
-Every session also has `provider` (`claudeCode`, `codex`, `cursor`, `pi`, `opencode`) and `sessionKey` (`provider:id`).
+Every session also has `provider` (<!-- harness:keys -->`claudeCode`, `codex`, `cursor`, `pi`, `opencode`<!-- /harness:keys -->) and `sessionKey` (`provider:id`).
 
 #### Status values
 
@@ -156,11 +156,11 @@ c9watch search "refactor parser" --project c9watch
 }
 ```
 
-Search covers Claude Code, Codex, Cursor Agent, and Pi history; it does not cover OpenCode. Each hit includes `provider`, `surface`, and `agentKind` so consumers can distinguish the source and session type.
+Search covers the providers with `history`, `search` in [Provider coverage](#provider-coverage). Each hit includes `provider`, `surface`, and `agentKind` so consumers can distinguish the source and session type.
 
 ### `history` — Past Sessions
 
-Lists past sessions of Claude Code (`~/.claude/history.jsonl`), Codex, Cursor Agent and Pi, sorted newest first. OpenCode sessions are not in history.
+Lists past sessions, sorted newest first, of the providers with `history`, `search` in [Provider coverage](#provider-coverage) (for Claude Code, `~/.claude/history.jsonl`).
 
 ```bash
 c9watch history              # All history
@@ -311,7 +311,8 @@ names, times or folders.
 | OpenCode child session (`agentKind: subagent`) | `parentThreadId` | `opencode:<id>` |
 
 A child hangs under the first parent it records that is live. With none live
-it is a root with `missingParent`. Not linked: Pi sessions; Claude Code
+it is a root with `missingParent`. Not linked: sessions of a provider that
+records no parent (not in the table above, such as Pi); Claude Code
 sessions started by another program (Agent SDK, `claude -p`), which record no
 parent; Codex threads started from Claude Code (`surface: integration`), which
 do not name the Claude Code session; anything across providers. Codex
@@ -359,11 +360,11 @@ c9watch activity 019a --compact                # Bare prefix, no command text
 ```
 
 **Providers.** Claude Code (the transcript under `~/.claude/projects/`) and
-Codex (every rollout file of the thread under `~/.codex/sessions/`). Cursor,
-Pi and OpenCode are not supported: the command exits 1 with
-`activity is not supported for Cursor sessions (supported: Claude Code, Codex)`
-(`Pi`, `OpenCode` likewise). An OpenCode key is not resolved at all, so no
-server is contacted.
+Codex (every rollout file of the thread under `~/.codex/sessions/`): the
+providers with `activity` in [Provider coverage](#provider-coverage). For any
+other provider the command exits 1 with, for example,
+`activity is not supported for Cursor sessions (supported: Claude Code, Codex)`.
+An OpenCode key is not resolved at all, so no server is contacted.
 
 **Session reference.** A session key (`claudeCode:<id>`, `codex:<id>`), a bare
 ID, or a unique prefix of either.
@@ -617,7 +618,7 @@ Without `--compact`, command text and subagent descriptions are printed, as
   be told from the marker: during a turn it ends the turn as aborted, and
   right after a finished turn it is neither a prompt nor a turn end. Stop
   hooks that keep a turn going are not handled.
-- Cursor, Pi and OpenCode have no timeline.
+- Providers without `activity` in [Provider coverage](#provider-coverage) have no timeline.
 
 ### `stop` — Stop a Session
 
@@ -922,9 +923,9 @@ whose last status record it cannot understand (`uncertainSessions`). It sends
 nothing over the network except to a configured OpenCode server, and writes
 nothing. The same report is in the app under Settings › About & updates.
 
-`monitorHint` is `false` for an agent the app's Monitor hint leaves out
-(Cursor, and OpenCode until the owner decides); Settings and `doctor` still
-show its state.
+`monitorHint` is `false` for an agent the app's Monitor hint leaves out (for
+example Cursor; `doctor` prints the value for each agent); Settings and `doctor`
+still show its state.
 
 In the app, the checks run once when the Monitor loads, off the UI thread (the
 Monitor never waits for them), again when Settings › About & updates opens or
@@ -949,7 +950,7 @@ status for it.
 
 `list`, `status`, `self`, `watch`, `wait` and `tree` take `--provider <name>` to read
 only some providers. Names are the `provider` keys of the JSON output:
-`claudeCode`, `codex`, `cursor`, `pi`, `opencode`. Repeat the flag or separate
+<!-- harness:keys -->`claudeCode`, `codex`, `cursor`, `pi`, `opencode`<!-- /harness:keys -->. Repeat the flag or separate
 names with commas.
 
 ```bash
@@ -982,8 +983,9 @@ c9watch tasks 5c54          # Matches 5c5426de-08b0-484a-b1ae-1df59ac84a39
 ```
 
 `view`, `tasks`, and `cost --session` also accept the provider-scoped keys
-emitted by `list` and `watch`: `claudeCode:<id>`, `codex:<id>`,
-`cursor:<id>`, `pi:<id>`, or `opencode:<id>` (`cost` has no OpenCode data).
+emitted by `list` and `watch`: `<provider>:<id>`, such as `claudeCode:<id>` or
+`codex:<id>` (`cost` only for the providers with `cost` in
+[Provider coverage](#provider-coverage)).
 This is the explicit form to use when the same raw ID exists
 under more than one provider.
 
@@ -995,6 +997,7 @@ If the prefix is ambiguous (matches multiple sessions), an error is returned. Pr
 
 ## Provider coverage
 
+<!-- harness:coverage:start -->
 | Command | Claude Code | Codex | Cursor Agent | Pi | OpenCode |
 |---|---|---|---|---|---|
 | `list`, `status`, `watch`, `wait` | yes | yes | yes | yes | yes |
@@ -1004,8 +1007,12 @@ If the prefix is ambiguous (matches multiple sessions), an error is returned. Pr
 | `cost` | yes | yes | no | yes | no |
 | `activity` | yes | yes | no | no | no |
 | `tasks`, `stop`, `self` | yes | no | no | no | no |
+<!-- harness:coverage:end -->
 
-`NeedsAttention` is not reported for every provider: Cursor Agent, Pi and OpenCode sessions never show it, and for Codex an approval of an escalated command is a 35-second heuristic. See [accuracy-matrix.md](accuracy-matrix.md). With the opt-in Codex hook ([report.md](report.md)) a Codex approval shows at once.
+The table is generated from each provider's adapter (a test compares it).
+What `tree` links for each provider is in [`tree`](#tree--who-started-whom).
+
+`NeedsAttention` is not reported for every provider: <!-- harness:needs-attention -->Claude Code and Codex sessions can show it; Cursor Agent, Pi and OpenCode sessions never do<!-- /harness:needs-attention -->. For Codex an approval of an escalated command is a 35-second heuristic. [accuracy-matrix.md](accuracy-matrix.md) says, for each provider, whether a test proves it. With the opt-in Codex hook ([report.md](report.md)) a Codex approval shows at once.
 
 ### OpenCode
 

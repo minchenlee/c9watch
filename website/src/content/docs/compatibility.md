@@ -9,7 +9,7 @@ head:
 ---
 
 :::note[TL;DR]
-c9watch v0.13 reads five agents: **Claude Code**, **Codex** (app and CLI), **Cursor Agent** (monitor-only), **Pi** (read-only) and **OpenCode** (read from its own database, no setup).
+c9watch v0.13 reads these agents: **Claude Code**, **Codex** (app and CLI), **Cursor Agent** (monitor-only), **Pi** (read-only) and **OpenCode** (read from its own database, no setup).
 :::
 
 *Applies to v0.13.0. Last checked on 2026-12-04.*
@@ -42,20 +42,25 @@ c9watch reads each agent's own record files, and an agent update can change them
 | OpenCode | Supported | 2.0.15 | 2.0.x | `~/.local/share/opencode/opencode.db` (or under `$XDG_DATA_HOME`), read-only; or the OpenCode server you set |
 <!-- harness-registry:end -->
 
-Cursor Agent has no verified version yet, so c9watch reports it as not verified. For OpenCode, `c9watch doctor` reads the installed version from `opencode --version`, or from the newest session in its database.
+An agent marked "Not verified yet" has no verified version, so c9watch reports it as not verified. For OpenCode, `c9watch doctor` reads the installed version from `opencode --version`, or from the newest session in its database.
 
 When c9watch cannot understand an agent's records, it says so instead of guessing: the session's status shows as unknown, and it sends no notification for that session. When it cannot read an agent's records at all, that agent is listed as unreadable, not as a status.
 
 ## CLI
 
-The `c9watch` CLI reads the same five agents. Each session has a `provider` key: `claudeCode`, `codex`, `cursor`, `pi` or `opencode`. `list`, `status`, `watch` and `wait` take `--provider <name>` to read only the agents you name.
+The `c9watch` CLI reads the same agents: <!-- harness:agents -->Claude Code, Codex, Cursor Agent, Pi and OpenCode<!-- /harness:agents -->. Each session has a `provider` key: <!-- harness:keys -->`claudeCode`, `codex`, `cursor`, `pi`, `opencode`<!-- /harness:keys -->. `list`, `status`, `watch` and `wait` take `--provider <name>` to read only the agents you name.
 
+<!-- harness:coverage:start -->
 | Command | Claude Code | Codex | Cursor Agent | Pi | OpenCode |
 |---|---|---|---|---|---|
-| `list`, `status`, `watch`, `wait`, `view` | Yes | Yes | Yes | Yes | Yes |
-| `history`, `search` | Yes | Yes | Yes | Yes | No |
-| `cost` | Yes | Yes | No | Yes | No |
-| `tasks`, `stop`, `self` | Yes | No | No | No | No |
+| `list`, `status`, `watch`, `wait` | yes | yes | yes | yes | yes |
+| `tree`, `wait --children` | yes (subagents, teammates) | yes (threads) | yes (subagent chats) | yes (no links) | yes (child sessions) |
+| `view` | yes | yes | yes | yes | yes |
+| `history`, `search` | yes | yes | yes | yes | no |
+| `cost` | yes | yes | no | yes | no |
+| `activity` | yes | yes | no | no | no |
+| `tasks`, `stop`, `self` | yes | no | no | no | no |
+<!-- harness:coverage:end -->
 
 See [the CLI reference](https://github.com/minchenlee/c9watch/blob/main/docs/cli.md).
 

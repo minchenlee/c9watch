@@ -41,12 +41,13 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 /// Every provider's corpus folder, in the harness registry's order (M7: a
-/// provider added there has its manifest checked here too).
+/// provider added there has its manifest checked here too). A provider
+/// with `corpusDir: null` has no real record yet and is skipped.
 fn corpus_providers() -> impl Iterator<Item = &'static str> {
     crate::harness::registry()
         .providers
         .iter()
-        .map(|entry| entry.corpus_dir.as_str())
+        .filter_map(|entry| entry.corpus_dir.as_deref())
 }
 
 /// The transcript copy was last written this long ago.

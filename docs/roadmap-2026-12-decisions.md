@@ -1331,6 +1331,163 @@ to read an OpenCode 1 server instead."
    long timeout): whether OpenCode writes anything to the session
    (expected: nothing, so the card turns uncertain at 10 minutes).
 
+## M9
+
+Dated 2026-12-04. GitHub Copilot CLI as the sixth harness, on the
+adapter contract (M7).
+
+### Preparation: the provider lists come from the registry
+
+Branch `feature/provider-lists-from-registry`, before the provider. No
+behaviour change: no CLI golden, schema, `--help` text, label or badge
+changed for the five providers; the frontend builds and type-checks.
+It answers M7's "Open for the owner" item on the 12-file target with the
+second of the two ways named there (the node test loader resolves an
+import), for JSON only.
+
+- **The frontend reads `src-tauri/core/src/harness/registry.json`.**
+  `provider.ts` builds `PROVIDERS` (id, badge label = label in
+  capitals, filter label = label, short label) from it; `session-tree.ts`
+  takes its provider keys and `session-utils.ts` its stale-notice names
+  from it; `types.ts` types `SessionProvider` from it. Vite bundles the
+  JSON (about 9 KB). Revert: put the four lists back.
+- **`SessionProvider` is now `string` to the type checker.** A JSON
+  import types its strings as `string`, so a typo like `'codx'` is no
+  longer a type error. The runtime behaviour is the same (unknown keys
+  still fall back to Claude Code). Kept because the alternative, a
+  hand-written union, is one more file per provider. Revert: the union
+  in `types.ts`.
+- **The node test loader inlines relative `.json` imports**
+  (`scripts/typescript-fixture.mjs`, `jsonModuleUrl`): the file is read
+  and served as a data URL whose default export is the parsed value,
+  never run as code. Three tests that transpiled `provider.ts` by hand
+  (`test-attention-return`, `test-preview-loader`, `test-data-client`)
+  now use the same loader or resolve the JSON next to the module.
+- **New registry fields.** `shortLabel` (required: CC, CDX, CUR, PI, OC,
+  the values `providerShortLabel` had) and `helpLabel` (optional: only
+  Cursor has one, "Cursor Agent"). A test checks the short labels are
+  distinct capitals of 2 or 3 letters.
+- **The `--help` about line is built from the registry**
+  (`harness::cli_about`): `helpLabel` or label, "(preview)" for a
+  preview harness, joined with commas and "and". A test pins the first
+  five entries to the text M1 wrote, byte for byte, so a sixth entry
+  appends to it and the test needs no edit. The `--provider` flag help of
+  the detection commands (`harness::provider_flag_help`) lists the
+  registry keys the same way; its first five are pinned to the old text,
+  and `list`, `self`, `status`, `wait` and `watch --help` print the same
+  bytes as before.
+- **`corpusDir` may be `null`**: a harness with no real record yet. Then
+  the registry entry must be a preview with an empty `verifiedVersion`
+  (tested), so `doctor` can only show it unverified. The corpus tests
+  skip it, and the daily version check (`scripts/harness-drift.mjs`)
+  writes "Not checked (no real record in the corpus yet): <label>." under
+  its table instead of failing on a missing manifest. The five providers
+  keep their folders, so the check's output is unchanged for them. Its
+  tests pass the list to `renderSummary` (empty where they pin the whole
+  text), and `test-opencode-provider.mjs` pins the order of the first
+  five providers only, so a sixth entry needs no test edit there.
+- **The app badge's base colour is muted.** Claude Code's amber moved
+  from `.provider-badge` to `.provider-badge.claudeCode`; the five
+  providers look the same (every session maps to one of them), and a
+  provider with no colour of its own is muted, as in the macOS widget
+  (`Theme.providerColor` falls back to `textMuted`). Before, it would
+  have been amber, Claude Code's colour.
+- **Docs that named the five providers by hand** (review of M9: a count
+  of 12 reached by leaving them stale was not acceptable). Each is now
+  rendered, read from the capabilities, or worded without a list:
+  - Rendered between `<!-- harness:… -->` markers and checked by
+    `harness::doc_lists` (`UPDATE_DOCS=1` rewrites them): the agent list,
+    the key list and the command × provider coverage table in
+    `docs/cli.md`, `skills/c9watch-cli/SKILL.md` and the compatibility
+    page (whose CLI table was hand-written); the agent list of
+    how-it-works; the rule × provider table of `docs/alerts.md`, from
+    `AlertRule::supports`. The coverage table says "yes"/"no"; the
+    details its cells had (OpenCode needs `C9WATCH_OPENCODE_URL`, what
+    `tree` links) are sentences under it. The alert table's per-cell
+    details moved to a "Per provider" list under it.
+  - Worded without a list: sentences in `docs/cli.md` and the skill that
+    said which providers have History, `activity`, `NeedsAttention`, a
+    Monitor hint or can be opened now point at the coverage table or the
+    accuracy matrix; `SKILLS.md`, the README's key list and agent
+    summary, how-it-works' "cannot be opened" line, the compatibility
+    page's "not verified" line and "five agents".
+  - `docs/schema/*.json`: `provider` is described as an open set ("such
+    as claudeCode or codex … `c9watch list --help` names the providers
+    this build reads"), and `pid` as "0 when c9watch has no local process
+    for the session (for example OpenCode)". This changes what
+    `c9watch schema <name>` prints (description text only; no field,
+    type or schema number); no golden changes.
+  - `docs/cli-contract.md`: the "4 of 5 providers" notes no longer count.
+  - `cli/contract.rs`: the `self`-schema check reads every
+    `list-<provider>.json` of every registry provider that has one instead
+    of four named ones (renamed
+    `list_golden_sessions_match_the_self_schema`, since a golden may come
+    from a synthetic fixture).
+  - `cli/mod.rs`: the `history`, `search` and `cost` help lines are built
+    from the capabilities (`harness::help_with_providers`). Every
+    command's `--help` prints the same bytes as 71501b0 (compared command
+    by command).
+  - `session/owners.rs`: the rename guard (`has_non_claude_session`)
+    also asks each provider without a source slot, through its adapter's
+    `reference_ids`, whether it has the exact id. The four providers with
+    a slot keep their own answer, so nothing changes for them.
+  - Left as they are: the headlines of `README.md`, `index.mdx` and
+    `features.md` name the supported agents only (OpenCode, a preview,
+    was already left out), so a preview provider is not missing there.
+- **New count: 15 files for a provider, 16 with this decisions record**
+  (`docs/adding-a-provider.md`, "The count"). The corpus manifest and
+  record (or the synthetic fixture), the two goldens, the accuracy matrix
+  doc and its table, and five docs whose renderings change: the
+  compatibility page, `docs/cli.md`, the skill, `docs/alerts.md` and
+  how-it-works (which also needs the provider's own row and status
+  rule).
+- **Room for a reports-only provider (M10).** The doc renderings, the
+  frontend lists and the help lines iterate `registry.json` entries, so
+  a provider that is in the adapter registry but not in `registry.json`
+  is in none of them; the frontend can append it after the registry's
+  providers where it belongs (`types.ts`, the stale notice).
+- **Merged with M10.** `reported` is a reports-only provider, outside
+  `registry.json`. Its rows, help, `doctor`, `--provider`, `PROVIDERS` and
+  every rendered list and table leave it out, as they iterate the
+  registry. The lists of every provider a card can have are the
+  registry's then the reports-only ones: `SessionProvider` (`types.ts`),
+  `STALE_PROVIDER_NAMES` and `providerShortLabel` (`REP`) name
+  `reported` after the registry's; `scripts/test-provider-registry.mjs`
+  keeps M10's `REPORTS_ONLY` checks, now on the derived lists. The
+  generated alert table is `AlertRule::supports` for registry providers
+  only; reported sessions keep their own line and note 8 in
+  `docs/alerts.md`. The rename guard (`owners.rs`) skips reports-only
+  providers. The schemas name `reported` next to the open provider set.
+- **Merged with M8.** OpenCode is supported in `registry.json`, so the
+  rendered agent lists and coverage headers name it "OpenCode", not
+  "OpenCode (preview)", and `c9watch --help` matches M8's hand-written
+  line byte for byte (the tests that pin the first five providers now
+  expect that text). Text that changed with it: the agent lists of
+  `docs/cli.md`, the CLI skill, `compatibility.md` and how-it-works; the
+  coverage headers of `docs/cli.md`, the skill and `compatibility.md`; the
+  sentences "OpenCode's "yes" needs `C9WATCH_OPENCODE_URL`" (cli.md,
+  compatibility) and "holds only when it is configured" (skill) are gone,
+  being no longer true. The headline rule (headlines list supported
+  agents only) now lets OpenCode in: `README.md` takes M8's sentence, and
+  the compatibility TL;DR keeps "reads these agents" with M8's OpenCode
+  wording. M8's per-provider `tree` row in `docs/cli.md` is folded into
+  the generated detection row; what `tree` links for each provider stays
+  in the `tree` section. The self-schema check requires `list-opencode`
+  among the corpus goldens.
+- **Review fixes (prep).** The coverage tables have M8's `tree`,
+  `wait --children` row back, rendered: "yes (<treeLinks>)" from a
+  registry field `treeLinks` (docs only; "no links" exactly when the
+  adapter has no `subagents`, tested). The providers that can or never
+  show `NeedsAttention` are rendered from `waiting_signal` in `docs/cli.md`
+  and the CLI skill (which no longer points at a file an installed skill
+  does not have). `docs/cli-contract.md` names the `list` goldens replayed
+  from real records today (rendered: registry entries with a `corpusDir`
+  whose golden exists, so a synthetic one does not change it) and says a
+  new provider need not have one. The self-schema check asserts at least
+  one session per golden. `session_ref`'s scope test pins the first five
+  providers' wording, like the other pinned tests. The schemas' `provider`
+  description already points at `c9watch list --help`; unchanged.
+
 ## M10
 
 Dated 2026-12-04. Built in a Linux container with neither Codex nor Cursor

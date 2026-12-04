@@ -48,7 +48,8 @@ static FAKE_HARNESS: LazyLock<HarnessEntry> = LazyLock::new(|| {
     serde_json::from_value(serde_json::json!({
         "provider": "fake",
         "label": "Fake",
-        "corpusDir": "fake",
+        "shortLabel": "FK",
+        "corpusDir": null,
         "support": "preview",
         "verifiedVersion": "",
         "verifiedLine": "exact",

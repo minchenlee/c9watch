@@ -18,7 +18,7 @@
 </script>
 
 <span class="provider-stack" class:compact aria-label={`${label} ${noun}${surfaceText ? `, ${surfaceText}` : ''}`}>
-	<span class="provider-badge" class:codex={normalized === 'codex'} class:cursor={normalized === 'cursor'} class:pi={normalized === 'pi'} class:opencode={normalized === 'opencode'} class:reported={normalized === 'reported'}>{label}</span>
+	<span class="provider-badge" class:claudeCode={normalized === 'claudeCode'} class:codex={normalized === 'codex'} class:cursor={normalized === 'cursor'} class:pi={normalized === 'pi'} class:opencode={normalized === 'opencode'} class:reported={normalized === 'reported'}>{label}</span>
 	{#if surfaceText}<span class="surface-badge">{surfaceText}</span>{/if}
 </span>
 
@@ -31,7 +31,8 @@
 		letter-spacing: .08em; white-space: nowrap; color: var(--text-muted);
 		background: color-mix(in srgb, var(--bg-elevated) 86%, transparent);
 	}
-	.provider-badge { color: var(--accent-amber); border-color: color-mix(in srgb, var(--accent-amber) 55%, var(--border-default)); }
+	/* A provider with no colour of its own keeps the base: muted, as in the macOS widget. */
+	.provider-badge.claudeCode { color: var(--accent-amber); border-color: color-mix(in srgb, var(--accent-amber) 55%, var(--border-default)); }
 	.provider-badge.codex { color: var(--accent-blue); border-color: color-mix(in srgb, var(--accent-blue) 55%, var(--border-default)); }
 	.provider-badge.cursor { color: var(--accent-purple); border-color: color-mix(in srgb, var(--accent-purple) 55%, var(--border-default)); }
 	.provider-badge.pi { color: var(--accent-green); border-color: color-mix(in srgb, var(--accent-green) 55%, var(--border-default)); }
