@@ -103,6 +103,65 @@ impl ProviderAdapter for GrokBuildAdapter {
         ids
     }
 
+    /// [`ProviderAdapter::reference_ids`], or why a session folder that
+    /// exists could not be listed. A missing folder holds no session.
+    fn reference_ids_checked(&self, home: &Path, prefix: &str) -> Result<Vec<String>, String> {
+        for (root, shown) in [
+            (sessions_v1::sessions_root(home), "~/.grok/sessions"),
+            (
+                agent_host::sessions_root(home),
+                "~/.grok/agent-host/sessions",
+            ),
+        ] {
+            match std::fs::read_dir(&root) {
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return Err(format!("{shown} could not be listed.")),
+            }
+        }
+        Ok(self.reference_ids(home, prefix))
+    }
+
+    /// Whether a session's source still exists, decided by its session
+    /// folder (`path` is the folder or a file in it): gone only when the
+    /// folder is missing; unknown when it cannot be read or is not a folder.
+    /// A 2.x folder is present only with its `meta.json`; without it the
+    /// answer is unknown, never gone. No store is opened. Grok Build
+    /// sessions are not in the local index yet (no `history`); this is what
+    /// its sweep would ask.
+    fn source_state(
+        &self,
+        path: &Path,
+        session_id: &str,
+    ) -> crate::session::local_index::SourceState {
+        use crate::session::local_index::{source_state, SourceState};
+        let named = |p: &Path| p.file_name().and_then(|n| n.to_str()) == Some(session_id);
+        let dir = if named(path) {
+            path
+        } else {
+            match path.parent() {
+                Some(parent) if named(parent) => parent,
+                _ => return source_state(path),
+            }
+        };
+        match std::fs::metadata(dir) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => SourceState::Missing,
+            Ok(meta) if meta.is_dir() => {
+                let in_agent_host = dir
+                    .parent()
+                    .and_then(Path::parent)
+                    .and_then(Path::file_name)
+                    .is_some_and(|n| n == "agent-host");
+                if in_agent_host && source_state(&dir.join("meta.json")) != SourceState::Present {
+                    SourceState::Unknown
+                } else {
+                    SourceState::Present
+                }
+            }
+            _ => SourceState::Unknown,
+        }
+    }
+
     /// A session store or the host's store that is locked or has a layout
     /// c9watch does not know, as the last detection of this home found it
     /// (roadmap M2 case (c)). Detection does not stop for it: the sessions
@@ -466,6 +525,77 @@ mod tests {
             tmp.path(),
             &v2
         ));
+    }
+
+    #[test]
+    fn source_state_follows_the_session_folder_and_never_guesses_gone() {
+        use crate::session::local_index::SourceState;
+        let f = fixture();
+        let tmp = tempfile::tempdir().unwrap();
+        write_v1_fixture(tmp.path(), &f["v1"]);
+        write_v2_fixture(tmp.path(), &f["v2"]);
+        let v1 = f["v1"]["sessionId"].as_str().unwrap();
+        let v2 = f["v2"]["sessionId"].as_str().unwrap();
+        let state = |path: &Path, id: &str| GrokBuildAdapter.source_state(path, id);
+        let v1_dir = sessions_v1::sessions_root(tmp.path())
+            .join(f["v1"]["bucket"].as_str().unwrap())
+            .join(v1);
+        let v2_dir = agent_host::sessions_root(tmp.path()).join(v2);
+        assert_eq!(
+            state(&v1_dir.join("events.jsonl"), v1),
+            SourceState::Present
+        );
+        assert_eq!(
+            state(&v2_dir.join("session.sqlite"), v2),
+            SourceState::Present
+        );
+        assert_eq!(state(&v2_dir, v2), SourceState::Present);
+        // A 2.x folder without its meta.json: unknown, not gone.
+        std::fs::remove_file(v2_dir.join("meta.json")).unwrap();
+        assert_eq!(
+            state(&v2_dir.join("session.sqlite"), v2),
+            SourceState::Unknown
+        );
+        // Folders that are gone.
+        std::fs::remove_dir_all(&v1_dir).unwrap();
+        assert_eq!(
+            state(&v1_dir.join("events.jsonl"), v1),
+            SourceState::Missing
+        );
+        std::fs::remove_dir_all(&v2_dir).unwrap();
+        assert_eq!(
+            state(&v2_dir.join("session.sqlite"), v2),
+            SourceState::Missing
+        );
+        // A file where the folder should be.
+        std::fs::write(&v2_dir, b"").unwrap();
+        assert_eq!(
+            state(&v2_dir.join("session.sqlite"), v2),
+            SourceState::Unknown
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reference_ids_checked_names_an_unlistable_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(
+            GrokBuildAdapter.reference_ids_checked(tmp.path(), ""),
+            Ok(vec![])
+        );
+        let root = agent_host::sessions_root(tmp.path());
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let listable = std::fs::read_dir(&root).is_ok(); // root ignores modes
+        let result = GrokBuildAdapter.reference_ids_checked(tmp.path(), "");
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if !listable {
+            assert_eq!(
+                result,
+                Err("~/.grok/agent-host/sessions could not be listed.".to_string())
+            );
+        }
     }
 
     #[test]
