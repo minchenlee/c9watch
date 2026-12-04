@@ -415,7 +415,13 @@ pub(super) mod tests {
     #[test]
     fn real_sessions_match_the_self_schema() {
         let mut checked = 0;
-        for golden in ["list-claude-code", "list-codex", "list-cursor", "list-pi"] {
+        for golden in [
+            "list-claude-code",
+            "list-codex",
+            "list-cursor",
+            "list-pi",
+            "list-opencode",
+        ] {
             let path = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/fixtures/cli-golden")
                 .join(format!("{golden}.json"));
@@ -433,7 +439,7 @@ pub(super) mod tests {
                 checked += 1;
             }
         }
-        assert_eq!(checked, 4);
+        assert_eq!(checked, 5);
     }
 
     /// Roadmap M2's additive fields are named in the schema files: a

@@ -379,7 +379,13 @@ fn sweep_sources_with(
             continue;
         };
         let path = Path::new(&source.path);
-        match source_state(path) {
+        // The adapter answers for its own sources: a file, or a row of a
+        // database file (OpenCode, M8).
+        let state = match registry.find(session.identity.provider) {
+            Some(adapter) => adapter.source_state(path, &session.identity.session_id),
+            None => source_state(path),
+        };
+        match state {
             SourceState::Present => {
                 if session.source_gone() && index.mark_source_present(&session.identity, now_ms)? {
                     report.marked_present += 1;

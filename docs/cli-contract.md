@@ -139,10 +139,9 @@ case-insensitive.
   `reportedSource`. Additive in v1 (a new value of the open provider set, a
   new field); not shown with `--provider`. `view` and `activity` on one
   exit 1 ("a reported session has no conversation").
-- `list` goldens cover 4 of the 5 providers. OpenCode has no `list` golden:
-  its corpus records are OpenCode 2 database rows, while c9watch reads
-  OpenCode through the OpenCode 1 HTTP API, and serving them would mean
-  inventing records. It stays undone until roadmap M8.
+- `list` goldens cover all 5 providers. OpenCode's (`list-opencode.json`,
+  added in M8) comes from its corpus database rows, read by the database
+  reader.
 
 ## How outputs change
 
@@ -195,9 +194,9 @@ none of them and the error names their PIDs (`... matches N processes (PIDs
   `c9watch schema <name>` prints each file in `docs/schema/` byte for byte.
 - `list` has a golden for each provider whose corpus record can be replayed:
   `list-claude-code.json`, `list-codex.json`, `list-cursor.json` and
-  `list-pi.json` (from `session::corpus_replay`): 4 of 5 providers. OpenCode
-  has none until M8 (see Known behaviour and
-  [roadmap-2026-12-decisions.md](roadmap-2026-12-decisions.md#m4)).
+  `list-pi.json` and `list-opencode.json` (from `session::corpus_replay`):
+  5 of 5 providers. OpenCode's was added in M8 (see
+  [roadmap-2026-12-decisions.md](roadmap-2026-12-decisions.md#m8)).
 - Reported rows are checked against the `list`, `self` and `tree` files
   (published and closed) by `cli::report::tests::reported_rows_match_the_schema_files`.
 - The unit test `cli::dispatch_tests::unknown_subcommand_exits_nonzero`
