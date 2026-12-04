@@ -535,7 +535,7 @@ pub fn session_activity_with_index(
         return Err(error);
     }
     match gone_activity_state(index_path, provider, session_id) {
-        GoneActivity::Found { activity } => Ok(activity),
+        GoneActivity::Found { activity } => Ok(*activity),
         GoneActivity::NotKept => Err(error),
         GoneActivity::Unreadable { reason } => Err(format!("{error} ({reason})")),
     }

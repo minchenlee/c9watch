@@ -232,8 +232,9 @@ fn record_identity(record: &SessionCostRecord) -> Option<SessionIdentity> {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "state", rename_all = "camelCase")]
 pub enum GoneActivity {
-    /// The stored summary (no events), marked `source_gone`.
-    Found { activity: SessionActivity },
+    /// The stored summary (no events), marked `source_gone`. Boxed: the
+    /// other states are small.
+    Found { activity: Box<SessionActivity> },
     /// Nothing to show: no index, no gone row for this key whose source is
     /// missing now, or a row with no summary.
     NotKept,
@@ -296,7 +297,9 @@ pub fn gone_activity_state(
     match session.to_session_activity() {
         Some(mut activity) => {
             activity.source_gone = true;
-            GoneActivity::Found { activity }
+            GoneActivity::Found {
+                activity: Box::new(activity),
+            }
         }
         None => GoneActivity::NotKept,
     }
@@ -309,7 +312,7 @@ pub fn gone_activity(
     session_id: &str,
 ) -> Option<SessionActivity> {
     match gone_activity_state(index_path, provider, session_id) {
-        GoneActivity::Found { activity } => Some(activity),
+        GoneActivity::Found { activity } => Some(*activity),
         GoneActivity::NotKept | GoneActivity::Unreadable { .. } => None,
     }
 }
