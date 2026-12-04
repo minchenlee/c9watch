@@ -201,3 +201,180 @@ Listed, not decided:
 - Real corpus records with a subagent and with a second turn (today only synthetic tests cover them), and one with an interrupted turn.
 - `cost.rs` counts Claude Code usage on every transcript line, while one message is written as several lines with the same usage (corpus sample: 30 lines, 16 message ids). `activity` counts once per message id, so the two can show different costs for one session. Changing `cost.rs` would move numbers users already see.
 - The on-screen strings above.
+
+## M4
+
+Dated 2026-12-04. CLI contract v1. The inventory and the rules are in
+`docs/cli-contract.md`.
+
+### Outputs
+
+- **Every JSON object on stdout gets `schema: 1`**: `list`, `status`, `self`,
+  `view`, `search`, `stop`, `tasks`, and the three object forms of `cost`
+  (no flag, `--project`/`--since`, `--session`). `watch`, `wait` and
+  `activity` already had it. One constant, `cli::contract::OUTPUT_SCHEMA`;
+  each output's number can move on its own later.
+- **`self` gets `schema` inside the session object** (it prints one session).
+  Its schema is the `list` session plus `schema`.
+- **`view` and `cost` (no flag) keep their field order** and get `schema`
+  first (`contract::versioned`, a serde `flatten` wrapper). Field order is not
+  promised.
+- **Array outputs:** `history`, `cost --daily`, `cost --weekly`. The roadmap
+  names `history`; the two `cost` forms are arrays too, so they get
+  `--envelope` as well. `--envelope` on a `cost` form that prints an object
+  is accepted and changes nothing (a script can always pass it).
+- **The error object (`{"error": ...}` on stderr) has a schema file
+  (`error.schema.json`) and no `schema` field.** Adding one would change every
+  error line and the `wait-missing` golden; the shape is promised, the wording
+  is not.
+- **Not promised:** `hooks` and `usage-bridge` (text for Claude Code's hook
+  and status-line protocols, and one text line for `--install`), `--help`,
+  `--version`, and the text of usage errors.
+- **Status values in the schema files are an `enum` of the four frozen
+  values; every other set of values (provider, surface, kind, agentKind,
+  sourceHealth, event kinds, activity kinds) is a plain string with the known
+  values in its description**, because adding a value there is allowed
+  without a new schema number (and M9 adds a provider). `schema` is `const: 1`.
+- **Deprecation rule (decision 9, "keep old fields for at least 2 minor
+  versions")** is written as: marked `"deprecated": true` in the schema file
+  and in the changelog, printed for at least 2 minor releases after that,
+  removed with a new schema number.
+
+### Schema files and their check
+
+- **One file per command in `docs/schema/<command>.schema.json`**, JSON
+  Schema draft 2020-12, plus `error.schema.json`. Each file is
+  self-contained: shared definitions (`session`, `status`, `provider`,
+  `teammate`, `taskProgress`) are copied into each file that uses them, and
+  `shared_definitions_are_the_same_in_every_file` fails if the copies
+  differ. `$id` is the raw GitHub URL of the file on `main`.
+- **The files are open** (no `additionalProperties: false`), so a newer
+  c9watch with more fields still validates against an older file. The test
+  also validates every golden against a closed copy (every object that lists
+  properties rejects other properties), so a field cannot be printed without
+  being named in the schema file.
+- **Validator: the `jsonschema` crate, 0.45, as a dev-dependency of the core,
+  default features off** (no network or file resolution). 0.45 is the newest
+  release that adds packages to `Cargo.lock` without changing the version of
+  any existing package (0.46 and later raise `regex`, `regex-automata`,
+  `regex-syntax` and `zmij`, which the app uses). It does not change
+  `serde_json`'s features. A hand-rolled checker was not used: a checker that
+  ignores a keyword passes silently.
+- **Placeholders in goldens** (`"<PID>"`, `"<TIME>"`) are turned back into a
+  number and a time before validation; `<ROOT>` and `<MACHINE>` are strings
+  in any case.
+- **`c9watch schema <name>`** prints the file compiled in with
+  `include_str!`, byte for byte (`--pretty` changes nothing). Names: the
+  twelve commands that print JSON, and `error`. An unknown name is a clap
+  usage error (exit 2), like an unknown command.
+
+### Goldens
+
+- **`list.json` is now the printed object itself (normalized), not the
+  `{"exit", "stdout", "stderr"}` record.** The roadmap check is
+  `jq -e '.schema == 1'` on `list.json`, which reads the top level; with the
+  record it would read the record. The test asserts exit 0 and an empty
+  stderr instead of storing them. The list object in it is byte-identical to
+  before apart from `"schema": 1`. The other wrapped goldens keep their form.
+- **Existing goldens that changed:** `list.json` (above),
+  `list-compact.json`, `list-status-match.json`, `list-status-none.json`,
+  `list-project-none.json`, `status.json`, `status-project.json` (one line
+  each: `"schema": 1`). Not changed: `wait-done.json`, `wait-missing.json`,
+  `watch-started.json`, the four `activity*.json`, `mail-*.txt`.
+- **New `list` goldens per provider, `list-claude-code.json`,
+  `list-codex.json`, `list-cursor.json`, `list-pi.json`**, made in the core's
+  corpus replay tests (`session::corpus_replay`), not by the binary: Codex,
+  Cursor and Pi need an injected process probe that only the core's test
+  seams offer. They print the replayed rows with `cli::list_output`, the
+  function `c9watch list` uses (it was split out of `cmd_list` for this).
+  Normalized: `modified` (the copy's mtime) and, for Cursor, `projectPath`
+  and `sessionName` (`<MACHINE>`, decoded against the local file system, as
+  in M3). Known limit: `full_session` still reads the first prompt and the
+  task list under the real `$HOME` for a Claude Code session; the corpus
+  session id is not there, so the record's own first prompt is used.
+- **Names follow the corpus folders** (`list-claude-code.json`), as the M8
+  and M9 checks expect `list-opencode.json` and `list-copilot.json`.
+- **New goldens from the binary on the merged corpus homes:** `history`,
+  `history-envelope`, `search`, `view-claude-code`, `view-codex`, `tasks`,
+  `cost-daily`, `cost-daily-envelope`, `cost-weekly-envelope`,
+  `cost-session` (the Pi sample), `stop-not-claude-code`. Every file's mtime
+  is set to 2026-01-01T00:00:00Z so that `history` and `search` do not
+  depend on the clock; Cursor's project fields are `<MACHINE>`. The task
+  list of `tasks.json` is written by the test (no task in the corpus). No
+  `cost` golden without a flag: its rows carry model display names that
+  change with the price table.
+
+### OpenCode `list` golden: not made
+
+- **Stopped on this item, as instructed.** The OpenCode corpus sample is
+  SQL from OpenCode 2.0.15 (`session_v2`). c9watch reads OpenCode only over
+  the HTTP API of OpenCode 1 (`/session`, `/session/status`), and the owner
+  found that a 2.0.15 server answers those paths with an HTML page (M3
+  decisions). A loopback server that serves the corpus rows in the OpenCode 1
+  shape would have to make up the `/session/status` answer (the status) and
+  the shape of a reply that no OpenCode 2 server gives: that is inventing a
+  record. The faithful result for this sample today is "no OpenCode session"
+  (what c9watch lists against 2.0.15), which is not a golden of an OpenCode
+  row. Left for the owner; M8 (reading the database) gives the sample a real
+  replay and its `list-opencode.json`.
+
+### `stop`
+
+- **Forms:** a PID (as before), or an exact key `claudeCode:<session-id>`
+  (`provider` as `--provider` takes it). No prefix: stopping is not undoable.
+- **A key of another provider is refused before detection runs**
+  (`only Claude Code sessions can be stopped; '<key>' is a <Provider> session`).
+  A key with an unknown provider is the `--provider` error; `claudeCode:` with
+  no id is an error.
+- **The key form uses `actions::stop_session_by_key`** (the one the app
+  uses): the PID comes from c9watch's own detection; the session must be
+  Claude Code with `canStop`; the process start time must match what
+  detection saw. `stop_session_by_key_with`, `stop_session_by_pid_with` and
+  `send_sigterm` became `pub(crate)` so the CLI tests can inject the process
+  table and the signal.
+- **Output:** `{schema, stopped, pid}` as before, plus `sessionKey` for the
+  key form.
+- **The error texts changed:** "stop target required (PID or worker session
+  id/prefix)" and "expected a numeric PID" (left stale in M1) now name the
+  two forms.
+
+### Unknown subcommand
+
+- **Rule in the GUI build:** no argument opens the app; a first argument that
+  starts with `-` and is not a CLI flag (`--help`, `-h`, `--version`, `-V`,
+  `--pretty`) opens the app; anything else goes to the CLI parser, which
+  rejects an unknown command with exit 2. An empty first argument (`c9watch ""`,
+  a script with an empty variable) is now an error too; it used to open the
+  app. Kept: unknown flags open the app, because macOS has passed `-psn_…`
+  to apps, and the app does not read its own arguments (checked: no
+  `env::args` in the GUI crate, no autostart or deep-link plugin).
+- **`--pretty` as the first argument now goes to the CLI** (`c9watch --pretty
+  status`); it used to open the app.
+- **The decision is one function, `cli::entry(args, gui_available)`**,
+  returning `Gui`, `Run(cli)` or `Exit(clap::Error)`; `main.rs` only acts on
+  it. `unknown_subcommand_exits_nonzero` calls it; nothing is started.
+  `is_cli_invocation` and `CLI_COMMANDS` stay (the existing tests use them),
+  and `schema` was added to `CLI_COMMANDS`.
+- **Usage errors stay clap's text on stderr with exit 2**, as for a bad flag
+  before; not the JSON error object with exit 1. Documented as "only the
+  non-zero exit code is promised".
+
+### Docs
+
+- `NeedsPermission` is gone as a status name from the docs and the skill
+  (the skill's "there is no `Idle` or `NeedsPermission` value" now says no
+  other value is printed; a code comment in `enrichment.rs` said
+  NeedsPermission). The `needsPermission` field of `status` keeps its name.
+  `CHANGELOG.md` history entries that mention the old name are left.
+- The example script is `scripts/examples/wait-for-turn.sh`; the
+  `cli_golden` test `example_wait_script_runs` runs it against the binary
+  (skipped without `jq`).
+- `website/` is not changed: its `c9watch stop <pid>` line is still right.
+
+### Open for the owner
+
+- The OpenCode `list` golden (above).
+- Whether `--envelope` on a `cost` form that prints an object should be an
+  error instead of being accepted.
+- Whether the desktop binary should also refuse unknown flags (today they
+  open the app, for `-psn_…`).

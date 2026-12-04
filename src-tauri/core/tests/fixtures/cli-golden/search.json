@@ -1,0 +1,40 @@
+{
+  "exit": 0,
+  "stderr": [],
+  "stdout": [
+    {
+      "hits": [
+        {
+          "agentKind": "root",
+          "modified": "2026-01-01T00:00:00+00:00",
+          "projectPath": "/Users/dev/project",
+          "provider": "claudeCode",
+          "sessionId": "00000000-0000-4000-8000-000000000001",
+          "snippet": "redacted text 1",
+          "surface": "claudeCode"
+        },
+        {
+          "agentKind": "root",
+          "modified": "2026-01-01T00:02:53.743+00:00",
+          "projectPath": "/Users/dev/project",
+          "provider": "codex",
+          "sessionId": "00000000-0000-7000-8000-000000010001",
+          "snippet": "redacted text 9 redacted text 10",
+          "surface": "cli"
+        },
+        {
+          "agentKind": "root",
+          "modified": "2026-01-01T00:00:00+00:00",
+          "projectPath": "<MACHINE>",
+          "provider": "cursor",
+          "sessionId": "00000000-0000-4000-8000-000000030001",
+          "snippet": "redacted",
+          "surface": "cursor"
+        }
+      ],
+      "query": "redacted",
+      "schema": 1,
+      "truncated": true
+    }
+  ]
+}

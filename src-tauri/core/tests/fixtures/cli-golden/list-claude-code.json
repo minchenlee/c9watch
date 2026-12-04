@@ -1,0 +1,32 @@
+{
+  "diagnostics": {
+    "claudeProcessesFound": 0,
+    "fdaLikelyNeeded": false,
+    "hiddenClaudeSessions": [],
+    "processesWithCwd": 0
+  },
+  "schema": 1,
+  "sessions": [
+    {
+      "agentKind": "root",
+      "aiTitle": "redacted title",
+      "canOpen": true,
+      "canRename": true,
+      "canStop": true,
+      "firstPrompt": "redacted text 1",
+      "id": "00000000-0000-4000-8000-000000000001",
+      "kind": "interactive",
+      "latestMessage": "redacted text 21",
+      "messageCount": 48,
+      "modified": "<TIME>",
+      "pid": 4100077,
+      "projectPath": "/Users/dev/project",
+      "provider": "claudeCode",
+      "sessionKey": "claudeCode:00000000-0000-4000-8000-000000000001",
+      "sessionName": "project",
+      "sourceHealth": "fresh",
+      "status": "WaitingForInput",
+      "surface": "claudeCode"
+    }
+  ]
+}

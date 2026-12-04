@@ -60,7 +60,7 @@ c9watch list --provider codex                   # read only these providers (cla
 c9watch list --status NeedsAttention            # filter by status
 ```
 
-Status values (the same four as `docs/cli.md`; there is no `Idle` or `NeedsPermission` value):
+Status values (the same four as `docs/cli.md`; no other value is ever printed):
 
 | Status | Meaning |
 |---|---|
@@ -110,7 +110,7 @@ c9watch history                                 # all past sessions
 c9watch history -n 20                           # most recent 20
 ```
 
-Returns: `sessionId`, `firstPrompt`, `display`, `date` (ISO 8601), `project`, `projectName`, `customTitle`. Covers Claude Code, Codex, Cursor Agent and Pi; not OpenCode.
+Returns a JSON array of entries: `sessionId`, `firstPrompt`, `display`, `date` (ISO 8601), `project`, `projectName`, `customTitle`. Covers Claude Code, Codex, Cursor Agent and Pi; not OpenCode. `--envelope` prints `{"schema": 1, "items": [...]}` instead of the bare array.
 
 ### Search past sessions
 
@@ -144,9 +144,10 @@ Use it to answer "what did that session change or run?" without reading the whol
 
 ```bash
 c9watch stop <pid>
+c9watch stop claudeCode:<session-id>
 ```
 
-Takes the PID (not session ID). Get the PID from `c9watch list`. Only Claude Code sessions can be stopped (`canStop` is `true` in `list`). Always confirm with the user before stopping a session — this is destructive and irreversible.
+Takes the PID or the whole session key from `c9watch list` (`pid`, `sessionKey`). Only Claude Code sessions can be stopped (`canStop` is `true` in `list`); a key of another provider is refused. c9watch also refuses when the PID now belongs to another process. Always confirm with the user before stopping a session — this is destructive and irreversible.
 
 ### Watch for changes
 
@@ -166,6 +167,10 @@ c9watch wait <session> --until done --timeout 600
 ```
 
 Blocks until one live session meets the condition (`needs-input`, `done`, `ended`, `any-change`), prints that event, and exits. Exit codes: `0` met, `2` no single live session matches, `3` stopped before `needs-input`, `124` timeout. Use it in place of polling `list` in a loop.
+
+## Output contract
+
+Every JSON object on stdout has `"schema": 1` (contract v1, `docs/cli-contract.md`). Read fields by name and ignore fields you do not know: new fields can appear without a new number. `c9watch schema <command>` prints the JSON Schema of a command's output. Errors are `{"error": "..."}` on stderr with exit code 1; an unknown command or flag is a usage error with exit code 2 (it never opens the app).
 
 ## Choosing the right command
 

@@ -1,0 +1,118 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/minchenlee/c9watch/main/docs/schema/history.schema.json",
+  "title": "c9watch history",
+  "description": "Output of `c9watch history`: a JSON array of entries, newest first (unchanged since before contract v1, so `history | jq '.[]'` keeps working). With `--envelope`: `{\"schema\": 1, \"items\": [...]}`. Fields may be added without a new schema number; ignore fields you do not know.",
+  "anyOf": [
+    {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/entry"
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "schema",
+        "items"
+      ],
+      "properties": {
+        "schema": {
+          "const": 1,
+          "description": "Output format version. 1 in contract v1."
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/entry"
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "provider": {
+      "type": "string",
+      "description": "Provider key. Known values: claudeCode, codex, cursor, pi, opencode. New providers can be added without a new schema number."
+    },
+    "entry": {
+      "type": "object",
+      "required": [
+        "sessionId",
+        "firstPrompt",
+        "display",
+        "date",
+        "timestamp",
+        "project",
+        "projectName",
+        "provider",
+        "surface",
+        "agentKind"
+      ],
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "description": "Session ID."
+        },
+        "firstPrompt": {
+          "type": "string",
+          "description": "First prompt, system tags removed."
+        },
+        "display": {
+          "type": "string",
+          "description": "Latest prompt text, system tags removed."
+        },
+        "date": {
+          "type": "string",
+          "description": "RFC 3339 time of the last prompt."
+        },
+        "timestamp": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "The same time, in milliseconds since the epoch."
+        },
+        "project": {
+          "type": "string",
+          "description": "Project path."
+        },
+        "projectName": {
+          "type": "string",
+          "description": "Project name."
+        },
+        "provider": {
+          "$ref": "#/$defs/provider"
+        },
+        "surface": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Surface, or null."
+        },
+        "agentKind": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "root, subagent or internal, or null."
+        },
+        "customTitle": {
+          "type": "string",
+          "description": "Name the user gave the session."
+        },
+        "codexTitle": {
+          "type": "string",
+          "description": "Codex's own thread title."
+        },
+        "cursorTitle": {
+          "type": "string",
+          "description": "Cursor's own chat title."
+        },
+        "aiTitle": {
+          "type": "string",
+          "description": "Claude Code's own generated title."
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,120 @@
+# c9watch CLI contract v1
+
+What a script or an agent can rely on when it reads the output of `c9watch`.
+Contract v1 starts with the release after v0.12.0. The commands themselves
+are described in [cli.md](cli.md); the `watch`/`wait` event line in
+[cli-events.md](cli-events.md).
+
+## Inventory: what each command prints
+
+| Command | stdout | `schema` | Promised | Schema file |
+|---|---|---|---|---|
+| `list` | one JSON object | `1` | yes | [list](schema/list.schema.json) |
+| `status` | one JSON object | `1` | yes | [status](schema/status.schema.json) |
+| `self` | one JSON object (a `list` session, full form) | `1` | yes | [self](schema/self.schema.json) |
+| `view` | one JSON object | `1` | yes | [view](schema/view.schema.json) |
+| `history` | a JSON array; `{schema, items}` with `--envelope` | only with `--envelope` | yes | [history](schema/history.schema.json) |
+| `search` | one JSON object | `1` | yes | [search](schema/search.schema.json) |
+| `stop` | one JSON object | `1` | yes | [stop](schema/stop.schema.json) |
+| `watch` | NDJSON: one JSON object per line, until stopped | `1` on every line | yes | [watch](schema/watch.schema.json) |
+| `wait` | one NDJSON line (exit 0 and 3), nothing otherwise | `1` | yes | [wait](schema/wait.schema.json) |
+| `tasks` | one JSON object | `1` | yes | [tasks](schema/tasks.schema.json) |
+| `activity` | one JSON object | `1` | yes | [activity](schema/activity.schema.json) |
+| `cost` | one JSON object (no flag, `--project`/`--since`, `--session`/`--session-prefix`); a JSON array with `--daily` or `--weekly`, `{schema, items}` with `--envelope` | on objects; arrays only with `--envelope` | yes | [cost](schema/cost.schema.json) |
+| `schema <command>` | the schema file, as text (it is JSON) | none: the file is the definition | the file content is what `docs/schema/` holds | — |
+| any command, on failure | stderr: one JSON object `{"error": "..."}`, exit 1 (`wait`: exit 2 when no single live session matches) | none | the shape, not the wording | [error](schema/error.schema.json) |
+| usage errors (unknown command or flag, missing argument) | stderr: text from the argument parser, exit 2 | — | only the non-zero exit code | — |
+| `--help`, `--version` | text | — | no | — |
+| `hooks`, `usage-bridge` | text for Claude Code's hook and status-line protocols, and one line of text for `--install`/`--uninstall` | — | no: they serve Claude Code, not scripts | — |
+
+`--pretty` changes only the whitespace of JSON output.
+
+## What is promised
+
+For each promised output:
+
+- **The fields named in its schema file keep their name, type and meaning.**
+  `c9watch schema <command>` prints the file; the files are in
+  [`docs/schema/`](schema/) (JSON Schema, draft 2020-12).
+- **`schema` is `1`.** A JSON object output carries it as a field. An array
+  output (`history`, `cost --daily`, `cost --weekly`) stays a bare array, so
+  `c9watch history | jq '.[]'` keeps working; `--envelope` prints
+  `{"schema": 1, "items": [...]}` with the same items. The NDJSON lines of
+  `watch` and `wait` and the `activity` object had `schema: 1` before v1.
+- **Status values are frozen.** `status`, `previousStatus` and the keys of
+  `byStatus` are one of `Working`, `NeedsAttention`, `WaitingForInput`,
+  `Connecting`. No other value is printed. A new value would be a breaking
+  change.
+- **Field names that look old stay.** `status` prints `needsPermission`: the
+  sessions whose status is `NeedsAttention`. The field keeps that name; the
+  status value is `NeedsAttention`.
+- **Exit codes** are part of the contract: `0` success, `1` error (JSON on
+  stderr), `2` usage error, and for `wait` also `2` no single live session
+  matches, `3` the session stopped before `needs-input`, `124` timeout.
+- **An unknown command never opens the app.** Any first argument that does
+  not start with `-` is a command; an unknown one is a usage error (exit 2).
+  The desktop app opens only when `c9watch` gets no argument, or a first
+  argument that starts with `-` and is not a CLI flag.
+
+Not promised: the order of fields in an object, whitespace, the wording of
+error messages, help text, and the values of fields the schema marks as
+free text (prompts, snippets, titles).
+
+## How outputs change
+
+- **Adding is not breaking.** A new field, a new optional flag, a new
+  command, a new value of an open set (provider, surface, `kind`,
+  `agentKind`, `sourceHealth`, `watch` event kinds, `activity` event kinds)
+  needs no new schema number. Read fields by name and ignore the ones you do
+  not know; skip `watch` lines whose `event` you do not know and `activity`
+  events whose `kind` you do not know. The schema files are open (they allow
+  fields they do not name) for this reason.
+- **Breaking changes raise that output's `schema` number**: removing or
+  renaming a field, changing its type or meaning, a new status value, an
+  array output that becomes an object. Each output has its own number; a
+  change to `list` does not change `activity`.
+- **Deprecation.** A field that is going away is first marked deprecated in
+  its schema file (`"deprecated": true`) and in the changelog. It is still
+  printed for at least 2 minor releases after that, and the output's `schema`
+  number goes up when it is removed.
+- A breaking change to a contract v1 output needs the owner's approval
+  (`docs/roadmap-2026-12.md`, hard stops).
+
+## Session addressing
+
+Commands that take one session accept a session key `provider:id` (as `list`
+and `watch` print it in `sessionKey`), a session ID, or a unique prefix
+(details per command in [cli.md](cli.md)).
+
+`stop` takes a PID (the form from before v1) or a key. It accepts only an
+exact Claude Code key (`claudeCode:<session-id>`): what can be stopped did not
+change, and a key of another provider is refused before any process is read.
+In both forms c9watch signals only a session its own detection reports as a
+stoppable Claude Code session, and only while that process has the start time
+detection saw (a PID that now belongs to another process is refused).
+
+## How the contract is checked
+
+- Every JSON golden file in `src-tauri/core/tests/fixtures/cli-golden/` is
+  validated against its schema file by
+  `cli::contract::tests::every_golden_matches_its_schema` (validator: the
+  `jsonschema` crate). It is validated twice: against the published file,
+  and against a closed copy that rejects fields the file does not name, so a
+  new field cannot be printed without being added to the schema.
+- `src-tauri/tests/cli_golden.rs` runs the CLI binary and compares
+  `list`, `status`, `watch`, `wait`, `history`, `search`, `view`, `tasks`,
+  `cost`, `stop` and `activity` with the goldens, and checks that
+  `c9watch schema <name>` prints each file in `docs/schema/` byte for byte.
+- `list` has a golden for each provider whose corpus record can be replayed:
+  `list-claude-code.json`, `list-codex.json`, `list-cursor.json` and
+  `list-pi.json` (from `session::corpus_replay`). OpenCode has none yet; see
+  [roadmap-2026-12-decisions.md](roadmap-2026-12-decisions.md#m4).
+- The unit test `cli::dispatch_tests::unknown_subcommand_exits_nonzero`
+  checks the app/CLI decision of the binary's entry function without
+  starting anything.
+
+## Example
+
+[`scripts/examples/wait-for-turn.sh`](../scripts/examples/wait-for-turn.sh)
+waits until a session finishes its turn and prints what it changed, using
+only promised fields and exit codes.

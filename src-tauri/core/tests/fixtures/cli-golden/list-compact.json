@@ -9,6 +9,7 @@
         "hiddenClaudeSessions": [],
         "processesWithCwd": 0
       },
+      "schema": 1,
       "sessions": [
         {
           "agentKind": "root",

@@ -4,6 +4,13 @@ A JSON-based CLI for monitoring and querying coding-agent sessions: Claude Code,
 
 Not every command covers every provider. See [Provider coverage](#provider-coverage).
 
+**Contract v1.** What a script can rely on (fields, the `schema` number, exit
+codes, how outputs change) is in [cli-contract.md](cli-contract.md). Every JSON
+object a command prints on stdout has `"schema": 1`; `history` and `cost --daily`/`--weekly`
+print a bare array as before, and `{"schema": 1, "items": [...]}` with
+`--envelope`. `c9watch schema <command>` prints the JSON Schema of a command's
+output (the files in [`schema/`](schema/)).
+
 ## Quick Start
 
 ```bash
@@ -29,6 +36,7 @@ c9watch status --project c9watch
 
 ```json
 {
+  "schema": 1,
   "total": 9,
   "byStatus": { "Working": 2, "WaitingForInput": 7 },
   "byProject": { "c9watch": 5, "agentcheck": 1, "liminchen": 2 },
@@ -57,6 +65,9 @@ c9watch list --status NeedsAttention --compact  # Combine filters
 c9watch list --compact --pretty                 # Readable compact output
 c9watch list --provider codex                   # Read only Codex (see Provider Filter)
 ```
+
+The output is one object: `schema` (`1`), `sessions` (the sessions below) and
+`diagnostics` (what detection saw). Schema: `c9watch schema list`.
 
 **Full output fields:**
 
@@ -146,9 +157,14 @@ Lists past sessions of Claude Code (`~/.claude/history.jsonl`), Codex, Cursor Ag
 ```bash
 c9watch history              # All history
 c9watch history -n 10        # Last 10
+c9watch history --envelope   # {"schema": 1, "items": [...]}
 ```
 
 Each entry includes `firstPrompt` (read from JSONL, not the raw `/resume` command) and `date` (ISO 8601).
+
+The output is a JSON array, as before contract v1, so `c9watch history | jq '.[]'`
+keeps working. `--envelope` prints the same entries as
+`{"schema": 1, "items": [...]}`.
 
 ### `watch` — Stream Status Changes
 
@@ -466,11 +482,40 @@ Without `--compact`, command text and subagent descriptions are printed, as
 
 ### `stop` — Stop a Session
 
-Stops a detected Claude Code session by PID. Sessions of other providers cannot be stopped.
+Stops a detected Claude Code session, named by its PID or by its session key.
+Sessions of other providers cannot be stopped.
 
 ```bash
-c9watch stop <pid>
+c9watch stop <pid>                       # PID from `list`
+c9watch stop claudeCode:<session-id>     # session key from `list` / `watch`
 ```
+
+```json
+{"schema": 1, "stopped": true, "pid": 4242, "sessionKey": "claudeCode:46fe2af3-..."}
+```
+
+`sessionKey` is printed only for the key form. The key must be a whole Claude
+Code key (no prefix). A key of another provider is refused without reading any
+process:
+`only Claude Code sessions can be stopped; 'codex:<id>' is a Codex session`.
+In both forms c9watch sends SIGTERM only to a session its own detection reports
+as a stoppable Claude Code session (`canStop` in `list`), and only while the
+process has the start time detection saw: a PID that now belongs to another
+process is refused (`The process has changed since it was detected; not stopping it`).
+Refusals exit 1 with `{"error": "..."}` on stderr.
+
+### `schema` — Field Definitions
+
+```bash
+c9watch schema list          # JSON Schema of `list`
+c9watch schema watch         # one `watch` line
+c9watch schema error         # the {"error": ...} object on stderr
+```
+
+Prints the JSON Schema (draft 2020-12) of a command's output, the file
+`docs/schema/<command>.schema.json` as it is in the repository. Names: `list`,
+`status`, `self`, `view`, `history`, `search`, `stop`, `watch`, `wait`, `tasks`,
+`activity`, `cost`, `error`. Another name is a usage error (exit 2).
 
 ### `hooks` — Report Permission Prompts
 
@@ -588,7 +633,8 @@ c9watch search "database migration" --project myapp
 
 ## Design Notes
 
-- **All output is JSON** on stdout. Errors go to stderr as `{"error": "..."}` with exit code 1.
+- **All output is JSON** on stdout. Errors go to stderr as `{"error": "..."}` with exit code 1. Usage errors (an unknown command or flag, a missing argument) are text from the argument parser on stderr, with exit code 2.
+- **An unknown command never opens the app.** In the desktop app's binary, any first argument that does not start with `-` is a CLI command; the app opens only with no argument.
 - **No stderr noise** — debug warnings are suppressed in CLI mode.
 - **System XML tags** (e.g., `<local-command-caveat>`, `<system-reminder>`) are stripped from all text fields.
 - **Write path** — `stop` signals a Claude Code process, and `hooks` / `usage-bridge` with `--install` (or `hooks --uninstall`) edit `~/.claude/settings.json` after a backup. No other command changes an agent's sessions or settings. c9watch does write its own caches and state: for example `history`, `search` and `cost` update `~/.codex/c9watch-archive-cache.json`, `hooks` (run by Claude Code) records prompt state, and `usage-bridge` records a usage snapshot. c9watch does not start sessions or send input to them.

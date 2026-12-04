@@ -10,7 +10,9 @@ reading a terminal pane in a loop.
 
 ## Event line
 
-Every line is a complete JSON object.
+Every line is a complete JSON object. Field definitions as JSON Schema:
+`c9watch schema watch` and `c9watch schema wait` ([schema/watch.schema.json](schema/watch.schema.json));
+what the contract promises: [cli-contract.md](cli-contract.md).
 
 | Field | Type | In | Meaning |
 |---|---|---|---|

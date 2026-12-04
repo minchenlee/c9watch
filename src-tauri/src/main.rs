@@ -8,32 +8,26 @@
 fn main() {
     c9watch_lib::claude_path::ensure_claude_on_path();
 
-    // CLI mode: if the first arg is a known subcommand or --help/--version,
-    // route to the CLI handler instead of launching the GUI.
+    // Any first argument that is not a flag is a CLI command. An unknown
+    // command is a usage error with a non-zero exit code; the GUI opens only
+    // with no argument or an unknown flag (`cli::launches_gui`). A CLI-only
+    // build always runs the CLI (no argument prints the usage).
     #[cfg(feature = "cli")]
     {
-        let args: Vec<String> = std::env::args().collect();
-        if args.len() > 1 {
-            // `CLI_COMMANDS` lists every subcommand (a test enforces it).
-            if c9watch_lib::cli::is_cli_invocation(&args[1]) {
-                use clap::Parser;
-                let cli = c9watch_lib::cli::Cli::parse();
-                c9watch_lib::cli::run(cli);
-                return;
-            }
-        }
-
-        // CLI-only build: no GUI available, show help if no args.
-        // Nothing runs after this block when the gui feature is off.
-        #[cfg(not(feature = "gui"))]
-        {
-            use clap::Parser;
-            let cli = c9watch_lib::cli::Cli::parse();
-            c9watch_lib::cli::run(cli);
+        use c9watch_lib::cli::{entry, Entry};
+        match entry(std::env::args_os(), cfg!(feature = "gui")) {
+            Entry::Run(cli) => c9watch_lib::cli::run(cli),
+            Entry::Exit(error) => error.exit(),
+            Entry::Gui => launch_gui(),
         }
     }
 
-    // Launch the GUI app
+    #[cfg(not(feature = "cli"))]
+    launch_gui();
+}
+
+/// Launch the desktop app (GUI builds only).
+fn launch_gui() {
     #[cfg(feature = "gui")]
     c9watch_lib::run();
 }

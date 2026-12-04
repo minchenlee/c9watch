@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/minchenlee/c9watch/main/docs/schema/tasks.schema.json",
+  "title": "c9watch tasks",
+  "description": "Output of `c9watch tasks` (Claude Code only): one JSON object. Fields may be added without a new schema number; ignore fields you do not know.",
+  "type": "object",
+  "required": [
+    "schema",
+    "sessionId",
+    "provider",
+    "tasks",
+    "total",
+    "completed",
+    "inProgress",
+    "pending"
+  ],
+  "properties": {
+    "schema": {
+      "const": 1,
+      "description": "Output format version. 1 in contract v1."
+    },
+    "sessionId": {
+      "type": "string",
+      "description": "Session ID."
+    },
+    "provider": {
+      "$ref": "#/$defs/provider"
+    },
+    "tasks": {
+      "type": "array",
+      "description": "Each task file of `~/.claude/tasks/<session>/` as Claude Code wrote it (usually id, subject, status, blocks, blockedBy). c9watch does not define these fields.",
+      "items": {
+        "type": "object"
+      }
+    },
+    "total": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Number of tasks."
+    },
+    "completed": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Tasks with status completed."
+    },
+    "inProgress": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Tasks with status in_progress."
+    },
+    "pending": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "All other tasks."
+    }
+  },
+  "$defs": {
+    "provider": {
+      "type": "string",
+      "description": "Provider key. Known values: claudeCode, codex, cursor, pi, opencode. New providers can be added without a new schema number."
+    }
+  }
+}

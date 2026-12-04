@@ -11,10 +11,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`--provider` on `list`, `status`, `self`, `watch` and `wait`** reads only the providers you name, for example `c9watch list --provider codex` or `--provider claudeCode,codex`. A provider that is left out is not read at all, so a Codex-only call no longer scans Claude Code's files. Without the flag every provider is read, as before ([#259](https://github.com/minchenlee/c9watch/issues/259), suggested by [@Adineh55](https://github.com/Adineh55)).
 - **`c9watch activity <key>`** prints what a Claude Code or Codex session did, in time order: prompts, file edits, commands, subagents, waits for you and turn ends, with a summary and the cost. The output has `"schema": 1`. `--compact` leaves out command text and subagent descriptions. It only reads the session's records and writes nothing. Cursor, Pi and OpenCode sessions get an error. See [docs/cli.md](docs/cli.md#activity--what-a-session-did).
 - **Activity panel on the expanded card.** Claude Code and Codex sessions get an Activity panel beside the conversation with a summary: files changed, commands run, subagents, time waited, cost, and "Waiting since" when the record ends with the agent waiting for you. It is not shown on remote devices or in the narrow layout.
+- **CLI contract v1** ([docs/cli-contract.md](docs/cli-contract.md)). Every JSON object the CLI prints has `"schema": 1`; new fields can appear without a new number, and a breaking change raises it. `history` and `cost --daily`/`--weekly` still print a bare array; `--envelope` prints `{"schema": 1, "items": [...]}`. JSON Schema files for every output are in `docs/schema/`.
+- **`c9watch schema <command>`** prints the JSON Schema of a command's output.
+- **`c9watch stop claudeCode:<session-id>`** stops a session by its key, as `list` prints it. The PID form works as before, and only Claude Code sessions can be stopped.
 - **Tool rows show what the activity records.** With tools shown, a Claude Code or Codex tool row whose call id the activity knows gains its duration, a failure mark and the changed files the row does not already show. Other rows are unchanged.
 
 ### Fixed
 - **Running Agent SDK programs show up.** A Python or TypeScript program built on the Claude Agent SDK (`sdk-py`, `sdk-ts`) is now listed in `list`, `watch` and the Monitor while it runs, with its waits, when it writes a project transcript (the SDK's default). Integrations that keep none, such as editors or `persistSession: false`, stay out as before.
+
+### Changed
+- **An unknown command is an error.** `c9watch <unknown>` (a typo, or a command from a newer version) used to open the desktop app from the app's binary, so a script waited on a window. It now prints a usage error and exits with code 2. The app opens only when `c9watch` gets no argument.
 
 ### Removed
 - **`c9watch api schema`.** It printed the schema of the removed engine protocol. `c9watch api` now reports an unknown command, like the other removed engine commands.

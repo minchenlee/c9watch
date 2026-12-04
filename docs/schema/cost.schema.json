@@ -1,0 +1,497 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/minchenlee/c9watch/main/docs/schema/cost.schema.json",
+  "title": "c9watch cost",
+  "description": "Output of `c9watch cost`. Its form depends on the flags: no filter gives `all`; `--project` or `--since` gives `filtered`; `--session`/`--session-prefix` gives `session`; `--daily` and `--weekly` give a JSON array of rows (unchanged since before contract v1), or `{\"schema\": 1, \"items\": [...]}` with `--envelope`. Fields may be added without a new schema number; ignore fields you do not know.",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/all"
+    },
+    {
+      "$ref": "#/$defs/filtered"
+    },
+    {
+      "$ref": "#/$defs/session"
+    },
+    {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/dayRow"
+      }
+    },
+    {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/weekRow"
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "schema",
+        "items"
+      ],
+      "properties": {
+        "schema": {
+          "const": 1,
+          "description": "Output format version. 1 in contract v1."
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/dayRow"
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "schema",
+        "items"
+      ],
+      "properties": {
+        "schema": {
+          "const": 1,
+          "description": "Output format version. 1 in contract v1."
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/weekRow"
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "provider": {
+      "type": "string",
+      "description": "Provider key. Known values: claudeCode, codex, cursor, pi, opencode. New providers can be added without a new schema number."
+    },
+    "costSession": {
+      "type": "object",
+      "required": [
+        "sessionId",
+        "project",
+        "projectName",
+        "model",
+        "provider",
+        "cost",
+        "costAvailable",
+        "inputTokens",
+        "cachedInputTokens",
+        "outputTokens",
+        "reasoningOutputTokens",
+        "totalTokens",
+        "timestamp",
+        "date",
+        "sessionName"
+      ],
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "description": "Session ID."
+        },
+        "project": {
+          "type": "string",
+          "description": "Project path."
+        },
+        "projectName": {
+          "type": "string",
+          "description": "Project name."
+        },
+        "model": {
+          "type": "string",
+          "description": "Primary model."
+        },
+        "provider": {
+          "$ref": "#/$defs/provider"
+        },
+        "surface": {
+          "type": "string",
+          "description": "Surface."
+        },
+        "agentKind": {
+          "type": "string",
+          "description": "root, subagent or internal."
+        },
+        "cost": {
+          "type": "number",
+          "description": "USD. 0 when costAvailable is false."
+        },
+        "costAvailable": {
+          "type": "boolean",
+          "description": "The model has a price."
+        },
+        "inputTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Input tokens."
+        },
+        "cachedInputTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Cached input tokens."
+        },
+        "outputTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Output tokens."
+        },
+        "reasoningOutputTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Reasoning output tokens."
+        },
+        "totalTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Total tokens."
+        },
+        "timestamp": {
+          "type": "string",
+          "description": "Time of the first assistant message."
+        },
+        "date": {
+          "type": "string",
+          "description": "YYYY-MM-DD of timestamp."
+        },
+        "sessionName": {
+          "type": "string",
+          "description": "Custom title or first prompt."
+        }
+      }
+    },
+    "dayRow": {
+      "type": "object",
+      "required": [
+        "date",
+        "cost",
+        "totalTokens",
+        "sessionCount"
+      ],
+      "properties": {
+        "date": {
+          "type": "string",
+          "description": "YYYY-MM-DD."
+        },
+        "cost": {
+          "type": "number",
+          "description": "USD."
+        },
+        "totalTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Tokens."
+        },
+        "sessionCount": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Sessions."
+        }
+      }
+    },
+    "weekRow": {
+      "type": "object",
+      "required": [
+        "weekStart",
+        "cost",
+        "totalTokens",
+        "sessionCount"
+      ],
+      "properties": {
+        "weekStart": {
+          "type": "string",
+          "description": "Monday of the ISO week, YYYY-MM-DD."
+        },
+        "cost": {
+          "type": "number",
+          "description": "USD."
+        },
+        "totalTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Tokens."
+        },
+        "sessionCount": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Sessions."
+        }
+      }
+    },
+    "all": {
+      "type": "object",
+      "description": "Every session, as the Cost tab of the app shows it.",
+      "required": [
+        "schema",
+        "totalCost",
+        "totalTokens",
+        "unpricedTokens",
+        "dailyCosts",
+        "projectCosts",
+        "modelCosts"
+      ],
+      "properties": {
+        "schema": {
+          "const": 1,
+          "description": "Output format version. 1 in contract v1."
+        },
+        "totalCost": {
+          "type": "number",
+          "description": "USD."
+        },
+        "totalTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Tokens."
+        },
+        "unpricedTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Tokens of models without a price."
+        },
+        "dailyCosts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "date",
+              "cost",
+              "sessions"
+            ],
+            "properties": {
+              "date": {
+                "type": "string",
+                "description": "YYYY-MM-DD."
+              },
+              "cost": {
+                "type": "number",
+                "description": "USD."
+              },
+              "sessions": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/costSession"
+                }
+              }
+            }
+          }
+        },
+        "projectCosts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "project",
+              "projectName",
+              "totalCost",
+              "sessions"
+            ],
+            "properties": {
+              "project": {
+                "type": "string",
+                "description": "Project path."
+              },
+              "projectName": {
+                "type": "string",
+                "description": "Project name."
+              },
+              "totalCost": {
+                "type": "number",
+                "description": "USD."
+              },
+              "sessions": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/costSession"
+                }
+              }
+            }
+          }
+        },
+        "modelCosts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "model",
+              "displayName",
+              "provider",
+              "cost",
+              "percentage",
+              "totalTokens",
+              "costAvailable"
+            ],
+            "properties": {
+              "model": {
+                "type": "string",
+                "description": "Model ID."
+              },
+              "displayName": {
+                "type": "string",
+                "description": "Display name."
+              },
+              "provider": {
+                "$ref": "#/$defs/provider"
+              },
+              "cost": {
+                "type": "number",
+                "description": "USD."
+              },
+              "percentage": {
+                "type": "number",
+                "description": "Share of the total cost."
+              },
+              "totalTokens": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Tokens."
+              },
+              "costAvailable": {
+                "type": "boolean",
+                "description": "The model has a price."
+              }
+            }
+          }
+        }
+      }
+    },
+    "filtered": {
+      "type": "object",
+      "description": "Sessions after --project/--since, sorted by --sort.",
+      "required": [
+        "schema",
+        "totalCost",
+        "totalTokens",
+        "sessions"
+      ],
+      "properties": {
+        "schema": {
+          "const": 1,
+          "description": "Output format version. 1 in contract v1."
+        },
+        "totalCost": {
+          "type": "number",
+          "description": "USD."
+        },
+        "totalTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Tokens."
+        },
+        "sessions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/costSession"
+          }
+        }
+      }
+    },
+    "session": {
+      "type": "object",
+      "description": "One session.",
+      "required": [
+        "schema",
+        "sessionId",
+        "provider",
+        "sessionName",
+        "project",
+        "projectName",
+        "totalCost",
+        "totalTokens",
+        "turns",
+        "models",
+        "earliest",
+        "latest",
+        "byDay"
+      ],
+      "properties": {
+        "schema": {
+          "const": 1,
+          "description": "Output format version. 1 in contract v1."
+        },
+        "sessionId": {
+          "type": "string",
+          "description": "Session ID."
+        },
+        "provider": {
+          "$ref": "#/$defs/provider"
+        },
+        "sessionName": {
+          "type": "string",
+          "description": "Custom title or first prompt."
+        },
+        "project": {
+          "type": "string",
+          "description": "Project path."
+        },
+        "projectName": {
+          "type": "string",
+          "description": "Project name."
+        },
+        "totalCost": {
+          "type": "number",
+          "description": "USD."
+        },
+        "totalTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Tokens."
+        },
+        "turns": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Number of rows in byDay."
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Models used."
+        },
+        "earliest": {
+          "type": "string",
+          "description": "First record time."
+        },
+        "latest": {
+          "type": "string",
+          "description": "Last record time."
+        },
+        "byDay": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "date",
+              "cost",
+              "totalTokens",
+              "model"
+            ],
+            "properties": {
+              "date": {
+                "type": "string",
+                "description": "YYYY-MM-DD."
+              },
+              "cost": {
+                "type": "number",
+                "description": "USD."
+              },
+              "totalTokens": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Tokens."
+              },
+              "model": {
+                "type": "string",
+                "description": "Model."
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

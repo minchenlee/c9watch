@@ -1279,7 +1279,7 @@ pub fn stop_session_by_key(
     stop_session_by_key_with(key, expect_pid, resolve, start_time_of, send_sigterm)
 }
 
-fn stop_session_by_key_with(
+pub(crate) fn stop_session_by_key_with(
     key: &str,
     expect_pid: Option<u32>,
     resolve: impl FnOnce() -> Result<Vec<DetectedSession>, String>,
@@ -1312,7 +1312,7 @@ pub fn stop_session_by_pid(
     stop_session_by_pid_with(pid, resolve, start_time_of, send_sigterm)
 }
 
-fn stop_session_by_pid_with(
+pub(crate) fn stop_session_by_pid_with(
     pid: u32,
     resolve: impl FnOnce() -> Result<Vec<DetectedSession>, String>,
     start_time_of: impl Fn(u32) -> Option<u64>,
@@ -1346,7 +1346,7 @@ fn stop_detected(
 /// Gracefully terminate `pid` with SIGTERM. SIGTERM is preferred over SIGINT
 /// as Claude Code may trap SIGINT for its own use.
 #[cfg(unix)]
-fn send_sigterm(pid: u32) -> Result<(), String> {
+pub(crate) fn send_sigterm(pid: u32) -> Result<(), String> {
     // pid 0 and negative pids signal process groups (-1: every process this
     // user owns), and pid 1 is init; a u32 above i32::MAX wraps negative.
     let target = libc::pid_t::try_from(pid)
@@ -1366,7 +1366,7 @@ fn send_sigterm(pid: u32) -> Result<(), String> {
 }
 
 #[cfg(not(unix))]
-fn send_sigterm(pid: u32) -> Result<(), String> {
+pub(crate) fn send_sigterm(pid: u32) -> Result<(), String> {
     Err(format!(
         "Stopping process {pid} is not supported on this platform"
     ))
