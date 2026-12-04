@@ -49,12 +49,25 @@ const live = options.sessions === 'empty' ? [] : fx.sessions.map((session) =>
 	} : session
 );
 const unhandled: string[] = [];
-let retentionChanges = 0;
+/** `retentionRace`: an update added one old session at the first retention
+ * change; it stays added for every later preview and change, as in the app. */
+let retentionRaced = false;
 window.__C9_VISUAL_UNHANDLED__ = unhandled;
 const calls: Record<string, number> = {};
 window.__C9_VISUAL_CALLS__ = calls;
 
 type Args = Record<string, unknown> | undefined;
+
+/** The fixture preview, with the session `retentionRace` added once it was. */
+function currentRetentionPreview(days: number | null) {
+	const removes = retentionPreview(days);
+	if (!retentionRaced || removes.sessions === 0) return removes;
+	return {
+		sessions: removes.sessions + 1,
+		goneSessions: removes.goneSessions + 1,
+		digest: `${removes.digest}+race`
+	};
+}
 
 function handle(cmd: string, args: Args): unknown {
 	switch (cmd) {
@@ -112,15 +125,11 @@ function handle(cmd: string, args: Args): unknown {
 		case 'get_server_info':
 			return fx.serverInfo;
 		case 'preview_local_index_retention':
-			return retentionPreview((args?.days ?? null) as number | null);
+			return currentRetentionPreview((args?.days ?? null) as number | null);
 		case 'set_local_index_retention': {
-			const removes = retentionPreview((args?.days ?? null) as number | null);
-			if (options.retentionRace && retentionChanges++ === 0 && removes.sessions > 0) {
-				removes.sessions += 1;
-				removes.goneSessions += 1;
-				removes.digest = `${removes.digest}+race`;
-			}
-			return retentionChange(removes, String(args?.expectedDigest));
+			const days = (args?.days ?? null) as number | null;
+			if (options.retentionRace && retentionPreview(days).sessions > 0) retentionRaced = true;
+			return retentionChange(currentRetentionPreview(days), String(args?.expectedDigest));
 		}
 		case 'get_local_index_status':
 		case 'clear_local_index':
