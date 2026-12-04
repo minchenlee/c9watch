@@ -84,13 +84,19 @@ c9watch cost --daily --since 2026-01-01           # spend per day
 ```
 
 - `list` shows only live sessions. `history` and `search` show past ones.
+- `--provider` needs c9watch v0.13.0 or newer. v0.12.0, the latest release
+  when this guide was written, rejects it (`unexpected argument
+  '--provider'`, exit 2). Check with `c9watch --version`; on v0.12.0 leave
+  the flag out and keep the entries whose `provider` field is `claudeCode`.
 - `wait` blocks until one live session meets the condition, prints that
   event and exits: `0` met, `2` no single live session matches, `3` the
   session stopped before `needs-input`, `124` timeout.
   `--until needs-input` is met when the session is `NeedsAttention` or
   `WaitingForInput` (its turn ended). `--until done` is met when the
   session leaves `Working` for any status, including a permission prompt,
-  or stops; it is met at once if the session is not `Working`. Prefer
+  or stops; it is met at the first check if the session is not `Working`.
+  The first check can take several seconds on a machine with many
+  sessions, and a shorter `--timeout` exits `124` before it runs. Prefer
   `wait` over polling `list` in a loop.
 - `watch` never exits by itself; run it in the background or with a
   timeout.

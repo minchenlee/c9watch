@@ -171,3 +171,14 @@ the installers or the Homebrew tap.
   printing an error. The CLI-only build from `install-cli.sh` does not have
   this problem. M4 covers unknown subcommands exiting non-zero.
 - **`SKILLS.md` links the new guides.**
+- **`--provider` is marked as needing v0.13.0.** Found by the owner on a Mac
+  (2026-12-04): the guides install the latest release, v0.12.0, which
+  rejects `--provider` (exit 2); the flag is on `main` only. Each guide now
+  says so and gives the v0.12.0 form (`list --project "$PWD" --compact`,
+  then keep the entries of the wanted `provider`). Remove the note once
+  v0.13.0 is released. The guides were first checked with a CLI built from
+  the branch, not with the release; that is why this was missed.
+- **`wait` "met at once" reworded.** The owner measured about 7.5 s for the
+  first check with 24 sessions; a `--timeout` shorter than that exits 124
+  before any check. The guides now say "at the first check" and warn about
+  short timeouts.
