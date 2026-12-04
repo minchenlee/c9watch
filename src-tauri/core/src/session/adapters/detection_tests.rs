@@ -36,8 +36,15 @@ impl Recording {
 }
 
 impl ProviderDetectors for Recording {
+    /// As the real adapters do: OpenCode's detector reports no diagnostics
+    /// (`Detection::sessions_only`), the others do.
     fn detect(&mut self, provider: SessionProvider) -> Result<Detection, String> {
-        Ok(self.run(provider).into())
+        let (sessions, diagnostics) = self.run(provider);
+        Ok(if provider == SessionProvider::Opencode {
+            Detection::sessions_only(sessions)
+        } else {
+            (sessions, diagnostics).into()
+        })
     }
 }
 

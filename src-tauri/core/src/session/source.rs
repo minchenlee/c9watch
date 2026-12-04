@@ -49,6 +49,12 @@ pub enum SessionProvider {
     Cursor,
     Pi,
     Opencode,
+    /// A provider c9watch does not ship, for the tests of the adapter
+    /// contract only (`session/adapters/fake_provider_tests.rs`). Not in
+    /// [`SessionProvider::ALL`], the live registries or any build but the
+    /// tests'.
+    #[cfg(test)]
+    Fake,
 }
 
 impl SessionProvider {
@@ -69,13 +75,22 @@ impl SessionProvider {
             Self::Cursor => "cursor",
             Self::Pi => "pi",
             Self::Opencode => "opencode",
+            #[cfg(test)]
+            Self::Fake => "fake",
         }
     }
+
+    /// The test-only providers [`SessionProvider::from_key`] also knows.
+    #[cfg(test)]
+    const TEST_ONLY: [SessionProvider; 1] = [Self::Fake];
+    #[cfg(not(test))]
+    const TEST_ONLY: [SessionProvider; 0] = [];
 
     /// Inverse of [`SessionProvider::as_key`]. Unknown keys return `None`.
     pub(crate) fn from_key(key: &str) -> Option<Self> {
         Self::ALL
             .into_iter()
+            .chain(Self::TEST_ONLY)
             .find(|provider| provider.as_key() == key)
     }
 
@@ -87,6 +102,8 @@ impl SessionProvider {
             Self::Cursor => "Cursor",
             Self::Pi => "Pi",
             Self::Opencode => "OpenCode",
+            #[cfg(test)]
+            Self::Fake => "Fake",
         }
     }
 
@@ -553,6 +570,7 @@ mod tests {
 
     /// `ALL` is written by hand. serde's derived error lists every variant
     /// in declaration order, so a variant missing from `ALL` fails here.
+    /// The test-only variant (`Fake`) comes last and is not in `ALL`.
     #[test]
     fn provider_all_lists_every_serde_variant() {
         let err = serde_json::from_str::<SessionProvider>("\"__not_a_provider__\"")
@@ -560,6 +578,7 @@ mod tests {
             .to_string();
         let expected = SessionProvider::ALL
             .iter()
+            .chain(&SessionProvider::TEST_ONLY)
             .map(|p| format!("`{}`", p.as_key()))
             .collect::<Vec<_>>()
             .join(", ");
