@@ -9,6 +9,10 @@ use crate::session::enrichment::{
     assistant_preview_since_last_user, base_session, modified_or_started, nickname_or_project,
     transcript_status, truncate_string, with_certainty, EnrichContext, Session,
 };
+use crate::session::history::{DeepSearchHit, HistoryEntry, SearchQuery};
+use crate::session::local_index::import::IndexPass;
+use crate::session::local_index::import::{entry, FoundMap};
+use crate::session::local_index::{SessionMetaInput, SourceRef};
 use crate::session::owners::ProviderSourceOwners;
 use crate::session::record_health::{describe, RecordHealth};
 use crate::session::source::SessionProvider;
@@ -64,6 +68,25 @@ impl ProviderAdapter for CursorAdapter {
         } else if value.get("type").and_then(Value::as_str) == Some("turn_ended") {
             health.uncertain = None;
         }
+    }
+
+    fn history(&self, home: &Path) -> Result<Vec<HistoryEntry>, String> {
+        Ok(crate::session::cursor::cursor_history_entries(home))
+    }
+
+    fn search(&self, home: &Path, query: &SearchQuery<'_>) -> Result<Vec<DeepSearchHit>, String> {
+        Ok(crate::session::cursor::search_cursor_transcripts(
+            home,
+            query.norm,
+            query.case_sensitive,
+            query.whole_word,
+            crate::session::history::phrase_match,
+            crate::session::history::extract_snippet,
+        ))
+    }
+
+    fn index_sessions(&self, home: &Path, pass: &mut IndexPass<'_>) {
+        index_sessions(home, pass)
     }
 
     fn enrich(
@@ -135,6 +158,22 @@ impl ProviderAdapter for CursorAdapter {
             provider: self.provider(),
             messages,
         })
+    }
+}
+
+/// Cursor: the root chats History lists. Source: the newest transcript copy,
+/// the one History reads. Cursor has no cost data.
+pub(crate) fn index_sessions(home: &Path, pass: &mut IndexPass<'_>) {
+    let found: &mut FoundMap = pass.found;
+    let paths = crate::session::cursor::cursor_root_transcript_paths(home);
+    for history in crate::session::cursor::cursor_history_entries(home) {
+        let Some(mut meta) = SessionMetaInput::from_history_entry(&history) else {
+            continue;
+        };
+        meta.source = paths
+            .get(&history.session_id)
+            .and_then(|p| SourceRef::stat(p));
+        entry(found, meta.identity.clone()).merge(meta);
     }
 }
 

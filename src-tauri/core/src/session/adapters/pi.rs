@@ -4,17 +4,23 @@
 use super::claude_code::enrich::enrich_claude_transcript;
 use super::{Capabilities, DataSource, Detection, ProviderAdapter};
 use crate::session::conversation::{Conversation, ConversationMessage};
+use crate::session::cost::SessionCostRecord;
 use crate::session::enrichment::{
     base_session, modified_or_started, nickname_or_project, transcript_status, truncate_string,
     with_certainty, EnrichContext, Session,
 };
+use crate::session::history::{DeepSearchHit, HistoryEntry, SearchQuery};
+use crate::session::local_index::import::IndexPass;
+use crate::session::local_index::import::{entry, FoundMap};
+use crate::session::local_index::{SessionMetaInput, SourceRef};
 use crate::session::owners::ProviderSourceOwners;
 use crate::session::pi::PiLifecycle;
 use crate::session::record_health::{describe, RecordHealth};
 use crate::session::source::SessionProvider;
 use crate::session::source::{health_from_last_timestamp, DetectedSession, SessionIdentity};
 use serde_json::Value;
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 pub(crate) struct PiAdapter;
 
@@ -76,6 +82,31 @@ impl ProviderAdapter for PiAdapter {
                 }
             }
         }
+    }
+
+    fn history(&self, home: &Path) -> Result<Vec<HistoryEntry>, String> {
+        Ok(crate::session::pi::pi_history_entries(home))
+    }
+
+    fn search(&self, home: &Path, query: &SearchQuery<'_>) -> Result<Vec<DeepSearchHit>, String> {
+        Ok(crate::session::pi::pi_deep_search(
+            home,
+            query.raw,
+            query.case_sensitive,
+            query.whole_word,
+        ))
+    }
+
+    fn cost_records(
+        &self,
+        home: &Path,
+        _cost_cache: &Path,
+    ) -> Result<Vec<SessionCostRecord>, String> {
+        Ok(crate::session::pi::pi_cost_records(home))
+    }
+
+    fn index_sessions(&self, home: &Path, pass: &mut IndexPass<'_>) {
+        index_sessions(home, pass)
     }
 
     fn enrich(
@@ -147,5 +178,28 @@ impl ProviderAdapter for PiAdapter {
             provider: self.provider(),
             messages,
         })
+    }
+}
+
+/// Pi: the sessions History lists, plus the cost sessions found above.
+/// Source: the transcript whose file name carries the id.
+pub(crate) fn index_sessions(home: &Path, pass: &mut IndexPass<'_>) {
+    let found: &mut FoundMap = pass.found;
+    for history in crate::session::pi::pi_history_entries(home) {
+        let Some(mut meta) = SessionMetaInput::from_history_entry(&history) else {
+            continue;
+        };
+        // Pi's History timestamp is the session start.
+        meta.started_ms = meta.last_activity_ms;
+        entry(found, meta.identity.clone()).merge(meta);
+    }
+    let mut paths: HashMap<String, PathBuf> = HashMap::new();
+    for (id, path) in crate::session::pi::pi_transcript_paths(home) {
+        paths.entry(id).or_insert(path);
+    }
+    for ((provider, session_id), session) in found.iter_mut() {
+        if *provider == SessionProvider::Pi.as_key() && session.meta.source.is_none() {
+            session.meta.source = paths.get(session_id).and_then(|p| SourceRef::stat(p));
+        }
     }
 }

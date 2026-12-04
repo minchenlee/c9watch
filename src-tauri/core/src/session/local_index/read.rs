@@ -243,13 +243,12 @@ pub enum GoneActivity {
     Unreadable { reason: String },
 }
 
-/// The id as the index stores it: Codex thread ids are in lower case (the
-/// rollout file names give them so, and the live path matches them in any
-/// case); other ids are kept as they are.
+/// The id as the index stores it: `ProviderAdapter::stored_id` (Codex
+/// thread ids are in lower case; other ids are kept as they are).
 pub(crate) fn stored_id(provider: SessionProvider, session_id: &str) -> String {
-    match provider {
-        SessionProvider::Codex => session_id.to_ascii_lowercase(),
-        _ => session_id.to_string(),
+    match crate::session::adapters::registry().find(provider) {
+        Some(adapter) => adapter.stored_id(session_id),
+        None => session_id.to_string(),
     }
 }
 

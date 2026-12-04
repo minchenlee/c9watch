@@ -5,7 +5,10 @@
 use super::{Capabilities, DataSource, Detection, ProviderAdapter};
 use crate::session::activity::RawActivity;
 use crate::session::conversation::{Conversation, ConversationMessage};
+use crate::session::cost::SessionCostRecord;
 use crate::session::enrichment::{EnrichContext, Session};
+use crate::session::history::{DeepSearchHit, HistoryEntry, SearchQuery};
+use crate::session::local_index::import::IndexPass;
 use crate::session::owners::ProviderSourceOwners;
 use crate::session::parser::parse_all_entries_with_progress;
 use crate::session::record_health::{describe, RecordHealth};
@@ -17,6 +20,7 @@ use std::path::Path;
 
 pub(crate) mod activity;
 pub(crate) mod enrich;
+mod index;
 
 pub(crate) struct ClaudeCodeAdapter;
 
@@ -87,6 +91,32 @@ impl ProviderAdapter for ClaudeCodeAdapter {
             }
         }
         health.uncertain = None;
+    }
+
+    fn history(&self, home: &Path) -> Result<Vec<HistoryEntry>, String> {
+        crate::session::history::claude_history_entries(home)
+    }
+
+    fn search(&self, home: &Path, query: &SearchQuery<'_>) -> Result<Vec<DeepSearchHit>, String> {
+        crate::session::history::claude_deep_search(home, query)
+    }
+
+    fn cost_records(
+        &self,
+        home: &Path,
+        cost_cache: &Path,
+    ) -> Result<Vec<SessionCostRecord>, String> {
+        crate::session::cost::claude_cost_records(home, cost_cache)
+    }
+
+    fn index_sessions(&self, home: &Path, pass: &mut IndexPass<'_>) {
+        index::index_sessions(home, pass)
+    }
+
+    /// Summaries stored before the version that added cache writes did not
+    /// count them for Claude Code.
+    fn old_stored_cost_lacks_cache_writes(&self) -> bool {
+        true
     }
 
     fn enrich(

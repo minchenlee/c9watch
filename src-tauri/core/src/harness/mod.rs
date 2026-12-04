@@ -341,6 +341,19 @@ pub fn data_root(entry: &HarnessEntry, home: &Path, xdg_data_home: Option<&Path>
     }
 }
 
+/// The data roots of `entry` that hold record files, for this home. Empty
+/// for a harness whose data is not record files (OpenCode).
+pub fn record_roots(
+    entry: &HarnessEntry,
+    home: &Path,
+    xdg_data_home: Option<&Path>,
+) -> Vec<PathBuf> {
+    if entry.record_files.is_none() {
+        return Vec::new();
+    }
+    vec![data_root(entry, home, xdg_data_home)]
+}
+
 /// `dataRoot` as shown to the user: `~/…` under the home directory.
 pub fn display_root(entry: &HarnessEntry, home: &Path, xdg_data_home: Option<&Path>) -> String {
     let root = data_root(entry, home, xdg_data_home);

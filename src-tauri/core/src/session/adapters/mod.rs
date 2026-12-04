@@ -23,7 +23,10 @@
 use crate::harness::HarnessEntry;
 use crate::session::activity::RawActivity;
 use crate::session::conversation::Conversation;
+use crate::session::cost::SessionCostRecord;
 use crate::session::enrichment::{DetectResult, EnrichContext, Session};
+use crate::session::history::{DeepSearchHit, HistoryEntry, SearchQuery};
+use crate::session::local_index::import::IndexPass;
 use crate::session::owners::ProviderSourceOwners;
 use crate::session::record_health::RecordHealth;
 use crate::session::source::{
@@ -224,6 +227,51 @@ pub trait ProviderAdapter: Sync {
     /// good. The default is on.
     fn unreadable_record_is_uncertain(&self) -> bool {
         true
+    }
+
+    /// Past sessions for History, read under the user home `home`. Needs
+    /// [`Capabilities::history`]; without it the provider is not asked.
+    fn history(&self, home: &Path) -> Result<Vec<HistoryEntry>, String> {
+        let _ = home;
+        Ok(Vec::new())
+    }
+
+    /// Deep search hits (`search`, the History search) under `home`. Needs
+    /// [`Capabilities::history`].
+    fn search(&self, home: &Path, query: &SearchQuery<'_>) -> Result<Vec<DeepSearchHit>, String> {
+        let _ = (home, query);
+        Ok(Vec::new())
+    }
+
+    /// Priced usage records under `home` (Cost tab, `cost`, the `cost`
+    /// alert rule). `cost_cache` is the cost cache file the caller keeps.
+    /// Needs [`Capabilities::cost`]; without it the provider is not asked.
+    fn cost_records(
+        &self,
+        home: &Path,
+        cost_cache: &Path,
+    ) -> Result<Vec<SessionCostRecord>, String> {
+        let _ = (home, cost_cache);
+        Ok(Vec::new())
+    }
+
+    /// Add this provider's History sessions to one local index pass (M14),
+    /// with their sources. Needs [`Capabilities::history`].
+    fn index_sessions(&self, home: &Path, pass: &mut IndexPass<'_>) {
+        let _ = (home, pass);
+    }
+
+    /// The session id as the local index stores it. The default keeps it
+    /// as it is.
+    fn stored_id(&self, session_id: &str) -> String {
+        session_id.to_string()
+    }
+
+    /// Whether a cost summary stored by a c9watch older than the stored
+    /// summary version lacks cache-write counts (it is then marked
+    /// `cacheWriteTokensUnknown`). The default is no: a 0 stands.
+    fn old_stored_cost_lacks_cache_writes(&self) -> bool {
+        false
     }
 
     /// The card of one detected session: status, prompt, counts, previews,

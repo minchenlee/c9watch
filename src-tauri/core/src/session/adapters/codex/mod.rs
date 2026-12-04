@@ -6,10 +6,13 @@ use super::{Capabilities, DataSource, Detection, ProviderAdapter};
 use crate::session::activity::RawActivity;
 use crate::session::codex::CodexLifecycle;
 use crate::session::conversation::{Conversation, ConversationMessage};
+use crate::session::cost::SessionCostRecord;
 use crate::session::enrichment::{
     assistant_preview_since_last_user, base_session, modified_or_started, nickname_or_project,
     truncate_string, EnrichContext, Session,
 };
+use crate::session::history::{DeepSearchHit, HistoryEntry, SearchQuery};
+use crate::session::local_index::import::IndexPass;
 use crate::session::owners::ProviderSourceOwners;
 use crate::session::source::SessionProvider;
 use crate::session::source::{health_from_last_timestamp, DetectedSession, SessionIdentity};
@@ -55,6 +58,32 @@ impl ProviderAdapter for CodexAdapter {
     /// (b), and no record clears an uncertainty a bad line would set.
     fn unreadable_record_is_uncertain(&self) -> bool {
         false
+    }
+
+    fn history(&self, home: &Path) -> Result<Vec<HistoryEntry>, String> {
+        Ok(crate::session::history::codex_history_entries(home))
+    }
+
+    fn search(&self, home: &Path, query: &SearchQuery<'_>) -> Result<Vec<DeepSearchHit>, String> {
+        crate::session::history::codex_deep_search(home, query)
+    }
+
+    fn cost_records(
+        &self,
+        home: &Path,
+        _cost_cache: &Path,
+    ) -> Result<Vec<SessionCostRecord>, String> {
+        Ok(crate::session::cost::codex_cost_records(home))
+    }
+
+    fn index_sessions(&self, home: &Path, pass: &mut IndexPass<'_>) {
+        index_sessions(home, pass)
+    }
+
+    /// Thread ids are stored in lower case: the rollout file names give
+    /// them so, and the live path matches them in any case.
+    fn stored_id(&self, session_id: &str) -> String {
+        session_id.to_ascii_lowercase()
     }
 
     fn enrich(
@@ -148,6 +177,36 @@ fn codex_status(
         SessionStatus::Working
     } else {
         SessionStatus::WaitingForInput
+    }
+}
+
+use crate::session::local_index::import::{entry, FoundMap};
+use crate::session::local_index::{SessionMetaInput, SourceRef};
+/// Codex: the threads History lists (internal ones excluded), from the same
+/// archive listing History and Cost read. Source: the newest rollout file.
+pub(crate) fn index_sessions(home: &Path, pass: &mut IndexPass<'_>) {
+    let found: &mut FoundMap = pass.found;
+    for snapshot in crate::session::codex_archive::load_default_listing(home) {
+        if snapshot.is_internal() || snapshot.thread_id.is_empty() {
+            continue;
+        }
+        let positive = |ms: u64| i64::try_from(ms).ok().filter(|ms| *ms > 0);
+        let meta = SessionMetaInput {
+            project: (!snapshot.cwd.is_empty()).then(|| snapshot.cwd.clone()),
+            project_name: Some(crate::session::project_name_from_path(&snapshot.cwd))
+                .filter(|name| !name.is_empty()),
+            surface: Some(snapshot.surface.as_str().to_string()),
+            agent_kind: Some(snapshot.agent_kind.as_str().to_string()),
+            parent_session_id: snapshot.parent_thread_id.clone(),
+            started_ms: positive(snapshot.created_at_ms),
+            last_activity_ms: positive(snapshot.updated_at_ms.max(snapshot.created_at_ms)),
+            source: SourceRef::stat(&snapshot.path),
+            ..SessionMetaInput::new(SessionIdentity::new(
+                SessionProvider::Codex,
+                snapshot.thread_id.clone(),
+            ))
+        };
+        entry(found, meta.identity.clone()).merge(meta);
     }
 }
 
