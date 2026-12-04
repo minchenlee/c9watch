@@ -17,6 +17,7 @@
 //! Every operation takes the database path explicitly; only
 //! [`default_index_path`] knows where the real one lives.
 
+pub mod import;
 mod schema;
 mod store;
 
