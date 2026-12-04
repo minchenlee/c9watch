@@ -646,6 +646,72 @@ fn prune_uses_the_given_clock_and_the_retention() {
 }
 
 #[test]
+fn count_prunable_agrees_with_prune() {
+    let now = 1_000 * DAY;
+    for days in [None, Some(1), Some(3), Some(10), Some(30), Some(2000)] {
+        let dir = temp();
+        let path = index_in(dir.path());
+        let mut index = LocalIndex::open(&path).unwrap();
+        index.set_retention_days(days).unwrap();
+        let ages = [0, 1, 3, 5, 10, 11, 40];
+        for (i, age) in ages.iter().enumerate() {
+            let name = format!("s{i}");
+            // Exactly at a cutoff, and rows aged by start or first-indexed time only.
+            let mut input = meta(&name, now - age * DAY);
+            match i % 3 {
+                0 => input.started_ms = None,
+                1 => input.last_activity_ms = None,
+                _ => {
+                    input.last_activity_ms = None;
+                    input.started_ms = None;
+                }
+            }
+            let first_indexed = if i % 3 == 2 { now - age * DAY } else { 1 };
+            index.upsert_session(&input, first_indexed).unwrap();
+            if i % 2 == 0 {
+                index
+                    .mark_source_gone(&id(SessionProvider::ClaudeCode, &name), 2)
+                    .unwrap();
+            }
+        }
+        let gone_before = index.stats().unwrap().gone_sessions;
+        let (count, gone) = index.count_prunable(now, days).unwrap();
+        // Read-only: nothing changed.
+        assert_eq!(index.stats().unwrap().sessions, ages.len() as u64);
+        let removed = index.prune(now).unwrap() as u64;
+        assert_eq!(count, removed, "days {days:?}");
+        assert_eq!(
+            gone,
+            gone_before - index.stats().unwrap().gone_sessions,
+            "days {days:?}"
+        );
+        assert_eq!(index.count_prunable(now, days).unwrap(), (0, 0));
+    }
+}
+
+#[test]
+fn count_prunable_on_a_read_only_handle_and_an_empty_file() {
+    let dir = temp();
+    let path = index_in(dir.path());
+    let now = 1_000 * DAY;
+    {
+        let mut index = LocalIndex::open(&path).unwrap();
+        assert_eq!(index.count_prunable(now, Some(1)).unwrap(), (0, 0));
+        index
+            .upsert_session(&meta("old", now - 50 * DAY), 1)
+            .unwrap();
+        index
+            .mark_source_gone(&id(SessionProvider::ClaudeCode, "old"), 2)
+            .unwrap();
+        index.upsert_session(&meta("new", now), 1).unwrap();
+    }
+    let reader = LocalIndex::open_read_only(&path).unwrap();
+    assert_eq!(reader.count_prunable(now, Some(30)).unwrap(), (1, 1));
+    assert_eq!(reader.count_prunable(now, Some(90)).unwrap(), (0, 0));
+    assert_eq!(reader.count_prunable(now, None).unwrap(), (0, 0));
+}
+
+#[test]
 fn default_retention_applies_only_while_the_key_is_absent() {
     let dir = temp();
     let path = index_in(dir.path());

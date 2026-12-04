@@ -421,6 +421,26 @@ impl LocalIndex {
         Ok(removed)
     }
 
+    /// How many sessions, and how many of them gone, [`LocalIndex::prune`]
+    /// would remove at `now_ms` if the retention were `days` (`None` =
+    /// forever). Read-only: for a preview before a change. Same age rule as
+    /// `prune`.
+    pub fn count_prunable(&self, now_ms: i64, days: Option<u32>) -> Result<(u64, u64), IndexError> {
+        let Some(cutoff) = cutoff(days, now_ms) else {
+            return Ok((0, 0));
+        };
+        if !self.has_tables() {
+            return Ok((0, 0));
+        }
+        let (sessions, gone) = self.conn.query_row(
+            "SELECT COUNT(*), COUNT(source_gone_ms) FROM sessions \
+             WHERE COALESCE(last_activity_ms, started_ms, first_indexed_ms) < ?1",
+            params![cutoff],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+        )?;
+        Ok((from_sql_int(sessions), from_sql_int(gone)))
+    }
+
     /// Delete every session and cost row; keep `meta` (retention and the
     /// other settings). Then give the space back (checkpoint, `VACUUM`).
     /// Returns the number of sessions removed.
