@@ -416,7 +416,12 @@ export interface ActivitySummary {
   waits: number;
   /** Sum of the `wait` durations. */
   waitMs: number;
-  /** Set while the session waits for the user: when the wait began. */
+  /**
+   * Set when the record ends with the agent waiting for the user: the time of
+   * the last turn end, or of a question with no answer, with no prompt and no
+   * agent action after it. Describes the record only: it does not say whether
+   * the session is still running (a session closed while waiting keeps it).
+   */
   waitingSince?: string;
   /** Sum of the turn durations. */
   activeMs: number;
@@ -424,14 +429,33 @@ export interface ActivitySummary {
   cost?: ActivityCost;
 }
 
-/** Token usage and its estimated cost, for one turn or for the session. */
+/**
+ * Token usage and its estimated cost, for one turn or for the session.
+ *
+ * The token fields mean what the provider records, which differs: see the
+ * table on `ActivityCost` in `src-tauri/core/src/session/activity.rs`.
+ * Claude Code: `inputTokens` excludes cache reads and writes, and
+ * `totalTokens` is input + output only. Codex: `cachedInputTokens` is part of
+ * `inputTokens`, `reasoningOutputTokens` part of `outputTokens`, and
+ * `cacheWriteTokens` is always 0.
+ */
 export interface ActivityCost {
-  /** USD. `null` when the model has no price; the tokens are still reported. */
+  /**
+   * USD. `null` when a model has no price; the tokens are still reported.
+   * (The `cost` command prints `0` with `costAvailable: false` instead.)
+   */
   cost: number | null;
   costAvailable: boolean;
+  /** The model with the most tokens (the first one seen on a tie). */
   model?: string;
   inputTokens: number;
   cachedInputTokens: number;
+  /**
+   * Claude Code cache writes. Always 0 for Codex. The CLI always prints it;
+   * optional here only until the demo data in `src/lib/data/demo/data.ts`
+   * sets it.
+   */
+  cacheWriteTokens?: number;
   outputTokens: number;
   reasoningOutputTokens: number;
   totalTokens: number;
@@ -440,6 +464,14 @@ export interface ActivityCost {
 export type ActivityStatus = 'ok' | 'error' | 'pending';
 export type ActivityFileOp = 'add' | 'edit' | 'write' | 'delete' | 'move';
 export type ActivityWaitReason = 'input' | 'question';
+/**
+ * What a `command` event comes from, when it is not a tool call record:
+ * `execution`, a Codex record of a command that ran (`timestamp` is when it
+ * finished); `scriptCallSite`, a `tools.exec_command(...)` call found in a
+ * Codex code-mode script of a rollout without execution records (not a record
+ * of a run: no status or duration, `timestamp` and `callId` are the script's).
+ */
+export type ActivityCommandRecord = 'execution' | 'scriptCallSite';
 
 interface ActivityEventBase {
   seq: number;
@@ -469,17 +501,23 @@ export interface ActivityFileEditEvent extends ActivityEventBase {
 export interface ActivityCommandEvent extends ActivityEventBase {
   kind: 'command';
   tool: string;
-  /** One line, at most 200 characters. Left out by `--compact`. */
+  /**
+   * One line, at most 200 characters. Left out when the records hold no
+   * command text, and by `--compact`.
+   */
   command?: string;
   /** `command` was cut. Left out when false. */
   truncated?: boolean;
   /** Only when the records hold the command's result. */
   durationMs?: number;
   status?: ActivityStatus;
+  /** Left out for a tool call record (the usual case). */
+  recordedAs?: ActivityCommandRecord;
 }
 
 export interface ActivitySubagentEvent extends ActivityEventBase {
   kind: 'subagent';
+  /** One line, at most 200 characters. Metadata: kept by `--compact`. */
   agentType?: string;
   /** Left out by `--compact`. */
   description?: string;
@@ -503,6 +541,11 @@ export interface ActivityTurnEndEvent extends ActivityEventBase {
   durationMs?: number;
   /** Cost of this turn. */
   cost?: ActivityCost;
+  /**
+   * The user stopped the turn (Claude Code: the "[Request interrupted by
+   * user" line; Codex: `turn_aborted`). Left out when false.
+   */
+  aborted?: boolean;
 }
 
 export type ActivityEvent =
