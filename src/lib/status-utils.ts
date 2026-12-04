@@ -115,8 +115,11 @@ export function statusBucket(status: SessionStatus): StatusBucket | null {
 }
 
 /** Per-bucket counts in the shape StatusBar and the popover read. An
- * uncertain session counts as `unknown`, never as working. */
-export function countStatusBuckets(sessions: ReadonlyArray<{ status: SessionStatus; statusCertainty?: string }>): {
+ * uncertain session counts as `unknown`, never as working. A row whose
+ * NeedsAttention is only its subagent's (`attentionFrom`) counts as working:
+ * the prompt is counted once, on the subagent's own row, and the parent's
+ * work goes on in that subagent. */
+export function countStatusBuckets(sessions: ReadonlyArray<{ status: SessionStatus; statusCertainty?: string; attentionFrom?: string | null }>): {
 	working: number;
 	permission: number;
 	input: number;
@@ -132,7 +135,8 @@ export function countStatusBuckets(sessions: ReadonlyArray<{ status: SessionStat
 				counts.working++;
 				break;
 			case 'attention':
-				counts.permission++;
+				if (session.attentionFrom != null) counts.working++;
+				else counts.permission++;
 				break;
 			case 'idle':
 				counts.input++;

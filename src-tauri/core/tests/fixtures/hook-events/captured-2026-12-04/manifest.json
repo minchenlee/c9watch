@@ -217,7 +217,7 @@
           "reason": "Settled by the notes: the first request was denied with Esc about 10 s after the prompt (near 18 s; line 15 is at 34819 ms), so no approval prompt showed. No event marks a denial inside a subagent, so c9watch shows NeedsAttention until the subagent's next PreModelRequest (line 24, 40678 ms), roughly 13-23 s late. A known limit."
         }
       ],
-      "designChoice": "The parent row's NeedsAttention at lines 14 and 30-46 follows c9watch's design, not the notes: the notes say where the prompt showed (in the parent's TUI) but not what a dashboard row should show. c9watch shows a subagent's wait on its parent's row as well as on the subagent's own (the app nests the subagent inside the parent's card), and notifies for it once, on the parent (docs/roadmap-2026-12-decisions.md, ## M10)."
+      "designChoice": "The parent row's NeedsAttention at lines 14 and 30-46 follows c9watch's design, not the notes: the notes say where the prompt showed (in the parent's TUI) but not what a dashboard row should show. c9watch shows a subagent's wait on its parent's row as well as on the subagent's own (the app nests the subagent inside the parent's card), marked attentionFrom \"subagent\" there; it notifies, alerts and counts once, on the subagent's own row, the wait's owner (docs/roadmap-2026-12-decisions.md, ## M10)."
     }
   ]
 }

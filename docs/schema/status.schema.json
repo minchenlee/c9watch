@@ -74,6 +74,10 @@
               "null"
             ],
             "description": "Tool that waits for approval, or null (a question)."
+          },
+          "attentionFrom": {
+            "type": "string",
+            "description": "subagent: the session is listed only because one of its subagents waits; that subagent is listed too. Left out otherwise. Known values: subagent."
           }
         }
       }
@@ -82,6 +86,11 @@
       "type": "integer",
       "minimum": 1,
       "description": "Sessions whose status c9watch cannot tell (`statusCertainty: uncertain` in `list`). They stay counted under `Connecting` in `byStatus` and in `total`. Left out when 0."
+    },
+    "attentionInherited": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Sessions that show NeedsAttention only because one of their subagents waits (`attentionFrom` in `list`). They stay counted under `NeedsAttention` in `byStatus` and listed in `needsPermission`, as is the subagent, so the prompts waiting are `byStatus.NeedsAttention` minus this. Left out when 0."
     }
   },
   "$defs": {

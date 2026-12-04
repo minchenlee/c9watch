@@ -675,13 +675,17 @@ fn status_json(filtered: &[&session::Session]) -> serde_json::Value {
         .iter()
         .filter(|s| s.status == session::SessionStatus::NeedsAttention)
         .map(|s| {
-            serde_json::json!({
+            let mut item = serde_json::json!({
                 "id": s.id,
                 "sessionKey": s.session_key,
                 "provider": s.provider,
                 "sessionName": s.session_name,
                 "pendingToolName": s.pending_tool_name,
-            })
+            });
+            if let Some(from) = &s.attention_from {
+                item["attentionFrom"] = from.as_str().into();
+            }
+            item
         })
         .collect();
 
@@ -697,6 +701,16 @@ fn status_json(filtered: &[&session::Session]) -> serde_json::Value {
     let uncertain = filtered.iter().filter(|s| s.is_uncertain()).count();
     if uncertain > 0 {
         output["uncertain"] = uncertain.into();
+    }
+    // Sessions that show NeedsAttention only for a subagent's wait
+    // (`attentionFrom`): that subagent is counted too, so the prompts
+    // waiting are `byStatus.NeedsAttention` minus this. Omitted when 0.
+    let inherited = filtered
+        .iter()
+        .filter(|s| crate::session::transitions::attention_inherited(s))
+        .count();
+    if inherited > 0 {
+        output["attentionInherited"] = inherited.into();
     }
     output
 }
@@ -1215,6 +1229,25 @@ mod dispatch_tests {
         assert_eq!(mixed["byStatus"]["Working"], 1);
         assert_eq!(mixed["byStatus"]["Connecting"], 1);
         assert_eq!(mixed["total"], 2);
+    }
+
+    /// A parent showing its subagent's wait stays under `NeedsAttention`
+    /// and in `needsPermission` (as `list` prints it), marked
+    /// `attentionFrom`; `attentionInherited` counts such rows, omitted when 0.
+    #[test]
+    fn status_marks_a_wait_shown_for_a_subagent() {
+        use crate::session::{Session, SessionStatus};
+        let child = Session::fixture("c", SessionStatus::NeedsAttention);
+        let mut parent = Session::fixture("p", SessionStatus::NeedsAttention);
+        let plain = super::status_json(&[&child, &parent]);
+        assert!(plain.get("attentionInherited").is_none());
+        assert!(plain["needsPermission"][1].get("attentionFrom").is_none());
+        parent.attention_from = Some("subagent".into());
+        let json = super::status_json(&[&child, &parent]);
+        assert_eq!(json["byStatus"]["NeedsAttention"], 2);
+        assert_eq!(json["attentionInherited"], 1);
+        assert_eq!(json["needsPermission"][1]["attentionFrom"], "subagent");
+        assert!(json["needsPermission"][0].get("attentionFrom").is_none());
     }
 
     use clap::CommandFactory;

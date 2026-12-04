@@ -54,6 +54,9 @@ pub(crate) struct WidgetSession<'a> {
     /// c9watch cannot tell the status (roadmap M2): shown as "Unknown" and
     /// counted in no bucket.
     pub uncertain: bool,
+    /// NeedsAttention only from a subagent's wait (`attentionFrom`): counted
+    /// as working, the prompt is counted on the subagent's own row.
+    pub attention_inherited: bool,
     pub waiting_for: Option<&'a WaitingFor>,
     pub pending_tool_name: Option<&'a str>,
     pub project_path: &'a str,
@@ -68,6 +71,7 @@ impl<'a> WidgetSession<'a> {
             title: display_title(session),
             status: &session.status,
             uncertain: session.is_uncertain(),
+            attention_inherited: crate::session::transitions::attention_inherited(session),
             waiting_for: session.waiting_for.as_ref(),
             pending_tool_name: session.pending_tool_name.as_deref(),
             project_path: &session.project_path,
@@ -191,6 +195,7 @@ pub(crate) fn build_snapshot(sessions: &[WidgetSession<'_>]) -> WidgetSnapshot {
         }
         match session.status {
             SessionStatus::Working | SessionStatus::Connecting => working += 1,
+            SessionStatus::NeedsAttention if session.attention_inherited => working += 1,
             SessionStatus::NeedsAttention => approval += 1,
             SessionStatus::WaitingForInput => waiting += 1,
         }
@@ -291,6 +296,7 @@ mod tests {
             title: "Fix widget styles",
             status,
             uncertain: false,
+            attention_inherited: false,
             waiting_for: None,
             pending_tool_name: None,
             project_path: "/Users/me/src/c9watch",
@@ -330,6 +336,18 @@ mod tests {
         assert_eq!(snapshot.title, "Deploy");
         assert_eq!(snapshot.status, "Approval: Bash");
         assert_eq!(snapshot.status_kind, StatusKind::Permission);
+        assert_eq!((snapshot.working_count, snapshot.approval_count), (1, 1));
+    }
+
+    /// One subagent prompt, shown on the subagent's row and (inherited) on
+    /// its parent's: one approval, as `countStatusBuckets`.
+    #[test]
+    fn a_subagent_prompt_is_one_approval() {
+        let attention = SessionStatus::NeedsAttention;
+        let mut parent = session(&attention, "2026-11-30T10:00:00Z");
+        parent.attention_inherited = true;
+        let child = session(&attention, "2026-11-30T09:00:00Z");
+        let snapshot = build_snapshot(&[parent, child]);
         assert_eq!((snapshot.working_count, snapshot.approval_count), (1, 1));
     }
 

@@ -374,12 +374,79 @@ fn the_codex_installer_runs_only_on_its_command_and_is_removable() {
     assert_eq!(out.status.code(), Some(2));
 }
 
+/// Whether a manifest line span (`"24"` or `"15-23"`) holds the 1-based
+/// `line`.
+fn covers(lines: &str, line: usize) -> bool {
+    let (a, b) = lines.split_once('-').unwrap_or((lines, lines));
+    (a.parse::<usize>().unwrap()..=b.parse::<usize>().unwrap()).contains(&line)
+}
+
+#[test]
+fn a_manifest_span_is_one_line_or_a_range() {
+    assert!(covers("24", 24) && !covers("24", 23) && !covers("24", 25));
+    assert!(covers("15-23", 15) && covers("15-23", 23) && !covers("15-23", 24));
+}
+
+impl Env {
+    /// A mid-turn Codex rollout for each `(id, parent)` under this HOME, as
+    /// a desktop thread (listed while freshly written, with no process
+    /// check).
+    fn codex_rollouts(&self, threads: &[(&str, Option<&str>)]) {
+        let day = self
+            .root
+            .join("h/.codex/sessions")
+            .join(chrono::Local::now().format("%Y/%m/%d").to_string());
+        std::fs::create_dir_all(&day).unwrap();
+        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        for (id, parent) in threads {
+            let source = match parent {
+                None => serde_json::json!("vscode"),
+                Some(parent) => {
+                    serde_json::json!({"subagent": {"thread_spawn": {"parent_thread_id": parent}}})
+                }
+            };
+            let lines = [
+                serde_json::json!({"timestamp": now, "type": "session_meta", "payload":
+                    {"id": id, "cwd": "/tmp/cli-report-codex", "source": source,
+                     "originator": "codex_vscode"}}),
+                serde_json::json!({"timestamp": now, "type": "event_msg", "payload":
+                    {"type": "user_message", "message": "hello"}}),
+                serde_json::json!({"timestamp": now, "type": "event_msg", "payload":
+                    {"type": "task_started"}}),
+            ];
+            let text: Vec<String> = lines.iter().map(Value::to_string).collect();
+            std::fs::write(
+                day.join(format!("rollout-2026-12-04T10-00-00-{id}.jsonl")),
+                text.join("\n") + "\n",
+            )
+            .unwrap();
+        }
+    }
+
+    /// The listed Codex rows, by lowercase id.
+    fn codex_rows(&self) -> std::collections::HashMap<String, Value> {
+        let out = self.run(&["list", "--compact"]);
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        let list: Value = serde_json::from_slice(&out.stdout).unwrap();
+        list["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|s| s["provider"] == "codex")
+            .map(|s| (s["id"].as_str().unwrap().to_ascii_lowercase(), s.clone()))
+            .collect()
+    }
+}
+
 /// Every captured Codex 0.174.0 hook file (core/tests/fixtures/hook-events/
 /// captured-2026-12-04) through the real `c9watch report --from codex`,
 /// one process per line as Codex runs the hook: each run exits 0 and prints
-/// nothing, and after each line a session has an open wait exactly where
-/// the manifest (from the owner's capture notes) says it waits for
-/// approval. Entries the manifest does not assert are skipped.
+/// nothing; after each line each session has an open wait in its own file
+/// exactly where the manifest (from the owner's capture notes) says it
+/// waits for approval (a subagent's wait is in the subagent's file only),
+/// and the binary's `list` shows each row's status as the manifest says,
+/// with `attentionFrom` on a parent that shows only its subagent's wait.
+/// Entries the manifest does not assert are skipped.
 #[test]
 fn captured_codex_hook_files_run_end_to_end() {
     let set = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -406,45 +473,96 @@ fn captured_codex_hook_files_run_end_to_end() {
         let mismatch = |id: &str, line: usize| {
             case["knownMismatch"].as_array().and_then(|list| {
                 list.iter().find_map(|m| {
-                    let (a, b) = m["lines"].as_str().unwrap().split_once('-').unwrap();
-                    let range = a.parse::<usize>().unwrap()..=b.parse::<usize>().unwrap();
                     (m["session"].as_str().unwrap().eq_ignore_ascii_case(id)
-                        && range.contains(&line))
+                        && covers(m["lines"].as_str().unwrap(), line))
                     .then(|| m["adapterShows"].as_str().unwrap().to_string())
                 })
             })
         };
         let env = Env::new();
+        let root = sessions[0].0.clone();
+        let threads: Vec<(&str, Option<&str>)> = sessions
+            .iter()
+            .enumerate()
+            .map(|(k, (id, _))| (id.as_str(), (k > 0).then_some(root.as_str())))
+            .collect();
+        env.codex_rollouts(&threads);
         let mut asserted = 0;
         for (i, line) in lines.iter().enumerate() {
             silent_success(&env.run_stdin(&["report", "--from", "codex"], line.as_bytes()));
-            // What `report` wrote. A subagent's wait is on its own record
-            // only; the parent's row shows it as well when the records are
-            // read (`report::codex_wait`, tested with a detection pass in
-            // `hook_replay`), so the parent counts its subagents' files.
             let own: Vec<bool> = sessions
                 .iter()
                 .map(|(id, _)| env.open_waits(&format!("codex.{id}.")))
                 .collect();
+            let rows = env.codex_rows();
             for (k, (id, list)) in sessions.iter().enumerate() {
                 let Some(want) = list[i].as_str() else {
                     continue;
                 };
-                let waits = if k == 0 {
-                    own.iter().any(|w| *w)
-                } else {
-                    own[k]
-                };
+                let at = format!("{name} line {}: session {id}", i + 1);
                 let want = mismatch(id, i + 1).unwrap_or_else(|| want.to_string());
+                let row = rows.get(id).unwrap_or_else(|| panic!("{at}: not listed"));
+                // What `report` wrote: the session's own file. The parent's
+                // row shows its subagents' waits too (`attentionFrom`).
+                let inherited = k == 0 && !own[0] && own[1..].iter().any(|w| *w);
                 assert_eq!(
-                    waits,
+                    own[k] || inherited,
                     want == "NeedsAttention",
-                    "{name} line {}: session {id} expected {want}",
-                    i + 1
+                    "{at}: open wait, expected {want}"
+                );
+                if want == "notWaitingForApproval" {
+                    assert_ne!(row["status"], "NeedsAttention", "{at}");
+                } else {
+                    assert_eq!(row["status"], want.as_str(), "{at}");
+                }
+                assert_eq!(
+                    row.get("attentionFrom").and_then(Value::as_str),
+                    inherited.then_some("subagent"),
+                    "{at}: attentionFrom"
                 );
                 asserted += 1;
             }
         }
         assert!(asserted > 0, "{name}");
     }
+}
+
+/// A grandchild's prompt through the binary: the captured subagent's
+/// request (line 14) moved onto a subagent of the subagent. The grandchild
+/// owns the wait; both ancestors show it, marked `attentionFrom`, and
+/// `status` counts them in `attentionInherited`.
+#[test]
+fn a_grandchilds_prompt_shows_on_every_ancestor() {
+    const ROOT: &str = "00000000-0000-7000-8000-000000000027";
+    const CHILD: &str = "00000000-0000-7000-8000-000000000034";
+    const GRAND: &str = "00000000-0000-7000-8000-0000000000aa";
+    let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(
+        "core/tests/fixtures/hook-events/captured-2026-12-04/codex/subagent-denied-then-approved.jsonl",
+    ))
+    .unwrap();
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    let env = Env::new();
+    env.codex_rollouts(&[(ROOT, None), (CHILD, Some(ROOT)), (GRAND, Some(CHILD))]);
+    silent_success(&env.run_stdin(&["report", "--from", "codex"], lines[0].as_bytes()));
+    let ask = lines[13].replace(CHILD, GRAND);
+    silent_success(&env.run_stdin(&["report", "--from", "codex"], ask.as_bytes()));
+    let rows = env.codex_rows();
+    for (id, from) in [
+        (ROOT, Some("subagent")),
+        (CHILD, Some("subagent")),
+        (GRAND, None),
+    ] {
+        let row = &rows[id];
+        assert_eq!(row["status"], "NeedsAttention", "{id}");
+        assert_eq!(
+            row.get("attentionFrom").and_then(Value::as_str),
+            from,
+            "{id}"
+        );
+    }
+    let out = env.run(&["status"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let status: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(status["byStatus"]["NeedsAttention"], 3);
+    assert_eq!(status["attentionInherited"], 2);
 }

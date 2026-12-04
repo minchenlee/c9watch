@@ -86,6 +86,30 @@ fn covers(lines: &str, line: usize) -> bool {
     (a.parse::<usize>().unwrap()..=b.parse::<usize>().unwrap()).contains(&line)
 }
 
+/// Whether a row's status meets the manifest. With a known mismatch
+/// (`adapter_shows`), the row must show exactly that and the expected status
+/// must not hold, so the list fails when it goes stale either way.
+fn check(
+    want: &Expect,
+    shows: &SessionStatus,
+    adapter_shows: Option<&SessionStatus>,
+) -> Result<(), String> {
+    let holds = match want {
+        Expect::Status(status) => shows == status,
+        Expect::NotWaitingForApproval => *shows != SessionStatus::NeedsAttention,
+    };
+    match adapter_shows {
+        Some(known) if shows != known => Err(format!(
+            "listed as a known mismatch showing {known:?}, shows {shows:?}; if c9watch now \
+             shows the expected status, remove the entry"
+        )),
+        Some(_) if holds => Err("a known mismatch that is no mismatch".into()),
+        Some(_) => Ok(()),
+        None if holds => Ok(()),
+        None => Err(format!("expected {want:?}, shows {shows:?}")),
+    }
+}
+
 /// What one manifest entry asserts.
 #[derive(Debug, Clone, PartialEq)]
 enum Expect {
@@ -296,31 +320,8 @@ fn replay(set: &Path, case: &Case) {
                 .known_mismatch
                 .iter()
                 .find(|m| m.session.eq_ignore_ascii_case(session_id) && covers(&m.lines, i + 1));
-            if let Some(mismatch) = mismatch {
-                // A known limit: c9watch must still show what the entry
-                // says, so the list fails when it goes stale either way.
-                assert_eq!(
-                    session.status, mismatch.adapter_shows,
-                    "{at}: listed as a known mismatch; if c9watch now shows the expected \
-                     status, remove the entry"
-                );
-                let holds = match want {
-                    Expect::Status(status) => session.status == *status,
-                    Expect::NotWaitingForApproval => {
-                        session.status != SessionStatus::NeedsAttention
-                    }
-                };
-                assert!(!holds, "{at}: a known mismatch that is no mismatch");
-                asserted += 1;
-                continue;
-            }
-            match want {
-                Expect::Status(status) => assert_eq!(&session.status, status, "{at}: status"),
-                Expect::NotWaitingForApproval => assert_ne!(
-                    session.status,
-                    SessionStatus::NeedsAttention,
-                    "{at}: no approval prompt showed"
-                ),
+            if let Err(e) = check(want, &session.status, mismatch.map(|m| &m.adapter_shows)) {
+                panic!("{at}: {e}");
             }
             asserted += 1;
         }
@@ -464,13 +465,14 @@ fn waits_are_entered_left_and_never_invented() {
 }
 
 /// The captured subagent case through the whole pipeline: each approval
-/// prompt of the subagent (lines 14 and 30) shows on the parent's row and
-/// the subagent's, and gives one notification, one item needing attention
-/// and one `waiting` alert, all on the parent.
+/// prompt of the subagent (lines 14 and 30) shows on the subagent's row and
+/// (inherited, `attentionFrom: subagent`) on the parent's, and gives one
+/// notification, one item needing attention and one `waiting` alert, all
+/// on the subagent's row, the wait's owner.
 #[test]
 fn a_captured_subagent_prompt_notifies_counts_and_alerts_once() {
     use super::alerts::{run_alert_poll, AlertRules, AlertState};
-    use super::transitions::{attention_shown_by_parent, notification_transitions};
+    use super::transitions::{attention_inherited, notification_transitions};
     let parent = "00000000-0000-7000-8000-000000000027";
     let child = "00000000-0000-7000-8000-000000000034";
     let set = sets_root().join("captured-2026-12-04");
@@ -508,7 +510,7 @@ fn a_captured_subagent_prompt_notifies_counts_and_alerts_once() {
         let needing: Vec<&str> = sessions
             .iter()
             .filter(|s| s.status == SessionStatus::NeedsAttention)
-            .filter(|s| !attention_shown_by_parent(s, &sessions))
+            .filter(|s| !attention_inherited(s))
             .map(|s| s.id.as_str())
             .collect();
         let both = sessions
@@ -517,7 +519,7 @@ fn a_captured_subagent_prompt_notifies_counts_and_alerts_once() {
             .count();
         if both > 0 {
             assert_eq!(both, 2, "line {}: both rows show the wait", i + 1);
-            assert_eq!(needing, [parent], "line {}: counted once", i + 1);
+            assert_eq!(needing, [child], "line {}: counted once", i + 1);
         }
         // The `waiting` alert, a minute later, for each prompt.
         run_alert_poll(&mut alerts, &rules, &sessions, None, now, |_, _| {});
@@ -530,10 +532,140 @@ fn a_captured_subagent_prompt_notifies_counts_and_alerts_once() {
             |s, _| alerted.push((i + 1, s.id.clone())),
         );
     }
-    assert_eq!(
-        notified,
-        [(14, parent.to_string()), (30, parent.to_string())]
-    );
+    assert_eq!(notified, [(14, child.to_string()), (30, child.to_string())]);
     assert!(!alerted.is_empty());
-    assert!(alerted.iter().all(|(_, id)| id == parent), "{alerted:?}");
+    assert!(alerted.iter().all(|(_, id)| id == child), "{alerted:?}");
+}
+
+/// One notification, one count and one `waiting` alert per real prompt,
+/// on the row that owns it, whatever else waits: the parent asks for its
+/// own approval, then one subagent asks, then a second subagent asks while
+/// the first waits; and a subagent whose parent is not listed (filtered
+/// out, or hidden) asks. Recombined from captured lines (the main thread's
+/// PermissionRequest of approval-approved.jsonl moved onto the parent, the
+/// subagent's line 14 for each subagent).
+#[test]
+fn every_prompt_notifies_counts_and_alerts_once_on_its_owner() {
+    use super::alerts::{run_alert_poll, AlertRules, AlertState};
+    use super::transitions::{attention_inherited, notification_transitions};
+    let parent = "00000000-0000-7000-8000-000000000027";
+    let child = "00000000-0000-7000-8000-000000000034";
+    let second = "00000000-0000-7000-8000-0000000000bb";
+    let set = sets_root().join("captured-2026-12-04/codex");
+    let line = |file: &str, n: usize| -> String {
+        std::fs::read_to_string(set.join(file))
+            .unwrap()
+            .lines()
+            .nth(n - 1)
+            .unwrap()
+            .to_string()
+    };
+    let main_ask = {
+        let mut v: serde_json::Value =
+            serde_json::from_str(&line("approval-approved.jsonl", 6)).unwrap();
+        let p: serde_json::Value =
+            serde_json::from_str(&line("subagent-denied-then-approved.jsonl", 1)).unwrap();
+        v["session_id"] = p["session_id"].clone();
+        v["transcript_path"] = p["transcript_path"].clone();
+        v.to_string()
+    };
+    let child_ask = line("subagent-denied-then-approved.jsonl", 14);
+    let second_ask = child_ask.replace(child, second);
+    let rules = AlertRules {
+        waiting: true,
+        waiting_minutes: 1,
+        ..AlertRules::default()
+    };
+
+    let run = |ids: &[&str], drop_parent: bool, events: &[&str]| {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("reports");
+        let ids: Vec<String> = ids.iter().map(|s| s.to_string()).collect();
+        let mut detected = codex_detected(tmp.path(), &ids);
+        if drop_parent {
+            detected.retain(|d| d.identity().is_some_and(|i| i.session_id != parent));
+        }
+        let mut prev = std::collections::HashMap::new();
+        let mut alerts = AlertState::default();
+        let (mut notified, mut alerted, mut counts) = (Vec::new(), Vec::new(), Vec::new());
+        let start = chrono::Utc::now().timestamp_millis();
+        let poll = |now: i64| {
+            enrich_detected_sessions_with_reports(
+                detected.clone(),
+                DetectionDiagnostics::default(),
+                &ReportSnapshot::load(&dir, now),
+            )
+            .unwrap()
+            .0
+        };
+        let sessions = poll(start);
+        notification_transitions(&mut prev, true, &sessions);
+        run_alert_poll(&mut alerts, &rules, &sessions, None, start, |_, _| {});
+        for (i, event) in events.iter().enumerate() {
+            let now = start + (i as i64 + 1) * 1000;
+            report::ingest(Harness::Codex, event.as_bytes(), &dir, now).unwrap();
+            let sessions = poll(now);
+            for s in notification_transitions(&mut prev, false, &sessions) {
+                notified.push(s.id.clone());
+            }
+            counts.push(
+                sessions
+                    .iter()
+                    .filter(|s| {
+                        s.status == SessionStatus::NeedsAttention && !attention_inherited(s)
+                    })
+                    .count(),
+            );
+            run_alert_poll(&mut alerts, &rules, &sessions, None, now, |_, _| {});
+        }
+        // A minute after the last prompt: one alert per open wait.
+        let later = start + (events.len() as i64 + 1) * 1000 + 61_000;
+        run_alert_poll(&mut alerts, &rules, &poll(later), None, later, |s, _| {
+            alerted.push(s.id.clone())
+        });
+        alerted.sort();
+        (notified, counts, alerted)
+    };
+
+    // Parent waits for its own prompt, then two subagents ask in turn.
+    let (notified, counts, alerted) = run(
+        &[parent, child, second],
+        false,
+        &[&main_ask, &child_ask, &second_ask],
+    );
+    assert_eq!(notified, [parent, child, second]);
+    assert_eq!(counts, [1, 2, 3]);
+    let mut want = vec![parent.to_string(), child.to_string(), second.to_string()];
+    want.sort();
+    assert_eq!(alerted, want);
+
+    // The parent is not listed: the subagent's own row still notifies.
+    let (notified, counts, alerted) = run(&[parent, child], true, &[&child_ask]);
+    assert_eq!(notified, [child]);
+    assert_eq!(counts, [1]);
+    assert_eq!(alerted, [child]);
+}
+
+/// The manifest check, each way it can pass or fail.
+#[test]
+fn the_manifest_check_fails_on_a_stale_or_false_entry() {
+    use SessionStatus::{NeedsAttention as Na, Working};
+    let na = Expect::Status(Na);
+    let not_approval = Expect::NotWaitingForApproval;
+    assert!(check(&na, &Na, None).is_ok());
+    assert!(check(&na, &Working, None).is_err());
+    assert!(check(&not_approval, &Working, None).is_ok());
+    assert!(check(&not_approval, &Na, None).is_err());
+    // Known mismatch: shows what is listed, and the expected status fails.
+    assert!(check(&not_approval, &Na, Some(&Na)).is_ok());
+    assert!(check(&na, &Working, Some(&Working)).is_ok());
+    // Stale: now shows something else, or the expected status holds.
+    assert!(check(&not_approval, &Working, Some(&Na)).is_err());
+    assert!(check(&na, &Na, Some(&Na)).is_err());
+}
+
+#[test]
+fn line_ranges_take_one_line_or_a_span() {
+    assert!(covers("24", 24) && !covers("24", 23) && !covers("24", 25));
+    assert!(covers("15-23", 15) && covers("15-23", 23) && !covers("15-23", 24));
 }

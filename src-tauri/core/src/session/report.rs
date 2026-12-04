@@ -889,6 +889,14 @@ impl ReportSnapshot {
         })
     }
 
+    /// Whether any Codex report was read: with none (no hook installed),
+    /// [`codex_wait`] costs nothing.
+    fn has_codex(&self) -> bool {
+        self.records
+            .iter()
+            .any(|r| r.source == Harness::Codex.source())
+    }
+
     /// The fresh Codex record of `session_id` (lower case), ended or not.
     fn codex_record(&self, session_id: &str) -> Option<&ReportRecord> {
         self.records.iter().find(|r| {
@@ -1028,6 +1036,7 @@ fn reported_session(record: &ReportRecord, status: SessionStatus) -> Session {
         can_stop: false,
         can_rename: false,
         reported_source: Some(record.source.clone()),
+        attention_from: None,
         // The hook states the status itself: never uncertain.
         status_certainty: None,
         status_certainty_reason: None,
@@ -1102,68 +1111,174 @@ pub struct CodexThread {
     pub turn_ended_at_ms: Option<i64>,
 }
 
+/// How far up a chain of `parent_thread_id` is followed.
+const MAX_THREAD_DEPTH: usize = 32;
+
+/// The Codex threads of one detection pass, with each thread's ancestors and
+/// descendants worked out once (ids lower case).
+#[derive(Debug, Clone, Default)]
+pub struct CodexThreads {
+    threads: HashMap<String, CodexThread>,
+    ancestors: HashMap<String, Vec<String>>,
+    descendants: HashMap<String, Vec<String>>,
+}
+
+impl CodexThreads {
+    pub fn new(threads: HashMap<String, CodexThread>) -> Self {
+        let mut ancestors: HashMap<String, Vec<String>> = HashMap::new();
+        let mut descendants: HashMap<String, Vec<String>> = HashMap::new();
+        for id in threads.keys() {
+            let mut chain: Vec<String> = Vec::new();
+            let mut cursor = id;
+            // A cycle or a chain past the cap stops the walk.
+            while let Some(parent) = threads.get(cursor).and_then(|t| t.parent.as_ref()) {
+                if parent == id || chain.contains(parent) || chain.len() >= MAX_THREAD_DEPTH {
+                    break;
+                }
+                chain.push(parent.clone());
+                cursor = parent;
+            }
+            for ancestor in &chain {
+                descendants
+                    .entry(ancestor.clone())
+                    .or_default()
+                    .push(id.clone());
+            }
+            ancestors.insert(id.clone(), chain);
+        }
+        for list in descendants.values_mut() {
+            list.sort();
+        }
+        CodexThreads {
+            threads,
+            ancestors,
+            descendants,
+        }
+    }
+
+    fn turn_ended(&self, id: &str) -> Option<i64> {
+        self.threads.get(id).and_then(|t| t.turn_ended_at_ms)
+    }
+}
+
+/// A subagent's wait still shows when it began up to this long before its
+/// parent's prompt, interrupt, start or end (`subagent_waits_cleared_ms`):
+/// each hook runs as its own process, so two events of different threads
+/// can be stamped slightly out of order. A tie never hides a wait.
+pub const CLEAR_SKEW_MS: i64 = 250;
+
+/// The wait a Codex row shows, and whose it is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CodexWait<'a> {
+    pub wait: &'a ReportWait,
+    /// The wait is a subagent's (at any depth), not the row's own: the row
+    /// shows it but does not notify, alert or count for it.
+    pub inherited: bool,
+}
+
+/// What [`codex_wait`] found for one row.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct CodexWaits<'a> {
+    /// The wait the row shows: its own if it has one, else the oldest of
+    /// its subagents'.
+    pub shown: Option<CodexWait<'a>>,
+    /// An own wait is still open in the record but past
+    /// [`SUBAGENT_WAIT_MAX_MS`]: the row then shows what c9watch shows with
+    /// no hook, not a hook-based `Working`.
+    pub own_capped: bool,
+}
+
 /// The open wait the Codex thread `id` shows: its own, or one of its
 /// subagents' at any depth (the app shows a subagent inside its parent's
 /// card, and Codex shows a subagent's prompt in the parent's TUI). Every
 /// row reads the same records, so a parent and its subagent never disagree.
 ///
-/// A thread's wait counts while:
-/// - the thread is listed in `threads` (a subagent no longer listed shows
-///   nothing, on its own row or its parent's);
-/// - its own turn has not ended after the wait began (a parent's turn end
-///   does not end a subagent's wait: captured, Codex can end the parent's
-///   turn while a subagent waits);
-/// - no ancestor started, got a prompt, was interrupted or ended since it
-///   began (`subagent_waits_cleared_ms`; not captured, see decisions M10);
-/// - for a subagent's wait, it began less than [`SUBAGENT_WAIT_MAX_MS`] ago.
+/// A wait counts while:
+/// - the thread whose record holds it is listed in `threads` (a subagent no
+///   longer listed shows nothing, on its own row or its parent's);
+/// - the turn it belongs to has not ended after it began (a parent's turn
+///   end does not end a subagent's wait: captured, Codex can end the
+///   parent's turn while a subagent waits);
+/// - no ancestor of that thread started, got a prompt, was interrupted or
+///   ended since it began, give or take [`CLEAR_SKEW_MS`]
+///   (`subagent_waits_cleared_ms`; not captured, see decisions M10);
+/// - for a subagent's wait, it began at most [`SUBAGENT_WAIT_MAX_MS`] ago.
+///
+/// A wait in the row's own record is the row's own, also one with another
+/// agent's id (a subagent payload with no rollout path is keyed to its
+/// `session_id`, the parent's).
 pub fn codex_wait<'a>(
     reports: &'a ReportSnapshot,
-    threads: &HashMap<String, CodexThread>,
+    threads: &CodexThreads,
     id: &str,
-) -> Option<&'a ReportWait> {
+) -> CodexWaits<'a> {
+    if !reports.has_codex() {
+        return CodexWaits::default();
+    }
     let id = id.to_ascii_lowercase();
-    let ancestors = |thread: &str| -> Vec<String> {
-        let mut out: Vec<String> = Vec::new();
-        let mut cursor = thread.to_string();
-        while let Some(parent) = threads.get(&cursor).and_then(|t| t.parent.clone()) {
-            if parent == thread || out.contains(&parent) || out.len() >= 32 {
-                break;
+    if !threads.threads.contains_key(&id) {
+        return CodexWaits::default();
+    }
+    let own_capped = std::cell::Cell::new(false);
+    let waits_of = |thread: &str, own: bool| -> Option<&'a ReportWait> {
+        let record = reports.for_session(SessionProvider::Codex, thread)?;
+        let cleared = threads
+            .ancestors
+            .get(thread)
+            .into_iter()
+            .flatten()
+            .filter_map(|a| reports.codex_record(a)?.subagent_waits_cleared_ms)
+            .max();
+        let mut best: Option<&'a ReportWait> = None;
+        for wait in record.open_waits() {
+            let turn_ended = match wait.agent_id.as_deref() {
+                Some(agent) if !agent.eq_ignore_ascii_case(thread) => {
+                    threads.turn_ended(&agent.to_ascii_lowercase())
+                }
+                _ => threads.turn_ended(thread),
+            };
+            if !wait_outlives_turn_end(wait, turn_ended)
+                || cleared.is_some_and(|cleared| wait.since_ms + CLEAR_SKEW_MS < cleared)
+            {
+                continue;
             }
-            out.push(parent.clone());
-            cursor = parent;
+            if wait.agent_id.is_some()
+                && reports.now_ms.saturating_sub(wait.since_ms) > SUBAGENT_WAIT_MAX_MS
+            {
+                if own {
+                    own_capped.set(true);
+                }
+                continue;
+            }
+            if best.is_none_or(|b| wait.since_ms < b.since_ms) {
+                best = Some(wait);
+            }
         }
-        out
+        best
     };
-    let mut candidates: Vec<&String> = threads
-        .keys()
-        .filter(|thread| **thread == id || ancestors(thread).contains(&id))
-        .collect();
-    candidates.sort();
-    candidates
+    if let Some(wait) = waits_of(&id, true) {
+        return CodexWaits {
+            shown: Some(CodexWait {
+                wait,
+                inherited: false,
+            }),
+            own_capped: own_capped.get(),
+        };
+    }
+    let inherited = threads
+        .descendants
+        .get(&id)
         .into_iter()
-        .filter_map(|thread| {
-            let record = reports.for_session(SessionProvider::Codex, thread)?;
-            let turn_ended = threads.get(thread).and_then(|t| t.turn_ended_at_ms);
-            let cleared = ancestors(thread)
-                .iter()
-                .filter_map(|a| reports.codex_record(a)?.subagent_waits_cleared_ms)
-                .max();
-            Some(record.open_waits().iter().filter(move |wait| {
-                // A record holds its own thread's waits only: none for the
-                // main thread, the subagent's id for a subagent.
-                let own = wait
-                    .agent_id
-                    .as_deref()
-                    .is_none_or(|agent| agent.eq_ignore_ascii_case(thread));
-                let fresh = wait.agent_id.is_none()
-                    || reports.now_ms.saturating_sub(wait.since_ms) <= SUBAGENT_WAIT_MAX_MS;
-                own && fresh
-                    && wait_outlives_turn_end(wait, turn_ended)
-                    && cleared.is_none_or(|cleared| cleared < wait.since_ms)
-            }))
-        })
         .flatten()
-        .min_by_key(|wait| wait.since_ms)
+        .filter_map(|thread| waits_of(thread, false))
+        .min_by_key(|wait| wait.since_ms);
+    CodexWaits {
+        shown: inherited.map(|wait| CodexWait {
+            wait,
+            inherited: true,
+        }),
+        own_capped: own_capped.get(),
+    }
 }
 
 /// Milliseconds of an RFC 3339 time.

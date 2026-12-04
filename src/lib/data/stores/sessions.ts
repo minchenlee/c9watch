@@ -9,7 +9,7 @@ import { SessionStatus } from '../../types';
 import { isDemoMode } from '../../demo/mode';
 import { wsClient, useWebSocket, getStoredConnection, isTauri } from '../../ws';
 import {
-	attentionShownByParent,
+	attentionInherited,
 	providerOf,
 	resolveCodexHierarchy,
 	sessionReturnKind,
@@ -107,7 +107,7 @@ export const attentionCount = derived(sessions, ($sessions) => {
 	return $sessions.filter(
 		(s) =>
 			(s.status === SessionStatus.NeedsAttention || s.status === SessionStatus.WaitingForInput) &&
-			!attentionShownByParent(s, $sessions)
+			!attentionInherited(s)
 	).length;
 });
 
@@ -167,9 +167,9 @@ export const attentionInbox = derived(sessions, ($sessions) => {
 			return true;
 		})
 		.filter((session) => session.status === SessionStatus.NeedsAttention)
-		// One item per prompt: a subagent's wait shown on its parent's row
-		// is the parent's item.
-		.filter((session) => !attentionShownByParent(session, $sessions))
+		// One item per prompt, the row that owns the wait: a parent that
+		// shows its subagent's wait (`attentionFrom`) is not an item.
+		.filter((session) => !attentionInherited(session))
 		.map((session): AttentionItem => {
 			const pendingTool = session.pendingToolName?.toLowerCase() ?? '';
 			const reason: AttentionReason = pendingTool.includes('question')

@@ -40,6 +40,16 @@ test('bucket counts on a mixed list keep the StatusBar shape', () => {
   assert.deepEqual(utils.countStatusBuckets([]), { working: 0, permission: 0, input: 0, unknown: 0 });
 });
 
+// A parent that shows its subagent's wait (`attentionFrom`) is not a second
+// prompt: the subagent's own row is the one in the permission count.
+test('an inherited wait is counted once, on the row that owns it', () => {
+  const parent = { status: SessionStatus.NeedsAttention, attentionFrom: 'subagent' };
+  const child = { status: SessionStatus.NeedsAttention };
+  assert.deepEqual(utils.countStatusBuckets([parent, child]), { working: 1, permission: 1, input: 0, unknown: 0 });
+  assert.deepEqual(utils.countStatusBuckets([{ status: SessionStatus.NeedsAttention, attentionFrom: null }]),
+    { working: 0, permission: 1, input: 0, unknown: 0 });
+});
+
 // Roadmap M2: an uncertain session is in its own Unknown group, never Working.
 test('an uncertain session is counted and grouped as unknown, not working', () => {
   const uncertain = { status: SessionStatus.Connecting, statusCertainty: 'uncertain' };

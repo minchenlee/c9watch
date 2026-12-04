@@ -129,6 +129,13 @@ pub struct Session {
     /// without an adapter (`provider: reported`). Absent otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reported_source: Option<String>,
+    /// `"subagent"` when the row shows `NeedsAttention` only because one of
+    /// its subagents waits for approval (a Codex wait reported by the hook,
+    /// shown on the parent's row too). The subagent's own row is the one
+    /// that notifies, alerts and is counted; this row is not. Absent
+    /// otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attention_from: Option<String>,
     /// The last turn ended with an error marker in the record (Claude Code:
     /// an API error message; Pi: `stopReason: "error"`). Read by the alert
     /// rules only; not in the JSON.
@@ -457,9 +464,10 @@ pub fn enrich_detected_sessions_with_reports(
     let now_ms = Utc::now().timestamp_millis();
     // The listed Codex threads, their parents and when their turn ended: a
     // thread shows its own reported wait and its subagents'
-    // (`report::codex_wait`).
+    // (`report::codex_wait`). Not built when no report was read.
     let codex_threads: HashMap<String, crate::session::report::CodexThread> = detected_sessions
         .iter()
+        .filter(|_| !reports.is_empty())
         .filter_map(|d| {
             let summary = d.codex_summary.as_ref()?;
             let id = d.identity()?.session_id.to_ascii_lowercase();
@@ -478,6 +486,7 @@ pub fn enrich_detected_sessions_with_reports(
             ))
         })
         .collect();
+    let codex_threads = crate::session::report::CodexThreads::new(codex_threads);
 
     for mut detected in detected_sessions {
         // Get session ID - if not found, skip this session
@@ -487,12 +496,13 @@ pub fn enrich_detected_sessions_with_reports(
         let session_id = identity.session_id.as_str();
 
         if let Some(summary) = detected.codex_summary.as_ref() {
-            let (status, pending_tool_name) = codex_status_reported(
+            let reported = codex_status_reported(
                 summary,
                 now_ms,
                 reports.for_session(SessionProvider::Codex, session_id),
                 crate::session::report::codex_wait(reports, &codex_threads, session_id),
             );
+            let (status, pending_tool_name) = (reported.status, reported.pending_tool_name);
             sessions.push(Session {
                 session_name: default_session_name(&detected, &custom_names, session_id),
                 custom_title: claude_custom_title(detected.provider, &custom_titles, session_id),
@@ -526,6 +536,10 @@ pub fn enrich_detected_sessions_with_reports(
                         .map(|m| (&m.message_type, m.content.as_str())),
                 ),
                 pending_tool_name,
+                attention_from: reported.attention_from,
+                // The `waiting` alert counts from the start of the row's own
+                // reported wait.
+                last_message_ms: reported.own_wait_since_ms,
                 ..base_session(detected, identity)
             });
             continue;
@@ -1029,6 +1043,7 @@ fn base_session(detected: DetectedSession, identity: SessionIdentity) -> Session
         can_stop: detected.can_stop,
         can_rename: detected.can_rename,
         reported_source: None,
+        attention_from: None,
         turn_ended_with_error: false,
         last_message_ms: None,
         transcript_modified_ms: None,
@@ -1117,8 +1132,8 @@ fn codex_status_reported(
     summary: &crate::session::codex::CodexRolloutSummary,
     now_ms: i64,
     report: Option<&crate::session::report::ReportRecord>,
-    wait: Option<&crate::session::report::ReportWait>,
-) -> (SessionStatus, Option<String>) {
+    waits: crate::session::report::CodexWaits<'_>,
+) -> CodexReported {
     let pending = summary.pending_tool_name(now_ms).map(str::to_string);
     let heuristic_since_ms = summary
         .pending_action
@@ -1127,13 +1142,49 @@ fn codex_status_reported(
             pending.is_some() && action.kind == crate::session::codex::CodexPendingKind::Escalation
         })
         .and_then(|action| action.since_ms);
-    crate::session::report::overlay_wait(
-        codex_status(summary, now_ms),
-        pending,
-        report,
-        wait,
-        heuristic_since_ms,
-    )
+    use crate::session::report::overlay_wait;
+    let base = codex_status(summary, now_ms);
+    if let Some(shown) = waits.shown.filter(|w| !w.inherited) {
+        let (status, pending_tool_name) =
+            overlay_wait(base, pending, report, Some(shown.wait), heuristic_since_ms);
+        return CodexReported {
+            status,
+            pending_tool_name,
+            attention_from: None,
+            own_wait_since_ms: Some(shown.wait.since_ms),
+        };
+    }
+    // The row's own status: with an own wait past the subagent cap, what
+    // c9watch shows with no hook (never a hook-based `Working`).
+    let (status, pending_tool_name) = if waits.own_capped {
+        (base, pending)
+    } else {
+        overlay_wait(base, pending, report, None, heuristic_since_ms)
+    };
+    match waits.shown {
+        Some(shown) if status != SessionStatus::NeedsAttention => CodexReported {
+            status: SessionStatus::NeedsAttention,
+            pending_tool_name: shown.wait.tool_name.clone(),
+            attention_from: Some("subagent".to_string()),
+            own_wait_since_ms: None,
+        },
+        _ => CodexReported {
+            status,
+            pending_tool_name,
+            attention_from: None,
+            own_wait_since_ms: None,
+        },
+    }
+}
+
+/// A Codex row's status once `c9watch report` is applied.
+struct CodexReported {
+    status: SessionStatus,
+    pending_tool_name: Option<String>,
+    /// `Some("subagent")`: `NeedsAttention` only from a subagent's wait.
+    attention_from: Option<String>,
+    /// The start of the row's own reported wait, when it shows one.
+    own_wait_since_ms: Option<i64>,
 }
 
 /// When the rollout shows the turn ended, if it did.
@@ -1776,6 +1827,7 @@ impl Session {
             can_rename: false,
             teammate: None,
             reported_source: None,
+            attention_from: None,
             turn_ended_with_error: false,
             last_message_ms: None,
             transcript_modified_ms: None,

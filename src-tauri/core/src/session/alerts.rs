@@ -279,10 +279,9 @@ pub struct AlertInput {
     /// The last turn ended with an error marker (Claude Code: the last
     /// message is an API error message; Pi: `stopReason: "error"`).
     pub turn_ended_with_error: bool,
-    /// A Codex subagent's wait that its parent's row shows: the `waiting`
-    /// alert goes to the parent only
-    /// ([`crate::session::transitions::attention_shown_by_parent`]).
-    pub attention_shown_by_parent: bool,
+    /// `NeedsAttention` only from a subagent's wait (`attentionFrom`): the
+    /// `waiting` alert is the subagent's row's, on its own clock.
+    pub attention_inherited: bool,
 }
 
 impl AlertInput {
@@ -306,22 +305,8 @@ impl AlertInput {
             last_record_ms: session.last_message_ms.or(modified_ms),
             last_write_ms: session.transcript_modified_ms,
             turn_ended_with_error: session.turn_ended_with_error,
-            attention_shown_by_parent: false,
+            attention_inherited: crate::session::transitions::attention_inherited(session),
         }
-    }
-
-    /// The inputs of a whole poll: as [`AlertInput::from_session`], and
-    /// whether each session's wait is shown by its parent.
-    pub fn from_sessions(sessions: &[Session]) -> Vec<Self> {
-        sessions
-            .iter()
-            .map(|session| Self {
-                attention_shown_by_parent: crate::session::transitions::attention_shown_by_parent(
-                    session, sessions,
-                ),
-                ..Self::from_session(session)
-            })
-            .collect()
     }
 }
 
@@ -590,7 +575,7 @@ fn check(
             _ => Check::False,
         },
         AlertRule::Waiting => match s.status {
-            SessionStatus::NeedsAttention if s.attention_shown_by_parent => Check::False,
+            SessionStatus::NeedsAttention if s.attention_inherited => Check::Unknown,
             SessionStatus::NeedsAttention | SessionStatus::WaitingForInput => {
                 after(rules.waiting_minutes, s.last_record_ms)
             }
@@ -642,7 +627,7 @@ pub fn run_alert_poll(
         state.evaluate(rules, &[], costs, now_ms);
         return;
     }
-    let inputs = AlertInput::from_sessions(sessions);
+    let inputs: Vec<AlertInput> = sessions.iter().map(AlertInput::from_session).collect();
     for alert in state.evaluate(rules, &inputs, costs, now_ms) {
         if let Some(session) = sessions.iter().find(|s| s.session_key == alert.session_key) {
             deliver(session, &alert);
@@ -840,7 +825,7 @@ mod tests {
             last_record_ms: Some(T0),
             last_write_ms: None,
             turn_ended_with_error: false,
-            attention_shown_by_parent: false,
+            attention_inherited: false,
         }
     }
 
@@ -988,47 +973,33 @@ mod tests {
         }
     }
 
-    /// One subagent prompt, shown on the parent's row and the subagent's:
-    /// one `waiting` alert, the parent's.
+    /// One subagent prompt, shown on the subagent's row and (inherited) on
+    /// the parent's: one `waiting` alert, the subagent's, counted from its
+    /// own clock; the parent's inherited row never alerts.
     #[test]
-    fn a_subagents_wait_alerts_once_on_its_parent() {
-        use crate::session::source::AgentKind;
-        let codex = |id: &str, parent: Option<&str>| {
-            let mut s = Session::fixture(id, SessionStatus::NeedsAttention);
-            s.provider = SessionProvider::Codex;
-            s.session_key = format!("codex:{id}");
-            s.source_health = Some(SourceHealth::Fresh);
-            s.last_message_ms = Some(T0);
-            if let Some(parent) = parent {
-                s.agent_kind = AgentKind::Subagent;
-                s.parent_thread_id = Some(parent.into());
-            }
-            s
-        };
-        let sessions = [codex("p", None), codex("c", Some("p"))];
-        let inputs = AlertInput::from_sessions(&sessions);
-        assert_eq!(
-            inputs
-                .iter()
-                .map(|i| i.attention_shown_by_parent)
-                .collect::<Vec<_>>(),
-            [false, true]
-        );
+    fn a_subagents_wait_alerts_once_on_its_own_row() {
+        let mut parent = input("p", SessionProvider::Codex, SessionStatus::NeedsAttention);
+        parent.attention_inherited = true;
+        // The parent keeps writing: its clock moves on every poll.
+        let child = input("c", SessionProvider::Codex, SessionStatus::NeedsAttention);
         let mut state = AlertState::default();
         let rules = AlertRules {
             waiting: true,
             waiting_minutes: 45,
             ..AlertRules::default()
         };
-        assert!(state.evaluate(&rules, &inputs, None, T0 + MIN).is_empty());
-        let fired = state.evaluate(&rules, &inputs, None, T0 + 45 * MIN);
-        assert_eq!(rules_of(&fired), [("codex:p", AlertRule::Waiting)]);
-        // Alone (the parent not listed), the subagent's row alerts.
-        let alone = AlertInput::from_sessions(&sessions[1..]);
-        let mut state = AlertState::default();
-        assert!(state.evaluate(&rules, &alone, None, T0 + MIN).is_empty());
-        let fired = state.evaluate(&rules, &alone, None, T0 + 45 * MIN);
-        assert_eq!(rules_of(&fired), [("codex:c", AlertRule::Waiting)]);
+        let mut fired = Vec::new();
+        for minute in [1, 20, 44, 45, 46, 90] {
+            parent.last_record_ms = Some(T0 + minute * MIN);
+            let inputs = [parent.clone(), child.clone()];
+            fired.extend(
+                state
+                    .evaluate(&rules, &inputs, None, T0 + minute * MIN)
+                    .into_iter()
+                    .map(|a| (minute, a.session_key, a.since_ms)),
+            );
+        }
+        assert_eq!(fired, [(45, "codex:c".to_string(), Some(T0))]);
     }
 
     #[test]

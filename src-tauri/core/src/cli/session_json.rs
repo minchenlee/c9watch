@@ -36,6 +36,7 @@ pub(crate) fn compact_session(s: &session::enrichment::Session) -> serde_json::V
         "aiTitle": s.ai_title,
         "pendingToolName": s.pending_tool_name,
         "reportedSource": s.reported_source,
+        "attentionFrom": s.attention_from,
         "statusCertainty": s.status_certainty,
         "statusCertaintyReason": s.status_certainty_reason,
     });

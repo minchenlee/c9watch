@@ -2,33 +2,24 @@
 //! engine's detection, which each keep their own `prev` map: the GUI fires
 //! native and web notifications, the engine emits `notification.*` events.
 
-use crate::session::source::{AgentKind, SessionProvider};
 use crate::session::{Session, SessionStatus};
 use std::collections::{HashMap, HashSet};
 
-/// A Codex subagent's approval wait that its parent's row also shows: the
-/// app nests the subagent inside the parent's card, and c9watch shows the
-/// subagent's reported wait on both rows (`report::codex_wait`). The parent
-/// is the one that notifies, counts as needing attention and gets the
-/// `waiting` alert for it; the subagent's row does not, so one prompt gives
-/// one of each. When the parent is not listed or does not show
-/// `NeedsAttention`, the subagent's row keeps them (never none).
-pub fn attention_shown_by_parent(session: &Session, sessions: &[Session]) -> bool {
-    session.provider == SessionProvider::Codex
-        && session.agent_kind == AgentKind::Subagent
-        && session.status == SessionStatus::NeedsAttention
-        && session.parent_thread_id.as_deref().is_some_and(|parent| {
-            sessions.iter().any(|p| {
-                p.provider == SessionProvider::Codex
-                    && p.id.eq_ignore_ascii_case(parent)
-                    && p.status == SessionStatus::NeedsAttention
-            })
-        })
+/// The row shows `NeedsAttention` only because one of its subagents waits
+/// (`attentionFrom`): the subagent's own row notifies for that wait, this
+/// one does not, and it is not counted.
+pub fn attention_inherited(session: &Session) -> bool {
+    session.attention_from.is_some() && session.status == SessionStatus::NeedsAttention
 }
 
 /// Update `prev` with this cycle's statuses and return the sessions that
-/// moved from `Working` to `NeedsAttention` or `WaitingForInput`, except a
-/// subagent whose wait its parent shows ([`attention_shown_by_parent`]).
+/// moved from `Working` to `NeedsAttention` or `WaitingForInput`.
+///
+/// A row whose `NeedsAttention` is inherited from a subagent
+/// ([`attention_inherited`]) never notifies, and `prev` keeps the status it
+/// had before: the wait's owner (the subagent's row) notifies, and when the
+/// row then gets a prompt of its own, `Working → NeedsAttention` still
+/// notifies.
 ///
 /// On the first cycle the map is only seeded and nothing is returned.
 /// Keys of sessions that are no longer present are pruned.
@@ -43,7 +34,7 @@ pub fn notification_transitions<'a>(
         // notifies, and `prev` keeps the last status it could tell: when the
         // status is understood again, a real Working → waiting change
         // still notifies.
-        if session.is_uncertain() {
+        if session.is_uncertain() || attention_inherited(session) {
             continue;
         }
         if !first_cycle {
@@ -54,7 +45,7 @@ pub fn notification_transitions<'a>(
                     SessionStatus::NeedsAttention | SessionStatus::WaitingForInput,
                 )
             );
-            if should_notify && !attention_shown_by_parent(session, sessions) {
+            if should_notify {
                 transitioned.push(session);
             }
         }
@@ -139,49 +130,86 @@ mod tests {
         );
     }
 
-    fn codex(id: &str, status: SessionStatus, parent: Option<&str>) -> Session {
-        let mut s = Session::fixture(id, status);
-        s.provider = SessionProvider::Codex;
-        s.session_key = format!("codex:{id}");
-        if let Some(parent) = parent {
-            s.agent_kind = AgentKind::Subagent;
-            s.parent_thread_id = Some(parent.to_string());
-        }
+    /// A row as enrichment gives it: `inherited` when its NeedsAttention
+    /// comes only from a subagent's wait.
+    fn row(key: &str, status: SessionStatus, inherited: bool) -> Session {
+        let mut s = session(key, status);
+        s.attention_from = inherited.then(|| "subagent".to_string());
         s
     }
 
-    #[test]
-    fn a_subagents_wait_notifies_once_on_its_parent() {
-        let mut prev = HashMap::new();
-        let working = [
-            codex("p", SessionStatus::Working, None),
-            codex("c", SessionStatus::Working, Some("P")),
-        ];
-        notification_transitions(&mut prev, false, &working);
-        let waiting = [
-            codex("p", SessionStatus::NeedsAttention, None),
-            codex("c", SessionStatus::NeedsAttention, Some("P")),
-        ];
-        assert_eq!(
-            keys(notification_transitions(&mut prev, false, &waiting)),
-            vec!["codex:p"]
-        );
+    fn fire(prev: &mut HashMap<String, SessionStatus>, rows: &[Session]) -> Vec<String> {
+        notification_transitions(prev, false, rows)
+            .into_iter()
+            .map(|s| s.session_key.clone())
+            .collect()
     }
 
+    use SessionStatus::{NeedsAttention as Na, WaitingForInput as Idle, Working};
+
+    /// The wait's owner (the subagent's row) notifies, whatever the parent
+    /// shows; the parent's inherited NeedsAttention never does.
     #[test]
-    fn a_subagents_wait_notifies_on_its_own_row_when_the_parent_does_not_show_it() {
-        for parent in [vec![codex("p", SessionStatus::Working, None)], vec![]] {
+    fn a_subagents_wait_notifies_once_on_its_own_row() {
+        // (parent before, parent after): working, idle, already waiting for
+        // its own prompt.
+        for (before, after, after_inherited) in
+            [(Working, Na, true), (Idle, Na, true), (Na, Na, false)]
+        {
             let mut prev = HashMap::new();
-            let mut before = parent.clone();
-            before.push(codex("c", SessionStatus::Working, Some("p")));
-            notification_transitions(&mut prev, false, &before);
-            let mut after = parent.clone();
-            after.push(codex("c", SessionStatus::NeedsAttention, Some("p")));
-            assert_eq!(
-                keys(notification_transitions(&mut prev, false, &after)),
-                vec!["codex:c"]
+            fire(
+                &mut prev,
+                &[row("p", before.clone(), false), row("c", Working, false)],
             );
+            let fired = fire(
+                &mut prev,
+                &[row("p", after, after_inherited), row("c", Na, false)],
+            );
+            assert_eq!(fired, ["c"], "parent {before:?}");
         }
+    }
+
+    /// A second subagent asking while the first waits notifies on its own row.
+    #[test]
+    fn a_second_subagents_wait_notifies_too() {
+        let mut prev = HashMap::new();
+        fire(
+            &mut prev,
+            &[
+                row("p", Working, false),
+                row("c1", Working, false),
+                row("c2", Working, false),
+            ],
+        );
+        let first = [
+            row("p", Na, true),
+            row("c1", Na, false),
+            row("c2", Working, false),
+        ];
+        assert_eq!(fire(&mut prev, &first), ["c1"]);
+        let second = [
+            row("p", Na, true),
+            row("c1", Na, false),
+            row("c2", Na, false),
+        ];
+        assert_eq!(fire(&mut prev, &second), ["c2"]);
+    }
+
+    /// The parent's own prompt while it shows a subagent's wait still
+    /// notifies: the inherited status never replaced its last own status.
+    #[test]
+    fn a_parents_own_prompt_after_an_inherited_wait_notifies() {
+        let mut prev = HashMap::new();
+        fire(
+            &mut prev,
+            &[row("p", Working, false), row("c", Working, false)],
+        );
+        fire(&mut prev, &[row("p", Na, true), row("c", Na, false)]);
+        assert_eq!(prev.get("p"), Some(&Working));
+        assert_eq!(
+            fire(&mut prev, &[row("p", Na, false), row("c", Na, false)]),
+            ["p"]
+        );
     }
 
     #[test]

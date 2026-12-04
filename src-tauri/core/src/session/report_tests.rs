@@ -193,6 +193,15 @@ fn captured_threads() -> HashMap<String, CodexThread> {
     ])
 }
 
+/// The wait the row of `id` shows, for a test's thread map.
+fn wait_of<'a>(
+    reports: &'a ReportSnapshot,
+    threads: &HashMap<String, CodexThread>,
+    id: &str,
+) -> Option<CodexWait<'a>> {
+    codex_wait(reports, &CodexThreads::new(threads.clone()), id).shown
+}
+
 /// Whether the row of `session` shows a reported wait.
 fn row_waits(
     dir: &Path,
@@ -200,7 +209,7 @@ fn row_waits(
     threads: &HashMap<String, CodexThread>,
     session: &str,
 ) -> bool {
-    codex_wait(&ReportSnapshot::load(dir, now_ms), threads, session).is_some()
+    wait_of(&ReportSnapshot::load(dir, now_ms), threads, session).is_some()
 }
 
 /// Feeds `payloads` (line `n` at `T0 + n`) and returns, per row, whether it
@@ -210,7 +219,8 @@ fn rows_after(payloads: &[(usize, serde_json::Value)]) -> (bool, bool) {
     let dir = tmp.path().join("reports");
     let mut now = T0;
     for (n, payload) in payloads {
-        now = T0 + *n as i64;
+        // A second apart, past `CLEAR_SKEW_MS`.
+        now = T0 + *n as i64 * 1000;
         codex(&dir, payload.clone(), now);
     }
     let threads = captured_threads();
@@ -384,7 +394,7 @@ fn recombined_a_main_thread_tool_result_ends_only_its_own_wait() {
     }
     let snapshot = ReportSnapshot::load(&dir, T0 + 16);
     let threads = captured_threads();
-    let parent = codex_wait(&snapshot, &threads, CAPTURED_PARENT).unwrap();
+    let parent = wait_of(&snapshot, &threads, CAPTURED_PARENT).unwrap().wait;
     assert_eq!(parent.agent_id.as_deref(), Some(CAPTURED_CHILD));
     let parent_record = snapshot
         .for_session(SessionProvider::Codex, CAPTURED_PARENT)
@@ -496,7 +506,7 @@ fn the_parent_shows_a_subagent_wait_after_its_own_turn_ended() {
     let snapshot = ReportSnapshot::load(&dir, now);
     let mut threads = captured_threads();
     threads.get_mut(CAPTURED_PARENT).unwrap().turn_ended_at_ms = Some(now);
-    let wait = codex_wait(&snapshot, &threads, CAPTURED_PARENT).unwrap();
+    let wait = wait_of(&snapshot, &threads, CAPTURED_PARENT).unwrap().wait;
     assert_eq!(
         overlay_wait(SessionStatus::WaitingForInput, None, None, Some(wait), None).0,
         SessionStatus::NeedsAttention
@@ -511,9 +521,191 @@ fn the_parent_shows_a_subagent_wait_after_its_own_turn_ended() {
     let mut child_gone = threads.clone();
     child_gone.remove(CAPTURED_CHILD);
     for threads in [&child_ended, &child_gone] {
-        assert!(codex_wait(&snapshot, threads, CAPTURED_PARENT).is_none());
-        assert!(codex_wait(&snapshot, threads, CAPTURED_CHILD).is_none());
+        assert!(wait_of(&snapshot, threads, CAPTURED_PARENT).is_none());
+        assert!(wait_of(&snapshot, threads, CAPTURED_CHILD).is_none());
     }
+}
+
+/// A captured subagent line with the subagent's id replaced by `to`.
+fn as_subagent(line: usize, to: &str) -> serde_json::Value {
+    let text = captured("subagent-denied-then-approved.jsonl", &[line])
+        .remove(0)
+        .to_string()
+        .replace(CAPTURED_CHILD, to);
+    serde_json::from_str(&text).unwrap()
+}
+
+/// The parent's prompt hides a subagent's wait only when the wait began
+/// clearly before it: a tie, or a wait stamped up to `CLEAR_SKEW_MS` earlier
+/// (another hook process), still shows. Recombined from captured lines.
+#[test]
+fn a_parent_prompt_hides_a_subagent_wait_only_when_clearly_before_it() {
+    let prompt_at = T0 + 10_000;
+    for (since, shown) in [
+        (prompt_at, true),
+        (prompt_at + 1, true),
+        (prompt_at - CLEAR_SKEW_MS, true),
+        (prompt_at - CLEAR_SKEW_MS - 1, false),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("reports");
+        for (n, payload) in subagent_waiting() {
+            if n < 14 {
+                codex(&dir, payload, T0 + n as i64);
+            }
+        }
+        let ask = captured("subagent-denied-then-approved.jsonl", &[14]).remove(0);
+        codex(&dir, ask, since);
+        codex(
+            &dir,
+            on_parent("approval-approved.jsonl", 2, 0).1,
+            prompt_at,
+        );
+        let now = prompt_at + 1;
+        let threads = captured_threads();
+        for row in [CAPTURED_PARENT, CAPTURED_CHILD] {
+            assert_eq!(row_waits(&dir, now, &threads, row), shown, "{since} {row}");
+        }
+    }
+}
+
+/// A wait two levels down shows on every ancestor, inherited, and is owned
+/// by the thread that asked. Recombined: the captured subagent's lines
+/// 8-14 moved onto a grandchild.
+#[test]
+fn a_grandchilds_wait_shows_on_every_ancestor_as_inherited() {
+    const GRAND: &str = "00000000-0000-7000-8000-0000000000aa";
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("reports");
+    for n in 8..=14 {
+        codex(&dir, as_subagent(n, GRAND), T0 + n as i64);
+    }
+    let mut threads = captured_threads();
+    threads.insert(
+        GRAND.to_string(),
+        CodexThread {
+            parent: Some(CAPTURED_CHILD.to_string()),
+            turn_ended_at_ms: None,
+        },
+    );
+    let snapshot = ReportSnapshot::load(&dir, T0 + 14);
+    let inherited = |id| wait_of(&snapshot, &threads, id).map(|w| w.inherited);
+    assert_eq!(inherited(GRAND), Some(false));
+    assert_eq!(inherited(CAPTURED_CHILD), Some(true));
+    assert_eq!(inherited(CAPTURED_PARENT), Some(true));
+}
+
+/// A cycle in `parent_thread_id` does not loop, and only the thread that
+/// asked owns the wait: the other shows it inherited.
+#[test]
+fn a_parent_cycle_leaves_one_owner() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("reports");
+    for (n, payload) in subagent_waiting() {
+        codex(&dir, payload, T0 + n as i64);
+    }
+    let mut threads = captured_threads();
+    threads.get_mut(CAPTURED_PARENT).unwrap().parent = Some(CAPTURED_CHILD.to_string());
+    let snapshot = ReportSnapshot::load(&dir, T0 + 14);
+    let inherited = |id| wait_of(&snapshot, &threads, id).map(|w| w.inherited);
+    assert_eq!(inherited(CAPTURED_CHILD), Some(false));
+    assert_eq!(inherited(CAPTURED_PARENT), Some(true));
+}
+
+/// A few thousand listed threads (100 roots, each with a chain of 29
+/// subagents) and a few waiting: every row's wait is found fast.
+#[test]
+fn many_threads_are_read_fast() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("reports");
+    let mut threads = HashMap::new();
+    let id = |root: usize, depth: usize| format!("00000000-0000-7000-8000-{root:06}{depth:06}");
+    for root in 0..100 {
+        for depth in 0..30 {
+            threads.insert(
+                id(root, depth),
+                CodexThread {
+                    parent: (depth > 0).then(|| id(root, depth - 1)),
+                    turn_ended_at_ms: None,
+                },
+            );
+        }
+    }
+    for root in 0..5 {
+        codex(&dir, as_subagent(14, &id(root, 29)), T0);
+    }
+    let snapshot = ReportSnapshot::load(&dir, T0 + 1);
+    let started = std::time::Instant::now();
+    let threads = CodexThreads::new(threads);
+    let shown = (0..100)
+        .flat_map(|root| (0..30).map(move |depth| (root, depth)))
+        .filter(|(root, depth)| {
+            codex_wait(&snapshot, &threads, &id(*root, *depth))
+                .shown
+                .is_some()
+        })
+        .count();
+    assert_eq!(shown, 5 * 30);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+    // No report read: nothing to do.
+    let empty = ReportSnapshot::from_records(Vec::new(), T0);
+    assert_eq!(
+        codex_wait(&empty, &threads, &id(0, 29)),
+        CodexWaits::default()
+    );
+}
+
+/// A subagent's PermissionRequest with no rollout path is keyed to its
+/// `session_id` (the parent's): the parent's row shows it as its own, and
+/// that subagent's next model request (also keyed there) ends it.
+/// Recombined from captured lines.
+#[test]
+fn a_subagent_request_without_a_rollout_path_shows_on_the_parent_as_its_own() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("reports");
+    let mut lines = captured("subagent-denied-then-approved.jsonl", &[1, 14, 24]);
+    for payload in &mut lines[1..] {
+        payload.as_object_mut().unwrap().remove("transcript_path");
+    }
+    codex(&dir, lines[0].clone(), T0);
+    codex(&dir, lines[1].clone(), T0 + 1);
+    let threads = captured_threads();
+    let snapshot = ReportSnapshot::load(&dir, T0 + 1);
+    assert_eq!(
+        wait_of(&snapshot, &threads, CAPTURED_PARENT).map(|w| w.inherited),
+        Some(false)
+    );
+    assert!(wait_of(&snapshot, &threads, CAPTURED_CHILD).is_none());
+    codex(&dir, lines[2].clone(), T0 + 2);
+    assert!(!row_waits(&dir, T0 + 2, &threads, CAPTURED_PARENT));
+}
+
+/// A row whose own wait is past the subagent cap says so (`own_capped`),
+/// so it shows what c9watch shows with no hook rather than `Working`.
+#[test]
+fn a_capped_own_wait_is_flagged() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("reports");
+    for (n, payload) in subagent_waiting() {
+        codex(&dir, payload, T0 + n as i64);
+    }
+    let threads = CodexThreads::new(captured_threads());
+    let late = T0 + 14 + SUBAGENT_WAIT_MAX_MS + 1;
+    // Keep the records fresh: the parent keeps working.
+    codex(
+        &dir,
+        captured("subagent-denied-then-approved.jsonl", &[16]).remove(0),
+        late,
+    );
+    let snapshot = ReportSnapshot::load(&dir, late);
+    let child = codex_wait(&snapshot, &threads, CAPTURED_CHILD);
+    assert!(child.shown.is_none() && child.own_capped);
+    let parent = codex_wait(&snapshot, &threads, CAPTURED_PARENT);
+    assert!(parent.shown.is_none() && !parent.own_capped);
 }
 
 /// A report never makes a card: the captured approval case, fed for a

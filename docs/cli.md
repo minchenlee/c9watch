@@ -48,6 +48,8 @@ c9watch status --project c9watch
 
 `uncertain` counts the sessions whose status c9watch cannot tell (`statusCertainty` is `uncertain` in `list`). It is added only when there is at least one, so the output above is unchanged otherwise. Those sessions stay counted in `byStatus` under their status value, `Connecting`, and in `total`; none of them is counted as `Working`.
 
+`attentionInherited` counts the sessions that show `NeedsAttention` only because one of their Codex subagents waits for approval (`attentionFrom` in `list`). It is added only when there is at least one. Those sessions stay in `byStatus` under `NeedsAttention` and in `needsPermission` (with `"attentionFrom": "subagent"`), as does the subagent itself, so the prompts waiting are `byStatus.NeedsAttention` minus `attentionInherited`.
+
 ```json
 { "total": 3, "byStatus": { "Working": 2, "Connecting": 1 }, "byProject": { "c9watch": 3 }, "needsPermission": [], "uncertain": 1 }
 ```
@@ -93,6 +95,7 @@ The output is one object: `schema` (`1`), `sessions` (the sessions below) and
 | `sourceHealth` | string | Source observation health: `fresh`, `stale`, `partial`, `unavailable`, `unknown` (omitted for older backends) |
 | `statusCertainty` | string | `uncertain` when c9watch cannot tell the status (see [Status values](#status-values)); omitted when the status is certain |
 | `statusCertaintyReason` | string | Why the status is uncertain, such as `the stop reason "x"` (omitted when certain) |
+| `attentionFrom` | string | `subagent` when the session shows `NeedsAttention` only because one of its Codex subagents waits for approval; the subagent's own session is listed too and is the one that asked (omitted otherwise; [report.md](report.md)) |
 | `customTitle` | string | User-set session name (omitted if none) |
 | `gitBranch` | string | Git branch (omitted if unknown) |
 | `summary` | string | Session summary (omitted if none) |

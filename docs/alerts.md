@@ -113,9 +113,10 @@ used only by the rules (`AlertInput::from_session`); `list` is unchanged.
   ready" goes as usual. With the `error` rule off, nothing changes.
 - A Codex subagent's approval wait reported by the hook
   ([report.md](report.md)) shows on the subagent's row and on its
-  parent's. The `waiting` alert for it goes to the parent only; the
-  subagent's row gets it when its parent is not listed or does not show
-  `NeedsAttention`.
+  ancestors'. The `waiting` alert for it is the subagent's, timed from when
+  its wait began; a row that shows `NeedsAttention` only for a subagent's
+  wait (`attentionFrom`) never gets one for it. A subagent's wait ends after
+  1 hour, so a `waiting` threshold over 60 minutes cannot fire for it.
 
 ## Sessions c9watch is not sure about
 
