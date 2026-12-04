@@ -176,7 +176,7 @@ c9watch tree --compact                                   # one JSON tree of the 
 c9watch wait <session> --children --until done --timeout 600   # wait for the session and all its children
 ```
 
-`tree` returns `{schema: 1, roots: [...]}`. Each node has `key`, `type` (`session` or `subagent`), `status` (sessions) or `subagentStatus` (`running`, `completed`), and `children`; a child also has `relation` (`subagent`, `teammate`, `thread`) and `via` (the recorded field). Claude Code subagents and agent-team teammates hang under their lead, Codex threads under their parent thread. Pi sessions and sessions across providers are never linked. `wait --children` keeps waiting while any session under the addressed one works or any of its subagents runs; it takes `--until done` or `--until ended` and prints one `tree_done` / `tree_ended` line.
+`tree` returns `{schema: 1, roots: [...]}`. Each node has `key`, `type` (`session` or `subagent`), `status` (sessions) or `subagentStatus` (`running`, `completed`; `stale: true` when the call has no result but the parent went on past it), and `children`; a child also has `relation` (`subagent`, `teammate`, `thread`) and `via` (the recorded field). Claude Code subagents and agent-team teammates hang under their lead, Codex threads under their parent thread. Pi sessions and sessions across providers are never linked. `wait --children` keeps waiting while any session under the addressed one works or any of its subagents runs (not stale ones); it takes `--until done` or `--until ended`, prints one `tree_done` / `tree_ended` line, and exits `4` when no single live session matches. Always pass `--timeout`: a parent that hangs mid-call leaves its subagent `running`.
 
 ## Choosing the right command
 

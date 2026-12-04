@@ -15,6 +15,8 @@ test.describe('monitor tab', () => {
 		// are not cards of their own, and nothing reads subagents.
 		await expect(page.locator('.session-tree')).toHaveCount(0);
 		const sort = page.getByRole('combobox', { name: 'Sort sessions' });
+		// A list sort chosen before the tree comes back when the tree is left.
+		await sort.selectOption('project');
 		await sort.selectOption('tree');
 		await settle(page);
 		const tree = page.getByRole('list', { name: 'Session tree' });
@@ -38,15 +40,54 @@ test.describe('monitor tab', () => {
 			.toEqual([at('Dashboard table perf') + 1, at('Dashboard table perf') + 2]);
 		expect(at('style-checker')).toBe(at('Init wizard copy review') + 1);
 		await expect.poll(() => page.evaluate(() => localStorage.getItem('monitorSort'))).toBe('tree');
+		await expect
+			.poll(() => page.evaluate(() => localStorage.getItem('monitorSortBeforeTree')))
+			.toBe('project');
 
-		// A view button leaves the tree view; the sort menu brings it back.
+		// Nested lists: a child row sits in the list of its parent's item.
+		const leadItem = tree.locator(':scope > li').filter({ hasText: 'Dashboard table perf' });
+		await expect(leadItem.locator(':scope > ul > li').filter({ hasText: 'perf-reviewer' })).toHaveCount(1);
+		await expect(tree.locator(':scope > li > ul > li', { hasText: 'perf-reviewer' })).toHaveCount(1);
+
+		// A view button leaves the tree view, back to the sort chosen before.
 		await page.getByTitle('Group by Project').click();
 		await expect(page.locator('.session-tree')).toHaveCount(0);
-		await expect(sort).toHaveValue('attention');
+		await expect(sort).toHaveValue('project');
 		await sort.selectOption('tree');
 		await expect(tree).toBeVisible();
 		await expectNoUnhandledCommands(page);
 		await snapOrSkipWithoutBaseline(page, testInfo, 'monitor-tree');
+	});
+
+	test('tree view: keyboard, and a tree saved by an earlier version', async ({ page }) => {
+		// Earlier versions saved only `monitorSort`.
+		await openClassic(page, { tree: true, storage: { monitorSort: 'tree' } });
+		const tree = page.getByRole('list', { name: 'Session tree' });
+		await expect(tree).toBeVisible();
+		const sort = page.getByRole('combobox', { name: 'Sort sessions' });
+		await expect(sort).toHaveValue('tree');
+		// A row with an action is reached with Tab and shows a focus mark.
+		const title = tree.getByRole('button', { name: 'Dashboard table perf' });
+		await sort.focus();
+		for (let i = 0; i < 40; i++) {
+			await page.keyboard.press('Tab');
+			if (await title.evaluate((el) => el === document.activeElement)) break;
+		}
+		await expect(title).toBeFocused();
+		const row = tree.locator('.tree-row', { has: title });
+		await expect(row).not.toHaveCSS('box-shadow', 'none');
+		await page.keyboard.press('Enter');
+		await expect(page.locator('.overlay-header')).toBeVisible();
+	});
+
+	test('tree view: leaving a tree saved by an earlier version', async ({ page }) => {
+		await openClassic(page, { tree: true, storage: { monitorSort: 'tree' } });
+		const sort = page.getByRole('combobox', { name: 'Sort sessions' });
+		await expect(sort).toHaveValue('tree');
+		// No sort was saved before the tree: back to the default one.
+		await page.getByTitle('Show All').click();
+		await expect(page.locator('.session-tree')).toHaveCount(0);
+		await expect(sort).toHaveValue('attention');
 	});
 
 	test('updates the active turn timer and hides card fields independently', async ({ page }) => {

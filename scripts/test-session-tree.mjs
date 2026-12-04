@@ -58,16 +58,76 @@ test('a cycle is cut at its smallest key; internal threads are left out', () => 
   ]);
 });
 
-test('flattened rows: depth first, with depth and last-child flags', () => {
+test('the lead lists its teammate, then its subagents in transcript order', () => {
   const subagents = new Map(Object.entries(input.subagents));
-  const rows = tree.flattenSessionTree(tree.buildSessionTree(input.sessions, subagents));
-  assert.equal(rows.length, golden.sessions + golden.subagents);
+  const roots = tree.buildSessionTree(input.sessions, subagents);
   const lead = 'claudeCode:00000000-0000-4000-8000-00000000c001';
-  assert.deepEqual(rows.slice(0, 5).map((r) => [r.node.key, r.depth, r.last]), [
-    [lead, 0, false],
-    ['claudeCode:00000000-0000-4000-8000-00000000c002', 1, false],
-    [`${lead}#toolu_synthetic_01`, 1, false],
-    [`${lead}#toolu_synthetic_02`, 1, true],
-    ['claudeCode:00000000-0000-4000-8000-00000000c003', 0, false]
+  assert.equal(roots[0].key, lead);
+  assert.deepEqual(roots[0].children.map((n) => n.key), [
+    'claudeCode:00000000-0000-4000-8000-00000000c002',
+    `${lead}#toolu_synthetic_01`,
+    `${lead}#toolu_synthetic_04`,
+    `${lead}#toolu_synthetic_02`
   ]);
+  let count = 0;
+  const walk = (n) => {
+    count++;
+    n.children.forEach(walk);
+  };
+  roots.forEach(walk);
+  assert.equal(count, golden.sessions + golden.subagents);
+});
+
+// Hand-written cases the Rust test `session::tree::tests::
+// shared_cases_give_the_expected_trees` runs too (synthetic, see its
+// `_synthetic` field).
+const shared = read('../src-tauri/core/tests/fixtures/synthetic-tree/cases.json');
+
+test('the shared cases give the expected trees', () => {
+  assert.ok(shared.cases.length >= 17);
+  for (const c of shared.cases) {
+    const roots = tree.buildSessionTree(c.sessions, new Map(Object.entries(c.subagents)));
+    assert.deepEqual(roots.map(relations), c.roots, c.name);
+  }
+});
+
+test('keys compare in code point order, as Rust compares UTF-8 bytes', () => {
+  const keys = ['cursor:\u{1F600}', 'cursor:\u{FF01}', 'cursor:a', 'cursor:Z', 'cursor:\u{E9}', 'cursor:', 'cursor:\u{1F600}x'];
+  const bytes = (s) => Buffer.from(s, 'utf8');
+  const want = [...keys].sort((a, b) => Buffer.compare(bytes(a), bytes(b)));
+  assert.deepEqual([...keys].sort(tree.compareKeys), want);
+  assert.equal(tree.compareKeys('x', 'x'), 0);
+  // Pairs that differ in the low half of a surrogate pair.
+  assert.equal(tree.compareKeys('\u{1F600}', '\u{1F601}'), -1);
+  assert.equal(tree.compareKeys('\u{10FFFF}', '\u{1F600}'), 1);
+});
+
+// The sort menu and the tree view (roadmap M12, review items L1 and L3).
+const sort = await import(moduleUrl('../src/lib/monitor-sort.ts'));
+
+test('the tree is offered on the desktop only', () => {
+  const values = (desktop) => sort.monitorSortOptions(desktop).map((o) => o.value);
+  assert.deepEqual(values(true), ['attention', 'project', 'last-active', 'tree']);
+  assert.deepEqual(values(false), ['attention', 'project', 'last-active']);
+  // A saved tree from the desktop does not open it on a remote client.
+  assert.deepEqual(sort.loadMonitorSort('tree', 'project', false), { listSort: 'project', tree: false });
+});
+
+test('choosing the tree keeps the list sort, and leaving it brings it back', () => {
+  let state = sort.loadMonitorSort('last-active', null, true);
+  assert.deepEqual(state, { listSort: 'last-active', tree: false });
+  state = sort.chooseMonitorSort(state, 'tree');
+  assert.equal(sort.shownMonitorSort(state), 'tree');
+  assert.equal(state.listSort, 'last-active');
+  // Leaving by a view button (the page sets `tree: false`) or by a sort.
+  assert.equal(sort.shownMonitorSort({ ...state, tree: false }), 'last-active');
+  assert.deepEqual(sort.chooseMonitorSort(state, 'project'), { listSort: 'project', tree: false });
+});
+
+test('saved values load: a tree saved by an earlier version, and unknown values', () => {
+  // Earlier versions saved only `monitorSort`.
+  assert.deepEqual(sort.loadMonitorSort('tree', null, true), { listSort: 'attention', tree: true });
+  assert.deepEqual(sort.loadMonitorSort('tree', 'project', true), { listSort: 'project', tree: true });
+  assert.deepEqual(sort.loadMonitorSort('bogus', 'tree', true), { listSort: 'attention', tree: false });
+  assert.deepEqual(sort.loadMonitorSort(null, null, true), { listSort: 'attention', tree: false });
 });

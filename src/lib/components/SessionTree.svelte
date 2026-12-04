@@ -1,11 +1,13 @@
 <script lang="ts">
 	// Monitor tree view (opt-in: the "Tree" entry of the sort menu). One row
-	// per session or Claude Code subagent, children indented under the
-	// session that started them. The relations come from `buildSessionTree`,
-	// the same rules `c9watch tree` prints (src/lib/session-tree.ts).
+	// per session or Claude Code subagent, children in a nested list under
+	// the session that started them, so assistive technology reads the
+	// level, the position and the count of each row. The relations come
+	// from `buildSessionTree`, the same rules `c9watch tree` prints
+	// (src/lib/session-tree.ts).
 	import type { Session } from '$lib/types';
 	import { visibleSubagentsBySession, type SubagentInfo } from '$lib/stores/subagents';
-	import { buildSessionTree, flattenSessionTree, type SessionTreeRow } from '$lib/session-tree';
+	import { buildSessionTree, type SessionTreeNode } from '$lib/session-tree';
 	import { getSessionStatusColor, getSessionStatusLabel, getSubagentStatusColor, getSubagentStatusLabel } from '$lib/status-utils';
 	import { sessionDisplayTitle } from '$lib/session-utils';
 	import { canSessionAction, sessionKeyOf } from '$lib/provider';
@@ -19,72 +21,97 @@
 
 	let { sessions, onexpand }: Props = $props();
 
+	type Node = SessionTreeNode<Session, SubagentInfo>;
+
 	// Subscribing here, not in the page, keeps the subagent scan running
 	// only while the tree view is shown.
 
 	// Roots follow the order of `sessions`; children keep the tree's order.
-	let rows = $derived.by(() => {
+	let roots = $derived.by(() => {
 		const order = new Map(sessions.map((s, i) => [sessionKeyOf(s), i]));
-		const roots = buildSessionTree(sessions, $visibleSubagentsBySession).sort(
+		return buildSessionTree(sessions, $visibleSubagentsBySession).sort(
 			(a, b) => (order.get(a.key) ?? 0) - (order.get(b.key) ?? 0)
 		);
-		return flattenSessionTree(roots);
 	});
 
 	const RELATION_LABELS = { subagent: 'SUBAGENT', teammate: 'MATE', thread: 'THREAD' } as const;
 
-	function relationLabel(row: SessionTreeRow<Session, SubagentInfo>): string | null {
-		return row.node.relation ? RELATION_LABELS[row.node.relation] : null;
+	function relationLabel(node: Node): string | null {
+		return node.relation ? RELATION_LABELS[node.relation] : null;
 	}
 </script>
 
-<ul class="session-tree" aria-label="Session tree">
-	{#each rows as row (row.node.key)}
-		{@const relation = relationLabel(row)}
-		<li class="tree-row" class:child={row.depth > 0} style="--depth: {row.depth}">
-			{#if row.depth > 0}
-				<span class="tree-connector" aria-hidden="true">{row.last ? '└─' : '├─'}</span>
-			{/if}
-			{#if row.node.type === 'session'}
-				{@const session = row.node.session}
-				{@const expandable = canSessionAction(session, 'conversation')}
-				<span class="tree-dot" style="background: {getSessionStatusColor(session.status)}"></span>
-				<button
-					type="button"
-					class="tree-title"
-					disabled={!expandable}
-					onclick={() => onexpand?.(session)}
-				>{sessionDisplayTitle(session) || session.sessionName}</button>
-				{#if relation}<span class="tree-relation">{relation}</span>{/if}
-				<ProviderBadge provider={session.provider} surface={session.surface} compact />
-				<span class="tree-project">{session.sessionName}</span>
-				<span class="tree-status" style="color: {getSessionStatusColor(session.status)}">
-					{getSessionStatusLabel(session.status, session.pendingToolName)}
-				</span>
-			{:else}
-				{@const subagent = row.node.subagent}
-				<span class="tree-dot" style="background: {getSubagentStatusColor(subagent.status)}"></span>
-				<span class="tree-title subagent">{subagent.description || subagent.agentType}</span>
-				{#if relation}<span class="tree-relation">{relation}</span>{/if}
-				<span class="tree-project">{subagent.agentType}</span>
-				<span class="tree-status" style="color: {getSubagentStatusColor(subagent.status)}">
-					{getSubagentStatusLabel(subagent.status)}
-				</span>
+{#snippet branch(nodes: Node[], depth: number)}
+	{#each nodes as node, i (node.key)}
+		{@const relation = relationLabel(node)}
+		<li class="tree-item">
+			<div class="tree-row" class:child={depth > 0} style="--depth: {depth}">
+				{#if depth > 0}
+					<span class="tree-connector" aria-hidden="true">{i === nodes.length - 1 ? '└─' : '├─'}</span>
+				{/if}
+				{#if node.type === 'session'}
+					{@const session = node.session}
+					{@const expandable = canSessionAction(session, 'conversation')}
+					<span class="tree-dot" style="background: {getSessionStatusColor(session.status)}"></span>
+					<button
+						type="button"
+						class="tree-title"
+						disabled={!expandable}
+						onclick={() => onexpand?.(session)}
+					>{sessionDisplayTitle(session) || session.sessionName}</button>
+					{#if relation}<span class="tree-relation">{relation}</span>{/if}
+					<ProviderBadge provider={session.provider} surface={session.surface} compact />
+					<span class="tree-project">{session.sessionName}</span>
+					<span class="tree-status" style="color: {getSessionStatusColor(session.status)}">
+						{getSessionStatusLabel(session.status, session.pendingToolName)}
+					</span>
+				{:else}
+					{@const subagent = node.subagent}
+					<span class="tree-dot" style="background: {getSubagentStatusColor(subagent.status)}"></span>
+					<span class="tree-title subagent">{subagent.description || subagent.agentType}</span>
+					{#if relation}<span class="tree-relation">{relation}</span>{/if}
+					<span class="tree-project">{subagent.agentType}</span>
+					<span class="tree-status" style="color: {getSubagentStatusColor(subagent.status)}">
+						{getSubagentStatusLabel(subagent.status)}
+					</span>
+				{/if}
+			</div>
+			{#if node.children.length > 0}
+				<ul class="tree-children">
+					{@render branch(node.children, depth + 1)}
+				</ul>
 			{/if}
 		</li>
 	{/each}
+{/snippet}
+
+<ul class="session-tree" aria-label="Session tree">
+	{@render branch(roots, 0)}
 </ul>
 
 <style>
-	.session-tree {
+	.session-tree,
+	.tree-children {
 		list-style: none;
 		margin: 0;
-		padding: var(--space-sm) 0;
 		display: flex;
 		flex-direction: column;
 		gap: 2px;
+	}
+
+	.session-tree {
+		padding: var(--space-sm) 0;
 		font-family: var(--font-mono);
 		font-size: 12px;
+	}
+
+	.tree-children {
+		padding: 0;
+		margin-top: 2px;
+	}
+
+	.session-tree > .tree-item + .tree-item {
+		margin-top: var(--space-sm);
 	}
 
 	.tree-row {
@@ -99,12 +126,12 @@
 	}
 
 	.tree-row:not(.child) {
-		margin-top: var(--space-sm);
 		border-color: var(--border-default);
 	}
 
-	.tree-row:first-child {
-		margin-top: 0;
+	/* The same focus mark as the dense board's rows. */
+	.tree-row:has(.tree-title:focus-visible) {
+		box-shadow: inset 0 0 0 1px var(--border-focus);
 	}
 
 	.tree-connector {
@@ -135,16 +162,19 @@
 		cursor: pointer;
 	}
 
+	.tree-title:focus-visible {
+		/* Shown on the row (above). */
+		outline: none;
+	}
+
 	.tree-title:disabled,
 	.tree-title.subagent {
 		cursor: default;
 		color: var(--text-secondary);
 	}
 
-	.tree-title:not(:disabled):hover,
-	.tree-title:not(:disabled):focus-visible {
+	.tree-title:not(:disabled):hover {
 		text-decoration: underline;
-		outline: none;
 	}
 
 	.tree-relation {

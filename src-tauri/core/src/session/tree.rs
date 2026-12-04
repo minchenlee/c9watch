@@ -21,7 +21,9 @@
 //! [`build_tree`] is the one place that decides the relations. The Monitor's
 //! tree view (`src/lib/session-tree.ts`) follows the same rules; the test
 //! `scripts/test-session-tree.mjs` runs it on the same synthetic input as
-//! [`tests::synthetic_tree_matches_the_golden`] and compares the two trees.
+//! [`tests::synthetic_tree_matches_the_golden`] and on the hand-written cases
+//! of `tests/fixtures/synthetic-tree/cases.json`, which
+//! [`tests::shared_cases_give_the_expected_trees`] runs here.
 
 use crate::session::source::{AgentKind, SessionIdentity, SessionProvider};
 use crate::session::subagents::SubagentInfo;
@@ -162,9 +164,28 @@ pub struct TreeNode {
     pub children: Vec<TreeNode>,
 }
 
+impl Drop for TreeNode {
+    /// Without recursion, so a deep chain does not overflow the stack.
+    fn drop(&mut self) {
+        let mut stack = std::mem::take(&mut self.children);
+        while let Some(mut node) = stack.pop() {
+            stack.append(&mut node.children);
+        }
+    }
+}
+
 /// Claude Code subagents by parent session key (`claudeCode:<id>`), as
 /// `session::all_subagents_by_session` returns them.
 pub type SubagentsByParent = HashMap<String, Vec<SubagentInfo>>;
+
+/// A subagent call still `running` (no result) that the parent's transcript
+/// has moved past: a turn boundary follows the call
+/// ([`SubagentInfo::turn_ended_after`]). `tree` prints it with `stale: true`;
+/// `wait --children` does not wait for it. A call that is really running
+/// keeps its parent's turn open, so no boundary follows it.
+pub fn is_stale(sa: &SubagentInfo) -> bool {
+    sa.status == crate::session::subagents::SubagentStatus::Running && sa.turn_ended_after
+}
 
 /// The tree of `sessions`.
 ///
@@ -236,26 +257,39 @@ pub fn build_tree(sessions: &[TreeSession], subagents: &SubagentsByParent) -> Ve
         }
     }
 
-    fn node(
-        i: usize,
-        sessions: &[TreeSession],
-        keys: &HashMap<usize, String>,
-        parent: &HashMap<usize, (usize, Relation, Via)>,
-        missing: &HashMap<usize, String>,
-        children: &HashMap<usize, Vec<usize>>,
-        subagents: &SubagentsByParent,
-    ) -> TreeNode {
-        let key = keys[&i].clone();
+    // Built without recursion, children before their parent: a depth-first
+    // order from the roots, read backwards.
+    let key_of: HashMap<usize, String> = keys.iter().map(|(k, i)| (*i, k.clone())).collect();
+    let roots: Vec<usize> = keys
+        .iter()
+        .filter(|(_, i)| !parent.contains_key(i))
+        .map(|(_, i)| *i)
+        .collect();
+    let mut order = Vec::new();
+    let mut stack = roots.clone();
+    while let Some(i) = stack.pop() {
+        order.push(i);
+        if let Some(c) = children.get(&i) {
+            stack.extend(c.iter().copied());
+        }
+    }
+    let mut built: HashMap<usize, TreeNode> = HashMap::new();
+    for &i in order.iter().rev() {
+        let key = key_of[&i].clone();
         let mut kids: Vec<TreeNode> = children
             .get(&i)
             .map(|c| {
                 c.iter()
-                    .map(|&c| node(c, sessions, keys, parent, missing, children, subagents))
+                    .map(|c| built.remove(c).expect("a child is built first"))
                     .collect()
             })
             .unwrap_or_default();
         if sessions[i].provider == SessionProvider::ClaudeCode {
             if let Some(list) = subagents.get(&key) {
+                // `<parent key>#<tool use id>`: a label, not parsed back
+                // (`#` may also be in the id). It could only equal a session
+                // key if a session id held `#`; no id in the corpus of any
+                // provider does (Claude Code and Codex write UUIDs).
                 kids.extend(list.iter().enumerate().map(|(j, sa)| TreeNode {
                     key: format!("{key}#{}", sa.id),
                     item: NodeItem::Subagent(i, j),
@@ -265,7 +299,7 @@ pub fn build_tree(sessions: &[TreeSession], subagents: &SubagentsByParent) -> Ve
                 }));
             }
         }
-        TreeNode {
+        let node = TreeNode {
             key,
             item: NodeItem::Session(i),
             link: parent.get(&i).map(|(_, rel, via)| (*rel, *via)),
@@ -275,39 +309,43 @@ pub fn build_tree(sessions: &[TreeSession], subagents: &SubagentsByParent) -> Ve
                 missing.get(&i).cloned()
             },
             children: kids,
-        }
+        };
+        built.insert(i, node);
     }
-
-    let key_of: HashMap<usize, String> = keys.iter().map(|(k, i)| (*i, k.clone())).collect();
-    keys.iter()
-        .filter(|(_, i)| !parent.contains_key(i))
-        .map(|(_, i)| {
-            node(
-                *i, sessions, &key_of, &parent, &missing, &children, subagents,
-            )
-        })
+    roots
+        .iter()
+        .map(|i| built.remove(i).expect("a root is built"))
         .collect()
 }
 
 /// The `c9watch tree` object. `payloads[i]` is the session object printed
 /// for `sessions[i]` (`list`'s full or compact form). With `compact`,
-/// subagent descriptions are left out.
+/// subagent descriptions are left out. `diagnostics` is printed as `list`
+/// prints it.
+///
+/// Depth limit: [`build_tree`], this function and dropping a [`TreeNode`]
+/// do not recurse (tested at 3,000 levels in a test thread's 2 MiB stack).
+/// Printing and dropping the nested JSON value recurse once per level
+/// inside serde_json (tested at 500 levels in that stack; the CLI runs on
+/// the main thread, with a larger stack). Real trees are a few levels deep.
 pub fn tree_json(
     sessions: &[TreeSession],
     payloads: &[serde_json::Value],
     subagents: &SubagentsByParent,
+    diagnostics: &crate::session::source::DetectionDiagnostics,
     compact: bool,
 ) -> serde_json::Value {
     let roots = build_tree(sessions, subagents);
 
-    fn render(
+    /// The fields of one node, without `children`.
+    fn fields(
         n: &TreeNode,
         sessions: &[TreeSession],
         payloads: &[serde_json::Value],
         subagents: &SubagentsByParent,
         compact: bool,
         counts: &mut (usize, usize),
-    ) -> serde_json::Value {
+    ) -> serde_json::Map<String, serde_json::Value> {
         let mut obj = serde_json::Map::new();
         obj.insert("key".into(), n.key.clone().into());
         match n.item {
@@ -327,6 +365,9 @@ pub fn tree_json(
                 obj.insert("provider".into(), serde_json::json!(s.provider));
                 obj.insert("id".into(), sa.id.clone().into());
                 obj.insert("subagentStatus".into(), serde_json::json!(sa.status));
+                if is_stale(sa) {
+                    obj.insert("stale".into(), true.into());
+                }
             }
         }
         if let Some((rel, via)) = n.link {
@@ -354,25 +395,39 @@ pub fn tree_json(
                 }
             }
         }
-        let children: Vec<serde_json::Value> = n
-            .children
-            .iter()
-            .map(|c| render(c, sessions, payloads, subagents, compact, counts))
-            .collect();
-        obj.insert("children".into(), children.into());
-        serde_json::Value::Object(obj)
+        obj
     }
 
+    // Without recursion: a node is printed when all its children are, from
+    // the values the children left on `done`.
+    enum Step<'a> {
+        Enter(&'a TreeNode),
+        Exit(&'a TreeNode),
+    }
     let mut counts = (0, 0);
-    let roots: Vec<serde_json::Value> = roots
-        .iter()
-        .map(|n| render(n, sessions, payloads, subagents, compact, &mut counts))
-        .collect();
+    let mut steps: Vec<Step> = roots.iter().rev().map(Step::Enter).collect();
+    let mut done: Vec<serde_json::Value> = Vec::new();
+    while let Some(step) = steps.pop() {
+        match step {
+            Step::Enter(n) => {
+                steps.push(Step::Exit(n));
+                steps.extend(n.children.iter().rev().map(Step::Enter));
+            }
+            Step::Exit(n) => {
+                let mut obj = fields(n, sessions, payloads, subagents, compact, &mut counts);
+                let children = done.split_off(done.len() - n.children.len());
+                obj.insert("children".into(), children.into());
+                done.push(serde_json::Value::Object(obj));
+            }
+        }
+    }
+    let roots = done;
     serde_json::json!({
         "schema": TREE_SCHEMA,
         "roots": roots,
         "sessions": counts.0,
         "subagents": counts.1,
+        "diagnostics": diagnostics,
     })
 }
 
@@ -511,6 +566,7 @@ mod tests {
                 completed_at: None,
                 parent_session_id: "gone".into(),
                 status: SubagentStatus::Running,
+                turn_ended_after: false,
             }],
         );
         let tree = build_tree(&[s(ClaudeCode, "live", Working)], &subs);
@@ -544,7 +600,8 @@ mod tests {
     #[test]
     fn synthetic_tree_matches_the_golden() {
         let (sessions, payloads, subagents) = synthetic_input();
-        let got = tree_json(&sessions, &payloads, &subagents, true);
+        let none = Default::default();
+        let got = tree_json(&sessions, &payloads, &subagents, &none, true);
         let text = serde_json::to_string_pretty(&got).unwrap() + "\n";
         let path =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cli-golden/tree.json");
@@ -564,8 +621,111 @@ mod tests {
             );
         }
         // Without --compact, subagent descriptions are printed.
-        let full = tree_json(&sessions, &payloads, &subagents, false).to_string();
+        let full = tree_json(&sessions, &payloads, &subagents, &none, false).to_string();
         assert!(full.contains("\"description\""));
         assert!(!text.contains("\"description\""));
+        // A running call the parent moved past is marked; the others not.
+        assert_eq!(text.matches("\"stale\": true").count(), 1);
+    }
+
+    /// `(key, type, relation, via, missingParent, children)` of a node, the
+    /// shape the shared cases and `scripts/test-session-tree.mjs` compare.
+    fn relations(n: &TreeNode) -> serde_json::Value {
+        let mut obj = serde_json::Map::new();
+        obj.insert("key".into(), n.key.clone().into());
+        let kind = match n.item {
+            NodeItem::Session(_) => "session",
+            NodeItem::Subagent(..) => "subagent",
+        };
+        obj.insert("type".into(), kind.into());
+        if let Some((rel, via)) = n.link {
+            obj.insert("relation".into(), rel.as_str().into());
+            obj.insert("via".into(), via.as_str().into());
+        }
+        if let Some(p) = &n.missing_parent {
+            obj.insert("missingParent".into(), p.clone().into());
+        }
+        let children: Vec<_> = n.children.iter().map(relations).collect();
+        obj.insert("children".into(), children.into());
+        serde_json::Value::Object(obj)
+    }
+
+    /// The cases in `synthetic-tree/cases.json`, each with its expected tree
+    /// written by hand. `scripts/test-session-tree.mjs` runs the same file
+    /// against the Monitor's copy of the rules.
+    #[test]
+    fn shared_cases_give_the_expected_trees() {
+        let text = std::fs::read_to_string(synthetic_dir().join("cases.json")).unwrap();
+        let file: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let cases = file["cases"].as_array().unwrap();
+        assert!(cases.len() >= 17);
+        for case in cases {
+            let name = case["name"].as_str().unwrap();
+            let sessions: Vec<TreeSession> =
+                serde_json::from_value(case["sessions"].clone()).expect(name);
+            let subagents: SubagentsByParent =
+                serde_json::from_value(case["subagents"].clone()).expect(name);
+            let got: Vec<_> = build_tree(&sessions, &subagents)
+                .iter()
+                .map(relations)
+                .collect();
+            assert_eq!(serde_json::Value::from(got), case["roots"], "case: {name}");
+        }
+    }
+
+    /// A chain `n` sessions deep, children listed first.
+    fn chain(n: usize) -> Vec<TreeSession> {
+        let mut sessions = vec![s(Codex, "n0000", Working)];
+        for i in 1..n {
+            let id = format!("n{i:04}");
+            let parent = format!("n{:04}", i - 1);
+            sessions.push(child(s(Codex, &id, Working), Some(&parent), None));
+        }
+        sessions.reverse();
+        sessions
+    }
+
+    /// Building, walking and dropping the tree do not recurse, so a deep
+    /// chain fits a test thread's small stack. Printing it goes through
+    /// serde_json, which recurses once per level: covered at a lower depth.
+    #[test]
+    fn a_deep_chain_is_built_and_printed() {
+        let sessions = chain(3000);
+        let tree = build_tree(&sessions, &HashMap::new());
+        assert_eq!(tree.len(), 1);
+        let mut depth = 0;
+        let mut n = &tree[0];
+        while let Some(c) = n.children.first() {
+            depth += 1;
+            n = c;
+        }
+        assert_eq!((depth, n.key.as_str()), (2999, "codex:n2999"));
+        drop(tree);
+
+        let sessions = chain(DEPTH_PRINTED);
+        let json = tree_json(&sessions, &[], &HashMap::new(), &Default::default(), true);
+        assert_eq!(json["sessions"], DEPTH_PRINTED);
+        assert!(serde_json::to_string(&json).is_ok());
+    }
+
+    const DEPTH_PRINTED: usize = 500;
+
+    /// A running call is `stale` only when a turn boundary follows it; a
+    /// completed one never is.
+    #[test]
+    fn stale_marks_only_running_calls_the_parent_moved_past() {
+        let sa = |status, turn_ended_after| SubagentInfo {
+            id: "t".into(),
+            agent_type: "Explore".into(),
+            description: String::new(),
+            started_at: "2026-01-01T00:00:00Z".into(),
+            completed_at: None,
+            parent_session_id: "p".into(),
+            status,
+            turn_ended_after,
+        };
+        assert!(is_stale(&sa(SubagentStatus::Running, true)));
+        assert!(!is_stale(&sa(SubagentStatus::Running, false)));
+        assert!(!is_stale(&sa(SubagentStatus::Completed, true)));
     }
 }

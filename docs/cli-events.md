@@ -115,11 +115,17 @@ tree from its top, address its root.
   Claude Code subagents of member sessions. A member stays a member after it
   stops.
 - **`done`.** Met at the first poll where no member session is `Working` and
-  no member subagent is `running`. As with plain `done`, it is met at once
-  when nothing in the tree works at the start; `Connecting` does not count as
-  working.
+  no member subagent is `running` (a `stale` one, below, does not count). As
+  with plain `done`, it is met at once when nothing in the tree works at the
+  start; `Connecting` does not count as working.
 - **`ended`.** Met when no member session is live and no member subagent is
-  running.
+  running (again, `stale` ones do not count).
+- **A subagent call that never gets a result.** A call is `running` until its
+  result is in the parent's transcript. If the parent's transcript shows a
+  turn boundary after the call (a prompt, an interrupt line, an end of turn;
+  the rules of the activity timeline), the parent went on without the result:
+  the call is `stale` and not waited for. A call that really runs keeps the
+  parent's turn open, so nothing of that kind follows it.
 - **A child that appears later** (a new teammate, thread or subagent) becomes
   a member while the wait goes on, and is waited for. A child that starts
   after the condition was met is not.
@@ -138,19 +144,22 @@ When the condition is met, one line is printed:
 |---|---|
 | `event` | `tree_done` (`--until done`) or `tree_ended` (`--until ended`) |
 | `sessionId`, `sessionKey` | The addressed session |
-| `nodes` | Every member seen, the addressed session first, then by `key`. Sessions: `status`, or `stopped: true` with `previousStatus`. Subagents: `subagentStatus` (`running`, `completed`), or `stopped: true` |
+| `nodes` | Every member seen, the addressed session first, then by `key`. Sessions: `status`, or `stopped: true` with `previousStatus`. Subagents: `subagentStatus` (`running`, `completed`), plus `stale: true` for a stale call, or `stopped: true` |
 
-Exit codes are those of `wait`: `0` met (the line is on stdout), `2` no
-single live session matches, `124` timeout (nothing on stdout), `1` other
-errors. Exit `3` is not used. Each poll also reads the subagents of the live
-Claude Code sessions, so a poll takes a little longer than `c9watch list`.
+Exit codes: `0` met (the line is on stdout), `4` no single live session
+matches (also when `<session>` is a subagent key, which is not a session),
+`124` timeout (nothing on stdout), `1` other errors. Exit `2` and `3` are not
+used. Each poll also reads the subagents of the live Claude Code sessions, so
+a poll takes a little longer than `c9watch list`.
 
 Limits: a Claude Code subagent is known only from its parent's transcript,
 so it is followed only while the parent session is live, and a completed
-subagent leaves the list 60 seconds after it completes. A session that
-records no parent (Pi; Claude Code started by another program; a Codex
-thread started from Claude Code) is never a member unless it is the one
-addressed.
+subagent leaves the list 60 seconds after it completes. A call that never
+gets a result is still waited for while its parent's transcript shows nothing
+after it (a session that hangs or crashes mid-call, with no later prompt or
+end of turn); pass `--timeout` so such a wait ends. A session that records no
+parent (Pi; Claude Code started by another program; a Codex thread started
+from Claude Code) is never a member unless it is the one addressed.
 
 ## Shell example: notify me when a session needs me
 

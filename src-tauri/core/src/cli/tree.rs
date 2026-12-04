@@ -8,7 +8,7 @@ use super::session_json::{compact_session, full_session};
 use super::{print_json, print_line, watch, DetectArgs, Poll};
 use crate::session;
 use crate::session::subagents::SubagentStatus;
-use crate::session::tree::{recorded_parents, tree_json, SubagentsByParent, TreeSession};
+use crate::session::tree::{is_stale, recorded_parents, tree_json, SubagentsByParent, TreeSession};
 use crate::session::{SessionProvider, SessionStatus};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -34,7 +34,7 @@ fn live_subagents(
 
 pub(super) fn cmd_tree(compact: bool, pretty: bool, detect: &DetectArgs) -> Result<(), String> {
     let providers = detect.filter();
-    let (sessions, _) = session::enrichment::detect_and_enrich_sessions_for(providers)?;
+    let (sessions, diagnostics) = session::enrichment::detect_and_enrich_sessions_for(providers)?;
     let subagents = live_subagents(&sessions, providers);
     let nodes: Vec<TreeSession> = sessions.iter().map(TreeSession::from_session).collect();
     let payloads: Vec<serde_json::Value> = sessions
@@ -47,8 +47,16 @@ pub(super) fn cmd_tree(compact: bool, pretty: bool, detect: &DetectArgs) -> Resu
             }
         })
         .collect();
-    print_json(&tree_json(&nodes, &payloads, &subagents, compact), pretty)
+    let tree = tree_json(&nodes, &payloads, &subagents, &diagnostics, compact);
+    print_json(&tree, pretty)
 }
+
+/// Exit code of `wait --children` when the reference matches no live
+/// session, or more than one (a subagent key is not a session, so it lands
+/// here too). Plain `wait` still exits [`watch::EXIT_NOT_FOUND`] (2) on this
+/// branch; the owner's decision (2026-12-04) moves it to 4 on the M4 branch,
+/// and 2 stays for usage errors.
+pub(crate) const EXIT_NO_SINGLE_LIVE_SESSION: i32 = 4;
 
 /// One poll for `wait --children`: the live sessions and their subagents.
 pub(crate) struct TreePoll {
@@ -81,7 +89,22 @@ enum Member {
     Subagent {
         /// `None` once the subagent is no longer listed.
         status: Option<SubagentStatus>,
+        /// Running, but the parent moved past the call
+        /// (`session::tree::is_stale`): not waited for.
+        stale: bool,
     },
+}
+
+impl Member {
+    /// A session that is Working, or a subagent running and not stale.
+    fn working(&self) -> bool {
+        match self {
+            Member::Session { status, .. } => *status == Some(SessionStatus::Working),
+            Member::Subagent { status, stale } => {
+                *status == Some(SubagentStatus::Running) && !stale
+            }
+        }
+    }
 }
 
 /// The tree under one session, followed across polls.
@@ -162,25 +185,23 @@ impl TreeWait {
                     sub_key,
                     Member::Subagent {
                         status: Some(sa.status),
+                        stale: is_stale(sa),
                     },
                 );
             }
         }
         for (key, member) in self.members.iter_mut() {
-            if let Member::Subagent { status } = member {
+            if let Member::Subagent { status, .. } = member {
                 if !listed.contains(key) {
                     *status = None;
                 }
             }
         }
 
-        let working = self.members.values().any(|m| match m {
-            Member::Session { status, .. } => *status == Some(SessionStatus::Working),
-            Member::Subagent { status } => *status == Some(SubagentStatus::Running),
-        });
+        let working = self.members.values().any(Member::working);
         let any_live = self.members.values().any(|m| match m {
             Member::Session { status, .. } => status.is_some(),
-            Member::Subagent { status } => *status == Some(SubagentStatus::Running),
+            Member::Subagent { .. } => m.working(),
         });
         match until {
             watch::Until::Ended => !any_live,
@@ -216,11 +237,14 @@ impl TreeWait {
                             }
                         }
                     }
-                    Member::Subagent { status } => {
+                    Member::Subagent { status, stale } => {
                         obj.insert("type".into(), "subagent".into());
                         match status {
                             Some(status) => {
                                 obj.insert("subagentStatus".into(), serde_json::json!(status));
+                                if *stale {
+                                    obj.insert("stale".into(), true.into());
+                                }
                             }
                             None => {
                                 obj.insert("stopped".into(), true.into());
@@ -329,7 +353,7 @@ pub(crate) fn wait_children_loop(
                 Ok(target) => wait = Some(TreeWait::new(target)),
                 Err(e) => {
                     eprintln!("{}", serde_json::json!({ "error": e }));
-                    return Ok((watch::EXIT_NOT_FOUND, None));
+                    return Ok((EXIT_NO_SINGLE_LIVE_SESSION, None));
                 }
             }
         }
@@ -404,6 +428,7 @@ mod tests {
                 .then(|| "2026-01-01T00:01:00Z".into()),
             parent_session_id: parent.into(),
             status,
+            turn_ended_after: false,
         }
     }
 
@@ -581,10 +606,62 @@ mod tests {
         assert_eq!(line.unwrap()["nodes"].as_array().unwrap().len(), 1);
     }
 
+    /// The reviewer's case: a subagent call with no result, then a later
+    /// prompt and `end_turn` in the parent. The reader keeps it `running`;
+    /// `wait --children` does not wait for it, and prints it `stale`.
     #[test]
-    fn no_live_match_exits_2_and_timeout_exits_124() {
+    fn a_call_the_parent_moved_past_is_not_waited_for() {
+        let mut p = poll(
+            vec![cc(LEAD, WaitingForInput)],
+            &[(LEAD, "toolu_old", SubagentStatus::Running)],
+        );
+        p.subagents.values_mut().for_each(|list| {
+            list[0].turn_ended_after = true;
+        });
+        let (code, line) = run(LEAD, Until::Done, vec![p]).unwrap();
+        assert_eq!(code, 0);
+        let line = line.unwrap();
+        let sub = &line["nodes"][1];
+        assert_eq!(sub["key"], format!("claudeCode:{LEAD}#toolu_old"));
+        assert_eq!(sub["subagentStatus"], "running");
+        assert_eq!(sub["stale"], true);
+        // Not stale: still waited for (the polls run out while waiting).
+        let p = poll(
+            vec![cc(LEAD, WaitingForInput)],
+            &[(LEAD, "toolu_old", SubagentStatus::Running)],
+        );
+        assert!(run(LEAD, Until::Done, vec![p]).is_err());
+        // `--until ended`: a stale call alone does not keep the tree live.
+        let mut gone = poll(vec![], &[(LEAD, "toolu_old", SubagentStatus::Running)]);
+        gone.subagents.values_mut().for_each(|list| {
+            list[0].turn_ended_after = true;
+        });
+        let first = poll(
+            vec![cc(LEAD, WaitingForInput)],
+            &[(LEAD, "toolu_old", SubagentStatus::Running)],
+        );
+        let (code, _) = run(LEAD, Until::Ended, vec![first, gone]).unwrap();
+        assert_eq!(code, 0);
+    }
+
+    /// No single live session: exit 4 (the owner's 2026-12-04 decision; 2
+    /// is for usage errors). A subagent key is not a session.
+    #[test]
+    fn no_single_live_match_exits_4_and_timeout_exits_124() {
         let (code, line) = run("nope", Until::Done, vec![poll(vec![], &[])]).unwrap();
-        assert_eq!((code, line), (watch::EXIT_NOT_FOUND, None));
+        assert_eq!((code, line), (4, None));
+        let p = poll(
+            vec![cc(LEAD, WaitingForInput)],
+            &[(LEAD, "toolu_1", SubagentStatus::Running)],
+        );
+        let sub = format!("claudeCode:{LEAD}#toolu_1");
+        assert_eq!(run(&sub, Until::Done, vec![p]).unwrap(), (4, None));
+        // Two live sessions match the prefix.
+        let p = poll(vec![cc(LEAD, Working), cc(MATE, Working)], &[]);
+        assert_eq!(
+            run("00000000-0000-4000", Until::Done, vec![p]).unwrap(),
+            (4, None)
+        );
 
         let (tx, rx) = mpsc::channel::<Poll<TreePoll>>();
         let p = poll(vec![cc(LEAD, Working)], &[]);

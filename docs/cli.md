@@ -190,7 +190,8 @@ Exit codes: `0` met, `2` no single live session matches, `3` stopped before `nee
 
 `wait --children` waits for the session and every session and subagent under
 it (see [`tree`](#tree--who-started-whom)); it takes `--until done` or
-`--until ended`. Details: [cli-events.md](cli-events.md#wait---children).
+`--until ended`, and exits `4` (not `2`) when no single live session matches.
+Details: [cli-events.md](cli-events.md#wait---children).
 
 ### `tree` — Who Started Whom
 
@@ -206,13 +207,15 @@ c9watch tree --provider codex      # Only Codex (see Provider Filter)
 
 **Output.** One JSON object (the `session` objects below are shortened).
 `schema` is `1`; new fields may be added without a new schema number. Golden files: `src-tauri/core/tests/fixtures/cli-golden/tree.json`
-(synthetic data with each kind of link) and `tree-claude-code-subagent.json`.
+(synthetic data with each kind of link), `tree-claude-code-subagent.json` and
+`tree-claude-code-subagent-stale.json`.
 
 ```json
 {
   "schema": 1,
   "sessions": 3,
   "subagents": 1,
+  "diagnostics": { "claudeProcessesFound": 2, "processesWithCwd": 2, "fdaLikelyNeeded": false, "hiddenClaudeSessions": [] },
   "roots": [
     {
       "key": "claudeCode:<lead id>",
@@ -256,11 +259,13 @@ c9watch tree --provider codex      # Only Codex (see Provider Filter)
 |-------|---------|
 | `roots` | Sessions with no live parent, sorted by `key` |
 | `sessions`, `subagents` | Number of session and subagent nodes |
-| `key` | A session's `sessionKey`; for a subagent, `<parent sessionKey>#<tool use id>`, which is not a session key (`view` does not take it) |
+| `diagnostics` | As `list` prints it, with the same fields and the same fields left out |
+| `key` | A session's `sessionKey`; for a subagent, `<parent sessionKey>#<tool use id>`, which is not a session key (`view` does not take it). It is a label: do not split it to get the parent back (use the parent node). It could only equal a session key if a session ID held `#`; no provider writes such IDs today |
 | `type` | `session` or `subagent` |
 | `provider`, `id` | The provider; the session ID, or the subagent's tool use ID |
 | `status` | Session nodes: one of the four [status values](#status-values) |
 | `subagentStatus` | Subagent nodes: `running` or `completed` (not a session status) |
+| `stale` | Subagent nodes, only when `true`: `running` (the call has no result), but the parent's transcript shows a turn boundary after the call (a prompt, an interrupt line, an end of turn), so the parent went on without it. Most likely not running any more; `wait --children` does not wait for it |
 | `relation` | Children only: `subagent`, `teammate` or `thread` |
 | `via` | Children only: the recorded field the link comes from: `parentTranscript`, `teammate.leadSessionId`, `parentThreadId` or `rootSessionId` |
 | `missingParent` | Roots only: the parent key the session records, when that parent is not live |
@@ -288,8 +293,9 @@ internal threads (guardian, review) are not listed. A loop of links is cut at
 the session with the smallest key. Subagents are listed while they run and
 for 60 seconds after they complete, and only under a live parent.
 
-The Monitor's tree view (the sort menu's **Tree** entry) uses the same rules;
-a test compares the two on the same data.
+The Monitor's tree view (the sort menu's **Tree** entry, on the desktop app
+only) uses the same rules; tests run both on the same data. It does not mark
+stale subagents: the app is not sent that fact.
 
 ### `tasks` — Session Tasks/Todos
 

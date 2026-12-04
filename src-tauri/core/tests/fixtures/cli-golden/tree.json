@@ -1,4 +1,10 @@
 {
+  "diagnostics": {
+    "claudeProcessesFound": 0,
+    "fdaLikelyNeeded": false,
+    "hiddenClaudeSessions": [],
+    "processesWithCwd": 0
+  },
   "roots": [
     {
       "children": [
@@ -45,6 +51,19 @@
           "relation": "subagent",
           "startedAt": "2026-01-01T00:00:10.000Z",
           "subagentStatus": "completed",
+          "type": "subagent",
+          "via": "parentTranscript"
+        },
+        {
+          "agentType": "Explore",
+          "children": [],
+          "id": "toolu_synthetic_04",
+          "key": "claudeCode:00000000-0000-4000-8000-00000000c001#toolu_synthetic_04",
+          "provider": "claudeCode",
+          "relation": "subagent",
+          "stale": true,
+          "startedAt": "2026-01-01T00:01:30.000Z",
+          "subagentStatus": "running",
           "type": "subagent",
           "via": "parentTranscript"
         },
@@ -229,5 +248,5 @@
   ],
   "schema": 1,
   "sessions": 7,
-  "subagents": 2
+  "subagents": 3
 }

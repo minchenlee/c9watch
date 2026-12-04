@@ -20,6 +20,13 @@
 	import SessionCard from '$lib/components/SessionCard.svelte';
 	import DenseBoard from '$lib/components/DenseBoard.svelte';
 	import SessionTree from '$lib/components/SessionTree.svelte';
+	import {
+		chooseMonitorSort,
+		loadMonitorSort,
+		monitorSortOptions,
+		shownMonitorSort,
+		type MonitorSortState
+	} from '$lib/monitor-sort';
 	import ExpandedCardOverlay from '$lib/components/ExpandedCardOverlay.svelte';
 	import ToastNotifications from '$lib/components/ToastNotifications.svelte';
 	import QRCodeModal from '$lib/components/QRCodeModal.svelte';
@@ -79,15 +86,17 @@
 
 	let viewMode = $state<'project' | 'all' | 'dense'>('project');
 	// 'tree' is an opt-in view offered in the sort menu (roadmap M12): it
-	// shows every live session and subagent under the session that started it.
-	type MonitorSort = 'attention' | 'project' | 'last-active' | 'tree';
-	let sortMode = $state<MonitorSort>('attention');
-	let isTree = $derived(sortMode === 'tree');
+	// shows every live session and subagent under the session that started
+	// it. The list sort is kept while the tree is shown ($lib/monitor-sort).
+	let sortState = $state<MonitorSortState>({ listSort: 'attention', tree: false });
+	let sortMode = $derived(shownMonitorSort(sortState));
+	let isTree = $derived(sortState.tree);
 	let isDense = $derived(viewMode === 'dense' && !isTree);
-	/** Picking a view button leaves the tree view. */
+	const sortOptions = monitorSortOptions(isTauri());
+	/** Picking a view button leaves the tree view, back to the list sort. */
 	function setViewMode(mode: typeof viewMode) {
 		viewMode = mode;
-		if (isTree) sortMode = 'attention';
+		sortState = { ...sortState, tree: false };
 	}
 
 	let isCompact = $state(false);
@@ -124,10 +133,11 @@
 			if (saved === 'project' || saved === 'all' || saved === 'dense') {
 				viewMode = saved;
 			}
-			const savedSort = localStorage.getItem('monitorSort');
-			if (savedSort === 'project' || savedSort === 'last-active' || savedSort === 'tree') {
-				sortMode = savedSort;
-			}
+			sortState = loadMonitorSort(
+				localStorage.getItem('monitorSort'),
+				localStorage.getItem('monitorSortBeforeTree'),
+				isTauri()
+			);
 			const savedCompact = localStorage.getItem('sessionViewCompact');
 			if (savedCompact === 'true') {
 				isCompact = true;
@@ -234,6 +244,7 @@
 	$effect(() => {
 		if (browser) {
 			localStorage.setItem('monitorSort', sortMode);
+			localStorage.setItem('monitorSortBeforeTree', sortState.listSort);
 		}
 	});
 
@@ -693,11 +704,15 @@
 						</button>
 					{/if}
 					<div class="header-spacer"></div>
-					<select class="monitor-sort" aria-label="Sort sessions" bind:value={sortMode}>
-						<option value="attention">Attention first</option>
-						<option value="project">Project (A–Z)</option>
-						<option value="last-active">Last active</option>
-						<option value="tree">Tree</option>
+					<select
+						class="monitor-sort"
+						aria-label="Sort sessions"
+						value={sortMode}
+						onchange={(e) => (sortState = chooseMonitorSort(sortState, e.currentTarget.value))}
+					>
+						{#each sortOptions as option (option.value)}
+							<option value={option.value}>{option.label}</option>
+						{/each}
 					</select>
 					<div class="view-toggle">
 						<button

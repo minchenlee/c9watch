@@ -150,6 +150,16 @@
         "status": "completed"
       },
       {
+        "id": "toolu_synthetic_04",
+        "agentType": "Explore",
+        "description": "Synthetic: a call with no result that the parent moved past",
+        "startedAt": "2026-01-01T00:01:30.000Z",
+        "completedAt": null,
+        "parentSessionId": "00000000-0000-4000-8000-00000000c001",
+        "status": "running",
+        "turnEndedAfter": true
+      },
+      {
         "id": "toolu_synthetic_02",
         "agentType": "general-purpose",
         "description": "Synthetic: run the benchmark",

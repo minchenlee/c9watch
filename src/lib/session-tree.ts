@@ -3,9 +3,15 @@
  *
  * Same rules as `src-tauri/core/src/session/tree.rs` (`build_tree`), which
  * `c9watch tree` prints. `scripts/test-session-tree.mjs` runs this file on
- * the synthetic input of the Rust test and compares the two trees, so a rule
- * changed on one side only fails that test. Self-contained: no runtime
+ * the synthetic input of the Rust golden test, and on the hand-written
+ * cases of `synthetic-tree/cases.json` that the Rust tests run too, so a
+ * rule changed on one side only fails a test. Self-contained: no runtime
  * imports, so the node test can load it alone.
+ *
+ * Not mirrored: whether a running Claude Code subagent call is stale (the
+ * parent's transcript moved past it; `stale` in `c9watch tree`). The app
+ * is not sent that fact, so the Monitor shows such a call as running, as
+ * the session cards do.
  */
 
 type Provider = 'claudeCode' | 'codex' | 'cursor' | 'pi' | 'opencode';
@@ -59,9 +65,21 @@ function keyOf(s: TreeSessionInput): string {
 	return `${providerOf(s)}:${s.id}`;
 }
 
-/** Byte order for ASCII keys, like Rust's `String` ordering (not locale order). */
-function compareKeys(a: string, b: string): number {
-	return a < b ? -1 : a > b ? 1 : 0;
+/**
+ * Code point order, which is the UTF-8 byte order Rust's `String` ordering
+ * uses. Not `<` (UTF-16 code units: a character above U+FFFF would sort
+ * before U+E000..U+FFFF) and not locale order.
+ */
+export function compareKeys(a: string, b: string): number {
+	const n = Math.min(a.length, b.length);
+	for (let i = 0; i < n; i++) {
+		if (a.charCodeAt(i) !== b.charCodeAt(i)) {
+			// The strings agree before `i`, so `i` starts a code point in both
+			// (or is the low half of a pair whose high halves are equal).
+			return a.codePointAt(i)! < b.codePointAt(i)! ? -1 : 1;
+		}
+	}
+	return a.length === b.length ? 0 : a.length < b.length ? -1 : 1;
 }
 
 /** The parents a session records, best first; never itself. */
@@ -159,24 +177,4 @@ export function buildSessionTree<S extends TreeSessionInput, A extends TreeSubag
 	}
 
 	return keys.filter(([, i]) => !parent.has(i)).map(([, i]) => node(i));
-}
-
-/** One row per node, depth first, for a flat list with indentation. */
-export interface SessionTreeRow<S, A> {
-	node: SessionTreeNode<S, A>;
-	depth: number;
-	/** Whether this is the last child of its parent (for the connector glyph). */
-	last: boolean;
-}
-
-export function flattenSessionTree<S, A>(roots: readonly SessionTreeNode<S, A>[]): SessionTreeRow<S, A>[] {
-	const rows: SessionTreeRow<S, A>[] = [];
-	const walk = (nodes: readonly SessionTreeNode<S, A>[], depth: number) => {
-		nodes.forEach((node, i) => {
-			rows.push({ node, depth, last: i === nodes.length - 1 });
-			walk(node.children, depth + 1);
-		});
-	};
-	walk(roots, 0);
-	return rows;
 }
