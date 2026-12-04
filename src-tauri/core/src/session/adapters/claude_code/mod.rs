@@ -52,7 +52,9 @@ impl ProviderAdapter for ClaudeCodeAdapter {
             open: true,
             stop: true,
             rename: true,
+            tasks: true,
             subagents: true,
+            subagent_calls: true,
             waiting_signal: true,
             hooks: true,
             error_marker: true,
@@ -119,6 +121,27 @@ impl ProviderAdapter for ClaudeCodeAdapter {
         true
     }
 
+    /// Transcripts under `~/.claude/projects/*/`, subagent files left out.
+    fn reference_ids(&self, home: &Path, prefix: &str) -> Vec<String> {
+        claude_reference_ids(home, prefix)
+    }
+
+    fn tasks(&self, session_id: &str) -> Result<Vec<Value>, String> {
+        crate::session::tasks::read_session_tasks(session_id)
+    }
+
+    fn full_first_prompt(&self, session_id: &str) -> Option<String> {
+        let session_file = crate::session::find_claude_session_file(session_id)?;
+        enrich::get_first_prompt_from_jsonl_raw(&session_file)
+    }
+
+    fn subagent_calls(
+        &self,
+        live_ids: &std::collections::HashSet<String>,
+    ) -> crate::session::tree::SubagentsByParent {
+        crate::session::all_subagents_by_session(live_ids)
+    }
+
     fn enrich(
         &self,
         detected: DetectedSession,
@@ -145,6 +168,35 @@ impl ProviderAdapter for ClaudeCodeAdapter {
     fn activity_session_ids(&self, home: &Path, prefix: &str) -> Vec<String> {
         activity::session_ids_under(home, prefix)
     }
+}
+
+fn claude_reference_ids(home_dir: &Path, prefix: &str) -> Vec<String> {
+    let projects_dir = home_dir.join(".claude").join("projects");
+    let mut ids: Vec<String> = Vec::new();
+    if let Ok(project_entries) = std::fs::read_dir(&projects_dir) {
+        for project_entry in project_entries.flatten() {
+            let project_path = project_entry.path();
+            if !project_path.is_dir() {
+                continue;
+            }
+            if let Ok(files) = std::fs::read_dir(&project_path) {
+                for file_entry in files.flatten() {
+                    let file_path = file_entry.path();
+                    if file_path.extension().and_then(|e| e.to_str()) == Some("jsonl") {
+                        if let Some(stem) = file_path.file_stem().and_then(|s| s.to_str()) {
+                            if stem.starts_with(prefix)
+                                && !stem.starts_with("agent-")
+                                && !ids.iter().any(|id| id == stem)
+                            {
+                                ids.push(stem.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    ids
 }
 
 fn claude_conversation(

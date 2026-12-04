@@ -234,37 +234,17 @@ fn provider_health(entry: &HarnessEntry, env: &DoctorEnv) -> ProviderHealth {
             .map(|v| (v, VersionSource::Binary));
     }
 
-    if entry.provider == SessionProvider::Opencode {
-        match &env.opencode_server {
-            Some(Err(error)) => {
-                unreadable = true;
-                reasons.push(opencode_server_reason(error));
-            }
-            Some(Ok(version)) => {
-                if installed.is_none() {
-                    installed = super::parse_version(version).map(|v| (v, VersionSource::Server));
-                }
-            }
-            None if root_state == RootState::Readable => match opencode_db_is_v2(&root) {
-                Ok(true) => {
-                    unreadable = true;
-                    reasons.push(Reason {
-                        code: "openCode2WithoutServer",
-                        message: opencode2_message(&shown_root),
-                    });
-                }
-                Ok(false) => reasons.push(no_server_reason()),
-                Err(()) => {
-                    unreadable = true;
-                    reasons.push(Reason {
-                        code: "dataRootUnreadable",
-                        message: format!("{shown_root} could not be opened."),
-                    });
-                }
-            },
-            None if binary_found => reasons.push(no_server_reason()),
-            None => {}
-        }
+    if let Some(adapter) = crate::session::adapters::registry().find(entry.provider) {
+        adapter.doctor_checks(&mut DoctorChecks {
+            env,
+            root: &root,
+            shown_root: &shown_root,
+            root_state: root_state.clone(),
+            binary_found,
+            unreadable: &mut unreadable,
+            reasons: &mut reasons,
+            installed: &mut installed,
+        });
     }
     if installed.is_none() {
         installed = record_version.map(|v| (v, VersionSource::Record));
@@ -341,6 +321,23 @@ fn provider_health(entry: &HarnessEntry, env: &DoctorEnv) -> ProviderHealth {
     }
 }
 
+/// What one harness's own doctor checks see and may change
+/// (`ProviderAdapter::doctor_checks`).
+pub struct DoctorChecks<'a> {
+    pub env: &'a DoctorEnv,
+    /// The data root, and as shown to the user.
+    pub root: &'a Path,
+    pub shown_root: &'a str,
+    pub root_state: RootState,
+    /// One of the harness's binaries is on the search path.
+    pub binary_found: bool,
+    /// Set to make the harness unreadable (case (c)).
+    pub unreadable: &'a mut bool,
+    pub reasons: &'a mut Vec<Reason>,
+    /// The installed version and where it was read, if known yet.
+    pub installed: &'a mut Option<(String, VersionSource)>,
+}
+
 fn plural<'a>(n: u64, one: &'a str, many: &'a str) -> &'a str {
     if n == 1 {
         one
@@ -349,7 +346,7 @@ fn plural<'a>(n: u64, one: &'a str, many: &'a str) -> &'a str {
     }
 }
 
-fn no_server_reason() -> Reason {
+pub(crate) fn no_server_reason() -> Reason {
     Reason {
         code: "openCodeNoServer",
         message: "c9watch reads OpenCode through its server, and none is configured.".into(),

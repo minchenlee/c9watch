@@ -109,6 +109,10 @@ impl ProviderAdapter for PiAdapter {
         index_sessions(home, pass)
     }
 
+    fn reference_ids(&self, home: &Path, prefix: &str) -> Vec<String> {
+        crate::session::pi_session_ids(home, prefix)
+    }
+
     fn enrich(
         &self,
         detected: DetectedSession,

@@ -46,6 +46,76 @@ impl ProviderAdapter for OpencodeAdapter {
         false
     }
 
+    /// The sessions the server lists now (no freshness window applies to
+    /// a reference).
+    fn reference_ids(&self, _home: &Path, prefix: &str) -> Vec<String> {
+        crate::session::opencode::detect_once()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|s| s.session_id)
+            .filter(|id| id.starts_with(prefix))
+            .collect()
+    }
+
+    fn is_full_session_reference(&self, id: &str) -> bool {
+        crate::session::opencode::is_full_session_reference(id)
+    }
+
+    /// The server errors are c9watch's own wording.
+    fn detection_failure_reason(&self, error: &str) -> Option<String> {
+        Some(crate::harness::doctor::opencode_server_reason(error).message)
+    }
+
+    /// Owner decision 8: an OpenCode 2 database with no server configured
+    /// is unreadable, in `list` as in `doctor`.
+    fn readable_root_problem(&self, root: &Path, shown_root: &str) -> Option<String> {
+        (!crate::session::opencode::server_configured()
+            && crate::harness::doctor::opencode_db_is_v2(root) == Ok(true))
+        .then(|| crate::harness::doctor::opencode2_message(shown_root))
+    }
+
+    /// The configured server's health, or with none the database's shape.
+    fn doctor_checks(&self, check: &mut crate::harness::doctor::DoctorChecks<'_>) {
+        use crate::harness::doctor::{
+            no_server_reason, opencode2_message, opencode_db_is_v2, opencode_server_reason, Reason,
+            VersionSource,
+        };
+        use crate::harness::RootState;
+        match &check.env.opencode_server {
+            Some(Err(error)) => {
+                *check.unreadable = true;
+                check.reasons.push(opencode_server_reason(error));
+            }
+            Some(Ok(version)) => {
+                if check.installed.is_none() {
+                    *check.installed =
+                        crate::harness::parse_version(version).map(|v| (v, VersionSource::Server));
+                }
+            }
+            None if check.root_state == RootState::Readable => {
+                match opencode_db_is_v2(check.root) {
+                    Ok(true) => {
+                        *check.unreadable = true;
+                        check.reasons.push(Reason {
+                            code: "openCode2WithoutServer",
+                            message: opencode2_message(check.shown_root),
+                        });
+                    }
+                    Ok(false) => check.reasons.push(no_server_reason()),
+                    Err(()) => {
+                        *check.unreadable = true;
+                        check.reasons.push(Reason {
+                            code: "dataRootUnreadable",
+                            message: format!("{} could not be opened.", check.shown_root),
+                        });
+                    }
+                }
+            }
+            None if check.binary_found => check.reasons.push(no_server_reason()),
+            None => {}
+        }
+    }
+
     fn enrich(
         &self,
         detected: DetectedSession,

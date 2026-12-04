@@ -86,8 +86,14 @@ pub struct Capabilities {
     pub stop: bool,
     /// c9watch can rename the session.
     pub rename: bool,
+    /// The session's task list is read (`c9watch tasks`, `taskProgress`).
+    pub tasks: bool,
     /// Child sessions or subagents are linked to their parent (M12 tree).
     pub subagents: bool,
+    /// Subagents that live inside the parent's records (Claude Code's Agent
+    /// tool calls) are listed and hang under the parent in `tree` and
+    /// `wait --children` ([`ProviderAdapter::subagent_calls`]).
+    pub subagent_calls: bool,
     /// The provider says when it waits for the user (`NeedsAttention`).
     pub waiting_signal: bool,
     /// c9watch's own hooks report the provider's prompts.
@@ -117,7 +123,9 @@ impl Capabilities {
         open: false,
         stop: false,
         rename: false,
+        tasks: false,
         subagents: false,
+        subagent_calls: false,
         waiting_signal: false,
         hooks: false,
         error_marker: false,
@@ -272,6 +280,71 @@ pub trait ProviderAdapter: Sync {
     /// `cacheWriteTokensUnknown`). The default is no: a 0 stands.
     fn old_stored_cost_lacks_cache_writes(&self) -> bool {
         false
+    }
+
+    /// The ids of this provider's sessions under `home` that start with
+    /// `prefix`, for resolving a session reference without detection
+    /// (`tasks`, `view`, `activity`). The default finds none.
+    fn reference_ids(&self, home: &Path, prefix: &str) -> Vec<String> {
+        let _ = (home, prefix);
+        Vec::new()
+    }
+
+    /// Whether `id` is a whole session id of this provider even when no
+    /// listing has it, so a provider-scoped reference resolves to it as is.
+    /// The default is no.
+    fn is_full_session_reference(&self, id: &str) -> bool {
+        let _ = id;
+        false
+    }
+
+    /// The task list of `session_id` (`c9watch tasks`). Needs
+    /// [`Capabilities::tasks`]; the default is empty.
+    fn tasks(&self, session_id: &str) -> Result<Vec<serde_json::Value>, String> {
+        let _ = session_id;
+        Ok(Vec::new())
+    }
+
+    /// The whole first prompt of `session_id`, read again for `--full`
+    /// output (the card's is cut short). `None`: use the card's.
+    fn full_first_prompt(&self, session_id: &str) -> Option<String> {
+        let _ = session_id;
+        None
+    }
+
+    /// Subagents that live inside their parent's records rather than as
+    /// sessions of their own (Claude Code's Agent tool calls), for the live
+    /// sessions `live_ids` of this provider, keyed by the parent's session
+    /// key. Needs [`Capabilities::subagent_calls`]; the default is none
+    /// (child sessions linked by `parentThreadId` need nothing here).
+    fn subagent_calls(
+        &self,
+        live_ids: &std::collections::HashSet<String>,
+    ) -> crate::session::tree::SubagentsByParent {
+        let _ = live_ids;
+        Default::default()
+    }
+
+    /// The reason shown for a detection error `error`, when the provider
+    /// writes its own (it then holds no paths or OS wording). `None`: the
+    /// generic "<label> could not be read.".
+    fn detection_failure_reason(&self, error: &str) -> Option<String> {
+        let _ = error;
+        None
+    }
+
+    /// Why a data root that exists and opens still cannot be read, if it
+    /// cannot (`list`'s `unreadableSources`). The default is none.
+    fn readable_root_problem(&self, root: &Path, shown_root: &str) -> Option<String> {
+        let _ = (root, shown_root);
+        None
+    }
+
+    /// This harness's own `doctor` checks, after the generic ones: reasons,
+    /// whether they make it unreadable, an installed version found another
+    /// way. The default adds nothing.
+    fn doctor_checks(&self, check: &mut crate::harness::doctor::DoctorChecks<'_>) {
+        let _ = check;
     }
 
     /// The card of one detected session: status, prompt, counts, previews,

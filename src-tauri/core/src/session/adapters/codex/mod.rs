@@ -86,6 +86,10 @@ impl ProviderAdapter for CodexAdapter {
         session_id.to_ascii_lowercase()
     }
 
+    fn reference_ids(&self, home: &Path, prefix: &str) -> Vec<String> {
+        crate::session::codex_session_ids(home, prefix)
+    }
+
     fn enrich(
         &self,
         detected: DetectedSession,

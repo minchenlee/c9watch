@@ -426,14 +426,13 @@ pub struct UnreadableSource {
 }
 
 /// The unreadable source for a detection error. The error text is not
-/// repeated (it can hold paths and OS wording), except OpenCode's, which
-/// c9watch writes itself.
+/// repeated (it can hold paths and OS wording), except where the provider
+/// writes its own (`ProviderAdapter::detection_failure_reason`: OpenCode).
 pub fn detection_failure(provider: SessionProvider, error: &str) -> UnreadableSource {
-    let reason = if provider == SessionProvider::Opencode {
-        doctor::opencode_server_reason(error).message
-    } else {
-        format!("{} could not be read.", provider.label())
-    };
+    let reason = crate::session::adapters::registry()
+        .find(provider)
+        .and_then(|adapter| adapter.detection_failure_reason(error))
+        .unwrap_or_else(|| format!("{} could not be read.", provider.label()));
     UnreadableSource { provider, reason }
 }
 
@@ -458,22 +457,23 @@ pub fn unreadable_sources(
                     provider: entry.provider,
                     reason,
                 }),
-                // Owner decision 8: an OpenCode 2 database with no server
-                // configured is unreadable, in `list` as in `doctor`.
-                (RootState::Readable, _)
-                    if entry.provider == crate::session::SessionProvider::Opencode
-                        && !crate::session::opencode::server_configured()
-                        && doctor::opencode_db_is_v2(&data_root(entry, home, xdg.as_deref()))
-                            == Ok(true) =>
-                {
-                    out.push(UnreadableSource {
-                        provider: entry.provider,
-                        reason: doctor::opencode2_message(&display_root(
-                            entry,
-                            home,
-                            xdg.as_deref(),
-                        )),
-                    })
+                // A root that opens can still be unreadable to its
+                // adapter (OpenCode 2 without a server: owner decision 8).
+                (RootState::Readable, _) => {
+                    let problem = crate::session::adapters::registry()
+                        .find(entry.provider)
+                        .and_then(|adapter| {
+                            adapter.readable_root_problem(
+                                &data_root(entry, home, xdg.as_deref()),
+                                &display_root(entry, home, xdg.as_deref()),
+                            )
+                        });
+                    if let Some(reason) = problem {
+                        out.push(UnreadableSource {
+                            provider: entry.provider,
+                            reason,
+                        })
+                    }
                 }
                 _ => {}
             }

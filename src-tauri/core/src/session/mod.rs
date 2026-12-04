@@ -66,8 +66,9 @@ pub use source::{
 /// `validate_rename_request` adds the collision guard before any write.
 pub fn validate_rename_provider(provider: Option<SessionProvider>) -> Result<(), String> {
     match provider {
-        Some(SessionProvider::ClaudeCode) => Ok(()),
         None => Ok(()),
+        Some(provider) if adapters::capabilities(provider).rename => Ok(()),
+        // The wording names the one provider with rename today.
         Some(provider) => Err(format!(
             "renaming is only supported for Claude Code sessions; got {provider:?}"
         )),

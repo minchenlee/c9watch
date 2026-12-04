@@ -9,27 +9,34 @@ use super::{contract, print_json, print_line, watch, DetectArgs, Poll};
 use crate::session;
 use crate::session::subagents::SubagentStatus;
 use crate::session::tree::{is_stale, recorded_parents, tree_json, SubagentsByParent, TreeSession};
-use crate::session::{SessionProvider, SessionStatus};
+use crate::session::SessionStatus;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-/// Claude Code subagents of the live Claude Code `sessions`, keyed by
-/// parent session key. Empty when Claude Code is not detected.
+/// The subagents inside the records of the live `sessions`
+/// (`ProviderAdapter::subagent_calls`: Claude Code's Agent calls), keyed by
+/// parent session key. Only providers in `providers` with subagent calls
+/// and a live session are asked.
 fn live_subagents(
     sessions: &[session::enrichment::Session],
     providers: session::ProviderFilter,
 ) -> SubagentsByParent {
-    if !providers.includes(SessionProvider::ClaudeCode) {
-        return SubagentsByParent::new();
+    let mut out = SubagentsByParent::new();
+    for adapter in session::adapters::registry().adapters() {
+        let provider = adapter.provider();
+        if !providers.includes(provider) || !adapter.capabilities().subagent_calls {
+            continue;
+        }
+        let live: HashSet<String> = sessions
+            .iter()
+            .filter(|s| s.provider == provider)
+            .map(|s| s.id.clone())
+            .collect();
+        if live.is_empty() {
+            continue;
+        }
+        out.extend(adapter.subagent_calls(&live));
     }
-    let live: HashSet<String> = sessions
-        .iter()
-        .filter(|s| s.provider == SessionProvider::ClaudeCode)
-        .map(|s| s.id.clone())
-        .collect();
-    if live.is_empty() {
-        return SubagentsByParent::new();
-    }
-    session::all_subagents_by_session(&live)
+    out
 }
 
 pub(super) fn cmd_tree(compact: bool, pretty: bool, detect: &DetectArgs) -> Result<(), String> {
@@ -379,6 +386,7 @@ mod tests {
     use super::*;
     use crate::session::source::AgentKind;
     use crate::session::subagents::SubagentInfo;
+    use crate::session::SessionProvider;
     use std::sync::mpsc;
     use watch::Until;
     use SessionStatus::*;
