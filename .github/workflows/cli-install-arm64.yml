@@ -2,6 +2,7 @@ name: CLI install check (Linux arm64)
 
 # One-time check for roadmap M5: install the published CLI with the
 # published install-cli.sh on a real arm64 Linux runner and run it.
+# It tests whatever release is the latest one when it is dispatched.
 # Manual only. Needs no secrets and checks out nothing.
 on:
   workflow_dispatch:
@@ -12,6 +13,7 @@ permissions:
 jobs:
   install-arm64:
     runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
     steps:
       - name: Install with install-cli.sh
         run: |
@@ -23,8 +25,10 @@ jobs:
         run: |
           set -euo pipefail
           export PATH="$HOME/.local/bin:$PATH"
-          command -v c9watch
-          file "$(command -v c9watch)" | tee /dev/stderr | grep -q 'ARM aarch64'
+          bin=$(command -v c9watch)
+          echo "$bin"
+          # ELF e_machine (bytes 18-19, little endian) is 0xb7 0x00 for AArch64.
+          test "$(od -An -tx1 -j18 -N2 "$bin" | tr -d ' \n')" = b700
           c9watch --version
           c9watch list > list.json
           cat list.json

@@ -75,33 +75,65 @@ behaviour change.
 2026-12-04. Docs and one manual-dispatch workflow. No change to the CLI,
 the installers or the Homebrew tap.
 
+- **Merge order: M5 goes in after M1 (PR 270) or together with it.** This
+  branch is stacked on M1's branch, and the Claude Code guide's `curl`
+  fetches `skills/c9watch-cli/SKILL.md` from `main`, which is the pre-M1
+  skill until M1 is merged.
 - **One guide per harness in `docs/agent-guides/`, with one structure:**
   install the CLI, how the user adds the guide to the harness, then a
   block of instructions for the agent. The block is the same text in all
-  four except the provider name in examples, a table of what works for that
-  harness, and how the agent finds its own session. Claude Code keeps the existing
-  skill as its native form; its guide points at it and does not replace it.
+  four except the provider name in examples, a table of what works for
+  that harness, and how the agent finds its own session. Claude Code keeps
+  the existing skill as its native form; its guide points at it and does
+  not replace it.
 - **How each guide is added (always by the user, never by an installer):**
-  Codex `~/.codex/AGENTS.md` or the project `AGENTS.md`; Cursor
-  `.cursor/rules/c9watch.mdc` or the project `AGENTS.md`; Pi
-  `~/.pi/agent/AGENTS.md`, the project `AGENTS.md`, or a skill in
-  `~/.pi/agent/skills/`. Read from the harnesses' docs on 2026-12-04. The
-  Cursor docs URLs redirected to the Grok Build docs that day, and whether
-  the Cursor Agent CLI reads `.cursor/rules` was not confirmed; the guide
-  says so.
+  Codex `~/.codex/AGENTS.md` (or `AGENTS.override.md`) or the project
+  `AGENTS.md`; Cursor `.cursor/rules/c9watch.mdc` or the project
+  `AGENTS.md`; Pi `~/.pi/agent/AGENTS.md`, the project `AGENTS.md`, or a
+  skill in `~/.pi/agent/skills/`. Read from the harnesses' docs on
+  2026-12-04.
+- **Cursor is now Grok Build.** On 2026-12-04, cursor.com said "Cursor is
+  now Grok Build" (announcement on grok.com dated 30 Nov 2026: the Cursor
+  app becomes the Grok Build desktop app, the Grok Build TUI `grok` its
+  terminal product, and automations calling `agent` keep working). The
+  Cursor docs URLs (`cursor.com/docs/context/rules`,
+  `cursor.com/docs/cli/using`) redirect to docs.grok.com, which documents
+  Grok Build's Agents Window and TUI, not the Cursor Agent CLI. The Cursor
+  guide takes only the `.cursor/rules/*.mdc` front matter and the root
+  `AGENTS.md` from that page, and says that whether the Cursor Agent CLI
+  reads either is not confirmed. **Unknown:** whether Grok Build or `grok`
+  still writes `~/.cursor/projects/*/agent-transcripts`, which c9watch's
+  Cursor detection reads. If it does not, c9watch stops seeing these
+  sessions; this needs checking against a current install (M8 or later).
 - **"Finding your own session" for Codex, Cursor and Pi** gives
-  `list --provider <p> --project "$PWD"` as a way to narrow the list, and
-  says that it is not proof. No harness-specific session id variable is
-  documented because none was verified.
-- **The guides state that the v0.12.0 Linux builds need glibc 2.39** (read
-  from the symbol versions of the published x86_64 and aarch64 binaries).
+  `list --provider <p> --project "$PWD"` as a way to narrow the list. The
+  guides say that `--project` is a substring match (run it from the folder
+  the session started in), that one match is not proof, and not to `wait`
+  on a session that may be the agent's own. No harness-specific session id
+  variable is documented because none was verified.
+- **Linux requirements in the guides** are read from the published v0.12.0
+  tarballs with `readelf -d` / `readelf -V`: both builds need OpenSSL 3
+  (`libssl.so.3`, `libcrypto.so.3`); the aarch64 build requires
+  `GLIBC_2.39`. The x86_64 build references `GLIBC_2.39` only as a weak
+  version (its hard minimum read from the binary is 2.34, not run-tested),
+  so the guides name glibc 2.39 for arm64 only.
 - **`.github/workflows/cli-install-arm64.yml`** runs the published
-  `install-cli.sh` on `ubuntu-24.04-arm` and then `c9watch list`. It runs
-  only on manual dispatch, needs no secrets and checks out nothing. A
-  `workflow_dispatch` workflow can be started only once the file is on the
-  default branch. Delete the file after the one run if it is not wanted.
+  `install-cli.sh` on `ubuntu-24.04-arm` and then `c9watch list`. It tests
+  whatever release is latest when it is dispatched. It runs only on manual
+  dispatch, needs no secrets and checks out nothing. A `workflow_dispatch`
+  workflow can be started only once the file is on the default branch.
+  Delete the file after the one run if it is not wanted.
 - **The cask change is not made.** Changing `minchenlee/homebrew-tap` is a
   hard stop. The proposed stanza is
   `binary "#{appdir}/c9watch.app/Contents/MacOS/c9watch"`, given to the
   owner in the M5 report.
+- **Finding for the owner, not fixed in M5: the app binary on PATH opens
+  the GUI for anything it does not know.** `src-tauri/src/main.rs` routes
+  to the CLI only when the first argument is a known subcommand, a
+  reserved engine command, `-h`/`--help` or `-V`/`--version`. Once the cask
+  links `Contents/MacOS/c9watch`, a bare `c9watch`, a typo such as
+  `c9watch lsit`, or `c9watch --pretty list` (a global flag first; the
+  skill says `--pretty` works "on any command") opens the app instead of
+  printing an error. The CLI-only build from `install-cli.sh` does not have
+  this problem. M4 covers unknown subcommands exiting non-zero.
 - **`SKILLS.md` links the new guides.**

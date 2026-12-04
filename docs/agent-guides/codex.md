@@ -14,9 +14,10 @@ command -v c9watch && c9watch --version
 ```
 
 The script installs the latest release to `~/.local/bin` (macOS, Linux
-x86_64 and arm64). The v0.12.0 Linux builds need glibc 2.39 or newer (for
-example Ubuntu 24.04). If you installed the macOS app instead, the CLI is the
-app's own binary, `c9watch.app/Contents/MacOS/c9watch`; see the
+x86_64 and arm64). The v0.12.0 Linux builds need OpenSSL 3
+(`libssl.so.3`); the arm64 build also needs glibc 2.39 or newer (for
+example Ubuntu 24.04). If you installed the macOS app instead, the CLI is
+the app's own binary, `c9watch.app/Contents/MacOS/c9watch`; see the
 [README](../../README.md) for linking it onto your `PATH`.
 
 ## 2. Give this guide to Codex
@@ -29,9 +30,12 @@ Codex reads `AGENTS.md` files as instructions
   `$CODEX_HOME/AGENTS.md` if you set `CODEX_HOME`).
 - For one project: add section 3 to `AGENTS.md` at the project root.
 
-Codex reads these files when a run or TUI session starts, so start a new
-session after editing. Codex stops adding instruction files once their
-combined size reaches `project_doc_max_bytes` (32 KiB by default).
+In each of these places Codex reads `AGENTS.override.md` instead of
+`AGENTS.md` when both exist, so if you have an override file, add the
+section there. Codex reads these files when a run or TUI session starts,
+so start a new session after editing. Codex stops adding instruction
+files once their combined size reaches `project_doc_max_bytes` (32 KiB by
+default).
 
 ## 3. Instructions for the agent
 
@@ -41,7 +45,8 @@ Copy from here to the end of the file.
 
 `c9watch` is a CLI that shows the coding-agent sessions running on this
 machine: Claude Code, Codex, Cursor Agent, Pi and OpenCode (preview).
-Every command prints JSON on stdout; errors are `{"error": "..."}` on
+Commands print JSON on stdout (`watch` prints one JSON object per line;
+`--version` and `--help` print text); errors are `{"error": "..."}` on
 stderr with a non-zero exit code. Use it to see what sibling sessions are
 doing, to wait for one of them, and to find past work. It does not start
 sessions or send input to them.
@@ -49,7 +54,9 @@ sessions or send input to them.
 **Session key.** Each session has a `provider` (`claudeCode`, `codex`,
 `cursor`, `pi`, `opencode`) and a `sessionKey` of the form `provider:id`,
 for example `codex:019a…`. Pass the `sessionKey` to `view`, `wait` and
-`cost --session`; a unique id prefix also works.
+`cost --session`. `view` and `wait` also take a unique id prefix;
+`cost --session` takes a prefix of 8 or more characters
+(`cost --session-prefix` for shorter ones).
 
 **Status.** There are exactly four values:
 
@@ -64,7 +71,7 @@ for example `codex:019a…`. Pass the `sessionKey` to `view`, `wait` and
 
 ```bash
 c9watch status                                    # counts; needsPermission lists NeedsAttention sessions
-c9watch list --compact                            # live sessions, identity and status only
+c9watch list --compact                            # live sessions, without conversation text
 c9watch list --provider codex --compact           # only Codex sessions
 c9watch view codex:<id> --last 5                  # last 5 messages of one session
 c9watch wait codex:<id> --until needs-input --timeout 600
@@ -78,9 +85,12 @@ c9watch cost --daily --since 2026-01-01           # spend per day
 - `list` shows only live sessions. `history` and `search` show past ones.
 - `wait` blocks until one live session meets the condition, prints that
   event and exits: `0` met, `2` no single live session matches, `3` the
-  session stopped before `needs-input`, `124` timeout. `--until done` is met
-  at once if the session is not `Working`. Prefer `wait` over polling
-  `list` in a loop.
+  session stopped before `needs-input`, `124` timeout.
+  `--until needs-input` is met when the session is `NeedsAttention` or
+  `WaitingForInput` (its turn ended). `--until done` is met when the
+  session leaves `Working` for any status, including a permission prompt,
+  or stops; it is met at once if the session is not `Working`. Prefer
+  `wait` over polling `list` in a loop.
 - `watch` never exits by itself; run it in the background or with a
   timeout.
 - Prefer `--compact` and `view --last N`; full output carries conversation
@@ -101,7 +111,10 @@ c9watch cost --daily --since 2026-01-01           # spend per day
 - Codex sessions cannot be stopped, opened or renamed through c9watch.
 
 **Finding your own session.** c9watch cannot identify the calling Codex
-session (`self` works only for Claude Code). `c9watch list --provider codex
---project "$PWD" --compact` narrows the list to Codex sessions whose project
-path contains the current folder, but another Codex session in the same
-folder looks the same; do not treat one match as proof.
+session (`self` works only for Claude Code).
+`c9watch list --provider codex --project "$PWD" --compact` lists the Codex
+sessions whose project path contains the current folder. Run it from the
+folder where the session was started: from a subfolder it finds nothing,
+and a parent folder also matches sessions in other subfolders. Another
+session in the same folder looks the same, so do not treat one match as
+proof, and do not `wait` on a session that may be your own.
