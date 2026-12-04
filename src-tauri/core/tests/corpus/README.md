@@ -49,6 +49,36 @@ database and checks the row counts, the session id, the version column and the l
 row against the manifest. It fails if the manifest sets `expectedStatus`, so a status cannot be
 claimed before a replay exists.
 
+## Activity tests
+
+The activity timeline (`c9watch activity <key>`, `src/session/activity.rs`) is replayed on the
+Claude Code and Codex samples. The other providers have no activity extractor.
+
+- `session::claude_activity::tests::corpus_record_gives_the_expected_timeline` and
+  `session::codex_activity::tests::corpus_record_gives_the_expected_timeline` run the extractor
+  on a copy of `<provider>/home` and compare the result with the `activity` block of the
+  sample in `manifest.json`. That block was counted in the record with jq, not taken from
+  c9watch output. Asserted: start and end time, number of prompts (and for Codex their
+  timestamps), the commands (Claude Code: the command texts in order; Codex: one event per
+  `CommandExecution` execution record, at `commandExecutionTimestamps`, with no text because the
+  sanitized items keep only `type`, see `commandSource`), the file edits and changed files,
+  the turn end (time and duration; not aborted), and the token totals, the model and, where the
+  model has a price, the cost (Claude Code `usage.perMessageId`, cache writes included; Codex
+  `tokens`, `modelHasPrice`).
+- `src-tauri/tests/cli_golden.rs` runs the CLI-only binary on the same homes, with and without
+  `--compact`, and compares the output with `tests/fixtures/cli-golden/activity-*.json`. It
+  checks that `--compact` output has no command text and no descriptions, and that the home
+  directory is byte-identical afterwards (no `~/.codex/c9watch-archive-cache.json`).
+  `cli::activity::tests::activity_writes_nothing` does the same for every kind of session
+  reference, with both homes merged.
+
+Each sample is one turn with no subagent, no question and no closed wait, so the replay asserts
+zero subagents, zero waits and one turn end. Subagents, questions, closed waits, second turns,
+interrupted turns and execution records next to script call sites are covered only by
+synthetic inline tests in `src/session/activity.rs`, `claude_activity.rs` and
+`codex_activity.rs` (most are named `synthetic_*`), whose records are made up and say so. No
+made-up record is added to this corpus.
+
 ## Daily version check
 
 `.github/workflows/harness-drift.yml` runs once a day. It runs `scripts/harness-drift.mjs`,
