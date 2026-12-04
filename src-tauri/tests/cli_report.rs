@@ -20,7 +20,9 @@ struct Env {
 impl Env {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().to_path_buf();
+        // macOS temp folders sit behind a symlink (/var -> /private/var),
+        // and the state folder must contain none.
+        let root = dir.path().canonicalize().unwrap();
         std::fs::create_dir_all(root.join("h")).unwrap();
         Env { _dir: dir, root }
     }
