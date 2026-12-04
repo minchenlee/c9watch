@@ -12,7 +12,7 @@
 //! - **Prompt**: a `user` line that is not `isMeta`, not a compaction
 //!   summary, holds no `tool_result`, and whose text is not system content
 //!   (`parser::is_system_content`: slash commands, task notifications, ...)
-//!   and not the "[Request interrupted by user" marker. A line flagged
+//!   and not an interrupt line (below). A line flagged
 //!   `isVisibleInTranscriptOnly` is not treated differently: no record in
 //!   the repository shows what that flag marks.
 //! - **File edit**: a `tool_use` named in `away::EDIT_TOOLS`. `Write` is op
@@ -42,16 +42,19 @@
 //!   message or the end of the file is read becomes a turn end without a
 //!   duration, at the timestamp of the last line of that message.
 //!
-//! When the user stops a turn, Claude Code writes a `user` line whose text
-//! starts with "[Request interrupted by user" ("... for tool use]" when a
-//! tool call was stopped; that call's `tool_result` has `is_error: true`).
-//! No `end_turn` follows. Such a line is held back like an `end_turn`, as
-//! an aborted turn end at its own time: a `turn_duration` line that follows
+//! When the user stops a turn, Claude Code writes a `user` line whose whole
+//! text is "[Request interrupted by user]", or "[Request interrupted by user
+//! for tool use]" when a tool call was stopped (that call's `tool_result`
+//! has `is_error: true`). No `end_turn` follows. Such a line, when it is not
+//! `isMeta` or a compaction summary, is held back like an `end_turn`, as an
+//! aborted turn end at its own time: a `turn_duration` line that follows
 //! takes its place (and keeps `aborted`), otherwise it becomes a turn end
-//! without a duration. The shape was checked against one Claude Code
-//! 2.1.336 transcript (a `user` line with one text block "[Request
+//! without a duration. It is ignored when a turn end was already added and
+//! no prompt or assistant line came since. A typed prompt that only starts
+//! with the marker is a prompt. The shape was checked against one Claude
+//! Code 2.1.336 transcript (a `user` line with one text block "[Request
 //! interrupted by user]", then the next prompt, no `turn_duration`); the
-//! "for tool use" form is not in any record in the repository.
+//! "for tool use" form is not in any record we have.
 //!
 //! Not handled, for want of a record that shows them: Stop hooks that keep
 //! a turn going or end it (`stop_hook_summary` lines add nothing), and
@@ -90,8 +93,14 @@ use std::path::Path;
 /// which is a status label and never a recorded tool name.
 const QUESTION_TOOL: &str = "AskUserQuestion";
 
-/// What Claude Code writes as a user line when the user stops a turn.
-const INTERRUPT_MARKER: &str = "[Request interrupted by user";
+/// The whole text of the user line Claude Code writes when the user stops
+/// a turn: while the model answers, and while a tool runs. Only the first
+/// is in a record we have (Claude Code 2.1.336); the second is the form
+/// Claude Code writes next to the result of a stopped tool call.
+const INTERRUPT_MARKERS: [&str; 2] = [
+    "[Request interrupted by user]",
+    "[Request interrupted by user for tool use]",
+];
 
 /// The activity of the Claude Code session `session_id`, read from the
 /// transcript under `home/.claude/projects`.
@@ -149,9 +158,9 @@ pub(crate) fn session_ids_under(home: &Path, prefix: &str) -> Vec<String> {
 }
 
 /// [`extract`] over the transcript's lines, one JSON record each, in file
-/// order. The seam for unit tests.
-// Only the unit tests call it: `extract` feeds the same `Extractor` bytes.
-#[cfg_attr(not(test), allow(dead_code))]
+/// order. The seam for unit tests (`extract` feeds the same `Extractor`
+/// bytes).
+#[cfg(test)]
 pub(crate) fn extract_from_lines(lines: impl IntoIterator<Item = impl AsRef<str>>) -> RawActivity {
     let mut extractor = Extractor::default();
     for line in lines {
@@ -271,6 +280,8 @@ struct Extractor {
     turn: UsageTotals,
     session: UsageTotals,
     held_turn_end: Option<HeldTurnEnd>,
+    /// A turn end was added and no prompt or assistant line came after it.
+    turn_closed: bool,
 }
 
 fn parse_millis(timestamp: &str) -> Option<i64> {
@@ -438,6 +449,7 @@ impl Extractor {
     fn turn_end(&mut self, timestamp: String, duration_ms: Option<u64>, aborted: bool) {
         self.close_usage();
         let cost = std::mem::take(&mut self.turn).to_cost();
+        self.turn_closed = true;
         self.events.push(RawEvent::new(
             timestamp,
             RawKind::TurnEnd {
@@ -461,6 +473,7 @@ impl Extractor {
             return;
         };
         let message_id = str_field(message, "id").filter(|id| !id.is_empty());
+        self.turn_closed = false;
         // A different message after an `end_turn`: that turn ended without
         // a `turn_duration` line, and the agent went on by itself.
         if self
@@ -606,19 +619,25 @@ impl Extractor {
 
         let text = message_text(content);
         self.notification(&text, timestamp);
-        let trimmed = text.trim();
-        if trimmed.starts_with(INTERRUPT_MARKER) {
-            // The user stopped the turn. It takes the place of an `end_turn`
-            // held back: one turn end, at the time of this line.
-            self.held_turn_end = Some(HeldTurnEnd {
-                message_id: None,
-                timestamp: timestamp.to_string(),
-                aborted: true,
-            });
+        if is_true(value, "isMeta") || is_true(value, "isCompactSummary") {
             return;
         }
-
-        if has_tool_result || is_true(value, "isMeta") || is_true(value, "isCompactSummary") {
+        let trimmed = text.trim();
+        if INTERRUPT_MARKERS.contains(&trimmed) {
+            // The user stopped the turn. It takes the place of an `end_turn`
+            // held back: one turn end, at the time of this line. A turn that
+            // already ended, with no prompt and no agent line since, has
+            // nothing left to stop.
+            if !self.turn_closed {
+                self.held_turn_end = Some(HeldTurnEnd {
+                    message_id: None,
+                    timestamp: timestamp.to_string(),
+                    aborted: true,
+                });
+            }
+            return;
+        }
+        if has_tool_result {
             return;
         }
         let typed = !trimmed.is_empty()
@@ -626,6 +645,7 @@ impl Extractor {
             && !strip_system_tags(trimmed).is_empty();
         if typed || (has_image && trimmed.is_empty()) {
             self.flush_held_turn_end();
+            self.turn_closed = false;
             self.events.push(RawEvent::new(timestamp, RawKind::Prompt));
         }
     }
@@ -1858,6 +1878,78 @@ mod tests {
             synthetic_interrupt(12, "[Request interrupted by user]"),
         ]);
         assert_eq!(turn_end_details(&activity), [(at(12), None, true)]);
+    }
+
+    /// The re-review's reproductions of interrupt lines that are not one.
+    #[test]
+    fn synthetic_lines_that_only_look_like_an_interrupt_end_no_turn() {
+        let first_turn = || {
+            vec![
+                synthetic_prompt(1, "first"),
+                synthetic_text(5, "m1", "end_turn"),
+                synthetic_turn_duration(6, 5_000),
+            ]
+        };
+        // A typed prompt that starts with the marker is a prompt. Before: no
+        // prompt, and an aborted turn end at 60.
+        let mut lines = first_turn();
+        lines.extend([
+            synthetic_prompt(60, "[Request interrupted by user] please continue"),
+            synthetic_text(65, "m2", "end_turn"),
+            synthetic_turn_duration(66, 5_000),
+        ]);
+        let activity = timeline(&lines);
+        assert_eq!(
+            kinds(&activity),
+            ["prompt", "turnEnd", "wait", "prompt", "turnEnd"]
+        );
+        assert_eq!(
+            turn_end_details(&activity),
+            [(at(6), Some(5_000), false), (at(66), Some(5_000), false)]
+        );
+        // `isMeta` and compaction summary lines are never an interrupt.
+        // Before: an aborted turn end at 20.
+        for flag in ["isMeta", "isCompactSummary"] {
+            let mut lines = first_turn();
+            lines.push(synthetic_line(
+                20,
+                "user",
+                json!({ flag: true, "message": {"role": "user",
+                    "content": "[Request interrupted by user]"}}),
+            ));
+            let activity = timeline(&lines);
+            assert_eq!(
+                turn_end_details(&activity),
+                [(at(6), Some(5_000), false)],
+                "{flag}"
+            );
+        }
+        // A marker after a turn end with nothing since: the turn had already
+        // ended. Before: a second, aborted turn end.
+        let activity = timeline(&[
+            synthetic_prompt(1, "first"),
+            synthetic_turn_duration(29, 28_000),
+            synthetic_prompt(30, "[Request interrupted by user]"),
+            synthetic_prompt(90, "next"),
+        ]);
+        assert_eq!(kinds(&activity), ["prompt", "turnEnd", "wait", "prompt"]);
+        assert_eq!(turn_end_details(&activity), [(at(29), Some(28_000), false)]);
+        assert_eq!(activity.summary.turns, 2);
+        // The marker inside a tool result is not the user line.
+        let activity = timeline(&[
+            synthetic_prompt(1, "first"),
+            synthetic_bash(5, "m1", "t1", "cat log"),
+            synthetic_line(
+                6,
+                "user",
+                json!({"message": {"role": "user", "content": [{"type": "tool_result",
+                    "tool_use_id": "t1",
+                    "content": [{"type": "text", "text": "[Request interrupted by user]"}]}]}}),
+            ),
+            synthetic_text(9, "m2", "end_turn"),
+            synthetic_turn_duration(10, 9_000),
+        ]);
+        assert_eq!(turn_end_details(&activity), [(at(10), Some(9_000), false)]);
     }
 
     #[test]
