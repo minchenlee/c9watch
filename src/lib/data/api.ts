@@ -1,4 +1,4 @@
-import type { Session, Conversation, AwayActivity, AwayRequest, HistoryEntry, DeepSearchHit, CostData, ProjectMemory, SessionProvider, DetectionDiagnostics } from '../types';
+import type { Session, Conversation, AwayActivity, SessionActivity, AwayRequest, HistoryEntry, DeepSearchHit, CostData, ProjectMemory, SessionProvider, DetectionDiagnostics } from '../types';
 import { request, transport } from './client';
 import { CapabilityDisabledError } from '../ws';
 import { sessionKeyOf } from '../provider';
@@ -7,6 +7,7 @@ import { useWebSocket } from '../ws';
 import { get } from 'svelte/store';
 import { localCommand } from './platform';
 import { openLegacySession } from './ws-legacy';
+import type { GoneActivity, LocalIndexStatus, RetentionChange, RetentionPreview } from '../local-index-utils';
 export { CapabilityDisabledError } from '../ws';
 export { getServerInfo, createPairingCode, forgetPairedClients, getRemoteAccess, setRemoteAccess, revealInFileManager, getDebugLogs } from './platform';
 export type { ServerInfo, PairingCode, RemoteAccess } from './platform';
@@ -33,6 +34,12 @@ export async function getConversation(sessionId: string, provider?: SessionProvi
 }
 export async function getAwayActivity(requests: AwayRequest[]): Promise<Record<string, AwayActivity>> {
     return requests.length ? (await request('session.away', { requests })).activity : {};
+}
+/** Activity timeline of one session, or `null` where this data source has
+ * none (remote clients, most demo sessions). Rejects when the desktop cannot
+ * read the session's records. */
+export async function getSessionActivity(sessionId: string, provider: SessionProvider): Promise<SessionActivity | null> {
+    return (await request('session.activity', { sessionId, provider })) ?? null;
 }
 export async function stopSession(session: Session): Promise<void> {
     await request('session.stop', { sessionKey: sessionKeyOf(session), pid: session.pid });
@@ -72,6 +79,31 @@ export async function getOpenCodeStatus<T>(): Promise<T> {
 }
 export async function connectOpenCode(url: string, username: string, password: string | null): Promise<void> {
     await request('provider.opencode.connect', { url, username, password });
+}
+/** The desktop's local history index, or `null` where this data source has
+ * none (remote clients). */
+/** What the local index kept of a History session whose transcript is
+ * gone; `notKept` where this data source has no index. */
+export async function getGoneSessionActivity(sessionId: string, provider: SessionProvider): Promise<GoneActivity> {
+    return (await request('index.goneActivity', { sessionId, provider })) ?? { state: 'notKept' };
+}
+export async function getLocalIndexStatus(): Promise<LocalIndexStatus | null> {
+    return (await request('index.status')) ?? null;
+}
+/** What a retention of `days` would remove now. Reads only. */
+export async function previewLocalIndexRetention(days: number | null): Promise<RetentionPreview> {
+    return request('index.preview', { days });
+}
+/** `days`: `null` keeps everything forever. `expected` is what the user
+ * confirmed (nothing for a change the preview found harmless); the desktop
+ * refuses a non-zero one unless `confirm` is true, and changes nothing
+ * (`applied: false`, new counts) when more would go now. */
+export async function setLocalIndexRetention(days: number | null, expected: RetentionPreview, confirm: boolean): Promise<RetentionChange> {
+    return request('index.retention', { days, confirm, expectedDigest: expected.digest });
+}
+/** Empties the index. The desktop refuses unless `confirm` is true. */
+export async function clearLocalIndex(confirm: boolean): Promise<LocalIndexStatus> {
+    return request('index.clear', { confirm });
 }
 /** Native-only actions keep their explicit command map. */
 export const dataCommand = localCommand;

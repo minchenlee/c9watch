@@ -15,7 +15,7 @@ name = "c9watch_core"
 [features]
 # The parts that the GUI shell calls. No tauri: CI fails if a `tauri*`
 # crate enters this crate's dependency tree (D32).
-gui = ["dep:tokio", "dep:rand", "dep:base64", "dep:sha2", "dep:subtle"]
+gui = ["dep:tokio", "dep:rand", "dep:base64", "dep:subtle"]
 cli = ["dep:clap", "dep:tokio"]
 gateway-assets = ["dep:rust-embed"]
 # Test helpers (`Session::fixture`, `DetectorState::for_test`, ...) for the
@@ -36,14 +36,18 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 wait-timeout = "0.2"
 # `session::sanitize` is always built.
 regex = "1"
+# The local index digests the sessions a retention change removes; the
+# gateway hashes its inline scripts.
+sha2 = "0.10"
 
 tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "io-util", "process", "signal", "fs", "time", "macros"], optional = true }
 rand = { version = "0.8", optional = true }
 rust-embed = { version = "8", optional = true }
 base64 = { version = "0.22", optional = true }
-sha2 = { version = "0.10", optional = true }
 subtle = { version = "2.6", optional = true }
 clap = { version = "4", features = ["derive"], optional = true }
 
 [dev-dependencies]
 tempfile = "3"
+# Validates the CLI golden files against docs/schema/ (contract v1, roadmap M4).
+jsonschema = { version = "0.45", default-features = false }

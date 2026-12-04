@@ -103,9 +103,9 @@ const MAX_EVENTS_PER_TRANSCRIPT: usize = 20_000;
 const MAX_TRACKED_IDS: usize = 20_000;
 const MAX_TRANSCRIPTS: usize = 256;
 
-const EDIT_TOOLS: &[&str] = &["Edit", "Write", "MultiEdit", "NotebookEdit"];
-const COMMAND_TOOLS: &[&str] = &["Bash"];
-const SUBAGENT_TOOLS: &[&str] = &["Agent", "Task"];
+pub(crate) const EDIT_TOOLS: &[&str] = &["Edit", "Write", "MultiEdit", "NotebookEdit"];
+pub(crate) const COMMAND_TOOLS: &[&str] = &["Bash"];
+pub(crate) const SUBAGENT_TOOLS: &[&str] = &["Agent", "Task"];
 
 #[derive(Debug, Default)]
 struct ActivityIndex {

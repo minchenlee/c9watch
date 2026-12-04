@@ -1,0 +1,84 @@
+name: Visual baseline
+
+# Makes the Classic baselines that are not committed yet, on the same runner
+# image and WebKit as the `visual-classic` job in ci.yml, and uploads only the
+# new PNGs as the `classic-new-baselines` artifact. It never commits, and it
+# never rewrites a committed baseline (`--update-snapshots=missing`).
+# The owner looks at the images, then a PR adds them to
+# tests/visual/classic/__screenshots__/ (tests/visual/README.md).
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  new-baselines:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Install Playwright WebKit
+        run: npx playwright install webkit
+
+      - name: Record runner image and WebKit
+        run: |
+          echo "image: ${ImageOS:-unknown} ${ImageVersion:-unknown}"
+          sw_vers
+          npx playwright --version
+
+      - name: Write missing baselines
+        # Missing snapshots are written; committed ones are compared, and a
+        # difference fails this step without touching the committed file.
+        run: npx playwright test -c tests/visual/playwright.config.ts --update-snapshots=missing
+
+      - name: Collect the new PNGs
+        if: always()
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/classic-new-baselines"
+          mkdir -p "$out"
+          # Untracked files only: a committed baseline is never in this list.
+          git ls-files --others --exclude-standard -- 'tests/visual/classic/__screenshots__/*.png' > "$RUNNER_TEMP/new.txt"
+          if [ ! -s "$RUNNER_TEMP/new.txt" ]; then
+            echo "::warning::No new baselines: every Classic screenshot already has a committed baseline."
+            exit 0
+          fi
+          while IFS= read -r file; do
+            cp "$file" "$out/"
+            echo "new baseline: $file"
+          done < "$RUNNER_TEMP/new.txt"
+          {
+            echo "### New Classic baselines"
+            echo
+            sed 's/^/- `/; s/$/`/' "$RUNNER_TEMP/new.txt"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload classic-new-baselines
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: classic-new-baselines
+          path: ${{ runner.temp }}/classic-new-baselines/
+          if-no-files-found: ignore
+
+      - name: Upload visual report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: classic-visual-report
+          path: |
+            tests/visual/.cache/report/
+            tests/visual/.cache/test-results/
+          if-no-files-found: ignore

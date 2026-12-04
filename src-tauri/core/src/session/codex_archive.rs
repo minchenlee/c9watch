@@ -29,7 +29,7 @@ pub(crate) struct CodexTokenUsage {
 }
 
 impl CodexTokenUsage {
-    fn from_value(value: &Value) -> Self {
+    pub(crate) fn from_value(value: &Value) -> Self {
         Self {
             input_tokens: value
                 .get("input_tokens")
@@ -54,7 +54,7 @@ impl CodexTokenUsage {
         }
     }
 
-    fn is_zero(self) -> bool {
+    pub(crate) fn is_zero(self) -> bool {
         self.input_tokens == 0
             && self.cached_input_tokens == 0
             && self.output_tokens == 0
@@ -62,7 +62,7 @@ impl CodexTokenUsage {
             && self.total_tokens == 0
     }
 
-    fn delta_from(self, previous: Self) -> Self {
+    pub(crate) fn delta_from(self, previous: Self) -> Self {
         if self.total_tokens < previous.total_tokens {
             return self;
         }
@@ -79,7 +79,7 @@ impl CodexTokenUsage {
         }
     }
 
-    fn add_assign(&mut self, other: Self) {
+    pub(crate) fn add_assign(&mut self, other: Self) {
         self.input_tokens = self.input_tokens.saturating_add(other.input_tokens);
         self.cached_input_tokens = self
             .cached_input_tokens

@@ -8,6 +8,8 @@
  */
 import { mockIPC, mockWindows } from '@tauri-apps/api/mocks';
 import * as fx from '../classic/fixtures';
+import { activity, activityConversations, activitySubagents, largeActivity } from '../classic/fixtures/activity';
+import { goneActivity, goneSessionId, historyWithGoneRow, localIndexStatus, retentionChange, retentionPreview } from '../classic/fixtures/local-index';
 
 export interface VisualOptions {
 	/** Tauri window label: `main` or `popover`. */
@@ -16,6 +18,17 @@ export interface VisualOptions {
 	sessions?: 'full' | 'empty';
 	/** Include model, effort, and an active turn start for the working Codex fixture. */
 	monitorMetadata?: boolean;
+	/** Serve the activity timeline fixture. Default: no session has activity. */
+	activity?: boolean;
+	/** Give the activity session a subagent too. */
+	activitySubagents?: boolean;
+	/** Replace the activity session's events with this many generated ones. */
+	activityEvents?: number;
+	/** Mark one History row as kept only by the local index (transcript removed). */
+	historyGone?: boolean;
+	/** One old gone session joins the index between the retention preview
+	 * and the first change, as an update running in between would add it. */
+	retentionRace?: boolean;
 	/** When set, `stop_session` rejects with this message. */
 	stopError?: string | null;
 }
@@ -25,6 +38,8 @@ declare global {
 		__C9_VISUAL__?: VisualOptions;
 		/** Commands the harness has no fixture for. The tests assert it stays empty. */
 		__C9_VISUAL_UNHANDLED__?: string[];
+		/** How often the app called each command. */
+		__C9_VISUAL_CALLS__?: Record<string, number>;
 	}
 }
 
@@ -38,9 +53,25 @@ const live = options.sessions === 'empty' ? [] : fx.sessions.map((session) =>
 	} : session
 );
 const unhandled: string[] = [];
+/** `retentionRace`: an update added one old session at the first retention
+ * change; it stays added for every later preview and change, as in the app. */
+let retentionRaced = false;
 window.__C9_VISUAL_UNHANDLED__ = unhandled;
+const calls: Record<string, number> = {};
+window.__C9_VISUAL_CALLS__ = calls;
 
 type Args = Record<string, unknown> | undefined;
+
+/** The fixture preview, with the session `retentionRace` added once it was. */
+function currentRetentionPreview(days: number | null) {
+	const removes = retentionPreview(days);
+	if (!retentionRaced || removes.sessions === 0) return removes;
+	return {
+		sessions: removes.sessions + 1,
+		goneSessions: removes.goneSessions + 1,
+		digest: `${removes.digest}+race`
+	};
+}
 
 function handle(cmd: string, args: Args): unknown {
 	switch (cmd) {
@@ -50,6 +81,7 @@ function handle(cmd: string, args: Args): unknown {
 			return fx.diagnostics;
 		case 'get_conversation': {
 			const id = String(args?.sessionId);
+			if (options.activity && activityConversations[id]) return activityConversations[id];
 			return fx.conversations[id] ?? { sessionId: id, provider: args?.provider, messages: [] };
 		}
 		case 'get_away_activity': {
@@ -60,14 +92,28 @@ function handle(cmd: string, args: Args): unknown {
 			}
 			return out;
 		}
+		case 'get_session_activity':
+			// A session without activity rejects in the app; the panel then shows nothing.
+			if (!options.activity) throw 'No activity fixture';
+			{
+				const found = activity[`${String(args?.provider)}:${String(args?.sessionId)}`] ?? null;
+				return found && options.activityEvents ? largeActivity(found, options.activityEvents) : found;
+			}
+		case 'get_gone_session_activity':
+			if (options.historyGone && args?.sessionId === goneSessionId) {
+				const row = fx.history.find((entry) => entry.sessionId === goneSessionId);
+				return { state: 'found', activity: goneActivity(row?.project ?? '') };
+			}
+			return { state: 'notKept' };
 		case 'get_subagents':
-			return options.sessions === 'empty' ? {} : fx.subagents;
+			if (options.sessions === 'empty') return {};
+			return options.activitySubagents ? { ...fx.subagents, ...activitySubagents } : fx.subagents;
 		case 'get_session_tasks':
 			return fx.tasks[String(args?.sessionId)] ?? [];
 		case 'get_subagent_transcript':
 			return { messages: [] };
 		case 'get_session_history':
-			return fx.history;
+			return options.historyGone ? historyWithGoneRow(fx.history) : fx.history;
 		case 'deep_search_sessions':
 			return [];
 		case 'get_cost_data':
@@ -86,6 +132,16 @@ function handle(cmd: string, args: Args): unknown {
 			return fx.remoteAccess;
 		case 'get_server_info':
 			return fx.serverInfo;
+		case 'preview_local_index_retention':
+			return currentRetentionPreview((args?.days ?? null) as number | null);
+		case 'set_local_index_retention': {
+			const days = (args?.days ?? null) as number | null;
+			if (options.retentionRace && retentionPreview(days).sessions > 0) retentionRaced = true;
+			return retentionChange(currentRetentionPreview(days), String(args?.expectedDigest));
+		}
+		case 'get_local_index_status':
+		case 'clear_local_index':
+			return localIndexStatus;
 		case 'get_debug_logs':
 			return [];
 		case 'get_build_channel':
@@ -113,4 +169,7 @@ function handle(cmd: string, args: Args): unknown {
 }
 
 mockWindows(options.window ?? 'main');
-mockIPC((cmd, args) => handle(cmd, args as Args), { shouldMockEvents: true });
+mockIPC((cmd, args) => {
+	calls[cmd] = (calls[cmd] ?? 0) + 1;
+	return handle(cmd, args as Args);
+}, { shouldMockEvents: true });

@@ -1,0 +1,80 @@
+{
+  "exit": 0,
+  "stderr": [],
+  "stdout": [
+    {
+      "dailyCosts": [
+        {
+          "cost": 1.25,
+          "date": "2025-11-02",
+          "sessions": [
+            {
+              "agentKind": "root",
+              "cachedInputTokens": 200,
+              "cost": 1.25,
+              "costAvailable": true,
+              "date": "2025-11-02",
+              "inputTokens": 1000,
+              "model": "claude-sonnet-4-5",
+              "outputTokens": 300,
+              "project": "/work/app",
+              "projectName": "app",
+              "provider": "claudeCode",
+              "reasoningOutputTokens": 0,
+              "sessionId": "aaaaaaaa-0000-4000-8000-000000000001",
+              "sessionName": "",
+              "sourceGone": true,
+              "surface": "cli",
+              "timestamp": "2025-11-02T09:50:00Z",
+              "totalTokens": 1300
+            }
+          ]
+        }
+      ],
+      "modelCosts": [
+        {
+          "cost": 1.25,
+          "costAvailable": true,
+          "displayName": "Sonnet 4.6",
+          "model": "claude-sonnet-4-5",
+          "percentage": 100.0,
+          "provider": "claudeCode",
+          "totalTokens": 1300
+        }
+      ],
+      "projectCosts": [
+        {
+          "project": "/work/app",
+          "projectName": "app",
+          "sessions": [
+            {
+              "agentKind": "root",
+              "cachedInputTokens": 200,
+              "cost": 1.25,
+              "costAvailable": true,
+              "date": "2025-11-02",
+              "inputTokens": 1000,
+              "model": "claude-sonnet-4-5",
+              "outputTokens": 300,
+              "project": "/work/app",
+              "projectName": "app",
+              "provider": "claudeCode",
+              "reasoningOutputTokens": 0,
+              "sessionId": "aaaaaaaa-0000-4000-8000-000000000001",
+              "sessionName": "",
+              "sourceGone": true,
+              "surface": "cli",
+              "timestamp": "2025-11-02T09:50:00Z",
+              "totalTokens": 1300
+            }
+          ],
+          "totalCost": 1.25
+        }
+      ],
+      "schema": 1,
+      "totalCost": 1.25,
+      "totalTokens": 1300,
+      "unpricedTokens": 0
+    }
+  ]
+}

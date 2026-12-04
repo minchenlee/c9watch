@@ -1,7 +1,7 @@
 //! `c9watch cost`: whole-dataset aggregation and per-session breakdowns.
 
 use super::session_ref::split_provider_scoped;
-use super::{print_json, CostSortDir, CostSortField};
+use super::{contract, print_json, CostSortDir, CostSortField};
 use crate::session;
 
 /// Minimum length for `--session` values when treated as a prefix. Use
@@ -134,6 +134,8 @@ struct SessionCostBreakdown {
     earliest: String,
     latest: String,
     daily: Vec<DailyRow>,
+    /// The rows came from the local index: the session's records are gone.
+    source_gone: bool,
 }
 
 #[derive(Debug)]
@@ -205,6 +207,7 @@ fn build_session_breakdown(
         })
         .collect();
 
+    let source_gone = records.iter().any(|s| s.source_gone);
     let first = records.first().unwrap();
     Ok(SessionCostBreakdown {
         session_id: session_id.to_string(),
@@ -218,6 +221,7 @@ fn build_session_breakdown(
         earliest,
         latest,
         daily,
+        source_gone,
     })
 }
 
@@ -234,7 +238,7 @@ fn breakdown_to_json(b: &SessionCostBreakdown) -> serde_json::Value {
             })
         })
         .collect();
-    serde_json::json!({
+    let mut json = serde_json::json!({
         "sessionId": b.session_id,
         "provider": b.provider,
         "sessionName": b.session_name,
@@ -247,7 +251,13 @@ fn breakdown_to_json(b: &SessionCostBreakdown) -> serde_json::Value {
         "earliest": b.earliest,
         "latest": b.latest,
         "byDay": by_day,
-    })
+    });
+    if b.source_gone {
+        json.as_object_mut()
+            .unwrap()
+            .insert("sourceGone".to_string(), serde_json::json!(true));
+    }
+    json
 }
 
 /// Per-session cost breakdown for `c9watch cost --session <id>` / `--session-prefix <prefix>`.
@@ -269,7 +279,7 @@ fn cmd_cost_session(
     let (session_id, provider) = resolve_cost_session_identity(&all_sessions, needle, kind)?;
     let breakdown = build_session_breakdown(&all_sessions, &session_id, &provider, since_date)?;
 
-    print_json(&breakdown_to_json(&breakdown), pretty)
+    print_json(&contract::versioned(&breakdown_to_json(&breakdown)), pretty)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -282,6 +292,7 @@ pub(super) fn cmd_cost(
     sort_dir: CostSortDir,
     session: Option<&str>,
     session_prefix: Option<&str>,
+    envelope: bool,
     pretty: bool,
 ) -> Result<(), String> {
     // clap `conflicts_with_all` already blocks mixing these flags, but keep a
@@ -373,7 +384,7 @@ pub(super) fn cmd_cost(
             })
             .collect();
         sort_rows(&mut rows, "date");
-        return print_json(&rows, pretty);
+        return contract::print_array(rows, envelope, pretty);
     }
 
     if weekly {
@@ -406,7 +417,7 @@ pub(super) fn cmd_cost(
             })
             .collect();
         sort_rows(&mut rows, "weekStart");
-        return print_json(&rows, pretty);
+        return contract::print_array(rows, envelope, pretty);
     }
 
     // Default: emit filtered CostData-shaped output if filters were applied,
@@ -415,7 +426,7 @@ pub(super) fn cmd_cost(
         // --sort date --project is nonsensical (no single date per project);
         // silently fall back to cost sort in that case. Here there's no project
         // aggregation at all, so just return raw CostData unchanged.
-        return print_json(&data, pretty);
+        return print_json(&contract::versioned(&data), pretty);
     }
 
     // Project mode: --sort date is not meaningful (projects have no single date);
@@ -448,6 +459,7 @@ pub(super) fn cmd_cost(
     });
 
     let output = serde_json::json!({
+        "schema": contract::OUTPUT_SCHEMA,
         "totalCost": total_cost,
         "totalTokens": total_tokens,
         "sessions": sessions,
@@ -480,6 +492,7 @@ mod cost_session_tests {
             timestamp: format!("{}T00:00:00Z", date),
             date: date.to_string(),
             session_name: "sample session".to_string(),
+            source_gone: false,
         }
     }
 

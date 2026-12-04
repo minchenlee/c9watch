@@ -182,3 +182,433 @@ the installers or the Homebrew tap.
   first check with 24 sessions; a `--timeout` shorter than that exits 124
   before any check. The guides now say "at the first check" and warn about
   short timeouts.
+- **`wait` exit code after M4.** The guides now give `4` for "no single live session matches", with `2` noted for v0.12.0 (M4 gave this case its own code; owner decision, 2026-12-04).
+
+## M13
+
+Dated 2026-12-04.
+
+### Output
+
+- **`ACTIVITY_SCHEMA = 1`, one JSON object** with `schema`, `sessionKey`, `sessionId`, `provider`, `projectPath`, `summary` and `events`. The field names `events` and `kind` are the ones in the roadmap check. New fields can be added without a new schema number.
+- **Event kinds:** `prompt`, `fileEdit`, `command`, `subagent`, `wait`, `turnEnd`. A prompt carries no text. A Codex `write_stdin` is not a command; Read, Skill and web tools are not events. Subagent transcripts are not read.
+- **Command text is one line, system tags removed, cut at 200 characters** (`COMMAND_MAX_CHARS`), with `truncated: true` when cut. Subagent descriptions and `agentType` are cleaned and cut the same way.
+- **Empty values are left out**: a command whose text is unknown has no `command` field (not `""`); `truncated` and `aborted` are left out when false; `recordedAs` is left out for a tool call record.
+- **An open wait is `summary.waitingSince`, never a duration**, so the output does not depend on the clock. It describes the record, not whether the session is alive. Permission waits are not in v1.
+- **`--compact` drops command text, `truncated` and subagent descriptions** and keeps `agentType`, which `gateway/session_fields.json` classes as metadata (`agentType`, `agentRole`). Without `--compact` the local CLI prints command text, as `view` prints tool input. `summary` never holds command text or descriptions.
+- **Paths as recorded:** absolute for Claude Code, as written in the patch (relative) for Codex.
+- **Cursor, Pi and OpenCode get an error**, exit 1: `activity is not supported for <provider> sessions (supported: Claude Code, Codex)`.
+
+### Session reference
+
+- **`activity` resolves the reference itself and writes nothing.** It lists only file names: Claude Code `~/.claude/projects/<project>/<id>.jsonl` (not `agent-*`) and Codex rollout file names. It does not use the shared resolver of `view` and `tasks`, because that one lists Codex threads through the archive, which writes `~/.codex/c9watch-archive-cache.json`, and probes OpenCode over HTTP. `cli::activity::tests::activity_writes_nothing` and the `cli_golden` cases compare the home directory before and after.
+- **Rules:** a key looks only at its provider; an exact ID wins over longer IDs that start with it; a key with an ID of 32 characters or more that matches no file is passed to the reader (which reports that it found no session); a bare ID of that length that matches nothing asks for a key; an ID found under both providers is ambiguous; an empty reference, or a key with no ID (`codex:`), is an error. Codex IDs match in any letter case and are printed in lower case, as `codex.rs` gives them.
+
+### Codex
+
+- **Execution records are a command source** (`event_msg` `item_completed` with a `CommandExecution` item, `recordedAs: "execution"`, timestamp = when the command ended; `duration` is a serde `std::time::Duration`, `{"secs", "nanos"}`). `user_shell` and `unified_exec_interaction` records are left out, and so are records without a timestamp.
+- **A shell tool call and its record are paired by id.** In Codex 0.171 the record's `id` is the call id of the tool call that ran the command (`ToolEventCtx::call_id`), which for a `function_call` is its `call_id`. A paired call is dropped (the record is the event); a call with no record (running, killed, or a rollout without records) stays, without a status until its output is read. Only a record that is given pairs: a left-out record with the call's id (`user_shell`, no timestamp) no longer removes the call. This replaces "never both in one file", which made a running command vanish.
+- **Script call sites are not paired:** Codex dispatches each `tools.exec_command` of a script with a new id, `exec-<uuid>` (`core/src/tools/code_mode/delegate.rs`), that no record of the script holds. So in a rollout file with records the call sites are not counted, and in a file without records they are (`recordedAs: "scriptCallSite"`). Known limit: a script command still running in a file with records is not shown until its record is written. The corpus sample (only scripts; record items sanitized to `type`) still gives its 17 records: the script with two call sites and one record, and the record outside any script, come out as the 17 records.
+- **An `apply_patch` heredoc given to `exec_command` starts no process** (`intercept_apply_patch` applies it and returns before the command starts), so it has a `FileChange` item and no `CommandExecution`: one patch is not also a command. A record whose command looks like `apply_patch` means a process ran; it is a command without text.
+- **Scripts are read as tokens, never run.** A call site has text only when `cmd` is one plain string literal. Whether a `/` starts a regular expression cannot be told from the token before it (`o.in / 2`, `of / 2`), so every `/` is read both ways (at most 32 readings; a script that needs more gives no call at all, since a call kept from a partial set of readings may be one that does not run), except where only one reading is possible: no other `/` later on its line (division), and the start of the code or after `( [ { , ; : ? = ! ~ & | ^ * % < >`, which cannot end an operand (regular expression). When all readings were followed and find the same calls (place, kind, text, patch), those are the calls. Otherwise only commands that every reading finds at the same place are given, without text; questions and patches are dropped. Nothing found by only one reading is given. A property test over generated scripts, some long enough to pass the cap, checks that no text is ever wrong, that no more calls are given than there are, and that every call given, with or without text, is at the place of a true call of the same kind.
+- **Scripts are ES modules** (`code-mode-runtime` `evaluate_main_module` compiles them with `compile_module`): `<!--` and `-->` are not comments; a `#!` first line is skipped.
+- **File edits come from patches**: an `apply_patch` call, the argument vector `["apply_patch", "<patch>"]`, a shell heredoc `apply_patch <<'EOF' … EOF`, or `tools.apply_patch("…")` in a script; one event per file header. `FileChange` items are not read (their paths are absolute while patch paths are relative, and the corpus keeps none of their fields).
+- **Text that looks like a patch is never printed as a command** (`apply_patch`, `applypatch` or `*** Begin Patch` outside the forms above gives a command without text).
+- **Child subagent threads are searched only in rollout files named for a day from the day before the parent's first record to the day after its last**, reading only the first line of each file. Their events have no description, end or status.
+- **Every rollout file is opened with `open_regular`** (a FIFO or a link is not read). Claude Code transcripts too.
+- **Several rollout files of one thread:** a repeated line or call id counts once; token totals become differences per file, as in `codex_archive`. A turn rolled back later stays in the timeline.
+
+### Claude Code
+
+- **An interrupted turn ends as `aborted`** on a `user` line whose whole text, with system tags removed (as for prompts) and trimmed, is `[Request interrupted by user]` or `[Request interrupted by user for tool use]`, read after the `isMeta` and compaction-summary filters, and ignored right after a turn end with no prompt or assistant line since. A typed prompt that only starts with the marker is a prompt. Known limit: a typed prompt that is exactly a marker form cannot be told from the marker; during a turn it ends the turn as aborted, and right after a finished turn it is neither a prompt nor a turn end. Evidence: one local Claude Code 2.1.336 transcript has the first form as one text block; no record in the repository has either, so only synthetic tests cover them. The "for tool use" form is not in any record we have.
+- **Turn ends:** `system`/`turn_duration` wins; an `end_turn` message is held back and becomes a turn end without a duration only when no `turn_duration` follows.
+- **Known limits, left as is for want of a record:** Stop hooks that keep a turn going or end it (`stop_hook_summary` adds nothing), and lines flagged `isVisibleInTranscriptOnly` (treated like any other line).
+
+### Cost
+
+- **One model is named**: the one with the most `totalTokens`; on a tie, the one read first (`primary_model`).
+- **`cost` is `null` with `costAvailable: false` when a counted model has no price.** Tokens are still reported. The `cost` command prints `0` with `costAvailable: false` for the same case; here it is `null` so that it cannot be added up by mistake. No price was added.
+- **`cacheWriteTokens`** is a field of its own (Claude Code `cache_creation_input_tokens`; always 0 for Codex). The meaning of each token field per provider is in `docs/cli.md`.
+- **Claude Code usage is counted once per `message.id`**; `cost.rs` counts every line and was not changed (its price functions were only made `pub(crate)`). On the corpus sample the two differ: 30 assistant lines, 16 message ids (manifest `usage.perLine` and `usage.perMessageId`).
+- **The Claude Code golden's cost (7.56810825 USD) uses the generic `claude-opus` price** in `cost.rs` (15 / 75 / 18.75 / 1.50 USD per million tokens for input / output / cache write / cache read), because the sample's model has no entry of its own. **The Codex golden's model has no price**, so its `cost` is `null`.
+
+### Corpus and tests
+
+- **The manifests gained an `activity` block of counted fields only**, counted in the record with jq, not taken from c9watch output. Claude Code: `basis`, `replayTest`, `startedAt`, `endedAt`, `prompts`, `metaUserLines`, `commands`, `fileEdits`, `filesChanged`, `errorResults`, `subagents`, `waits`, `turnEnds`, `turnEndTimestamp`, `turnDurationMs`, `usage` (`model`, `assistantLines`, `messageIds`, `perLine`, `perMessageId`, `costUsd`, `costBasis`). Codex: `basis`, `prompts`, `promptTimestamps`, `commands`, `commandTexts`, `commandRecords`, `commandSource`, `commandExecutionRecords`, `commandExecutionTimestamps`, `commandExecutionItemFields`, `fileChangeRecords`, `fileEdits`, `turnEnds`, `turnDurationMs`, `subagents`, `waits`, `startedAt`, `endedAt`, `model`, `modelHasPrice`, `tokens`. No record file changed and no record was invented.
+- **The Codex golden's commands have no text** because the sanitized `CommandExecution` items keep only `type`.
+- **The corpus has no subagent, no question, no closed wait and no second turn.** Those paths, interrupted turns, and execution records next to script call sites are covered by synthetic inline tests (most named `synthetic_*`), not by `tests/corpus/`.
+- **The goldens are raw output** (`activity-claude-code.json`, `activity-codex.json` and their `-compact` twins), compared byte for byte by `src-tauri/tests/cli_golden.rs` and the core tests, without the timestamp normalization of the other goldens.
+
+### UI direction changed by the owner, 2026-12-04
+
+The owner changed the direction of the M13 UI after the first version (an
+event list in the Activity panel) was built. The five points:
+
+1. Core, CLI and goldens are not touched.
+2. The Activity panel loses its event list and keeps only the summary: files, commands, subagents, waits, cost, and "Waiting since".
+3. Duration, failure and the changed files' paths go on the existing tool rows of the conversation, not in a second list.
+4. A horizontal timeline is a separate PR by another agent, on another branch.
+5. This entry.
+
+- **Removed:** the event list, turn headings, the "earlier events" paging, row text and glyphs per event kind, the two-line clamp with click/Enter to open, the focusable scroll region, the event count in the panel header, the remembered open/closed state (`c9watch.activityPanelCollapsed`), and their helpers (`groupByTurn`, `timelineRows`, `latestRows`, `countEventRows`, `earlierEventsLabel`, `describeEvent`, `kindLabel`) and tests. The store (`stores/activity.ts`), the types and the Tauri command stay for the timeline PR. The demo timeline of `demo-5` stays: the panel shows only when a session has events.
+- **The panel now:** the same header as the Todos and Subagents panels (title `Activity`, no count), open by default and collapsible like them, not remembered (they are not either). Below it the summary line and, only when `summary.waitingSince` is present and parses, `Waiting since {time}`, in the time format of the conversation's messages, with the date first when it is not today (as the History list writes older days, in `en-US` like the app's other dates). A session with no events shows no panel.
+- **"Waiting since" is back by the owner's instruction.** It replaces the earlier coordinator decision that removed "Waiting for you since". It describes the record (it ends with the agent waiting for the user), not whether the session still runs; no other status wording was added.
+- **Tool rows:** with tools shown, a tool row of the expanded card's conversation gains, before its time and in the time's muted style, the call's duration, a red `failed` mark, and the files the call changed that the row's text does not name already (relative to the project). A row with nothing to add renders as before (no element is added). The history overlay, remote clients and providers without activity are unchanged.
+- **Matching rule:** by id only, never by order. The conversation's tool row text is `[{tool}] {id} - {input}` (core `parser.rs` for Claude Code, `codex.rs` for Codex, where the id is the item's `call_id`, else its `id`, else `unknown`); the id is read from that text (`toolUseIdOf`). Activity `command` and `fileEdit` events carry `callId`. An id with exactly one command gives its duration and failure; an id whose events are all file edits gives their paths and a failure if any failed; an id with several commands, or commands and edits, gives nothing; `unknown` and events without `callId` are never matched.
+- **Coverage:**
+  - Claude Code: every Bash command and file edit tool call has its `tool_use` id as `callId`, the same id as the row, so all match. Duration comes only when the records hold the command's result; the Edit/Write input names the file, so a path is rarely added (only when the input does not hold it).
+  - Codex: a shell `function_call` and its execution record share the call id (`ToolEventCtx::call_id`), so executed commands with a record match their row and give duration and failure. `apply_patch` edits carry the patch call's id and match its row; the patch text names the files, so usually only a failure is added. A script (`exec`) with one call site matches the script's row but has no status or duration, so nothing is added; a script with several calls gives nothing. Execution records of script calls have ids (`exec-<uuid>`) that no row has: no match. The sanitized corpus keeps no id on execution items, so its 17 commands match nothing.
+  - Cursor, Pi, OpenCode: no activity, no change.
+- **Read policy (after review):** one read when a Claude Code or Codex card opens. After that, refreshes on session changes only while something on screen uses them: with tools shown (the tool rows carry the facts) as before, one read in flight across cards, at least 5 s after the end of the last read or ten times its length, capped at 60 s; with tools hidden and the summary panel open, at least 30 s after the end of the last read (or the longer usual pause); with tools hidden and the panel collapsed, none; with no panel yet (no events), slow refreshes for a working session until its first events arrive, none for others. None while the window is hidden. Nothing is read in the narrow layout (the side column is hidden; the tool rows then show nothing extra) or for remote clients (the WebSocket transport returns nothing). The expanded card subscribes, not the panel.
+- **Clock times use the conversation view's format** (`formatMessageTime`, shared from `time-utils`).
+- **Shared `formatDurationMs` rounding fix:** values are rounded to the unit shown before splitting, so no "60.0s" or "1m 60s". Tool-row durations use it, as the subagent preview does.
+- **On-screen strings** (the owner approves wording):
+  - Panel: `Activity` (title); the summary line, parts joined by ` · `: `{n} file changed` / `{n} files changed`, `{n} command` / `{n} commands`, `{n} subagent` / `{n} subagents`, `waited {duration}` (`1h 5m` from an hour up), the cost or `USD pricing unavailable` (the wording of `ConversationMetadata`); `No activity` when no part applies; `Waiting since {time}` (for example `Waiting since 03:07 PM`), or `Waiting since {date} {time}` on another day (for example `Waiting since 1/1/2026 12:05 AM`).
+  - Tool rows: the duration in the summary's format (`450ms`, `12.0s`, `1m 5s`, `2h 0m`), the paths of the changed files the row does not already name as a whole path (also as JSON escapes it), and `failed`, joined by ` · `.
+  - Removed with the list: `Activity timeline`, `Turn {n}`, `{n} earlier event(s)`, the row labels (`Added`, `Edited`, `Wrote`, `Deleted`, `Moved`, `Changed`, `Ran`, `Ran a command`, `(command text not recorded)`, `Subagent`, `Waited for you`, `Waited on a question`, `Turn ended`, `Turn interrupted`, `Prompt`, readable unknown kinds, `Event`), the row facts `pending`, `running`, `{n} tokens`, and the glyphs.
+
+### Visual baseline
+
+- **The new visual tests' baselines can only be made on macOS** (WebKit on the `visual-classic` runner image): `overlay-activity.png` (the panel) and `overlay-activity-tool-rows.png` (tool rows with facts, from a harness conversation whose ids match the sample). Until a PNG is committed, each test checks its content and skips the screenshot with a reason and a CI `::warning::` line. No committed baseline changed.
+- **`.github/workflows/visual-baseline.yml` is manual dispatch only**, writes only missing PNGs, commits nothing and uploads them as an artifact. GitHub offers a manual workflow only once its file is on the default branch, so it can run only after this reaches `main`.
+
+### Open for the owner
+
+Listed, not decided:
+
+- Prices for models that have none (the Codex sample's model, and any Claude Code model outside the families in `cost.rs`). Until then `cost` is `null`.
+- Whether `activity` should print command text by default, or only with a flag.
+- Real corpus records with a subagent and with a second turn (today only synthetic tests cover them), and one with an interrupted turn.
+- `cost.rs` counts Claude Code usage on every transcript line, while one message is written as several lines with the same usage (corpus sample: 30 lines, 16 message ids). `activity` counts once per message id, so the two can show different costs for one session. Changing `cost.rs` would move numbers users already see.
+- The on-screen strings above.
+
+### Horizontal timeline (separate PR)
+
+Dated 2026-12-04. Owner's instruction: the horizontal timeline is its own PR, its data uses the activity contract; reference branch `feature/session-timeline-polish` (`SessionTimeline.svelte`, `src/lib/timeline.ts`).
+
+- **Placement as in the reference:** a `Conversation` / `Timeline` switch; the timeline takes the conversation's place (the conversation stays mounted, hidden, so its scroll is kept); its event inspector takes the Navigation panel's place in the side column. History has no timeline (nor in the reference).
+- **Switch in the side column, not the header (owner, 2026-12-04):** the header was crowded, so the switch is the fixed first row of the right-hand side column, above Navigation / Subagents / the activity summary (or the event inspector while the timeline is open): full column width, two equal tabs, sticky while the column scrolls; when a tab is too narrow for its label and counts (the column near its 240 px minimum, large counts), its counts go together onto a second line. The header is back to its layout before the switch. Shown only when the Timeline tab exists and no subagent preview is open; the narrow layout has no side column and no switch.
+- **Data:** only the activity the expanded card already holds from the activity store (`$lib/stores/activity`, unchanged); no second subscription, no second IPC path, no conversation fallback, no runtime subagent or worker merge (the reference added those). Mapping in `timelineFromActivity` (rules at the top of `src/lib/timeline.ts`): turns are prompt → turn end segments; an aborted turn is `interrupted`; an open turn spans to its last event, has no duration, and is `running` only when it is the last turn of a working session; an event without a duration is a point (a label-wide clip at its time, duration `—`); an end before its start counts as missing; an open wait (`waitingSince`) is not shown; unknown kinds and unparsable times are left out.
+- **Tracks renamed to what the contract holds:** `Turns`, `Commands`, `Files`, `Agents`, `Waits` (the reference: Conversation, Commands & tools, Files, Agents, Attention). Waits use the muted bar, not the reference's red Attention colour; red stays for failed events. A `Waits` filter chip was added (the reference hid Attention's chip).
+- **Read policy unchanged:** the card's own subscription and refresh (see "UI direction changed by the owner") feed the timeline. While the Timeline is the visible view of a wide card, refreshes are `fast`, as with the tool rows shown (`activityRefreshFor`'s `timelineOpen`), whatever the summary panel does, so a live timeline keeps updating; the narrow layout still reads nothing; otherwise the pace is the base's (fast with tool rows, slow with only the summary panel open, none when it is collapsed). The narrow layout reads nothing, so it has no Timeline tab; remote clients get no activity, so no tab either.
+- **Layout changes from the reference (after review):**
+  - *Compression:* the reference compressed every stretch over two minutes to 30 s. Here a stretch is compressed only when no recorded span covers it (a span with a known start and end: a closed turn, a command or subagent with a duration, a wait; an open turn's end is only its last event, so it does not count). Inside a span the time is to scale, so a 30-minute command is never drawn narrower than a 119 s one. Every compressed stretch keeps its `+{d} idle` marker.
+  - *Clip placement:* a clip always starts at its time. When the last clips' labels run past the scale's end, the canvas grows on the right to fit them. The reference cut them to no width; the first version of this PR moved them left.
+  - *Large sessions:* lanes are first fit as in the reference, in O(n log n) with heaps. The event under the playhead is found by binary search over precomputed positions. Layout does not depend on the playhead. Only clips near the viewport are drawn (horizontally and vertically, 800 px beyond each side), plus the selected and the focused clip. Tab order is track by track, left to right among the drawn clips. Left and right arrows on a clip move to the previous or next clip of its track, drawn or not.
+  - *Times:* clock times use en-US (`03:07 PM`, the conversation's helper; with seconds in clip labels and the playback time). When a session runs over more than one calendar day, a ruler tick that starts a new day carries the date (`Jan 3 08:00 AM`). The inspector and the content text use one duration formatter (`formatActivityDuration`).
+- **Running rule:** a `pending` call is `running` only when it belongs to the last turn, that turn has no turn end yet, and the session is working; otherwise it reads `Pending`. A subagent's content text says `running` exactly when its status is `Running`. The mapping never throws on any JSON: a time a Date cannot hold (a huge duration) counts as missing.
+- **Space:** Space plays and pauses the replay only when focus is on the page itself or inside the canvas and playback area (the canvas can take focus). It never acts on a button, link, `summary`, tab, `[role=button]`, field or editable text, which keep Space for themselves.
+- **A subagent preview** replaces the visible view only; the session's saved Conversation/Timeline choice stays and comes back when the preview closes.
+- **Left out:** the reference's Result tab and "Open in conversation" link (the contract has no tool output and no message index), its conversation-derived "Partial coverage" mode, loading and error states (the store gives a value or nothing), the mobile filter sheet and the non-docked inspector (never shown here), and folding the chat tools while the timeline is open.
+- **No new colours or fonts.** All tokens exist in `src/app.css`; the reference's literal `rgba(255, 255, 255, 0.1)` and `0.03` hovers are kept.
+- **New on-screen strings** (the owner approves wording): tabs `Conversation`, `Timeline` with counts (the Timeline tab shows the event count and, only when there are failed events, their count in red), `Session preview mode`; tab names for screen readers `Conversation, {n} message(s)`, `Timeline, {n} event(s)` plus `, {n} error(s)` when there are any; toolbar `All`, `Turns`, `Cmds`, `Files`, `Agents`, `Waits`, `Errors`, `SEARCH EVENTS…`, `All actors`; tracks `Turns`, `Commands`, `Files`, `Agents`, `Waits`, `{n}/{m} event(s)`; `+{duration} idle`; `No events match the current filters.`, `Clear filters`; playback `1×` `4×` `16×`, `Follow live`, `Live` (its short form, in the markup but hidden at every width this layout has); ruler dates `Jan 3`; inspector `Event`, `Recorded`, tabs `summary` `payload` `schema` `timing`, `Metadata`, `Kind`, `Title`, `Hierarchy`, `Status`, `Actor`, `Tool`, `Content`, `Payload`, `Timing`, `Started`, `Duration`, `Source`, `Session timestamps`, `In progress`, `—`, `Recorded paths`, `Files`, `From tool arguments; this does not prove the final filesystem state.`, `c9watch's short description of this tool, not a provider schema.`, `Select an event to inspect`; three tool descriptions, for the tools the contract records: `Execute a shell command and return stdout/stderr.`, `Write file contents. The path comes from recorded tool arguments.`, `Change files by replacing text or applying a patch. A patch can also add and delete files.`; kinds `TURN`, `COMMAND`, `FILE`, `AGENT`, `WAIT`; hierarchy `Turn {n}`, `Turn {n} › Command|File|Subagent|Wait`, `Session › …`; statuses `Recorded`, `Running`, `Success`, `Error`, `Pending`, `Interrupted`; clips and inspector content `Turn {n}`, `Turn ended`, `Turn interrupted`, `Waited for you`, `Waited on a question`, `Subagent`, `(command text not recorded)`, `failed`, `running`, durations and the turn's cost (`USD pricing unavailable` when unpriced), joined by ` · ` (these were the panel's list wording, removed from the panel, now kept in `src/lib/timeline.ts`). Screen-reader labels as in the reference; the canvas region is `Timeline canvas. Scroll horizontally to view all events.` and `{a} of {n} timeline event(s) visible.`
+- **Open questions for the owner** (kept as ported, not changed in review): points (events without a duration) drawn as label-wide clips; `Recorded` as the neutral status, script call sites included; the inspector tab name `schema`; the vertical wheel always zooming (inherited); chat tools not folded while the timeline is open; the `Waits` chip; the track names; the narrow layout (no Timeline tab).
+- **Visual baselines:** `tests/visual/classic/timeline.spec.ts` adds `overlay-timeline` and `overlay-timeline-inspect`, compared only once made on macOS (skip with a warning until then). `overlay-activity.png` and `overlay-activity-tool-rows.png` (neither committed yet) show the switch at the top of the side column. No committed baseline changes.
+
+## M14
+
+Dated 2026-12-04.
+
+- **Storage is one SQLite file** at `dirs::data_dir()/com.minchenlee.c9watch/local-index.sqlite3`, through the existing `rusqlite` (bundled) dependency. The folder name is the Tauri bundle identifier, so it is the app's `app_data_dir()` (a test reads `tauri.conf.json`; on macOS it is also where the settings JSON lives). When the folder is missing it is created with mode 0700; the file is created with mode 0600. An existing folder keeps its mode. Every function takes the path as an argument, so tests use temp paths only.
+- **The index is not a cache.** Nothing deletes or rebuilds the file. Migrations are forward-only on `PRAGMA user_version` and only add. A file with a newer version opens read-only: it is read, and every write returns an error. A database without the index's version that already has tables, or a file that is not a database, is an error and is left as it is.
+- **WAL, busy timeouts, `secure_delete`.** WAL mode; 5 s busy timeout for writers, 100 ms for the read-only handle that request paths use; each write is one `BEGIN IMMEDIATE` transaction. `secure_delete` is on for writers, so deleted rows are zeroed. `clear` deletes the rows, then checkpoints (TRUNCATE), runs `VACUUM`, and checkpoints again, best effort.
+- **What is stored:** per session the key, project and project name, surface, agent kind, parent id, a title column (empty: see the title policy), start and last-activity times, the source path with size and mtime, the gone time, and the M13 activity summary (with `waitingSince` cleared and `filesChanged` capped at 500 paths plus the full count); per session, day and model the cost row of `SessionCostRecord` without `session_name`; `meta` with the retention and the last prune and import times. **Never stored:** prompts, `display`, `firstPrompt`, cost `session_name`, messages, tool input or output, activity events, command text, subagent descriptions. The write API has no field for them.
+- **Title policy: no title is stored (pending the owner).** Every title field is `conversation` class in `gateway/session_fields.json`, and decision 7 names "title" without saying which. The first version stored Claude Code `custom-title` as "typed by the user". The review checked Claude Code 2.1.42 (`cli.js` of the npm package): its one `custom-title` writer has three callers, and the record does not say which wrote it:
+  1. `/rename <name>`, and renaming in the resume picker: the text the user typed.
+  2. `/rename` with no argument: a kebab-case name a model generates from the conversation.
+  3. `/fork` with no name: the first user message, cut to 100 characters, plus " (Fork)", so prompt text.
+
+  So `custom-title` can hold prompt text, which decision 7 forbids. Conservative default: `title_source_is_storable` returns false for every source (Claude Code `custom-title`, AI titles, Codex thread names and Cursor chat names, prompt prefixes). The enum, `IndexTitle`, the `title`/`title_source` columns and the switch stay. The import does not read the transcript for `custom-title` (the code path stays behind the switch). A stored title from an earlier build is never read back. Every writable open runs one `UPDATE sessions SET title = NULL, title_source = NULL` over the titles the policy refuses (all today), gone rows included, which are never upserted (checked with a `SELECT` first, so a normal open takes no write lock); an upsert also writes `NULL` over it. The text leaves the files when the last connection closes: that checkpoint copies the new pages into the database (`secure_delete` on) and removes the `-wal`. c9watch's fallback files `~/.claude/session-monitor-titles.json` and `session-monitor-names.json` are not read either: they come from a fixed path under the real home (`custom_names.rs`), not the home the import reads. Gone rows show no title: History shows the project and "Prompt not kept", the gone overlay is headed with the project name; the CLI prints `sessionName: ""` in `cost`, and the app's Cost tab falls back to the session id prefix. **Open question for the owner:** store `custom-title` anyway (most are typed, and accept that `/fork` and `/rename` without a name put prompt-derived or generated text there), or keep no title. Turning it on is one line in `title_source_is_storable`, plus a test update.
+- **Retention default: 365 days (pending the owner).** Counted from the last activity, else the start, else the first-indexed time. `NULL` keeps forever; 0 is refused. The default applies while the setting was never written.
+- **Pruning goes by age only**, gone and present sessions alike: a session older than the retention is removed even if its transcript still exists (it still shows from the transcript). A session exactly at the cutoff stays. An import does not add a session that is already older than the retention. Pruning is `prune(now_ms)` with the clock passed in.
+- **`merge_cost_days` replaces cost rows per date and never drops a stored day** (was `replace_cost_days`, which replaced a session's rows as a whole; changed after the review). Rows with the same date and model are summed first. Per (session, date), the day's total tokens (summed over models) are compared, live against stored: the stored rows stay when the stored total is greater, otherwise the live rows replace them (equal totals take live). The whole day is replaced or kept, never a mix of models from both sides, so a day whose primary model changed is not counted twice. Stored dates the live list does not name are kept. This covers a Codex thread whose two rollout files share a date, one of them deleted: the live day shrinks, the stored day stays. Known imprecision: the kept day is the larger of the two, not their union; a day that lost one file and gained usage in the other keeps whichever side is larger. A stored day goes away only through `prune` and `clear`: the live set of a session shrinks when one of its source files is deleted (a Codex thread with two rollout files) or a folder cannot be read for a moment. An empty list is a no-op. The comparison counts costs equal within 1e-9 of the larger cost (absolute below 1 USD): the Claude Code cost cache reads costs back a few ULPs off, and without this a second import over unchanged files rewrote the rows.
+- **Upsert merge rules.** A `None` or empty value never replaces a stored one (the title is the exception: a title whose source the policy refuses is written as `NULL` at the next upsert). `started_ms` keeps the earliest and `last_activity_ms` the latest value seen; `first_indexed_ms` is written once. A new source path replaces the old one; size and mtime are kept only when the path is the same. Upserts never touch the gone mark or the activity summary.
+- **Import design.** A metadata pass reads the sessions History and Cost show today with their own loaders (Claude Code, Codex, Cursor, Pi; OpenCode has neither and is skipped), writes metadata and cost rows, marks a session gone when its recorded source path is NotFound (present again when it is back), prunes, and records the import time. An activity pass then reads the summaries of Claude Code and Codex sessions whose source fingerprint (path, size, mtime, stored summary version) changed, oldest source first, within an optional time budget that always lets one source through. Sources modified within 10 minutes of the pass are left for a later pass. A source the extractor cannot read is counted and retried next pass (no fingerprint is written). If a provider's root folder exists but cannot be listed, none of its sessions is marked gone (the listing is injected in tests, which run as root). A Claude Code session that only the cost cache still knows (its transcript is in no project folder) is recorded with the path its transcript would have, `projects/<encoded cwd>/<id>.jsonl`, so the sweep marks it gone and the read rule shows it, and its cost survives a rebuild of the cost cache; that path never replaces a source an earlier pass found; a record without a cwd gets no source (never marked gone). On a pass whose clock is plausible (see the clock entry), record times later than the clock are clamped to it, so one future timestamp cannot pin a row past the retention; on any other pass nothing is clamped, sessions are not skipped for age, and rows are written with the later of the clock and the anchor, so a clock reset to the past dates nothing back. The Claude Code `custom-title` is not read while the title policy stores none; when it does, it is read again only when the transcript's size or mtime changed (it parses the whole file). Gone and present are decided by one function for the import and the read path (`source_state`): it follows symbolic links, so a link whose target is deleted is gone on both sides.
+- **Files an import writes besides the index:** the Claude Code cost cache (at the caller's path: `~/.claude/cost-cache.json` for the app and `index update`) when a transcript changed, and `~/.codex/c9watch-archive-cache.json` when a rollout changed, through the loaders History and Cost already use. No new kind of content goes into either.
+- **Read rule.** A row from the index is added to History, Cost or Activity only when its `provider:id` is absent from the live result, it carries the gone mark, and its recorded source path is NotFound right now (an existing or uncheckable path is not brought back). Known limit, not handled: the per-date rules assume live loaders and stored rows date a usage alike (today the UTC `YYYY-MM-DD` prefix of the record timestamp for every loader, pinned by `every_loader_dates_records_by_the_utc_prefix_of_the_timestamp`); if a loader's bucketing changed, a fully live session would get its old stored dates added beside the same usage under the new dates. Cost adds a per-date rule for a session that is partly live: its stored days whose date none of its live records has are added, marked `sourceGone`, with the session fields of a live record; a date present on both sides is taken whole from the side with more total tokens, as in `merge_cost_days` (equal takes live), and stored rows that win are marked `sourceGone`. Consequences: a deletion is visible only after the next import; a live cost day wins over the stored one unless it has fewer tokens (the Claude Code cost cache keeps records of deleted transcripts); the cost merge looks the gone sessions up in a map and fetches their days in chunked queries (it was quadratic: about 14 s at 20,000 gone sessions in a debug build); the activity fallback runs only after the live lookup failed, for a gone row whose source is NotFound; a gone session is reachable in `activity` by its full `provider:id` key only, not by a short prefix; readers never create or write the index, wait at most 100 ms for a writer, and log and return live data when it is busy or unreadable.
+- **The activity fallback answers only for an ID absent from the live data** (changed after review). `session_activity_with_index` reads the live transcript first; on an error it asks the index only when `session_ids_in` lists no record file with that exact ID. A transcript that exists but cannot be read keeps its own error, so a stored summary never stands in for a session that is still on disk. The index lookup lowercases a Codex ID (`stored_id` in `read.rs`), as the import stores it, so `codex:<ID in upper case>` reaches a gone session like the live lookup does.
+- **Stored summaries carry their own version (`STORED_SUMMARY_VERSION = 2`, the `activity_schema` column), apart from the `activity` output's `ACTIVITY_SCHEMA = 1`** (added after review). Version 1 summaries were written before the M13 review fixes: Claude Code cache-write tokens were not recorded (the cost included them), and the cost `model` came from an earlier rule. The version is part of the activity fingerprint, so a summary whose transcript still exists is read again at the next import. One whose transcript is gone cannot be. Choice, the least wrong one that only adds: show it, drop its cost `model` (not a fact), and for Claude Code keep the required `cacheWriteTokens: 0` with a new `cacheWriteTokensUnknown: true` (omitted when false, so the output schema and the goldens are unchanged). Codex records no cache writes, so its 0 stands. Rejected: hiding old summaries (loses data the user kept) and estimating the cache writes from the cost (a made-up number). A stored `activity_json` that does not parse is logged (`log::warn!`) and reported as unreadable, not as "not kept".
+- **The gone overlay tells "no summary kept" from "could not be read"** (changed after review). It calls `get_gone_session_activity`, which returns `found`, `notKept`, or `unreadable` with a reason (the index could not be opened or read, or the stored summary does not parse). `notKept` shows the existing "No activity summary was kept for this session."; `unreadable` (and a failed request) shows the existing "The activity summary could not be read." No new on-screen string was added, so none awaits owner approval from this change.
+- **Pruning trusts only an anchored clock, and follows it at most 2 days per pass (redesigned twice after review; the numbers are revertible choices).** Rule: scheduled pruning must not delete rows because the clock was wrong for a while. The first guard compared with `last_import_ms`, which every pass moved, so the second pass at a wrong clock pruned everything, and a pass with the clock reset to 1970 clamped record times down so a later normal pass pruned them. The second version adopted any clock that held for 7 days, so a few passes far apart (29-day jumps) could move pruning by months, and stored extreme values overflowed. Now (`local_index/clock.rs`, one `BEGIN IMMEDIATE` transaction in `LocalIndex::advance_prune_clock`): `meta.clock_anchor_ms` is the trusted clock. A pass is plausible when `anchor <= now <= anchor + 30 days` (`CLOCK_STEP_MS`); it prunes at `min(now, anchor + 2 days)` (`PRUNE_ADVANCE_MS`) and moves the anchor there, so one pass moves pruning by at most 2 days. Any other pass (no anchor in an index that has rows, an unreadable or out-of-range anchor, `now < anchor`, `now > anchor + 30 days`) never prunes and never moves the anchor. A pass that does not prune at its own clock (implausible, or plausible but held back) records a candidate (`clock_candidate_first_ms`, `clock_candidate_last_ms`, `clock_candidate_passes`), extended when `candidate_last <= now <= candidate_last + 30 days`, restarted otherwise; a candidate without its pass count restarts. A candidate that spans 7 days on its own clock (`CLOCK_ADOPT_MS`) over at least 5 passes (`CLOCK_ADOPT_PASSES`) is adopted (anchor = now); an implausible adopting pass prunes nothing, a plausible one prunes at its capped time. The first pass of an empty index sets the anchor. Times outside `0..=MAX_SANE_MS` (year 9999) are unreadable, and all arithmetic is checked. **These guards measure the machine's clock, not real time:** a clock that is wrong in a steady way for 7 days and 5 passes is believed; what they bound is the pace. A correct clock converges while passes are at most 30 days apart; passes always more than 30 days apart never prune (the safe side), so the docs tell CLI-only users to run `index update` at least monthly, better weekly. The cap holds against the anchor before each pass; right after an adoption, pruning can jump to the adopted clock. The import's age skip and its clamping use the same pass decision. `last_import_ms` is display only. `prune(now_ms)` is unchanged. 30 days: a normal gap between passes, short of most retentions; 2 days: a daily pass is never held back; 7 days and 5 passes: long enough to notice a wrong clock, short against a 90-day retention.
+- **Creating the index from two processes at once works.** The "database without our version that has tables" check runs inside a `BEGIN IMMEDIATE` transaction, and the switch to WAL is retried while SQLite answers BUSY (it does not wait on the busy handler), up to the 5 s writer timeout.
+- **A confirmed retention change removes exactly the sessions the user confirmed, or nothing** (was: no more than the confirmed counts; changed after review, since a swap of one session for another with the same counts passed). Between the Settings preview and the change, an import (the app's or `c9watch index update`) can add or remove rows. The preview (`LocalIndex::preview_prunable(now_ms, days)` → `PrunePreview{sessions, gone_sessions, digest}`) carries `prune_digest`: SHA-256, in hex, over the sorted `provider\0session_id\0` keys of the sessions it would remove (the empty set has the digest of no bytes). `LocalIndex::prune_expecting(now_ms, days, expected_digest)` computes the same digest, and only when it is equal stores the retention and prunes, all in one `BEGIN IMMEDIATE` transaction; otherwise it changes nothing (the retention neither) and returns the new preview with `applied: false`, for a new confirmation. It uses the wall clock: the user saw the list. This makes `sha2` a dependency of the core in every build (it was only in the GUI build); `Cargo.lock` is unchanged.
+- **The Claude Code cost cache is replaced, not rewritten.** `cost.rs` `replace_file` writes a temp file `.{name}.{uuid}.tmp` created 0600, gives it the old file's mode when there is one (never more permissive than before), and renames it over the target; a symbolic link at the cache path is followed and its target replaced; temp files of that name older than an hour (a crash between write and rename) are removed on each write. Behaviour change: before the atomic write, a new cache was created by `fs::write`, so 0666 minus the umask (usually 0644); a new cache is now 0600. It holds 40-character prompt prefixes, so the narrower mode is deliberate.
+- **CLI choices.** `index update|status|clear`. `clear` needs `--yes`; without it, it exits 1 with an error on stderr and opens nothing. `clear --yes` on a missing index prints `removed: 0` and creates nothing. `status` never creates the index and prints `{exists: false, path}` when there is none. In `status`, `readOnly` means "written by a newer build", as a writer would see it, not that the status handle is read-only. There is no CLI command for the retention. `index update` has no time budget.
+- **Read-only opens may leave files behind.** A reader of a WAL database leaves an empty `-wal` and a `-shm` (mode 0600) next to the file; their bytes and the database's are unchanged.
+- **The existing Claude Code cost cache is not changed.** `~/.claude/cost-cache.json` keeps the first 40 characters of the first prompt as `session_name` when a session has no title. That predates M14 and is outside decision 7's limit on what c9watch stores; reported to the owner, not changed here.
+- **Full-text search does not survive** a transcript cleanup: it reads the transcripts, and keeping their text would break decision 7.
+- **A session History never listed can appear there once gone** (left as is, for the owner). The index takes Claude Code sessions from Cost too, so a session with cost records but no `history.jsonl` line (History drops those) is indexed; once its transcript is gone, History shows it with `sourceGone`. Checked with the CLI on a temp copy of the corpus on 2026-12-04.
+- **App and Settings (WP3).**
+  - *Where:* a "History index" group at the end of Settings › Integration (no new Settings section): Integration is where c9watch describes what it reads from the harness folders, and like the index it exists in the desktop app only. The committed `settings-integration.png` is unchanged: the group is below the fold of the 900×600 screenshot.
+  - *Commands (main window only, never served over WebSocket; the popover has no permission):* `get_local_index_status` → `{path, exists, unreadable, stats: IndexStats | null, retentionDays}`; `preview_local_index_retention(days)` → `{sessions, goneSessions, digest}` that the retention would remove now; `set_local_index_retention(days, confirm, expectedDigest)` → `{applied, removes: {sessions, goneSessions, digest}, status}` (`null` = forever, 0 refused; stores the retention and prunes at once through `prune_expecting`, so with `applied: false` nothing changed); `clear_local_index(confirm)`; `get_gone_session_activity(sessionId, provider)` → `{state: "found", activity} | {state: "notKept"} | {state: "unreadable", reason}` for the History overlay of a removed transcript (added after review). None of the reads creates the file. The confirm rules are pure functions with unit tests (`check_clear_confirm`, `check_retention_change`). Remote clients get `null` status and no other index call; demo mode serves a fixed status.
+  - *Confirmations:* Clear always needs `confirm: true`; a retention change needs it when the digest the user confirmed is not the digest of nothing (the preview, the same age rule as `prune`); a longer one, or one the preview found to remove nothing, is sent with that empty digest and no confirm. When the sessions that would go at the change are not the ones confirmed (an import added or removed rows in between, even with the same counts), nothing changes and the UI asks the same question again with the new counts. The UI asks first in both cases; focus moves to Cancel and back to the originating button, Escape cancels, and hiding the section drops an open question.
+  - *Unreadable file:* status reports `unreadable: true`; preview, retention and clear refuse with "The index file could not be read. c9watch left it untouched." and never open it for writing, delete or replace it.
+  - *Worker:* a background thread, first pass 90 s after launch, then every 3 h; every 10 min while the activity pass has work left or after a pass skipped because the index was busy or the pass panicked (caught and logged); every 3 h, logged once per run, when the file cannot be written (not an index, unreadable, newer schema). Each pass: `import_metadata`, then `import_activity` with a 20 s budget and the 10-minute quiet window. Errors are logged only. The Claude Code cost cache path is the one the Cost tab uses; its write is now a temp file plus rename (see the cost cache entry).
+  - *Lock:* one mutex for passes, retention changes and clears; a pass skips its turn when it is taken, a clear or retention change waits for a running pass.
+  - *History:* rows with `sourceGone` get a quiet "Transcript removed" badge and "Prompt not kept" in place of the prompt; opening one loads no conversation and shows the kept metadata and activity summary.
+  - *On-screen strings:* Settings: "History index"; "Kept on this computer"; "Keeps sessions in History and Cost after their transcripts are deleted: the session list, cost per day and an activity summary. Conversation text is never kept."; "File"; "Kept"; "{n} sessions · {size}" / "1 session · {size}" / "Nothing kept yet"; "Keep sessions for"; "Older sessions are removed from the index." (+ " Now: {n} days." for a value set elsewhere); "Saving…"; "90 days", "1 year", "2 years", "Forever"; "Remove {n} sessions older than {period}?" (period "90 days", "1 year", "2 years"; "Remove 1 session older than {period}?"); "{m} of them have no transcript and cannot be restored." ("1 of them has …"; "It has no transcript and cannot be restored." when one session is removed); "Remove", "Cancel"; "Clear index"; "Removes everything the index kept. Sessions whose transcripts are still on disk are added back at the next update."; "Remove all {n} sessions from the index?" ("Remove the 1 session from the index?"); "Clear", "Clearing…"; "This index was written by a newer c9watch and is read-only here."; "The index file could not be read. c9watch left it untouched." History: "Transcript removed"; "Prompt not kept"; "The transcript of this session was removed. c9watch kept this summary; it never keeps the conversation itself."; "Project", "Last active" (the History list's own relative time), "Activity", "Turns", "Active time", "Files changed", "and {n} more"; "No activity summary was kept for this session."; "The activity summary could not be read."; close button label "Close".
+  - *Outstanding:* two new macOS baselines, `history-gone.png` and `history-gone-overlay.png` (their tests check content and stop before the screenshot until the PNGs are committed from the macOS runner).
+
+## M4
+
+Dated 2026-12-04. CLI contract v1. The inventory and the rules are in
+`docs/cli-contract.md`.
+
+### Outputs
+
+- **Every JSON object on stdout gets `schema: 1`**: `list`, `status`, `self`,
+  `view`, `search`, `stop`, `tasks`, and the three object forms of `cost`
+  (no flag, `--project`/`--since`, `--session`). `watch`, `wait` and
+  `activity` already had it. One constant, `cli::contract::OUTPUT_SCHEMA`;
+  each output's number can move on its own later.
+- **`self` gets `schema` inside the session object** (it prints one session).
+  Its schema is the `list` session plus `schema`.
+- **`view` and `cost` (no flag) keep their field order** and get `schema`
+  first (`contract::versioned`, a serde `flatten` wrapper). Field order is not
+  promised.
+- **Array outputs:** `history`, `cost --daily`, `cost --weekly`. The roadmap
+  names `history`; the two `cost` forms are arrays too, so they get
+  `--envelope` as well. `--envelope` on a `cost` form that prints an object
+  is accepted and changes nothing (a script can always pass it).
+- **The error object (`{"error": ...}` on stderr) has a schema file
+  (`error.schema.json`) and no `schema` field.** Adding one would change every
+  error line and the `wait-missing` golden; the shape is promised, the wording
+  is not.
+- **Not promised:** `hooks` and `usage-bridge` (text for Claude Code's hook
+  and status-line protocols, and one text line for `--install`), `--help`,
+  `--version`, and the text of usage errors.
+- **Status values in the schema files are an `enum` of the four frozen
+  values; every other set of values (provider, surface, kind, agentKind,
+  sourceHealth, event kinds, activity kinds) is a plain string with the known
+  values in its description**, because adding a value there is allowed
+  without a new schema number (and M9 adds a provider). `schema` is `const: 1`.
+- **Deprecation rule (decision 9, "keep old fields for at least 2 minor
+  versions")** is written as: marked `"deprecated": true` in the schema file
+  and in the changelog, printed for at least 2 minor releases after that,
+  removed with a new schema number.
+
+### Schema files and their check
+
+- **One file per command in `docs/schema/<command>.schema.json`**, JSON
+  Schema draft 2020-12, plus `error.schema.json`. Each file is
+  self-contained: shared definitions (`session`, `status`, `provider`,
+  `teammate`, `taskProgress`) are copied into each file that uses them, and
+  `shared_definitions_are_the_same_in_every_file` fails if the copies
+  differ. `$id` is the raw GitHub URL of the file on `main`.
+- **The files are open** (no `additionalProperties: false`), so a newer
+  c9watch with more fields still validates against an older file. The test
+  also validates every golden against a closed copy (every object that lists
+  properties rejects other properties), so a field cannot be printed without
+  being named in the schema file.
+- **Validator: the `jsonschema` crate, 0.45, as a dev-dependency of the core,
+  default features off** (no network or file resolution). 0.45 is the newest
+  release that adds packages to `Cargo.lock` without changing the version of
+  any existing package (0.46 and later raise `regex`, `regex-automata`,
+  `regex-syntax` and `zmij`, which the app uses). It does not change
+  `serde_json`'s features. A hand-rolled checker was not used: a checker that
+  ignores a keyword passes silently.
+- **Placeholders in goldens** (`"<PID>"`, `"<TIME>"`) are turned back into a
+  number and a time before validation; `<ROOT>` and `<MACHINE>` are strings
+  in any case.
+- **`c9watch schema <name>`** prints the file compiled in with
+  `include_str!`, byte for byte (`--pretty` changes nothing). Names: the
+  twelve commands that print JSON, and `error`. An unknown name is a clap
+  usage error (exit 2), like an unknown command.
+
+### Goldens
+
+- **`list.json` is now the printed object itself (normalized), not the
+  `{"exit", "stdout", "stderr"}` record.** The roadmap check is
+  `jq -e '.schema == 1'` on `list.json`, which reads the top level; with the
+  record it would read the record. The test asserts exit 0 and an empty
+  stderr instead of storing them. The list object in it is byte-identical to
+  before apart from `"schema": 1`. The other wrapped goldens keep their form.
+- **Existing goldens that changed:** `list.json` (above),
+  `list-compact.json`, `list-status-match.json`, `list-status-none.json`,
+  `list-project-none.json`, `status.json`, `status-project.json` (one line
+  each: `"schema": 1`). Not changed: `wait-done.json`, `wait-missing.json`,
+  `watch-started.json`, the four `activity*.json`, `mail-*.txt`.
+- **New `list` goldens per provider, `list-claude-code.json`,
+  `list-codex.json`, `list-cursor.json`, `list-pi.json`**, made in the core's
+  corpus replay tests (`session::corpus_replay`), not by the binary: Codex,
+  Cursor and Pi need an injected process probe that only the core's test
+  seams offer. They print the replayed rows with `cli::list_output`, the
+  function `c9watch list` uses (it was split out of `cmd_list` for this).
+  Normalized: `modified` (the copy's mtime) and, for Cursor, `projectPath`
+  and `sessionName` (`<MACHINE>`, decoded against the local file system, as
+  in M3). Known limit: `full_session` still reads the first prompt and the
+  task list under the real `$HOME` for a Claude Code session; the corpus
+  session id is not there, so the record's own first prompt is used.
+- **Names follow the corpus folders** (`list-claude-code.json`), as the M8
+  and M9 checks expect `list-opencode.json` and `list-copilot.json`.
+- **New goldens from the binary on the merged corpus homes:** `history`,
+  `history-envelope`, `search`, `view-claude-code`, `view-codex`, `tasks`,
+  `cost-daily`, `cost-daily-envelope`, `cost-weekly-envelope`,
+  `cost-session` (the Pi sample), `stop-not-claude-code`. Every file's mtime
+  is set to 2026-01-01T00:00:00Z so that `history` and `search` do not
+  depend on the clock; Cursor's project fields are `<MACHINE>`. The task
+  list of `tasks.json` is written by the test (no task in the corpus). No
+  `cost` golden without a flag: its rows carry model display names that
+  change with the price table.
+
+### OpenCode `list` golden: not made
+
+- **Stopped on this item, as instructed.** The OpenCode corpus sample is
+  SQL from OpenCode 2.0.15 (`session_v2`). c9watch reads OpenCode only over
+  the HTTP API of OpenCode 1 (`/session`, `/session/status`), and the owner
+  found that a 2.0.15 server answers those paths with an HTML page (M3
+  decisions). A loopback server that serves the corpus rows in the OpenCode 1
+  shape would have to make up the `/session/status` answer (the status) and
+  the shape of a reply that no OpenCode 2 server gives: that is inventing a
+  record. The faithful result for this sample today is "no OpenCode session"
+  (what c9watch lists against 2.0.15), which is not a golden of an OpenCode
+  row. Left for the owner; M8 (reading the database) gives the sample a real
+  replay and its `list-opencode.json`.
+
+### `stop`
+
+- **Forms:** a PID (as before), or an exact key `claudeCode:<session-id>`
+  (`provider` as `--provider` takes it). No prefix: stopping is not undoable.
+- **A key of another provider is refused before detection runs**
+  (`only Claude Code sessions can be stopped; '<key>' is a <Provider> session`).
+  A key with an unknown provider is the `--provider` error; `claudeCode:` with
+  no id is an error.
+- **The key form uses `actions::stop_session_by_key`** (the one the app
+  uses): the PID comes from c9watch's own detection; the session must be
+  Claude Code with `canStop`; the process start time must match what
+  detection saw. `stop_session_by_key_with`, `stop_session_by_pid_with` and
+  `send_sigterm` became `pub(crate)` so the CLI tests can inject the process
+  table and the signal.
+- **Output:** `{schema, stopped, pid}` as before, plus `sessionKey` for the
+  key form.
+- **The error texts changed:** "stop target required (PID or worker session
+  id/prefix)" and "expected a numeric PID" (left stale in M1) now name the
+  two forms.
+
+### Unknown subcommand
+
+- **Rule in the GUI build:** no argument opens the app; a first argument that
+  starts with `-` and is not a CLI flag (`--help`, `-h`, `--version`, `-V`,
+  `--pretty`) opens the app; anything else goes to the CLI parser, which
+  rejects an unknown command with exit 2. An empty first argument (`c9watch ""`,
+  a script with an empty variable) is now an error too; it used to open the
+  app. Kept: unknown flags open the app, because macOS has passed `-psn_…`
+  to apps, and the app does not read its own arguments (checked: no
+  `env::args` in the GUI crate, no autostart or deep-link plugin).
+- **`--pretty` as the first argument now goes to the CLI** (`c9watch --pretty
+  status`); it used to open the app.
+- **The decision is one function, `cli::entry(args, gui_available)`**,
+  returning `Gui`, `Run(cli)` or `Exit(clap::Error)`; `main.rs` only acts on
+  it. `unknown_subcommand_exits_nonzero` calls it; nothing is started.
+  `is_cli_invocation` and `CLI_COMMANDS` stay (the existing tests use them),
+  and `schema` was added to `CLI_COMMANDS`.
+- **Usage errors stay clap's text on stderr with exit 2**, as for a bad flag
+  before; not the JSON error object with exit 1. Documented as "only the
+  non-zero exit code is promised".
+
+### Docs
+
+- `NeedsPermission` is gone as a status name from the docs and the skill
+  (the skill's "there is no `Idle` or `NeedsPermission` value" now says no
+  other value is printed; a code comment in `enrichment.rs` said
+  NeedsPermission). The `needsPermission` field of `status` keeps its name.
+  `CHANGELOG.md` history entries that mention the old name are left.
+- The example script is `scripts/examples/wait-for-turn.sh`; the
+  `cli_golden` test `example_wait_script_runs` runs it against the binary
+  (skipped without `jq`).
+- `website/` is not changed: its `c9watch stop <pid>` line is still right.
+
+### Answered by the owner
+
+- **OpenCode `list` golden:** stays not made. "A `list` golden for every
+  provider" is 4 of 5 until M8; `docs/cli-contract.md` says so.
+- **`--envelope` on a `cost` form that prints an object** stays accepted and
+  changes nothing; documented as known behaviour.
+- **Unknown flags in first position** keep opening the app (macOS
+  `-psn_…`); documented as known behaviour.
+- **Uncertain status (M2, not implemented here):** an uncertain session is
+  `status: "Connecting"` plus additive `statusCertainty: "uncertain"` and
+  `statusCertaintyReason`, omitted when certain. The contract says
+  `Connecting` is the value for "no confident status" and that these fields
+  may accompany it; they are not in the schema files until M2 prints them.
+
+### Merge of M14 (local index)
+
+- **`index status|update|clear` outputs get `schema: 1`** (`cmd_index` wraps
+  them with `versioned`), and `docs/schema/index.schema.json` describes the
+  four object forms (`{exists: false, path}`, an existing index, the
+  update counts with `pruneSkipped`, `{removed, path}`). Its `$defs` are
+  named `indexMissing`, `indexStatus`, `indexUpdate`, `indexClear` so they
+  do not collide with the shared `status` definition. `index clear` without
+  `--yes` is the error object (exit 1).
+- **Additive M14 fields in the schemas:** `sourceGone` on `history` entries,
+  `cost` records and `cost --session`, and `activity`;
+  `cacheWriteTokensUnknown` in the activity `cost`.
+- **Goldens:** `index-status-missing`, `index-gone-cost` and
+  `index-gone-cost-session` gain the `schema` line only. New:
+  `index-status` (`fileBytes` set to 0: it depends on the SQLite build),
+  `index-clear`, `index-update` (an empty home, so no count depends on the
+  clock against the retention). The goldens `index-gone-<command>` are
+  validated against `<command>`'s schema.
+
+### Review fixes
+
+- **`stop <key>` with a key two processes report** (a session open twice:
+  `list` collapses them to one row, newest wins, but the key form signalled
+  the first raw detected process). Owner's decision: when more than one
+  stoppable detected session matches the key, signal none, and the error
+  says the key matches N processes, lists the PIDs and says to stop by PID.
+  One match behaves as before. Only the CLI's key form (no expected PID) is
+  changed; the app's stop passes the card's PID and is unchanged. Test:
+  `stop_by_key_refuses_a_key_two_processes_report` (both orders; each PID
+  can still be stopped by PID).
+- **Versioned `$id`.** Every schema's `$id` is now
+  `https://raw.githubusercontent.com/minchenlee/c9watch/main/docs/schema/v1/<cmd>.schema.json`,
+  an identifier that names the schema number. The files stay at
+  `docs/schema/<cmd>.schema.json` (the roadmap check reads that path) while
+  1 is current; when an output gets a new number its v1 file is kept under
+  `docs/schema/v1/`. `every_schema_file_is_a_json_schema_with_a_matching_id`
+  checks the exact identifier.
+- **`self.schema.json` lists its fields** (the `list` session's properties
+  and required fields, plus `schema`) instead of `allOf` of the session and
+  `{schema}`, so the closed copy can check it. No golden runs `self` (it
+  needs a Claude Code parent process); `real_sessions_match_the_self_schema`
+  checks the corpus sessions of the four per-provider `list` goldens as
+  `self` objects, and the shared-definitions test checks that `self`'s
+  fields are `list`'s session plus `schema`.
+- **`stop` takes no prefix:** `stop_refuses_unknown_and_malformed_targets`
+  now has a prefix of a live key (a prefix-matching mutant survived before).
+- **Written down as known behaviour** (contract and here): `--pretty` alone
+  is a usage error in the desktop build (exit 2; it used to open the app;
+  the owner keeps it, document only); `help` prints the help; `--pretty`
+  has no effect on `watch` and `wait`. The routing cases are in
+  `the_app_opens_only_without_a_command`.
+
+### Owner decisions before v1 is frozen (2026-12-04)
+
+- **`wait`: "no single live session matches" exits `4`** (was `2` up to
+  v0.12.0, the same as a usage error). `0` met, `1` error, `2` usage error
+  (clap), `3` stopped before `needs-input`, `124` timeout stay. `4` was
+  unused: the CLI's only exit codes are `watch::EXIT_*`, `1` from the error
+  path and clap's `0`/`2`. The stderr JSON is unchanged. A deliberate
+  change, marked breaking in the CHANGELOG; the exit-code table for every
+  command is in `docs/cli-contract.md`. Updated: `watch::EXIT_NOT_FOUND`,
+  the golden `wait-missing.json` (`exit` 2 → 4), `example_wait_script_runs`
+  (the script's missing-session exit, 2 → 4), `scripts/examples/wait-for-turn.sh`,
+  `docs/cli.md`, `docs/cli-events.md` (table and shell example), the skill,
+  and the `wait`/`error` schema descriptions. Not changed: the CHANGELOG
+  entry for v0.12.0 and its copy in `website/src/content/docs/changelog.md`
+  (history: "an unknown session exits 2" was true then). The M12 branch
+  (`wait --children`) uses 4 as well.
+- **`list --status <value>` with a value that is not one of the four is a
+  usage error** (exit 2, clap's text naming the four values), matched
+  case-insensitively as before (`parse_status_filter`). Reading of the
+  owner's words: "an error instead of a silent empty list"; a usage error
+  is the code for a bad argument value, so `2`, not `1`. `list` is the only
+  command with `--status` (`watch` and `status` have none). Tests:
+  `list_status_takes_only_the_four_values` (each value in four letter
+  cases, five bad values); golden `list-status-unknown.json`
+  (`--status NeedsPermission`: exit 2, the message). `list-status-none`
+  still means a valid status no live session has (`Working`; the stand-in
+  session is `Connecting`), exit 0 and an empty list, unchanged.
+- `docs/cli.md` lists `index` among the names `schema` takes.

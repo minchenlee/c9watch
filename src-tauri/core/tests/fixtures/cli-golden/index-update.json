@@ -1,0 +1,21 @@
+{
+  "exit": 0,
+  "stderr": [],
+  "stdout": [
+    {
+      "activityDeferred": 0,
+      "activityExtracted": 0,
+      "activityFailed": 0,
+      "activityPending": false,
+      "costSessionsChanged": 0,
+      "markedGone": 0,
+      "markedPresent": 0,
+      "pruneSkipped": false,
+      "pruned": 0,
+      "schema": 1,
+      "sessionsChanged": 0,
+      "sessionsSeen": 0,
+      "skippedRetention": 0
+    }
+  ]
+}

@@ -2,9 +2,10 @@
  * Demo session and conversation data for UI exploration
  */
 
-import type { Session, Conversation, HistoryEntry, CostData, SessionCostRecord, AwayActivity, AwayRequest, WaitingFor, DetectionDiagnostics } from '../../types';
+import type { Session, Conversation, HistoryEntry, CostData, SessionCostRecord, AwayActivity, AwayRequest, WaitingFor, DetectionDiagnostics, SessionActivity, SessionProvider, ActivityEvent } from '../../types';
 import { SessionStatus } from '../../types';
 import { isQuestionTool } from '../../status-utils';
+import type { LocalIndexStatus, RetentionChange, RetentionPreview } from '../../local-index-utils';
 
 function minutesAgo(minutes: number): string {
 	return new Date(Date.now() - minutes * 60 * 1000).toISOString();
@@ -507,3 +508,143 @@ export const demoConversations: Record<string, Conversation> = {
 		]
 	}
 };
+
+/**
+ * Activity timeline of `demo-5` (cli-tools, the TypeScript configuration
+ * wizard), told in the same order as its conversation: one turn from the
+ * prompt 50 minutes ago to the last answer 15 minutes ago. Made-up demo
+ * data, built here; every other session has none.
+ */
+export function getDemoSessionActivity(sessionId: string, provider: SessionProvider = 'claudeCode'): SessionActivity | null {
+	if (sessionId !== 'demo-5' || provider !== 'claudeCode') return null;
+	const session = demoSessions().find((candidate) => candidate.id === sessionId);
+	if (!session) return null;
+	const root = session.projectPath;
+	const at = (minutes: number) => minutesAgo(minutes);
+	const cost = {
+		cost: 0.38,
+		costAvailable: true,
+		model: 'claude-sonnet-4-5',
+		inputTokens: 41_000,
+		cachedInputTokens: 96_000,
+		cacheWriteTokens: 6_400,
+		outputTokens: 9_800,
+		reasoningOutputTokens: 0,
+		// Claude Code: input + output, without cache reads and writes.
+		totalTokens: 50_800
+	};
+	const events: ActivityEvent[] = [
+		{ seq: 0, timestamp: at(50), kind: 'prompt' },
+		{ seq: 1, timestamp: at(49.5), kind: 'subagent', agentType: 'Explore', description: 'Find how commands are registered', endedAt: at(48.75), durationMs: 45_000, status: 'ok' },
+		{ seq: 2, timestamp: at(47), kind: 'command', tool: 'Bash', command: 'npm install prompts', durationMs: 4_200, status: 'ok' },
+		{ seq: 3, timestamp: at(46), kind: 'fileEdit', tool: 'Write', op: 'write', path: `${root}/src/commands/init.ts`, status: 'ok' },
+		{ seq: 4, timestamp: at(45), kind: 'fileEdit', tool: 'Write', op: 'write', path: `${root}/src/wizard/prompts.ts`, status: 'ok' },
+		{ seq: 5, timestamp: at(44), kind: 'fileEdit', tool: 'Write', op: 'write', path: `${root}/src/wizard/validate.ts`, status: 'ok' },
+		{ seq: 6, timestamp: at(43), kind: 'fileEdit', tool: 'Edit', op: 'edit', path: `${root}/src/commands/index.ts`, status: 'ok' },
+		{ seq: 7, timestamp: at(42), kind: 'command', tool: 'Bash', command: 'npx tsc --noEmit', durationMs: 6_100, status: 'error' },
+		{ seq: 8, timestamp: at(41), kind: 'fileEdit', tool: 'Edit', op: 'edit', path: `${root}/src/wizard/prompts.ts`, status: 'ok' },
+		{ seq: 9, timestamp: at(40), kind: 'command', tool: 'Bash', command: 'npx tsc --noEmit', durationMs: 5_800, status: 'ok' },
+		{ seq: 10, timestamp: at(30), kind: 'fileEdit', tool: 'Write', op: 'write', path: `${root}/tests/init.test.ts`, status: 'ok' },
+		{ seq: 11, timestamp: at(20), kind: 'command', tool: 'Bash', command: 'npm test', durationMs: 41_000, status: 'ok' },
+		{ seq: 12, timestamp: at(15), kind: 'turnEnd', durationMs: 35 * 60_000, cost }
+	];
+	return {
+		schema: 1,
+		sessionKey: `${provider}:${sessionId}`,
+		sessionId,
+		provider,
+		projectPath: root,
+		summary: {
+			startedAt: at(50),
+			endedAt: at(15),
+			turns: 1,
+			filesChanged: ['src/commands/index.ts', 'src/commands/init.ts', 'src/wizard/prompts.ts', 'src/wizard/validate.ts', 'tests/init.test.ts'].map((path) => `${root}/${path}`),
+			fileEdits: 6,
+			commands: 4,
+			subagents: 1,
+			waits: 0,
+			waitMs: 0,
+			waitingSince: at(15),
+			activeMs: 35 * 60_000,
+			cost
+		},
+		events
+	};
+}
+
+/**
+ * Demo history index: a fixed status whose retention and clear change this
+ * page only. The demo History list shows none of its gone sessions.
+ */
+const DEMO_INDEX_PATH = '~/Library/Application Support/com.minchenlee.c9watch/local-index.sqlite3';
+const demoLocalIndex: LocalIndexStatus = {
+	path: DEMO_INDEX_PATH,
+	exists: true,
+	unreadable: false,
+	retentionDays: 365,
+	stats: {
+		path: DEMO_INDEX_PATH,
+		schemaVersion: 1,
+		readOnly: false,
+		sessions: 128,
+		goneSessions: 32,
+		sessionsWithActivity: 96,
+		costDays: 412,
+		oldestActivityMs: null,
+		newestActivityMs: null,
+		fileBytes: 1_258_291,
+		retentionDays: 365,
+		lastPruneMs: null,
+		lastImportMs: null
+	}
+};
+
+export function getDemoLocalIndexStatus(): LocalIndexStatus {
+	return { ...demoLocalIndex, stats: demoLocalIndex.stats && { ...demoLocalIndex.stats } };
+}
+
+/**
+ * Demo sessions are spread evenly over the last two years; a quarter of
+ * them have no transcript. Errors are plain strings, as the app's are.
+ */
+export function previewDemoLocalIndexRetention(days: number | null): RetentionPreview {
+	if (days === 0) throw 'invalid local index retention: 0 days';
+	const stats = demoLocalIndex.stats;
+	// The digest stands for the app's: the same sessions give the same text.
+	if (!stats || days === null) return { sessions: 0, goneSessions: 0, digest: 'demo:none' };
+	const current = demoLocalIndex.retentionDays ?? 730;
+	const kept = Math.min(current, 730);
+	if (days >= kept) return { sessions: 0, goneSessions: 0, digest: 'demo:none' };
+	const sessions = Math.round((stats.sessions * (kept - days)) / kept);
+	return { sessions, goneSessions: Math.round(sessions / 4), digest: `demo:${kept}:${days}:${stats.sessions}` };
+}
+
+/**
+ * The app's rule: applies only when it removes exactly the previewed
+ * sessions (`expectedDigest`), and needs `confirm` when those are not none.
+ */
+export function setDemoLocalIndexRetention(days: number | null, confirm: boolean, expectedDigest: string): RetentionChange {
+	if (days === 0) throw 'invalid local index retention: 0 days';
+	const removes = previewDemoLocalIndexRetention(days);
+	if (removes.digest === expectedDigest && removes.sessions > 0 && !confirm) {
+		throw 'This retention removes sessions now and needs confirmation';
+	}
+	if (removes.digest !== expectedDigest) {
+		return { applied: false, removes, status: getDemoLocalIndexStatus() };
+	}
+	demoLocalIndex.retentionDays = days;
+	if (demoLocalIndex.stats) {
+		demoLocalIndex.stats.sessions -= removes.sessions;
+		demoLocalIndex.stats.goneSessions = Math.max(0, demoLocalIndex.stats.goneSessions - removes.goneSessions);
+	}
+	if (demoLocalIndex.stats) demoLocalIndex.stats.retentionDays = days;
+	return { applied: true, removes, status: getDemoLocalIndexStatus() };
+}
+
+export function clearDemoLocalIndex(confirm: boolean): LocalIndexStatus {
+	if (!confirm) throw 'Clearing the local index needs confirmation';
+	if (demoLocalIndex.stats) {
+		Object.assign(demoLocalIndex.stats, { sessions: 0, goneSessions: 0, sessionsWithActivity: 0, costDays: 0, fileBytes: 4096 });
+	}
+	return getDemoLocalIndexStatus();
+}

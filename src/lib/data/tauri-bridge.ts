@@ -17,6 +17,7 @@ export const tauriTransport: Transport = {
                 finally { unlisten?.(); }
             }
             case 'session.away': return { activity: await invoke('get_away_activity', { requests: p.requests }) };
+            case 'session.activity': return invoke('get_session_activity', { sessionId: p.sessionId, provider: p.provider });
             case 'session.stop': return invoke('stop_session', { sessionKey: p.sessionKey, pid: p.pid });
             case 'session.rename': return invoke('rename_session', { sessionId: p.sessionId, newName: p.newName, provider: p.provider });
             case 'history.list': return { entries: await invoke('get_session_history') };
@@ -28,6 +29,11 @@ export const tauriTransport: Transport = {
             case 'session.tasks': return { tasks: await invoke('get_session_tasks', { sessionId: p.sessionId }) };
             case 'usage.subscriptions': return { usage: await invoke('get_subscription_usage') };
             case 'provider.opencode.status': return invoke('opencode_connection_status');
+            case 'index.status': return invoke('get_local_index_status');
+            case 'index.goneActivity': return invoke('get_gone_session_activity', { sessionId: p.sessionId, provider: p.provider });
+            case 'index.preview': return invoke('preview_local_index_retention', { days: p.days });
+            case 'index.retention': return invoke('set_local_index_retention', { days: p.days, confirm: p.confirm, expectedDigest: p.expectedDigest });
+            case 'index.clear': return invoke('clear_local_index', { confirm: p.confirm });
             case 'provider.opencode.connect': return invoke('opencode_connect', { url: p.url, username: p.username, password: p.password });
             default: throw new Error(`Unknown data method: ${method}`);
         }

@@ -48,6 +48,10 @@ A navigation sidebar on the right shows all messages for quick jumping. Tool cal
 
 ![Conversation viewer showing formatted markdown, code blocks, and navigation sidebar](/screenshots/conversation-viewer.png)
 
+## Session activity
+
+The expanded card of a Claude Code or Codex session has an **Activity** panel that sums up the session: files changed, commands run, subagents, time spent waiting for you and the cost, and "Waiting since" when the record ends with the agent waiting for you. With tools shown, the conversation's tool rows gain their duration, a failure mark and the changed files the row does not already show. It is read from the session's records on your machine. `c9watch activity` prints the full timeline as JSON.
+
 ## Session control
 
 From the dashboard, you can:
@@ -136,6 +140,7 @@ c9watch self                          # Identify calling agent's own session
 c9watch stop <pid>                    # Stop a session
 c9watch watch --compact               # Stream status changes (NDJSON)
 c9watch tasks <id>                    # View tasks/todos
+c9watch activity <key> --compact      # What a session did (Claude Code, Codex)
 ```
 
 The `self` command is designed for agent-to-agent workflows. A Claude Code session can identify itself by walking up the PID tree, then query its own status or tasks.

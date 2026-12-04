@@ -32,6 +32,58 @@
         "Write": 1,
         "Edit": 1
       },
+      "activity": {
+        "basis": "Counted from the record with jq, not taken from the output of the activity extractor.",
+        "replayTest": "session::claude_activity::tests::corpus_record_gives_the_expected_timeline",
+        "startedAt": "2026-01-01T00:00:00.000Z",
+        "endedAt": "2026-01-01T00:07:34.782Z",
+        "prompts": 1,
+        "metaUserLines": 1,
+        "commands": [
+          "redacted-command-1",
+          "redacted-command-2",
+          "redacted-command-3",
+          "redacted-command-4",
+          "redacted-command-5",
+          "redacted-command-6",
+          "redacted-command-7",
+          "redacted-command-8",
+          "redacted-command-9",
+          "redacted-command-10",
+          "redacted-command-11",
+          "redacted-command-12"
+        ],
+        "fileEdits": [
+          { "tool": "Write", "op": "write", "path": "/Users/dev/project/src/file-2.md" },
+          { "tool": "Edit", "op": "edit", "path": "/Users/dev/project/src/file-2.md" }
+        ],
+        "filesChanged": ["/Users/dev/project/src/file-2.md"],
+        "errorResults": 0,
+        "subagents": 0,
+        "waits": 0,
+        "turnEnds": 1,
+        "turnEndTimestamp": "2026-01-01T00:07:34.782Z",
+        "turnDurationMs": 450257,
+        "usage": {
+          "model": "claude-opus-5-5",
+          "assistantLines": 30,
+          "messageIds": 16,
+          "perLine": {
+            "inputTokens": 60,
+            "outputTokens": 33332,
+            "cacheCreationInputTokens": 293889,
+            "cacheReadInputTokens": 4073831
+          },
+          "perMessageId": {
+            "inputTokens": 32,
+            "outputTokens": 22398,
+            "cacheCreationInputTokens": 139279,
+            "cacheReadInputTokens": 2184198
+          },
+          "costUsd": 7.56810825,
+          "costBasis": "perMessageId tokens at the price cost.rs gives a `claude-opus` model that is not 4-5 or 4-6: 15 input, 75 output, 18.75 cache write, 1.50 cache read, USD per million tokens."
+        }
+      },
       "notes": [
         "The last assistant entry has stop_reason end_turn.",
         "Entry types the core does not parse are kept as a line with only `type` and ids."

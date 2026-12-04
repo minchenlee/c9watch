@@ -15,8 +15,9 @@ pub const EVENT_SCHEMA: u32 = 1;
 
 /// Exit code when `wait --timeout` runs out (same as `timeout(1)`).
 pub const EXIT_TIMEOUT: i32 = 124;
-/// Exit code when the session reference matches no live session, or more than one.
-pub const EXIT_NOT_FOUND: i32 = 2;
+/// Exit code when the session reference matches no live session, or more than
+/// one. 2 until v0.12.0 (the same as a usage error); 4 from contract v1.
+pub const EXIT_NOT_FOUND: i32 = 4;
 /// Exit code when the session stops before a `needs-input` condition is met.
 pub const EXIT_ENDED_FIRST: i32 = 3;
 

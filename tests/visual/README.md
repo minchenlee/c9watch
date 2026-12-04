@@ -41,6 +41,40 @@ The committed 39 PNGs came from `visual-classic`, main run `41216712918`
 at `14a548a`. They were copied unchanged, with matching SHA-256 digests.
 The owner still needs to eyeball the supplied images and the real WKWebView app.
 
+### Tests whose baseline is not committed yet
+
+Two tests have no committed baseline yet: `monitor.spec.ts` › `activity
+summary` (the expanded card with the Activity panel, `overlay-activity.png`)
+and › `tool rows show duration, failure and changed files from the activity`
+(`overlay-activity-tool-rows.png`). Both use `snapOrSkipWithoutBaseline` in
+`harness/classic.ts`.
+
+- A comparing run (`npm run test:visual`, the `visual-classic` job) checks the
+  content, then skips the screenshot. The list reporter shows the test
+  as skipped with the reason, and on CI the log has a `::warning::` line. The
+  job stays green.
+- A run that may write snapshots (`--update-snapshots=missing`, `changed` or
+  `all`) writes the PNG.
+- Once the PNG is committed, every run compares it like every other screen.
+
+To add the baseline:
+
+1. Run the workflow **Visual baseline** (`.github/workflows/visual-baseline.yml`,
+   Actions → Visual baseline → Run workflow, or
+   `gh workflow run visual-baseline.yml --ref <branch>`) on the branch that
+   holds the test. GitHub offers a manual workflow only once its file is on
+   the default branch; until then, run it after this file reaches `main`. It runs on the
+   `visual-classic` runner image with `--update-snapshots=missing`: it writes
+   only the missing PNGs, compares the committed ones, commits nothing, and
+   uploads the new PNGs as the artifact `classic-new-baselines`.
+2. Download that artifact and look at each image.
+3. Commit the approved PNGs to `classic/__screenshots__/` in a PR.
+
+The same holds for `tabs.spec.ts` › `history tab` › `transcript removed`
+(`history-gone.png`, a History row kept only by the local index) and
+`transcript removed overlay` (`history-gone-overlay.png`, the summary shown
+for it). Both use the harness option `historyGone`.
+
 ## Make the job blocking
 
 - With baselines in the repo, any changed pixel fails the job.

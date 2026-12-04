@@ -2,7 +2,8 @@
  * Shared steps for the Classic visual tests: fixed clock, IPC mock,
  * no motion, loaded fonts, and a check that every command had a fixture.
  */
-import { expect, type Page } from '@playwright/test';
+import { existsSync } from 'node:fs';
+import { expect, test, type Page, type TestInfo } from '@playwright/test';
 import { FIXED_NOW } from '../classic/fixtures';
 import { INIT_BUNDLE } from './global-setup';
 import type { VisualOptions } from './ipc-mock';
@@ -95,6 +96,24 @@ export async function snap(page: Page, name: string): Promise<void> {
 	await page.mouse.move(0, 0);
 	await settle(page);
 	await expect(page).toHaveScreenshot(`${name}.png`);
+}
+
+/**
+ * `snap` for a screen whose baseline is not committed yet. The baseline comes
+ * from macOS CI only (the "Visual baseline" workflow). Until the PNG is
+ * committed, a comparing run skips the screenshot, visibly (skip reason, and
+ * a `::warning::` line on CI); a run that may write snapshots (missing,
+ * changed or all) writes it. Once committed, it is compared like any other.
+ */
+export async function snapOrSkipWithoutBaseline(page: Page, testInfo: TestInfo, name: string): Promise<void> {
+	const hasBaseline = existsSync(testInfo.snapshotPath(`${name}.png`));
+	const canWrite = ['missing', 'changed', 'all'].includes(testInfo.config.updateSnapshots);
+	if (!hasBaseline && !canWrite) {
+		const note = `${name}.png has no committed baseline, so its screenshot is not compared yet. Make it with the "Visual baseline" workflow (tests/visual/README.md).`;
+		if (process.env.CI) console.log(`::warning title=Visual baseline missing::${note}`);
+		test.skip(true, note);
+	}
+	await snap(page, name);
 }
 
 const TAB_KEYS = { MONITOR: '1', HISTORY: '2', COST: '3', MEMORY: '4', SETTINGS: '5' } as const;

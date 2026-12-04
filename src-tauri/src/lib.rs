@@ -23,6 +23,8 @@ pub use c9watch_core::auth;
 #[cfg(all(not(mobile), feature = "gui"))]
 pub(crate) use session::blocking;
 #[cfg(all(not(mobile), feature = "gui"))]
+pub mod local_index_commands;
+#[cfg(all(not(mobile), feature = "gui"))]
 pub mod notifications;
 #[cfg(all(not(mobile), feature = "gui"))]
 pub mod polling;
@@ -187,6 +189,25 @@ async fn get_away_activity(
     tauri::async_runtime::spawn_blocking(move || session::away::away_activity(&requests))
         .await
         .map_err(|error| format!("Failed to read away activity: {error}"))
+}
+
+/// Activity timeline of one session (what `c9watch activity <key>` prints,
+/// with the command text: the same exposure as the conversation view). Reads
+/// the whole transcript, so it runs off the async runtime. For a session
+/// whose records are gone it returns the summary the local index kept (no
+/// events, `sourceGone`); errors for a provider without activity and for a
+/// gone session the index does not hold.
+#[cfg(all(not(mobile), feature = "gui"))]
+#[tauri::command]
+async fn get_session_activity(
+    session_id: String,
+    provider: session::SessionProvider,
+) -> Result<session::activity::SessionActivity, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        session::activity::session_activity(&session_id, provider)
+    })
+    .await
+    .map_err(|error| format!("Failed to read session activity: {error}"))?
 }
 
 #[cfg(all(not(mobile), feature = "gui"))]
@@ -769,6 +790,7 @@ pub fn run() {
                 }
             });
             app.manage(polling::LatestDiagnostics::default());
+            local_index_commands::start(app.handle());
 
             // ── Polling loop ────────────────────────────────────
             start_polling(
@@ -943,6 +965,7 @@ pub fn run() {
             get_subscription_usage,
             get_conversation,
             get_away_activity,
+            get_session_activity,
             get_session_history,
             deep_search_sessions,
             get_cost_data,
@@ -962,7 +985,12 @@ pub fn run() {
             get_remote_access,
             set_remote_access,
             get_debug_logs,
-            get_build_channel
+            get_build_channel,
+            local_index_commands::get_local_index_status,
+            local_index_commands::get_gone_session_activity,
+            local_index_commands::preview_local_index_retention,
+            local_index_commands::set_local_index_retention,
+            local_index_commands::clear_local_index
         ]);
 
     // Mobile: minimal shell (all communication via WebSocket from the frontend)

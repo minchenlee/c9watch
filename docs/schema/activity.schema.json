@@ -1,0 +1,487 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/minchenlee/c9watch/main/docs/schema/v1/activity.schema.json",
+  "title": "c9watch activity",
+  "description": "Output of `c9watch activity`: one JSON object. Fields may be added without a new schema number; ignore fields you do not know.",
+  "type": "object",
+  "required": [
+    "schema",
+    "sessionKey",
+    "sessionId",
+    "provider",
+    "summary",
+    "events"
+  ],
+  "properties": {
+    "schema": {
+      "const": 1,
+      "description": "Output format version. 1 in contract v1."
+    },
+    "sessionKey": {
+      "type": "string",
+      "description": "`provider:id`."
+    },
+    "sessionId": {
+      "type": "string",
+      "description": "Session ID."
+    },
+    "provider": {
+      "$ref": "#/$defs/provider"
+    },
+    "projectPath": {
+      "type": "string",
+      "description": "Project path as recorded. Left out when unknown."
+    },
+    "sourceGone": {
+      "const": true,
+      "description": "The records are gone; summary is the one the local index kept and events is empty. Left out when false."
+    },
+    "summary": {
+      "type": "object",
+      "required": [
+        "turns",
+        "filesChanged",
+        "fileEdits",
+        "commands",
+        "subagents",
+        "waits",
+        "waitMs",
+        "activeMs"
+      ],
+      "properties": {
+        "startedAt": {
+          "type": "string",
+          "description": "Time of the first record."
+        },
+        "endedAt": {
+          "type": "string",
+          "description": "Time of the last record."
+        },
+        "turns": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Number of prompt events."
+        },
+        "filesChanged": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Distinct paths of file edits that did not fail, sorted."
+        },
+        "fileEdits": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "File edits that did not fail."
+        },
+        "commands": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Number of command events."
+        },
+        "subagents": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Number of subagent events."
+        },
+        "waits": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Closed waits."
+        },
+        "waitMs": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Sum of the closed waits."
+        },
+        "waitingSince": {
+          "type": "string",
+          "description": "The record ends with the agent waiting for the user since this time. Left out otherwise."
+        },
+        "activeMs": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Sum of the turn durations."
+        },
+        "cost": {
+          "$ref": "#/$defs/cost"
+        }
+      }
+    },
+    "events": {
+      "type": "array",
+      "description": "Sorted by time. New kinds can be added without a new schema number.",
+      "items": {
+        "anyOf": [
+          {
+            "type": "object",
+            "required": [
+              "seq",
+              "timestamp",
+              "kind"
+            ],
+            "properties": {
+              "seq": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Position from 0."
+              },
+              "timestamp": {
+                "type": "string",
+                "description": "RFC 3339, as recorded."
+              },
+              "callId": {
+                "type": "string",
+                "description": "ID of the tool call the event comes from."
+              },
+              "kind": {
+                "const": "prompt",
+                "description": "Event kind."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "seq",
+              "timestamp",
+              "kind",
+              "tool",
+              "op",
+              "path"
+            ],
+            "properties": {
+              "seq": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Position from 0."
+              },
+              "timestamp": {
+                "type": "string",
+                "description": "RFC 3339, as recorded."
+              },
+              "callId": {
+                "type": "string",
+                "description": "ID of the tool call the event comes from."
+              },
+              "kind": {
+                "const": "fileEdit",
+                "description": "Event kind."
+              },
+              "tool": {
+                "type": "string",
+                "description": "Tool name."
+              },
+              "op": {
+                "type": "string",
+                "description": "Known values: add, edit, write, delete, move."
+              },
+              "path": {
+                "type": "string",
+                "description": "Absolute for Claude Code, as in the patch for Codex; for a move, the new path."
+              },
+              "fromPath": {
+                "type": "string",
+                "description": "For a move, the old path."
+              },
+              "status": {
+                "type": "string",
+                "description": "Known values: ok, error, pending."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "seq",
+              "timestamp",
+              "kind",
+              "tool"
+            ],
+            "properties": {
+              "seq": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Position from 0."
+              },
+              "timestamp": {
+                "type": "string",
+                "description": "RFC 3339, as recorded."
+              },
+              "callId": {
+                "type": "string",
+                "description": "ID of the tool call the event comes from."
+              },
+              "kind": {
+                "const": "command",
+                "description": "Event kind."
+              },
+              "tool": {
+                "type": "string",
+                "description": "Tool name."
+              },
+              "command": {
+                "type": "string",
+                "description": "One line, at most 200 characters. Left out with --compact or when unknown."
+              },
+              "truncated": {
+                "const": true,
+                "description": "command was cut. Left out when false."
+              },
+              "durationMs": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Only when the result is recorded."
+              },
+              "status": {
+                "type": "string",
+                "description": "Known values: ok, error, pending."
+              },
+              "recordedAs": {
+                "type": "string",
+                "description": "Codex only. Known values: execution, scriptCallSite. Left out for a tool call record."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "seq",
+              "timestamp",
+              "kind"
+            ],
+            "properties": {
+              "seq": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Position from 0."
+              },
+              "timestamp": {
+                "type": "string",
+                "description": "RFC 3339, as recorded."
+              },
+              "callId": {
+                "type": "string",
+                "description": "ID of the tool call the event comes from."
+              },
+              "kind": {
+                "const": "subagent",
+                "description": "Event kind."
+              },
+              "agentType": {
+                "type": "string",
+                "description": "Agent type."
+              },
+              "description": {
+                "type": "string",
+                "description": "Description. Left out with --compact."
+              },
+              "endedAt": {
+                "type": "string",
+                "description": "End time."
+              },
+              "durationMs": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Duration."
+              },
+              "status": {
+                "type": "string",
+                "description": "Known values: ok, error, pending."
+              },
+              "childSessionKey": {
+                "type": "string",
+                "description": "`provider:id` of the subagent's own session."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "seq",
+              "timestamp",
+              "kind",
+              "reason",
+              "durationMs",
+              "endedAt"
+            ],
+            "properties": {
+              "seq": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Position from 0."
+              },
+              "timestamp": {
+                "type": "string",
+                "description": "RFC 3339, as recorded."
+              },
+              "callId": {
+                "type": "string",
+                "description": "ID of the tool call the event comes from."
+              },
+              "kind": {
+                "const": "wait",
+                "description": "Event kind."
+              },
+              "reason": {
+                "type": "string",
+                "description": "Known values: input, question."
+              },
+              "durationMs": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Length of the wait."
+              },
+              "endedAt": {
+                "type": "string",
+                "description": "End of the wait."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "seq",
+              "timestamp",
+              "kind"
+            ],
+            "properties": {
+              "seq": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Position from 0."
+              },
+              "timestamp": {
+                "type": "string",
+                "description": "RFC 3339, as recorded."
+              },
+              "callId": {
+                "type": "string",
+                "description": "ID of the tool call the event comes from."
+              },
+              "kind": {
+                "const": "turnEnd",
+                "description": "Event kind."
+              },
+              "durationMs": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Turn duration."
+              },
+              "cost": {
+                "$ref": "#/$defs/cost"
+              },
+              "aborted": {
+                "const": true,
+                "description": "The user stopped the turn. Left out when false."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A kind added after this schema file.",
+            "required": [
+              "seq",
+              "timestamp",
+              "kind"
+            ],
+            "properties": {
+              "seq": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Position from 0."
+              },
+              "timestamp": {
+                "type": "string",
+                "description": "RFC 3339, as recorded."
+              },
+              "kind": {
+                "type": "string",
+                "not": {
+                  "enum": [
+                    "prompt",
+                    "fileEdit",
+                    "command",
+                    "subagent",
+                    "wait",
+                    "turnEnd"
+                  ]
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  },
+  "$defs": {
+    "provider": {
+      "type": "string",
+      "description": "Provider key. Known values: claudeCode, codex, cursor, pi, opencode. New providers can be added without a new schema number."
+    },
+    "cost": {
+      "type": "object",
+      "required": [
+        "cost",
+        "costAvailable",
+        "inputTokens",
+        "cachedInputTokens",
+        "cacheWriteTokens",
+        "outputTokens",
+        "reasoningOutputTokens",
+        "totalTokens"
+      ],
+      "properties": {
+        "cost": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "USD, or null when a counted model has no price."
+        },
+        "costAvailable": {
+          "type": "boolean",
+          "description": "cost is a number."
+        },
+        "model": {
+          "type": "string",
+          "description": "Model with the most tokens."
+        },
+        "inputTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Input tokens (meaning per provider: docs/cli.md)."
+        },
+        "cachedInputTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Cached input tokens."
+        },
+        "cacheWriteTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Cache write tokens (always 0 for Codex)."
+        },
+        "outputTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Output tokens."
+        },
+        "reasoningOutputTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Reasoning output tokens."
+        },
+        "totalTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Total tokens."
+        },
+        "cacheWriteTokensUnknown": {
+          "const": true,
+          "description": "Claude Code summary kept by the local index from a build that did not record cache writes: cacheWriteTokens is 0 because it was not recorded. Left out when false."
+        }
+      }
+    }
+  }
+}

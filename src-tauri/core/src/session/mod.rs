@@ -1,12 +1,19 @@
 #[cfg(test)]
 mod accuracy_matrix;
+pub mod activity;
 mod agent_liveness;
 mod cache;
+mod claude_activity;
 pub mod claude_files;
 pub use claude_files::{find_claude_session_file, find_claude_session_file_under};
 pub mod codex;
+mod codex_activity;
 #[cfg(test)]
 mod corpus_replay;
+/// Corpus staging and golden comparison, shared with `src-tauri/tests/`.
+#[cfg(test)]
+#[path = "../../tests/support/corpus.rs"]
+pub(crate) mod corpus_support;
 pub mod cursor;
 pub mod custom_names;
 pub mod detector;
@@ -85,6 +92,7 @@ pub use history::{deep_search, get_history, DeepSearchHit, HistoryEntry};
 
 mod codex_archive;
 pub mod cost;
+pub mod local_index;
 pub use cost::{get_cost_data, CostData};
 
 /// Display name for a project path: its last component, or `"unknown"`.

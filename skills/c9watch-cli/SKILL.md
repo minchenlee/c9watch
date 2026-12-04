@@ -60,7 +60,7 @@ c9watch list --provider codex                   # read only these providers (cla
 c9watch list --status NeedsAttention            # filter by status
 ```
 
-Status values (the same four as `docs/cli.md`; there is no `Idle` or `NeedsPermission` value):
+Status values (the same four as `docs/cli.md`; no other value is ever printed):
 
 | Status | Meaning |
 |---|---|
@@ -110,7 +110,9 @@ c9watch history                                 # all past sessions
 c9watch history -n 20                           # most recent 20
 ```
 
-Returns: `sessionId`, `firstPrompt`, `display`, `date` (ISO 8601), `project`, `projectName`, `customTitle`. Covers Claude Code, Codex, Cursor Agent and Pi; not OpenCode.
+Returns a JSON array of entries: `sessionId`, `firstPrompt`, `display`, `date` (ISO 8601), `project`, `projectName`, `customTitle`. Covers Claude Code, Codex, Cursor Agent and Pi; not OpenCode. `--envelope` prints `{"schema": 1, "items": [...]}` instead of the bare array.
+
+Sessions whose transcript was deleted stay listed from c9watch's local index with `"sourceGone": true` and no prompt (`display` and `firstPrompt` are empty); `cost` and `activity` mark them the same way. Their conversation cannot be viewed or searched. The index is filled by the desktop app or by `c9watch index update`; `c9watch index status` shows what it holds.
 
 ### Search past sessions
 
@@ -129,13 +131,25 @@ c9watch tasks <session-id>
 
 Returns `total`, `completed`, `inProgress`, `pending`, and the full `tasks[]` array. Tasks are only available for Claude Code sessions.
 
+### See what a session did
+
+```bash
+c9watch activity <session-key>                  # e.g. claudeCode:<id> or codex:<id>
+c9watch activity <session-key> --compact        # without command text (saves tokens)
+```
+
+Returns one object with `schema: 1`, a `summary` (`filesChanged`, `fileEdits`, `commands`, `subagents`, `waits`, `waitMs`, `waitingSince`, `activeMs`, `cost`) and time-ordered `events` (`prompt`, `fileEdit`, `command`, `subagent`, `wait`, `turnEnd`). Claude Code and Codex only; Cursor, Pi and OpenCode return an error. It reads only and writes nothing. For a session whose transcript was deleted, the full key returns the summary kept in the local index with `"events": []` and `"sourceGone": true`.
+
+Use it to answer "what did that session change or run?" without reading the whole conversation. Add `--compact` when you only need which files changed, counts, times or cost: it drops command text and subagent descriptions. `cost` is `null` when the model has no price; the token counts are still there.
+
 ### Stop a session
 
 ```bash
 c9watch stop <pid>
+c9watch stop claudeCode:<session-id>
 ```
 
-Takes the PID (not session ID). Get the PID from `c9watch list`. Only Claude Code sessions can be stopped (`canStop` is `true` in `list`). Always confirm with the user before stopping a session — this is destructive and irreversible.
+Takes the PID or the whole session key from `c9watch list` (`pid`, `sessionKey`). Only Claude Code sessions can be stopped (`canStop` is `true` in `list`); a key of another provider is refused. c9watch also refuses when the PID now belongs to another process. Always confirm with the user before stopping a session — this is destructive and irreversible.
 
 ### Watch for changes
 
@@ -154,7 +168,11 @@ c9watch wait <session> --until needs-input      # NeedsAttention or WaitingForIn
 c9watch wait <session> --until done --timeout 600
 ```
 
-Blocks until one live session meets the condition (`needs-input`, `done`, `ended`, `any-change`), prints that event, and exits. Exit codes: `0` met, `2` no single live session matches, `3` stopped before `needs-input`, `124` timeout. Use it in place of polling `list` in a loop.
+Blocks until one live session meets the condition (`needs-input`, `done`, `ended`, `any-change`), prints that event, and exits. Exit codes: `0` met, `1` error, `2` usage error, `3` stopped before `needs-input`, `4` no single live session matches (it was `2` up to v0.12.0), `124` timeout. Use it in place of polling `list` in a loop.
+
+## Output contract
+
+Every JSON object on stdout has `"schema": 1` (contract v1, `docs/cli-contract.md`). Read fields by name and ignore fields you do not know: new fields can appear without a new number. `c9watch schema <command>` prints the JSON Schema of a command's output. Errors are `{"error": "..."}` on stderr with exit code 1; an unknown command, or an unknown flag after a command, is a usage error with exit code 2 (an unknown command never opens the app).
 
 ## Choosing the right command
 
@@ -166,6 +184,7 @@ Blocks until one live session meets the condition (`needs-input`, `done`, `ended
 | "What did I work on recently?" | `c9watch history -n 20` |
 | "Find that conversation where..." | `c9watch search "<keywords>"` |
 | "How far along is that task?" | `c9watch tasks <id>` |
+| "What did session X change or run?" | `c9watch activity <key> --compact` (drop `--compact` for command text) |
 | "Who am I?" | `c9watch self` |
 | "Stop that other session" | `c9watch list` to find PID, confirm, then `c9watch stop <pid>` |
 

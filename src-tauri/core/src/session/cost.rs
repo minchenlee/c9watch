@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 /// Per-model pricing in USD per million tokens.
-struct ModelPricing {
+pub(crate) struct ModelPricing {
     input: f64,
     cache_write: f64,
     cache_read: f64,
@@ -17,13 +17,13 @@ struct ModelPricing {
 
 /// OpenAI Standard short-context API pricing in USD per million tokens.
 /// Source: https://developers.openai.com/api/docs/pricing (checked 2026-07-13).
-struct CodexModelPricing {
+pub(crate) struct CodexModelPricing {
     input: f64,
     cached_input: f64,
     output: f64,
 }
 
-fn get_codex_pricing(model: &str) -> Option<CodexModelPricing> {
+pub(crate) fn get_codex_pricing(model: &str) -> Option<CodexModelPricing> {
     let (input, cached_input, output) = match model {
         "gpt-5.6-sol" | "gpt-5.5" => (5.0, 0.50, 30.0),
         "gpt-5.6-terra" | "gpt-5.4" => (2.50, 0.25, 15.0),
@@ -42,7 +42,7 @@ fn get_codex_pricing(model: &str) -> Option<CodexModelPricing> {
 
 /// Estimate a Codex session's API-equivalent cost. `input_tokens` includes
 /// cached input, while `output_tokens` already includes reasoning output.
-fn estimate_codex_cost(
+pub(crate) fn estimate_codex_cost(
     model: &str,
     input_tokens: u64,
     cached_input_tokens: u64,
@@ -60,7 +60,7 @@ fn estimate_codex_cost(
 
 /// Map model ID strings to their pricing. Handles both dated and undated variants.
 /// Pricing sourced from Claude Code v2.1.76 binary (2026-03-15).
-fn get_pricing(model: &str, speed: &str) -> Option<ModelPricing> {
+pub(crate) fn get_pricing(model: &str, speed: &str) -> Option<ModelPricing> {
     // Match family prefixes to cover both dated and undated variants.
     let (input, cache_write, cache_read, output) = if model.starts_with("claude-sonnet") {
         (3.0, 3.75, 0.30, 15.0)
@@ -88,7 +88,7 @@ fn get_pricing(model: &str, speed: &str) -> Option<ModelPricing> {
 }
 
 /// Calculate USD cost from token counts, model ID, and speed mode.
-fn calculate_cost(
+pub(crate) fn calculate_cost(
     model: &str,
     speed: &str,
     input_tokens: u64,
@@ -274,6 +274,14 @@ pub struct SessionCostRecord {
     pub date: String,      // "2026-02-28" derived from timestamp
     #[serde(default)]
     pub session_name: String, // custom title or first user message
+    /// Set on a record from the local index whose session's source records
+    /// are gone (M14). Left out of the JSON (and the cost cache) when false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub source_gone: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 fn default_provider() -> String {
@@ -487,6 +495,7 @@ fn scan_file(path: &std::path::Path) -> Vec<SessionCostRecord> {
             timestamp: earliest_ts.clone(),
             date,
             session_name,
+            source_gone: false,
         });
     }
 
@@ -535,6 +544,7 @@ fn codex_cost_records(home_dir: &std::path::Path) -> Vec<SessionCostRecord> {
                     timestamp: day.timestamp,
                     date: day.date,
                     session_name: session_name.clone(),
+                    source_gone: false,
                 }
             })
         })
@@ -542,10 +552,28 @@ fn codex_cost_records(home_dir: &std::path::Path) -> Vec<SessionCostRecord> {
 }
 
 /// Load cache from disk, scan new/modified files, update cache, return aggregated CostData.
+/// Sessions whose records are gone come from the local index at its default
+/// path (read only, never created here).
 pub fn get_cost_data() -> Result<CostData, String> {
     let home_dir = dirs::home_dir().ok_or("Failed to get home directory")?;
     let cache_path = home_dir.join(".claude").join("cost-cache.json");
-    get_cost_data_in(&home_dir, &cache_path)
+    let index_path = super::local_index::default_index_path();
+    get_cost_data_with_index(&home_dir, &cache_path, index_path.as_deref())
+}
+
+/// [`get_cost_data_in`] with the cost rows of the local index's gone
+/// sessions (marked `source_gone`) added before aggregation, so the totals
+/// include them. A session with any live record takes nothing from the
+/// index. `None`, a missing index or an unreadable one: the live data as
+/// it is.
+pub fn get_cost_data_with_index(
+    home_dir: &std::path::Path,
+    cache_path: &std::path::Path,
+    index_path: Option<&std::path::Path>,
+) -> Result<CostData, String> {
+    let records = session_records_in(home_dir, cache_path)?;
+    let records = super::local_index::read::merge_cost_records(records, index_path);
+    Ok(aggregate(&records))
 }
 
 /// `get_cost_data` for the user home `home_dir`, with its cache at
@@ -555,6 +583,18 @@ pub fn get_cost_data_in(
     home_dir: &std::path::Path,
     cache_path: &std::path::Path,
 ) -> Result<CostData, String> {
+    let sessions = session_records_in(home_dir, cache_path)?;
+    Ok(aggregate(&sessions))
+}
+
+/// The flat cost records that [`get_cost_data_in`] aggregates: one per
+/// (session, day) for Claude Code and Pi, one per (session, day, model) for
+/// Codex. Updates the Claude Code cache at `cache_path` as
+/// [`get_cost_data_in`] does.
+pub fn session_records_in(
+    home_dir: &std::path::Path,
+    cache_path: &std::path::Path,
+) -> Result<Vec<SessionCostRecord>, String> {
     let projects_dir = home_dir.join(".claude").join("projects");
 
     // Load existing cache, rebuild if version mismatch (pricing/logic changed)
@@ -681,18 +721,118 @@ pub fn get_cost_data_in(
 
         // Write updated cache
         if let Ok(json) = serde_json::to_string(&cache) {
-            let _ = std::fs::write(cache_path, json);
+            let _ = replace_file(cache_path, json.as_bytes());
         }
     }
 
     let mut sessions = cache.sessions;
     sessions.extend(codex_cost_records(home_dir));
     sessions.extend(crate::session::pi::pi_cost_records(home_dir));
-    Ok(aggregate(&sessions))
+    Ok(sessions)
+}
+
+/// Temp files of [`replace_file`] older than this are left from a crash and
+/// removed by the next write.
+const STALE_TEMP_AGE: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// Write `bytes` to a uniquely named file next to `path`, then rename it
+/// over `path`: a reader (the app, `c9watch index update`, another pass)
+/// sees the old file or the new one, never a half-written one. Two writers
+/// each rename a whole file; the last one wins.
+///
+/// - A symbolic link at `path` is followed: its target is replaced and the
+///   link stays.
+/// - On Unix the temp file is created with mode 0600, then given the
+///   replaced file's mode when there is one, so the result is never more
+///   permissive than before (the cache holds prompt prefixes). A new file
+///   stays 0600.
+/// - Temp files of this name older than [`STALE_TEMP_AGE`] (left by a
+///   crash between write and rename) are removed first.
+fn replace_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let path = resolve_links(path)?;
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    remove_stale_temps(&path, &name);
+    let existing = std::fs::metadata(&path).ok().map(|meta| meta.permissions());
+    let temp = path.with_file_name(format!(".{name}.{}.tmp", uuid::Uuid::new_v4()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let result = options
+        .open(&temp)
+        .and_then(|mut file| file.write_all(bytes))
+        .and_then(|()| match existing {
+            Some(permissions) => std::fs::set_permissions(&temp, permissions),
+            None => Ok(()),
+        })
+        .and_then(|()| std::fs::rename(&temp, &path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result
+}
+
+/// `path` with symbolic links followed (at most 40, as the kernel does),
+/// the last one resolved even when its target does not exist yet.
+fn resolve_links(path: &std::path::Path) -> std::io::Result<PathBuf> {
+    let mut current = path.to_path_buf();
+    for _ in 0..40 {
+        match std::fs::symlink_metadata(&current) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                let target = std::fs::read_link(&current)?;
+                current = match current.parent() {
+                    Some(parent) if target.is_relative() => parent.join(target),
+                    _ => target,
+                };
+            }
+            _ => return Ok(current),
+        }
+    }
+    Err(std::io::Error::other(format!(
+        "too many symbolic links at {}",
+        path.display()
+    )))
+}
+
+/// Remove `.{name}.*.tmp` regular files next to `path` older than
+/// [`STALE_TEMP_AGE`]. Best effort.
+fn remove_stale_temps(path: &std::path::Path, name: &str) {
+    let Some(dir) = path.parent() else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let prefix = format!(".{name}.");
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        let file_name = file_name.to_string_lossy();
+        if !file_name.starts_with(&prefix) || !file_name.ends_with(".tmp") {
+            continue;
+        }
+        let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
+            continue;
+        };
+        let stale = meta
+            .modified()
+            .ok()
+            .and_then(|modified| modified.elapsed().ok())
+            .is_some_and(|age| age >= STALE_TEMP_AGE);
+        if meta.is_file() && stale {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// Aggregate flat session records into the CostData structure.
-fn aggregate(sessions: &[SessionCostRecord]) -> CostData {
+pub(crate) fn aggregate(sessions: &[SessionCostRecord]) -> CostData {
     let total_cost: f64 = sessions.iter().map(|s| s.cost).sum();
     let total_tokens: u64 = sessions.iter().map(|s| s.total_tokens).sum();
     let unpriced_tokens: u64 = sessions
@@ -1007,6 +1147,7 @@ mod tests {
                 timestamp: "2026-03-14T10:00:00Z".into(),
                 date: "2026-03-14".into(),
                 session_name: String::new(),
+                source_gone: false,
             },
             SessionCostRecord {
                 session_id: "s2".into(),
@@ -1026,10 +1167,145 @@ mod tests {
                 timestamp: "2026-03-14T11:00:00Z".into(),
                 date: "2026-03-14".into(),
                 session_name: String::new(),
+                source_gone: false,
             },
         ];
         let data = aggregate(&sessions);
         assert_eq!(data.total_tokens, 13000);
+    }
+
+    #[cfg(unix)]
+    fn mode(path: &std::path::Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    /// Review item 4: the replaced file keeps its mode (never wider); a new
+    /// file is 0600.
+    #[cfg(unix)]
+    #[test]
+    fn replace_file_keeps_the_mode_and_creates_new_files_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let fresh = dir.path().join("fresh.json");
+        replace_file(&fresh, b"new").unwrap();
+        assert_eq!(mode(&fresh), 0o600);
+        for kept in [0o600, 0o640, 0o644] {
+            let path = dir.path().join(format!("cache-{kept:o}.json"));
+            std::fs::write(&path, "old").unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(kept)).unwrap();
+            replace_file(&path, b"new").unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+            assert_eq!(mode(&path), kept);
+        }
+    }
+
+    /// Review item 4: a symlinked cache is written through: the link stays
+    /// a link and its target gets the new content and keeps its mode.
+    #[cfg(unix)]
+    #[test]
+    fn replace_file_writes_through_a_symlink() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let real_dir = dir.path().join("real");
+        std::fs::create_dir_all(&real_dir).unwrap();
+        let target = real_dir.join("cost-cache.json");
+        std::fs::write(&target, "old").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let link = dir.path().join("cost-cache.json");
+        std::os::unix::fs::symlink("real/cost-cache.json", &link).unwrap();
+
+        replace_file(&link, b"new").unwrap();
+        assert!(std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "new");
+        assert_eq!(mode(&target), 0o600);
+
+        // A dangling link: its target is created.
+        std::fs::remove_file(&target).unwrap();
+        replace_file(&link, b"again").unwrap();
+        assert!(std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "again");
+    }
+
+    /// Review item 4: temp files a crash left behind are removed once they
+    /// are an hour old; fresh ones (another writer's) and other files stay.
+    #[test]
+    fn replace_file_removes_stale_temp_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cost-cache.json");
+        let stale = dir.path().join(".cost-cache.json.dead-beef.tmp");
+        let fresh = dir.path().join(".cost-cache.json.in-flight.tmp");
+        let other = dir.path().join(".other.json.dead-beef.tmp");
+        for file in [&stale, &fresh, &other] {
+            std::fs::write(file, "partial").unwrap();
+        }
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 60 * 60);
+        for file in [&stale, &other] {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(file)
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+        }
+        replace_file(&path, b"new").unwrap();
+        assert!(!stale.exists());
+        assert!(fresh.exists());
+        assert!(other.exists());
+        let left: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with(".cost-cache.json."))
+            .collect();
+        assert_eq!(left, [".cost-cache.json.in-flight.tmp"]);
+    }
+
+    #[test]
+    fn cache_write_replaces_the_file_instead_of_rewriting_it() {
+        let home = tempfile::tempdir().unwrap();
+        let project = home
+            .path()
+            .join(".claude")
+            .join("projects")
+            .join("-tmp-proj");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(
+            project.join("sess-atomic.jsonl"),
+            r#"{"type":"assistant","sessionId":"sess-atomic","timestamp":"2026-03-20T10:00:00Z","cwd":"/tmp/proj","message":{"model":"claude-sonnet-4-6","role":"assistant","id":"m1","content":[],"usage":{"input_tokens":100,"output_tokens":50,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}}}"#,
+        )
+        .unwrap();
+        let cache_dir = home.path().join("cache");
+        std::fs::create_dir_all(&cache_dir).unwrap();
+        let cache = cache_dir.join("cost-cache.json");
+        std::fs::write(&cache, "old").unwrap();
+        // A second name for the old file: an in-place rewrite would change it.
+        let other = cache_dir.join("other-name.json");
+        std::fs::hard_link(&cache, &other).unwrap();
+
+        let records = session_records_in(home.path(), &cache).unwrap();
+        assert_eq!(records.len(), 1);
+
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), "old");
+        let written: CostCache =
+            serde_json::from_str(&std::fs::read_to_string(&cache).unwrap()).unwrap();
+        assert_eq!(written.version, CACHE_VERSION);
+        assert_eq!(written.sessions.len(), 1);
+        let mut names: Vec<_> = std::fs::read_dir(&cache_dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            ["cost-cache.json", "other-name.json"],
+            "no temp file left"
+        );
     }
 
     #[test]
@@ -1277,6 +1553,7 @@ mod tests {
                 timestamp: "2026-03-20T10:00:00Z".into(),
                 date: "2026-03-20".into(),
                 session_name: String::new(),
+                source_gone: false,
             },
             SessionCostRecord {
                 session_id: "s1".into(),
@@ -1296,6 +1573,7 @@ mod tests {
                 timestamp: "2026-03-21T09:00:00Z".into(),
                 date: "2026-03-21".into(),
                 session_name: String::new(),
+                source_gone: false,
             },
         ];
         let data = aggregate(&sessions);

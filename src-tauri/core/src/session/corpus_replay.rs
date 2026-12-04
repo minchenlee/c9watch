@@ -209,8 +209,8 @@ impl Corpus {
     /// Copies `<provider>/home` into `tmp/home`, checks the copy of the
     /// record is byte-identical, and ages it by [`TRANSCRIPT_AGE`].
     fn stage(&self, tmp: &Path) -> Staged {
-        let home = tmp.join("home");
-        copy_tree(&corpus_dir(self.provider).join("home"), &home);
+        let corpus_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus");
+        let home = super::corpus_support::stage_home(&corpus_root, self.provider, tmp);
         let relative = self.str("file");
         let relative = relative.strip_prefix("home/").unwrap_or_else(|| {
             panic!(
@@ -264,6 +264,32 @@ impl Corpus {
         }
     }
 
+    /// Compares what `c9watch list` prints for the replayed rows (the same
+    /// `cli::list_output` the command uses, full form, no filter) with
+    /// `tests/fixtures/cli-golden/list-<provider>.json` (roadmap M4: a `list`
+    /// golden per provider). Replaced before the comparison: the temp dir
+    /// (`<ROOT>`), `modified` (the copy's mtime) and, for Cursor, the
+    /// machine-dependent project path and name.
+    #[cfg(feature = "cli")]
+    fn check_list_golden(&self, sessions: Vec<Session>, tmp: &Path) {
+        let output =
+            crate::cli::list_output(sessions, DetectionDiagnostics::default(), None, None, false);
+        let mut normalized = output;
+        // macOS temp dirs are reached through a link (/var -> /private/var).
+        let canonical = std::fs::canonicalize(tmp).unwrap_or_else(|_| tmp.to_path_buf());
+        for root in [canonical, tmp.to_path_buf()] {
+            let root = root.display().to_string();
+            normalized = normalize_list_output(normalized, &root, self.provider);
+        }
+        let text = serde_json::to_string_pretty(&normalized).unwrap() + "\n";
+        let golden_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cli-golden");
+        super::corpus_support::check_raw_golden(
+            &golden_dir,
+            &format!("list-{}", self.provider),
+            &text,
+        );
+    }
+
     fn assert_hidden(&self, sessions: &[Session]) {
         let id = self.str("sessionId");
         assert!(
@@ -295,24 +321,42 @@ impl Corpus {
     }
 }
 
+/// What `c9watch list` prints for a replayed row, with what differs between
+/// runs replaced (see [`Corpus::check_list_golden`]).
+#[cfg(feature = "cli")]
+fn normalize_list_output(value: Value, root: &str, provider: &str) -> Value {
+    match value {
+        Value::String(s) => Value::String(s.replace(root, "<ROOT>")),
+        Value::Array(items) => Value::Array(
+            items
+                .into_iter()
+                .map(|v| normalize_list_output(v, root, provider))
+                .collect(),
+        ),
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .map(|(key, v)| {
+                    let v = match key.as_str() {
+                        // The copy's mtime, set to one minute before the run.
+                        "modified" => Value::String("<TIME>".into()),
+                        // Decoded from the folder name against this machine's
+                        // file system (see `assert_row`).
+                        "projectPath" | "sessionName" if provider == "cursor" => {
+                            Value::String("<MACHINE>".into())
+                        }
+                        _ => normalize_list_output(v, root, provider),
+                    };
+                    (key, v)
+                })
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
 struct Staged {
     home: PathBuf,
     record: PathBuf,
-}
-
-fn copy_tree(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    let entries = std::fs::read_dir(from)
-        .unwrap_or_else(|e| panic!("{}: cannot read the corpus tree: {e}", from.display()));
-    for entry in entries {
-        let entry = entry.unwrap();
-        let target = to.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() {
-            copy_tree(&entry.path(), &target);
-        } else {
-            std::fs::copy(entry.path(), &target).unwrap();
-        }
-    }
 }
 
 fn enrich(detected: Vec<DetectedSession>) -> Vec<Session> {
@@ -396,6 +440,8 @@ fn claude_code_record_replays_to_the_expected_status() {
         start.timestamp() as u64,
     )]);
     corpus.assert_row(&live, SessionProvider::ClaudeCode);
+    #[cfg(feature = "cli")]
+    corpus.check_list_golden(live, tmp.path());
     corpus.assert_hidden(&detect(&[]));
     corpus.assert_conversation(&claude_conversation_types(&corpus, &staged.home));
 }
@@ -461,7 +507,10 @@ fn codex_record_replays_to_the_expected_status() {
         enrich(source.detect().unwrap().0)
     };
 
-    corpus.assert_row(&detect(HashSet::from([rollout])), SessionProvider::Codex);
+    let live = detect(HashSet::from([rollout]));
+    corpus.assert_row(&live, SessionProvider::Codex);
+    #[cfg(feature = "cli")]
+    corpus.check_list_golden(live, tmp.path());
     corpus.assert_hidden(&detect(HashSet::new()));
 
     let messages = super::codex::find_codex_conversation_under_with_progress(
@@ -499,7 +548,10 @@ fn cursor_record_replays_to_the_expected_status() {
         enrich(source.detect().unwrap().0)
     };
 
-    corpus.assert_row(&detect(HashSet::from([id])), SessionProvider::Cursor);
+    let live = detect(HashSet::from([id]));
+    corpus.assert_row(&live, SessionProvider::Cursor);
+    #[cfg(feature = "cli")]
+    corpus.check_list_golden(live, tmp.path());
     corpus.assert_hidden(&detect(HashSet::new()));
 
     let messages = super::cursor::find_cursor_conversation_under(
@@ -530,7 +582,10 @@ fn pi_record_replays_to_the_expected_status() {
         enrich(source.detect().unwrap().0)
     };
 
-    corpus.assert_row(&detect(vec![Some(started_ms)]), SessionProvider::Pi);
+    let live = detect(vec![Some(started_ms)]);
+    corpus.assert_row(&live, SessionProvider::Pi);
+    #[cfg(feature = "cli")]
+    corpus.check_list_golden(live, tmp.path());
     corpus.assert_hidden(&detect(vec![]));
 
     let messages = super::pi::read_pi_conversation_under_with_tools(

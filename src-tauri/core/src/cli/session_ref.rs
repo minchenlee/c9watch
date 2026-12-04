@@ -22,7 +22,9 @@ pub(super) fn resolve_session_reference_lightweight(
     resolve_session_reference_lightweight_under(prefix, &home_dir)
 }
 
-fn resolve_session_reference_lightweight_under(
+/// [`resolve_session_reference_lightweight`] with the records read under
+/// the user home `home_dir`.
+pub(super) fn resolve_session_reference_lightweight_under(
     reference: &str,
     home_dir: &std::path::Path,
 ) -> Result<(String, Option<session::SessionProvider>), String> {

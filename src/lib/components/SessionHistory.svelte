@@ -5,6 +5,8 @@
 	import { acceptsConversation, loadPreviewConversation } from '$lib/stores/conversation-loader';
 	import type { HistoryEntry, Conversation } from '$lib/types';
 	import HistoryCardOverlay from './HistoryCardOverlay.svelte';
+	import HistoryGoneOverlay from './HistoryGoneOverlay.svelte';
+	import { isSourceGone, PROMPT_NOT_KEPT, SOURCE_GONE_BADGE } from '$lib/local-index-utils';
 	import { flyIn } from '$lib/transitions';
 	import { historyEntries, historyLoading, historyError, refreshSessionHistory } from '$lib/stores/history';
 	import { providerFilter } from '$lib/stores/provider-filter';
@@ -267,6 +269,8 @@
 		const requestId = ++conversationRequestId;
 		selectedEntry = entry;
 		conversation = null;
+		// The transcript is gone: the overlay shows the kept summary instead.
+		if (isSourceGone(entry)) return;
 		await loadPreviewConversation(entry, () => requestId === conversationRequestId, (conv) => {
 			conversation = conv;
 		});
@@ -442,9 +446,9 @@
 								<span class="row-number">{i + 1}</span>
 								<span class="row-prompt">
 									{#if entryTitle(entry)}<span class="row-title">{@html highlight(entryTitle(entry), query)}</span>{/if}
-									<span class="row-display">{@html highlight((snippet ?? entry.display) || '(no prompt)', query)}</span>
+									<span class="row-display">{@html highlight((snippet ?? entry.display) || (isSourceGone(entry) ? PROMPT_NOT_KEPT : '(no prompt)'), query)}</span>
 								</span>
-								<span class="row-badge-slot"><ProviderBadge provider={entry.provider} surface={entry.surface} compact />{#if activeSessionIds.has(entryKey(entry))}<span class="active-badge">ACTIVE</span>{/if}</span>
+								<span class="row-badge-slot"><ProviderBadge provider={entry.provider} surface={entry.surface} compact />{#if isSourceGone(entry)}<span class="gone-badge">{SOURCE_GONE_BADGE}</span>{/if}{#if activeSessionIds.has(entryKey(entry))}<span class="active-badge">ACTIVE</span>{/if}</span>
 								<span class="row-time">{relativeTime(entry.timestamp)}</span>
 							</button>
 						{/each}
@@ -464,12 +468,12 @@
 					<div class="row-content">
 						<div class="row-top-grid">
 							<span class="row-project">{entry.projectName}</span>
-								<span class="row-badge-slot"><ProviderBadge provider={entry.provider} surface={entry.surface} compact />{#if activeSessionIds.has(entryKey(entry))}<span class="active-badge">ACTIVE</span>{/if}</span>
+								<span class="row-badge-slot"><ProviderBadge provider={entry.provider} surface={entry.surface} compact />{#if isSourceGone(entry)}<span class="gone-badge">{SOURCE_GONE_BADGE}</span>{/if}{#if activeSessionIds.has(entryKey(entry))}<span class="active-badge">ACTIVE</span>{/if}</span>
 							<span class="row-time">{relativeTime(entry.timestamp)}</span>
 						</div>
 						<span class="row-prompt">
 							{#if entryTitle(entry)}<span class="row-title">{@html highlight(entryTitle(entry), query)}</span>{/if}
-							<span class="row-display">{@html highlight((snippet ?? entry.display) || '(no prompt)', query)}</span>
+							<span class="row-display">{@html highlight((snippet ?? entry.display) || (isSourceGone(entry) ? PROMPT_NOT_KEPT : '(no prompt)'), query)}</span>
 						</span>
 					</div>
 				</button>
@@ -483,7 +487,9 @@
 </div>
 
 <!-- ── Conversation overlay ───────────────────────────────────────── -->
-{#if selectedEntry}
+{#if selectedEntry && isSourceGone(selectedEntry)}
+	<HistoryGoneOverlay entry={selectedEntry} formatTime={relativeTime} onclose={handleCloseConversation} />
+{:else if selectedEntry}
 	<HistoryCardOverlay
 		entry={selectedEntry}
 		{conversation}
@@ -699,6 +705,19 @@
 		letter-spacing: 0.08em;
 		line-height: 1;
 		text-transform: uppercase;
+		flex-shrink: 0;
+	}
+
+	.gone-badge {
+		font-family: var(--font-pixel);
+		font-size: 9px;
+		color: var(--text-muted);
+		padding: 1px 5px;
+		border: 1px solid var(--border-muted);
+		letter-spacing: 0.08em;
+		line-height: 1;
+		text-transform: uppercase;
+		white-space: nowrap;
 		flex-shrink: 0;
 	}
 

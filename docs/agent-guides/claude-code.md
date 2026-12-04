@@ -89,7 +89,7 @@ c9watch cost --daily --since 2026-01-01           # spend per day
   '--provider'`, exit 2). Check with `c9watch --version`; on v0.12.0 leave
   the flag out and keep the entries whose `provider` field is `claudeCode`.
 - `wait` blocks until one live session meets the condition, prints that
-  event and exits: `0` met, `2` no single live session matches, `3` the
+  event and exits: `0` met, `4` no single live session matches (`2` on v0.12.0), `3` the
   session stopped before `needs-input`, `124` timeout.
   `--until needs-input` is met when the session is `NeedsAttention` or
   `WaitingForInput` (its turn ended). `--until done` is met when the
