@@ -5,6 +5,7 @@
 	import { openSession, getSessions } from '$lib/api';
 	import { SessionStatus } from '$lib/types';
 	import { countStatusBuckets } from '$lib/status-utils';
+	import { isStatusUncertain } from '$lib/harness-utils';
 	import { sessionDisplayTitle } from '$lib/session-utils';
 	import type { Session } from '$lib/types';
 	import { invoke } from '$lib/data/commands';
@@ -23,7 +24,7 @@
 	let trackWidth = $state(0);
 	let isSweeping = $state(false);
 	let prevSummaryKey = $state('');
-	let summaryKey = $derived(`${summary.working}-${summary.permission}-${summary.input}`);
+	let summaryKey = $derived(`${summary.working}-${summary.permission}-${summary.input}-${summary.unknown}`);
 
 	$effect(() => {
 		const currentKey = summaryKey;
@@ -44,7 +45,11 @@
 	let statusArray = $derived.by(() => {
 		const total = totalSessions;
 		if (total === 0) return Array(columns).fill('empty');
-		const counts = [summary.working, summary.permission, summary.input];
+		// Roadmap M2: uncertain sessions get their own share, only while
+		// there is one.
+		const counts = summary.unknown > 0
+			? [summary.working, summary.permission, summary.input, summary.unknown]
+			: [summary.working, summary.permission, summary.input];
 		const percentages = counts.map((c) => (c / total) * columns);
 		const integerParts = percentages.map((p) => Math.floor(p));
 		const remainders = percentages.map((p, i) => p - integerParts[i]);
@@ -61,6 +66,7 @@
 		for (let i = 0; i < result[0]; i++) arr.push('working');
 		for (let i = 0; i < result[1]; i++) arr.push('permission');
 		for (let i = 0; i < result[2]; i++) arr.push('input');
+		for (let i = 0; i < (result[3] ?? 0); i++) arr.push('unknown');
 		while (arr.length < columns) arr.push('empty');
 		return arr;
 	});
@@ -170,7 +176,7 @@
 				{#each sessions as session (sessionKeyOf(session))}
 					<button class="session-card" disabled={!canSessionAction(session, 'open')} onclick={() => handleOpen(session)}>
 						<div class="card-top">
-							<span class="session-dot" style="background: {getStatusColor(session.status)}"></span>
+							<span class="session-dot" style="background: {isStatusUncertain(session) ? 'var(--text-muted)' : getStatusColor(session.status)}"></span>
 							<ProviderBadge provider={session.provider} surface={session.surface} reportedSource={session.reportedSource} compact />
 							<span class="session-project">{session.sessionName}</span>
 							{#if canSessionAction(session, 'open')}
@@ -330,6 +336,7 @@
 	.block.working    { background-color: var(--status-working);    color: var(--status-working); }
 	.block.permission { background-color: var(--status-permission); color: var(--status-permission); }
 	.block.input      { background-color: var(--status-input);      color: var(--status-input); }
+	.block.unknown    { background-color: var(--text-muted);        color: var(--text-muted); }
 
 	.popover-content {
 		flex: 1;

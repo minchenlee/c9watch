@@ -14,6 +14,7 @@
 	import { sessions as allSessions } from '$lib/stores/sessions';
 	import { formatTimeSince } from '$lib/time-utils';
 	import { getSessionStatusColor, getSessionStatusLabel } from '$lib/status-utils';
+	import { isStatusUncertain, uncertainStatusTitle } from '$lib/harness-utils';
 
 	interface Props {
 		session: Session;
@@ -103,8 +104,13 @@
 		costRecord ? formatCostOrTokens(costRecord.cost, costRecord.totalTokens, $costMode, isCostAvailable(costRecord)) : null
 	);
 
-	let statusColor = $derived(getSessionStatusColor(session.status));
-	let statusLabel = $derived(waitingLabel || getSessionStatusLabel(session.status, session.pendingToolName));
+	// A status c9watch cannot tell shows as Unknown, never as a status (roadmap M2).
+	let uncertain = $derived(isStatusUncertain(session));
+	let statusColor = $derived(uncertain ? 'var(--text-muted)' : getSessionStatusColor(session.status));
+	let statusLabel = $derived(
+		uncertain ? 'Unknown' : waitingLabel || getSessionStatusLabel(session.status, session.pendingToolName)
+	);
+	let statusTitle = $derived(uncertain ? uncertainStatusTitle(session) : undefined);
 
 	function handleCardClick(e: MouseEvent) {
 		const target = e.target as HTMLElement;
@@ -255,7 +261,7 @@
 				{#if $monitorCardPreferences.cost && costLabel}
 					<span class="cost-pill compact-pill" title={$costMode === 'usd' ? 'Session cost' : 'Session tokens'}>{costLabel}</span>
 				{/if}
-				<div class="status-label" style="color: {statusColor}">
+				<div class="status-label" style="color: {statusColor}" title={statusTitle}>
 					{statusLabel}
 				</div>
 			{/if}
@@ -276,7 +282,7 @@
 			{/if}
 
 			<!-- Status Label -->
-			<div class="status-label" style="color: {statusColor}">
+			<div class="status-label" style="color: {statusColor}" title={statusTitle}>
 				{statusLabel}
 			</div>
 		{/if}

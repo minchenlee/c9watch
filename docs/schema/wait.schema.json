@@ -206,6 +206,14 @@
           "type": "string",
           "description": "How fresh the observation is. Known values: fresh, stale, partial, unavailable, unknown."
         },
+        "statusCertainty": {
+          "type": "string",
+          "description": "`uncertain` when c9watch cannot tell the status (the status is then `Connecting`). Left out when the status is certain. Known values: uncertain."
+        },
+        "statusCertaintyReason": {
+          "type": "string",
+          "description": "Why the status is uncertain, as free text (such as `the stop reason \"x\"`). Left out when the status is certain."
+        },
         "parentThreadId": {
           "type": "string",
           "description": "Parent thread of a subagent thread."

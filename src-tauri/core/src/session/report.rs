@@ -705,7 +705,7 @@ fn scan(dir: &Path, directory: &std::fs::File, now_ms: Option<i64>) -> Vec<Repor
     let mut records = Vec::new();
     for entry in entries.flatten() {
         let name = entry.file_name();
-        if !name.to_str().is_some_and(|n| n.ends_with(".json")) {
+        if name.to_str().is_none_or(|n| !n.ends_with(".json")) {
             continue;
         }
         let Ok(file) = safe_file(directory, &name, false) else {
@@ -868,6 +868,16 @@ fn reported_session(record: &ReportRecord, status: SessionStatus) -> Session {
         .open_waits()
         .first()
         .and_then(|w| w.tool_name.clone());
+    // Since when the session shows its status: the oldest open wait, else
+    // the last change of state. The `waiting` alert rule counts from it
+    // (`crate::session::alerts`); a later report that changes nothing does
+    // not restart that clock.
+    let status_since_ms = record
+        .open_waits()
+        .iter()
+        .map(|w| w.since_ms)
+        .min()
+        .unwrap_or(record.state_since_ms);
     Session {
         session_key: SessionIdentity::new(SessionProvider::Reported, id.as_str()).key(),
         id,
@@ -918,6 +928,14 @@ fn reported_session(record: &ReportRecord, status: SessionStatus) -> Session {
         can_stop: false,
         can_rename: false,
         reported_source: Some(record.source.clone()),
+        // The hook states the status itself: never uncertain.
+        status_certainty: None,
+        status_certainty_reason: None,
+        // No transcript: no error marker, no write time, no cost; the alert
+        // rules other than `waiting` do not apply (`AlertRule::supports`).
+        turn_ended_with_error: false,
+        last_message_ms: Some(status_since_ms),
+        transcript_modified_ms: None,
     }
 }
 

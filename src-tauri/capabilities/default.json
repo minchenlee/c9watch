@@ -18,6 +18,7 @@
     "sharekit:default",
     "allow-get-sessions",
     "allow-get-detection-diagnostics",
+    "allow-get-harness-doctor",
     "allow-get-subscription-usage",
     "allow-get-conversation",
     "allow-get-away-activity",

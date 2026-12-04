@@ -790,3 +790,77 @@ fn an_oversized_payload_is_read_to_the_end_and_ignored() {
 fn live_snapshot_is_empty_in_unit_tests() {
     assert!(live_snapshot().is_empty());
 }
+
+/// Alert rules on reported sessions (sources without an adapter): only
+/// `waiting` applies, counted from the wait's own start, so a later report
+/// that changes nothing does not restart it. A long `working` with no
+/// report is not a stall, and no cost or error alert is ever sent.
+#[test]
+fn reported_sessions_alert_only_for_waiting_from_the_waits_start() {
+    use crate::session::alerts::{AlertInput, AlertRule, AlertRules, AlertState};
+    const MIN: i64 = 60_000;
+    let record = |id: &str, state: BaseState, waits: Vec<ReportWait>, updated: i64| ReportRecord {
+        schema: REPORT_SCHEMA,
+        source: "my-agent".into(),
+        session_id: id.into(),
+        state,
+        state_since_ms: T0,
+        updated_ms: updated,
+        progress_ms: None,
+        waits,
+        project_path: Some("/work/demo".into()),
+    };
+    let wait = ReportWait {
+        tool_name: Some("shell".into()),
+        agent_id: None,
+        since_ms: T0 + 2 * MIN,
+    };
+    let rules = AlertRules {
+        stalled: true,
+        stalled_minutes: 15,
+        waiting: true,
+        waiting_minutes: 30,
+        cost: true,
+        cost_usd: 0.01,
+        error: true,
+    };
+    let mut state = AlertState::default();
+    let mut fired = Vec::new();
+    for minute in [3, 20, 31, 33, 45, 55] {
+        let now = T0 + minute * MIN;
+        // The waiting session gets a report at minute 20 that changes nothing.
+        let updated = if minute >= 20 {
+            T0 + 20 * MIN
+        } else {
+            T0 + 2 * MIN
+        };
+        let records = vec![
+            record("busy", BaseState::Working, Vec::new(), T0),
+            record("asks", BaseState::Working, vec![wait.clone()], updated),
+        ];
+        let sessions = ReportSnapshot::from_records(records, now).unregistered_sessions();
+        assert_eq!(sessions.len(), 2, "minute {minute}");
+        let inputs: Vec<AlertInput> = sessions.iter().map(AlertInput::from_session).collect();
+        let costs: std::collections::HashMap<String, f64> = sessions
+            .iter()
+            .map(|s| (s.session_key.clone(), 100.0))
+            .collect();
+        for alert in state.evaluate(&rules, &inputs, Some(&costs), now) {
+            fired.push((
+                minute,
+                alert.rule,
+                alert.session_key.clone(),
+                alert.since_ms,
+            ));
+        }
+    }
+    assert_eq!(
+        fired,
+        [(
+            33,
+            AlertRule::Waiting,
+            "reported:my-agent/asks".to_string(),
+            Some(T0 + 2 * MIN)
+        )]
+    );
+}

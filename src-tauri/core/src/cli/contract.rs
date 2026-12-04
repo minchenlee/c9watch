@@ -15,7 +15,7 @@ use serde::Serialize;
 
 /// Schema number of the outputs this module versions: `list`, `status`,
 /// `self`, `view`, `history --envelope`, `search`, `stop`, `tasks`, `cost`,
-/// `index`, `tree`.
+/// `index`, `tree`, `doctor`.
 /// `watch`/`wait` (`watch::EVENT_SCHEMA`) and `activity`
 /// (`session::activity::ACTIVITY_SCHEMA`) have their own numbers. Each
 /// output's number moves on its own; all are 1 in contract v1.
@@ -114,6 +114,10 @@ pub const SCHEMAS: &[(&str, &str)] = &[
     (
         "tree",
         include_str!("../../../../docs/schema/tree.schema.json"),
+    ),
+    (
+        "doctor",
+        include_str!("../../../../docs/schema/doctor.schema.json"),
     ),
     (
         "error",
@@ -355,6 +359,54 @@ pub(super) mod tests {
         assert!(checked >= 29, "only {checked} goldens checked");
     }
 
+    /// The `alert` lines of `watch --alert-*` (roadmap M11) match the
+    /// `watch` schema, published and closed: every field they print is
+    /// named there. No golden runs `watch` with alerts (an alert needs
+    /// minutes of waiting), so each rule's line is built here.
+    #[test]
+    fn alert_lines_match_the_watch_schema() {
+        use crate::session::alerts::{Alert, AlertRule};
+        use crate::session::{SessionProvider, SessionStatus};
+        let base = Alert {
+            rule: AlertRule::Stalled,
+            session_key: "claudeCode:a".into(),
+            session_id: "a".into(),
+            provider: SessionProvider::ClaudeCode,
+            status: SessionStatus::Working,
+            since_ms: Some(1_767_225_600_000),
+            minutes: Some(15),
+            cost_usd: None,
+            threshold_usd: None,
+        };
+        let lines = [
+            base.clone(),
+            Alert {
+                rule: AlertRule::Waiting,
+                status: SessionStatus::WaitingForInput,
+                minutes: Some(30),
+                ..base.clone()
+            },
+            Alert {
+                rule: AlertRule::Cost,
+                since_ms: None,
+                minutes: None,
+                cost_usd: Some(5.42),
+                threshold_usd: Some(5.0),
+                ..base.clone()
+            },
+            Alert {
+                rule: AlertRule::Error,
+                status: SessionStatus::WaitingForInput,
+                minutes: None,
+                ..base
+            },
+        ];
+        for alert in lines {
+            let line = alert.event_json("2026-01-01T00:30:00+00:00");
+            assert_valid("watch", &line, &format!("alert {}", alert.rule.as_str()));
+        }
+    }
+
     /// `self` prints `versioned(full_session(..))`, the full form of a
     /// `list` session with `schema`. No golden runs `self` (it needs a
     /// Claude Code parent process), so the sessions of the per-provider
@@ -382,6 +434,54 @@ pub(super) mod tests {
             }
         }
         assert_eq!(checked, 4);
+    }
+
+    /// Roadmap M2's additive fields are named in the schema files: a
+    /// golden with them still matches the closed copies. No golden prints
+    /// them (the corpus sessions are certain and readable).
+    #[test]
+    fn m2_fields_are_named_in_the_schema_files() {
+        let golden = |name: &str| -> Value {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/cli-golden")
+                .join(format!("{name}.json"));
+            denormalize(serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap())
+        };
+        let mut list = golden("list-claude-code");
+        let session = &mut list["sessions"][0];
+        session["status"] = Value::from("Connecting");
+        session["statusCertainty"] = Value::from("uncertain");
+        session["statusCertaintyReason"] = Value::from("the stop reason \"x\"");
+        list["diagnostics"]["unreadableSources"] = serde_json::json!([
+            {"provider": "codex", "reason": "~/.codex/sessions is not a folder."}
+        ]);
+        assert_valid("list", &list, "list-claude-code + M2 fields");
+
+        let mut own = list["sessions"][0].clone();
+        own["schema"] = Value::from(OUTPUT_SCHEMA);
+        assert_valid("self", &own, "self + M2 fields");
+
+        // `tree`: the session of a node is a `list` session; diagnostics
+        // are `list`'s.
+        let mut tree = golden("tree");
+        let node = &mut tree["roots"][0];
+        assert!(node["session"].is_object(), "tree golden: no session node");
+        node["status"] = Value::from("Connecting");
+        node["session"]["status"] = Value::from("Connecting");
+        node["session"]["statusCertainty"] = Value::from("uncertain");
+        node["session"]["statusCertaintyReason"] = Value::from("the stop reason \"x\"");
+        tree["diagnostics"]["unreadableSources"] = serde_json::json!([
+            {"provider": "codex", "reason": "~/.codex/sessions is not a folder."}
+        ]);
+        assert_valid("tree", &tree, "tree + M2 fields");
+
+        let mut status = golden("status")["stdout"][0].clone();
+        status["uncertain"] = Value::from(1);
+        assert_valid("status", &status, "status + uncertain");
+        status["uncertain"] = Value::from(0);
+        assert!(!jsonschema::validator_for(&schema_value("status"))
+            .unwrap()
+            .is_valid(&status));
     }
 
     /// The checks above can fail: a field the schema does not name fails the

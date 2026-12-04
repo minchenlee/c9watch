@@ -35,7 +35,20 @@ test('bucket counts on a mixed list keep the StatusBar shape', () => {
     s('Bogus')
   ];
   const counts = utils.countStatusBuckets(sessions);
-  assert.deepEqual(counts, { working: 3, permission: 1, input: 2 });
-  assert.deepEqual(Object.keys(counts), ['working', 'permission', 'input']);
-  assert.deepEqual(utils.countStatusBuckets([]), { working: 0, permission: 0, input: 0 });
+  assert.deepEqual(counts, { working: 3, permission: 1, input: 2, unknown: 0 });
+  assert.deepEqual(Object.keys(counts), ['working', 'permission', 'input', 'unknown']);
+  assert.deepEqual(utils.countStatusBuckets([]), { working: 0, permission: 0, input: 0, unknown: 0 });
+});
+
+// Roadmap M2: an uncertain session is in its own Unknown group, never Working.
+test('an uncertain session is counted and grouped as unknown, not working', () => {
+  const uncertain = { status: SessionStatus.Connecting, statusCertainty: 'uncertain' };
+  assert.equal(utils.sessionBucket(uncertain), 'unknown');
+  assert.equal(utils.sessionBucket({ status: SessionStatus.Connecting }), 'working');
+  assert.deepEqual(
+    utils.countStatusBuckets([uncertain, { status: SessionStatus.Working }]),
+    { working: 1, permission: 0, input: 0, unknown: 1 }
+  );
+  assert.equal(utils.monitorBuckets(false), utils.STATUS_BUCKETS);
+  assert.deepEqual(utils.monitorBuckets(true).map((b) => b.label), ['Needs Attention', 'Idle', 'Working', 'Unknown']);
 });

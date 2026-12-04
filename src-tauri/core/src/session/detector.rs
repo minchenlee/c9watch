@@ -638,6 +638,15 @@ pub(crate) mod test_support {
         claude_dir: &Path,
         processes: &[(u32, PathBuf, u64)],
     ) -> Vec<DetectedSession> {
+        try_detect_with_processes(claude_dir, processes).unwrap()
+    }
+
+    /// As [`detect_with_processes`], with the error of a projects folder
+    /// that cannot be listed.
+    pub(crate) fn try_detect_with_processes(
+        claude_dir: &Path,
+        processes: &[(u32, PathBuf, u64)],
+    ) -> Result<Vec<DetectedSession>, String> {
         let source = LegacySessionSource {
             system: System::new(),
             claude_projects_dir: claude_dir.join("projects"),
@@ -652,8 +661,10 @@ pub(crate) mod test_support {
                 resumed_session_id: None,
             })
             .collect();
-        let dirs = source.enumerate_project_directories().unwrap();
-        source.find_active_sessions(&processes, &dirs)
+        let dirs = source
+            .enumerate_project_directories()
+            .map_err(|e| e.to_string())?;
+        Ok(source.find_active_sessions(&processes, &dirs))
     }
 }
 

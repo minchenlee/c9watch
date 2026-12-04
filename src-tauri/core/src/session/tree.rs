@@ -49,6 +49,9 @@ pub struct TreeSession {
     pub root_session_id: Option<String>,
     #[serde(default)]
     pub teammate: Option<TeammateLink>,
+    /// `uncertain` when c9watch cannot tell the status (roadmap M2).
+    #[serde(default)]
+    pub status_certainty: Option<crate::session::StatusCertainty>,
 }
 
 impl TreeSession {
@@ -61,7 +64,13 @@ impl TreeSession {
             parent_thread_id: s.parent_thread_id.clone(),
             root_session_id: s.root_session_id.clone(),
             teammate: s.teammate.clone(),
+            status_certainty: s.status_certainty,
         }
+    }
+
+    /// c9watch cannot tell this session's status (roadmap M2).
+    pub fn is_uncertain(&self) -> bool {
+        self.status_certainty == Some(crate::session::StatusCertainty::Uncertain)
     }
 
     /// `provider:id`, as `list` prints `sessionKey`.
@@ -441,6 +450,7 @@ mod tests {
             parent_thread_id: None,
             root_session_id: None,
             teammate: None,
+            status_certainty: None,
         }
     }
 

@@ -77,6 +77,11 @@
           }
         }
       }
+    },
+    "uncertain": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Sessions whose status c9watch cannot tell (`statusCertainty: uncertain` in `list`). They stay counted under `Connecting` in `byStatus` and in `total`. Left out when 0."
     }
   },
   "$defs": {

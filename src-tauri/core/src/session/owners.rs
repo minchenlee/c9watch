@@ -64,6 +64,42 @@ impl ProviderSourceOwners {
             .ok()
     }
 
+    /// Like `with_source(.., SessionSource::detect)`, but a source that
+    /// cannot start or detect is an `Err` with the reason (M2 case (c)).
+    /// Without a source (test owners) it is an empty success.
+    fn detect_checked<T: SessionSource>(
+        &self,
+        slot: &SharedSource<T>,
+        init: fn() -> Result<T, SessionDetectorError>,
+    ) -> Result<(Vec<DetectedSession>, DetectionDiagnostics), String> {
+        let mut source = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if source.is_none() && self.initialize_defaults {
+            *source = Some(init().map_err(|e| e.to_string())?);
+        }
+        match source.as_mut() {
+            Some(source) => source.detect().map_err(|e| e.to_string()),
+            None => Ok((Vec::new(), DetectionDiagnostics::default())),
+        }
+    }
+
+    pub(crate) fn detect_codex_checked(
+        &self,
+    ) -> Result<(Vec<DetectedSession>, DetectionDiagnostics), String> {
+        self.detect_checked(&self.codex, CodexSessionSource::new)
+    }
+
+    pub(crate) fn detect_cursor_checked(
+        &self,
+    ) -> Result<(Vec<DetectedSession>, DetectionDiagnostics), String> {
+        self.detect_checked(&self.cursor, CursorSessionSource::new)
+    }
+
+    pub(crate) fn detect_pi_checked(
+        &self,
+    ) -> Result<(Vec<DetectedSession>, DetectionDiagnostics), String> {
+        self.detect_checked(&self.pi, PiSessionSource::new)
+    }
+
     pub(crate) fn detect_opencode(&self) -> Vec<DetectedSession> {
         if !self.initialize_defaults {
             return Vec::new();

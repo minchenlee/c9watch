@@ -223,6 +223,28 @@ fn list_status_and_wait_match_the_golden_output() {
     g.assert_no_engine();
 }
 
+/// An `--alert-*` flag out of its bounds is a usage error (contract v1):
+/// exit 2, the argument parser's text on stderr, nothing on stdout.
+#[test]
+fn watch_alert_flags_out_of_bounds_are_usage_errors() {
+    let tmp = tempfile::tempdir().unwrap();
+    for args in [
+        &["watch", "--alert-stalled", "0"][..],
+        &["watch", "--alert-waiting", "1441"],
+        &["watch", "--alert-cost", "0"],
+    ] {
+        let out = run_in_home(tmp.path(), args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert_eq!(out.stdout, b"", "{args:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains(args[1]), "{args:?}: {stderr}");
+        assert!(
+            serde_json::from_str::<Value>(&stderr).is_err(),
+            "not a JSON error"
+        );
+    }
+}
+
 #[test]
 fn watch_matches_the_golden_output() {
     let g = Golden::new();
@@ -373,6 +395,103 @@ fn activity_for_an_unsupported_provider_exits_1() {
     );
     // Nothing was created in the home directory.
     assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
+}
+
+// ── Doctor (M2) ─────────────────────────────────────────────────────
+
+/// Writes an executable `#!/bin/sh` script `name` into `bin` that prints
+/// `version_line` for `--version` and fails for anything else. Only these
+/// stand-ins are on PATH: no real harness binary is ever run.
+fn fake_harness(bin: &Path, name: &str, version_line: &str) {
+    let path = bin.join(name);
+    let script = format!(
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ] && [ $# -eq 1 ]; then echo \"{version_line}\"; exit 0; fi\necho \"$*\" >> \"$(dirname \"$0\")/unexpected-args\"\nexit 1\n"
+    );
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// `doctor` on a home with every corpus sample: the four `home` trees, and
+/// an OpenCode 2 database built from `opencode.sql` with no server
+/// configured. PATH holds stand-ins for `claude` (2.1.329, the verified
+/// version), `codex` (0.172.0, one minor version past the verified 0.171.0)
+/// and `pi` (1.3.0); Cursor and OpenCode have no binary. Compared byte for
+/// byte with `doctor.json`; the home is unchanged afterwards.
+#[test]
+fn doctor_matches_the_golden_output() {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let corpus_root = manifest_dir.join("core/tests/corpus");
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    for dir in ["claude-code", "codex", "cursor", "pi"] {
+        corpus_support::copy_tree(&corpus_root.join(dir).join("home"), &home);
+    }
+    let db = home.join(".local/share/opencode/opencode.db");
+    std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let sql = std::fs::read_to_string(corpus_root.join("opencode/opencode.sql")).unwrap();
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute_batch(&sql)
+        .unwrap();
+    let bin = tmp.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    fake_harness(&bin, "claude", "2.1.329 (Claude Code)");
+    fake_harness(&bin, "codex", "codex-cli 0.172.0");
+    fake_harness(&bin, "pi", "1.3.0");
+    let before = corpus_support::tree_snapshot(&home);
+
+    let out = Command::new(BIN)
+        .args(["doctor", "--pretty"])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", &bin)
+        .env("C9WATCH_ENGINE_HOME", tmp.path().join("e"))
+        .current_dir(tmp.path())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "doctor: {stderr}");
+    assert_eq!(stderr, "");
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    corpus_support::check_raw_golden(
+        &manifest_dir.join("core/tests/fixtures/cli-golden"),
+        "doctor",
+        &stdout,
+    );
+    assert!(
+        !bin.join("unexpected-args").exists(),
+        "a harness was run with more than --version"
+    );
+    assert!(
+        corpus_support::tree_snapshot(&home) == before,
+        "doctor changed the home directory"
+    );
+
+    // The roadmap's first-layer check, on the same output.
+    let report: Value = serde_json::from_str(&stdout).unwrap();
+    let providers = report["providers"].as_array().unwrap();
+    assert!(providers.len() >= 5);
+    let mut keys: Vec<&str> = providers
+        .iter()
+        .map(|p| p["provider"].as_str().unwrap())
+        .collect();
+    // `dedup` drops only adjacent repeats: sort first.
+    keys.sort_unstable();
+    keys.dedup();
+    assert_eq!(keys.len(), providers.len());
+    for p in providers {
+        assert!(p["verifiedVersion"].is_string());
+        assert!(["verified", "unverified", "unreadable", "notInstalled"]
+            .contains(&p["state"].as_str().unwrap()));
+    }
+    let state =
+        |key: &str| providers.iter().find(|p| p["provider"] == key).unwrap()["state"].clone();
+    assert_eq!(state("claudeCode"), "verified");
+    assert_eq!(state("codex"), "unverified");
+    assert_eq!(state("cursor"), "unverified");
+    assert_eq!(state("pi"), "verified");
+    assert_eq!(state("opencode"), "unreadable");
 }
 
 // ── Contract v1 (roadmap M4) ────────────────────────────────────────
@@ -569,7 +688,7 @@ fn schema_prints_every_schema_file() {
     // Every command that prints JSON has a schema.
     for command in [
         "list", "status", "self", "view", "history", "search", "stop", "watch", "wait", "tasks",
-        "activity", "cost", "index", "tree",
+        "activity", "cost", "index", "tree", "doctor",
     ] {
         assert!(
             names.iter().any(|n| n == command),

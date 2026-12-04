@@ -51,6 +51,9 @@ pub(crate) struct WidgetSession<'a> {
     pub provider_label: &'static str,
     pub title: &'a str,
     pub status: &'a SessionStatus,
+    /// c9watch cannot tell the status (roadmap M2): shown as "Unknown" and
+    /// counted in no bucket.
+    pub uncertain: bool,
     pub waiting_for: Option<&'a WaitingFor>,
     pub pending_tool_name: Option<&'a str>,
     pub project_path: &'a str,
@@ -64,6 +67,7 @@ impl<'a> WidgetSession<'a> {
             provider_label: provider_label(session.provider),
             title: display_title(session),
             status: &session.status,
+            uncertain: session.is_uncertain(),
             waiting_for: session.waiting_for.as_ref(),
             pending_tool_name: session.pending_tool_name.as_deref(),
             project_path: &session.project_path,
@@ -137,6 +141,9 @@ fn is_question_tool(name: Option<&str>) -> bool {
 /// The session card's status text: `waitingForLabel` first, then
 /// `getSessionStatusLabel`.
 fn status_label(session: &WidgetSession<'_>) -> String {
+    if session.uncertain {
+        return "Unknown".into();
+    }
     match session.waiting_for {
         Some(WaitingFor::Approval { tool }) => return format!("Approval: {tool}"),
         Some(WaitingFor::Question) => return "Question".into(),
@@ -179,6 +186,9 @@ pub(crate) fn build_snapshot(sessions: &[WidgetSession<'_>]) -> WidgetSnapshot {
     // Buckets as `countStatusBuckets` in status-utils.ts.
     let (mut working, mut approval, mut waiting) = (0, 0, 0);
     for session in sessions {
+        if session.uncertain {
+            continue;
+        }
         match session.status {
             SessionStatus::Working | SessionStatus::Connecting => working += 1,
             SessionStatus::NeedsAttention => approval += 1,
@@ -280,6 +290,7 @@ mod tests {
             provider_label: "CLAUDE CODE",
             title: "Fix widget styles",
             status,
+            uncertain: false,
             waiting_for: None,
             pending_tool_name: None,
             project_path: "/Users/me/src/c9watch",
@@ -320,6 +331,24 @@ mod tests {
         assert_eq!(snapshot.status, "Approval: Bash");
         assert_eq!(snapshot.status_kind, StatusKind::Permission);
         assert_eq!((snapshot.working_count, snapshot.approval_count), (1, 1));
+    }
+
+    /// Roadmap M2: an uncertain session is "Unknown" and not counted as
+    /// working.
+    #[test]
+    fn an_uncertain_session_is_unknown_and_not_working() {
+        let connecting = SessionStatus::Connecting;
+        let working = SessionStatus::Working;
+        let unsure = || {
+            let mut s = session(&connecting, "2026-11-30T10:00:00Z");
+            s.uncertain = true;
+            s
+        };
+        let snapshot = build_snapshot(&[unsure()]);
+        assert_eq!(snapshot.status, "Unknown");
+        assert_eq!(snapshot.working_count, 0);
+        let sessions = [unsure(), session(&working, "2026-11-30T09:00:00Z")];
+        assert_eq!(build_snapshot(&sessions).working_count, 1);
     }
 
     #[test]

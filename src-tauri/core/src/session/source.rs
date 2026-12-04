@@ -285,6 +285,10 @@ pub struct DetectionDiagnostics {
     /// JSON while empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stale_providers: Vec<SessionProvider>,
+    /// Sources that exist but could not be read in this pass, with why
+    /// (roadmap M2 case (c)). Left out of the JSON while empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unreadable_sources: Vec<crate::harness::UnreadableSource>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

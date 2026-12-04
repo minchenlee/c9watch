@@ -11,6 +11,21 @@
     },
     "NotificationEvent": {
       "properties": {
+        "alert": {
+          "enum": [
+            "stalled",
+            "waiting",
+            "cost",
+            "error"
+          ],
+          "type": "string",
+          "x-open-enum": true,
+          "x-sensitivity": "public"
+        },
+        "alertText": {
+          "type": "string",
+          "x-sensitivity": "metadata"
+        },
         "body": {
           "type": "string",
           "x-sensitivity": "conversation"
@@ -369,6 +384,24 @@
           "$ref": "#/$defs/SessionStatus",
           "x-sensitivity": "public"
         },
+        "statusCertainty": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StatusCertainty"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "x-sensitivity": "public"
+        },
+        "statusCertaintyReason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-sensitivity": "metadata"
+        },
         "summary": {
           "type": [
             "string",
@@ -443,6 +476,13 @@
         "partial",
         "unavailable",
         "unknown"
+      ],
+      "type": "string",
+      "x-open-enum": true
+    },
+    "StatusCertainty": {
+      "enum": [
+        "uncertain"
       ],
       "type": "string",
       "x-open-enum": true

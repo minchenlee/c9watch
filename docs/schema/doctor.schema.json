@@ -1,0 +1,158 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/minchenlee/c9watch/main/docs/schema/v1/doctor.schema.json",
+  "title": "c9watch doctor",
+  "description": "Output of `c9watch doctor`: one JSON object with the health of each agent (harness): its installed version, the version c9watch was verified with, and whether c9watch can read its records. Fields may be added without a new schema number; ignore fields you do not know.",
+  "type": "object",
+  "required": [
+    "schema",
+    "providers"
+  ],
+  "properties": {
+    "schema": {
+      "const": 1,
+      "description": "Output format version. 1 in contract v1."
+    },
+    "providers": {
+      "type": "array",
+      "description": "One entry per provider c9watch knows, in a fixed order; each provider appears once. reported is never listed: it is not a harness c9watch reads.",
+      "items": {
+        "$ref": "#/$defs/providerHealth"
+      }
+    }
+  },
+  "$defs": {
+    "provider": {
+      "type": "string",
+      "description": "Provider key. Known values: claudeCode, codex, cursor, pi, opencode, reported (a session only `c9watch report` knows, of a source with no adapter). New providers can be added without a new schema number."
+    },
+    "providerHealth": {
+      "type": "object",
+      "required": [
+        "provider",
+        "label",
+        "support",
+        "monitorHint",
+        "state",
+        "installedVersion",
+        "installedVersionSource",
+        "verifiedVersion",
+        "verifiedLine",
+        "dataRoot",
+        "dataRootState",
+        "filesScanned",
+        "recordsScanned",
+        "unknownRecordTypes",
+        "unreadableRecords",
+        "uncertainSessions",
+        "reasons"
+      ],
+      "properties": {
+        "provider": {
+          "$ref": "#/$defs/provider"
+        },
+        "label": {
+          "type": "string",
+          "description": "Display name of the agent."
+        },
+        "support": {
+          "type": "string",
+          "description": "How far c9watch supports the agent. Known values: supported, preview."
+        },
+        "monitorHint": {
+          "type": "boolean",
+          "description": "Whether the app's Monitor hint may name this agent. Settings and `doctor` show every agent."
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "verified",
+            "unverified",
+            "unreadable",
+            "notInstalled"
+          ],
+          "description": "verified: the installed version is on the verified line. unverified: installed, but the version is off the line or not known. unreadable: the data is there but cannot be read. notInstalled: no binary and no data."
+        },
+        "installedVersion": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The installed version, or null when it could not be found."
+        },
+        "installedVersionSource": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Where the installed version came from. Known values: binary (`<harness> --version`), server (the OpenCode server), record (the newest record). Null with no version."
+        },
+        "verifiedVersion": {
+          "type": "string",
+          "description": "The last version c9watch was verified with; an empty string when no version is verified."
+        },
+        "verifiedLine": {
+          "type": "string",
+          "description": "How far the verified version reaches. Known values: exact, minor (same major.minor), major."
+        },
+        "dataRoot": {
+          "type": "string",
+          "description": "Where the agent keeps its data, shown with `~` for the home folder."
+        },
+        "dataRootState": {
+          "type": "string",
+          "description": "Known values: missing, readable, unreadable."
+        },
+        "filesScanned": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Record files read (at most 20 of the newest)."
+        },
+        "recordsScanned": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Complete records read in those files."
+        },
+        "unknownRecordTypes": {
+          "type": "object",
+          "description": "Records of a type c9watch does not know, by type name. The status is shown as usual.",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "unreadableRecords": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Complete lines that are not JSON."
+        },
+        "uncertainSessions": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Record files whose last status record c9watch cannot understand."
+        },
+        "reasons": {
+          "type": "array",
+          "description": "Why the state is what it is, and what else was found. Empty when there is nothing to say.",
+          "items": {
+            "type": "object",
+            "required": [
+              "code",
+              "message"
+            ],
+            "properties": {
+              "code": {
+                "type": "string",
+                "description": "Stable code. Known values: notVerified, dataRootUnreadable, openCode2WithoutServer, openCodeNoServer, openCodeServerFailed, openCodeServerUnreadable, unknownRecordTypes, unreadableRecords, uncertainSessions."
+              },
+              "message": {
+                "type": "string",
+                "description": "The reason in words, as free text."
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
