@@ -305,7 +305,6 @@ fn activity_for_an_unsupported_provider_exits_1() {
 /// Remove the `#[ignore]` line in the commit that adds
 /// `core/tests/fixtures/cli-golden/activity-codex.json`.
 #[test]
-#[ignore = "waits for activity-codex.json (Codex extraction)"]
 fn activity_codex_matches_the_golden_output() {
     activity_case("codex", "codex", "activity-codex");
 }

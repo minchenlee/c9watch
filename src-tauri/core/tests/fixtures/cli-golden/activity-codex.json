@@ -1,0 +1,200 @@
+{
+  "schema": 1,
+  "sessionKey": "codex:00000000-0000-7000-8000-000000010001",
+  "sessionId": "00000000-0000-7000-8000-000000010001",
+  "provider": "codex",
+  "projectPath": "/Users/dev/project",
+  "summary": {
+    "startedAt": "2026-01-01T00:00:00.000Z",
+    "endedAt": "2026-01-01T00:02:53.743Z",
+    "turns": 1,
+    "filesChanged": [
+      "src/file-1.md"
+    ],
+    "fileEdits": 1,
+    "commands": 17,
+    "subagents": 0,
+    "waits": 0,
+    "waitMs": 0,
+    "waitingSince": "2026-01-01T00:02:53.743Z",
+    "activeMs": 173739,
+    "cost": {
+      "cost": null,
+      "costAvailable": false,
+      "model": "gpt-6.2-sol",
+      "inputTokens": 1195948,
+      "cachedInputTokens": 1085568,
+      "outputTokens": 6366,
+      "reasoningOutputTokens": 1474,
+      "totalTokens": 1202314
+    }
+  },
+  "events": [
+    {
+      "seq": 0,
+      "timestamp": "2026-01-01T00:00:02.258Z",
+      "kind": "prompt"
+    },
+    {
+      "seq": 1,
+      "timestamp": "2026-01-01T00:00:06.706Z",
+      "kind": "command",
+      "tool": "exec_command",
+      "command": "redacted-command-1",
+      "callId": "call_00010003"
+    },
+    {
+      "seq": 2,
+      "timestamp": "2026-01-01T00:00:06.706Z",
+      "kind": "command",
+      "tool": "exec_command",
+      "command": "redacted-command-2",
+      "callId": "call_00010003"
+    },
+    {
+      "seq": 3,
+      "timestamp": "2026-01-01T00:00:12.062Z",
+      "kind": "command",
+      "tool": "exec_command",
+      "command": "redacted-command-3",
+      "callId": "call_00010004"
+    },
+    {
+      "seq": 4,
+      "timestamp": "2026-01-01T00:00:12.062Z",
+      "kind": "command",
+      "tool": "exec_command",
+      "command": "redacted-command-4",
+      "callId": "call_00010004"
+    },
+    {
+      "seq": 5,
+      "timestamp": "2026-01-01T00:00:17.437Z",
+      "kind": "command",
+      "tool": "exec_command",
+      "command": "redacted-command-5",
+      "callId": "call_00010005"
+    },
+    {
+      "seq": 6,
+      "timestamp": "2026-01-01T00:00:23.539Z",
+      "kind": "command",
+      "tool": "exec_command",
+      "command": "redacted-command-6",
+      "callId": "call_00010006"
+    },
+    {
+      "seq": 7,
+      "timestamp": "2026-01-01T00:00:23.539Z",
+      "kind": "command",
+      "tool": "exec_command",
+      "command": "redacted-command-7",
+      "callId": "call_00010006"
+    },
+    {
+      "seq": 8,
+      "timestamp": "2026-01-01T00:00:23.539Z",
+      "kind": "command",
+      "tool": "exec_command",
+      "command": "redacted-command-8",
+      "callId": "call_00010006"
+    },
+    {
+      "seq": 9,
+      "timestamp": "2026-01-01T00:00:23.539Z",
+      "kind": "command",
+      "tool": "exec_command",
+      "command": "redacted-command-9",
+      "callId": "call_00010006"
+    },
+    {
+      "seq": 10,
+      "timestamp": "2026-01-01T00:00:27.012Z",
+      "kind": "command",
+      "tool": "exec_command",
+      "command": "redacted-command-10",
+      "callId": "call_00010007"
+    },
+    {
+      "seq": 11,
+      "timestamp": "2026-01-01T00:00:36.782Z",
+      "kind": "command",
+      "tool": "exec_command",
+      "command": "redacted-command-11",
+      "callId": "call_00010008"
+    },
+    {
+      "seq": 12,
+      "timestamp": "2026-01-01T00:00:43.252Z",
+      "kind": "command",
+      "tool": "exec_command",
+      "command": "redacted-command-12",
+      "callId": "call_00010009"
+    },
+    {
+      "seq": 13,
+      "timestamp": "2026-01-01T00:00:53.098Z",
+      "kind": "command",
+      "tool": "exec_command",
+      "command": "redacted-command-13",
+      "callId": "call_00010010"
+    },
+    {
+      "seq": 14,
+      "timestamp": "2026-01-01T00:00:57.081Z",
+      "kind": "command",
+      "tool": "exec_command",
+      "command": "redacted-command-14",
+      "callId": "call_00010011"
+    },
+    {
+      "seq": 15,
+      "timestamp": "2026-01-01T00:01:12.371Z",
+      "kind": "command",
+      "tool": "exec_command",
+      "command": "redacted-command-15",
+      "callId": "call_00010012"
+    },
+    {
+      "seq": 16,
+      "timestamp": "2026-01-01T00:01:40.899Z",
+      "kind": "command",
+      "tool": "exec_command",
+      "command": "redacted-command-16",
+      "callId": "call_00010014"
+    },
+    {
+      "seq": 17,
+      "timestamp": "2026-01-01T00:02:40.938Z",
+      "kind": "fileEdit",
+      "tool": "apply_patch",
+      "op": "add",
+      "path": "src/file-1.md",
+      "callId": "call_00010015"
+    },
+    {
+      "seq": 18,
+      "timestamp": "2026-01-01T00:02:46.874Z",
+      "kind": "command",
+      "tool": "exec_command",
+      "command": "redacted-command-17",
+      "callId": "call_00010016"
+    },
+    {
+      "seq": 19,
+      "timestamp": "2026-01-01T00:02:53.743Z",
+      "kind": "turnEnd",
+      "durationMs": 173739,
+      "cost": {
+        "cost": null,
+        "costAvailable": false,
+        "model": "gpt-6.2-sol",
+        "inputTokens": 1195948,
+        "cachedInputTokens": 1085568,
+        "outputTokens": 6366,
+        "reasoningOutputTokens": 1474,
+        "totalTokens": 1202314
+      }
+    }
+  ]
+}

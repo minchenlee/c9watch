@@ -1525,7 +1525,7 @@ fn hash_file_region(file: &mut File, start: u64, len: u64) -> io::Result<u64> {
 /// A full discovery reads directory entries and metadata only. It is throttled
 /// by `FULL_DISCOVERY_INTERVAL_SECS`; JSONL content is parsed only for recently
 /// modified paths and linked ancestors.
-fn collect_rollout_paths(root: &Path) -> Vec<PathBuf> {
+pub(crate) fn collect_rollout_paths(root: &Path) -> Vec<PathBuf> {
     let mut paths = Vec::new();
     let mut pending = vec![(root.to_path_buf(), 0usize)];
     while let Some((directory, depth)) = pending.pop() {
