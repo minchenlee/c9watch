@@ -6,14 +6,14 @@
 	interface Props {
 		/** The session's activity, or `null` (none, not read, or another session's). */
 		activity: SessionActivity | null;
+		/** Owned by the card (it sets the refresh pace), like the Todos panel's. */
+		collapsed?: boolean;
+		onToggle?: () => void;
 		/** Cascade index for the entry transition (parent owns the order). */
 		transitionIndex?: number;
 	}
 
-	let { activity, transitionIndex = 0 }: Props = $props();
-
-	// Open by default and not remembered, like the Todos and Subagents panels.
-	let collapsed = $state(false);
+	let { activity, collapsed = false, onToggle, transitionIndex = 0 }: Props = $props();
 
 	let shown = $derived(hasActivity(activity));
 	let summary = $derived(activitySummaryLabel(activity?.summary));
@@ -25,7 +25,7 @@
 		<button
 			type="button"
 			class="panel-header"
-			onclick={() => (collapsed = !collapsed)}
+			onclick={onToggle}
 			aria-expanded={!collapsed}
 		>
 			<span class="panel-chevron" class:rotated={collapsed}>▾</span>

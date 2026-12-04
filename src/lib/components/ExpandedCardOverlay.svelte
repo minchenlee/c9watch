@@ -44,8 +44,8 @@
 	import TodoPanel from './TodoPanel.svelte';
 	import ActivityPanel from './ActivityPanel.svelte';
 	import { MediaQuery } from 'svelte/reactivity';
-	import { sessionActivity, setActivityRefresh, type SessionActivityState } from '$lib/stores/activity';
-	import { toolCallFacts, toolRowFacts } from '$lib/activity-utils';
+	import { activityRefreshFor, sessionActivity, setActivityRefresh, type SessionActivityState } from '$lib/stores/activity';
+	import { hasActivity, toolCallFacts, toolRowFacts } from '$lib/activity-utils';
 	import SessionTimeline from './SessionTimeline.svelte';
 	import SessionViewSwitch from './SessionViewSwitch.svelte';
 	import TimelineEventInspector from './TimelineEventInspector.svelte';
@@ -87,16 +87,28 @@
 			activityState = null;
 			return;
 		}
-		const stop = sessionActivity.subscribe((value) => (activityState = value));
-		setActivityRefresh(true);
-		return () => {
-			setActivityRefresh(false);
-			stop();
-		};
+		return sessionActivity.subscribe((value) => (activityState = value));
+	});
+	// Fast refreshes while the tool rows (which carry the facts) are shown,
+	// slow ones while only the summary panel is open (or, for a working
+	// session, until it has events and a panel), none otherwise.
+	$effect(() => {
+		setActivityRefresh(
+			activityRefreshFor({
+				narrow: narrow.current,
+				showTools,
+				panelShown: activityShown,
+				panelCollapsed: activityCollapsed,
+				working: session.status === SessionStatus.Working
+			})
+		);
+		return () => setActivityRefresh('off');
 	});
 	// The store holds one session; never use another session's activity.
 	let activity = $derived(activityState?.sessionKey === sessionKeyOf(session) ? activityState.activity : null);
 	let callFacts = $derived(toolCallFacts(activity?.events));
+	let activityShown = $derived(hasActivity(activity));
+	let activityCollapsed = $state(false);
 
 	let messagesContainer = $state<HTMLDivElement>(undefined!);
 	let hasScrolledToBottom = $state(false);
@@ -704,7 +716,12 @@
 			{/if}
 
 			<!-- Activity timeline (only when the session has one) -->
-			<ActivityPanel {activity} transitionIndex={2} />
+			<ActivityPanel
+				{activity}
+				collapsed={activityCollapsed}
+				onToggle={() => (activityCollapsed = !activityCollapsed)}
+				transitionIndex={2}
+			/>
 		</div>
 	{/snippet}
 

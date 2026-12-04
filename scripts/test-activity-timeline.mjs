@@ -78,12 +78,35 @@ test('summary uses the app\'s unpriced wording when the model has no price', () 
   assert.equal(utils.activityCostLabel(undefined), null);
 });
 
-test('"Waiting since" names the start of the open wait, in the panel\'s time format', () => {
-  assert.equal(utils.waitingSinceLabel(sample.summary), `Waiting since ${utils.formatActivityClock(sample.summary.waitingSince)}`);
-  assert.match(utils.waitingSinceLabel(sample.summary), /^Waiting since 12:05\sAM$/u);
+test('"Waiting since" names the start of the open wait, with the date when it is not today', () => {
+  // The sample waits from 2026-01-01T00:05Z (TZ is UTC here).
+  const sameDay = Date.parse('2026-01-01T23:59:00Z');
+  assert.equal(utils.waitingSinceLabel(sample.summary, sameDay), `Waiting since ${utils.formatActivityClock(sample.summary.waitingSince)}`);
+  assert.match(utils.waitingSinceLabel(sample.summary, sameDay), /^Waiting since 12:05\sAM$/u);
+  // Another day: the date as the History list writes older days, then the time.
+  const date = new Date(sample.summary.waitingSince).toLocaleDateString('en-US');
+  for (const now of [Date.parse('2026-01-02T00:00:00Z'), Date.parse('2025-01-01T12:00:00Z'), Date.parse('2026-03-10T12:00:00Z')]) {
+    const label = utils.waitingSinceLabel(sample.summary, now);
+    assert.equal(label, `Waiting since ${date} ${utils.formatActivityClock(sample.summary.waitingSince)}`);
+    assert.match(label, /^Waiting since 1\/1\/2026 12:05\sAM$/u);
+  }
+  // Always en-US, whatever the machine's locale.
+  const toLocaleDateString = Date.prototype.toLocaleDateString;
+  Date.prototype.toLocaleDateString = function (locale, options) {
+    return toLocaleDateString.call(this, locale ?? 'de-DE', options);
+  };
+  try {
+    assert.match(utils.waitingSinceLabel(sample.summary, Date.parse('2026-03-10T12:00:00Z')), /^Waiting since 1\/1\/2026 12:05\sAM$/u);
+  } finally {
+    Date.prototype.toLocaleDateString = toLocaleDateString;
+  }
+  // Without `now`, today's clock decides.
+  assert.match(utils.waitingSinceLabel(sample.summary), /^Waiting since 1\/1\/2026 12:05\sAM$/u);
+  const justNow = new Date().toISOString();
+  assert.equal(utils.waitingSinceLabel({ ...sample.summary, waitingSince: justNow }), `Waiting since ${utils.formatActivityClock(justNow)}`);
   // Only when the field is present (and parses); never a duration.
   for (const waitingSince of [undefined, '', 'not a time', 5]) {
-    assert.equal(utils.waitingSinceLabel({ ...sample.summary, waitingSince }), null, String(waitingSince));
+    assert.equal(utils.waitingSinceLabel({ ...sample.summary, waitingSince }, sameDay), null, String(waitingSince));
   }
   assert.equal(utils.waitingSinceLabel(null), null);
   assert.equal(utils.activitySummaryLabel(sample.summary).includes('Waiting'), false, 'a line of its own');
@@ -185,15 +208,43 @@ test('tool rows: only what the row does not show yet, nothing for an unmatched r
   assert.equal(row({ messageType: 'ToolResult', content: '[Error] bad: no' }), null);
   assert.equal(row({ messageType: 'ToolUse', content: 'Read src/index.ts' }), null);
   assert.equal(utils.toolRowFacts(toolUse('Bash', 'one'), null, '/p'), null, 'no activity (remote, other providers)');
-  assert.equal(utils.TOOL_FAILED_LABEL, 'failed');
 });
 
-test('the event list and its helpers are gone', () => {
-  for (const name of ['groupByTurn', 'timelineRows', 'latestRows', 'countEventRows', 'earlierEventsLabel', 'describeEvent', 'kindLabel']) {
-    assert.equal(name in utils, false, name);
+test('tool rows: durations read like the summary\'s', () => {
+  const facts = new Map([
+    ['long', { durationMs: 7_200_000, failed: false, paths: [] }],
+    ['hour', { durationMs: 3_929_000, failed: true, paths: [] }],
+    ['short', { durationMs: 119_000, failed: false, paths: [] }]
+  ]);
+  const row = (id) => utils.toolRowFacts(toolUse('Bash', id), facts, '/p');
+  assert.deepEqual(row('long'), { facts: ['2h 0m'], failed: false });
+  assert.deepEqual(row('hour'), { facts: ['1h 5m'], failed: true });
+  assert.deepEqual(row('short'), { facts: ['1m 59s'], failed: false });
+  assert.equal(row('long').facts[0], utils.formatActivityDuration(7_200_000));
+});
+
+test('tool rows: a path counts as shown only as a whole path', () => {
+  const show = (content, path, projectPath = '/p') =>
+    utils.toolRowFacts({ messageType: 'ToolUse', content: `[Edit] e - ${content}` }, new Map([['e', { failed: false, paths: [path] }]]), projectPath)?.facts ?? [];
+  const input = (value) => JSON.stringify({ file_path: value }, null, 2);
+  // Shown: absolute only, relative only, at the end of a patch line, at the very end.
+  assert.deepEqual(show(input('/p/src/a.ts'), '/p/src/a.ts'), []);
+  assert.deepEqual(show('*** Update File: src/a.ts\n@@', '/p/src/a.ts'), [], 'relative form only');
+  assert.deepEqual(show(input('src/a.ts'), 'src/a.ts'), []);
+  assert.deepEqual(show(JSON.stringify({ cmd: 'apply_patch <<EOF\n*** Update File: src/a.ts\nEOF' }), 'src/a.ts'), [], 'inside a JSON string, before an escaped line break');
+  // Not shown: another file whose name contains this one.
+  assert.deepEqual(show(input('/p/src/a.tsx'), '/p/src/a.ts'), ['src/a.ts']);
+  assert.deepEqual(show(input('/p/src/data.ts'), '/p/a.ts'), ['a.ts']);
+  assert.deepEqual(show(input('/p/src/data.ts'), 'a.ts'), ['a.ts']);
+  assert.deepEqual(show(input('/q/p/src/a.ts'), '/p/src/a.ts'), ['src/a.ts']);
+  assert.deepEqual(show('*** Update File: src/a.ts.bak', 'src/a.ts'), ['src/a.ts']);
+  // Paths JSON writes escaped: backslashes, quotes, control characters.
+  for (const path of ['C:\\p\\src\\a.ts', 'C:\\p\\say "hi".ts', '/p/tab\there.ts']) {
+    assert.deepEqual(show(input(path), path, 'C:\\p'), [], path);
+    assert.deepEqual(show(input(`${path}x`), path, 'C:\\p').length, 1, `${path}x`);
   }
-  const panel = readFileSync(new URL('../src/lib/components/ActivityPanel.svelte', import.meta.url), 'utf8');
-  assert.equal(/<ol|<li|tabindex|earlier/.test(panel), false);
+  assert.equal(utils.textNamesPath('src/a.ts', ''), false);
+  assert.equal(utils.textNamesPath(5, 'a.ts'), false);
 });
 
 // ── Store ───────────────────────────────────────────────────────────
@@ -298,7 +349,7 @@ test('store: refreshes on the session signal, one read at a time, throttled', as
   h.sessions.set([live('a', 'claudeCode', 'm0')]);
   h.expandedSessionId.set('claudeCode:a');
   const stop = h.exports.sessionActivity.subscribe(() => {});
-  h.exports.setActivityRefresh(true);
+  h.exports.setActivityRefresh('fast');
   assert.equal(h.requests.length, 1);
 
   // Poll ticks that change nothing, and changes during a read, start no read.
@@ -330,7 +381,7 @@ test('store: a slow read lengthens the pause, counted from the end of the read',
   h.sessions.set([live('a', 'claudeCode', 'm0')]);
   h.expandedSessionId.set('claudeCode:a');
   const stop = h.exports.sessionActivity.subscribe(() => {});
-  h.exports.setActivityRefresh(true);
+  h.exports.setActivityRefresh('fast');
   h.advance(2_000); // the read takes 2 s
   h.requests[0].resolve(timeline('a'));
   await h.settle();
@@ -347,7 +398,7 @@ test('store: a read longer than the cap is still followed by the full pause', as
   h.sessions.set([live('a', 'claudeCode', 'm0')]);
   h.expandedSessionId.set('claudeCode:a');
   const stop = h.exports.sessionActivity.subscribe(() => {});
-  h.exports.setActivityRefresh(true);
+  h.exports.setActivityRefresh('fast');
   h.sessions.set([live('a', 'claudeCode', 'm1')]); // changes during the read
   h.advance(70_000); // the read takes 70 s
   h.requests[0].resolve(timeline('a'));
@@ -359,6 +410,74 @@ test('store: a read longer than the cap is still followed by the full pause', as
   h.advance(1);
   assert.equal(h.requests.length, 2);
   assert.equal(h.requests[1].at - end, h.exports.MAX_REFRESH_MS);
+  stop();
+});
+
+test('store: the card asks for fast refreshes with tool rows, slow ones with only the panel open, else none', () => {
+  const h = storeHarness();
+  const mode = (view) => h.exports.activityRefreshFor({
+    narrow: false, showTools: false, panelShown: true, panelCollapsed: false, working: false, ...view
+  });
+  assert.equal(mode({ showTools: true }), 'fast');
+  assert.equal(mode({ showTools: true, panelCollapsed: true }), 'fast');
+  assert.equal(mode({ showTools: true, panelShown: false }), 'fast');
+  assert.equal(mode({}), 'slow');
+  assert.equal(mode({ working: true }), 'slow');
+  assert.equal(mode({ panelCollapsed: true }), 'off');
+  assert.equal(mode({ panelCollapsed: true, working: true }), 'off', 'a collapsed panel is the user\'s choice');
+  // No panel yet (no events): a working session waits for its first events.
+  assert.equal(mode({ panelShown: false, working: true }), 'slow');
+  assert.equal(mode({ panelShown: false, working: false }), 'off');
+  for (const view of [{ showTools: true }, {}, { panelShown: false, working: true }]) {
+    assert.equal(mode({ ...view, narrow: true }), 'off', JSON.stringify(view));
+  }
+});
+
+test('store: slow refreshes wait at least 30 s after the end of the last read', async () => {
+  const h = storeHarness();
+  h.sessions.set([live('a', 'claudeCode', 'm0')]);
+  h.expandedSessionId.set('claudeCode:a');
+  const stop = h.exports.sessionActivity.subscribe(() => {});
+  h.exports.setActivityRefresh('slow');
+  assert.equal(h.exports.SLOW_REFRESH_MS, 30_000);
+  h.advance(1_000);
+  h.requests[0].resolve(timeline('a'));
+  await h.settle();
+  const end = h.now;
+  h.sessions.set([live('a', 'claudeCode', 'm1')]);
+  h.advance(h.exports.SLOW_REFRESH_MS - 1);
+  assert.equal(h.requests.length, 1, 'not within 30 s');
+  h.advance(1);
+  assert.equal(h.requests.length, 2);
+  assert.equal(h.requests[1].at - end, 30_000);
+
+  // A read that makes the usual pause longer than 30 s keeps that longer pause.
+  h.advance(5_000); // the read takes 5 s: 10 × 5 s = 50 s
+  h.requests[1].resolve(timeline('a'));
+  await h.settle();
+  const end2 = h.now;
+  h.sessions.set([live('a', 'claudeCode', 'm2')]);
+  h.advance(49_999);
+  assert.equal(h.requests.length, 2);
+  h.advance(1);
+  assert.equal(h.requests[2].at - end2, 50_000);
+  h.requests[2].resolve(timeline('a'));
+  await h.settle();
+
+  // Showing the tool rows switches to the usual pause at once; hiding them
+  // and closing the panel stops refreshing.
+  h.sessions.set([live('a', 'claudeCode', 'm3')]);
+  h.advance(h.exports.MIN_REFRESH_MS);
+  assert.equal(h.requests.length, 3, 'slow: still waiting');
+  h.exports.setActivityRefresh('fast');
+  assert.equal(h.requests.length, 4, 'fast: the usual pause is over');
+  h.requests[3].resolve(timeline('a'));
+  await h.settle();
+  h.sessions.set([live('a', 'claudeCode', 'm4')]);
+  h.exports.setActivityRefresh('off');
+  assert.equal(h.timers.length, 0);
+  h.advance(10 * h.exports.MAX_REFRESH_MS);
+  assert.equal(h.requests.length, 4);
   stop();
 });
 
@@ -379,7 +498,7 @@ test('store: one read when the card opens; refreshes only while the card turns t
   assert.equal(h.timers.length, 0);
 
   // Turning it on reads the change at once (the pause is long over).
-  h.exports.setActivityRefresh(true);
+  h.exports.setActivityRefresh('fast');
   assert.equal(h.requests.length, 2);
   h.requests[1].resolve(timeline('a'));
   await h.settle();
@@ -387,7 +506,7 @@ test('store: one read when the card opens; refreshes only while the card turns t
   // Turning it off again cancels a pending refresh.
   h.sessions.set([live('a', 'claudeCode', 'm2')]);
   assert.equal(h.timers.length, 1);
-  h.exports.setActivityRefresh(false);
+  h.exports.setActivityRefresh('off');
   assert.equal(h.timers.length, 0);
   h.advance(h.exports.MAX_REFRESH_MS);
   assert.equal(h.requests.length, 2);
@@ -399,7 +518,7 @@ test('store: a read that came due while the window was hidden starts when it is 
   h.sessions.set([live('a', 'claudeCode', 'm0')]);
   h.expandedSessionId.set('claudeCode:a');
   const stop = h.exports.sessionActivity.subscribe(() => {});
-  h.exports.setActivityRefresh(true);
+  h.exports.setActivityRefresh('fast');
   assert.equal(h.listenerCount(), 1);
   h.requests[0].resolve(timeline('a'));
   await h.settle();
@@ -469,7 +588,7 @@ test('store: stale and failed reads', async () => {
   let value;
   const stop = h.exports.sessionActivity.subscribe((next) => { value = next; });
 
-  h.exports.setActivityRefresh(true);
+  h.exports.setActivityRefresh('fast');
 
   // The card changes while the first read is out: its answer is dropped, and
   // the new card is read after it.
