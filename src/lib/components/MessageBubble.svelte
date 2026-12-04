@@ -1,20 +1,13 @@
 <script lang="ts">
 	import type { Message } from '$lib/types';
 	import { renderMarkdown } from '$lib/markdown';
+	import { formatMessageTime } from '$lib/time-utils';
 
 	interface Props {
 		message: Message;
 	}
 
 	let { message }: Props = $props();
-
-	function formatTime(isoTimestamp: string): string {
-		const date = new Date(isoTimestamp);
-		return date.toLocaleTimeString('en-US', {
-			hour: '2-digit',
-			minute: '2-digit'
-		});
-	}
 
 	let isUser = $derived(message.messageType === 'User');
 	let isAssistant = $derived(message.messageType === 'Assistant');
@@ -78,7 +71,7 @@
 	<div class="message-header">
 		<span class="message-icon">{roleIcon}</span>
 		<span class="message-role">{roleLabel}</span>
-		<span class="message-time">{formatTime(message.timestamp)}</span>
+		<span class="message-time">{formatMessageTime(message.timestamp)}</span>
 	</div>
 
 	{#if message.images?.length}

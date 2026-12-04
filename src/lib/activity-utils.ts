@@ -9,7 +9,13 @@
 
 import type { ActivityCost, ActivityEvent, ActivitySummary, SessionProvider } from './types';
 import { formatCost, formatTokens } from './cost-utils';
-import { formatDurationMs } from './time-utils';
+import { formatDurationMs, formatMessageTime } from './time-utils';
+
+/**
+ * Fields the core is adding to the contract, read here as optional until
+ * `types.ts` has them. TODO: drop these local types once the shared ones land.
+ */
+export type ActivityCostRead = ActivityCost & { cacheWriteTokens?: number };
 
 /** Providers the backend can extract an activity timeline for. */
 export const ACTIVITY_PROVIDERS: readonly SessionProvider[] = ['claudeCode', 'codex'];
@@ -81,39 +87,76 @@ export function timelineRows(events: readonly TimelineEvent[] | null | undefined
 	return rows;
 }
 
-/** The last `limit` rows, and how many earlier rows were left out. */
-export function latestRows<T>(rows: readonly T[], limit: number): { hidden: number; rows: T[] } {
-	const keep = Math.max(0, Math.floor(limit));
-	const hidden = Math.max(0, rows.length - keep);
-	return { hidden, rows: rows.slice(hidden) };
+/** Number of event rows (turn headings are not counted). */
+export function countEventRows(rows: readonly TimelineRow[]): number {
+	let count = 0;
+	for (const row of rows) if (row.type === 'event') count += 1;
+	return count;
+}
+
+/**
+ * The rows holding the last `limit` events, and how many earlier events were
+ * left out. A turn heading stays with its turn when none of the turn's
+ * events is left out.
+ */
+export function latestRows(rows: readonly TimelineRow[], limit: number): { hidden: number; rows: TimelineRow[] } {
+	const keep = Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : 0;
+	let kept = 0;
+	let start = rows.length;
+	while (start > 0) {
+		const row = rows[start - 1];
+		if (row.type === 'event') {
+			if (kept >= keep) break;
+			kept += 1;
+		}
+		start -= 1;
+	}
+	return { hidden: countEventRows(rows.slice(0, start)), rows: rows.slice(start) };
+}
+
+/** Text of the button that shows earlier events, like `{n} earlier messages`. */
+export function earlierEventsLabel(hidden: number): string {
+	return `${hidden} earlier ${hidden === 1 ? 'event' : 'events'}`;
 }
 
 /** `1h 5m` from an hour up; below that the app's usual duration text. */
 export function formatActivityDuration(ms: number | null | undefined): string {
 	if (typeof ms !== 'number' || !isFinite(ms) || ms < 0) return '';
-	if (ms < 3_600_000) return formatDurationMs(Math.round(ms));
-	const minutes = Math.floor(ms / 60_000);
+	// Whole units first, so 59m 59.9s reads `1h 0m`, never `59m 60s`.
+	if (Math.round(ms / 1000) < 3600) return formatDurationMs(ms);
+	const minutes = Math.round(ms / 60_000);
 	return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
 }
 
-/** Local `HH:MM` (24 h) of a recorded timestamp; empty when it does not parse. */
+/**
+ * Clock time of a recorded timestamp, in the format of the message times in
+ * the conversation beside the panel; empty when it does not parse.
+ */
 export function formatActivityClock(timestamp: string | null | undefined): string {
-	if (typeof timestamp !== 'string') return '';
-	const date = new Date(timestamp);
-	if (isNaN(date.getTime())) return '';
-	return `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+	if (typeof timestamp !== 'string' || timestamp.length === 0) return '';
+	if (isNaN(new Date(timestamp).getTime())) return '';
+	return formatMessageTime(timestamp);
 }
 
-export const COST_UNAVAILABLE_LABEL = 'cost unavailable';
+/** The app's wording for a cost the model has no price for (`ConversationMetadata`). */
+export const COST_UNAVAILABLE_LABEL = 'USD pricing unavailable';
 
 /**
- * The cost as text: the amount, `cost unavailable` when the model has no
- * price, or `null` when the records hold no token usage at all.
+ * The cost as text: the amount, `USD pricing unavailable` when the model has
+ * no price, or `null` when the records hold no token usage at all.
  */
 export function activityCostLabel(cost: ActivityCost | null | undefined): string | null {
 	if (!cost || typeof cost !== 'object') return null;
 	if (!cost.costAvailable || typeof cost.cost !== 'number') return COST_UNAVAILABLE_LABEL;
 	return formatCost(cost.cost);
+}
+
+/** Tokens of a cost block: the total, or the sum of the parts when it has none. */
+export function activityTokens(cost: ActivityCostRead | null | undefined): number {
+	if (!cost || typeof cost !== 'object') return 0;
+	const total = num(cost.totalTokens);
+	if (total > 0) return total;
+	return num(cost.inputTokens) + num(cost.cachedInputTokens) + num(cost.cacheWriteTokens) + num(cost.outputTokens);
 }
 
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
@@ -127,9 +170,12 @@ export function activitySummaryParts(summary: ActivitySummary | null | undefined
 	const parts: string[] = [];
 	const files = Array.isArray(summary.filesChanged) ? summary.filesChanged.length : 0;
 	if (files > 0) parts.push(plural(files, 'file changed', 'files changed'));
-	if (summary.commands > 0) parts.push(plural(summary.commands, 'command', 'commands'));
-	if (summary.subagents > 0) parts.push(plural(summary.subagents, 'subagent', 'subagents'));
-	if (summary.waitMs > 0) parts.push(`waited ${formatActivityDuration(summary.waitMs)}`);
+	const commands = num(summary.commands);
+	const subagents = num(summary.subagents);
+	if (commands > 0) parts.push(plural(commands, 'command', 'commands'));
+	if (subagents > 0) parts.push(plural(subagents, 'subagent', 'subagents'));
+	const waitMs = num(summary.waitMs);
+	if (waitMs > 0) parts.push(`waited ${formatActivityDuration(waitMs)}`);
 	const cost = activityCostLabel(summary.cost);
 	if (cost) parts.push(cost);
 	return parts;
@@ -141,18 +187,12 @@ export function activitySummaryLabel(summary: ActivitySummary | null | undefined
 }
 
 /**
- * The session is waiting for the user now. The contract gives the start of
- * an open wait and never its length, so the label names the time.
+ * Whether there is anything to show for this session: at least one event.
+ * An open wait alone (`summary.waitingSince`) shows nothing; the card's own
+ * status says whether the session waits.
  */
-export function openWaitLabel(summary: ActivitySummary | null | undefined): string | null {
-	const since = formatActivityClock(summary?.waitingSince);
-	return since ? `Waiting for you since ${since}` : null;
-}
-
-/** Whether there is anything to show for this session. */
-export function hasActivity(activity: { events?: unknown; summary?: ActivitySummary } | null | undefined): boolean {
-	if (!activity) return false;
-	return (Array.isArray(activity.events) && activity.events.length > 0) || !!activity.summary?.waitingSince;
+export function hasActivity(activity: { events?: unknown } | null | undefined): boolean {
+	return !!activity && Array.isArray(activity.events) && activity.events.length > 0;
 }
 
 export type ActivityTone = 'normal' | 'muted' | 'error';
@@ -165,6 +205,8 @@ export interface ActivityRowText {
 	label: string;
 	/** The object: a path, a command, a description. Empty when there is none. */
 	detail: string;
+	/** The detail is a note that the object was not recorded, not the object. */
+	detailMuted: boolean;
 	/** Trailing facts: duration, cost, a failure. */
 	meta: string[];
 	tone: ActivityTone;
@@ -172,13 +214,18 @@ export interface ActivityRowText {
 	title: string;
 }
 
-const FILE_OPS: Record<string, { glyph: string; label: string }> = {
-	add: { glyph: '+', label: 'Added' },
-	edit: { glyph: '~', label: 'Edited' },
-	write: { glyph: '+', label: 'Wrote' },
-	delete: { glyph: '-', label: 'Deleted' },
-	move: { glyph: '>', label: 'Moved' }
-};
+const FILE_OPS: ReadonlyMap<string, { glyph: string; label: string }> = new Map([
+	['add', { glyph: '+', label: 'Added' }],
+	['edit', { glyph: '~', label: 'Edited' }],
+	['write', { glyph: '+', label: 'Wrote' }],
+	['delete', { glyph: '-', label: 'Deleted' }],
+	['move', { glyph: '>', label: 'Moved' }]
+]);
+/** Any op this build does not know. */
+const OTHER_FILE_OP = { glyph: '~', label: 'Changed' };
+
+/** Shown instead of a command whose text the records do not hold. */
+export const COMMAND_NOT_RECORDED = '(command text not recorded)';
 
 /** A path under the project shown relative to it; any other path as recorded. */
 export function displayPath(path: unknown, projectPath?: string | null): string {
@@ -188,18 +235,27 @@ export function displayPath(path: unknown, projectPath?: string | null): string 
 	return value.startsWith(root) && value.length > root.length ? value.slice(root.length) : value;
 }
 
-/** `fileEdit` → `File edit`: a readable name for a kind this build does not know. */
+/**
+ * `fileEdit` → `File edit`, `MCPToolCall` → `MCP tool call`: a readable name
+ * for a kind this build does not know. Acronyms keep their capitals.
+ */
 export function kindLabel(kind: unknown): string {
-	const name = text(kind)?.trim();
-	if (!name) return 'Event';
-	const words = name.replace(/[_-]+/g, ' ').replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase();
-	return words.charAt(0).toUpperCase() + words.slice(1);
+	const words = (text(kind) ?? '')
+		.replace(/[^A-Za-z0-9]+/g, ' ')
+		.replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+		.replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+		.split(' ')
+		.filter(Boolean)
+		.map((word) => (word.length > 1 && word === word.toUpperCase() && /[A-Z]/.test(word) ? word : word.toLowerCase()));
+	if (words.length === 0) return 'Event';
+	const name = words.join(' ');
+	return name.charAt(0).toUpperCase() + name.slice(1);
 }
 
 /** The text of one event row. Unknown kinds get a generic row. */
 export function describeEvent(event: TimelineEvent | null | undefined, projectPath?: string | null): ActivityRowText {
 	const e = (event && typeof event === 'object' ? event : {}) as Record<string, unknown>;
-	const row: ActivityRowText = { glyph: '·', label: kindLabel(e.kind), detail: '', meta: [], tone: 'normal', title: '' };
+	const row: ActivityRowText = { glyph: '·', label: kindLabel(e.kind), detail: '', detailMuted: false, meta: [], tone: 'normal', title: '' };
 	const failed = e.status === 'error';
 	const duration = formatActivityDuration(e.durationMs as number | undefined);
 
@@ -209,7 +265,7 @@ export function describeEvent(event: TimelineEvent | null | undefined, projectPa
 			row.label = 'Prompt';
 			break;
 		case 'fileEdit': {
-			const op = FILE_OPS[String(e.op)] ?? { glyph: '~', label: 'Changed' };
+			const op = (typeof e.op === 'string' ? FILE_OPS.get(e.op) : undefined) ?? OTHER_FILE_OP;
 			row.glyph = op.glyph;
 			row.label = op.label;
 			row.detail = displayPath(e.path, projectPath);
@@ -219,11 +275,21 @@ export function describeEvent(event: TimelineEvent | null | undefined, projectPa
 			break;
 		}
 		case 'command': {
-			const command = text(e.command);
+			// The core leaves `command` out when the text is unknown; an empty or
+			// blank one means the same. The tool's name is not the command.
+			const command = text(e.command)?.trim() ? text(e.command) : null;
+			const tool = text(e.tool);
 			row.glyph = '$';
-			row.label = 'Ran';
-			row.detail = command ? (e.truncated === true ? `${command}…` : command) : (text(e.tool) ?? '');
-			row.title = row.detail;
+			if (command) {
+				row.label = 'Ran';
+				row.detail = e.truncated === true ? `${command}…` : command;
+				row.title = row.detail;
+			} else {
+				row.label = 'Ran a command';
+				row.detail = COMMAND_NOT_RECORDED;
+				row.detailMuted = true;
+				if (tool) row.meta.push(tool);
+			}
 			if (duration) row.meta.push(duration);
 			if (failed) row.meta.push('failed');
 			break;
@@ -248,14 +314,17 @@ export function describeEvent(event: TimelineEvent | null | undefined, projectPa
 			if (duration) row.meta.push(duration);
 			break;
 		case 'turnEnd': {
-			const cost = e.cost as ActivityCost | undefined;
+			const cost = e.cost as ActivityCostRead | undefined;
 			const costLabel = activityCostLabel(cost);
-			row.glyph = '✓';
-			row.label = 'Turn ended';
+			const tokens = activityTokens(cost);
+			// `aborted`: the turn was stopped before it finished.
+			const aborted = e.aborted === true;
+			row.glyph = aborted ? '×' : '✓';
+			row.label = aborted ? 'Turn interrupted' : 'Turn ended';
 			row.tone = 'muted';
 			if (duration) row.meta.push(duration);
-			if (costLabel === COST_UNAVAILABLE_LABEL && cost && cost.totalTokens > 0) {
-				row.meta.push(`${formatTokens(cost.totalTokens)} tokens`);
+			if (costLabel === COST_UNAVAILABLE_LABEL && tokens > 0) {
+				row.meta.push(`${formatTokens(tokens)} tokens`);
 			} else if (costLabel) {
 				row.meta.push(costLabel);
 			}
@@ -272,6 +341,6 @@ function text(value: unknown): string | null {
 	return typeof value === 'string' && value.length > 0 ? value : null;
 }
 
-function pad(value: number): string {
-	return String(value).padStart(2, '0');
+function num(value: unknown): number {
+	return typeof value === 'number' && isFinite(value) && value > 0 ? value : 0;
 }
