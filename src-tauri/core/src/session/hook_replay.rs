@@ -300,7 +300,7 @@ fn replay(set: &Path, case: &Case) {
         );
     }
 
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let reports_dir = tmp.path().join("reports");
     let ids: Vec<String> = expected.iter().map(|(id, _)| id.clone()).collect();
     let detected = match harness {
@@ -504,7 +504,7 @@ fn a_captured_subagent_prompt_notifies_and_alerts_on_its_own_row() {
             .lines()
             .map(str::to_string)
             .collect();
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let reports_dir = tmp.path().join("reports");
     let detected = codex_detected(tmp.path(), &[parent.to_string(), child.to_string()]);
     let rules = AlertRules {
@@ -574,7 +574,7 @@ fn run_pipeline(
         waiting_minutes: 1,
         ..AlertRules::default()
     };
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let dir = tmp.path().join("reports");
     let mut detected = codex_tree_detected(tmp.path(), threads);
     detected.retain(|d| {
@@ -792,7 +792,7 @@ fn a_reported_wait_alerts_from_its_own_start() {
         waiting_minutes: 1,
         ..AlertRules::default()
     };
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let dir = tmp.path().join("reports");
     let detected = codex_tree_detected(
         tmp.path(),

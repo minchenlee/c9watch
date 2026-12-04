@@ -247,7 +247,7 @@ mod tests {
     fn reported_rows_match_the_schema_files() {
         use super::super::contract::{tests as contract, versioned};
         use crate::session::tree::{tree_json, SubagentsByParent, TreeSession};
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
         let dir = tmp.path().join("reports");
         let t0 = 1_800_000_000_000;
         for (session, state, tool) in [
@@ -311,7 +311,7 @@ mod tests {
     /// ends or stops reporting.
     #[test]
     fn unregistered_source_reports_end_to_end() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
         let dir = tmp.path().join("reports");
         let cwd = Path::new("/work/demo-project");
         let t0 = 1_800_000_000_000;
@@ -468,7 +468,7 @@ mod tests {
 
     #[test]
     fn flag_reports_are_checked() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
         let dir = tmp.path().join("reports");
         let t0 = 1_800_000_000_000;
         let run = |a: ReportArgs| report_state(&a, &dir, Some(Path::new("/w")), t0);

@@ -308,7 +308,7 @@ fn check(source: Source, scenario: Scenario) {
 
 /// What the dashboard shows for the scenario's session.
 fn observe(source: Source, scenario: Scenario) -> Expect {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let reports_dir = tmp.path().join("c9watch-reports");
     let fixture = match source {
         So::ClaudeCli => claude_cli(tmp.path(), scenario),
@@ -1091,7 +1091,7 @@ fn codex_status_with(
     call_age_secs: i64,
     events: &[serde_json::Value],
 ) -> Expect {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let reports_dir = tmp.path().join("c9watch-reports");
     hook_events(&reports_dir, Harness::Codex, events);
     let fixture = codex(tmp.path(), scenario, call_age_secs);

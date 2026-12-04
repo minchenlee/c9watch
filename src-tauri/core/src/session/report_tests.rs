@@ -29,7 +29,7 @@ fn load_one(dir: &Path, now_ms: i64) -> ReportRecord {
 
 #[test]
 fn codex_approval_enters_and_leaves_waiting() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let dir = tmp.path().join("reports");
     codex(
         &dir,
@@ -150,7 +150,7 @@ fn captured(file: &str, lines: &[usize]) -> Vec<serde_json::Value> {
 /// subagent PermissionRequest carries its `agent_id`, so that rule went.
 #[test]
 fn a_main_thread_wait_survives_a_subagents_model_request() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let dir = tmp.path().join("reports");
     let main = captured("approval-approved.jsonl", &[1, 2, 3, 4, 5, 6, 8]);
     for (i, payload) in main[..6].iter().enumerate() {
@@ -215,7 +215,7 @@ fn row_waits(
 /// Feeds `payloads` (line `n` at `T0 + n`) and returns, per row, whether it
 /// shows a wait after the last one: (parent, subagent).
 fn rows_after(payloads: &[(usize, serde_json::Value)]) -> (bool, bool) {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let dir = tmp.path().join("reports");
     let mut now = T0;
     for (n, payload) in payloads {
@@ -233,7 +233,7 @@ fn rows_after(payloads: &[(usize, serde_json::Value)]) -> (bool, bool) {
 /// Lines (1-based) of subagent-denied-then-approved.jsonl after which the
 /// row of `session` shows a wait, feeding `lines` in order.
 fn waits_after_each(lines: &[usize], session: &str) -> Vec<usize> {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let dir = tmp.path().join("reports");
     let threads = captured_threads();
     let all = captured("subagent-denied-then-approved.jsonl", lines);
@@ -290,7 +290,7 @@ fn a_captured_subagent_wait_ends_only_at_its_own_model_request() {
 /// leave it on one side.
 #[test]
 fn a_subagents_wait_is_written_to_its_own_record_only() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let dir = tmp.path().join("reports");
     for (n, payload) in subagent_waiting() {
         codex(&dir, payload, T0 + n as i64);
@@ -353,7 +353,7 @@ fn recombined_a_main_thread_tool_result_leaves_a_subagents_wait() {
 /// tool ends only the main thread's wait; the subagent's own ends its own.
 #[test]
 fn recombined_a_tool_result_ends_only_a_wait_of_the_same_agent() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let dir = tmp.path().join("reports");
     let (_, main_ask) = on_parent("approval-approved.jsonl", 6, 1);
     let (_, main_done) = on_parent("approval-approved.jsonl", 7, 3);
@@ -388,7 +388,7 @@ fn recombined_a_main_thread_tool_result_ends_only_its_own_wait() {
     let mut payloads = subagent_waiting();
     payloads.push(on_parent("approval-approved.jsonl", 6, 15));
     payloads.push(on_parent("approval-approved.jsonl", 7, 16));
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let dir = tmp.path().join("reports");
     for (n, payload) in &payloads {
         codex(&dir, payload.clone(), T0 + *n as i64);
@@ -451,7 +451,7 @@ fn recombined_the_parents_prompt_interrupt_start_or_end_ends_a_subagents_wait() 
 /// working (its line 16, PreModelRequest, much later).
 #[test]
 fn a_subagents_wait_has_a_bounded_life() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let dir = tmp.path().join("reports");
     for (n, payload) in subagent_waiting() {
         codex(&dir, payload, T0 + n as i64);
@@ -487,7 +487,7 @@ fn a_subagents_wait_has_a_bounded_life() {
 /// denial: not captured).
 #[test]
 fn a_subagents_wait_outlives_the_parents_turn_end() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let dir = tmp.path().join("reports");
     for (i, payload) in captured(
         "subagent-denied-then-approved.jsonl",
@@ -546,7 +546,7 @@ fn a_parent_prompt_hides_a_subagent_wait_only_when_clearly_before_it() {
         (prompt_at - 251, false),
         (prompt_at - 5_000, false),
     ] {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
         let dir = tmp.path().join("reports");
         for (n, payload) in subagent_waiting() {
             if n < 14 {
@@ -578,7 +578,7 @@ fn a_parent_prompt_hides_a_subagent_wait_only_when_clearly_before_it() {
 #[test]
 fn a_grandchilds_wait_shows_on_its_own_row_and_any_ancestors_prompt_ends_it() {
     const GRAND: &str = "00000000-0000-7000-8000-0000000000aa";
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let dir = tmp.path().join("reports");
     for n in 8..=14 {
         codex(&dir, as_subagent(n, GRAND), T0 + n as i64);
@@ -608,7 +608,7 @@ fn a_grandchilds_wait_shows_on_its_own_row_and_any_ancestors_prompt_ends_it() {
 /// thread that asked only.
 #[test]
 fn a_parent_cycle_is_cut() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let dir = tmp.path().join("reports");
     for (n, payload) in subagent_waiting() {
         codex(&dir, payload, T0 + n as i64);
@@ -624,7 +624,7 @@ fn a_parent_cycle_is_cut() {
 /// subagents) and a few waiting: every row is read fast.
 #[test]
 fn many_threads_are_read_fast() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let dir = tmp.path().join("reports");
     let mut threads = HashMap::new();
     let id = |root: usize, depth: usize| format!("00000000-0000-7000-8000-{root:06}{depth:06}");
@@ -673,7 +673,7 @@ fn many_threads_are_read_fast() {
 /// Recombined from captured lines.
 #[test]
 fn a_subagent_request_without_a_rollout_path_shows_on_the_parent_as_its_own() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let dir = tmp.path().join("reports");
     let mut lines = captured("subagent-denied-then-approved.jsonl", &[1, 14, 24]);
     for payload in &mut lines[1..] {
@@ -693,7 +693,7 @@ fn a_subagent_request_without_a_rollout_path_shows_on_the_parent_as_its_own() {
 /// so it shows what c9watch shows with no hook rather than `Working`.
 #[test]
 fn a_capped_own_wait_is_flagged() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let dir = tmp.path().join("reports");
     for (n, payload) in subagent_waiting() {
         codex(&dir, payload, T0 + n as i64);
@@ -718,7 +718,7 @@ fn a_capped_own_wait_is_flagged() {
 /// started itself, say), shows nothing, waiting or not.
 #[test]
 fn a_report_for_a_session_the_adapter_does_not_list_makes_no_card() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let dir = tmp.path().join("reports");
     for (i, payload) in captured("approval-approved.jsonl", &[1, 2, 3, 4, 5, 6])
         .into_iter()
@@ -766,7 +766,7 @@ fn a_wait_with_an_agent_id_ends_only_at_that_agents_model_request() {
 
 #[test]
 fn a_session_start_clears_waits() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let dir = tmp.path().join("reports");
     codex(
         &dir,
@@ -790,7 +790,7 @@ fn a_session_start_clears_waits() {
 #[test]
 fn interrupt_and_prompt_end_waits() {
     for ender in ["Interrupt", "Stop", "UserPromptSubmit"] {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
         let dir = tmp.path().join("reports");
         codex(
             &dir,
@@ -807,7 +807,7 @@ fn interrupt_and_prompt_end_waits() {
 
 #[test]
 fn session_end_hides_and_only_a_new_start_revives() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let dir = tmp.path().join("reports");
     codex(
         &dir,
@@ -888,7 +888,7 @@ fn codex_session_id_comes_from_the_rollout_name_then_session_id() {
 
 #[test]
 fn cursor_events_never_wait_and_permission_hooks_are_ignored() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let dir = tmp.path().join("reports");
     let send = |name: &str, now: i64| {
         let payload = serde_json::json!({"conversation_id": "conv-1", "generation_id": "g",
@@ -919,7 +919,7 @@ fn cursor_events_never_wait_and_permission_hooks_are_ignored() {
 
 #[test]
 fn bad_payloads_record_nothing() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let dir = tmp.path().join("reports");
     assert!(ingest(Harness::Codex, &b"not json"[..], &dir, T0).is_err());
     assert!(ingest(
@@ -994,7 +994,7 @@ fn flag(dir: &Path, source: &str, session: &str, state: ReportState, tool: Optio
 
 #[test]
 fn unregistered_sources_expire_and_end() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let dir = tmp.path().join("reports");
     flag(&dir, "aider", "s1", ReportState::Waiting, Some("Bash"), T0);
     flag(
@@ -1043,7 +1043,7 @@ fn unregistered_sources_expire_and_end() {
 
 #[test]
 fn adapter_reports_go_stale_after_a_day() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let dir = tmp.path().join("reports");
     codex(
         &dir,
@@ -1070,7 +1070,7 @@ fn adapter_reports_go_stale_after_a_day() {
 
 #[test]
 fn overlay_combines_with_install_free_detection() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let dir = tmp.path().join("reports");
     codex(
         &dir,
@@ -1156,7 +1156,7 @@ fn overlay_combines_with_install_free_detection() {
 #[test]
 fn store_is_private_and_refuses_links() {
     use std::os::unix::fs::PermissionsExt;
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let dir = tmp.path().join("data").join("reports");
     flag(&dir, "aider", "s1", ReportState::Working, None, T0);
     let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
@@ -1193,7 +1193,7 @@ fn store_is_private_and_refuses_links() {
 
 #[test]
 fn files_with_another_schema_or_name_are_ignored() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let dir = tmp.path().join("reports");
     flag(&dir, "aider", "s1", ReportState::Working, None, T0);
     let good = std::fs::read_to_string(dir.join(file_name("aider", "s1"))).unwrap();
@@ -1212,7 +1212,7 @@ fn files_with_another_schema_or_name_are_ignored() {
 #[cfg(unix)]
 #[test]
 fn stale_files_are_pruned_on_write() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let dir = tmp.path().join("reports");
     flag(&dir, "aider", "old", ReportState::Working, None, T0);
     let old = dir.join(file_name("aider", "old"));
@@ -1230,7 +1230,7 @@ fn stale_files_are_pruned_on_write() {
 
 #[test]
 fn stale_files_are_pruned_on_read_too() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let dir = tmp.path().join("reports");
     flag(&dir, "aider", "old", ReportState::Working, None, T0);
     let old = dir.join(file_name("aider", "old"));
@@ -1246,7 +1246,7 @@ fn stale_files_are_pruned_on_read_too() {
 
 #[test]
 fn a_waiting_session_is_never_crowded_out_by_name_order() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let dir = tmp.path().join("reports");
     // Sorts last by name, and is older than every other report.
     flag(
@@ -1285,7 +1285,7 @@ fn a_waiting_session_is_never_crowded_out_by_name_order() {
 
 #[test]
 fn a_report_far_in_the_future_is_dropped_and_removed() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let dir = tmp.path().join("reports");
     flag(
         &dir,
@@ -1327,7 +1327,7 @@ fn ids_that_differ_only_in_case_get_their_own_files() {
         file_name("aider", "ABC"),
         "names are lower case, so a case-insensitive file system cannot merge them"
     );
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let dir = tmp.path().join("reports");
     flag(
         &dir,
@@ -1363,7 +1363,7 @@ fn an_oversized_payload_is_read_to_the_end_and_ignored() {
             Ok(n)
         }
     }
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let dir = tmp.path().join("reports");
     let mut payload = codex_event(
         "PermissionRequest",
