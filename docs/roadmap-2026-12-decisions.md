@@ -987,7 +987,11 @@ import), for JSON only.
   (`harness::cli_about`): `helpLabel` or label, "(preview)" for a
   preview harness, joined with commas and "and". A test pins the first
   five entries to the text M1 wrote, byte for byte, so a sixth entry
-  appends to it and the test needs no edit.
+  appends to it and the test needs no edit. The `--provider` flag help of
+  the detection commands (`harness::provider_flag_help`) lists the
+  registry keys the same way; its first five are pinned to the old text,
+  and `list`, `self`, `status`, `wait` and `watch --help` print the same
+  bytes as before.
 - **`corpusDir` may be `null`**: a harness with no real record yet. Then
   the registry entry must be a preview with an empty `verifiedVersion`
   (tested), so `doctor` can only show it unverified. The corpus tests

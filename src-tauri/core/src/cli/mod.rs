@@ -154,9 +154,9 @@ pub struct Cli {
 /// finds sessions.
 #[derive(clap::Args, Debug, Clone, Default)]
 pub struct DetectArgs {
-    /// Read only these providers: claudeCode, codex, cursor, pi, opencode.
-    /// Repeat the flag or separate names with commas. Default: every provider
+    // The help lists every key of the harness registry.
     #[arg(
+        help = crate::harness::provider_flag_help(),
         long = "provider",
         value_name = "PROVIDER",
         value_delimiter = ',',

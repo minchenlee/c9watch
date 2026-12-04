@@ -115,7 +115,8 @@ are for `<p>`, the provider's key (for example `copilot`).
    `shortLabel`, optional `helpLabel`, binaries, version probe,
    `dataRoot`, `recordFiles`, `knownRecordTypes`, `verifiedVersion`,
    `corpusDir`, `monitorHint`). The frontend's provider lists, the badge
-   texts and the `c9watch --help` line are read from it.
+   texts, the `c9watch --help` line and the `--provider` flag help are
+   read from it.
 3. `src-tauri/core/src/session/adapters/<p>.rs`: the adapter. It holds
    the reader (detection), the card, the conversation, History and cost
    if any, and the record rules, and its own tests, including the corpus
@@ -325,8 +326,9 @@ doc with the table, and both can leave a provider out); M9 asks for the
 row.
 
 That simulation was made on M7, when the count was 16. M9's preparation
-removed five files from the list: the `--help` line is built from the
-registry (`harness::cli_about`), and the four frontend files read the
+removed five files from the list: the `--help` line and the
+`--provider` flag help are built from the registry (`harness::cli_about`,
+`harness::provider_flag_help`), and the four frontend files read the
 registry. `scripts/test-provider-registry.mjs` adds a sixth provider to
 a copy of the registry and checks that it reaches `PROVIDERS`, the short
 label, the stale notice and the tree with no edit.

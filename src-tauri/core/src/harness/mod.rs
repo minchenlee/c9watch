@@ -225,6 +225,20 @@ pub fn cli_about() -> String {
     about_line(&registry().providers)
 }
 
+/// The help of the detection commands' `--provider` flag: every
+/// registry key, in order.
+pub fn provider_flag_help() -> String {
+    provider_flag_line(&registry().providers)
+}
+
+fn provider_flag_line(entries: &[HarnessEntry]) -> String {
+    let keys: Vec<&str> = entries.iter().map(|e| e.provider.as_key()).collect();
+    format!(
+        "Read only these providers: {}. Repeat the flag or separate names with commas. Default: every provider",
+        keys.join(", ")
+    )
+}
+
 fn about_line(entries: &[HarnessEntry]) -> String {
     let names: Vec<String> = entries
         .iter()
@@ -851,6 +865,14 @@ mod tests {
         assert_eq!(
             about_line(&registry().providers[..1]),
             "Monitor coding-agent sessions: Claude Code"
+        );
+        assert_eq!(
+            provider_flag_line(&registry().providers[..5]),
+            "Read only these providers: claudeCode, codex, cursor, pi, opencode. Repeat the flag or separate names with commas. Default: every provider"
+        );
+        assert_eq!(
+            provider_flag_help(),
+            provider_flag_line(&registry().providers)
         );
     }
 
