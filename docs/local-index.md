@@ -65,7 +65,11 @@ shows: `date`, `model`, `timestamp` (the earliest usage of the day), `cost`
 `cached_input_tokens`, `output_tokens`, `reasoning_output_tokens`,
 `total_tokens`. Claude Code and Pi have one row per session and day (with
 the day's main model), Codex one per session, day and model. Cursor has no
-cost data.
+cost data. An import replaces the rows of a day with the live rows of that
+day while the day is still in the live data, and keeps the rows of a day
+that is not: a stored day is removed only by retention or by clearing (a
+Codex thread written to two rollout files keeps the days of the file that
+was deleted).
 
 **`meta`**: `retention_days`, `last_prune_ms`, `last_import_ms`.
 
@@ -112,10 +116,21 @@ An import:
 1. Reads the sessions History and Cost show today (Claude Code, Codex,
    Cursor, Pi) with the same loaders, and writes their metadata and cost
    rows. OpenCode has no History or Cost in c9watch and is not indexed.
+   Times read from the records are capped at the current time. A Claude
+   Code session that only the cost cache still knows (its transcript was
+   deleted before an import saw it) is recorded with the path its
+   transcript had, `~/.claude/projects/<encoded project>/<id>.jsonl`.
+   The `custom-title` of a Claude Code transcript is read again only when
+   the transcript's size or modification time changed.
 2. Marks a session gone when its transcript file no longer exists, and
-   present again when it is back. If a harness folder exists but cannot be
-   read, none of its sessions is marked gone.
-3. Removes sessions older than the retention (see below).
+   present again when it is back. A transcript that is a symbolic link
+   counts as gone when the file it points to is gone. If a harness folder
+   exists but cannot be read, none of its sessions is marked gone.
+3. Removes sessions older than the retention (see below), unless the clock
+   looks wrong: when the current time is earlier than the previous import,
+   or more than 30 days after it, the import skips this step (and reports
+   `pruneSkipped: true`). It still records its time, so after a machine
+   was off for months the next import prunes as usual.
 4. Reads the activity summary of each Claude Code and Codex session whose
    transcript changed since it was last read, oldest first. A transcript
    modified in the last 10 minutes is left for a later pass, so a session
@@ -136,7 +151,14 @@ three hold:
 - the session is not in the live data (no History row, no cost record, or
   no readable transcript for `activity`);
 - an import has marked it gone;
-- its transcript file does not exist now.
+- its transcript file does not exist now (a symbolic link whose target is
+  gone counts as not existing, as it does for the import).
+
+Cost has one more rule, per day: a session that still has live cost
+records also gets its stored days whose date none of its live records has
+(for example the days of one deleted rollout of a Codex thread). A date
+that the live data has is taken from the live data only, so no day is
+counted twice.
 
 Such a row carries `sourceGone: true` (the JSON field is left out
 otherwise). In the app, History shows it with a "Transcript removed" badge;
@@ -144,8 +166,10 @@ opening it shows the kept metadata and activity summary instead of a
 conversation.
 
 The index also holds Claude Code sessions that only Cost knew (sessions with
-no line in `~/.claude/history.jsonl`, which History does not list). Once
-their transcript is gone, they appear in History as well.
+no line in `~/.claude/history.jsonl`, which History does not list, and
+sessions that only the cost cache still remembers). Once their transcript
+is gone, they appear in History as well, and their cost stays in Cost when
+the cost cache is rebuilt.
 
 `activity` needs the full session key (`claudeCode:<id>` or `codex:<id>`)
 for a gone session: a short prefix is resolved against the live
@@ -169,7 +193,9 @@ Does not survive:
   transcripts when you search;
 - activity events (the timeline);
 - the first prompt and generated titles;
-- sessions deleted before any import saw them;
+- sessions deleted before any import saw them (except Claude Code sessions
+  the cost cache still remembered at the first import: their metadata and
+  cost are kept, with no activity summary);
 - the activity summary of a session deleted before an import read it: a
   session whose transcript was still changing within 10 minutes of the
   last pass, or was deleted between passes, keeps its History row and cost
@@ -177,7 +203,7 @@ Does not survive:
 - nothing shows from the index until the next import has run after the
   deletion: in between, the session is missing from History.
 
-A session that still has a cost record in the live data takes its cost from
+A day that still has a cost record in the live data takes its cost from
 there, not from the index (the Claude Code cost cache keeps records of
 deleted transcripts until the cache is rebuilt).
 

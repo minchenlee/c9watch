@@ -241,6 +241,7 @@ It prints counts only:
   "costSessionsChanged": 2,
   "markedGone": 0,
   "markedPresent": 0,
+  "pruneSkipped": false,
   "pruned": 0,
   "sessionsChanged": 2,
   "sessionsSeen": 2,
@@ -258,6 +259,7 @@ It prints counts only:
 | `activityPending` | Always `false` here (no time limit) |
 | `markedGone`, `markedPresent` | Sessions whose transcript was found gone, or back |
 | `pruned` | Sessions removed for being older than the retention |
+| `pruneSkipped` | `true` when this run did not prune because the clock is earlier than the previous run, or more than 30 days after it; the next run prunes |
 | `skippedRetention` | Sessions not added because they are already older than the retention |
 
 A second run over unchanged files prints zeros except `sessionsSeen`.
