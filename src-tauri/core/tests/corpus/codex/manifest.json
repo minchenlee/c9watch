@@ -59,6 +59,31 @@
           "redacted-command-17"
         ],
         "commandRecords": 12,
+        "commandSource": "Execution records: the rollout has `event_msg` `item_completed` lines whose item is a `CommandExecution`, so each of those is one command (recordedAs `execution`) and the `tools.exec_command` call sites are not counted. `commandTexts` and `commandRecords` describe the call sites in the scripts; the printed commands have no text because the sanitized records keep only the item `type`.",
+        "commandExecutionRecords": 17,
+        "commandExecutionTimestamps": [
+          "2026-01-01T00:00:06.830Z",
+          "2026-01-01T00:00:06.855Z",
+          "2026-01-01T00:00:12.194Z",
+          "2026-01-01T00:00:17.533Z",
+          "2026-01-01T00:00:23.629Z",
+          "2026-01-01T00:00:23.639Z",
+          "2026-01-01T00:00:23.650Z",
+          "2026-01-01T00:00:23.654Z",
+          "2026-01-01T00:00:27.200Z",
+          "2026-01-01T00:00:36.899Z",
+          "2026-01-01T00:00:43.337Z",
+          "2026-01-01T00:00:53.214Z",
+          "2026-01-01T00:00:57.154Z",
+          "2026-01-01T00:01:12.508Z",
+          "2026-01-01T00:01:21.496Z",
+          "2026-01-01T00:01:41.014Z",
+          "2026-01-01T00:02:47.066Z"
+        ],
+        "commandExecutionItemFields": [
+          "type"
+        ],
+        "fileChangeRecords": 1,
         "fileEdits": [
           {
             "op": "add",

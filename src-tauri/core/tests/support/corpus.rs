@@ -10,8 +10,6 @@
 //! It uses only `std` and `serde_json`, and takes every directory as an
 //! argument, because `CARGO_MANIFEST_DIR` differs between the two crates.
 
-#![allow(dead_code)]
-
 use std::path::{Path, PathBuf};
 
 /// Copies the directory `from` into `to`, byte for byte.
@@ -51,6 +49,35 @@ pub fn sample_session_id(corpus_root: &Path, provider_dir: &str) -> String {
         .filter(|id| !id.is_empty())
         .unwrap_or_else(|| panic!("{}: the first sample needs a `sessionId`", path.display()))
         .to_string()
+}
+
+/// Every directory and file under `root`, with each file's bytes, sorted by
+/// path. Two snapshots are equal when nothing was added, removed or changed
+/// under `root`. A link is recorded as a link, with its target.
+pub fn tree_snapshot(root: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
+    let mut entries = Vec::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        let listing = std::fs::read_dir(&dir)
+            .unwrap_or_else(|e| panic!("{}: cannot list: {e}", dir.display()));
+        for entry in listing {
+            let path = entry.unwrap().path();
+            let relative = path.strip_prefix(root).unwrap().to_path_buf();
+            let kind = std::fs::symlink_metadata(&path).unwrap().file_type();
+            if kind.is_symlink() {
+                let target = std::fs::read_link(&path).unwrap();
+                let bytes = target.to_string_lossy().as_bytes().to_vec();
+                entries.push((relative, Some(bytes)));
+            } else if kind.is_dir() {
+                entries.push((relative, None));
+                pending.push(path);
+            } else {
+                entries.push((relative, Some(std::fs::read(&path).unwrap())));
+            }
+        }
+    }
+    entries.sort();
+    entries
 }
 
 /// Compares `got` with `<golden_dir>/<name>.json` byte for byte. Nothing is

@@ -2,10 +2,9 @@
  * Demo session and conversation data for UI exploration
  */
 
-import type { Session, Conversation, HistoryEntry, CostData, SessionCostRecord, AwayActivity, AwayRequest, WaitingFor, DetectionDiagnostics, SessionActivity, SessionProvider } from '../../types';
+import type { Session, Conversation, HistoryEntry, CostData, SessionCostRecord, AwayActivity, AwayRequest, WaitingFor, DetectionDiagnostics, SessionActivity, SessionProvider, ActivityEvent } from '../../types';
 import { SessionStatus } from '../../types';
 import { isQuestionTool } from '../../status-utils';
-import activitySample from '../samples/activity-timeline.sample.json';
 import type { LocalIndexStatus, RetentionChange, RetentionPreview } from '../../local-index-utils';
 
 function minutesAgo(minutes: number): string {
@@ -510,46 +509,66 @@ export const demoConversations: Record<string, Conversation> = {
 	}
 };
 
-/** Demo sessions that have an activity timeline: the sample session, re-keyed. */
-const DEMO_ACTIVITY_SESSIONS = new Set(['demo-5']);
-const SAMPLE_PROJECT = '/Users/dev/sample-project';
-/** The demo timeline ends this long before now (the session's `modified`). */
-const DEMO_ACTIVITY_END_MS = 15 * 60 * 1000;
-
 /**
- * The committed sample timeline as the given demo session's: same events and
- * totals, with the session identity, the project path and the times replaced.
- * `null` for every other session.
+ * Activity timeline of `demo-5` (cli-tools, the TypeScript configuration
+ * wizard), told in the same order as its conversation: one turn from the
+ * prompt 50 minutes ago to the last answer 15 minutes ago. Made-up demo
+ * data, built here; every other session has none.
  */
 export function getDemoSessionActivity(sessionId: string, provider: SessionProvider = 'claudeCode'): SessionActivity | null {
-	if (!DEMO_ACTIVITY_SESSIONS.has(sessionId) || provider !== 'claudeCode') return null;
+	if (sessionId !== 'demo-5' || provider !== 'claudeCode') return null;
 	const session = demoSessions().find((candidate) => candidate.id === sessionId);
 	if (!session) return null;
-	const sample = activitySample as unknown as SessionActivity;
-	const shift = Date.now() - DEMO_ACTIVITY_END_MS - new Date(sample.summary.endedAt ?? sample.events[0].timestamp).getTime();
-	const time = <T extends string | undefined>(value: T): T =>
-		(value === undefined ? value : new Date(new Date(value).getTime() + shift).toISOString()) as T;
-	const path = (value: string) => value.replace(SAMPLE_PROJECT, session.projectPath);
+	const root = session.projectPath;
+	const at = (minutes: number) => minutesAgo(minutes);
+	const cost = {
+		cost: 0.38,
+		costAvailable: true,
+		model: 'claude-sonnet-4-5',
+		inputTokens: 41_000,
+		cachedInputTokens: 96_000,
+		cacheWriteTokens: 6_400,
+		outputTokens: 9_800,
+		reasoningOutputTokens: 0,
+		// Claude Code: input + output, without cache reads and writes.
+		totalTokens: 50_800
+	};
+	const events: ActivityEvent[] = [
+		{ seq: 0, timestamp: at(50), kind: 'prompt' },
+		{ seq: 1, timestamp: at(49.5), kind: 'subagent', agentType: 'Explore', description: 'Find how commands are registered', endedAt: at(48.75), durationMs: 45_000, status: 'ok' },
+		{ seq: 2, timestamp: at(47), kind: 'command', tool: 'Bash', command: 'npm install prompts', durationMs: 4_200, status: 'ok' },
+		{ seq: 3, timestamp: at(46), kind: 'fileEdit', tool: 'Write', op: 'write', path: `${root}/src/commands/init.ts`, status: 'ok' },
+		{ seq: 4, timestamp: at(45), kind: 'fileEdit', tool: 'Write', op: 'write', path: `${root}/src/wizard/prompts.ts`, status: 'ok' },
+		{ seq: 5, timestamp: at(44), kind: 'fileEdit', tool: 'Write', op: 'write', path: `${root}/src/wizard/validate.ts`, status: 'ok' },
+		{ seq: 6, timestamp: at(43), kind: 'fileEdit', tool: 'Edit', op: 'edit', path: `${root}/src/commands/index.ts`, status: 'ok' },
+		{ seq: 7, timestamp: at(42), kind: 'command', tool: 'Bash', command: 'npx tsc --noEmit', durationMs: 6_100, status: 'error' },
+		{ seq: 8, timestamp: at(41), kind: 'fileEdit', tool: 'Edit', op: 'edit', path: `${root}/src/wizard/prompts.ts`, status: 'ok' },
+		{ seq: 9, timestamp: at(40), kind: 'command', tool: 'Bash', command: 'npx tsc --noEmit', durationMs: 5_800, status: 'ok' },
+		{ seq: 10, timestamp: at(30), kind: 'fileEdit', tool: 'Write', op: 'write', path: `${root}/tests/init.test.ts`, status: 'ok' },
+		{ seq: 11, timestamp: at(20), kind: 'command', tool: 'Bash', command: 'npm test', durationMs: 41_000, status: 'ok' },
+		{ seq: 12, timestamp: at(15), kind: 'turnEnd', durationMs: 35 * 60_000, cost }
+	];
 	return {
-		...sample,
+		schema: 1,
 		sessionKey: `${provider}:${sessionId}`,
 		sessionId,
 		provider,
-		projectPath: session.projectPath,
+		projectPath: root,
 		summary: {
-			...sample.summary,
-			startedAt: time(sample.summary.startedAt),
-			endedAt: time(sample.summary.endedAt),
-			waitingSince: time(sample.summary.waitingSince),
-			filesChanged: sample.summary.filesChanged.map(path)
+			startedAt: at(50),
+			endedAt: at(15),
+			turns: 1,
+			filesChanged: ['src/commands/index.ts', 'src/commands/init.ts', 'src/wizard/prompts.ts', 'src/wizard/validate.ts', 'tests/init.test.ts'].map((path) => `${root}/${path}`),
+			fileEdits: 6,
+			commands: 4,
+			subagents: 1,
+			waits: 0,
+			waitMs: 0,
+			waitingSince: at(15),
+			activeMs: 35 * 60_000,
+			cost
 		},
-		events: sample.events.map((event) => {
-			const shifted = { ...event, timestamp: time(event.timestamp) };
-			if (shifted.kind === 'fileEdit') shifted.path = path(shifted.path);
-			if (shifted.kind === 'wait') shifted.endedAt = time(shifted.endedAt);
-			if (shifted.kind === 'subagent') shifted.endedAt = time(shifted.endedAt);
-			return shifted;
-		})
+		events
 	};
 }
 

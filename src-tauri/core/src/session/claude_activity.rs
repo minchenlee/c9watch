@@ -12,11 +12,14 @@
 //! - **Prompt**: a `user` line that is not `isMeta`, not a compaction
 //!   summary, holds no `tool_result`, and whose text is not system content
 //!   (`parser::is_system_content`: slash commands, task notifications, ...)
-//!   and not the "[Request interrupted by user" marker.
+//!   and not an interrupt line (below). A line flagged
+//!   `isVisibleInTranscriptOnly` is not treated differently: no record in
+//!   the repository shows what that flag marks.
 //! - **File edit**: a `tool_use` named in `away::EDIT_TOOLS`. `Write` is op
 //!   `write`; `Edit`, `MultiEdit` and `NotebookEdit` are op `edit`. A call
 //!   without a path is left out.
-//! - **Command**: a `tool_use` named in `away::COMMAND_TOOLS` (`Bash`).
+//! - **Command**: a `tool_use` named in `away::COMMAND_TOOLS` (`Bash`). Its
+//!   text is `input.command` when that is a string; otherwise it has none.
 //! - **Subagent**: a `tool_use` named in `away::SUBAGENT_TOOLS`. It ends
 //!   like in `away.rs`: at its `tool_result`, unless that result is an
 //!   async launch; then at the `<task-notification>` that names it.
@@ -39,6 +42,28 @@
 //!   message or the end of the file is read becomes a turn end without a
 //!   duration, at the timestamp of the last line of that message.
 //!
+//! When the user stops a turn, Claude Code writes a `user` line whose whole
+//! text is "[Request interrupted by user]", or "[Request interrupted by user
+//! for tool use]" when a tool call was stopped (that call's `tool_result`
+//! has `is_error: true`). No `end_turn` follows. Such a line, when it is not
+//! `isMeta` or a compaction summary, is held back like an `end_turn`, as an
+//! aborted turn end at its own time: a `turn_duration` line that follows
+//! takes its place (and keeps `aborted`), otherwise it becomes a turn end
+//! without a duration. The text is compared with system tags removed
+//! (`strip_system_tags`), as for prompts. It is ignored when a turn end was
+//! already added and no prompt or assistant line came since. A typed prompt
+//! that only starts with the marker is a prompt. Known limit: a prompt the
+//! user types that is exactly a marker text cannot be told from the marker:
+//! during a turn it ends the turn as aborted, and right after a finished
+//! turn it is neither a prompt nor a turn end. The shape was checked against
+//! one Claude Code 2.1.336 transcript (a `user` line with one text block
+//! "[Request interrupted by user]", then the next prompt, no `turn_duration`); the
+//! "for tool use" form is not in any record we have.
+//!
+//! Not handled, for want of a record that shows them: Stop hooks that keep
+//! a turn going or end it (`stop_hook_summary` lines add nothing), and
+//! `isVisibleInTranscriptOnly` lines.
+//!
 //! # Cost
 //!
 //! One assistant message is written as several lines (one per content
@@ -51,10 +76,13 @@
 //! A message belongs to the turn that is open when the next message, or the
 //! turn end, is read. The price is `cost::calculate_cost`, summed in record
 //! order; `cost` is `None` as soon as one counted message has a model
-//! without a price. `model` is the model with the highest cost (the first
-//! one read on a tie).
+//! without a price. `model` follows `activity::primary_model`: the model
+//! with the most `totalTokens` (input + output), the first one read on a
+//! tie. Cache writes are counted in `cacheWriteTokens`.
 
-use super::activity::{ActivityCost, ActivityStatus, FileOp, RawActivity, RawEvent, RawKind};
+use super::activity::{
+    primary_model, ActivityCost, ActivityStatus, FileOp, RawActivity, RawEvent, RawKind,
+};
 use super::away::{COMMAND_TOOLS, EDIT_TOOLS, SUBAGENT_TOOLS};
 use super::cost::{calculate_cost, get_pricing};
 use super::parser::is_system_content;
@@ -69,8 +97,14 @@ use std::path::Path;
 /// which is a status label and never a recorded tool name.
 const QUESTION_TOOL: &str = "AskUserQuestion";
 
-/// What Claude Code writes as a user line when the user stops a turn.
-const INTERRUPT_MARKER: &str = "[Request interrupted by user";
+/// The whole text of the user line Claude Code writes when the user stops
+/// a turn: while the model answers, and while a tool runs. Only the first
+/// is in a record we have (Claude Code 2.1.336); the second is the form
+/// Claude Code writes next to the result of a stopped tool call.
+const INTERRUPT_MARKERS: [&str; 2] = [
+    "[Request interrupted by user]",
+    "[Request interrupted by user for tool use]",
+];
 
 /// The activity of the Claude Code session `session_id`, read from the
 /// transcript under `home/.claude/projects`.
@@ -98,10 +132,39 @@ pub(crate) fn extract(home: &Path, session_id: &str) -> Result<RawActivity, Stri
     Ok(extractor.finish())
 }
 
+/// The ids of the Claude Code sessions under `home/.claude/projects` that
+/// start with `prefix`, sorted and distinct: the names of the
+/// `<project>/<id>.jsonl` files, without `agent-` files. Only directory
+/// listings are read and nothing is written.
+pub(crate) fn session_ids_under(home: &Path, prefix: &str) -> Vec<String> {
+    let projects = home.join(".claude").join("projects");
+    let mut ids = Vec::new();
+    for project in std::fs::read_dir(projects).into_iter().flatten().flatten() {
+        let project = project.path();
+        if !project.is_dir() {
+            continue;
+        }
+        for file in std::fs::read_dir(&project).into_iter().flatten().flatten() {
+            let path = file.path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("jsonl") {
+                continue;
+            }
+            if let Some(id) = path.file_stem().and_then(|stem| stem.to_str()) {
+                if id.starts_with(prefix) && !id.starts_with("agent-") {
+                    ids.push(id.to_string());
+                }
+            }
+        }
+    }
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
 /// [`extract`] over the transcript's lines, one JSON record each, in file
-/// order. The seam for unit tests.
-// Only the unit tests call it: `extract` feeds the same `Extractor` bytes.
-#[cfg_attr(not(test), allow(dead_code))]
+/// order. The seam for unit tests (`extract` feeds the same `Extractor`
+/// bytes).
+#[cfg(test)]
 pub(crate) fn extract_from_lines(lines: impl IntoIterator<Item = impl AsRef<str>>) -> RawActivity {
     let mut extractor = Extractor::default();
     for line in lines {
@@ -127,12 +190,14 @@ struct UsageTotals {
     messages: u64,
     input: u64,
     output: u64,
+    cache_write: u64,
     cache_read: u64,
     cost: f64,
     /// A counted message had a model without a price.
     unpriced: bool,
-    /// Cost per model, in the order the models were first read.
-    models: Vec<(String, f64)>,
+    /// Total tokens (input + output) per model, in the order the models
+    /// were first read.
+    models: Vec<(String, u64)>,
 }
 
 impl UsageTotals {
@@ -148,39 +213,40 @@ impl UsageTotals {
         self.messages += 1;
         self.input += usage.input;
         self.output += usage.output;
+        self.cache_write += usage.cache_creation;
         self.cache_read += usage.cache_read;
         self.cost += cost;
         self.unpriced |= get_pricing(&usage.model, &usage.speed).is_none();
+        let tokens = usage.input + usage.output;
         match self
             .models
             .iter_mut()
             .find(|(model, _)| *model == usage.model)
         {
-            Some((_, total)) => *total += cost,
-            None => self.models.push((usage.model.clone(), cost)),
+            Some((_, total)) => *total += tokens,
+            None => self.models.push((usage.model.clone(), tokens)),
         }
     }
 
     /// `None` when no message was counted. The token fields mean what they
-    /// mean in `cost::SessionCostRecord`: `total_tokens` is input + output,
-    /// and cache writes are priced but have no field.
+    /// mean in `cost::SessionCostRecord` (see `activity::ActivityCost`):
+    /// `total_tokens` is input + output, without cache reads and writes.
     fn to_cost(&self) -> Option<ActivityCost> {
         if self.messages == 0 {
             return None;
-        }
-        let mut primary: Option<&(String, f64)> = None;
-        for entry in &self.models {
-            if primary.is_none_or(|best| entry.1 > best.1) {
-                primary = Some(entry);
-            }
         }
         let cost = (!self.unpriced).then_some(self.cost);
         Some(ActivityCost {
             cost,
             cost_available: cost.is_some(),
-            model: primary.map(|(model, _)| model.clone()),
+            model: primary_model(
+                self.models
+                    .iter()
+                    .map(|(model, tokens)| (model.as_str(), *tokens)),
+            ),
             input_tokens: self.input,
             cached_input_tokens: self.cache_read,
+            cache_write_tokens: self.cache_write,
             output_tokens: self.output,
             reasoning_output_tokens: 0,
             total_tokens: self.input + self.output,
@@ -188,12 +254,15 @@ impl UsageTotals {
     }
 }
 
-/// An assistant message that ended its turn, held back until the next
-/// record shows whether a `turn_duration` line describes the same end.
+/// An assistant message that ended its turn, or the line that says the
+/// user stopped it, held back until the next record shows whether a
+/// `turn_duration` line describes the same end.
 #[derive(Debug)]
 struct HeldTurnEnd {
     message_id: Option<String>,
     timestamp: String,
+    /// The user stopped the turn.
+    aborted: bool,
 }
 
 #[derive(Debug, Default)]
@@ -215,6 +284,8 @@ struct Extractor {
     turn: UsageTotals,
     session: UsageTotals,
     held_turn_end: Option<HeldTurnEnd>,
+    /// A turn end was added and no prompt or assistant line came after it.
+    turn_closed: bool,
 }
 
 fn parse_millis(timestamp: &str) -> Option<i64> {
@@ -281,7 +352,7 @@ impl Extractor {
                 .filter(|cwd| !cwd.is_empty())
                 .map(str::to_string);
         }
-        let Some(timestamp) = str_field(&value, "timestamp") else {
+        let Some(timestamp) = str_field(&value, "timestamp").filter(|time| !time.is_empty()) else {
             // `queue-operation` lines always have a timestamp; the record
             // types without one hold nothing the timeline uses.
             return;
@@ -304,8 +375,8 @@ impl Extractor {
             Some("system") => {
                 if str_field(&value, "subtype") == Some("turn_duration") {
                     let duration_ms = value.get("durationMs").and_then(Value::as_u64);
-                    self.held_turn_end = None;
-                    self.turn_end(timestamp.to_string(), duration_ms);
+                    let aborted = self.held_turn_end.take().is_some_and(|held| held.aborted);
+                    self.turn_end(timestamp.to_string(), duration_ms, aborted);
                 }
             }
             Some("queue-operation") => {
@@ -379,18 +450,23 @@ impl Extractor {
 
     // ── Turn ends ───────────────────────────────────────────────────
 
-    fn turn_end(&mut self, timestamp: String, duration_ms: Option<u64>) {
+    fn turn_end(&mut self, timestamp: String, duration_ms: Option<u64>, aborted: bool) {
         self.close_usage();
         let cost = std::mem::take(&mut self.turn).to_cost();
+        self.turn_closed = true;
         self.events.push(RawEvent::new(
             timestamp,
-            RawKind::TurnEnd { duration_ms, cost },
+            RawKind::TurnEnd {
+                duration_ms,
+                cost,
+                aborted,
+            },
         ));
     }
 
     fn flush_held_turn_end(&mut self) {
         if let Some(held) = self.held_turn_end.take() {
-            self.turn_end(held.timestamp, None);
+            self.turn_end(held.timestamp, None, held.aborted);
         }
     }
 
@@ -401,6 +477,7 @@ impl Extractor {
             return;
         };
         let message_id = str_field(message, "id").filter(|id| !id.is_empty());
+        self.turn_closed = false;
         // A different message after an `end_turn`: that turn ended without
         // a `turn_duration` line, and the agent went on by itself.
         if self
@@ -445,14 +522,15 @@ impl Extractor {
             } else if COMMAND_TOOLS.contains(&name) {
                 RawKind::Command {
                     tool: name.to_string(),
-                    text: input_str("command").unwrap_or_default(),
+                    text: input_str("command"),
                     ended_at: None,
                     duration_ms: None,
                     status: Some(ActivityStatus::Pending),
+                    recorded_as: None,
                 }
             } else if SUBAGENT_TOOLS.contains(&name) {
                 RawKind::Subagent {
-                    agent_type: input_str("subagent_type").filter(|kind| !kind.is_empty()),
+                    agent_type: input_str("subagent_type"),
                     description: input_str("description"),
                     ended_at: None,
                     duration_ms: None,
@@ -473,6 +551,7 @@ impl Extractor {
             self.held_turn_end = Some(HeldTurnEnd {
                 message_id: message_id.map(str::to_string),
                 timestamp: timestamp.to_string(),
+                aborted: false,
             });
         }
     }
@@ -544,17 +623,34 @@ impl Extractor {
 
         let text = message_text(content);
         self.notification(&text, timestamp);
-
-        if has_tool_result || is_true(value, "isMeta") || is_true(value, "isCompactSummary") {
+        if is_true(value, "isMeta") || is_true(value, "isCompactSummary") {
             return;
         }
         let trimmed = text.trim();
+        // System tags removed, as the prompt filter below removes them.
+        if INTERRUPT_MARKERS.contains(&strip_system_tags(trimmed).trim()) {
+            // The user stopped the turn. It takes the place of an `end_turn`
+            // held back: one turn end, at the time of this line. A turn that
+            // already ended, with no prompt and no agent line since, has
+            // nothing left to stop.
+            if !self.turn_closed {
+                self.held_turn_end = Some(HeldTurnEnd {
+                    message_id: None,
+                    timestamp: timestamp.to_string(),
+                    aborted: true,
+                });
+            }
+            return;
+        }
+        if has_tool_result {
+            return;
+        }
         let typed = !trimmed.is_empty()
             && !is_system_content(trimmed)
-            && !trimmed.starts_with(INTERRUPT_MARKER)
             && !strip_system_tags(trimmed).is_empty();
         if typed || (has_image && trimmed.is_empty()) {
             self.flush_held_turn_end();
+            self.turn_closed = false;
             self.events.push(RawEvent::new(timestamp, RawKind::Prompt));
         }
     }
@@ -674,8 +770,10 @@ mod tests {
                     truncated,
                     duration_ms,
                     status,
+                    recorded_as,
                 } => {
                     assert_eq!(tool, "Bash");
+                    assert_eq!(*recorded_as, None);
                     assert!(!truncated);
                     assert!(duration_ms.is_some(), "every command has a result");
                     assert_eq!(*status, Some(ActivityStatus::Ok));
@@ -744,7 +842,12 @@ mod tests {
             .events
             .iter()
             .filter_map(|event| match &event.detail {
-                ActivityDetail::TurnEnd { duration_ms, cost } => {
+                ActivityDetail::TurnEnd {
+                    duration_ms,
+                    cost,
+                    aborted,
+                } => {
+                    assert!(!aborted);
                     Some((event.timestamp.as_str(), *duration_ms, cost.clone()))
                 }
                 _ => None,
@@ -793,6 +896,10 @@ mod tests {
         assert_eq!(
             cost.cached_input_tokens,
             expected_u64(&per_id["cacheReadInputTokens"])
+        );
+        assert_eq!(
+            cost.cache_write_tokens,
+            expected_u64(&per_id["cacheCreationInputTokens"])
         );
         assert_eq!(cost.reasoning_output_tokens, 0);
         assert_eq!(cost.total_tokens, cost.input_tokens + cost.output_tokens);
@@ -1344,6 +1451,7 @@ mod tests {
                 truncated: false,
                 duration_ms: Some(3_000),
                 status: Some(ActivityStatus::Error),
+                recorded_as: None,
             }
         );
         assert!(matches!(
@@ -1376,6 +1484,7 @@ mod tests {
                 truncated: false,
                 duration_ms: None,
                 status: Some(ActivityStatus::Pending),
+                recorded_as: None,
             }
         );
         assert!(matches!(
@@ -1488,7 +1597,7 @@ mod tests {
         assert_eq!(cost.input_tokens, 17);
         assert_eq!(cost.output_tokens, 108);
         assert_eq!(cost.cached_input_tokens, 9);
-        // The priced model has the higher cost.
+        // The model with the most tokens (110 against 15).
         assert_eq!(cost.model.as_deref(), Some("claude-sonnet-4-5"));
 
         let only_unpriced = timeline(&[unpriced]).summary.cost.unwrap();
@@ -1548,7 +1657,6 @@ mod tests {
                 6,
                 "<task-notification><task-id>x</task-id></task-notification>",
             ),
-            synthetic_prompt(7, "[Request interrupted by user]"),
             synthetic_prompt(8, "  "),
             synthetic_prompt(9, "<system-reminder>only a tag</system-reminder>"),
             synthetic_result(10, "nothing", None, json!({})),
@@ -1556,6 +1664,10 @@ mod tests {
         let activity = timeline(&not_prompts);
         assert_eq!(activity.summary.turns, 0);
         assert!(activity.events.is_empty(), "{:?}", activity.events);
+        // The interrupt line is a turn end, not a prompt.
+        let activity = timeline(&[synthetic_prompt(7, "[Request interrupted by user]")]);
+        assert_eq!(kinds(&activity), ["turnEnd"]);
+        assert_eq!(activity.summary.turns, 0);
 
         let prompts = [
             synthetic_prompt(1, "plain text"),
@@ -1644,25 +1756,281 @@ mod tests {
         // The extractor passes the text on as recorded.
         assert!(matches!(
             &raw.events[0].kind,
-            RawKind::Command { text, .. } if text == tagged
+            RawKind::Command { text: Some(text), .. } if text == tagged
         ));
         let activity = assemble(SessionProvider::ClaudeCode, "synthetic", raw);
-        let commands: Vec<(String, bool)> = activity
+        let commands: Vec<(Option<String>, bool)> = activity
             .events
             .iter()
             .map(|event| match &event.detail {
                 ActivityDetail::Command {
                     command, truncated, ..
-                } => (command.clone().unwrap(), *truncated),
+                } => (command.clone(), *truncated),
                 other => panic!("not a command: {other:?}"),
             })
             .collect();
         assert_eq!(
             commands[0],
-            ("echo one echo two echo three".to_string(), false)
+            (Some("echo one echo two echo three".to_string()), false)
         );
-        assert_eq!(commands[1], ("x".repeat(200), true));
-        assert_eq!(commands[2], (String::new(), false));
+        assert_eq!(commands[1], (Some("x".repeat(200)), true));
+        // A call without a command: no text, not an empty one.
+        assert_eq!(commands[2], (None, false));
+        assert!(!serde_json::to_string(&activity)
+            .unwrap()
+            .contains("\"command\":\"\""));
+    }
+
+    fn synthetic_interrupt(seconds: u32, text: &str) -> String {
+        synthetic_line(
+            seconds,
+            "user",
+            json!({ "message": { "role": "user", "content": [{ "type": "text", "text": text }] } }),
+        )
+    }
+
+    fn turn_end_details(activity: &SessionActivity) -> Vec<(String, Option<u64>, bool)> {
+        activity
+            .events
+            .iter()
+            .filter_map(|event| match &event.detail {
+                ActivityDetail::TurnEnd {
+                    duration_ms,
+                    aborted,
+                    ..
+                } => Some((event.timestamp.clone(), *duration_ms, *aborted)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The user stops a running command: an error result, the interrupt
+    /// line, and a new prompt ten minutes later.
+    #[test]
+    fn synthetic_interrupted_tool_use_is_an_aborted_turn_end_and_a_wait() {
+        let activity = timeline(&[
+            synthetic_prompt(1, "first"),
+            synthetic_bash(2, "m1", "t1", "sleep 999"),
+            synthetic_result(30, "t1", Some(true), json!({})),
+            synthetic_interrupt(30, "[Request interrupted by user for tool use]"),
+            synthetic_prompt(630, "second"),
+        ]);
+        assert_eq!(
+            kinds(&activity),
+            ["prompt", "command", "turnEnd", "wait", "prompt"]
+        );
+        assert_eq!(turn_end_details(&activity), [(at(30), None, true)]);
+        assert_eq!(activity.summary.waits, 1);
+        assert_eq!(activity.summary.wait_ms, 600_000);
+        assert_eq!(activity.summary.turns, 2);
+        let printed = serde_json::to_value(&activity).unwrap();
+        assert_eq!(printed["events"][2]["aborted"], true);
+        // Not a prompt, and the command failed.
+        assert!(matches!(
+            activity.events[1].detail,
+            ActivityDetail::Command {
+                status: Some(ActivityStatus::Error),
+                ..
+            }
+        ));
+    }
+
+    /// The shape seen in a Claude Code 2.1.336 transcript: the turn is
+    /// stopped while the model thinks, no tool call is open.
+    #[test]
+    fn synthetic_interrupt_without_a_tool_call_ends_the_turn() {
+        let activity = timeline(&[
+            synthetic_prompt(1, "first"),
+            synthetic_assistant(5, "m1", thinking(), "tool_use", None),
+            synthetic_interrupt(15, "[Request interrupted by user]"),
+        ]);
+        assert_eq!(kinds(&activity), ["prompt", "turnEnd"]);
+        assert_eq!(turn_end_details(&activity), [(at(15), None, true)]);
+        assert_eq!(activity.summary.waiting_since, Some(at(15)));
+        // A string content is read the same way.
+        let activity = timeline(&[
+            synthetic_prompt(1, "first"),
+            synthetic_prompt(15, "[Request interrupted by user]"),
+        ]);
+        assert_eq!(turn_end_details(&activity), [(at(15), None, true)]);
+    }
+
+    /// A `turn_duration` for the stopped turn: one turn end, with the
+    /// recorded duration, still marked as aborted.
+    #[test]
+    fn synthetic_interrupt_followed_by_turn_duration_is_one_turn_end() {
+        let activity = timeline(&[
+            synthetic_prompt(1, "first"),
+            synthetic_bash(2, "m1", "t1", "sleep 999"),
+            synthetic_result(30, "t1", Some(true), json!({})),
+            synthetic_interrupt(30, "[Request interrupted by user for tool use]"),
+            synthetic_turn_duration(31, 29_500),
+            synthetic_prompt(90, "second"),
+            synthetic_text(95, "m2", "end_turn"),
+            synthetic_turn_duration(96, 6_000),
+        ]);
+        assert_eq!(
+            turn_end_details(&activity),
+            [(at(31), Some(29_500), true), (at(96), Some(6_000), false)]
+        );
+        assert_eq!(activity.summary.active_ms, 35_500);
+        assert_eq!(activity.summary.waits, 1);
+        // An `end_turn` held back before the interrupt line is the same
+        // turn end, not a second one.
+        let activity = timeline(&[
+            synthetic_prompt(1, "first"),
+            synthetic_text(10, "m1", "end_turn"),
+            synthetic_interrupt(12, "[Request interrupted by user]"),
+        ]);
+        assert_eq!(turn_end_details(&activity), [(at(12), None, true)]);
+    }
+
+    /// The re-review's reproductions of interrupt lines that are not one.
+    #[test]
+    fn synthetic_lines_that_only_look_like_an_interrupt_end_no_turn() {
+        let first_turn = || {
+            vec![
+                synthetic_prompt(1, "first"),
+                synthetic_text(5, "m1", "end_turn"),
+                synthetic_turn_duration(6, 5_000),
+            ]
+        };
+        // A typed prompt that starts with the marker is a prompt. Before: no
+        // prompt, and an aborted turn end at 60.
+        let mut lines = first_turn();
+        lines.extend([
+            synthetic_prompt(60, "[Request interrupted by user] please continue"),
+            synthetic_text(65, "m2", "end_turn"),
+            synthetic_turn_duration(66, 5_000),
+        ]);
+        let activity = timeline(&lines);
+        assert_eq!(
+            kinds(&activity),
+            ["prompt", "turnEnd", "wait", "prompt", "turnEnd"]
+        );
+        assert_eq!(
+            turn_end_details(&activity),
+            [(at(6), Some(5_000), false), (at(66), Some(5_000), false)]
+        );
+        // `isMeta` and compaction summary lines are never an interrupt.
+        // Before: an aborted turn end at 20.
+        for flag in ["isMeta", "isCompactSummary"] {
+            let mut lines = first_turn();
+            lines.push(synthetic_line(
+                20,
+                "user",
+                json!({ flag: true, "message": {"role": "user",
+                    "content": "[Request interrupted by user]"}}),
+            ));
+            let activity = timeline(&lines);
+            assert_eq!(
+                turn_end_details(&activity),
+                [(at(6), Some(5_000), false)],
+                "{flag}"
+            );
+        }
+        // A marker after a turn end with nothing since: the turn had already
+        // ended. Before: a second, aborted turn end.
+        let activity = timeline(&[
+            synthetic_prompt(1, "first"),
+            synthetic_turn_duration(29, 28_000),
+            synthetic_prompt(30, "[Request interrupted by user]"),
+            synthetic_prompt(90, "next"),
+        ]);
+        assert_eq!(kinds(&activity), ["prompt", "turnEnd", "wait", "prompt"]);
+        assert_eq!(turn_end_details(&activity), [(at(29), Some(28_000), false)]);
+        assert_eq!(activity.summary.turns, 2);
+        // The marker inside a tool result is not the user line.
+        let activity = timeline(&[
+            synthetic_prompt(1, "first"),
+            synthetic_bash(5, "m1", "t1", "cat log"),
+            synthetic_line(
+                6,
+                "user",
+                json!({"message": {"role": "user", "content": [{"type": "tool_result",
+                    "tool_use_id": "t1",
+                    "content": [{"type": "text", "text": "[Request interrupted by user]"}]}]}}),
+            ),
+            synthetic_text(9, "m2", "end_turn"),
+            synthetic_turn_duration(10, 9_000),
+        ]);
+        assert_eq!(turn_end_details(&activity), [(at(10), Some(9_000), false)]);
+    }
+
+    /// The marker with a system tag beside it, in a second text block or the
+    /// same text, is still the interrupt: system tags are left out, as for a
+    /// prompt. Before: a prompt and no turn end.
+    #[test]
+    fn synthetic_interrupt_with_a_system_tag_beside_it_ends_the_turn() {
+        let contents = [
+            json!([{"type": "text", "text": "[Request interrupted by user]"},
+                {"type": "text", "text": "<system-reminder>x</system-reminder>"}]),
+            json!("[Request interrupted by user]\n<system-reminder>x</system-reminder>\n"),
+        ];
+        for content in contents {
+            let activity = timeline(&[
+                synthetic_prompt(1, "first"),
+                synthetic_assistant(5, "m1", thinking(), "tool_use", None),
+                synthetic_line(
+                    15,
+                    "user",
+                    json!({"message": {"role": "user", "content": content.clone()}}),
+                ),
+            ]);
+            assert_eq!(kinds(&activity), ["prompt", "turnEnd"], "{content}");
+            assert_eq!(turn_end_details(&activity), [(at(15), None, true)]);
+            assert_eq!(activity.summary.turns, 1);
+        }
+    }
+
+    #[test]
+    fn synthetic_cache_writes_are_counted_and_the_model_with_most_tokens_is_named() {
+        let haiku = |seconds: u32, id: &str, usage: Value| {
+            synthetic_line(
+                seconds,
+                "assistant",
+                json!({ "message": { "id": id, "model": "claude-haiku-4-5", "content": [],
+                    "usage": usage } }),
+            )
+        };
+        let activity = timeline(&[
+            // Sonnet: fewer tokens, higher cost.
+            synthetic_assistant(2, "m1", text(), "tool_use", Some(usage(10, 400, 5_000, 0))),
+            haiku(3, "m2", usage(900, 100, 1_000, 2_000)),
+        ]);
+        let cost = activity.summary.cost.unwrap();
+        assert_eq!(cost.cache_write_tokens, 6_000);
+        assert_eq!(cost.cached_input_tokens, 2_000);
+        assert_eq!((cost.input_tokens, cost.output_tokens), (910, 500));
+        assert_eq!(cost.total_tokens, 1_410);
+        assert_eq!(cost.model.as_deref(), Some("claude-haiku-4-5"));
+        let expected = calculate_cost("claude-sonnet-4-5", "standard", 10, 400, 5_000, 0)
+            + calculate_cost("claude-haiku-4-5", "standard", 900, 100, 1_000, 2_000);
+        assert_eq!(cost.cost, Some(expected));
+    }
+
+    #[test]
+    fn synthetic_long_agent_type_is_cut() {
+        let input = json!({ "subagent_type": "x".repeat(300), "description": "d" });
+        let activity = timeline(&[synthetic_tool_use(1, "m1", "a1", "Agent", input)]);
+        match &activity.events[0].detail {
+            ActivityDetail::Subagent { agent_type, .. } => {
+                assert_eq!(agent_type.as_deref(), Some("x".repeat(200).as_str()));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn synthetic_empty_timestamp_is_no_timestamp() {
+        let mut line: Value = serde_json::from_str(&synthetic_bash(1, "m1", "t1", "ls")).unwrap();
+        line["timestamp"] = json!("");
+        let activity = timeline(&[line.to_string(), synthetic_bash(2, "m2", "t2", "pwd")]);
+        assert_eq!(kinds(&activity), ["command"]);
+        assert!(activity
+            .events
+            .iter()
+            .all(|event| !event.timestamp.is_empty()));
     }
 
     #[test]

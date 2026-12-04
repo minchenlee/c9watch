@@ -1600,7 +1600,7 @@ fn resolve_thread_rollout_paths_with_cache(
     paths
 }
 
-fn thread_id_from_rollout_filename(path: &Path) -> Option<String> {
+pub(crate) fn thread_id_from_rollout_filename(path: &Path) -> Option<String> {
     let stem = path.file_stem()?.to_str()?;
     if stem.len() < 36 {
         return None;

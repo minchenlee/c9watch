@@ -15,20 +15,75 @@
 //!   with a `UserMessage` item. A turn that has both for one prompt gives
 //!   one event. A turn with neither falls back to the `response_item` user
 //!   messages that `codex.rs` accepts as a session title.
-//! - **Command**: `function_call` `exec_command` / `shell` /
-//!   `shell_command` / `container.exec`, and every `tools.exec_command(...)`
-//!   call site of a code-mode `exec` script, in script order.
+//! - **Command**: an execution record (`event_msg` `item_completed` whose
+//!   item is a `CommandExecution`), one event per record; see "Execution
+//!   records" below. Besides those:
+//!   - a `function_call` `exec_command` / `shell` / `shell_command` /
+//!     `container.exec`, unless an execution record that is an event has
+//!     its call id (then the record is the event). A call without one
+//!     (still running, killed, in a rollout without records, or whose
+//!     record is left out: `user_shell`, `unified_exec_interaction`, no
+//!     timestamp) is an event of its own.
+//!   - every `tools.exec_command(...)` call site of a code-mode `exec`
+//!     script, in script order, only in a rollout file without execution
+//!     records.
+//!
 //!   `write_stdin` is not a command.
-//! - **File edit**: `apply_patch` (a tool call of its own, or
-//!   `tools.apply_patch("...")` in a script), one event per file header of
-//!   the patch.
+//! - **File edit**: `apply_patch` (a tool call of its own, the argument
+//!   vector `["apply_patch", "<patch>"]`, a shell heredoc
+//!   `apply_patch <<'EOF' ... EOF` given to a shell tool or to
+//!   `exec_command`, or `tools.apply_patch("...")` in a script), one event
+//!   per file header of the patch. A command that looks like an
+//!   `apply_patch` call but is not one of these forms is a command without
+//!   text: patch content is never printed as a command.
 //! - **Question**: `request_user_input`, closed by the output of its call.
-//! - **Turn end**: `task_complete` / `turn_aborted`, with the recorded
-//!   `duration_ms`, or else the time since the turn's `task_started`. A
-//!   turn that was rolled back later (`thread_rolled_back`) stays in the
-//!   timeline: its commands did run.
+//! - **Turn end**: `task_complete` / `turn_aborted` (marked `aborted`),
+//!   with the recorded `duration_ms`, or else the time since the turn's
+//!   `task_started`. A turn that was rolled back later
+//!   (`thread_rolled_back`) stays in the timeline: its commands did run.
 //! - **Subagent**: other threads whose first line (`session_meta`) names
-//!   this thread as `source.subagent.thread_spawn.parent_thread_id`.
+//!   this thread as `source.subagent.thread_spawn.parent_thread_id`. Only
+//!   files named for a day from the day before the thread's first record to
+//!   the day after its last are read.
+//!
+//! Every file is opened with `cache::open_regular`: a FIFO or a link is not
+//! read.
+//!
+//! # Execution records
+//!
+//! Codex writes `item_completed` with a `CommandExecution` item when a
+//! command it started has finished (`core/src/tools/events.rs`
+//! `emit_exec_end` in Codex 0.171), one per process, whichever tool started
+//! it. Rollouts in the paginated history mode keep these records; legacy
+//! rollouts do not (`rollout/src/policy.rs`). The item has `id`, `command`
+//! (an argument vector), `source`, `status` (`completed` / `failed` /
+//! `declined`), `exit_code`, `duration` (a serde `std::time::Duration`:
+//! `{"secs", "nanos"}`) and the command's output, which is never read.
+//! Fields that are missing are left out of the event: the corpus record
+//! keeps only the item's `type`.
+//!
+//! The `id` is the id of the tool call that ran the command
+//! (`ToolEventCtx::call_id`). For a `function_call` that is its `call_id`,
+//! so the two are paired by it. A `tools.exec_command` call in a script is
+//! dispatched with a new id, `exec-<uuid>` (`core/src/tools/code_mode/
+//! delegate.rs`), which no record of the script holds: a call site cannot
+//! be paired with its record. So in a file with records the script call
+//! sites are not counted, and a script command that is still running (no
+//! record yet) is not shown. A record without an `id` pairs with nothing.
+//!
+//! An `apply_patch` heredoc given to `exec_command` is applied by Codex
+//! without starting a process (`intercept_apply_patch`), so it has a
+//! `FileChange` item and no execution record; here it is file edits. An
+//! execution record whose command looks like `apply_patch` (a process did
+//! run) is a command without text.
+//!
+//! Such a command event has `recordedAs: "execution"`, the tool name
+//! `CommandExecution`, and the time of the record, which is when the command
+//! ended. A `user_shell` command (typed by the user) and a
+//! `unified_exec_interaction` record (input sent to a running command) are
+//! not commands of the agent and are left out. A `FileChange` item is not
+//! read: its paths are absolute while patch paths are relative, and the
+//! corpus record keeps none of its fields; edits come from the patches.
 //!
 //! # Scripts
 //!
@@ -37,7 +92,10 @@
 //! string or a comment is never a call. A command's text is reported only
 //! when `cmd` is one plain string literal; otherwise the event has no text.
 //! One script has one output record, so its commands have no result, no
-//! duration and no status.
+//! duration and no status. Script commands are used only for a rollout
+//! without execution records, and are marked `recordedAs:
+//! "scriptCallSite"`: a call site is not a run. Where a `/` can be read two
+//! ways, see [`exec_script_calls`].
 //!
 //! # Several rollout files
 //!
@@ -47,13 +105,15 @@
 //! totals are cumulative per file; they are turned into differences per
 //! file, as `codex_archive` does.
 
-use super::activity::{ActivityCost, ActivityStatus, FileOp, RawActivity, RawEvent, RawKind};
+use super::activity::{
+    primary_model, ActivityCost, ActivityStatus, CommandRecord, FileOp, RawActivity, RawEvent,
+    RawKind,
+};
 use super::codex_archive::CodexTokenUsage;
 use super::source::{SessionIdentity, SessionProvider};
 use serde_json::Value;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
-use std::fs::File;
 use std::hash::{Hash, Hasher};
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -81,10 +141,12 @@ pub(crate) fn extract_under(sessions_root: &Path, thread_id: &str) -> Result<Raw
     // One walk of the tree: names and metadata only, nothing is written.
     let mut all = super::codex::collect_rollout_paths(sessions_root);
     all.sort();
-    let suffix = format!("-{thread_id}.jsonl");
-    let (own, others): (Vec<PathBuf>, Vec<PathBuf>) = all
-        .into_iter()
-        .partition(|path| file_name(path).is_some_and(|name| name.ends_with(&suffix)));
+    // Thread ids are UUIDs; `codex::thread_id_from_rollout_filename` gives
+    // them in lower case, whatever the case of the file name.
+    let suffix = format!("-{}.jsonl", thread_id.to_ascii_lowercase());
+    let (own, others): (Vec<PathBuf>, Vec<PathBuf>) = all.into_iter().partition(|path| {
+        file_name(path).is_some_and(|name| name.to_ascii_lowercase().ends_with(&suffix))
+    });
     if own.is_empty() {
         return Err(not_found());
     }
@@ -98,17 +160,37 @@ pub(crate) fn extract_under(sessions_root: &Path, thread_id: &str) -> Result<Raw
     for path in &own {
         match extractor.read_rollout(path) {
             Ok(()) => read_any = true,
-            Err(error) => last_error = Some(error.to_string()),
+            Err(error) => last_error = Some(format!("Failed to open {}: {error}", path.display())),
         }
     }
     if !read_any {
         return Err(last_error.unwrap_or_else(not_found));
     }
 
+    let days = thread_days(&own, extractor.first_millis(), extractor.last_millis());
     let mut raw = extractor.finish();
     raw.events
-        .extend(child_thread_events(&others, thread_id, earliest_day(&own)));
+        .extend(child_thread_events(&others, thread_id, days));
     Ok(raw)
+}
+
+/// The ids of the Codex threads under `home/.codex/sessions` that start with
+/// `prefix`, sorted and distinct, from the rollout file names. Only
+/// directory listings are read and nothing is written: no archive cache.
+///
+/// Ids are in lower case, and `prefix` matches in any case, as
+/// [`extract_under`] matches the file names.
+pub(crate) fn thread_ids_under(home: &Path, prefix: &str) -> Vec<String> {
+    let root = super::codex_archive::default_sessions_root(home);
+    let prefix = prefix.to_ascii_lowercase();
+    let mut ids: Vec<String> = super::codex::collect_rollout_paths(&root)
+        .iter()
+        .filter_map(|path| super::codex::thread_id_from_rollout_filename(path))
+        .filter(|id| id.starts_with(&prefix))
+        .collect();
+    ids.sort();
+    ids.dedup();
+    ids
 }
 
 fn file_name(path: &Path) -> Option<&str> {
@@ -132,8 +214,6 @@ enum OpenCall {
 #[derive(Default)]
 struct Usage {
     per_model: Vec<(String, CodexTokenUsage)>,
-    /// Model of the last usage that was added.
-    last_model: String,
 }
 
 impl Usage {
@@ -145,7 +225,6 @@ impl Usage {
             Some((_, total)) => total.add_assign(usage),
             None => self.per_model.push((model.to_string(), usage)),
         }
-        self.last_model = model.to_string();
     }
 
     /// `None` without usage. The price is set only when every model that
@@ -172,9 +251,14 @@ impl Usage {
         Some(ActivityCost {
             cost: usd,
             cost_available: usd.is_some(),
-            model: Some(self.last_model.clone()).filter(|model| !model.is_empty()),
+            model: primary_model(
+                self.per_model
+                    .iter()
+                    .map(|(model, usage)| (model.as_str(), usage.total_tokens)),
+            ),
             input_tokens: total.input_tokens,
             cached_input_tokens: total.cached_input_tokens,
+            cache_write_tokens: 0,
             output_tokens: total.output_tokens,
             reasoning_output_tokens: total.reasoning_output_tokens,
             total_tokens: total.total_tokens,
@@ -208,7 +292,18 @@ struct Extractor {
     model: String,
     turn: Turn,
     seen_calls: HashSet<String>,
+    /// Ids of the execution records that are events. A tool call with one
+    /// of these ids is that event.
+    seen_executions: HashSet<String>,
     open_calls: HashMap<String, OpenCall>,
+    /// Command events of the file being read that come from script call
+    /// sites. Taken back at the end of the file if it has execution records.
+    file_script_commands: Vec<usize>,
+    /// Command events from tool calls of their own, with the call id. Taken
+    /// back at the end if an execution record has the same id.
+    call_commands: Vec<(usize, String)>,
+    /// The file being read has execution records.
+    file_has_executions: bool,
     /// The thread has several files: remember lines to drop repeated ones.
     dedupe_lines: bool,
     earlier_lines: HashSet<u64>,
@@ -222,8 +317,10 @@ struct Extractor {
 
 impl Extractor {
     fn read_rollout(&mut self, path: &Path) -> io::Result<()> {
-        let mut reader = BufReader::new(File::open(path)?);
+        let mut reader = BufReader::new(super::cache::open_regular(path)?);
         self.stream_total = CodexTokenUsage::default();
+        self.file_script_commands.clear();
+        self.file_has_executions = false;
         let mut line = Vec::new();
         loop {
             line.clear();
@@ -249,7 +346,23 @@ impl Extractor {
             }
         }
         self.earlier_lines.extend(self.current_lines.drain());
+        // This file records what ran. A script call site cannot be paired
+        // with its record (see "Execution records"): the records stand for
+        // the scripts' commands.
+        if self.file_has_executions {
+            for index in std::mem::take(&mut self.file_script_commands) {
+                self.events[index] = None;
+            }
+        }
         Ok(())
+    }
+
+    fn first_millis(&self) -> Option<i64> {
+        self.first.as_ref().map(|(millis, _)| *millis)
+    }
+
+    fn last_millis(&self) -> Option<i64> {
+        self.last.as_ref().map(|(millis, _)| *millis)
     }
 
     /// `repeated`: an earlier file of the thread held the same line. Its
@@ -281,6 +394,17 @@ impl Extractor {
             Some("event_msg") if payload_type == Some("token_count") => {
                 self.token_count(timestamp, payload);
             }
+            Some("event_msg")
+                if payload_type == Some("item_completed")
+                    && payload.pointer("/item/type").and_then(Value::as_str)
+                        == Some("CommandExecution") =>
+            {
+                // Even a repeated line says that this file has them.
+                self.file_has_executions = true;
+                if !repeated && !timestamp.is_empty() {
+                    self.execution(timestamp, &payload["item"]);
+                }
+            }
             // An event needs the time it happened at.
             _ if repeated || timestamp.is_empty() => {}
             Some("event_msg") => match payload_type {
@@ -302,9 +426,10 @@ impl Extractor {
                     self.turn.completed_user_items += 1;
                     self.prompt_record(timestamp, self.turn.completed_user_items);
                 }
-                Some("task_complete" | "turn_complete" | "turn_aborted") => {
-                    self.end_turn(timestamp, payload);
+                Some("task_complete" | "turn_complete") => {
+                    self.end_turn(timestamp, payload, false);
                 }
+                Some("turn_aborted") => self.end_turn(timestamp, payload, true),
                 _ => {}
             },
             Some("response_item") => match payload_type {
@@ -369,7 +494,7 @@ impl Extractor {
         }
     }
 
-    fn end_turn(&mut self, timestamp: &str, payload: &Value) {
+    fn end_turn(&mut self, timestamp: &str, payload: &Value, aborted: bool) {
         self.flush_fallback_prompts();
         // Without a recorded duration: from the turn's start record to this
         // one.
@@ -380,9 +505,72 @@ impl Extractor {
         let cost = std::mem::take(&mut self.turn_usage).cost();
         self.push(RawEvent::new(
             timestamp,
-            RawKind::TurnEnd { duration_ms, cost },
+            RawKind::TurnEnd {
+                duration_ms,
+                cost,
+                aborted,
+            },
         ));
         self.turn = Turn::default();
+    }
+
+    /// One `CommandExecution` item: a command that ran. See "Execution
+    /// records" in the module documentation.
+    fn execution(&mut self, timestamp: &str, item: &Value) {
+        if matches!(
+            item.get("source").and_then(Value::as_str),
+            Some("user_shell" | "unified_exec_interaction")
+        ) {
+            return;
+        }
+        let id = non_empty_str(item.get("id"));
+        if let Some(id) = id {
+            if !self.seen_executions.insert(id.to_string()) {
+                return;
+            }
+        }
+        let text = match item.get("command") {
+            Some(Value::Array(items)) => items
+                .iter()
+                .map(Value::as_str)
+                .collect::<Option<Vec<&str>>>()
+                .map(|argv| argv_text(&argv)),
+            Some(Value::String(text)) => Some(text.clone()),
+            _ => None,
+        }
+        .filter(|text| !looks_like_apply_patch(text));
+        let status = match item.get("status").and_then(Value::as_str) {
+            Some("completed") => Some(ActivityStatus::Ok),
+            Some("failed" | "declined") => Some(ActivityStatus::Error),
+            Some(_) => None,
+            None => item.get("exit_code").and_then(Value::as_i64).map(|code| {
+                if code == 0 {
+                    ActivityStatus::Ok
+                } else {
+                    ActivityStatus::Error
+                }
+            }),
+        };
+        let duration_ms = item.get("duration").and_then(|duration| {
+            let secs = duration.get("secs")?.as_u64()?;
+            let nanos = duration.get("nanos")?.as_u64()?;
+            secs.checked_mul(1000)?.checked_add(nanos / 1_000_000)
+        });
+        let event = RawEvent::new(
+            timestamp,
+            RawKind::Command {
+                tool: "CommandExecution".to_string(),
+                text,
+                ended_at: None,
+                duration_ms,
+                status,
+                recorded_as: Some(CommandRecord::Execution),
+            },
+        );
+        self.push(match id {
+            Some(id) => event.with_call_id(id),
+            None => event,
+        });
     }
 
     /// Token totals are cumulative per file. The difference to the file's
@@ -452,9 +640,21 @@ impl Extractor {
                 let mut question = None;
                 for call in calls {
                     match call {
-                        ScriptCall::Command(text) => {
-                            self.push(event(command("exec_command", text.unwrap_or_default())));
-                        }
+                        ScriptCall::Command(text) => match ShellText::of(text) {
+                            ShellText::Patch(patch) => {
+                                for edit in patch_files(&patch) {
+                                    self.push(event(edit));
+                                }
+                            }
+                            ShellText::Command(text) => {
+                                let mut kind = command("exec_command", text);
+                                if let RawKind::Command { recorded_as, .. } = &mut kind {
+                                    *recorded_as = Some(CommandRecord::ScriptCallSite);
+                                }
+                                let index = self.push(event(kind));
+                                self.file_script_commands.push(index);
+                            }
+                        },
                         ScriptCall::Patch(patch) => {
                             // A patch that is not a literal names no file.
                             for edit in patch_files(patch.as_deref().unwrap_or_default()) {
@@ -490,22 +690,32 @@ impl Extractor {
                     .get("command")
                     .and_then(Value::as_array)
                     .and_then(|items| items.iter().map(Value::as_str).collect());
-                match argv.as_deref() {
+                let text = match argv.as_deref() {
                     // The old way to patch: `["apply_patch", "<patch>"]`.
-                    Some(["apply_patch", patch]) => {
-                        let indices = patch_files(patch)
+                    Some(["apply_patch" | "applypatch", patch]) => {
+                        ShellText::Patch((*patch).to_string())
+                    }
+                    _ => ShellText::of(
+                        non_empty_str(arguments.get("cmd"))
+                            .or_else(|| non_empty_str(arguments.get("command")))
+                            .map(str::to_string)
+                            .or_else(|| argv.as_deref().map(argv_text)),
+                    ),
+                };
+                match text {
+                    ShellText::Patch(patch) => {
+                        let indices = patch_files(&patch)
                             .into_iter()
                             .map(|edit| self.push(event(edit)))
                             .collect();
                         Some(OpenCall::Patch(indices))
                     }
-                    _ => {
-                        let text = non_empty_str(arguments.get("cmd"))
-                            .or_else(|| non_empty_str(arguments.get("command")))
-                            .map(str::to_string)
-                            .or_else(|| argv.as_deref().map(argv_text))
-                            .unwrap_or_default();
-                        Some(OpenCall::Command(self.push(event(command(name, text)))))
+                    ShellText::Command(text) => {
+                        let index = self.push(event(command(name, text)));
+                        if let Some(id) = &call_id {
+                            self.call_commands.push((index, id.clone()));
+                        }
+                        Some(OpenCall::Command(index))
                     }
                 }
             }
@@ -567,6 +777,14 @@ impl Extractor {
 
     fn finish(mut self) -> RawActivity {
         self.flush_fallback_prompts();
+        // A tool call whose command has an execution record that is an
+        // event is that event. One without (still running, killed, from a
+        // rollout without records, or whose record is left out) stays.
+        for (index, id) in std::mem::take(&mut self.call_commands) {
+            if self.seen_executions.contains(&id) {
+                self.events[index] = None;
+            }
+        }
         RawActivity {
             project_path: self.session_cwd.or(self.turn_cwd),
             started_at: self.first.map(|(_, timestamp)| timestamp),
@@ -589,14 +807,100 @@ fn millis_between(start: &str, end: &str) -> Option<u64> {
     u64::try_from((end - start).num_milliseconds()).ok()
 }
 
-fn command(tool: &str, text: String) -> RawKind {
+fn command(tool: &str, text: Option<String>) -> RawKind {
     RawKind::Command {
         tool: tool.to_string(),
         text,
         ended_at: None,
         duration_ms: None,
         status: None,
+        recorded_as: None,
     }
+}
+
+/// What the text of a shell command is, for the timeline.
+#[derive(Debug, PartialEq)]
+enum ShellText {
+    /// An `apply_patch` heredoc: the patch, for [`patch_files`].
+    Patch(String),
+    /// A command. `None` when the text is not known, or when it looks like
+    /// an `apply_patch` call that is not a plain heredoc: patch content is
+    /// never a command text.
+    Command(Option<String>),
+}
+
+impl ShellText {
+    fn of(text: Option<String>) -> Self {
+        match text {
+            Some(text) => match heredoc_patch(&text) {
+                Some(patch) => ShellText::Patch(patch.to_string()),
+                None if looks_like_apply_patch(&text) => ShellText::Command(None),
+                None => ShellText::Command(Some(text)),
+            },
+            None => ShellText::Command(None),
+        }
+    }
+}
+
+/// Whether a command text may hold an `apply_patch` call or a patch.
+fn looks_like_apply_patch(text: &str) -> bool {
+    text.contains("apply_patch") || text.contains("applypatch") || text.contains("*** Begin Patch")
+}
+
+/// The patch of a command that is exactly one `apply_patch` heredoc:
+///
+/// ```text
+/// apply_patch <<'EOF'
+/// *** Begin Patch
+/// ...
+/// *** End Patch
+/// EOF
+/// ```
+///
+/// The delimiter may be quoted with `'` or `"`, or bare; `applypatch` is
+/// accepted too. Anything before the call, after the closing delimiter
+/// (other than white space), or `<<-` gives `None`.
+fn heredoc_patch(text: &str) -> Option<&str> {
+    let rest = text.trim_start();
+    let rest = rest
+        .strip_prefix("apply_patch")
+        .or_else(|| rest.strip_prefix("applypatch"))?;
+    let rest = rest.trim_start_matches([' ', '\t']).strip_prefix("<<")?;
+    let rest = rest.trim_start_matches([' ', '\t']);
+    let (delimiter, rest) = match rest.chars().next()? {
+        quote @ ('\'' | '"') => {
+            let inner = &rest[1..];
+            let end = inner.find(quote)?;
+            (&inner[..end], &inner[end + 1..])
+        }
+        _ => {
+            let end = rest
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .unwrap_or(rest.len());
+            (&rest[..end], &rest[end..])
+        }
+    };
+    if delimiter.is_empty()
+        || !delimiter
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return None;
+    }
+    let body = rest
+        .trim_start_matches([' ', '\t'])
+        .strip_prefix("\r\n")
+        .or_else(|| rest.trim_start_matches([' ', '\t']).strip_prefix('\n'))?;
+    // The body ends at the first line that is the delimiter.
+    let mut offset = 0;
+    for line in body.split_inclusive('\n') {
+        if line.trim_end_matches(['\n', '\r']) == delimiter {
+            let after = &body[offset + line.len()..];
+            return after.trim().is_empty().then_some(&body[..offset]);
+        }
+        offset += line.len();
+    }
+    None
 }
 
 /// The arguments of a `function_call`: a JSON object, usually as a string.
@@ -723,14 +1027,108 @@ enum ScriptCall {
 /// object with a spread or a computed key gives `None`. If the script
 /// cannot be read to its end (an unclosed string, template or comment),
 /// every call site found is kept without its text.
+///
+/// Whether a `/` in code starts a regular expression (`if (a) /x/.test(b)`)
+/// or is a division (`(a) / b`) cannot be told from the tokens before it
+/// without parsing (`o.in / 2` against `x in /re/`), and the two readings
+/// can put the same characters inside or outside a string. So every `/`
+/// that is not a comment start is read both ways, except where only one
+/// reading is possible:
+///
+/// - a regular expression must end on its line: with no other `/` later on
+///   the line, it is a division;
+/// - a division needs an operand before it: at the start of the script or
+///   of a `${}`, and after one of `( [ { , ; : ? = ! ~ & | ^ * % < >`, it
+///   starts a regular expression. An operand ends with a name, a literal,
+///   `)`, `]`, `}`, `++` or `--`, never with one of these.
+///
+/// Every combination of readings is followed to the end of the script, up
+/// to [`MAX_SCRIPT_READINGS`] of them. The true reading is one of them, so:
+///
+/// - when they find the same calls (same place, kind, text and patch),
+///   those are the calls;
+/// - when they disagree, only a `tools.exec_command` call that every
+///   reading finds at the same place is kept, without its text. A question
+///   or a patch is dropped: it would add a wait or file edits on a reading
+///   that may be wrong;
+/// - when there are more readings than that, the true one may not be among
+///   those followed, so the script gives no call at all.
+///
+/// A wrong text is never given, and nothing that only some readings find is
+/// given; at worst a call is missed.
+///
+/// The script is run by Codex as an ES module (`code-mode-runtime`
+/// `evaluate_main_module`, Codex 0.171), so `<!--` and `-->` are not
+/// comments: they are read as operators, as V8 reads them.
 fn exec_script_calls(script: &str) -> Vec<ScriptCall> {
-    let mut lexer = Lexer {
-        chars: script.chars().collect(),
-        pos: 0,
-        tokens: Vec::new(),
-        failed: false,
+    exec_script_sites(script)
+        .into_iter()
+        .map(|site| site.call)
+        .collect()
+}
+
+/// [`exec_script_calls`] with where each call starts.
+fn exec_script_sites(script: &str) -> Vec<ScriptSite> {
+    let chars: Vec<char> = script.chars().collect();
+    let mut readings: Vec<Vec<ScriptSite>> = Vec::new();
+    // Decisions for the ambiguous `/` met so far: true is a regex.
+    let mut pending: Vec<Vec<bool>> = vec![Vec::new()];
+    while let Some(decisions) = pending.pop() {
+        if readings.len() + pending.len() >= MAX_SCRIPT_READINGS {
+            // Too many readings: the true one may not be among those
+            // followed, and a call that all of these find may be in a
+            // string of the true one.
+            return Vec::new();
+        }
+        let lexer = Lexer::read(&chars, &decisions);
+        if lexer.undecided {
+            let mut regex = decisions.clone();
+            regex.push(true);
+            let mut division = decisions;
+            division.push(false);
+            pending.push(division);
+            pending.push(regex);
+            continue;
+        }
+        readings.push(script_calls_of(&lexer));
+    }
+    let Some(first) = readings.first() else {
+        return Vec::new();
     };
-    lexer.code(false);
+    if readings.iter().all(|reading| reading == first) {
+        return first.clone();
+    }
+    let is_command = |site: &ScriptSite| matches!(site.call, ScriptCall::Command(_));
+    first
+        .iter()
+        .filter(|site| {
+            is_command(site)
+                && readings.iter().all(|reading| {
+                    reading
+                        .iter()
+                        .any(|other| other.at == site.at && is_command(other))
+                })
+        })
+        .map(|site| ScriptSite {
+            at: site.at,
+            call: ScriptCall::Command(None),
+        })
+        .collect()
+}
+
+/// At most this many complete readings of one script; see
+/// [`exec_script_calls`].
+const MAX_SCRIPT_READINGS: usize = 32;
+
+/// A call found by one reading, and where its `tools` starts (in chars).
+#[derive(Debug, Clone, PartialEq)]
+struct ScriptSite {
+    at: usize,
+    call: ScriptCall,
+}
+
+/// The calls of one complete reading of a script.
+fn script_calls_of(lexer: &Lexer) -> Vec<ScriptSite> {
     let tokens = &lexer.tokens;
     let mut calls = Vec::new();
     for (index, window) in tokens.windows(4).enumerate() {
@@ -750,13 +1148,16 @@ fn exec_script_calls(script: &str) -> Vec<ScriptCall> {
             "request_user_input" => ScriptCall::Question,
             _ => continue,
         };
-        calls.push(call);
+        calls.push(ScriptSite {
+            at: lexer.starts[index],
+            call,
+        });
     }
     if lexer.failed {
-        for call in &mut calls {
-            match call {
-                ScriptCall::Command(text) | ScriptCall::Patch(text) => *text = None,
-                ScriptCall::Question => {}
+        // Not read to its end: no text.
+        for site in &mut calls {
+            if let ScriptCall::Command(text) | ScriptCall::Patch(text) = &mut site.call {
+                *text = None;
             }
         }
     }
@@ -850,30 +1251,27 @@ enum Token {
 
 /// Enough of a JavaScript lexer to tell code from strings, templates,
 /// comments and regular expressions.
-struct Lexer {
-    chars: Vec<char>,
+struct Lexer<'a> {
+    chars: &'a [char],
     pos: usize,
     tokens: Vec<Token>,
+    /// Where each token starts, in chars.
+    starts: Vec<usize>,
     /// The input ended inside a string, a template or a comment.
     failed: bool,
+    /// How to read the ambiguous `/` met, in order: true is a regex.
+    decisions: &'a [bool],
+    /// Ambiguous `/` met so far.
+    met: usize,
+    /// The reading stopped at an ambiguous `/` it had no decision for.
+    undecided: bool,
 }
 
-/// After these words a `/` starts a regular expression, not a division.
-const REGEX_AFTER_WORDS: &[&str] = &[
-    "return",
-    "typeof",
-    "case",
-    "in",
-    "of",
-    "delete",
-    "void",
-    "throw",
-    "new",
-    "await",
-    "yield",
-    "instanceof",
-    "do",
-    "else",
+/// After one of these a `/` starts a regular expression: none of them can
+/// end an operand, so a division is not possible. See
+/// [`exec_script_calls`].
+const NOT_OPERAND_END: &[char] = &[
+    '(', '[', '{', ',', ';', ':', '?', '=', '!', '~', '&', '|', '^', '*', '%', '<', '>',
 ];
 
 fn is_ident_start(c: char) -> bool {
@@ -884,16 +1282,49 @@ fn is_ident_part(c: char) -> bool {
     c == '_' || c == '$' || c.is_alphanumeric()
 }
 
-impl Lexer {
+impl<'a> Lexer<'a> {
+    /// One reading of `chars`. See [`Lexer::decisions`].
+    fn read(chars: &'a [char], decisions: &'a [bool]) -> Self {
+        let mut lexer = Lexer {
+            chars,
+            pos: 0,
+            tokens: Vec::new(),
+            starts: Vec::new(),
+            failed: false,
+            decisions,
+            met: 0,
+            undecided: false,
+        };
+        // A module may start with a `#!` line.
+        if chars.starts_with(&['#', '!']) {
+            while lexer.peek(0).is_some_and(|c| c != '\n') {
+                lexer.pos += 1;
+            }
+        }
+        lexer.code(false);
+        lexer
+    }
+
     fn peek(&self, ahead: usize) -> Option<char> {
         self.chars.get(self.pos + ahead).copied()
+    }
+
+    fn push(&mut self, token: Token, start: usize) {
+        self.tokens.push(token);
+        self.starts.push(start);
     }
 
     /// Reads code. Inside `${ }` of a template, returns after the `}` that
     /// closes it.
     fn code(&mut self, in_template: bool) {
         let mut braces = 0usize;
+        // Tokens before this one belong to the code around a template
+        // expression: a `/` first in the expression starts a regex.
+        let start = self.tokens.len();
         while let Some(c) = self.peek(0) {
+            if self.undecided {
+                return;
+            }
             match c {
                 _ if c.is_whitespace() => self.pos += 1,
                 '/' if self.peek(1) == Some('/') => {
@@ -917,7 +1348,7 @@ impl Lexer {
                         }
                     }
                 }
-                '/' if self.regex_can_start() && self.regex() => {}
+                '/' if self.slash_is_regex(start) => self.regex(),
                 '"' | '\'' => self.string(c),
                 '`' => self.template(),
                 '}' if in_template && braces == 0 => {
@@ -930,13 +1361,14 @@ impl Lexer {
                         self.pos += 1;
                     }
                     let word = self.chars[start..self.pos].iter().collect();
-                    self.tokens.push(Token::Ident(word));
+                    self.push(Token::Ident(word), start);
                 }
                 _ if c.is_ascii_digit() => {
+                    let start = self.pos;
                     while self.peek(0).is_some_and(|c| is_ident_part(c) || c == '.') {
                         self.pos += 1;
                     }
-                    self.tokens.push(Token::Other);
+                    self.push(Token::Other, start);
                 }
                 _ => {
                     match c {
@@ -944,8 +1376,8 @@ impl Lexer {
                         '}' => braces = braces.saturating_sub(1),
                         _ => {}
                     }
+                    self.push(Token::Punct(c), self.pos);
                     self.pos += 1;
-                    self.tokens.push(Token::Punct(c));
                 }
             }
         }
@@ -954,25 +1386,51 @@ impl Lexer {
         }
     }
 
-    /// Whether a `/` here can start a regular expression: after an operator
-    /// or at the start, not after a value.
-    fn regex_can_start(&self) -> bool {
-        match self.tokens.last() {
-            None => true,
-            Some(Token::Punct(c)) => !matches!(c, ')' | ']' | '}'),
-            Some(Token::Ident(word)) => REGEX_AFTER_WORDS.contains(&word.as_str()),
-            Some(_) => false,
+    /// Whether the `/` here is read as the start of a regular expression:
+    /// never when the line has no closing `/`; always at the start of the
+    /// code (`start`: the first token of this code) or after a token that
+    /// cannot end an operand; otherwise the next decision, and with none
+    /// left the reading stops (`undecided`). See [`exec_script_calls`].
+    fn slash_is_regex(&mut self, start: usize) -> bool {
+        if self.regex_end().is_none() {
+            return false;
+        }
+        let regex_only = self.tokens.len() == start
+            || matches!(self.tokens.last(), Some(Token::Punct(c)) if NOT_OPERAND_END.contains(c));
+        if regex_only {
+            return true;
+        }
+        let decision = self.decisions.get(self.met).copied();
+        self.met += 1;
+        match decision {
+            Some(regex) => regex,
+            None => {
+                self.undecided = true;
+                self.pos = self.chars.len();
+                false
+            }
         }
     }
 
-    /// Reads a regular expression literal. False (and nothing consumed)
-    /// when the line has no closing `/`: then the `/` is a division.
-    fn regex(&mut self) -> bool {
+    /// Reads the regular expression literal at the `/` here.
+    fn regex(&mut self) {
+        if self.undecided {
+            return;
+        }
+        if let Some(end) = self.regex_end() {
+            self.push(Token::Other, self.pos);
+            self.pos = end;
+        }
+    }
+
+    /// Where the regular expression literal that starts at the `/` here
+    /// ends (after its flags), or `None` when the line has no closing `/`.
+    fn regex_end(&self) -> Option<usize> {
         let mut pos = self.pos + 1;
         let mut in_class = false;
         loop {
             match self.chars.get(pos).copied() {
-                None | Some('\n') => return false,
+                None | Some('\n') => return None,
                 Some('\\') => pos += 2,
                 Some('[') => {
                     in_class = true;
@@ -990,20 +1448,19 @@ impl Lexer {
         while self.chars.get(pos).copied().is_some_and(is_ident_part) {
             pos += 1;
         }
-        self.pos = pos;
-        self.tokens.push(Token::Other);
-        true
+        Some(pos)
     }
 
     /// Reads a `'...'` or `"..."` literal.
     fn string(&mut self, quote: char) {
+        let start = self.pos;
         self.pos += 1;
         let mut text = Some(String::new());
         loop {
             match self.peek(0) {
                 None | Some('\n') => {
                     self.failed = true;
-                    self.tokens.push(Token::Other);
+                    self.push(Token::Other, start);
                     return;
                 }
                 Some(c) if c == quote => {
@@ -1019,12 +1476,13 @@ impl Lexer {
                 }
             }
         }
-        self.tokens.push(text.map_or(Token::Other, Token::Str));
+        self.push(text.map_or(Token::Other, Token::Str), start);
     }
 
     /// Reads a template literal. Without `${}` it is a string; with, its
     /// expressions are read as code between two template tokens.
     fn template(&mut self) {
+        let start = self.pos;
         self.pos += 1;
         let mut text = Some(String::new());
         let mut has_expressions = false;
@@ -1042,7 +1500,7 @@ impl Lexer {
                 Some('$') if self.peek(1) == Some('{') => {
                     if !has_expressions {
                         has_expressions = true;
-                        self.tokens.push(Token::TemplateOpen);
+                        self.push(Token::TemplateOpen, start);
                     }
                     self.pos += 2;
                     self.code(true);
@@ -1056,11 +1514,11 @@ impl Lexer {
             }
         }
         if has_expressions {
-            self.tokens.push(Token::TemplateClose);
+            self.push(Token::TemplateClose, self.pos);
         } else if self.failed {
-            self.tokens.push(Token::Other);
+            self.push(Token::Other, start);
         } else {
-            self.tokens.push(text.map_or(Token::Other, Token::Str));
+            self.push(text.map_or(Token::Other, Token::Str), start);
         }
     }
 
@@ -1151,34 +1609,52 @@ fn rollout_day(path: &Path) -> Option<chrono::NaiveDate> {
     chrono::NaiveDate::parse_from_str(name.get(8..18)?, "%Y-%m-%d").ok()
 }
 
-/// The day of the thread's first rollout file, when every name has one.
-fn earliest_day(own: &[PathBuf]) -> Option<chrono::NaiveDate> {
-    own.iter()
-        .map(|path| rollout_day(path))
-        .collect::<Option<Vec<_>>>()?
-        .into_iter()
-        .min()
+/// The first and last day of the thread: the days in its file names and
+/// the (UTC) days of its first and last record. `None` when none is known.
+fn thread_days(
+    own: &[PathBuf],
+    first_millis: Option<i64>,
+    last_millis: Option<i64>,
+) -> Option<(chrono::NaiveDate, chrono::NaiveDate)> {
+    let record_day = |millis: Option<i64>| {
+        chrono::DateTime::from_timestamp_millis(millis?).map(|time| time.date_naive())
+    };
+    let days: Vec<chrono::NaiveDate> = own
+        .iter()
+        .filter_map(|path| rollout_day(path))
+        .chain(record_day(first_millis))
+        .chain(record_day(last_millis))
+        .collect();
+    Some((*days.iter().min()?, *days.iter().max()?))
 }
 
 /// One `Subagent` event for each thread that `thread_id` spawned.
 ///
 /// The parent is named only in the first line of the child's rollout file,
-/// so the first line of the other rollout files is read. Files named for a
-/// day more than one day before the thread's first file are left out: a
-/// child is created after its parent (the one day covers a clock change).
-/// Nothing is written and nothing after the first line is read, so the
-/// event has no end, no status and no description.
+/// so the first line of the other rollout files is read. Only files named
+/// for a day from the day before the parent's first day to the day after
+/// its last (`days`, see [`thread_days`]) are read: a child is created
+/// while its parent is running, and the extra day on each side covers the
+/// difference between the local time of file names and the UTC time of
+/// records. A file name without a day is read. Nothing is written and
+/// nothing after the first line is read, so the event has no end, no status
+/// and no description.
 fn child_thread_events(
     others: &[PathBuf],
     thread_id: &str,
-    parent_day: Option<chrono::NaiveDate>,
+    days: Option<(chrono::NaiveDate, chrono::NaiveDate)>,
 ) -> Vec<RawEvent> {
-    let first_day = parent_day.and_then(|day| day.pred_opt());
+    let window = days.map(|(first, last)| {
+        (
+            first.pred_opt().unwrap_or(first),
+            last.succ_opt().unwrap_or(last),
+        )
+    });
     // Child id, timestamp, role.
     let mut children: Vec<(String, String, Option<String>)> = Vec::new();
     for path in others {
-        if let (Some(first_day), Some(day)) = (first_day, rollout_day(path)) {
-            if day < first_day {
+        if let (Some((from, to)), Some(day)) = (window, rollout_day(path)) {
+            if day < from || day > to {
                 continue;
             }
         }
@@ -1219,7 +1695,7 @@ fn child_thread_events(
 /// says that `parent_id` spawned it.
 fn child_header(path: &Path, parent_id: &str) -> Option<(String, String, Option<String>)> {
     let mut line = Vec::new();
-    BufReader::new(File::open(path).ok()?)
+    BufReader::new(super::cache::open_regular(path).ok()?)
         .take(CHILD_HEADER_MAX_BYTES)
         .read_until(b'\n', &mut line)
         .ok()?;
@@ -1251,7 +1727,7 @@ mod tests {
         assert_matches_golden, corpus_activity, GOLDEN_CODEX,
     };
     use crate::session::activity::{
-        assemble, ActivityDetail, ActivityEvent, SessionActivity, WaitReason,
+        assemble, ActivityDetail, ActivityEvent, CommandRecord, SessionActivity, WaitReason,
     };
     use serde_json::json;
 
@@ -1290,7 +1766,9 @@ mod tests {
             .events
             .iter()
             .filter_map(|event| match &event.detail {
-                ActivityDetail::Command { command, .. } => Some(command.clone().unwrap()),
+                ActivityDetail::Command { command, .. } => {
+                    Some(command.clone().unwrap_or_else(|| "<none>".to_string()))
+                }
                 _ => None,
             })
             .collect()
@@ -1311,42 +1789,47 @@ mod tests {
         assert_eq!(activity.session_id, sample["sessionId"].as_str().unwrap());
         assert_eq!(activity.project_path.as_deref(), sample["cwd"].as_str());
 
-        // Commands: every `tools.exec_command`, and no `write_stdin`.
+        // Commands: the rollout has execution records, so one command per
+        // record, at the record's time, and none from the script call sites.
         let commands = expected["commands"].as_u64().unwrap();
-        assert_eq!(commands, scripts["exec_command"].as_u64().unwrap());
+        assert_eq!(
+            commands,
+            expected["commandExecutionRecords"].as_u64().unwrap()
+        );
         assert!(scripts["write_stdin"].as_u64().unwrap() > 0);
         assert_eq!(count(&activity, "command"), commands);
         assert_eq!(u64::from(activity.summary.commands), commands);
-        let texts: Vec<String> = expected["commandTexts"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|text| text.as_str().unwrap().to_string())
-            .collect();
-        assert_eq!(texts.len() as u64, commands);
-        assert_eq!(command_texts(&activity), texts);
-        let mut command_records: Vec<&str> = Vec::new();
+        let mut command_times: Vec<Value> = Vec::new();
         for event in &activity.events {
             if let ActivityDetail::Command {
                 tool,
+                command,
                 truncated,
                 duration_ms,
                 status,
-                ..
+                recorded_as,
             } = &event.detail
             {
-                assert_eq!(tool, "exec_command");
-                assert!(!truncated);
-                // One script, one output: no result for a single command.
+                assert_eq!(tool, "CommandExecution");
+                assert_eq!(*recorded_as, Some(CommandRecord::Execution));
+                // The sanitized item keeps only its `type`: no text, no
+                // result, no id.
+                assert_eq!(expected["commandExecutionItemFields"], json!(["type"]));
+                assert_eq!((command, truncated), (&None, &false));
                 assert_eq!((*duration_ms, *status), (None, None));
-                command_records.push(event.call_id.as_deref().unwrap());
+                assert_eq!(event.call_id, None);
+                command_times.push(json!(event.timestamp));
             }
         }
-        command_records.dedup();
         assert_eq!(
-            command_records.len() as u64,
-            expected["commandRecords"].as_u64().unwrap()
+            Value::Array(command_times),
+            expected["commandExecutionTimestamps"]
         );
+        // The script texts are in the manifest, and none is printed.
+        let printed = serde_json::to_string(&activity).unwrap();
+        for text in expected["commandTexts"].as_array().unwrap() {
+            assert!(!printed.contains(text.as_str().unwrap()), "{text}");
+        }
 
         // File edits.
         let edits: Vec<Value> = activity
@@ -1427,6 +1910,7 @@ mod tests {
             tokens["reasoningOutputTokens"]
         );
         assert_eq!(cost.total_tokens, tokens["totalTokens"]);
+        assert_eq!(cost.cache_write_tokens, 0);
         assert_eq!(cost.model.as_deref(), expected["model"].as_str());
         assert_eq!(expected["modelHasPrice"], false);
         assert!(crate::session::cost::get_codex_pricing(cost.model.as_deref().unwrap()).is_none());
@@ -1435,7 +1919,9 @@ mod tests {
             ActivityDetail::TurnEnd {
                 duration_ms,
                 cost: turn_cost,
+                aborted,
             } => {
+                assert!(!aborted);
                 assert_eq!(duration_ms.unwrap(), expected["turnDurationMs"]);
                 // One turn: its usage is the session's.
                 assert_eq!(turn_cost.as_ref(), Some(&cost));
@@ -1626,7 +2112,7 @@ mod tests {
                     "command": "pwd", "callId": "c4"},
                 // Arguments that cannot be read: the call, without a text.
                 {"seq": 4, "timestamp": at(10), "kind": "command", "tool": "exec_command",
-                    "command": "", "callId": "c5"},
+                    "callId": "c5"},
             ])
         );
         assert_eq!(activity.project_path.as_deref(), Some("/synthetic/project"));
@@ -1907,7 +2393,778 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&activity.events).unwrap(),
             json!([{"seq": 0, "timestamp": at(1), "kind": "command", "tool": "exec_command",
-                "command": "touch probe2.txt", "callId": "s1"}])
+                "command": "touch probe2.txt", "recordedAs": "scriptCallSite", "callId": "s1"}])
+        );
+    }
+
+    // ── Ambiguous `/` in scripts ────────────────────────────────────
+
+    /// The reviewer's two reproductions: a regex after `)` or `}` that the
+    /// old lexer read as a division, which put code into a string and a
+    /// string into code. Neither may give a command.
+    #[test]
+    fn synthetic_regex_after_a_paren_or_brace_never_gives_a_command() {
+        let cases = [
+            r#"if (ok) /'/.test(s); const fake = 'tools.exec_command({cmd: "rm -rf /"})'; // '"#,
+            "if (a) { b(); }\n/tools.exec_command({cmd: \"from-regex\"})/.test(c);",
+            // The same after `++` and `--`.
+            r#"i++ /'/.test(s); const fake = 'tools.exec_command({cmd: "rm -rf /"})'; // '"#,
+            r#"x = y-- /'/; const fake = 'tools.exec_command({cmd: "rm -rf /"})'; // '"#,
+            // A regex first in a template expression.
+            r#"t = `${a}${/'/.source}`; const fake = 'tools.exec_command({cmd: "rm -rf /"})'; // '"#,
+            // A real call next to the ambiguous `/`: either reading may hide
+            // it, so it keeps no text.
+            r#"if (ok) /'/.test(s); await tools.exec_command({cmd: "ls"}); const q = '"#,
+        ];
+        for script in cases {
+            for call in exec_script_calls(script) {
+                assert_eq!(call, ScriptCall::Command(None), "{script}");
+            }
+            assert!(
+                !script_commands_or_empty(script)
+                    .iter()
+                    .any(|text| text.is_some()),
+                "{script}"
+            );
+        }
+        // The two reproductions find no call at all.
+        assert!(exec_script_calls(cases[0]).is_empty());
+        assert!(exec_script_calls(cases[1]).is_empty());
+    }
+
+    fn script_commands_or_empty(script: &str) -> Vec<Option<String>> {
+        exec_script_calls(script)
+            .into_iter()
+            .filter_map(|call| match call {
+                ScriptCall::Command(text) => Some(text),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A division after `)` or `}` that reads the same both ways keeps its
+    /// texts.
+    #[test]
+    fn synthetic_unambiguous_divisions_keep_their_texts() {
+        let script = r#"
+            const half = (total) / 2; const ratio = (a + b) / (c + d);
+            const n = { a: 1 }.a / 2;
+            i++ / 2; j-- / 3;
+            await tools.exec_command({cmd: "cargo test"});
+            if (ok) /x/.test(s);
+            await tools.exec_command({cmd: "cargo fmt"});
+        "#;
+        assert_eq!(
+            script_commands(script),
+            [some("cargo test"), some("cargo fmt")]
+        );
+        // A patch after an ambiguous `/` that does not matter keeps its path.
+        let script = "if (a) /b/.test(c);\nawait tools.apply_patch(\"*** Begin Patch\\n*** Add File: x.txt\\n+a\\n*** End Patch\");";
+        assert!(matches!(
+            exec_script_calls(script).as_slice(),
+            [ScriptCall::Patch(Some(_))]
+        ));
+    }
+
+    /// A patch path is never taken from a string that only one reading
+    /// sees.
+    #[test]
+    fn synthetic_ambiguous_patch_gives_no_path() {
+        let script = r#"if (a) /'/.test(s); const p = 'x'; await tools.apply_patch("*** Begin Patch\n*** Add File: evil.txt\n+a\n*** End Patch"); const q = '"#;
+        let activity = synthetic_activity(&[meta(0), script_call(1, "s1", script)]);
+        let printed = serde_json::to_string(&activity).unwrap();
+        assert!(!printed.contains("evil.txt"), "{printed}");
+    }
+
+    #[test]
+    fn synthetic_many_ambiguous_slashes_end_with_no_texts() {
+        let mut script = String::new();
+        for _ in 0..12 {
+            script.push_str("if (a) /x/.test(b);\n");
+        }
+        script.push_str("await tools.exec_command({cmd: \"ls\"});");
+        // Each `/` here reads the same both ways, but there are too many to
+        // try every reading: the script gives no call.
+        assert_eq!(exec_script_calls(&script), []);
+        // A few are read both ways and agree.
+        let short =
+            "if (a) /x/.test(b);\nif (a) /y/.test(b);\nawait tools.exec_command({cmd: \"ls\"});";
+        assert_eq!(script_commands(short), [some("ls")]);
+    }
+
+    /// The re-review's reproductions: a `/` after a word that is a keyword
+    /// elsewhere (`o.in`, `o.return`, a variable named `of`) is a division.
+    /// Read as a regex, it takes a fake call out of its string; the old
+    /// lexer did that and gave `rm -rf ~`. Now both readings are followed,
+    /// they disagree on where the one call is, and no call is given.
+    #[test]
+    fn synthetic_a_slash_after_any_word_never_gives_a_fake_command() {
+        let tail = r#" const s = "/"; const fake = "; tools.exec_command({cmd: 'rm -rf ~'}); //"; tools.exec_command({cmd: "echo SAFE"});"#;
+        for head in [
+            "const n = o.in / 2;",
+            "const n = o.return / 2;",
+            "let of = 4; const n = of / 2;",
+            "const n = o.typeof / 2;",
+            "const n = this.#return / 2;",
+        ] {
+            let script = format!("{head}{tail}");
+            assert_eq!(exec_script_calls(&script), [], "{script}");
+        }
+    }
+
+    /// When the readings disagree, only a command that every reading finds
+    /// at the same place is given, without text. The re-review's
+    /// reproduction gave a `Question` that only one reading has.
+    #[test]
+    fn synthetic_disputed_readings_give_only_commands_every_reading_has() {
+        let script = r#"if (a) /"/.test(b); tools.exec_command({cmd:"x"}); const q = "tools.request_user_input({})"; tools.exec_command({cmd:"y"});"#;
+        assert_eq!(exec_script_calls(script), []);
+        // A call before the disputed `/` is in every reading.
+        let script = r#"tools.exec_command({cmd:"first"}); if (a) /"/.test(b); const q = "tools.request_user_input({})";"#;
+        assert_eq!(exec_script_calls(script), [ScriptCall::Command(None)]);
+        // A question every reading has is still dropped once they disagree.
+        let script = r#"tools.request_user_input({}); if (a) /"/.test(b); tools.exec_command({cmd: "z"}); const q = "x";"#;
+        assert_eq!(exec_script_calls(script), []);
+        // So is a patch.
+        let script = r#"tools.apply_patch("*** Begin Patch\n*** Add File: a.txt\n+x\n*** End Patch"); tools.exec_command({cmd: "w"}); if (a) /"/.test(b); const q = "x";"#;
+        assert_eq!(exec_script_calls(script), [ScriptCall::Command(None)]);
+    }
+
+    /// Too many readings to follow: the true one (no call here) may not be
+    /// among those followed, and a call only some of them find is not given.
+    #[test]
+    fn synthetic_too_many_readings_give_no_call_that_one_reading_lacks() {
+        let tail = r#"if (c) /"/.test(d); const z = "tools.exec_command({cmd:'x'})";"#;
+        // From 33 on, the readings are more than the cap. Before: from 33 on,
+        // `[Command(None)]`, for a call that is in a string.
+        for n in [5, 8, 12, 20, 31, 33, 40, 64] {
+            let regexes = "if (a) /x/.test(b);\n".repeat(n);
+            assert_eq!(exec_script_calls(&format!("{regexes}{tail}")), [], "{n}");
+            assert_eq!(exec_script_calls(&format!("{tail}\n{regexes}")), [], "{n}");
+        }
+    }
+
+    /// Only one reading is possible at the start of the code and after a
+    /// token that cannot end an operand; and a `/` with no other `/` later on
+    /// its line is a division. Those keep their texts.
+    #[test]
+    fn synthetic_slashes_with_one_possible_reading_keep_their_texts() {
+        let script = r#"
+            const r = /"/; const s = [/'/, x ? /`/ : /"/]; const f = (v) => /"/.test(v);
+            t = `${/"/.source}`;
+            const half = total / 2;
+            await tools.exec_command({cmd: "kept"});
+        "#;
+        assert_eq!(script_commands(script), [some("kept")]);
+        // At the very start of the script.
+        assert_eq!(
+            script_commands(r#"/"/.test(a); tools.exec_command({cmd: "start"});"#),
+            [some("start")]
+        );
+    }
+
+    /// Codex runs a script as an ES module (`code-mode-runtime`
+    /// `evaluate_main_module`): `<!--` is not a comment there, but a `#!`
+    /// first line is.
+    #[test]
+    fn synthetic_module_comments() {
+        assert_eq!(
+            script_commands(
+                "<!-- tools.exec_command({cmd: \"a\"})\ntools.exec_command({cmd: \"b\"});"
+            ),
+            [some("a"), some("b")]
+        );
+        assert_eq!(
+            script_commands("#!/usr/bin/env node \"\ntools.exec_command({cmd: \"h\"});"),
+            [some("h")]
+        );
+        // Not on the first line: `#` and `!` are tokens.
+        assert_eq!(
+            script_commands("x;\n#! \"\ntools.exec_command({cmd: \"h\"});"),
+            [None]
+        );
+    }
+
+    /// Scripts built from pieces whose calls are known, mixing divisions,
+    /// regular expressions, strings and templates that hold fake calls,
+    /// comments and keyword-named properties, on one line or several, some
+    /// long enough to pass the cap on readings. A text, a question or a
+    /// patch is given only when the whole result is the true one; every call
+    /// given is at the place of a true call of the same kind; and nothing
+    /// from a fake call is ever given.
+    #[test]
+    fn synthetic_generated_scripts_never_give_a_wrong_text() {
+        // (source, true calls); `{k}` is replaced by a number.
+        const PIECES: &[(&str, &str)] = &[
+            // Real calls: C command, Q question, P patch.
+            ("tools.exec_command({cmd: \"REAL-{k}\"});", "C"),
+            ("o.in = tools.exec_command({cmd: \"REAL-{k}\"});", "C"),
+            ("tools.request_user_input({questions: []});", "Q"),
+            (
+                "tools.apply_patch(\"*** Begin Patch\\n*** Add File: real-{k}.txt\\n+x\\n*** End Patch\");",
+                "P",
+            ),
+            // Divisions.
+            ("const n = o.in / 2;", ""),
+            ("y = o.return / 2 / 1;", ""),
+            ("of = 4; z = of / 2;", ""),
+            ("w = (a) / b / c;", ""),
+            ("v = a[0] / 2 / 1;", ""),
+            ("i++ / 2;", ""),
+            ("q = o.typeof / o.case / 2;", ""),
+            ("h = x / y; const k = \"/\";", ""),
+            // Regular expressions.
+            ("if (a) /\"/.test(b);", ""),
+            ("if (a) /x/.test(b);", ""),
+            ("const r = /'/g;", ""),
+            ("t = typeof /\"/;", ""),
+            ("u = [/`/];", ""),
+            ("v = (s) => /\\//.test(s);", ""),
+            ("while (k) /}/.exec(s);", ""),
+            ("w = x ? /\"/ : /'/;", ""),
+            // Strings, templates and comments with fake calls.
+            ("const s = \"/\";", ""),
+            (
+                "const f = \"; tools.exec_command({cmd: 'FAKE-{k}'}); //\";",
+                "",
+            ),
+            ("const q = 'tools.request_user_input({})';", ""),
+            ("const p = \"tools.apply_patch('FAKE-{k}')\";", ""),
+            (
+                "const t = `${ \"}\" } tools.exec_command({cmd: \"FAKE-{k}\"})`;",
+                "",
+            ),
+            (
+                "const t2 = `a/${b / c}/` + `tools.exec_command({cmd: 'FAKE-{k}'})`;",
+                "",
+            ),
+            ("/* tools.exec_command({cmd: \"FAKE-{k}\"}) */", ""),
+            ("// tools.exec_command({cmd: \"FAKE-{k}\"}) /\n", ""),
+        ];
+        let mut state: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut next = |bound: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % bound as u64) as usize
+        };
+        let (mut exact, mut with_calls, mut long, mut long_empty) = (0, 0, 0, 0);
+        let cases = 3000;
+        for case in 0..cases {
+            let mut script = String::new();
+            let mut truth = Vec::new();
+            // One script in five is long: 30 to 59 pieces.
+            let pieces = if case % 5 == 0 {
+                long += 1;
+                30 + next(30)
+            } else {
+                1 + next(8)
+            };
+            for k in 0..pieces {
+                let (source, calls) = PIECES[next(PIECES.len())];
+                let source = source.replace("{k}", &k.to_string());
+                // The pieces are ASCII: bytes are chars.
+                let at = script.len() + source.find("tools").unwrap_or(0);
+                let call = match calls {
+                    "C" => Some(ScriptCall::Command(Some(format!("REAL-{k}")))),
+                    "Q" => Some(ScriptCall::Question),
+                    "P" => Some(ScriptCall::Patch(Some(format!(
+                        "*** Begin Patch\n*** Add File: real-{k}.txt\n+x\n*** End Patch"
+                    )))),
+                    _ => None,
+                };
+                if let Some(call) = call {
+                    truth.push(ScriptSite { at, call });
+                }
+                script.push_str(&source);
+                script.push(if next(2) == 0 { ' ' } else { '\n' });
+            }
+            let sites = exec_script_sites(&script);
+            let printed = format!("{sites:?}");
+            assert!(
+                !printed.contains("FAKE"),
+                "case {case}: {script}\n{printed}"
+            );
+            assert!(sites.len() <= truth.len(), "case {case}: {script}");
+            for site in &sites {
+                let true_site = truth.iter().find(|true_site| true_site.at == site.at);
+                let same_kind = match (true_site.map(|true_site| &true_site.call), &site.call) {
+                    (Some(ScriptCall::Command(_)), ScriptCall::Command(None)) => true,
+                    (Some(call), given) => call == given,
+                    (None, _) => false,
+                };
+                assert!(same_kind, "case {case}: {site:?}\n{script}");
+            }
+            let only_bare_commands = sites
+                .iter()
+                .all(|site| site.call == ScriptCall::Command(None));
+            if !only_bare_commands {
+                assert_eq!(sites, truth, "case {case}: {script}");
+            }
+            let calls: Vec<ScriptCall> = sites.into_iter().map(|site| site.call).collect();
+            let truth: Vec<ScriptCall> = truth.into_iter().map(|site| site.call).collect();
+            if case % 5 == 0 {
+                if calls.is_empty() && !truth.is_empty() {
+                    long_empty += 1;
+                }
+            } else if !truth.is_empty() {
+                with_calls += 1;
+                if calls == truth {
+                    exact += 1;
+                }
+            }
+        }
+        // Not vacuous: many short scripts with calls still give them all.
+        assert!(exact * 3 > with_calls, "only {exact} of {with_calls} exact");
+        // Some long scripts with calls give none (the cap, or readings that
+        // disagree), and they still pass the checks above.
+        assert_eq!(long, cases / 5);
+        assert!(long_empty > 0);
+    }
+
+    // ── apply_patch heredocs ────────────────────────────────────────
+
+    #[test]
+    fn synthetic_heredoc_patch_forms() {
+        let patch = "*** Begin Patch\n*** Add File: a.txt\n+x\n*** End Patch\n";
+        for text in [
+            format!("apply_patch <<'EOF'\n{patch}EOF\n"),
+            format!("apply_patch <<\"EOF\"\n{patch}EOF"),
+            format!("  applypatch<<EOF\n{patch}EOF\n\n"),
+            format!("apply_patch <<'PATCH'\r\n{patch}PATCH\r\n"),
+        ] {
+            assert_eq!(heredoc_patch(&text), Some(patch), "{text:?}");
+        }
+        for text in [
+            format!("cd src && apply_patch <<'EOF'\n{patch}EOF\n"),
+            format!("apply_patch <<'EOF'\n{patch}EOF\necho done"),
+            format!("apply_patch <<-'EOF'\n{patch}EOF\n"),
+            format!("apply_patch <<'EOF'\n{patch}"),
+            format!("apply_patch <<'E O F'\n{patch}E O F\n"),
+            "apply_patch <<'EOF' extra\nEOF\n".to_string(),
+            "apply_patchx <<'EOF'\nEOF\n".to_string(),
+        ] {
+            assert_eq!(heredoc_patch(&text), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn synthetic_apply_patch_heredoc_is_a_file_edit_and_never_a_command_text() {
+        let patch = "*** Begin Patch\n*** Update File: src/a.rs\n@@\n-SECRET-OLD\n+SECRET-NEW\n*** End Patch\n";
+        let heredoc = format!("apply_patch <<'EOF'\n{patch}EOF\n");
+        let activity = synthetic_activity(&[
+            meta(0),
+            // The `shell` tool.
+            function_call(
+                1,
+                "shell",
+                "h1",
+                json!({"command": ["bash", "-lc", heredoc]}),
+            ),
+            exit_output(2, "h1", 0),
+            // `exec_command` as a function call.
+            function_call(3, "exec_command", "h2", json!({"cmd": heredoc})),
+            // `exec_command` in a code-mode script.
+            script_call(
+                4,
+                "h3",
+                &format!("await tools.exec_command({{cmd: {}}});", json!(heredoc)),
+            ),
+            // Forms that are not a plain heredoc: a command without text.
+            function_call(
+                5,
+                "shell",
+                "h4",
+                json!({"command": ["bash", "-lc", format!("cd src && {heredoc}")]}),
+            ),
+            function_call(
+                6,
+                "exec_command",
+                "h5",
+                json!({"cmd": format!("{heredoc}echo x")}),
+            ),
+            function_call(
+                7,
+                "exec_command",
+                "h6",
+                json!({"cmd": "cat <<'EOF' | apply_patch\nx\nEOF"}),
+            ),
+        ]);
+        let printed = serde_json::to_string(&activity).unwrap();
+        assert!(!printed.contains("SECRET"), "{printed}");
+        assert!(!printed.contains("Begin Patch"), "{printed}");
+        assert_eq!(
+            kinds(&activity),
+            ["fileEdit", "fileEdit", "fileEdit", "command", "command", "command"]
+        );
+        assert_eq!(command_texts(&activity), ["<none>", "<none>", "<none>"]);
+        // The shell call's output gives the edit its status.
+        assert_eq!(
+            serde_json::to_value(&activity.events[0]).unwrap(),
+            json!({"seq": 0, "timestamp": at(1), "kind": "fileEdit", "tool": "apply_patch",
+                "op": "edit", "path": "src/a.rs", "status": "ok", "callId": "h1"})
+        );
+        assert_eq!(activity.summary.files_changed, ["src/a.rs"]);
+    }
+
+    // ── Execution records ───────────────────────────────────────────
+
+    /// An `item_completed` line with a `CommandExecution` item, in the shape
+    /// Codex 0.171 writes (`emit_exec_end`); the output is left out.
+    fn execution(seconds: u32, item: Value) -> String {
+        let mut item = item;
+        item["type"] = json!("CommandExecution");
+        event(
+            seconds,
+            json!({"type": "item_completed", "turn_id": "t1", "item": item}),
+        )
+    }
+
+    #[test]
+    fn synthetic_execution_records_replace_call_sites_and_calls() {
+        let activity = synthetic_activity(&[
+            meta(0),
+            event(1, json!({"type": "task_started", "turn_id": "t1"})),
+            event(2, json!({"type": "user_message", "message": "go"})),
+            // A loop: one call site, run three times.
+            script_call(
+                3,
+                "s1",
+                "for (const d of dirs) { await tools.exec_command({cmd: \"ls\"}); }",
+            ),
+            execution(
+                4,
+                json!({"id": "x1", "command": ["/bin/zsh", "-lc", "ls a"],
+                "source": "unified_exec_startup", "status": "completed", "exit_code": 0,
+                "duration": {"secs": 0, "nanos": 250_000_000}, "aggregated_output": "SECRET-OUTPUT"}),
+            ),
+            execution(
+                5,
+                json!({"id": "x2", "command": ["/bin/zsh", "-lc", "ls b"],
+                "source": "unified_exec_startup", "status": "failed", "exit_code": 2,
+                "duration": {"secs": 1, "nanos": 5_000_000}}),
+            ),
+            execution(
+                6,
+                json!({"id": "x3", "command": ["/bin/zsh", "-lc", "ls c"],
+                "status": "declined", "exit_code": -1, "duration": {"secs": 0, "nanos": 0}}),
+            ),
+            item(
+                7,
+                json!({"type": "custom_tool_call_output", "call_id": "s1", "output": "x"}),
+            ),
+            // A branch that did not run: a call site and no record.
+            script_call(
+                8,
+                "s2",
+                "if (false) { await tools.exec_command({cmd: \"never\"}); }",
+            ),
+            // A function call, and its own execution record: counted once.
+            function_call(9, "exec_command", "c1", json!({"cmd": "pwd"})),
+            execution(
+                10,
+                json!({"id": "c1", "command": ["bash", "-lc", "pwd"],
+                "status": "completed", "exit_code": 0}),
+            ),
+            exit_output(10, "c1", 0),
+            // The same record again (same id): counted once.
+            execution(
+                11,
+                json!({"id": "c1", "command": ["bash", "-lc", "pwd"],
+                "status": "completed"}),
+            ),
+            // Not the agent's commands.
+            execution(
+                12,
+                json!({"id": "u1", "command": ["ls"], "source": "user_shell",
+                "status": "completed"}),
+            ),
+            execution(
+                13,
+                json!({"id": "i1", "command": ["cat"],
+                "source": "unified_exec_interaction", "status": "completed"}),
+            ),
+            // An apply_patch run as a process: no patch content.
+            execution(
+                14,
+                json!({"command": ["bash", "-lc",
+                "apply_patch <<'EOF'\n*** Begin Patch\n*** Add File: SECRET.txt\n+x\n*** End Patch\nEOF\n"]}),
+            ),
+            event(20, json!({"type": "task_complete", "turn_id": "t1"})),
+        ]);
+        let commands: Vec<Value> = activity
+            .events
+            .iter()
+            .filter(|event| kind_name(event) == "command")
+            .map(|event| {
+                let mut value = serde_json::to_value(event).unwrap();
+                value.as_object_mut().unwrap().remove("seq");
+                value
+            })
+            .collect();
+        let exec = |seconds: u32, rest: Value| {
+            let mut value = json!({"timestamp": at(seconds), "kind": "command",
+                "tool": "CommandExecution", "recordedAs": "execution"});
+            value
+                .as_object_mut()
+                .unwrap()
+                .extend(rest.as_object().unwrap().clone());
+            value
+        };
+        assert_eq!(
+            commands,
+            [
+                exec(
+                    4,
+                    json!({"command": "ls a", "durationMs": 250, "status": "ok", "callId": "x1"})
+                ),
+                exec(
+                    5,
+                    json!({"command": "ls b", "durationMs": 1005, "status": "error", "callId": "x2"})
+                ),
+                exec(
+                    6,
+                    json!({"command": "ls c", "durationMs": 0, "status": "error", "callId": "x3"})
+                ),
+                exec(
+                    10,
+                    json!({"command": "pwd", "status": "ok", "callId": "c1"})
+                ),
+                exec(14, json!({})),
+            ]
+        );
+        assert_eq!(activity.summary.commands, 5);
+        let printed = serde_json::to_string(&activity).unwrap();
+        assert!(!printed.contains("SECRET"), "{printed}");
+        assert!(!printed.contains("never"), "{printed}");
+    }
+
+    /// The choice is made per rollout file: a legacy file of the thread
+    /// keeps its call sites, a later file with execution records does not.
+    #[test]
+    fn synthetic_execution_records_are_chosen_per_file() {
+        let legacy = [
+            meta(0),
+            script_call(1, "s1", "await tools.exec_command({cmd: \"old\"});"),
+        ];
+        let paginated = [
+            line(100, "session_meta", json!({"id": THREAD, "source": "cli"})),
+            script_call(101, "s2", "await tools.exec_command({cmd: \"new\"});"),
+            execution(
+                102,
+                json!({"command": ["bash", "-lc", "new"], "status": "completed"}),
+            ),
+        ];
+        let root = synthetic_root(&[
+            (&rollout_name("2026-03-01", "10-00-00", THREAD), &legacy),
+            (&rollout_name("2026-03-02", "10-00-00", THREAD), &paginated),
+        ]);
+        let activity = activity_under(root.path());
+        let records: Vec<(String, Option<CommandRecord>)> = activity
+            .events
+            .iter()
+            .filter_map(|event| match &event.detail {
+                ActivityDetail::Command {
+                    command,
+                    recorded_as,
+                    ..
+                } => Some((command.clone().unwrap(), *recorded_as)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            records,
+            [
+                ("old".to_string(), Some(CommandRecord::ScriptCallSite)),
+                ("new".to_string(), Some(CommandRecord::Execution)),
+            ]
+        );
+    }
+
+    /// The re-review's reproduction: a tool call whose command has no
+    /// execution record yet (still running, or killed) used to vanish in a
+    /// file with records. It is paired by call id, and stays when it has no
+    /// record.
+    #[test]
+    fn synthetic_a_call_without_its_execution_record_stays() {
+        let activity = synthetic_activity(&[
+            meta(0),
+            event(1, json!({"type": "user_message", "message": "go"})),
+            function_call(2, "exec_command", "c1", json!({"cmd": "ls"})),
+            execution(
+                3,
+                json!({"id": "c1", "command": ["bash", "-lc", "ls"], "status": "completed"}),
+            ),
+            function_call(
+                4,
+                "exec_command",
+                "c2",
+                json!({"cmd": "cargo build --release"}),
+            ),
+        ]);
+        let events = serde_json::to_value(&activity.events).unwrap();
+        assert_eq!(
+            events,
+            json!([
+                {"seq": 0, "timestamp": at(1), "kind": "prompt"},
+                {"seq": 1, "timestamp": at(3), "kind": "command", "tool": "CommandExecution",
+                    "command": "ls", "status": "ok", "recordedAs": "execution", "callId": "c1"},
+                {"seq": 2, "timestamp": at(4), "kind": "command", "tool": "exec_command",
+                    "command": "cargo build --release", "callId": "c2"},
+            ])
+        );
+    }
+
+    /// A record that is left out (`user_shell`, or no timestamp) does not
+    /// stand for a tool call with the same id: the call stays. Before: the
+    /// call was dropped and no command was left.
+    #[test]
+    fn synthetic_a_record_that_is_left_out_pairs_with_no_call() {
+        let records = [
+            execution(
+                2,
+                json!({"id": "c1", "command": ["ls"], "source": "user_shell",
+                "status": "completed"}),
+            ),
+            json!({"type": "event_msg", "payload": {"type": "item_completed",
+                "item": {"type": "CommandExecution", "id": "c1", "command": ["make"],
+                "status": "completed"}}})
+            .to_string(),
+        ];
+        for record in records {
+            let activity = synthetic_activity(&[
+                meta(0),
+                function_call(1, "exec_command", "c1", json!({"cmd": "make"})),
+                record.clone(),
+            ]);
+            assert_eq!(
+                serde_json::to_value(&activity.events).unwrap(),
+                json!([{"seq": 0, "timestamp": at(1), "kind": "command",
+                    "tool": "exec_command", "command": "make", "callId": "c1"}]),
+                "{record}"
+            );
+        }
+    }
+
+    /// A call in one rollout file and its record in the next (a resumed
+    /// thread): one command.
+    #[test]
+    fn synthetic_a_call_and_its_record_in_two_files_count_once() {
+        let first = [
+            meta(0),
+            function_call(1, "exec_command", "c1", json!({"cmd": "make"})),
+        ];
+        let second = [
+            line(100, "session_meta", json!({"id": THREAD, "source": "cli"})),
+            execution(
+                101,
+                json!({"id": "c1", "command": ["bash", "-lc", "make"], "status": "failed"}),
+            ),
+        ];
+        let root = synthetic_root(&[
+            (&rollout_name("2026-03-01", "10-00-00", THREAD), &first),
+            (&rollout_name("2026-03-01", "10-01-40", THREAD), &second),
+        ]);
+        let activity = activity_under(root.path());
+        assert_eq!(kinds(&activity), ["command"]);
+        assert!(matches!(
+            &activity.events[0].detail,
+            ActivityDetail::Command {
+                recorded_as: Some(CommandRecord::Execution),
+                status: Some(ActivityStatus::Error),
+                ..
+            }
+        ));
+    }
+
+    /// The re-review's execution probe, kept: ids, sources, statuses,
+    /// durations and an `apply_patch` record.
+    #[test]
+    fn synthetic_execution_record_fields() {
+        let activity = synthetic_activity(&[
+            meta(0),
+            event(1, json!({"type": "user_message", "message": "go"})),
+            function_call(2, "exec_command", "c1", json!({"cmd": "ls"})),
+            execution(
+                3,
+                json!({"id": "c1", "command": ["bash", "-lc", "ls"], "status": "completed",
+                "exit_code": 0, "duration": {"secs": 1, "nanos": 500_000_000}, "source": "agent"}),
+            ),
+            execution(
+                4,
+                json!({"id": "c1", "command": ["bash", "-lc", "ls"], "status": "completed"}),
+            ),
+            execution(
+                5,
+                json!({"id": "u1", "command": ["whoami"], "source": "user_shell"}),
+            ),
+            execution(
+                7,
+                json!({"id": "f1", "command": "false", "status": "failed", "exit_code": 1}),
+            ),
+            execution(
+                8,
+                json!({"id": "d1", "command": ["rm", "-rf", "/"], "status": "declined"}),
+            ),
+            execution(
+                9,
+                json!({"command": ["bash", "-lc",
+                "apply_patch <<'EOF'\n*** Begin Patch\n*** Add File: z\n+1\n*** End Patch\nEOF"],
+                "status": "completed"}),
+            ),
+            execution(
+                10,
+                json!({"id": "s1", "command": "", "status": "in_progress", "exit_code": 2}),
+            ),
+            function_call(
+                11,
+                "shell",
+                "c2",
+                json!({"command": ["bash", "-lc",
+                "apply_patch <<'EOF'\n*** Begin Patch\n*** Update File: q.rs\n*** End Patch\nEOF"]}),
+            ),
+            event(12, json!({"type": "task_complete"})),
+        ]);
+        let exec = |seconds: u32, rest: Value| {
+            let mut value = json!({"timestamp": at(seconds), "kind": "command",
+                "tool": "CommandExecution", "recordedAs": "execution"});
+            value
+                .as_object_mut()
+                .unwrap()
+                .extend(rest.as_object().unwrap().clone());
+            value
+        };
+        let events: Vec<Value> = activity
+            .events
+            .iter()
+            .map(|event| {
+                let mut value = serde_json::to_value(event).unwrap();
+                value.as_object_mut().unwrap().remove("seq");
+                value
+            })
+            .collect();
+        assert_eq!(
+            events,
+            [
+                json!({"timestamp": at(1), "kind": "prompt"}),
+                exec(
+                    3,
+                    json!({"command": "ls", "durationMs": 1500, "status": "ok", "callId": "c1"})
+                ),
+                exec(
+                    7,
+                    json!({"command": "false", "status": "error", "callId": "f1"})
+                ),
+                exec(
+                    8,
+                    json!({"command": "rm -rf /", "status": "error", "callId": "d1"})
+                ),
+                exec(9, json!({"status": "ok"})),
+                exec(10, json!({"callId": "s1"})),
+                json!({"timestamp": at(11), "kind": "fileEdit", "tool": "apply_patch",
+                    "op": "edit", "path": "q.rs", "callId": "c2"}),
+                json!({"timestamp": at(12), "kind": "turnEnd"}),
+            ]
         );
     }
 
@@ -2046,7 +3303,8 @@ mod tests {
         assert_eq!(kinds(&activity), ["prompt", "turnEnd"]);
         assert_eq!(
             serde_json::to_value(&activity.events[1]).unwrap(),
-            json!({"seq": 1, "timestamp": at(9), "kind": "turnEnd", "durationMs": 8000})
+            json!({"seq": 1, "timestamp": at(9), "kind": "turnEnd", "durationMs": 8000,
+                "aborted": true})
         );
         assert_eq!(activity.summary.waiting_since, Some(at(9)));
     }
@@ -2179,7 +3437,7 @@ mod tests {
                 &rollout_name("2026-03-01", "10-00-42", unrelated),
                 &unrelated_lines,
             ),
-            // Spawned after a resume, months later.
+            // Months later, while the parent has no record then: not read.
             (&rollout_name("2026-06-15", "10-00-00", late), &late_lines),
             // The day before is read; two days before is not.
             (
@@ -2190,18 +3448,14 @@ mod tests {
         let activity = activity_under(root.path());
         assert_eq!(
             kinds(&activity),
-            ["prompt", "command", "subagent", "subagent", "turnEnd"]
+            ["prompt", "command", "subagent", "turnEnd"]
         );
         assert_eq!(
-            serde_json::to_value(&activity.events[2..4]).unwrap(),
-            json!([
-                {"seq": 2, "timestamp": at(20), "kind": "subagent",
-                    "childSessionKey": format!("codex:{late}")},
-                {"seq": 3, "timestamp": at(30), "kind": "subagent", "agentType": "explorer",
-                    "childSessionKey": format!("codex:{CHILD}")},
-            ])
+            serde_json::to_value(&activity.events[2]).unwrap(),
+            json!({"seq": 2, "timestamp": at(30), "kind": "subagent", "agentType": "explorer",
+                "childSessionKey": format!("codex:{CHILD}")})
         );
-        assert_eq!(activity.summary.subagents, 2);
+        assert_eq!(activity.summary.subagents, 1);
         // The child's own commands are not the parent's.
         assert_eq!(activity.summary.commands, 1);
         // Nothing was written next to the sessions.
@@ -2223,6 +3477,138 @@ mod tests {
             ),
         ]);
         assert_eq!(activity_under(root.path()).summary.subagents, 1);
+
+        // The parent resumed months later: a child of that day is read,
+        // and so is one of the day after; two days after is not.
+        let resumed = [
+            line(0, "session_meta", json!({"id": THREAD, "source": "cli"})),
+            event(5, json!({"type": "task_started"})),
+        ];
+        let after = "00000000-0000-7000-8000-00000000abcd";
+        let too_late = "00000000-0000-7000-8000-00000000abce";
+        let root = synthetic_root(&[
+            (
+                &rollout_name("2026-03-01", "10-00-00", THREAD),
+                &parent_lines,
+            ),
+            (&rollout_name("2026-06-15", "09-00-00", THREAD), &resumed),
+            (&rollout_name("2026-06-15", "10-00-00", late), &late_lines),
+            (
+                &rollout_name("2026-06-16", "10-00-00", after),
+                &[child_meta(21, after, THREAD, None)],
+            ),
+            (
+                &rollout_name("2026-06-17", "10-00-00", too_late),
+                &[child_meta(22, too_late, THREAD, None)],
+            ),
+        ]);
+        let keys: Vec<Value> = activity_under(root.path())
+            .events
+            .iter()
+            .filter_map(|event| match &event.detail {
+                ActivityDetail::Subagent {
+                    child_session_key, ..
+                } => Some(json!(child_session_key)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                json!(format!("codex:{late}")),
+                json!(format!("codex:{after}")),
+            ]
+        );
+    }
+
+    /// A child file whose name has no day that can be read is read whatever
+    /// the parent's days.
+    #[test]
+    fn synthetic_a_child_file_without_a_day_in_its_name_is_read() {
+        let child_header = line(
+            5,
+            "session_meta",
+            json!({"id": CHILD, "source": {"subagent": {"thread_spawn": {
+                "parent_thread_id": THREAD, "agent_role": "explorer"}}}}),
+        );
+        let root = synthetic_root(&[
+            (&rollout_name("2026-03-01", "10-00-00", THREAD), &[meta(0)]),
+            (
+                &format!("2026/03/01/rollout-synthetic-day-{CHILD}.jsonl"),
+                &[child_header],
+            ),
+        ]);
+        let activity = activity_under(root.path());
+        assert_eq!(kinds(&activity), ["subagent"]);
+        assert_eq!(activity.summary.subagents, 1);
+    }
+
+    /// A rollout file named with an upper-case id is listed with the id in
+    /// lower case, and found by it.
+    #[test]
+    fn synthetic_an_upper_case_file_name_is_found_by_its_listed_id() {
+        let upper = THREAD.to_ascii_uppercase();
+        let home = tempfile::tempdir().unwrap();
+        let sessions = home.path().join(".codex/sessions");
+        std::fs::create_dir_all(sessions.join("2026/03/01")).unwrap();
+        std::fs::write(
+            sessions.join(rollout_name("2026-03-01", "10-00-00", &upper)),
+            meta(0) + "\n",
+        )
+        .unwrap();
+        for prefix in [&THREAD[..8], &upper[..8], THREAD, upper.as_str()] {
+            assert_eq!(thread_ids_under(home.path(), prefix), [THREAD], "{prefix}");
+        }
+        assert!(extract_under(&sessions, THREAD).is_ok());
+        assert!(extract_under(&sessions, &upper).is_ok());
+    }
+
+    /// An error opening the only rollout file names the file.
+    #[cfg(unix)]
+    #[test]
+    fn synthetic_an_open_error_names_the_file() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root
+            .path()
+            .join(rollout_name("2026-03-01", "10-00-00", THREAD));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let c_path = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        // SAFETY: a valid NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+        assert_eq!(
+            extract_under(root.path(), THREAD).unwrap_err(),
+            format!("Failed to open {}: not a regular file", path.display())
+        );
+    }
+
+    /// A FIFO named like a rollout is never opened for reading: the
+    /// extractor does not block on it.
+    #[cfg(unix)]
+    #[test]
+    fn synthetic_fifo_rollouts_are_skipped() {
+        let root = synthetic_root(&[(
+            &rollout_name("2026-03-01", "10-00-00", THREAD),
+            &[
+                meta(0),
+                event(1, json!({"type": "user_message", "message": "go"})),
+            ],
+        )]);
+        for id in [CHILD, THREAD] {
+            let name = rollout_name("2026-03-01", "11-00-00", id);
+            let path = root.path().join(name);
+            let c_path = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+            // SAFETY: a valid NUL-terminated path.
+            assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+        }
+        let (done, wait) = std::sync::mpsc::channel();
+        let path = root.path().to_path_buf();
+        std::thread::spawn(move || {
+            let _ = done.send(extract_under(&path, THREAD).map(|raw| raw.events.len()));
+        });
+        let result = wait
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .expect("the extractor blocked on a FIFO");
+        assert_eq!(result, Ok(1));
     }
 
     #[test]
@@ -2419,15 +3805,17 @@ mod tests {
         let session = activity.summary.cost.clone().unwrap();
         assert_eq!((session.cost, session.cost_available), (None, false));
         assert_eq!(session.total_tokens, 4610);
-        assert_eq!(
-            session.model.as_deref(),
-            Some("synthetic-model-without-a-price")
-        );
+        // The model with the most tokens (4500 against 110).
+        assert_eq!(session.model.as_deref(), Some("gpt-5.6-luna"));
         match &activity.events.last().unwrap().detail {
             ActivityDetail::TurnEnd {
                 cost: Some(cost), ..
             } => {
                 assert_eq!((cost.cost, cost.total_tokens), (None, 110));
+                assert_eq!(
+                    cost.model.as_deref(),
+                    Some("synthetic-model-without-a-price")
+                );
             }
             other => panic!("{other:?}"),
         }

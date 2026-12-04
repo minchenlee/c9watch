@@ -337,6 +337,20 @@ impl IndexedActivity {
             files_changed_total,
         }
     }
+
+    /// A stored `activity_json`. A summary stored before the cost block
+    /// had `cacheWriteTokens` reads with 0 there. `None` when unreadable.
+    pub(crate) fn from_stored_json(json: &str) -> Option<Self> {
+        let mut value: serde_json::Value = serde_json::from_str(json).ok()?;
+        if let Some(cost) = value
+            .pointer_mut("/summary/cost")
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            cost.entry("cacheWriteTokens")
+                .or_insert(serde_json::Value::from(0));
+        }
+        serde_json::from_value(value).ok()
+    }
 }
 
 /// A `sessions` row.

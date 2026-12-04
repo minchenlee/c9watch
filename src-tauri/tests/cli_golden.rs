@@ -231,22 +231,32 @@ fn watch_matches_the_golden_output() {
     g.assert_no_engine();
 }
 
-/// Runs `c9watch activity <provider_key>:<corpus session> --pretty` with HOME
-/// set to a copy of the provider's corpus `home`, and compares stdout with
-/// `core/tests/fixtures/cli-golden/<golden>.json` byte for byte. Timestamps
-/// are not normalized: the records are fixed, so the output is too.
+/// Runs `c9watch activity <provider_key>:<corpus session> --pretty` (and
+/// `--compact` when asked) with HOME set to a copy of the provider's corpus
+/// `home`, and compares stdout with `core/tests/fixtures/cli-golden/<golden>.json`
+/// byte for byte. Timestamps are not normalized: the records are fixed, so
+/// the output is too. Returns stdout.
 ///
-/// The core's unit tests compare `session_activity_in` with the same file
-/// (`session::activity::test_support::assert_matches_golden`).
-fn activity_case(corpus_dir: &str, provider_key: &str, golden: &str) {
+/// The command must write nothing: the copied home is the same, file for
+/// file and byte for byte, before and after (no `~/.codex` cache file, no
+/// new directory).
+///
+/// The core's unit tests compare `session_activity_in` with the uncompacted
+/// files (`session::activity::test_support::assert_matches_golden`).
+fn activity_case(corpus_dir: &str, provider_key: &str, golden: &str, compact: bool) -> String {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let corpus_root = manifest_dir.join("core/tests/corpus");
     let tmp = tempfile::tempdir().unwrap();
     let home = corpus_support::stage_home(&corpus_root, corpus_dir, tmp.path());
     let id = corpus_support::sample_session_id(&corpus_root, corpus_dir);
     let key = format!("{provider_key}:{id}");
+    let before = corpus_support::tree_snapshot(&home);
+    let mut args = vec!["activity", key.as_str(), "--pretty"];
+    if compact {
+        args.push("--compact");
+    }
     let out = Command::new(BIN)
-        .args(["activity", &key, "--pretty"])
+        .args(&args)
         .env_clear()
         .env("HOME", &home)
         .env("PATH", "/usr/bin:/bin")
@@ -268,14 +278,59 @@ fn activity_case(corpus_dir: &str, provider_key: &str, golden: &str) {
         !tmp.path().join("e").exists(),
         "activity touched the engine home"
     );
+    assert!(
+        corpus_support::tree_snapshot(&home) == before,
+        "activity {key} changed the home directory"
+    );
+    assert!(!home.join(".codex/c9watch-archive-cache.json").exists());
+    stdout
 }
 
-/// Parked: the golden file is written by the Claude Code extraction work.
-/// Remove the `#[ignore]` line in the commit that adds
-/// `core/tests/fixtures/cli-golden/activity-claude-code.json`.
 #[test]
 fn activity_claude_code_matches_the_golden_output() {
-    activity_case("claude-code", "claudeCode", "activity-claude-code");
+    activity_case("claude-code", "claudeCode", "activity-claude-code", false);
+}
+
+#[test]
+fn activity_codex_matches_the_golden_output() {
+    activity_case("codex", "codex", "activity-codex", false);
+}
+
+/// `--compact` prints no conversation content: no command text and no
+/// subagent description. Everything else is the uncompacted output.
+#[test]
+fn activity_compact_matches_the_golden_output_and_has_no_command_text() {
+    let cases = [
+        ("claude-code", "claudeCode", "activity-claude-code"),
+        ("codex", "codex", "activity-codex"),
+    ];
+    for (corpus_dir, provider_key, golden) in cases {
+        let full = activity_case(corpus_dir, provider_key, golden, false);
+        let compact = activity_case(corpus_dir, provider_key, &format!("{golden}-compact"), true);
+        assert!(!compact.contains("\"command\":"), "{golden}: {compact}");
+        assert!(!compact.contains("\"description\":"), "{golden}: {compact}");
+        assert!(!compact.contains("\"truncated\":"), "{golden}: {compact}");
+        // The command texts of the full output are all gone.
+        let full_value: Value = serde_json::from_str(&full).unwrap();
+        for event in full_value["events"].as_array().unwrap() {
+            if let Some(text) = event["command"].as_str() {
+                assert!(!compact.contains(text), "{golden}: {text}");
+            }
+        }
+        // Without the command fields, the two are the same.
+        let mut stripped = full_value.clone();
+        for event in stripped["events"].as_array_mut().unwrap() {
+            let event = event.as_object_mut().unwrap();
+            event.remove("command");
+            event.remove("truncated");
+            event.remove("description");
+        }
+        assert_eq!(
+            serde_json::from_str::<Value>(&compact).unwrap(),
+            stripped,
+            "{golden}"
+        );
+    }
 }
 
 /// A provider without an activity extractor is an error with exit code 1,
@@ -299,14 +354,8 @@ fn activity_for_an_unsupported_provider_exits_1() {
         stderr["error"],
         "activity is not supported for Cursor sessions (supported: Claude Code, Codex)"
     );
-}
-
-/// Parked: the golden file is written by the Codex extraction work.
-/// Remove the `#[ignore]` line in the commit that adds
-/// `core/tests/fixtures/cli-golden/activity-codex.json`.
-#[test]
-fn activity_codex_matches_the_golden_output() {
-    activity_case("codex", "codex", "activity-codex");
+    // Nothing was created in the home directory.
+    assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
 }
 
 // ── Local index (M14) ───────────────────────────────────────────────

@@ -14,7 +14,7 @@ const { load } = createModuleLoader();
 await load('./provider', '../src/lib/provider.ts');
 await load('./cost-semantics', '../src/lib/cost-semantics.ts');
 await load('./cost-utils', '../src/lib/cost-utils.ts');
-await load('./time-utils', '../src/lib/time-utils.ts');
+const timeUtils = await load('./time-utils', '../src/lib/time-utils.ts');
 const utils = await load('./activity-utils', '../src/lib/activity-utils.ts');
 
 const sample = JSON.parse(
@@ -35,59 +35,19 @@ test('the sample covers every known kind', () => {
   assert.deepEqual([...kinds].sort(), ['command', 'fileEdit', 'prompt', 'subagent', 'turnEnd', 'wait']);
 });
 
-test('events are grouped by turn, in the given order', () => {
-  const turns = utils.groupByTurn(sample.events);
-  assert.deepEqual(turns.map((turn) => turn.number), [1, 2]);
-  assert.deepEqual(turns.map((turn) => turn.startedAt), ['2026-01-01T00:00:01.000Z', '2026-01-01T00:03:00.000Z']);
-  assert.deepEqual(turns[0].events.map((event) => event.seq), [1, 2, 3, 4, 5, 6, 7, 8]);
-  assert.deepEqual(turns[1].events.map((event) => event.seq), [10, 11, 12]);
-  assert.ok(turns.every((turn) => turn.events.every((event) => event.kind !== 'prompt')));
-});
-
-test('events before any prompt form turn 0 without a heading', () => {
-  const events = [
-    { seq: 0, timestamp: '2026-01-01T00:00:00.000Z', kind: 'command', tool: 'Bash' },
-    { seq: 1, timestamp: '2026-01-01T00:00:05.000Z', kind: 'prompt' },
-    { seq: 2, timestamp: '2026-01-01T00:00:06.000Z', kind: 'turnEnd' }
-  ];
-  assert.deepEqual(utils.groupByTurn(events).map((turn) => [turn.number, turn.events.length]), [[0, 1], [1, 1]]);
-  assert.deepEqual(utils.timelineRows(events).map((row) => row.type), ['event', 'turn', 'event']);
-});
-
-test('rows are a heading per turn followed by its events, with unique keys', () => {
-  const rows = utils.timelineRows(sample.events);
-  assert.equal(rows.length, 13);
-  assert.deepEqual(rows.filter((row) => row.type === 'turn').map((row) => row.number), [1, 2]);
-  assert.equal(rows[0].type, 'turn');
-  assert.equal(new Set(rows.map((row) => row.key)).size, rows.length);
-});
-
 test('an empty or missing timeline gives nothing to show', () => {
-  for (const events of [[], null, undefined]) {
-    assert.deepEqual(utils.groupByTurn(events), []);
-    assert.deepEqual(utils.timelineRows(events), []);
-  }
   assert.equal(utils.hasActivity(null), false);
   assert.equal(utils.hasActivity(undefined), false);
   assert.equal(utils.hasActivity({ events: [], summary: {} }), false);
-  assert.equal(utils.hasActivity({ events: [], summary: { waitingSince: '2026-01-01T00:05:00.000Z' } }), true);
+  // An open wait without events shows nothing, parseable or not.
+  assert.equal(utils.hasActivity({ events: [], summary: { waitingSince: '2026-01-01T00:05:00.000Z' } }), false);
+  assert.equal(utils.hasActivity({ events: 'x', summary: {} }), false);
   assert.equal(utils.hasActivity(sample), true);
   assert.equal(utils.activitySummaryLabel(null), 'No activity');
   assert.equal(
     utils.activitySummaryLabel({ turns: 0, filesChanged: [], fileEdits: 0, commands: 0, subagents: 0, waits: 0, waitMs: 0, activeMs: 0 }),
     'No activity'
   );
-});
-
-test('a long list is cut to its latest rows', () => {
-  const rows = Array.from({ length: 450 }, (_, index) => index);
-  const page = utils.latestRows(rows, 200);
-  assert.equal(page.hidden, 250);
-  assert.equal(page.rows.length, 200);
-  assert.equal(page.rows[0], 250);
-  assert.equal(page.rows.at(-1), 449);
-  assert.deepEqual(utils.latestRows([1, 2], 200), { hidden: 0, rows: [1, 2] });
-  assert.deepEqual(utils.latestRows([1, 2], 0), { hidden: 2, rows: [] });
 });
 
 test('summary line: files, commands, subagents, waited, cost', () => {
@@ -99,116 +59,154 @@ test('summary line: files, commands, subagents, waited, cost', () => {
   assert.equal(utils.activitySummaryLabel(one), '1 file changed · 1 command · $0.03');
 });
 
-test('summary says "cost unavailable" when the model has no price', () => {
+test('summary uses the app\'s unpriced wording when the model has no price', () => {
   const summary = clone(sample.summary);
   summary.cost = { ...summary.cost, cost: null, costAvailable: false, model: 'gpt-6.2-sol', totalTokens: 1202314 };
+  // The same words as ConversationMetadata's title for an unpriced cost.
+  const metadata = readFileSync(new URL('../src/lib/components/ConversationMetadata.svelte', import.meta.url), 'utf8');
+  assert.ok(metadata.includes(`'${utils.COST_UNAVAILABLE_LABEL}'`));
   assert.equal(
     utils.activitySummaryLabel(summary),
-    '2 files changed · 2 commands · 1 subagent · waited 1m 30s · cost unavailable'
+    '2 files changed · 2 commands · 1 subagent · waited 1m 30s · USD pricing unavailable'
   );
-  assert.equal(utils.activityCostLabel(summary.cost), 'cost unavailable');
+  assert.equal(utils.activityCostLabel(summary.cost), 'USD pricing unavailable');
   // A flag that disagrees with the amount is still "unavailable", never $0.00.
-  assert.equal(utils.activityCostLabel({ ...summary.cost, costAvailable: true }), 'cost unavailable');
+  assert.equal(utils.activityCostLabel({ ...summary.cost, costAvailable: true }), 'USD pricing unavailable');
   // No token usage in the records: the cost is left out, not called unavailable.
   delete summary.cost;
   assert.equal(utils.activitySummaryLabel(summary), '2 files changed · 2 commands · 1 subagent · waited 1m 30s');
   assert.equal(utils.activityCostLabel(undefined), null);
 });
 
-test('an open wait is named by its start time, never by a duration', () => {
-  assert.equal(utils.openWaitLabel(sample.summary), 'Waiting for you since 00:05');
-  assert.equal(utils.openWaitLabel({ ...sample.summary, waitingSince: undefined }), null);
-  assert.equal(utils.openWaitLabel({ ...sample.summary, waitingSince: 'not a time' }), null);
-  assert.equal(utils.openWaitLabel(null), null);
-});
-
-test('durations and clock times', () => {
-  assert.equal(utils.formatActivityDuration(450), '450ms');
-  assert.equal(utils.formatActivityDuration(12_000), '12.0s');
-  assert.equal(utils.formatActivityDuration(119_000), '1m 59s');
-  assert.equal(utils.formatActivityDuration(3_600_000), '1h 0m');
-  assert.equal(utils.formatActivityDuration(3_900_000 + 59_000), '1h 5m');
-  for (const bad of [undefined, null, NaN, -1, 'x']) assert.equal(utils.formatActivityDuration(bad), '');
-  assert.equal(utils.formatActivityClock('2026-01-01T09:07:59.000Z'), '09:07');
-  assert.equal(utils.formatActivityClock(''), '');
-  assert.equal(utils.formatActivityClock(undefined), '');
-});
-
-test('each kind of the sample has its row text', () => {
-  const project = sample.projectPath;
-  const bySeq = (seq) => utils.describeEvent(sample.events.find((event) => event.seq === seq), project);
-  const fields = ({ label, detail, meta, tone }) => ({ label, detail, meta, tone });
-
-  assert.deepEqual(fields(bySeq(0)), { label: 'Prompt', detail: '', meta: [], tone: 'normal' });
-  assert.deepEqual(fields(bySeq(1)), { label: 'Ran', detail: 'cargo test --workspace', meta: [], tone: 'normal' });
-  assert.deepEqual(fields(bySeq(2)), { label: 'Wrote', detail: 'src/b.rs', meta: [], tone: 'normal' });
-  assert.equal(bySeq(2).title, '/Users/dev/sample-project/src/b.rs');
-  assert.deepEqual(fields(bySeq(3)), {
-    label: 'Subagent', detail: 'Find the config loader', meta: ['Explore', '45.0s'], tone: 'normal'
-  });
-  assert.deepEqual(fields(bySeq(4)), { label: 'Edited', detail: 'src/a.rs', meta: [], tone: 'normal' });
-  assert.deepEqual(fields(bySeq(6)), { label: 'Edited', detail: 'src/denied.rs', meta: ['failed'], tone: 'error' });
-  assert.deepEqual(fields(bySeq(7)), { label: 'Turn ended', detail: '', meta: ['1m 59s'], tone: 'muted' });
-  assert.deepEqual(fields(bySeq(8)), { label: 'Waited for you', detail: '', meta: ['1m 0s'], tone: 'muted' });
-  assert.deepEqual(fields(bySeq(10)), { label: 'Waited on a question', detail: '', meta: ['30.0s'], tone: 'muted' });
-  assert.deepEqual(fields(bySeq(11)), { label: 'Ran', detail: 'npm run check', meta: ['12.0s', 'failed'], tone: 'error' });
-  assert.deepEqual(fields(bySeq(12)), { label: 'Turn ended', detail: '', meta: ['2m 0s', '$0.01'], tone: 'muted' });
-});
-
-test('row text for the shapes the sample does not hold', () => {
-  const at = { seq: 1, timestamp: '2026-01-01T00:00:00.000Z' };
-  const row = (event, project) => utils.describeEvent({ ...at, ...event }, project);
-
-  // Codex paths are relative already; a path outside the project stays whole.
-  assert.equal(row({ kind: 'fileEdit', tool: 'apply_patch', op: 'add', path: 'src/file-1.md' }, '/Users/dev/project').detail, 'src/file-1.md');
-  assert.equal(row({ kind: 'fileEdit', tool: 'Write', op: 'write', path: '/etc/hosts' }, '/Users/dev/project').detail, '/etc/hosts');
-  assert.equal(row({ kind: 'fileEdit', tool: 'Write', op: 'write', path: '/Users/dev/project-2/a' }, '/Users/dev/project').detail, '/Users/dev/project-2/a');
-  const move = row({ kind: 'fileEdit', tool: 'apply_patch', op: 'move', path: 'b.rs', fromPath: 'a.rs' });
-  assert.equal(move.label, 'Moved');
-  assert.equal(move.title, 'a.rs → b.rs');
-  assert.equal(row({ kind: 'fileEdit', tool: 'x', op: 'somethingNew', path: 'a' }).label, 'Changed');
-  assert.deepEqual(row({ kind: 'fileEdit', tool: 'Edit', op: 'edit', path: 'a', status: 'pending' }).meta, ['pending']);
-
-  // A cut command is marked; a command without text (compact output) names its tool.
-  assert.equal(row({ kind: 'command', tool: 'Bash', command: 'echo', truncated: true }).detail, 'echo…');
-  assert.equal(row({ kind: 'command', tool: 'exec_command' }).detail, 'exec_command');
-
-  assert.equal(row({ kind: 'subagent', agentType: 'Explore' }).detail, 'Explore');
-  assert.deepEqual(row({ kind: 'subagent', agentType: 'Explore' }).meta, []);
-  assert.deepEqual(row({ kind: 'subagent', description: 'Look', status: 'pending' }).meta, ['running']);
-  assert.equal(row({ kind: 'subagent' }).detail, '');
-
-  // A turn whose model has no price shows its tokens instead of an amount.
-  const unpriced = { cost: null, costAvailable: false, inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0, totalTokens: 1202314 };
-  assert.deepEqual(row({ kind: 'turnEnd', durationMs: 173739, cost: unpriced }).meta, ['2m 54s', '1.20M tokens']);
-  assert.deepEqual(row({ kind: 'turnEnd', cost: { ...unpriced, totalTokens: 0 } }).meta, ['cost unavailable']);
-  assert.deepEqual(row({ kind: 'turnEnd' }).meta, []);
-});
-
-test('an unknown kind renders generically and never throws', () => {
-  const event = { seq: 3, timestamp: '2026-01-01T00:00:00.000Z', kind: 'webFetch', url: 'https://example.com' };
-  const row = utils.describeEvent(event, '/p');
-  assert.equal(row.label, 'Web fetch');
-  assert.equal(row.detail, '');
-  assert.equal(row.tone, 'muted');
-  assert.equal(utils.kindLabel('mcp_tool-call'), 'Mcp tool call');
-
-  const mixed = [...sample.events.slice(0, 2), event, ...sample.events.slice(2)];
-  const rows = utils.timelineRows(mixed);
-  assert.equal(rows.length, 14);
-  assert.ok(rows.some((entry) => entry.type === 'event' && entry.event.kind === 'webFetch'));
-
-  for (const broken of [null, undefined, {}, { kind: 7 }, { kind: '' }, { kind: 'command', command: 5, durationMs: 'x' }, 'text', 3]) {
-    assert.doesNotThrow(() => utils.describeEvent(broken, '/p'));
-    assert.doesNotThrow(() => utils.timelineRows([broken]));
+test('"Waiting since" names the start of the open wait, in the panel\'s time format', () => {
+  assert.equal(utils.waitingSinceLabel(sample.summary), `Waiting since ${utils.formatActivityClock(sample.summary.waitingSince)}`);
+  assert.match(utils.waitingSinceLabel(sample.summary), /^Waiting since 12:05\sAM$/u);
+  // Only when the field is present (and parses); never a duration.
+  for (const waitingSince of [undefined, '', 'not a time', 5]) {
+    assert.equal(utils.waitingSinceLabel({ ...sample.summary, waitingSince }), null, String(waitingSince));
   }
-  assert.equal(utils.describeEvent({}).label, 'Event');
-  assert.deepEqual(utils.timelineRows([null, 'text', 3]), []);
+  assert.equal(utils.waitingSinceLabel(null), null);
+  assert.equal(utils.activitySummaryLabel(sample.summary).includes('Waiting'), false, 'a line of its own');
+});
+
+test('durations round to whole units before they are split', () => {
+  const cases = [
+    [450, '450ms'], [450.4, '450ms'], [999.4, '999ms'], [999.6, '1.0s'], [1_000, '1.0s'],
+    [12_000, '12.0s'], [59_949, '59.9s'], [59_950, '1m 0s'], [59_999, '1m 0s'], [60_000, '1m 0s'],
+    [119_000, '1m 59s'], [119_500, '2m 0s'], [3_599_499, '59m 59s'], [3_599_500, '1h 0m'],
+    [3_599_999, '1h 0m'], [3_600_000, '1h 0m'], [3_929_000, '1h 5m'], [3_959_000, '1h 6m'],
+    [7_199_999, '2h 0m']
+  ];
+  for (const [ms, text] of cases) assert.equal(utils.formatActivityDuration(ms), text, String(ms));
+  for (const bad of [undefined, null, NaN, Infinity, -1, 'x']) assert.equal(utils.formatActivityDuration(bad), '');
+  // The shared helper has the same rule.
+  assert.equal(timeUtils.formatDurationMs(59_999), '1m 0s');
+  assert.equal(timeUtils.formatDurationMs(3_599_999), '60m 0s');
+  assert.equal(timeUtils.formatDurationMs(119_000), '1m 59s');
+  assert.equal(timeUtils.formatDurationMs(null), '');
+});
+
+test('clock times are the conversation\'s message times', () => {
+  const at = '2026-01-01T09:07:59.000Z';
+  assert.equal(utils.formatActivityClock(at), timeUtils.formatMessageTime(at));
+  assert.match(utils.formatActivityClock(at), /^09:07\sAM$/u);
+  assert.match(utils.formatActivityClock('2026-01-01T21:30:00.000Z'), /^09:30\sPM$/u);
+  for (const bad of ['', undefined, null, 'garbage', 12]) assert.equal(utils.formatActivityClock(bad), '');
+  const bubble = readFileSync(new URL('../src/lib/components/MessageBubble.svelte', import.meta.url), 'utf8');
+  assert.ok(bubble.includes('formatMessageTime(message.timestamp)'));
+});
+
+// ── Tool rows of the conversation ───────────────────────────────────
+
+const toolUse = (tool, id, input = '{}') => ({ messageType: 'ToolUse', content: `[${tool}] ${id} - ${input}`, timestamp: '2026-01-01T00:00:00.000Z' });
+
+test('tool rows: the call id comes from the core\'s tool-use text', () => {
+  assert.equal(utils.toolUseIdOf(toolUse('Bash', 'toolu_01abc', '{\n  "command": "ls"\n}')), 'toolu_01abc');
+  assert.equal(utils.toolUseIdOf(toolUse('exec_command', 'call_xyz', '{"cmd":"ls"}')), 'call_xyz');
+  assert.equal(utils.toolUseIdOf(toolUse('web_search', 'unknown')), null, 'Codex writes unknown when there is no id');
+  for (const message of [
+    { messageType: 'ToolResult', content: '[Result] toolu_01abc: ok' },
+    { messageType: 'ToolUse', content: 'Read src/index.ts' },
+    { messageType: 'ToolUse', content: '[Bash]  - {}' },
+    { messageType: 'Assistant', content: '[Bash] toolu_01abc - {}' },
+    { messageType: 'ToolUse', content: 5 },
+    null
+  ]) assert.equal(utils.toolUseIdOf(message), null, JSON.stringify(message));
+});
+
+test('tool rows: facts per call id, only where the match is sound', () => {
+  const at = { timestamp: '2026-01-01T00:00:00.000Z' };
+  const facts = utils.toolCallFacts([
+    { ...at, seq: 0, kind: 'prompt' },
+    { ...at, seq: 1, kind: 'command', tool: 'Bash', command: 'ls', callId: 'one', durationMs: 1_500, status: 'ok' },
+    { ...at, seq: 2, kind: 'command', tool: 'Bash', command: 'false', callId: 'bad', durationMs: 200, status: 'error' },
+    { ...at, seq: 3, kind: 'fileEdit', tool: 'Edit', op: 'edit', path: '/p/a.ts', callId: 'edit', status: 'ok' },
+    { ...at, seq: 4, kind: 'fileEdit', tool: 'apply_patch', op: 'add', path: 'b.ts', callId: 'patch' },
+    { ...at, seq: 5, kind: 'fileEdit', tool: 'apply_patch', op: 'edit', path: 'c.ts', callId: 'patch' },
+    { ...at, seq: 6, kind: 'fileEdit', tool: 'Write', op: 'write', path: '/p/denied.ts', callId: 'denied', status: 'error' },
+    // A script with two commands, and one with a command and an edit: no match.
+    { ...at, seq: 7, kind: 'command', tool: 'exec_command', command: 'a', callId: 'script', recordedAs: 'scriptCallSite' },
+    { ...at, seq: 8, kind: 'command', tool: 'exec_command', command: 'b', callId: 'script', recordedAs: 'scriptCallSite' },
+    { ...at, seq: 9, kind: 'command', tool: 'exec_command', command: 'c', callId: 'mixed', recordedAs: 'scriptCallSite' },
+    { ...at, seq: 10, kind: 'fileEdit', tool: 'apply_patch', op: 'edit', path: 'd.ts', callId: 'mixed' },
+    // No id (a sanitized Codex execution record): never matched.
+    { ...at, seq: 11, kind: 'command', tool: 'CommandExecution', recordedAs: 'execution', durationMs: 900 },
+    { ...at, seq: 12, kind: 'subagent', agentType: 'Explore', callId: 'agent', durationMs: 5_000 },
+    null, 'x'
+  ]);
+  assert.deepEqual([...facts.keys()].sort(), ['bad', 'denied', 'edit', 'one', 'patch']);
+  assert.deepEqual(facts.get('one'), { durationMs: 1_500, failed: false, paths: [] });
+  assert.deepEqual(facts.get('bad'), { durationMs: 200, failed: true, paths: [] });
+  assert.deepEqual(facts.get('patch'), { failed: false, paths: ['b.ts', 'c.ts'] });
+  assert.deepEqual(facts.get('denied'), { failed: true, paths: ['/p/denied.ts'] });
+  assert.deepEqual(utils.toolCallFacts(undefined), new Map());
+  // The sample: every tool call has its own id.
+  assert.equal(utils.toolCallFacts(sample.events).size, 6);
+});
+
+test('tool rows: only what the row does not show yet, nothing for an unmatched row', () => {
+  const facts = new Map([
+    ['one', { durationMs: 1_500, failed: false, paths: [] }],
+    ['bad', { durationMs: 200, failed: true, paths: [] }],
+    ['none', { failed: false, paths: [] }],
+    ['edit', { failed: false, paths: ['/p/src/a.ts'] }],
+    ['patch', { failed: true, paths: ['src/b.ts', 'src/c.ts'] }]
+  ]);
+  const row = (message) => utils.toolRowFacts(message, facts, '/p');
+  assert.deepEqual(row(toolUse('Bash', 'one')), { facts: ['1.5s'], failed: false });
+  assert.deepEqual(row(toolUse('Bash', 'bad')), { facts: ['200ms'], failed: true });
+  assert.equal(row(toolUse('Bash', 'none')), null, 'nothing to add');
+  // The Edit input names the file already; a row that does not gets the path, relative.
+  assert.equal(row(toolUse('Edit', 'edit', '{"file_path": "/p/src/a.ts"}')), null);
+  assert.deepEqual(row(toolUse('Edit', 'edit', '{"old_string": "x"}')), { facts: ['src/a.ts'], failed: false });
+  assert.deepEqual(row(toolUse('apply_patch', 'patch', '*** Update File: src/b.ts')), { facts: ['src/c.ts'], failed: true });
+  // Unmatched rows and other rows stay as they are.
+  assert.equal(row(toolUse('Bash', 'other')), null);
+  assert.equal(row({ messageType: 'ToolResult', content: '[Error] bad: no' }), null);
+  assert.equal(row({ messageType: 'ToolUse', content: 'Read src/index.ts' }), null);
+  assert.equal(utils.toolRowFacts(toolUse('Bash', 'one'), null, '/p'), null, 'no activity (remote, other providers)');
+  assert.equal(utils.TOOL_FAILED_LABEL, 'failed');
+});
+
+test('the event list and its helpers are gone', () => {
+  for (const name of ['groupByTurn', 'timelineRows', 'latestRows', 'countEventRows', 'earlierEventsLabel', 'describeEvent', 'kindLabel']) {
+    assert.equal(name in utils, false, name);
+  }
+  const panel = readFileSync(new URL('../src/lib/components/ActivityPanel.svelte', import.meta.url), 'utf8');
+  assert.equal(/<ol|<li|tabindex|earlier/.test(panel), false);
 });
 
 // ── Store ───────────────────────────────────────────────────────────
 
-function storeHarness() {
+function storeHarness({ withDocument = false } = {}) {
+  const listeners = new Map();
+  const document = withDocument
+    ? {
+        hidden: false,
+        addEventListener(type, fn) { listeners.set(type, [...(listeners.get(type) ?? []), fn]); },
+        removeEventListener(type, fn) { listeners.set(type, (listeners.get(type) ?? []).filter((entry) => entry !== fn)); }
+      }
+    : undefined;
   const sessions = stores.writable([]);
   const expandedSessionId = stores.writable(null);
   const requests = [];
@@ -221,11 +219,12 @@ function storeHarness() {
   }).outputText;
   vm.runInNewContext(compiled, {
     exports,
+    ...(document ? { document } : {}),
     require(name) {
       if (name === 'svelte/store') return stores;
       if (name === '../api') return {
         getSessionActivity: (sessionId, provider) =>
-          new Promise((resolve, reject) => requests.push({ sessionId, provider, resolve, reject }))
+          new Promise((resolve, reject) => requests.push({ sessionId, provider, resolve, reject, at: now }))
       };
       if (name === './sessions') return { sessions, expandedSessionId };
       if (name === '../../provider') return {
@@ -241,7 +240,13 @@ function storeHarness() {
     Math
   });
   return {
-    sessions, expandedSessionId, requests, timers, exports,
+    sessions, expandedSessionId, requests, timers, exports, document,
+    get now() { return now; },
+    setHidden(hidden) {
+      document.hidden = hidden;
+      for (const fn of listeners.get('visibilitychange') ?? []) fn();
+    },
+    listenerCount: () => (listeners.get('visibilitychange') ?? []).length,
     advance(ms) {
       now += ms;
       for (const timer of timers.filter((entry) => entry.at <= now)) {
@@ -293,6 +298,7 @@ test('store: refreshes on the session signal, one read at a time, throttled', as
   h.sessions.set([live('a', 'claudeCode', 'm0')]);
   h.expandedSessionId.set('claudeCode:a');
   const stop = h.exports.sessionActivity.subscribe(() => {});
+  h.exports.setActivityRefresh(true);
   assert.equal(h.requests.length, 1);
 
   // Poll ticks that change nothing, and changes during a read, start no read.
@@ -319,19 +325,140 @@ test('store: refreshes on the session signal, one read at a time, throttled', as
   stop();
 });
 
-test('store: a slow read lengthens the pause before the next one', async () => {
+test('store: a slow read lengthens the pause, counted from the end of the read', async () => {
   const h = storeHarness();
   h.sessions.set([live('a', 'claudeCode', 'm0')]);
   h.expandedSessionId.set('claudeCode:a');
   const stop = h.exports.sessionActivity.subscribe(() => {});
+  h.exports.setActivityRefresh(true);
   h.advance(2_000); // the read takes 2 s
   h.requests[0].resolve(timeline('a'));
   await h.settle();
   h.sessions.set([live('a', 'claudeCode', 'm1')]);
-  h.advance(17_999); // 2 s + 17.999 s after the start: under 10 × 2 s
+  h.advance(19_999); // under 10 × 2 s after the end of the read
   assert.equal(h.requests.length, 1);
   h.advance(1);
   assert.equal(h.requests.length, 2);
+  stop();
+});
+
+test('store: a read longer than the cap is still followed by the full pause', async () => {
+  const h = storeHarness();
+  h.sessions.set([live('a', 'claudeCode', 'm0')]);
+  h.expandedSessionId.set('claudeCode:a');
+  const stop = h.exports.sessionActivity.subscribe(() => {});
+  h.exports.setActivityRefresh(true);
+  h.sessions.set([live('a', 'claudeCode', 'm1')]); // changes during the read
+  h.advance(70_000); // the read takes 70 s
+  h.requests[0].resolve(timeline('a'));
+  await h.settle();
+  const end = h.now;
+  assert.equal(h.requests.length, 1, 'no read right after a long one');
+  h.advance(h.exports.MAX_REFRESH_MS - 1);
+  assert.equal(h.requests.length, 1);
+  h.advance(1);
+  assert.equal(h.requests.length, 2);
+  assert.equal(h.requests[1].at - end, h.exports.MAX_REFRESH_MS);
+  stop();
+});
+
+test('store: one read when the card opens; refreshes only while the card turns them on', async () => {
+  const h = storeHarness();
+  h.sessions.set([live('a', 'claudeCode', 'm0')]);
+  h.expandedSessionId.set('claudeCode:a');
+  let value;
+  const stop = h.exports.sessionActivity.subscribe((next) => { value = next; });
+  assert.equal(h.requests.length, 1, 'the first read says whether there is activity');
+  h.requests[0].resolve(timeline('a'));
+  await h.settle();
+  assert.equal(value.sessionKey, 'claudeCode:a');
+
+  h.sessions.set([live('a', 'claudeCode', 'm1')]);
+  h.advance(10 * h.exports.MAX_REFRESH_MS);
+  assert.equal(h.requests.length, 1, 'no refresh while refreshing is off');
+  assert.equal(h.timers.length, 0);
+
+  // Turning it on reads the change at once (the pause is long over).
+  h.exports.setActivityRefresh(true);
+  assert.equal(h.requests.length, 2);
+  h.requests[1].resolve(timeline('a'));
+  await h.settle();
+
+  // Turning it off again cancels a pending refresh.
+  h.sessions.set([live('a', 'claudeCode', 'm2')]);
+  assert.equal(h.timers.length, 1);
+  h.exports.setActivityRefresh(false);
+  assert.equal(h.timers.length, 0);
+  h.advance(h.exports.MAX_REFRESH_MS);
+  assert.equal(h.requests.length, 2);
+  stop();
+});
+
+test('store: a read that came due while the window was hidden starts when it is shown', async () => {
+  const h = storeHarness({ withDocument: true });
+  h.sessions.set([live('a', 'claudeCode', 'm0')]);
+  h.expandedSessionId.set('claudeCode:a');
+  const stop = h.exports.sessionActivity.subscribe(() => {});
+  h.exports.setActivityRefresh(true);
+  assert.equal(h.listenerCount(), 1);
+  h.requests[0].resolve(timeline('a'));
+  await h.settle();
+
+  h.sessions.set([live('a', 'claudeCode', 'm1')]); // refresh pending (throttled)
+  assert.equal(h.timers.length, 1);
+  h.setHidden(true);
+  h.advance(h.exports.MIN_REFRESH_MS); // comes due while hidden
+  assert.equal(h.requests.length, 1, 'a hidden window reads nothing');
+  h.advance(10 * h.exports.MAX_REFRESH_MS);
+  assert.equal(h.requests.length, 1);
+
+  h.setHidden(false); // shown again, the session unchanged meanwhile
+  assert.equal(h.requests.length, 2, 'the pending read starts');
+  h.requests[1].resolve(timeline('a'));
+  await h.settle();
+  h.setHidden(true);
+  h.setHidden(false);
+  assert.equal(h.requests.length, 2, 'nothing new to read');
+
+  // The first read of a card opened while hidden waits as well.
+  h.sessions.set([live('a', 'claudeCode', 'm1'), live('b', 'claudeCode')]);
+  h.setHidden(true);
+  h.expandedSessionId.set('claudeCode:b');
+  assert.equal(h.requests.length, 2);
+  h.setHidden(false);
+  assert.equal(h.requests.length, 3);
+  assert.equal(h.requests[2].sessionId, 'b');
+
+  stop();
+  assert.equal(h.listenerCount(), 0, 'the listener goes with the last subscriber');
+});
+
+test('store: switching cards during a read waits for it, then reads only the newest card', async () => {
+  const h = storeHarness();
+  h.sessions.set(['a', 'b', 'c', 'd', 'e'].map((id) => live(id, 'claudeCode')));
+  let value;
+  const stop = h.exports.sessionActivity.subscribe((next) => { value = next; });
+  for (const id of ['a', 'b', 'c', 'd', 'e']) h.expandedSessionId.set(`claudeCode:${id}`);
+  assert.equal(h.requests.length, 1, 'one read at a time, across cards');
+  assert.equal(h.requests[0].sessionId, 'a');
+
+  h.requests[0].resolve(timeline('a'));
+  await h.settle();
+  assert.equal(value, null, "the old card's answer is dropped");
+  assert.equal(h.requests.length, 2);
+  assert.equal(h.requests[1].sessionId, 'e', 'only the card open now is read');
+  h.requests[1].resolve(timeline('e'));
+  await h.settle();
+  assert.equal(value.sessionKey, 'claudeCode:e');
+  assert.equal(h.requests.length, 2);
+
+  // Closing the card while a read runs: nothing starts when it settles.
+  h.expandedSessionId.set('claudeCode:a');
+  assert.equal(h.requests.length, 3);
+  h.expandedSessionId.set(null);
+  h.requests[2].reject(new Error('gone'));
+  await h.settle();
+  assert.equal(h.requests.length, 3);
   stop();
 });
 
@@ -342,12 +469,16 @@ test('store: stale and failed reads', async () => {
   let value;
   const stop = h.exports.sessionActivity.subscribe((next) => { value = next; });
 
-  // The card changes while the first read is out: its answer is dropped.
+  h.exports.setActivityRefresh(true);
+
+  // The card changes while the first read is out: its answer is dropped, and
+  // the new card is read after it.
   h.expandedSessionId.set('claudeCode:b');
-  assert.equal(h.requests.length, 2);
+  assert.equal(h.requests.length, 1);
   h.requests[0].resolve(timeline('a'));
   await h.settle();
   assert.equal(value, null);
+  assert.equal(h.requests.length, 2);
   h.requests[1].resolve(timeline('b'));
   await h.settle();
   assert.equal(value.sessionKey, 'claudeCode:b');
@@ -386,4 +517,39 @@ test('the remote transport serves no activity and sends nothing', async () => {
   const { legacyTransport } = await import(moduleUrl('../src/lib/data/ws-legacy.ts', { '../ws': ws }));
   assert.equal(await legacyTransport.request('session.activity', { sessionId: 'a', provider: 'claudeCode' }), null);
   assert.deepEqual(sent, []);
+});
+
+test('demo mode: only demo-5 has a timeline, and it tells that session\'s TypeScript story', async () => {
+  await load('$lib/types', '../src/lib/types.ts');
+  await load('../../types', '../src/lib/types.ts');
+  await load('../../status-utils', '../src/lib/status-utils.ts');
+  const demo = await load('./demo-data', '../src/lib/data/demo/data.ts');
+  const source = readFileSync(new URL('../src/lib/data/demo/data.ts', import.meta.url), 'utf8');
+  assert.equal(source.includes('activity-timeline.sample.json'), false, 'built in the demo module, not re-keyed from the sample');
+
+  for (const id of ['demo-1', 'demo-2', 'demo-3', 'demo-4', 'demo-6', 'nope']) assert.equal(demo.getDemoSessionActivity(id), null, id);
+  assert.equal(demo.getDemoSessionActivity('demo-5', 'codex'), null);
+
+  const activity = demo.getDemoSessionActivity('demo-5');
+  const session = demo.getDemoSessions().find((candidate) => candidate.id === 'demo-5');
+  assert.equal(activity.sessionKey, 'claudeCode:demo-5');
+  assert.equal(activity.projectPath, session.projectPath);
+  const edits = activity.events.filter((event) => event.kind === 'fileEdit');
+  assert.ok(edits.every((event) => event.path.startsWith(`${session.projectPath}/`) && event.path.endsWith('.ts')));
+  assert.ok(edits.some((event) => event.path.endsWith('/src/commands/init.ts')), 'the file the conversation names');
+  const commands = activity.events.filter((event) => event.kind === 'command').map((event) => event.command);
+  assert.ok(commands.every((command) => /^(npm|npx) /.test(command)), commands.join(', '));
+  assert.equal(JSON.stringify(activity).match(/cargo|\.rs\b|sample-project/), null);
+
+  // Totals agree with the events, as the core computes them.
+  const ok = edits.filter((event) => event.status !== 'error');
+  assert.equal(activity.summary.fileEdits, ok.length);
+  assert.deepEqual(activity.summary.filesChanged, [...new Set(ok.map((event) => event.path))].sort());
+  assert.equal(activity.summary.commands, commands.length);
+  assert.equal(activity.summary.subagents, activity.events.filter((event) => event.kind === 'subagent').length);
+  assert.equal(activity.summary.turns, activity.events.filter((event) => event.kind === 'prompt').length);
+  assert.deepEqual(activity.events.map((event) => event.seq), activity.events.map((_, index) => index));
+  const times = activity.events.map((event) => Date.parse(event.timestamp));
+  assert.deepEqual(times, [...times].sort((a, b) => a - b), 'in time order');
+  assert.ok(Math.abs(Date.parse(activity.summary.endedAt) - Date.parse(session.modified)) < 1_000, 'ends when the session last changed');
 });

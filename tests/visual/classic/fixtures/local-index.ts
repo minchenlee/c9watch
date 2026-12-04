@@ -77,7 +77,7 @@ export function goneActivity(project: string): SessionActivity {
 			waits: 2,
 			waitMs: 95_000,
 			activeMs: 1_860_000,
-			cost: { cost: 1.84, costAvailable: true, inputTokens: 120_000, cachedInputTokens: 900_000, outputTokens: 21_000, reasoningOutputTokens: 0, totalTokens: 1_041_000 }
+			cost: { cost: 1.84, costAvailable: true, inputTokens: 120_000, cachedInputTokens: 900_000, cacheWriteTokens: 0, outputTokens: 21_000, reasoningOutputTokens: 0, totalTokens: 1_041_000 }
 		},
 		events: []
 	};

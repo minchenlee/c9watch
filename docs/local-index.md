@@ -214,8 +214,8 @@ is gone, they appear in History as well, and their cost stays in Cost when
 the cost cache is rebuilt.
 
 `activity` needs the full session key (`claudeCode:<id>` or `codex:<id>`)
-for a gone session: a short prefix is resolved against the live
-transcripts only.
+or the full bare ID for a gone session: a short prefix is resolved against
+the live transcripts only.
 
 ## What survives a transcript cleanup
 

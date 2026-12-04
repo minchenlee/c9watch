@@ -1140,7 +1140,7 @@ impl SessionRow {
             .filter(|_| title_source.is_some_and(title_source_is_storable));
         let activity = match (self.activity_schema, self.activity_json.as_deref()) {
             (Some(schema), Some(json)) if schema <= i64::from(ACTIVITY_SCHEMA) => {
-                serde_json::from_str::<IndexedActivity>(json).ok()
+                IndexedActivity::from_stored_json(json)
             }
             _ => None,
         };

@@ -73,6 +73,7 @@ fn summary(files: usize) -> ActivitySummary {
             model: Some("claude-sonnet-4-5".into()),
             input_tokens: 10,
             cached_input_tokens: 2,
+            cache_write_tokens: 4,
             output_tokens: 3,
             reasoning_output_tokens: 0,
             total_tokens: 13,
@@ -1190,4 +1191,40 @@ fn many_threads_create_a_fresh_index_at_once() {
         assert_eq!(index.stats().unwrap().sessions, 6);
         assert_eq!(index.schema_version(), SCHEMA_VERSION);
     }
+}
+
+/// A summary stored before the cost block had `cacheWriteTokens` (and
+/// before the other M13 fields) still reads, with 0 cache writes; the
+/// current shape round-trips through the store unchanged.
+#[test]
+fn a_summary_stored_in_the_older_shape_still_reads() {
+    let dir = temp();
+    let path = index_in(dir.path());
+    let mut index = LocalIndex::open(&path).unwrap();
+    let s1 = id(SessionProvider::ClaudeCode, "old-shape");
+    let current = summary(2);
+    assert!(index.set_activity(&s1, &current, "fp", 10).unwrap());
+    let mut expected = current.clone();
+    expected.waiting_since = None;
+    let row = index.get_session(&s1).unwrap().unwrap();
+    let stored = row.activity.unwrap().summary;
+    assert_eq!(stored, expected);
+    assert_eq!(stored.cost.unwrap().cache_write_tokens, 4);
+
+    let old = r#"{"summary":{"startedAt":"2026-11-01T10:00:00Z","endedAt":"2026-11-01T11:00:00Z","turns":3,"filesChanged":["/work/app/a.rs"],"fileEdits":1,"commands":4,"subagents":1,"waits":2,"waitMs":5000,"activeMs":60000,"cost":{"cost":1.5,"costAvailable":true,"model":"claude-sonnet-4-5","inputTokens":10,"cachedInputTokens":2,"outputTokens":3,"reasoningOutputTokens":0,"totalTokens":13}},"filesChangedTotal":1}"#;
+    raw(&path)
+        .execute(
+            "UPDATE sessions SET activity_schema = 1, activity_json = ?1",
+            [old],
+        )
+        .unwrap();
+    let row = index.get_session(&s1).unwrap().unwrap();
+    let stored = row.activity.clone().expect("older shape unreadable");
+    let cost = stored.summary.cost.clone().unwrap();
+    assert_eq!(cost.cache_write_tokens, 0);
+    assert_eq!(cost.cached_input_tokens, 2);
+    assert_eq!(stored.summary.turns, 3);
+    let activity = row.to_session_activity().unwrap();
+    let json = serde_json::to_value(&activity).unwrap();
+    assert_eq!(json["summary"]["cost"]["cacheWriteTokens"], 0);
 }

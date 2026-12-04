@@ -24,6 +24,7 @@
       "model": "gpt-6.2-sol",
       "inputTokens": 1195948,
       "cachedInputTokens": 1085568,
+      "cacheWriteTokens": 0,
       "outputTokens": 6366,
       "reasoningOutputTokens": 1474,
       "totalTokens": 1202314
@@ -37,131 +38,115 @@
     },
     {
       "seq": 1,
-      "timestamp": "2026-01-01T00:00:06.706Z",
+      "timestamp": "2026-01-01T00:00:06.830Z",
       "kind": "command",
-      "tool": "exec_command",
-      "command": "redacted-command-1",
-      "callId": "call_00010003"
+      "tool": "CommandExecution",
+      "recordedAs": "execution"
     },
     {
       "seq": 2,
-      "timestamp": "2026-01-01T00:00:06.706Z",
+      "timestamp": "2026-01-01T00:00:06.855Z",
       "kind": "command",
-      "tool": "exec_command",
-      "command": "redacted-command-2",
-      "callId": "call_00010003"
+      "tool": "CommandExecution",
+      "recordedAs": "execution"
     },
     {
       "seq": 3,
-      "timestamp": "2026-01-01T00:00:12.062Z",
+      "timestamp": "2026-01-01T00:00:12.194Z",
       "kind": "command",
-      "tool": "exec_command",
-      "command": "redacted-command-3",
-      "callId": "call_00010004"
+      "tool": "CommandExecution",
+      "recordedAs": "execution"
     },
     {
       "seq": 4,
-      "timestamp": "2026-01-01T00:00:12.062Z",
+      "timestamp": "2026-01-01T00:00:17.533Z",
       "kind": "command",
-      "tool": "exec_command",
-      "command": "redacted-command-4",
-      "callId": "call_00010004"
+      "tool": "CommandExecution",
+      "recordedAs": "execution"
     },
     {
       "seq": 5,
-      "timestamp": "2026-01-01T00:00:17.437Z",
+      "timestamp": "2026-01-01T00:00:23.629Z",
       "kind": "command",
-      "tool": "exec_command",
-      "command": "redacted-command-5",
-      "callId": "call_00010005"
+      "tool": "CommandExecution",
+      "recordedAs": "execution"
     },
     {
       "seq": 6,
-      "timestamp": "2026-01-01T00:00:23.539Z",
+      "timestamp": "2026-01-01T00:00:23.639Z",
       "kind": "command",
-      "tool": "exec_command",
-      "command": "redacted-command-6",
-      "callId": "call_00010006"
+      "tool": "CommandExecution",
+      "recordedAs": "execution"
     },
     {
       "seq": 7,
-      "timestamp": "2026-01-01T00:00:23.539Z",
+      "timestamp": "2026-01-01T00:00:23.650Z",
       "kind": "command",
-      "tool": "exec_command",
-      "command": "redacted-command-7",
-      "callId": "call_00010006"
+      "tool": "CommandExecution",
+      "recordedAs": "execution"
     },
     {
       "seq": 8,
-      "timestamp": "2026-01-01T00:00:23.539Z",
+      "timestamp": "2026-01-01T00:00:23.654Z",
       "kind": "command",
-      "tool": "exec_command",
-      "command": "redacted-command-8",
-      "callId": "call_00010006"
+      "tool": "CommandExecution",
+      "recordedAs": "execution"
     },
     {
       "seq": 9,
-      "timestamp": "2026-01-01T00:00:23.539Z",
+      "timestamp": "2026-01-01T00:00:27.200Z",
       "kind": "command",
-      "tool": "exec_command",
-      "command": "redacted-command-9",
-      "callId": "call_00010006"
+      "tool": "CommandExecution",
+      "recordedAs": "execution"
     },
     {
       "seq": 10,
-      "timestamp": "2026-01-01T00:00:27.012Z",
+      "timestamp": "2026-01-01T00:00:36.899Z",
       "kind": "command",
-      "tool": "exec_command",
-      "command": "redacted-command-10",
-      "callId": "call_00010007"
+      "tool": "CommandExecution",
+      "recordedAs": "execution"
     },
     {
       "seq": 11,
-      "timestamp": "2026-01-01T00:00:36.782Z",
+      "timestamp": "2026-01-01T00:00:43.337Z",
       "kind": "command",
-      "tool": "exec_command",
-      "command": "redacted-command-11",
-      "callId": "call_00010008"
+      "tool": "CommandExecution",
+      "recordedAs": "execution"
     },
     {
       "seq": 12,
-      "timestamp": "2026-01-01T00:00:43.252Z",
+      "timestamp": "2026-01-01T00:00:53.214Z",
       "kind": "command",
-      "tool": "exec_command",
-      "command": "redacted-command-12",
-      "callId": "call_00010009"
+      "tool": "CommandExecution",
+      "recordedAs": "execution"
     },
     {
       "seq": 13,
-      "timestamp": "2026-01-01T00:00:53.098Z",
+      "timestamp": "2026-01-01T00:00:57.154Z",
       "kind": "command",
-      "tool": "exec_command",
-      "command": "redacted-command-13",
-      "callId": "call_00010010"
+      "tool": "CommandExecution",
+      "recordedAs": "execution"
     },
     {
       "seq": 14,
-      "timestamp": "2026-01-01T00:00:57.081Z",
+      "timestamp": "2026-01-01T00:01:12.508Z",
       "kind": "command",
-      "tool": "exec_command",
-      "command": "redacted-command-14",
-      "callId": "call_00010011"
+      "tool": "CommandExecution",
+      "recordedAs": "execution"
     },
     {
       "seq": 15,
-      "timestamp": "2026-01-01T00:01:12.371Z",
+      "timestamp": "2026-01-01T00:01:21.496Z",
       "kind": "command",
-      "tool": "exec_command",
-      "command": "redacted-command-15",
-      "callId": "call_00010012"
+      "tool": "CommandExecution",
+      "recordedAs": "execution"
     },
     {
       "seq": 16,
-      "timestamp": "2026-01-01T00:01:40.899Z",
+      "timestamp": "2026-01-01T00:01:41.014Z",
       "kind": "command",
-      "tool": "exec_command",
-      "command": "redacted-command-16",
-      "callId": "call_00010014"
+      "tool": "CommandExecution",
+      "recordedAs": "execution"
     },
     {
       "seq": 17,
@@ -174,11 +159,10 @@
     },
     {
       "seq": 18,
-      "timestamp": "2026-01-01T00:02:46.874Z",
+      "timestamp": "2026-01-01T00:02:47.066Z",
       "kind": "command",
-      "tool": "exec_command",
-      "command": "redacted-command-17",
-      "callId": "call_00010016"
+      "tool": "CommandExecution",
+      "recordedAs": "execution"
     },
     {
       "seq": 19,
@@ -191,6 +175,7 @@
         "model": "gpt-6.2-sol",
         "inputTokens": 1195948,
         "cachedInputTokens": 1085568,
+        "cacheWriteTokens": 0,
         "outputTokens": 6366,
         "reasoningOutputTokens": 1474,
         "totalTokens": 1202314

@@ -1,0 +1,185 @@
+{
+  "schema": 1,
+  "sessionKey": "codex:00000000-0000-7000-8000-000000010001",
+  "sessionId": "00000000-0000-7000-8000-000000010001",
+  "provider": "codex",
+  "projectPath": "/Users/dev/project",
+  "summary": {
+    "startedAt": "2026-01-01T00:00:00.000Z",
+    "endedAt": "2026-01-01T00:02:53.743Z",
+    "turns": 1,
+    "filesChanged": [
+      "src/file-1.md"
+    ],
+    "fileEdits": 1,
+    "commands": 17,
+    "subagents": 0,
+    "waits": 0,
+    "waitMs": 0,
+    "waitingSince": "2026-01-01T00:02:53.743Z",
+    "activeMs": 173739,
+    "cost": {
+      "cost": null,
+      "costAvailable": false,
+      "model": "gpt-6.2-sol",
+      "inputTokens": 1195948,
+      "cachedInputTokens": 1085568,
+      "cacheWriteTokens": 0,
+      "outputTokens": 6366,
+      "reasoningOutputTokens": 1474,
+      "totalTokens": 1202314
+    }
+  },
+  "events": [
+    {
+      "seq": 0,
+      "timestamp": "2026-01-01T00:00:02.258Z",
+      "kind": "prompt"
+    },
+    {
+      "seq": 1,
+      "timestamp": "2026-01-01T00:00:06.830Z",
+      "kind": "command",
+      "tool": "CommandExecution",
+      "recordedAs": "execution"
+    },
+    {
+      "seq": 2,
+      "timestamp": "2026-01-01T00:00:06.855Z",
+      "kind": "command",
+      "tool": "CommandExecution",
+      "recordedAs": "execution"
+    },
+    {
+      "seq": 3,
+      "timestamp": "2026-01-01T00:00:12.194Z",
+      "kind": "command",
+      "tool": "CommandExecution",
+      "recordedAs": "execution"
+    },
+    {
+      "seq": 4,
+      "timestamp": "2026-01-01T00:00:17.533Z",
+      "kind": "command",
+      "tool": "CommandExecution",
+      "recordedAs": "execution"
+    },
+    {
+      "seq": 5,
+      "timestamp": "2026-01-01T00:00:23.629Z",
+      "kind": "command",
+      "tool": "CommandExecution",
+      "recordedAs": "execution"
+    },
+    {
+      "seq": 6,
+      "timestamp": "2026-01-01T00:00:23.639Z",
+      "kind": "command",
+      "tool": "CommandExecution",
+      "recordedAs": "execution"
+    },
+    {
+      "seq": 7,
+      "timestamp": "2026-01-01T00:00:23.650Z",
+      "kind": "command",
+      "tool": "CommandExecution",
+      "recordedAs": "execution"
+    },
+    {
+      "seq": 8,
+      "timestamp": "2026-01-01T00:00:23.654Z",
+      "kind": "command",
+      "tool": "CommandExecution",
+      "recordedAs": "execution"
+    },
+    {
+      "seq": 9,
+      "timestamp": "2026-01-01T00:00:27.200Z",
+      "kind": "command",
+      "tool": "CommandExecution",
+      "recordedAs": "execution"
+    },
+    {
+      "seq": 10,
+      "timestamp": "2026-01-01T00:00:36.899Z",
+      "kind": "command",
+      "tool": "CommandExecution",
+      "recordedAs": "execution"
+    },
+    {
+      "seq": 11,
+      "timestamp": "2026-01-01T00:00:43.337Z",
+      "kind": "command",
+      "tool": "CommandExecution",
+      "recordedAs": "execution"
+    },
+    {
+      "seq": 12,
+      "timestamp": "2026-01-01T00:00:53.214Z",
+      "kind": "command",
+      "tool": "CommandExecution",
+      "recordedAs": "execution"
+    },
+    {
+      "seq": 13,
+      "timestamp": "2026-01-01T00:00:57.154Z",
+      "kind": "command",
+      "tool": "CommandExecution",
+      "recordedAs": "execution"
+    },
+    {
+      "seq": 14,
+      "timestamp": "2026-01-01T00:01:12.508Z",
+      "kind": "command",
+      "tool": "CommandExecution",
+      "recordedAs": "execution"
+    },
+    {
+      "seq": 15,
+      "timestamp": "2026-01-01T00:01:21.496Z",
+      "kind": "command",
+      "tool": "CommandExecution",
+      "recordedAs": "execution"
+    },
+    {
+      "seq": 16,
+      "timestamp": "2026-01-01T00:01:41.014Z",
+      "kind": "command",
+      "tool": "CommandExecution",
+      "recordedAs": "execution"
+    },
+    {
+      "seq": 17,
+      "timestamp": "2026-01-01T00:02:40.938Z",
+      "kind": "fileEdit",
+      "tool": "apply_patch",
+      "op": "add",
+      "path": "src/file-1.md",
+      "callId": "call_00010015"
+    },
+    {
+      "seq": 18,
+      "timestamp": "2026-01-01T00:02:47.066Z",
+      "kind": "command",
+      "tool": "CommandExecution",
+      "recordedAs": "execution"
+    },
+    {
+      "seq": 19,
+      "timestamp": "2026-01-01T00:02:53.743Z",
+      "kind": "turnEnd",
+      "durationMs": 173739,
+      "cost": {
+        "cost": null,
+        "costAvailable": false,
+        "model": "gpt-6.2-sol",
+        "inputTokens": 1195948,
+        "cachedInputTokens": 1085568,
+        "cacheWriteTokens": 0,
+        "outputTokens": 6366,
+        "reasoningOutputTokens": 1474,
+        "totalTokens": 1202314
+      }
+    }
+  ]
+}
