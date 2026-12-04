@@ -526,9 +526,11 @@ export function getDemoSessionActivity(sessionId: string, provider: SessionProvi
 		model: 'claude-sonnet-4-5',
 		inputTokens: 41_000,
 		cachedInputTokens: 96_000,
+		cacheWriteTokens: 6_400,
 		outputTokens: 9_800,
 		reasoningOutputTokens: 0,
-		totalTokens: 146_800
+		// Claude Code: input + output, without cache reads and writes.
+		totalTokens: 50_800
 	};
 	const events: ActivityEvent[] = [
 		{ seq: 0, timestamp: at(50), kind: 'prompt' },

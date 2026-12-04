@@ -11,12 +11,6 @@ import type { ActivityCost, ActivityEvent, ActivitySummary, SessionProvider } fr
 import { formatCost, formatTokens } from './cost-utils';
 import { formatDurationMs, formatMessageTime } from './time-utils';
 
-/**
- * Fields the core is adding to the contract, read here as optional until
- * `types.ts` has them. TODO: drop these local types once the shared ones land.
- */
-export type ActivityCostRead = ActivityCost & { cacheWriteTokens?: number };
-
 /** Providers the backend can extract an activity timeline for. */
 export const ACTIVITY_PROVIDERS: readonly SessionProvider[] = ['claudeCode', 'codex'];
 
@@ -151,12 +145,15 @@ export function activityCostLabel(cost: ActivityCost | null | undefined): string
 	return formatCost(cost.cost);
 }
 
-/** Tokens of a cost block: the total, or the sum of the parts when it has none. */
-export function activityTokens(cost: ActivityCostRead | null | undefined): number {
+/**
+ * Tokens of a cost block: `totalTokens`, or input + output when it is missing
+ * (the same sum for both providers; cache reads and writes are not added).
+ */
+export function activityTokens(cost: ActivityCost | null | undefined): number {
 	if (!cost || typeof cost !== 'object') return 0;
 	const total = num(cost.totalTokens);
 	if (total > 0) return total;
-	return num(cost.inputTokens) + num(cost.cachedInputTokens) + num(cost.cacheWriteTokens) + num(cost.outputTokens);
+	return num(cost.inputTokens) + num(cost.outputTokens);
 }
 
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
@@ -224,6 +221,9 @@ const FILE_OPS: ReadonlyMap<string, { glyph: string; label: string }> = new Map(
 /** Any op this build does not know. */
 const OTHER_FILE_OP = { glyph: '~', label: 'Changed' };
 
+/** Tool names that only say "a command ran"; not shown as a trailing fact. */
+const GENERIC_COMMAND_TOOLS: ReadonlySet<string> = new Set(['CommandExecution']);
+
 /** Shown instead of a command whose text the records do not hold. */
 export const COMMAND_NOT_RECORDED = '(command text not recorded)';
 
@@ -288,7 +288,8 @@ export function describeEvent(event: TimelineEvent | null | undefined, projectPa
 				row.label = 'Ran a command';
 				row.detail = COMMAND_NOT_RECORDED;
 				row.detailMuted = true;
-				if (tool) row.meta.push(tool);
+				// A Codex execution record's tool name says nothing more than the label.
+				if (tool && !GENERIC_COMMAND_TOOLS.has(tool)) row.meta.push(tool);
 			}
 			if (duration) row.meta.push(duration);
 			if (failed) row.meta.push('failed');
@@ -314,7 +315,7 @@ export function describeEvent(event: TimelineEvent | null | undefined, projectPa
 			if (duration) row.meta.push(duration);
 			break;
 		case 'turnEnd': {
-			const cost = e.cost as ActivityCostRead | undefined;
+			const cost = e.cost as ActivityCost | undefined;
 			const costLabel = activityCostLabel(cost);
 			const tokens = activityTokens(cost);
 			// `aborted`: the turn was stopped before it finished.

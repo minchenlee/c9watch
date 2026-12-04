@@ -224,6 +224,14 @@ test('row text for the shapes the sample does not hold', () => {
     );
   }
   assert.deepEqual(row({ kind: 'command' }).meta, []);
+  // A Codex execution record without text: its generic tool name is not shown.
+  const execution = row({ kind: 'command', tool: 'CommandExecution', recordedAs: 'execution', durationMs: 1_500, status: 'ok' });
+  assert.deepEqual([execution.label, execution.detail, execution.meta], ['Ran a command', '(command text not recorded)', ['1.5s']]);
+  // With text it reads like any command; `recordedAs` adds no wording.
+  const withText = row({ kind: 'command', tool: 'CommandExecution', recordedAs: 'execution', command: 'cargo test' });
+  assert.deepEqual([withText.label, withText.detail, withText.meta], ['Ran', 'cargo test', []]);
+  const callSite = row({ kind: 'command', tool: 'exec_command', recordedAs: 'scriptCallSite', command: 'ls' });
+  assert.deepEqual([callSite.label, callSite.detail, callSite.meta], ['Ran', 'ls', []]);
   assert.equal(row({ kind: 'command', tool: 'Bash', command: 'ls' }).detailMuted, false);
 
   assert.equal(row({ kind: 'subagent', agentType: 'Explore' }).detail, 'Explore');
@@ -232,16 +240,17 @@ test('row text for the shapes the sample does not hold', () => {
   assert.equal(row({ kind: 'subagent' }).detail, '');
 
   // A turn whose model has no price shows its tokens instead of an amount.
-  const unpriced = { cost: null, costAvailable: false, inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0, totalTokens: 1202314 };
+  const unpriced = { cost: null, costAvailable: false, inputTokens: 0, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 0, reasoningOutputTokens: 0, totalTokens: 1202314 };
   assert.deepEqual(row({ kind: 'turnEnd', durationMs: 173739, cost: unpriced }).meta, ['2m 54s', '1.20M tokens']);
   assert.deepEqual(row({ kind: 'turnEnd', cost: { ...unpriced, totalTokens: 0 } }).meta, ['USD pricing unavailable']);
   assert.deepEqual(row({ kind: 'turnEnd' }).meta, []);
-  // The coming `cacheWriteTokens` is read when present, ignored when not.
+  // Without a total, input + output; cache reads and writes are not added.
   assert.deepEqual(
-    row({ kind: 'turnEnd', cost: { ...unpriced, totalTokens: 0, inputTokens: 1000, cacheWriteTokens: 2000 } }).meta,
-    ['3.0k tokens']
+    row({ kind: 'turnEnd', cost: { ...unpriced, totalTokens: 0, inputTokens: 1000, outputTokens: 500, cachedInputTokens: 9000, cacheWriteTokens: 2000 } }).meta,
+    ['1.5k tokens']
   );
-  assert.equal(utils.activityTokens({ ...unpriced, cacheWriteTokens: 'x' }), 1202314);
+  assert.equal(utils.activityTokens({ ...unpriced, inputTokens: 'x' }), 1202314);
+  assert.equal(sample.summary.cost.cacheWriteTokens, 100, 'the sample has the field');
 
   // A turn the user stopped reads as interrupted, in neutral words.
   const aborted = row({ kind: 'turnEnd', aborted: true, durationMs: 5_000 });

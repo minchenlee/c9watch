@@ -450,12 +450,8 @@ export interface ActivityCost {
   model?: string;
   inputTokens: number;
   cachedInputTokens: number;
-  /**
-   * Claude Code cache writes. Always 0 for Codex. The CLI always prints it;
-   * optional here only until the demo data in `src/lib/data/demo/data.ts`
-   * sets it.
-   */
-  cacheWriteTokens?: number;
+  /** Claude Code cache writes. Always 0 for Codex. */
+  cacheWriteTokens: number;
   outputTokens: number;
   reasoningOutputTokens: number;
   totalTokens: number;
