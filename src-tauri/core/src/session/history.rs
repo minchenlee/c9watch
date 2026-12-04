@@ -218,7 +218,8 @@ pub(crate) fn filter_and_enrich(
                 return None;
             }
             if enrich_titles {
-                let titles = super::enrichment::get_cached_native_titles(&session_file);
+                let titles =
+                    super::adapters::claude_code::enrich::get_cached_native_titles(&session_file);
                 if titles.custom.is_some() {
                     entry.custom_title = titles.custom;
                 }

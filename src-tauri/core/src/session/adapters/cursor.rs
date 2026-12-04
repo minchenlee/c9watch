@@ -1,13 +1,13 @@
 //! Cursor: agent transcripts under `~/.cursor/projects`. Read only. To be
 //! replaced by Grok Build (owner, 2026-12-04).
 
+use super::claude_code::enrich::enrich_claude_transcript;
 use super::{Capabilities, DataSource, ProviderAdapter};
 use crate::session::conversation::{Conversation, ConversationMessage};
 use crate::session::cursor::CursorLifecycle;
 use crate::session::enrichment::{
-    assistant_preview_since_last_user, base_session, enrich_claude_transcript, modified_or_started,
-    nickname_or_project, transcript_status, truncate_string, with_certainty, EnrichContext,
-    Session,
+    assistant_preview_since_last_user, base_session, modified_or_started, nickname_or_project,
+    transcript_status, truncate_string, with_certainty, EnrichContext, Session,
 };
 use crate::session::source::SessionProvider;
 use crate::session::source::{health_from_last_timestamp, DetectedSession, SessionIdentity};

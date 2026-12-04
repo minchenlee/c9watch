@@ -5,13 +5,15 @@
 use super::{Capabilities, DataSource, ProviderAdapter};
 use crate::session::activity::RawActivity;
 use crate::session::conversation::{Conversation, ConversationMessage};
-use crate::session::enrichment::{enrich_claude_transcript, EnrichContext, Session};
+use crate::session::enrichment::{EnrichContext, Session};
 use crate::session::parser::parse_all_entries_with_progress;
 use crate::session::source::{DetectedSession, SessionIdentity, SessionProvider};
 use crate::session::{extract_messages, find_claude_session_file_under, MessageType};
+use enrich::enrich_claude_transcript;
 use std::path::Path;
 
 pub(crate) mod activity;
+pub(crate) mod enrich;
 
 pub(crate) struct ClaudeCodeAdapter;
 

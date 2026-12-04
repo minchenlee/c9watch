@@ -1,13 +1,14 @@
 //! Codex: rollout files under `~/.codex/sessions`. Read only: no open,
 //! stop or rename.
 
+use super::claude_code::enrich::enrich_claude_transcript;
 use super::{Capabilities, DataSource, ProviderAdapter};
 use crate::session::activity::RawActivity;
 use crate::session::codex::CodexLifecycle;
 use crate::session::conversation::{Conversation, ConversationMessage};
 use crate::session::enrichment::{
-    assistant_preview_since_last_user, base_session, enrich_claude_transcript, modified_or_started,
-    nickname_or_project, truncate_string, EnrichContext, Session,
+    assistant_preview_since_last_user, base_session, modified_or_started, nickname_or_project,
+    truncate_string, EnrichContext, Session,
 };
 use crate::session::source::SessionProvider;
 use crate::session::source::{health_from_last_timestamp, DetectedSession, SessionIdentity};

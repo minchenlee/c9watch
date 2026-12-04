@@ -1,11 +1,10 @@
 //! OpenCode (preview): sessions read from the HTTP API of a configured
 //! OpenCode 1 server. M8 replaces this with a reader of the local database.
 
+use super::claude_code::enrich::enrich_claude_transcript;
 use super::{Capabilities, DataSource, ProviderAdapter};
 use crate::session::conversation::Conversation;
-use crate::session::enrichment::{
-    base_session, enrich_claude_transcript, with_certainty, EnrichContext, Session,
-};
+use crate::session::enrichment::{base_session, with_certainty, EnrichContext, Session};
 use crate::session::source::SessionProvider;
 use crate::session::source::{health_from_last_timestamp, DetectedSession, SessionIdentity};
 use std::path::Path;

@@ -28,11 +28,15 @@ use crate::session::source::{DetectedSession, SessionIdentity, SessionProvider};
 use serde::Serialize;
 use std::path::Path;
 
+#[cfg(test)]
+mod card_tests;
 pub(crate) mod claude_code;
 pub(crate) mod codex;
 mod cursor;
 mod opencode;
 mod pi;
+#[cfg(any(test, feature = "test-support"))]
+mod test_support;
 
 /// Where a provider's sessions come from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

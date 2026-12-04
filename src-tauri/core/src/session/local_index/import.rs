@@ -384,8 +384,9 @@ fn collect_claude_code(
             .and_then(|row| row.source.as_ref())
             .is_some_and(|row| Some(row) == session.meta.source.as_ref());
         if let Some(source) = session.meta.source.as_ref().filter(|_| !unchanged) {
-            let titles =
-                crate::session::enrichment::get_cached_native_titles(Path::new(&source.path));
+            let titles = crate::session::adapters::claude_code::enrich::get_cached_native_titles(
+                Path::new(&source.path),
+            );
             if let Some(title) = titles
                 .custom
                 .and_then(|text| IndexTitle::new(text, TitleSource::Custom))

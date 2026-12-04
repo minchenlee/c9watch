@@ -1,11 +1,12 @@
 //! Pi: session files under `~/.pi/agent/sessions`. Read only; no approval
 //! step and no subagents.
 
+use super::claude_code::enrich::enrich_claude_transcript;
 use super::{Capabilities, DataSource, ProviderAdapter};
 use crate::session::conversation::{Conversation, ConversationMessage};
 use crate::session::enrichment::{
-    base_session, enrich_claude_transcript, modified_or_started, nickname_or_project,
-    transcript_status, truncate_string, with_certainty, EnrichContext, Session,
+    base_session, modified_or_started, nickname_or_project, transcript_status, truncate_string,
+    with_certainty, EnrichContext, Session,
 };
 use crate::session::pi::PiLifecycle;
 use crate::session::source::SessionProvider;

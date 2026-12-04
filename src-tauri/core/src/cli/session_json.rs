@@ -241,7 +241,7 @@ fn decode_project_path(encoded: &str) -> String {
 
 fn find_first_prompt_raw_for_session(session_id: &str) -> Option<String> {
     let session_file = session::find_claude_session_file(session_id)?;
-    session::enrichment::get_first_prompt_from_jsonl_raw(&session_file)
+    session::adapters::claude_code::enrich::get_first_prompt_from_jsonl_raw(&session_file)
 }
 
 /// Strip system tags from a raw first prompt, trim it and truncate it to 100
