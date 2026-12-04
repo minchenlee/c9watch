@@ -588,8 +588,7 @@ fn example_wait_script_runs() {
     };
     let g = Golden::new();
     std::os::unix::fs::symlink(BIN, g.root.join("bin/c9watch")).unwrap();
-    let script =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/examples/wait-for-turn.sh");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/examples/wait-for-turn.sh");
     // The environment of `Golden::cmd`, with jq on PATH.
     let run = |session: &str| {
         Command::new("/bin/sh")
@@ -609,7 +608,12 @@ fn example_wait_script_runs() {
     };
     let out = run("1111");
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert_eq!(out.status.code(), Some(0), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{stdout}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert_eq!(
         stdout,
         format!("claudeCode:{SID} is Connecting\nno activity record for claudeCode:{SID}\n")
