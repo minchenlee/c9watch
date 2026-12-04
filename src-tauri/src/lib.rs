@@ -23,6 +23,8 @@ pub use c9watch_core::auth;
 #[cfg(all(not(mobile), feature = "gui"))]
 pub(crate) use session::blocking;
 #[cfg(all(not(mobile), feature = "gui"))]
+pub mod local_index_commands;
+#[cfg(all(not(mobile), feature = "gui"))]
 pub mod notifications;
 #[cfg(all(not(mobile), feature = "gui"))]
 pub mod polling;
@@ -786,6 +788,7 @@ pub fn run() {
                 }
             });
             app.manage(polling::LatestDiagnostics::default());
+            local_index_commands::start(app.handle());
 
             // ── Polling loop ────────────────────────────────────
             start_polling(
@@ -980,7 +983,10 @@ pub fn run() {
             get_remote_access,
             set_remote_access,
             get_debug_logs,
-            get_build_channel
+            get_build_channel,
+            local_index_commands::get_local_index_status,
+            local_index_commands::set_local_index_retention,
+            local_index_commands::clear_local_index
         ]);
 
     // Mobile: minimal shell (all communication via WebSocket from the frontend)

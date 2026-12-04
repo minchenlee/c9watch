@@ -16,6 +16,8 @@ export const legacyTransport: Transport = {
             case 'diag.detection': case 'cost.get': return null;
             // The activity timeline is not served to remote clients.
             case 'session.activity': return null;
+            // The local index is the desktop's own: status only, and none.
+            case 'index.status': return null;
             case 'subagent.list': return { subagents: {} };
             case 'session.tasks': return { tasks: [] };
             default: throw new Error(`${method} is unavailable over legacy WebSocket`);

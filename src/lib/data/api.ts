@@ -7,6 +7,7 @@ import { useWebSocket } from '../ws';
 import { get } from 'svelte/store';
 import { localCommand } from './platform';
 import { openLegacySession } from './ws-legacy';
+import type { LocalIndexStatus } from '../local-index-utils';
 export { CapabilityDisabledError } from '../ws';
 export { getServerInfo, createPairingCode, forgetPairedClients, getRemoteAccess, setRemoteAccess, revealInFileManager, getDebugLogs } from './platform';
 export type { ServerInfo, PairingCode, RemoteAccess } from './platform';
@@ -78,6 +79,19 @@ export async function getOpenCodeStatus<T>(): Promise<T> {
 }
 export async function connectOpenCode(url: string, username: string, password: string | null): Promise<void> {
     await request('provider.opencode.connect', { url, username, password });
+}
+/** The desktop's local history index, or `null` where this data source has
+ * none (remote clients). */
+export async function getLocalIndexStatus(): Promise<LocalIndexStatus | null> {
+    return (await request('index.status')) ?? null;
+}
+/** `days`: `null` keeps everything forever. Returns the new status. */
+export async function setLocalIndexRetention(days: number | null): Promise<LocalIndexStatus> {
+    return request('index.retention', { days });
+}
+/** Empties the index. The desktop refuses unless `confirm` is true. */
+export async function clearLocalIndex(confirm: boolean): Promise<LocalIndexStatus> {
+    return request('index.clear', { confirm });
 }
 /** Native-only actions keep their explicit command map. */
 export const dataCommand = localCommand;

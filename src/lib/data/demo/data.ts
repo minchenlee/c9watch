@@ -6,6 +6,7 @@ import type { Session, Conversation, HistoryEntry, CostData, SessionCostRecord, 
 import { SessionStatus } from '../../types';
 import { isQuestionTool } from '../../status-utils';
 import activitySample from '../samples/activity-timeline.sample.json';
+import type { LocalIndexStatus } from '../../local-index-utils';
 
 function minutesAgo(minutes: number): string {
 	return new Date(Date.now() - minutes * 60 * 1000).toISOString();
@@ -550,4 +551,49 @@ export function getDemoSessionActivity(sessionId: string, provider: SessionProvi
 			return shifted;
 		})
 	};
+}
+
+/**
+ * Demo history index: a fixed status whose retention and clear change this
+ * page only. Demo history has no removed transcripts.
+ */
+const DEMO_INDEX_PATH = '~/Library/Application Support/com.minchenlee.c9watch/local-index.sqlite3';
+const demoLocalIndex: LocalIndexStatus = {
+	path: DEMO_INDEX_PATH,
+	exists: true,
+	retentionDays: 365,
+	stats: {
+		path: DEMO_INDEX_PATH,
+		schemaVersion: 1,
+		readOnly: false,
+		sessions: 128,
+		goneSessions: 0,
+		sessionsWithActivity: 96,
+		costDays: 412,
+		oldestActivityMs: null,
+		newestActivityMs: null,
+		fileBytes: 1_258_291,
+		retentionDays: 365,
+		lastPruneMs: null,
+		lastImportMs: null
+	}
+};
+
+export function getDemoLocalIndexStatus(): LocalIndexStatus {
+	return { ...demoLocalIndex, stats: demoLocalIndex.stats && { ...demoLocalIndex.stats } };
+}
+
+export function setDemoLocalIndexRetention(days: number | null): LocalIndexStatus {
+	if (days === 0) throw new Error('A retention of 0 days is refused');
+	demoLocalIndex.retentionDays = days;
+	if (demoLocalIndex.stats) demoLocalIndex.stats.retentionDays = days;
+	return getDemoLocalIndexStatus();
+}
+
+export function clearDemoLocalIndex(confirm: boolean): LocalIndexStatus {
+	if (!confirm) throw new Error('Clearing the local index needs confirmation');
+	if (demoLocalIndex.stats) {
+		Object.assign(demoLocalIndex.stats, { sessions: 0, goneSessions: 0, sessionsWithActivity: 0, costDays: 0, fileBytes: 4096 });
+	}
+	return getDemoLocalIndexStatus();
 }
