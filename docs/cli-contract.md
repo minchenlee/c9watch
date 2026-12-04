@@ -130,10 +130,11 @@ case-insensitive.
 - `--pretty` has no effect on `watch` and `wait`: they always print one
   compact JSON object per line.
 - `index clear` without `--yes` changes nothing and prints an error (exit 1).
-- `list` goldens cover 4 of the 5 providers. OpenCode has no `list` golden:
-  its corpus records are OpenCode 2 database rows, while c9watch reads
-  OpenCode through the OpenCode 1 HTTP API, and serving them would mean
-  inventing records. It stays undone until roadmap M8.
+- Not every provider has a `list` golden (the `list-<provider>.json` files
+  say which do). OpenCode has none: its corpus records are OpenCode 2
+  database rows, while c9watch reads OpenCode through the OpenCode 1 HTTP
+  API, and serving them would mean inventing records. It stays undone until
+  roadmap M8.
 
 ## How outputs change
 
@@ -184,11 +185,14 @@ none of them and the error names their PIDs (`... matches N processes (PIDs
   `cost`, `stop`, `activity`, `index`, `tree`, `doctor` and `wait --children`
   with the goldens, and checks that
   `c9watch schema <name>` prints each file in `docs/schema/` byte for byte.
-- `list` has a golden for each provider whose corpus record can be replayed:
-  `list-claude-code.json`, `list-codex.json`, `list-cursor.json` and
-  `list-pi.json` (from `session::corpus_replay`): 4 of 5 providers. OpenCode
-  has none until M8 (see Known behaviour and
-  [roadmap-2026-12-decisions.md](roadmap-2026-12-decisions.md#m4)).
+- `list` has a golden `list-<provider>.json` for each provider whose corpus
+  record can be replayed (from `session::corpus_replay`). A provider with no
+  real record yet gets its golden from a fixture under `tests/fixtures/`
+  labelled synthetic, made in its adapter's tests; the provider is then
+  unverified (`doctor`). OpenCode has none until M8 (see Known behaviour and
+  [roadmap-2026-12-decisions.md](roadmap-2026-12-decisions.md#m4)). Every
+  per-provider golden is also checked as `self` objects
+  (`cli::contract::tests::list_golden_sessions_match_the_self_schema`).
 - The unit test `cli::dispatch_tests::unknown_subcommand_exits_nonzero`
   checks the app/CLI decision of the binary's entry function without
   starting anything.

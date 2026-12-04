@@ -2,7 +2,7 @@
 name: c9watch-cli
 description: >
   Use c9watch CLI to monitor and query coding-agent sessions (Claude Code,
-  Codex, Cursor Agent, Pi, and OpenCode as a preview).
+  Codex and the other agents c9watch reads).
   Trigger when the user asks about other running agent sessions,
   wants to check what agents are doing, needs to find past session work,
   asks about agent costs or spending, wants to stop or coordinate
@@ -14,18 +14,24 @@ description: >
 
 # c9watch CLI
 
-c9watch is a CLI tool that lets you monitor the coding-agent sessions running on the machine: **Claude Code**, **Codex**, **Cursor Agent**, **Pi**, and **OpenCode** (preview). Every command outputs JSON. Use it to see what other sessions are doing, search past work, track costs, and coordinate with sibling agents.
+c9watch is a CLI tool that lets you monitor the coding-agent sessions running on the machine: <!-- harness:agents -->Claude Code, Codex, Cursor Agent, Pi and OpenCode (preview)<!-- /harness:agents -->. Every command outputs JSON. Use it to see what other sessions are doing, search past work, track costs, and coordinate with sibling agents.
 
-Every session carries a `provider` (`claudeCode`, `codex`, `cursor`, `pi`, `opencode`) and a provider-scoped `sessionKey` (`provider:id`, e.g. `pi:01a06659-...`). Use the `sessionKey` with `view` whenever an ID could collide across providers.
+Every session carries a `provider` (<!-- harness:keys -->`claudeCode`, `codex`, `cursor`, `pi`, `opencode`<!-- /harness:keys -->) and a provider-scoped `sessionKey` (`provider:id`, e.g. `pi:01a06659-...`). Use the `sessionKey` with `view` whenever an ID could collide across providers.
 
 ## Provider support
 
+<!-- harness:coverage:start -->
 | Command | Claude Code | Codex | Cursor Agent | Pi | OpenCode (preview) |
 |---|---|---|---|---|---|
-| `list`, `status`, `watch`, `wait`, `view` | yes | yes | yes | yes | only when configured (below) |
+| `list`, `status`, `watch`, `wait`, `tree`, `wait --children` | yes | yes | yes | yes | yes |
+| `view` | yes | yes | yes | yes | yes |
 | `history`, `search` | yes | yes | yes | yes | no |
 | `cost` | yes | yes | no | yes | no |
+| `activity` | yes | yes | no | no | no |
 | `tasks`, `stop`, `self` | yes | no | no | no | no |
+<!-- harness:coverage:end -->
+
+OpenCode's "yes" holds only when it is configured (below).
 
 **OpenCode is a preview.** c9watch does not discover OpenCode by itself. It reads one OpenCode HTTP server, and only when `C9WATCH_OPENCODE_URL` is set in the environment that runs `c9watch` (the user starts that server, for example `opencode --port 4096`). Without it, no OpenCode session appears, and that does not mean none is running. When it is set:
 
@@ -56,7 +62,7 @@ curl -fsSL https://raw.githubusercontent.com/minchenlee/c9watch/main/install-cli
 c9watch list                                    # all sessions
 c9watch list --compact                          # minimal fields (saves tokens)
 c9watch list --project myapp                    # filter by project path
-c9watch list --provider codex                   # read only these providers (claudeCode, codex, cursor, pi, opencode; repeat or comma-separate)
+c9watch list --provider codex                   # read only these providers (the `provider` keys above; repeat or comma-separate)
 c9watch list --status NeedsAttention            # filter by status
 ```
 
@@ -69,7 +75,7 @@ Status values (the same four as `docs/cli.md`; no other value is ever printed):
 | `WaitingForInput` | The agent finished its turn and waits for the next prompt (idle). |
 | `Connecting` | The session is starting, or has had no activity yet. |
 
-`NeedsAttention` is reported for Claude Code and Codex (for Codex, the approval of an escalated command shows after about 35 seconds). Cursor Agent, Pi and OpenCode sessions do not report it.
+`NeedsAttention` is not reported by every provider (for Codex, the approval of an escalated command shows after about 35 seconds). Do not read its absence as "nothing is waiting" for a provider whose accuracy matrix row (`docs/accuracy-matrix.md` in the c9watch repository) has no needs-attention cell.
 
 Compact output keeps identity and state and drops the conversation text. Main fields: `id`, `pid`, `status`, `projectPath`, `sessionName`, `sessionKey`, `provider`, `canOpen`, `canStop`, `canRename`, `sourceHealth`, `pendingToolName`, plus parent/subagent and title fields when set (full list in `docs/cli.md`).
 
@@ -110,7 +116,7 @@ c9watch history                                 # all past sessions
 c9watch history -n 20                           # most recent 20
 ```
 
-Returns a JSON array of entries: `sessionId`, `firstPrompt`, `display`, `date` (ISO 8601), `project`, `projectName`, `customTitle`. Covers Claude Code, Codex, Cursor Agent and Pi; not OpenCode. `--envelope` prints `{"schema": 1, "items": [...]}` instead of the bare array.
+Returns a JSON array of entries: `sessionId`, `firstPrompt`, `display`, `date` (ISO 8601), `project`, `projectName`, `customTitle`. Covers the providers with `history`, `search` in the Provider support table. `--envelope` prints `{"schema": 1, "items": [...]}` instead of the bare array.
 
 Sessions whose transcript was deleted stay listed from c9watch's local index with `"sourceGone": true` and no prompt (`display` and `firstPrompt` are empty); `cost` and `activity` mark them the same way. Their conversation cannot be viewed or searched. The index is filled by the desktop app or by `c9watch index update`; `c9watch index status` shows what it holds.
 
@@ -121,7 +127,7 @@ c9watch search "implement auth middleware"
 c9watch search "fix bug" --project myapp -n 10
 ```
 
-Multi-word queries use AND logic — all words must appear somewhere in the session. Returns `hits[]` with `sessionId`, `snippet`, `projectPath`, `modified`, `provider`. Covers Claude Code, Codex, Cursor Agent and Pi; not OpenCode.
+Multi-word queries use AND logic — all words must appear somewhere in the session. Returns `hits[]` with `sessionId`, `snippet`, `projectPath`, `modified`, `provider`. Covers the providers with `history`, `search` in the Provider support table.
 
 ### View tasks
 
@@ -138,7 +144,7 @@ c9watch activity <session-key>                  # e.g. claudeCode:<id> or codex:
 c9watch activity <session-key> --compact        # without command text (saves tokens)
 ```
 
-Returns one object with `schema: 1`, a `summary` (`filesChanged`, `fileEdits`, `commands`, `subagents`, `waits`, `waitMs`, `waitingSince`, `activeMs`, `cost`) and time-ordered `events` (`prompt`, `fileEdit`, `command`, `subagent`, `wait`, `turnEnd`). Claude Code and Codex only; Cursor, Pi and OpenCode return an error. It reads only and writes nothing. For a session whose transcript was deleted, the full key returns the summary kept in the local index with `"events": []` and `"sourceGone": true`.
+Returns one object with `schema: 1`, a `summary` (`filesChanged`, `fileEdits`, `commands`, `subagents`, `waits`, `waitMs`, `waitingSince`, `activeMs`, `cost`) and time-ordered `events` (`prompt`, `fileEdit`, `command`, `subagent`, `wait`, `turnEnd`). Only the providers with `activity` in the Provider support table; the others return an error. It reads only and writes nothing. For a session whose transcript was deleted, the full key returns the summary kept in the local index with `"events": []` and `"sourceGone": true`.
 
 Use it to answer "what did that session change or run?" without reading the whole conversation. Add `--compact` when you only need which files changed, counts, times or cost: it drops command text and subagent descriptions. `cost` is `null` when the model has no price; the token counts are still there.
 
@@ -204,5 +210,5 @@ c9watch wait <session> --children --until done --timeout 600   # wait for the se
 - Use `--last N` on `view` to avoid loading entire long conversations.
 - Pipe through `jq` for filtering: `c9watch list | jq '.sessions[] | select(.status == "NeedsAttention")'`
 - The `self` command only works when called from within a Claude Code session (it needs a claude parent process in the PID tree).
-- Codex, Cursor Agent, Pi and OpenCode sessions are read-only in c9watch: they cannot be opened, stopped, or renamed. See the Provider support table for what each command covers.
+- Only Claude Code sessions can be opened, stopped or renamed; every other provider's sessions are read-only in c9watch. See the Provider support table for what each command covers.
 - `--pretty` on any command gives indented JSON for human-readable output, but costs more tokens. Skip it when parsing programmatically.

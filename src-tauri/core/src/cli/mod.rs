@@ -234,7 +234,11 @@ pub enum Commands {
         last: Option<usize>,
     },
 
-    /// List past sessions from history (Claude Code, Codex, Cursor Agent, Pi)
+    // The help names the providers with History (their adapters say).
+    #[command(about = crate::harness::help_with_providers(
+        "List past sessions from history",
+        |c| c.history
+    ))]
     History {
         /// Maximum number of entries to show
         #[arg(short = 'n', long)]
@@ -245,7 +249,10 @@ pub enum Commands {
         envelope: bool,
     },
 
-    /// Search past sessions by query string (Claude Code, Codex, Cursor Agent, Pi)
+    #[command(about = crate::harness::help_with_providers(
+        "Search past sessions by query string",
+        |c| c.history
+    ))]
     Search {
         /// Search query
         query: String,
@@ -375,10 +382,9 @@ pub enum Commands {
         compact: bool,
     },
 
-    /// Query session cost data (Claude Code, Codex, Pi)
     #[command(
         name = "cost",
-        about = "Query session cost data (Claude Code, Codex, Pi)"
+        about = crate::harness::help_with_providers("Query session cost data", |c| c.cost)
     )]
     Cost {
         /// Aggregate by day

@@ -9,7 +9,7 @@ head:
 ---
 
 :::note[TL;DR]
-c9watch v0.13 reads six agents: **Claude Code**, **Codex** (app and CLI), **Cursor Agent** (monitor-only), **Pi** (read-only), **OpenCode** (a preview that needs a manual server connection) and **GitHub Copilot CLI** (a read-only preview, not yet checked against real records).
+c9watch v0.13 reads these agents: **Claude Code**, **Codex** (app and CLI), **Cursor Agent** (monitor-only), **Pi** (read-only), **OpenCode** (a preview that needs a manual server connection) and **GitHub Copilot CLI** (a read-only preview, not yet checked against real records).
 :::
 
 *Applies to v0.13.0. Last checked on 2026-12-04.*
@@ -44,20 +44,26 @@ c9watch reads each agent's own record files, and an agent update can change them
 | Copilot | Preview | Not verified yet | None | `~/.copilot/session-state` |
 <!-- harness-registry:end -->
 
-Cursor Agent, OpenCode and GitHub Copilot CLI have no verified version yet, so c9watch reports them as not verified. OpenCode stays unverified until c9watch reads OpenCode 2 (see Known limits); `c9watch doctor` and `c9watch list` report an OpenCode 2 database as unreadable when no server is connected.
+An agent marked "Not verified yet" has no verified version, so c9watch reports it as not verified. OpenCode stays unverified until c9watch reads OpenCode 2 (see Known limits); `c9watch doctor` and `c9watch list` report an OpenCode 2 database as unreadable when no server is connected.
 
 When c9watch cannot understand an agent's records, it says so instead of guessing: the session's status shows as unknown, and it sends no notification for that session. When it cannot read an agent's records at all, that agent is listed as unreadable, not as a status.
 
 ## CLI
 
-The `c9watch` CLI reads the same six agents. Each session has a `provider` key: `claudeCode`, `codex`, `cursor`, `pi`, `opencode` or `copilot`. `list`, `status`, `watch` and `wait` take `--provider <name>` to read only the agents you name.
+The `c9watch` CLI reads the same agents: <!-- harness:agents -->Claude Code, Codex, Cursor Agent, Pi, OpenCode (preview) and GitHub Copilot CLI (preview)<!-- /harness:agents -->. Each session has a `provider` key: <!-- harness:keys -->`claudeCode`, `codex`, `cursor`, `pi`, `opencode`, `copilot`<!-- /harness:keys -->. `list`, `status`, `watch` and `wait` take `--provider <name>` to read only the agents you name.
 
-| Command | Claude Code | Codex | Cursor Agent | Pi | OpenCode | GitHub Copilot CLI |
+<!-- harness:coverage:start -->
+| Command | Claude Code | Codex | Cursor Agent | Pi | OpenCode (preview) | GitHub Copilot CLI (preview) |
 |---|---|---|---|---|---|---|
-| `list`, `status`, `watch`, `wait`, `view` | Yes | Yes | Yes | Yes | With `C9WATCH_OPENCODE_URL` | Yes (preview) |
-| `history`, `search` | Yes | Yes | Yes | Yes | No | No |
-| `cost` | Yes | Yes | No | Yes | No | No |
-| `tasks`, `stop`, `self` | Yes | No | No | No | No | No |
+| `list`, `status`, `watch`, `wait`, `tree`, `wait --children` | yes | yes | yes | yes | yes | yes |
+| `view` | yes | yes | yes | yes | yes | yes |
+| `history`, `search` | yes | yes | yes | yes | no | no |
+| `cost` | yes | yes | no | yes | no | no |
+| `activity` | yes | yes | no | no | no | no |
+| `tasks`, `stop`, `self` | yes | no | no | no | no | no |
+<!-- harness:coverage:end -->
+
+OpenCode's "yes" needs `C9WATCH_OPENCODE_URL`.
 
 See [the CLI reference](https://github.com/minchenlee/c9watch/blob/main/docs/cli.md).
 

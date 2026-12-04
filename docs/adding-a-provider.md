@@ -152,13 +152,28 @@ version check lists it as "not checked". Its `list` golden comes from a
 fixture under `tests/fixtures/` labelled synthetic (one file, in place of
 the two corpus files).
 
-### Docs (3 files)
+### Docs (7 files)
 
 9. `docs/accuracy-matrix.md`: the provider's row.
 10. `src-tauri/core/src/session/accuracy_matrix.rs`: the cells behind that
     row. A test compares the doc with this table.
-11. `website/src/content/docs/compatibility.md`: the harness table, which
-    is rendered from `registry.json`. A test compares them.
+11. `website/src/content/docs/compatibility.md`: the harness table, the
+    agent and key lists and the CLI coverage table, rendered from
+    `registry.json` and the adapters' capabilities; and a line about the
+    agent in the agents table and the TL;DR.
+12. `docs/cli.md`: the agent and key lists and the "Provider coverage"
+    table (rendered).
+13. `skills/c9watch-cli/SKILL.md`: the same lists and table (rendered).
+14. `docs/alerts.md`: the rule × provider table (rendered from
+    `AlertRule::supports`) and the provider's line under "Per provider".
+15. `website/src/content/docs/how-it-works.md`: the agent list
+    (rendered), and the provider's row in "Providers" and its status rule.
+
+The rendered parts sit between `<!-- harness:… -->` markers.
+`harness::doc_lists::doc_lists_match_the_registry` fails when one is out of
+date and prints the text; `UPDATE_DOCS=1` rewrites them in place. Only the
+renderings change for a new provider; the prose around them does not name
+the providers one by one.
 
 ### Frontend (0 files)
 
@@ -175,10 +190,11 @@ app (`ProviderBadge.svelte`) as in the macOS widget (`Theme.swift`).
 
 - `src-tauri/core/src/session/owners.rs`: a provider whose source keeps
   incremental parsing state shared between the app's poll and the
-  commands (as Codex, Cursor and Pi do) adds a slot there, and to
-  `has_non_claude_session` if a bare id of it can collide with a Claude
-  Code id on rename. An adapter that keeps its source in a static in its
-  own file, or reads without state, does not.
+  commands (as Codex, Cursor and Pi do) adds a slot there. An adapter
+  that keeps its source in a static in its own file, or reads without
+  state, does not. The rename guard (`has_non_claude_session`) asks every
+  other provider through its adapter's `reference_ids`, so a provider
+  without a slot is in it with no edit.
 - `src-tauri/core/src/harness/mod.rs`: only if the new entry leaves
   `monitorHint` on. `cursor_and_opencode_are_left_out_of_the_hint_and_not_verified`
   lists the hinted providers (an owner decision).
@@ -196,20 +212,28 @@ app (`ProviderBadge.svelte`) as in the macOS widget (`Theme.swift`).
   (`providerOf(session) === 'claudeCode'`), the mirror of the
   `subagent_calls` capability. A second provider with subagent calls
   edits that line.
-- Prose that names the providers by hand: `docs/cli.md`, the CLI skill
-  (`skills/c9watch-cli/SKILL.md`, `SKILLS.md`), the website's
-  how-it-works page, the `history` and `search` help lines in
-  `cli/mod.rs` (for a provider with History) and the "Known values" of
-  the `provider` field in `docs/schema/*.json` (the schemas say new
-  providers need no new schema number). Updating them is optional for
-  the build and the tests.
+- The headlines of `README.md`, `website/src/content/docs/index.mdx` and
+  `features.md` name the supported agents only (OpenCode, a preview, is
+  not in them: the owner's choice). A provider that becomes supported is
+  added there.
+- Nothing else names the providers one by one: the `history`, `search`
+  and `cost` help lines are built from the capabilities
+  (`harness::help_with_providers`), the schemas describe `provider` as an
+  open set, and `docs/cli-contract.md` and `SKILLS.md` do not list them.
+  The `list` golden check (`cli::contract`) reads the `list-<provider>.json` of every registry provider that has one.
 
 ### The count
 
-**11 files, against the M9 target of 12** (items 1 to 11). Following the
-roadmap, the provider's PR also records its choices in
-`docs/roadmap-2026-12-decisions.md`: 12. Without a real record (see
-above) it is one fewer file and one more fixture: still 11.
+**15 files** (items 1 to 15), against the M9 target of 12. Following
+the roadmap, the provider's PR also records its choices in
+`docs/roadmap-2026-12-decisions.md`: 16. Without a real record (see
+above) it is one fewer file and one more fixture: still 15.
+
+Items 11 to 15 are docs that say, for each provider, what it supports.
+Four of them were hand-written lists before (see the decisions record,
+M9 preparation); they are now rendered, so they cannot go stale, but each
+still changes when a provider is added. Fewer files would mean fewer
+docs that describe the providers, not less work.
 
 The fake provider (`SessionProvider::Fake`, test builds only) is
 registered with nothing but an adapter and its own harness entry, and
@@ -280,6 +304,8 @@ These are about one product and stay as they are:
    - `short_labels_are_distinct_short_capitals`: the registry's
      `shortLabel`.
    - `compatibility_page_matches_the_registry`: the website table.
+   - `doc_lists_match_the_registry`: the rendered lists and tables of
+     items 11 to 15; run it with `UPDATE_DOCS=1` to rewrite them.
    - The corpus replay writes `list-<p>.json` when run with
      `UPDATE_GOLDEN=1` (see `core/tests/support/corpus.rs`). Read the
      file before committing it.
@@ -332,3 +358,12 @@ removed five files from the list: the `--help` line and the
 registry. `scripts/test-provider-registry.mjs` adds a sixth provider to
 a copy of the registry and checks that it reaches `PROVIDERS`, the short
 label, the stale notice and the tree with no edit.
+
+A review of M9 found the docs that still named the five providers by hand
+(`docs/cli.md`, the CLI skill, `SKILLS.md`, `docs/alerts.md`, the
+how-it-works page, `README.md`, the schemas' "Known values", the "4 of 5"
+notes of `docs/cli-contract.md`) and two places in code (the `self`-schema
+check of four `list` goldens, the rename guard). Left alone, a new
+provider would have made them wrong or incomplete. They now render from
+the registry, read the capabilities, or are worded without a list; the
+count above includes the docs that change as renderings.

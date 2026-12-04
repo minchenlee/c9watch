@@ -12,7 +12,7 @@
 
 You see which agent needs permission, which one is working, and which one is idle. Your agents can do the same — querying session status, searching past work, and coordinating with each other — all through the same tool.
 
-Claude Code and Codex are fully monitored. Cursor Agent is monitor-only. Pi is read-only. OpenCode is a preview that needs a manual server connection. See [Compatibility](https://c9watch.mclee.dev/compatibility/) for what each one supports.
+Claude Code and Codex are fully monitored. Cursor Agent is monitor-only. Pi is read-only. Agents marked preview, such as OpenCode (which needs a manual server connection), are not fully supported yet. See [Compatibility](https://c9watch.mclee.dev/compatibility/) for what each one supports.
 
 From the same author: [rmdv](https://rmdv.mclee.dev)
 
@@ -133,7 +133,7 @@ The same `c9watch` binary doubles as a CLI for scriptable session management. Al
 # List active sessions
 c9watch list
 c9watch list --project myapp --status Working --compact
-# Read only some providers (claudeCode, codex, cursor, pi, opencode); also on status, self, watch, wait
+# Read only some providers (keys: c9watch list --help); also on status, self, watch, wait
 c9watch list --provider codex
 
 # Aggregate status summary

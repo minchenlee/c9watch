@@ -1,6 +1,6 @@
 ---
 title: How It Works
-description: How c9watch reads Claude Code, Codex, Cursor Agent, Pi and OpenCode sessions — session registries, transcript files, status rules, IDE detection, and the Tauri architecture.
+description: How c9watch reads Claude Code, Codex and other coding-agent sessions — session registries, transcript files, status rules, IDE detection, and the Tauri architecture.
 head:
   - tag: script
     attrs:
@@ -9,7 +9,7 @@ head:
 ---
 
 :::note[TL;DR]
-c9watch reads five coding agents: Claude Code, Codex, Cursor Agent, Pi and OpenCode (preview). The first four are found from the files and processes they leave on your machine, with no setup. OpenCode is read from one server that you connect. A Rust core turns what it reads into one session list for the desktop app and the CLI.
+c9watch reads these coding agents: <!-- harness:agents -->Claude Code, Codex, Cursor Agent, Pi and OpenCode (preview)<!-- /harness:agents -->. OpenCode is read from one server that you connect; the others are found from the files and processes they leave on your machine, with no setup. A Rust core turns what it reads into one session list for the desktop app and the CLI.
 :::
 
 c9watch is a native macOS desktop app built with Tauri (Rust + Svelte), plus a `c9watch` CLI for macOS and Linux. It finds sessions by reading local files and OS processes. It has no telemetry and needs no API key. Finding and reading sessions makes one kind of network call: to the OpenCode server you connect, if you connect one. Two other parts of the desktop app use the network: the subscription usage meters (for Cursor, a request to Cursor's API) and the update check.
@@ -42,6 +42,7 @@ c9watch/
         ├── cli/                # The `c9watch` commands
         ├── actions.rs          # Stop/open session, IDE detection
         └── session/
+            ├── adapters/       # One adapter per agent (the provider contract)
             ├── detector_cli.rs # Claude Code: `claude agents --json` registry
             ├── detector.rs     # Claude Code: process scan (older Claude Code)
             ├── parser.rs       # Claude Code JSONL parsing
@@ -96,7 +97,7 @@ By default the UI puts sessions that need attention first. Each session card sho
 
 ## IDE detection
 
-When you click "Open" on a session, c9watch needs to find the parent terminal or IDE. This works for Claude Code sessions; Codex, Cursor Agent, Pi and OpenCode sessions cannot be opened from c9watch. It does this by:
+When you click "Open" on a session, c9watch needs to find the parent terminal or IDE. This works for Claude Code sessions only; no other agent's sessions can be opened from c9watch. It does this by:
 
 1. Walking up the process tree from the agent's process to find the parent application
 2. Matching the parent binary name against a known list of terminals and IDEs
