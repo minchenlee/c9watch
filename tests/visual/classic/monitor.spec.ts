@@ -162,7 +162,7 @@ test.describe('expanded card overlay', () => {
 		// Open by default: the summary, and the open wait of the record.
 		await expect(header).toHaveAttribute('aria-expanded', 'true');
 		await expect(panel).toContainText('2 files changed · 2 commands · 1 subagent · waited 1m 30s · $0.03');
-		await expect(panel).toContainText(/Waiting since 12:05\sAM/);
+		await expect(panel).toContainText(/Waiting since 1\/1\/2026 12:05\sAM/);
 		// No event list any more.
 		await expect(panel.locator('ol, li, [role="region"]')).toHaveCount(0);
 		await header.click();
@@ -173,7 +173,7 @@ test.describe('expanded card overlay', () => {
 		await snapOrSkipWithoutBaseline(page, testInfo, 'overlay-activity');
 	});
 
-	test('tool rows show duration, failure and changed file from the activity', async ({ page }, testInfo) => {
+	test('tool rows show duration, failure and changed files from the activity', async ({ page }, testInfo) => {
 		await openClassic(page, { activity: true });
 		await card(page, 'OAuth2 login with Google and GitHub').click();
 		await settle(page);

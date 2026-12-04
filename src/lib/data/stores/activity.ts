@@ -7,15 +7,16 @@
  *   subscribes only while its side column can be seen) and an expanded card
  *   is open for a Claude Code or Codex session;
  * - once when the card opens, then again only while refreshing is on
- *   (`setActivityRefresh`: the card is open and wide) and after the
- *   session's own update signal (`modified`, `messageCount`, `status`) has
- *   changed;
+ *   (`setActivityRefresh`) and after the session's own update signal
+ *   (`modified`, `messageCount`, `status`) has changed. The card asks for
+ *   `fast` refreshes while its tool rows are shown (they carry the facts),
+ *   `slow` ones while only the summary panel is open, and none otherwise;
  * - never two reads at once, across sessions too: switching cards while a read
  *   runs waits for it, then reads only the card open at that point;
  * - at least `MIN_REFRESH_MS` between the end of one read and the start of
  *   the next, or ten times the length of the last read when that is longer
  *   (capped at `MAX_REFRESH_MS`), so a large transcript is read less often
- *   than a small one;
+ *   than a small one; `slow` refreshes wait at least `SLOW_REFRESH_MS`;
  * - not while the window is hidden; a read that came due then starts when the
  *   window is shown again.
  * There is no timer-driven polling: an idle session is read once.
@@ -33,6 +34,31 @@ import type { SessionActivity, SessionProvider } from '../../types';
 
 export const MIN_REFRESH_MS = 5_000;
 export const MAX_REFRESH_MS = 60_000;
+/** The least pause before a `slow` refresh (only the summary is shown). */
+export const SLOW_REFRESH_MS = 30_000;
+
+/** How the open card wants the activity refreshed after the session changed. */
+export type ActivityRefresh = 'off' | 'slow' | 'fast';
+
+/**
+ * The refresh the expanded card asks for: none in the narrow layout (the
+ * activity is not shown there), `fast` while the tool rows (which carry the
+ * facts) are shown, `slow` while only the summary panel is open, none while
+ * it is collapsed. With no panel yet (no events), a working session gets
+ * `slow` refreshes so the panel appears once events arrive; others none.
+ */
+export function activityRefreshFor(view: {
+	narrow: boolean;
+	showTools: boolean;
+	panelShown: boolean;
+	panelCollapsed: boolean;
+	working: boolean;
+}): ActivityRefresh {
+	if (view.narrow) return 'off';
+	if (view.showTools) return 'fast';
+	if (view.panelShown) return view.panelCollapsed ? 'off' : 'slow';
+	return view.working ? 'slow' : 'off';
+}
 /** The pause before the next read is at least this many times the last read. */
 const READ_COST_FACTOR = 10;
 
@@ -61,8 +87,8 @@ let inFlight = false;
 let timer: ReturnType<typeof setTimeout> | null = null;
 /** Bumped whenever the target changes; a read from an older one is stale. */
 let generation = 0;
-/** Re-read after session changes (the card is open). The first read happens regardless. */
-let refresh = false;
+/** Re-reads after session changes. The first read happens regardless. */
+let refresh: ActivityRefresh = 'off';
 
 /**
  * Activity of the open expanded card's session, or `null`: no card, a
@@ -81,17 +107,14 @@ export const sessionActivity = writable<SessionActivityState | null>(null, () =>
 });
 
 /**
- * Turn re-reads after session changes on (the card is open) or off. Turning
- * it on reads at once if the session changed since the last read, within the
- * usual pause.
+ * Set how re-reads after session changes happen: `fast` (the usual pause),
+ * `slow` (at least `SLOW_REFRESH_MS`), or `off`. A pending re-read is
+ * planned again with the new pause; it starts at once if that pause is over.
  */
-export function setActivityRefresh(enabled: boolean): void {
-	if (refresh === enabled) return;
-	refresh = enabled;
-	if (!enabled) {
-		clearTimer();
-		return;
-	}
+export function setActivityRefresh(mode: ActivityRefresh): void {
+	if (refresh === mode) return;
+	refresh = mode;
+	clearTimer();
 	schedule();
 }
 
@@ -135,10 +158,11 @@ function hidden(): boolean {
 function schedule(): void {
 	if (!target || inFlight || timer !== null || signal === fetchedSignal) return;
 	const first = fetchedSignal === null;
-	if (!first && !refresh) return;
+	if (!first && refresh === 'off') return;
 	// A hidden window reads nothing; `visibilitychange` calls this again.
 	if (hidden()) return;
-	const pause = Math.min(MAX_REFRESH_MS, Math.max(MIN_REFRESH_MS, lastDuration * READ_COST_FACTOR));
+	const usual = Math.min(MAX_REFRESH_MS, Math.max(MIN_REFRESH_MS, lastDuration * READ_COST_FACTOR));
+	const pause = refresh === 'slow' ? Math.max(SLOW_REFRESH_MS, usual) : usual;
 	const wait = first ? 0 : lastEnd + pause - Date.now();
 	if (wait <= 0) {
 		void load();
