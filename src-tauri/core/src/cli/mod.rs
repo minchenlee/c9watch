@@ -147,7 +147,8 @@ pub enum Commands {
         #[arg(long)]
         status: Option<String>,
 
-        /// Compact output: only id, status, projectPath, pid, pendingToolName
+        /// Compact output: identity, status and provider fields, without the
+        /// conversation text (see docs/cli.md)
         #[arg(long)]
         compact: bool,
 
@@ -227,7 +228,8 @@ pub enum Commands {
         #[arg(long)]
         project: Option<String>,
 
-        /// Compact output: only id, status, pendingToolName per event
+        /// Compact output: identity, status and provider fields per event, without
+        /// the conversation text (see docs/cli.md)
         #[arg(long)]
         compact: bool,
 

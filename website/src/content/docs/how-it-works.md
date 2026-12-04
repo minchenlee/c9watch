@@ -12,7 +12,7 @@ head:
 c9watch reads five coding agents: Claude Code, Codex, Cursor Agent, Pi and OpenCode (preview). The first four are found from the files and processes they leave on your machine, with no setup. OpenCode is read from one server that you connect. A Rust core turns what it reads into one session list for the desktop app and the CLI.
 :::
 
-c9watch is a native macOS desktop app built with Tauri (Rust + Svelte), plus a `c9watch` CLI for macOS and Linux. It finds sessions by reading local files and OS processes. It has no telemetry and needs no API key. Session monitoring makes one kind of network call: to the OpenCode server you connect, if you connect one.
+c9watch is a native macOS desktop app built with Tauri (Rust + Svelte), plus a `c9watch` CLI for macOS and Linux. It finds sessions by reading local files and OS processes. It has no telemetry and needs no API key. Finding and reading sessions makes one kind of network call: to the OpenCode server you connect, if you connect one. Two other parts of the desktop app use the network: the subscription usage meters (for Cursor, a request to Cursor's API) and the update check.
 
 ## Architecture overview
 
@@ -63,9 +63,9 @@ Each agent keeps its sessions in a different place, so c9watch has one reader fo
 |---|---|---|---|
 | Claude Code | `claudeCode` | `claude agents --json`, `~/.claude/sessions/`, and the transcripts in `~/.claude/projects/` | Claude Code's own registry, checked against the running process. Older Claude Code versions without `claude agents --json` are found by a process scan. |
 | Codex (app and CLI) | `codex` | Rollout files in `~/.codex/sessions/` | For terminal sessions, a Codex process holds the rollout open, or the rollout was written in the last 10 seconds; otherwise how recently it was written. |
-| Cursor Agent | `cursor` | Transcripts in `~/.cursor/projects/*/agent-transcripts/`; `state.vscdb` (read-only) for the title, folder and model | For the Agent CLI, a process holds its chat store open; otherwise how recently the transcript was written. |
+| Cursor Agent | `cursor` | Transcripts in `~/.cursor/projects/*/agent-transcripts/`; `state.vscdb` (read-only) for the title, folder and model | For the Agent CLI, a process holds its chat store open, or the transcript was written in the last 10 seconds; otherwise how recently the transcript was written. |
 | Pi | `pi` | Transcripts in `~/.pi/agent/sessions/` | How recently the transcript was written, limited by the number of `pi` processes running in the same folder. |
-| OpenCode (preview) | `opencode` | The HTTP API of one OpenCode server you connect (Settings → Integration, or `C9WATCH_OPENCODE_URL`) | The server lists it as busy, or as idle and updated in the last 30 minutes. c9watch does not look for OpenCode processes or files. |
+| OpenCode (preview) | `opencode` | The HTTP API of one OpenCode server you connect (Settings → Integration, or `C9WATCH_OPENCODE_URL`) | The server lists it as busy or retrying, or as idle and updated in the last 30 minutes. c9watch does not look for OpenCode processes or files. |
 
 What each agent supports (history, cost, needs-you alerts, stop) is on the [Compatibility](/compatibility/) page.
 
@@ -86,9 +86,9 @@ How the status is decided depends on the agent:
 
 - **Claude Code** — from `claude agents --json` (busy, idle, waiting) and the transcript. The optional hook bridge reports permission prompts directly.
 - **Codex** — from the rollout's turn lifecycle. A question or permission request shows at once. An approval for an escalated command is a heuristic: a tool call with no later record for 35 seconds.
-- **Cursor Agent** — from message timestamps and the transcript's modification time. Working and idle only; no approval signal is known in the transcript.
-- **Pi** — from message timestamps and the transcript's modification time. Working and idle only; Pi has no approval step.
-- **OpenCode** — from the server's status: `busy` is Working, `idle` is idle, `retry` or an offline server is Connecting. No needs-attention state.
+- **Cursor Agent** — from the records in the transcript: a message record means working, a `turn_ended` record means idle. `state.vscdb` can also mark a chat as generating, which counts as working. The transcript's modification time only decides when the card expires. No needs-attention state: no approval signal is known in the transcript.
+- **Pi** — working while a tool call is pending, while the last message is the user's, or while the last message is less than 2 minutes old; otherwise idle. No needs-attention state: Pi has no approval step.
+- **OpenCode** — from the server's status: `busy` is Working, `idle` is idle, `retry`, an unknown status or an offline server is Connecting. No needs-attention state.
 
 The [accuracy matrix](https://github.com/minchenlee/c9watch/blob/main/docs/accuracy-matrix.md) lists what a test proves for each agent in each situation (OpenCode is not in the matrix yet).
 
@@ -123,7 +123,7 @@ The cost tracker covers Claude Code, Codex and Pi. Cursor Agent and OpenCode hav
 - Input and output token counts
 - Cache read/write token counts
 
-Costs are computed using a per-model pricing table maintained in `session/cost.rs`. To avoid re-scanning unchanged files on every dashboard open, results are cached by file `mtime` — only modified files are re-parsed.
+Claude Code and Codex costs are computed using per-model pricing tables maintained in `session/cost.rs`. Pi costs are the amounts Pi records in its own transcript, so no price table is used for Pi. To avoid re-scanning unchanged files on every dashboard open, results are cached by file `mtime` — only modified files are re-parsed.
 
 ## Tray popover
 

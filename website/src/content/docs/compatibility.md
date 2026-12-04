@@ -22,9 +22,9 @@ v0.13.0 is the next release. Two items on this page are not in v0.12.0: the CLI'
 |---|---|---|
 | Claude Code | Supported | Live status, needs-attention alerts, history, search, cost, memory files, tasks, subagents, agent-team teammates, JSON CLI. The only agent whose sessions you can stop or rename from c9watch. A running Claude Agent SDK program (Python or TypeScript) is listed when it writes a project transcript. An optional hook bridge reports permission prompts directly. |
 | Codex (app and CLI) | Supported | Live status with a `CODEX` badge, subagents grouped under the parent, history, search, cost estimates. Shows working, idle and needs-you. A question or permission request shows at once; an approval for a command outside the sandbox shows after 35 s (a heuristic, because Codex does not record approval prompts). You cannot open, stop or rename a Codex session from c9watch. |
-| Cursor Agent | Supported (monitor-only) | Root sessions and subagents in Monitor, History, search and the provider filter. Shows working and idle; no needs-you state and no cost data. You cannot open, stop or rename a Cursor session from c9watch. |
-| Pi | Supported (read-only) | Monitor, History, conversation, search, Cost and CLI. Shows working and idle; Pi has no approval step, so there is no needs-you state. You cannot open, stop or rename a Pi session from c9watch. |
-| OpenCode | Preview | Connect to one OpenCode server that you start with `opencode --port 4096`, in Settings → Integration (for the CLI, set `C9WATCH_OPENCODE_URL`). c9watch does not discover servers. You get session cards with working and idle status, parent and child grouping, and the conversation. No needs-you state, history, search or cost, and you cannot open, stop or rename a session. See [the preview guide](https://github.com/minchenlee/c9watch/blob/main/docs/opencode-preview.md). |
+| Cursor Agent | Supported (monitor-only) | Root sessions and subagents in Monitor, History, search and the provider filter. No needs-you state and no cost data. You cannot open, stop or rename a Cursor session from c9watch. |
+| Pi | Supported (read-only) | Monitor, History, conversation, search, Cost and CLI. Pi has no approval step, so there is no needs-you state. You cannot open, stop or rename a Pi session from c9watch. |
+| OpenCode | Preview | Connect to one OpenCode server that you start with `opencode --port 4096`, in Settings → Integration (for the CLI, set `C9WATCH_OPENCODE_URL`). c9watch does not discover servers. You get session cards with the server's status, parent and child grouping, and the conversation. No needs-you state, history, search or cost, and you cannot open, stop or rename a session. See [the preview guide](https://github.com/minchenlee/c9watch/blob/main/docs/opencode-preview.md). |
 
 If your agent is not on this list, c9watch does not see it.
 
@@ -49,7 +49,7 @@ See [the CLI reference](https://github.com/minchenlee/c9watch/blob/main/docs/cli
 
 ## Terminals and IDEs
 
-c9watch finds sessions by scanning running processes. You do not need a plugin. See [Features](/features/) for the terminals and IDEs it can focus.
+c9watch finds sessions from the files and processes each agent leaves on your machine (see [How It Works](/how-it-works/)). You do not need a plugin. See [Features](/features/) for the terminals and IDEs it can focus.
 
 ## Known limits
 

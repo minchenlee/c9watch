@@ -94,7 +94,7 @@ Every session also has `provider` (`claudeCode`, `codex`, `cursor`, `pi`, `openc
 
 These are the only four values. `--status` matches them without regard to case. `watch` and `wait` use the same values ([cli-events.md](cli-events.md)).
 
-**Compact output** (`--compact`) includes only: `id`, `pid`, `status`, `projectPath`, `sessionName`, `pendingToolName`.
+**Compact output** (`--compact`) leaves out the conversation text and the per-session details: `firstPrompt`, `latestMessage`, `messageCount`, `modified`, `customTitle`, `gitBranch`, `summary`, `pendingToolInput` and `taskProgress`. It keeps identity and state: `id`, `pid`, `status`, `projectPath`, `sessionName`, `sessionKey`, `provider`, `surface`, `kind`, `agentKind`, `canOpen`, `canStop`, `canRename`, `sourceHealth`, `pendingToolName`, and, when they are set, `entrypoint`, the parent and subagent fields (`parentThreadId`, `rootSessionId`, `agentPath`, `agentNickname`, `agentRole`, `internalKind`, `teammate`) and the agent's own titles (`codexTitle`, `cursorTitle`, `aiTitle`).
 
 ### `view` — Read a Conversation
 
@@ -322,4 +322,4 @@ c9watch search "database migration" --project myapp
 - **All output is JSON** on stdout. Errors go to stderr as `{"error": "..."}` with exit code 1.
 - **No stderr noise** — debug warnings are suppressed in CLI mode.
 - **System XML tags** (e.g., `<local-command-caveat>`, `<system-reminder>`) are stripped from all text fields.
-- **Write path** — `stop` signals a Claude Code process, and `hooks` / `usage-bridge` with `--install` (or `hooks --uninstall`) edit `~/.claude/settings.json` after a backup. All other commands are read-only. c9watch does not start sessions or send input to them.
+- **Write path** — `stop` signals a Claude Code process, and `hooks` / `usage-bridge` with `--install` (or `hooks --uninstall`) edit `~/.claude/settings.json` after a backup. No other command changes an agent's sessions or settings. c9watch does write its own caches and state: for example `history`, `search` and `cost` update `~/.codex/c9watch-archive-cache.json`, `hooks` (run by Claude Code) records prompt state, and `usage-bridge` records a usage snapshot. c9watch does not start sessions or send input to them.

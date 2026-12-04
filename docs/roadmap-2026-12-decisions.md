@@ -48,3 +48,15 @@ behaviour change.
   "Mobile / Web client" section of how-it-works (it describes tokens in a
   QR code; v0.12.0 uses pairing codes); the `description` in `package.json`
   and `src-tauri/Cargo.toml`; `docs/cli.md` has no `self` or `cost` section.
+- **Runtime strings left stale, for M4's contract work:** the error in
+  `cli/session_ref.rs` "No session found matching prefix … across Claude
+  Code, Codex, and Cursor" omits Pi and OpenCode; the error in `cmd_stop`
+  (`cli/mod.rs`) says "PID or worker session id/prefix" though only a PID
+  is accepted.
+- **How the first-layer check was met:** partly by the docs and help
+  changes, and partly by two things a reader should know: the reworded
+  runtime error above, and `concat!` in the help test so that the test
+  does not hold the phrase it forbids.
+- **`--compact` help and docs no longer say "only" six fields.**
+  `compact_session` emits about twenty; the output is unchanged. The
+  `watch --compact` help line had the same error and is fixed too.

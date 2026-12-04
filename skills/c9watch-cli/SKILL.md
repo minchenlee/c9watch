@@ -5,7 +5,7 @@ description: >
   Codex, Cursor Agent, Pi, and OpenCode as a preview).
   Trigger when the user asks about other running agent sessions,
   wants to check what agents are doing, needs to find past session work,
-  asks about Claude Code costs or spending, wants to stop or coordinate
+  asks about agent costs or spending, wants to stop or coordinate
   sibling sessions, or mentions "c9watch". Also trigger when the user
   says things like "check on my other sessions", "what's running",
   "any sessions stuck", "find that conversation where I...",
@@ -70,9 +70,9 @@ Status values (the same four as `docs/cli.md`; there is no `Idle` or `NeedsPermi
 
 `NeedsAttention` is reported for Claude Code and Codex (for Codex, the approval of an escalated command shows after about 35 seconds). Cursor Agent, Pi and OpenCode sessions do not report it.
 
-Compact output fields: `id`, `pid`, `status`, `projectPath`, `sessionName`, `pendingToolName`
+Compact output keeps identity and state and drops the conversation text. Main fields: `id`, `pid`, `status`, `projectPath`, `sessionName`, `sessionKey`, `provider`, `canOpen`, `canStop`, `canRename`, `sourceHealth`, `pendingToolName`, plus parent/subagent and title fields when set (full list in `docs/cli.md`).
 
-Full output adds: `firstPrompt`, `messageCount`, `modified`, `customTitle`, `gitBranch`, `summary`, `latestMessage`, `pendingToolInput`, `sourceHealth`, `taskProgress`
+Full output adds: `firstPrompt`, `messageCount`, `modified`, `customTitle`, `gitBranch`, `summary`, `latestMessage`, `pendingToolInput`, `taskProgress`
 
 ### Status overview
 
