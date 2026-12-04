@@ -18,13 +18,13 @@ user or assistant record in the transcript. `modified` can come from a
 and the file time also moves for lines that are not messages (c9watch's
 own rename appends a `custom-title` line; Claude Code writes
 `permission-mode`, `last-prompt` and similar lines without a time). Those
-lines are not activity: they neither restart the stall clock nor start a
-new episode. The message time is used only by the rules
-(`AlertInput::from_session`); `list` is unchanged.
+lines never start a new episode. For the `stalled` clock only, any write
+to the transcript counts as activity (see below). The message time is
+used only by the rules (`AlertInput::from_session`); `list` is unchanged.
 
 | Rule | Fires when | Data source | Claude Code | Codex | Cursor | Pi | OpenCode |
 |---|---|---|---|---|---|---|---|
-| `stalled` | `Working`, and the last record, and the moment this watcher saw the session turn `Working`, are both at least N minutes old (N 1–180, default 15) | status and last record | yes: time of the last user or assistant record | yes: time of the last rollout line | yes: transcript file time | yes: time of the last message | not applicable (1) |
+| `stalled` | `Working`, and the last record, the last write to the transcript (Claude Code), and the moment this watcher saw the session turn `Working` are all at least N minutes old (N 1–180, default 15) | status and last record | yes: time of the last user or assistant record | yes: time of the last rollout line | yes: transcript file time | yes: time of the last message | not applicable (1) |
 | `waiting` | `NeedsAttention` or `WaitingForInput`, and the last record is at least N minutes old (N 1–1440, default 30) | status and last record | yes | yes | yes | yes | not applicable (1) |
 | `cost` | the session's cost is over N US dollars (N 0.01–10000, default 5) | the priced cost records of the session, read as the Cost tab reads them, every 60 s | yes | yes, when the model has a price | not applicable: no cost data | yes | not applicable (2) |
 | `error` | `WaitingForInput`, and the last turn ended with an error | the harness's own error marker on the last message | yes (3) | not applicable (4) | not applicable (5) | yes (6) | not applicable (7) |
@@ -67,10 +67,16 @@ new episode. The message time is used only by the rules
   flips and comes back on the same record, not when a line that is not a
   message is written, and not when the clock steps back and forward. A
   newer last record is a new episode and can fire.
-- `stalled` counts from the later of the last record and the moment the
-  watcher saw the session turn `Working` from another status. A Claude
-  Code session shows `Working` for a few seconds after any write to its
-  transcript (a rename included); that is not a stall.
+- `stalled` counts its clock from the latest of the last record, the last
+  write of any kind to the transcript (Claude Code: the file's
+  modification time), and the moment the watcher saw the session turn
+  `Working` from another status. Any write is activity for the clock: a
+  long tool run that writes only `progress` lines is not a stall, and a
+  Claude Code session that shows `Working` for a few seconds after a write
+  (a rename included) is not one either. The episode stays the last
+  message, so a write that is not a message can only delay a stall alert
+  by one threshold, never cause one or repeat one. A false stall is worse
+  than a late one.
 - An `error` ending with no record time has no name: it fires, and the
   next false check (the session working again) clears it, so the next
   error ending fires too. A status flip without a new turn can then alert

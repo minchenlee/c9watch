@@ -340,10 +340,16 @@ Dated 2026-12-04. Alert rules. Design and provider table in
   `bridge-session` lines), which re-fired the same error and wait (second
   review). Episodes are named by that time, and `since` in the `alert`
   line is it. `list` output is unchanged.
-- **`stalled` counts from the later of the last record and when the
-  watcher saw the session turn `Working`**: a write that is not a message
-  shows a waiting Claude Code session as `Working` for a few seconds
-  (`recently_modified(8)`), which is not a stall.
+- **The `stalled` clock counts from the latest of the last message, the
+  transcript file time (new skipped field `Session.transcript_modified_ms`,
+  Claude Code; `AlertInput::last_write_ms`) and when the watcher saw the
+  session turn `Working`.** Any write is activity for the clock, so a long
+  tool run writing only `progress` lines is not a stall, and the few
+  seconds of `Working` after a write (`recently_modified(8)`) are not one
+  either. The episode stays the last message time, so such a write can
+  only delay a stall alert by one threshold, never cause or repeat one: a
+  false alert is worse than a hidden stall. `waiting` and `error` use the
+  message time only.
 - **An `error` ending with no record time** is cleared by the next false
   check, so a second such ending fires (it used to share one episode).
 - **The error marker excludes `API Error: Request was aborted.`**, which
@@ -450,6 +456,3 @@ Dated 2026-12-04. Alert rules. Design and provider table in
 - The on-screen strings above.
 - Show in the app when cost reads keep failing: today only the log says
   that the cost rule is not being checked.
-- `stalled` counts only user and assistant records as activity for Claude
-  Code. A long tool run that writes only progress lines can look stalled;
-  whether those should count is open.

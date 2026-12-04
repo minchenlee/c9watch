@@ -262,10 +262,15 @@ pub struct AlertInput {
     pub provider: SessionProvider,
     pub status: SessionStatus,
     pub source_health: Option<SourceHealth>,
-    /// Time of the last record, in ms since the epoch: the later of the
-    /// session's `modified` stamp and its transcript's modification time
-    /// (see [`AlertInput::from_session`]). `None` when neither is known.
+    /// Time of the last record, in ms since the epoch: the last message
+    /// for Claude Code, else `modified` (see [`AlertInput::from_session`]).
+    /// Names the episodes. `None` when it is not known.
     pub last_record_ms: Option<i64>,
+    /// Time of the last write to the transcript, whatever was written
+    /// (Claude Code only). Only the `stalled` clock reads it: any write is
+    /// activity, so a long tool run that writes only `progress` lines is
+    /// not a stall, and a rename can only delay a stall alert.
+    pub last_write_ms: Option<i64>,
     /// The last turn ended with an error marker (Claude Code: the last
     /// message is an API error message; Pi: `stopReason: "error"`).
     pub turn_ended_with_error: bool,
@@ -290,6 +295,7 @@ impl AlertInput {
             status: session.status.clone(),
             source_health: session.source_health,
             last_record_ms: session.last_message_ms.or(modified_ms),
+            last_write_ms: session.transcript_modified_ms,
             turn_ended_with_error: session.turn_ended_with_error,
         }
     }
@@ -547,8 +553,15 @@ fn check(
         AlertRule::Stalled => match s.status {
             SessionStatus::Working => after(
                 rules.stalled_minutes,
-                s.last_record_ms
-                    .map(|since| since.max(working_since.unwrap_or(i64::MIN))),
+                // The clock starts at the latest sign of activity: the last
+                // message, any write to the transcript, or turning Working.
+                // The episode stays the last message, so a write that is
+                // not a message never fires the same stall again.
+                s.last_record_ms.map(|since| {
+                    since
+                        .max(s.last_write_ms.unwrap_or(i64::MIN))
+                        .max(working_since.unwrap_or(i64::MIN))
+                }),
             ),
             _ => Check::False,
         },
@@ -800,6 +813,7 @@ mod tests {
             status,
             source_health: Some(SourceHealth::Fresh),
             last_record_ms: Some(T0),
+            last_write_ms: None,
             turn_ended_with_error: false,
         }
     }
@@ -1284,6 +1298,46 @@ mod tests {
         assert!(poll(Working, true, T0 + 40 * MIN).is_empty(), "not a stall");
         assert!(poll(WaitingForInput, true, T0 + 40 * MIN + 10_000).is_empty());
         assert!(poll(WaitingForInput, true, T0 + 80 * MIN).is_empty());
+    }
+
+    /// Any write to the transcript restarts the `stalled` clock, but not
+    /// the episode: a tool run writing only `progress` lines is not a
+    /// stall, and a stall that fired does not fire again after a write.
+    #[test]
+    fn any_transcript_write_restarts_the_stall_clock_but_not_the_episode() {
+        let rules = AlertRules {
+            stalled: true,
+            ..AlertRules::default()
+        };
+        let w = |write: i64| {
+            let mut s = input("a", SessionProvider::ClaudeCode, SessionStatus::Working);
+            s.last_write_ms = Some(write);
+            s
+        };
+        // Last message 20 min old, file written 1 min ago: no stall.
+        let fired = fired_per_poll(
+            &rules,
+            &[
+                (w(T0), None, T0 + MIN),
+                (w(T0 + 19 * MIN), None, T0 + 20 * MIN),
+            ],
+        );
+        assert_eq!(fired, [0, 0]);
+        // The file as old as the message: fires once. Then a write that is
+        // not a message and 15 more quiet minutes: the same episode, so no
+        // second alert.
+        let fired = fired_per_poll(
+            &rules,
+            &[
+                (w(T0), None, T0 + MIN),
+                (w(T0), None, T0 + 20 * MIN),
+                (w(T0), None, T0 + 21 * MIN),
+                (w(T0 + 22 * MIN), None, T0 + 22 * MIN),
+                (w(T0 + 22 * MIN), None, T0 + 37 * MIN),
+                (w(T0 + 22 * MIN), None, T0 + 60 * MIN),
+            ],
+        );
+        assert_eq!(fired, [0, 1, 0, 0, 0, 0]);
     }
 
     #[test]
