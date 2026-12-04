@@ -455,6 +455,17 @@ pub fn enrich_detected_sessions_with_reports(
     };
     let mut sessions = Vec::new();
     let now_ms = Utc::now().timestamp_millis();
+    // Live Codex threads and when their turn ended: a parent shows a
+    // subagent's reported wait only while that subagent's thread is live
+    // and its turn has not ended since.
+    let codex_turn_ends: HashMap<String, Option<i64>> = detected_sessions
+        .iter()
+        .filter_map(|d| {
+            let summary = d.codex_summary.as_ref()?;
+            let id = d.identity()?.session_id.to_ascii_lowercase();
+            Some((id, codex_turn_ended_at_ms(summary)))
+        })
+        .collect();
 
     for mut detected in detected_sessions {
         // Get session ID - if not found, skip this session
@@ -468,6 +479,7 @@ pub fn enrich_detected_sessions_with_reports(
                 summary,
                 now_ms,
                 reports.for_session(SessionProvider::Codex, session_id),
+                &codex_turn_ends,
             );
             sessions.push(Session {
                 session_name: default_session_name(&detected, &custom_names, session_id),
@@ -1093,6 +1105,7 @@ fn codex_status_reported(
     summary: &crate::session::codex::CodexRolloutSummary,
     now_ms: i64,
     report: Option<&crate::session::report::ReportRecord>,
+    live_turn_ends: &HashMap<String, Option<i64>>,
 ) -> (SessionStatus, Option<String>) {
     let pending = summary.pending_tool_name(now_ms).map(str::to_string);
     let heuristic_since_ms = summary
@@ -1102,16 +1115,21 @@ fn codex_status_reported(
             pending.is_some() && action.kind == crate::session::codex::CodexPendingKind::Escalation
         })
         .and_then(|action| action.since_ms);
-    let turn_ended_at_ms = (summary.lifecycle != CodexLifecycle::Working)
-        .then(|| crate::session::report::rfc3339_ms(&summary.last_timestamp))
-        .flatten();
-    crate::session::report::overlay(
+    crate::session::report::overlay_with_agents(
         codex_status(summary, now_ms),
         pending,
         report,
-        turn_ended_at_ms,
+        codex_turn_ended_at_ms(summary),
         heuristic_since_ms,
+        |agent| live_turn_ends.get(&agent.to_ascii_lowercase()).copied(),
     )
+}
+
+/// When the rollout shows the turn ended, if it did.
+fn codex_turn_ended_at_ms(summary: &crate::session::codex::CodexRolloutSummary) -> Option<i64> {
+    (summary.lifecycle != CodexLifecycle::Working)
+        .then(|| crate::session::report::rfc3339_ms(&summary.last_timestamp))
+        .flatten()
 }
 
 /// Parse an RFC3339 `modified` stamp as an instant. Timezone offsets are

@@ -77,6 +77,24 @@ impl Env {
         found.into_iter().next().unwrap()
     }
 
+    /// Whether the state file whose name starts with `prefix` holds an
+    /// open wait. No file: no wait.
+    fn open_waits(&self, prefix: &str) -> bool {
+        let Ok(entries) = std::fs::read_dir(self.reports_dir()) else {
+            return false;
+        };
+        for entry in entries {
+            let path = entry.unwrap().path();
+            let file = path.file_name().unwrap().to_string_lossy().into_owned();
+            if file.starts_with(prefix) && file.ends_with(".json") {
+                let state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+                return state["state"] != "ended"
+                    && state["waits"].as_array().is_some_and(|w| !w.is_empty());
+            }
+        }
+        false
+    }
+
     fn reported_rows(&self) -> Vec<Value> {
         let out = self.run(&["list", "--compact"]);
         assert_eq!(out.status.code(), Some(0), "{out:?}");
@@ -354,4 +372,55 @@ fn the_codex_installer_runs_only_on_its_command_and_is_removable() {
         "idle",
     ]);
     assert_eq!(out.status.code(), Some(2));
+}
+
+/// Every captured Codex 0.174.0 hook file (core/tests/fixtures/hook-events/
+/// captured-2026-12-04) through the real `c9watch report --from codex`,
+/// one process per line as Codex runs the hook: each run exits 0 and prints
+/// nothing, and after each line a session has an open wait exactly where
+/// the manifest (from the owner's capture notes) says it waits for
+/// approval. Entries the manifest does not assert are skipped.
+#[test]
+fn captured_codex_hook_files_run_end_to_end() {
+    let set = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("core/tests/fixtures/hook-events/captured-2026-12-04");
+    let manifest: Value =
+        serde_json::from_slice(&std::fs::read(set.join("manifest.json")).unwrap()).unwrap();
+    assert_eq!(manifest["origin"], "captured");
+    let cases = manifest["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), 5);
+    for case in cases {
+        let name = case["name"].as_str().unwrap();
+        let text = std::fs::read_to_string(set.join(case["file"].as_str().unwrap())).unwrap();
+        let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+        let first: Value = serde_json::from_str(lines[0]).unwrap();
+        let mut sessions = vec![(
+            first["session_id"].as_str().unwrap().to_ascii_lowercase(),
+            case["expectedStatus"].as_array().unwrap().clone(),
+        )];
+        if let Some(others) = case["expectedStatusOf"].as_object() {
+            for (id, list) in others {
+                sessions.push((id.to_ascii_lowercase(), list.as_array().unwrap().clone()));
+            }
+        }
+        let env = Env::new();
+        let mut asserted = 0;
+        for (i, line) in lines.iter().enumerate() {
+            silent_success(&env.run_stdin(&["report", "--from", "codex"], line.as_bytes()));
+            for (id, list) in &sessions {
+                let Some(want) = list[i].as_str() else {
+                    continue;
+                };
+                let waits = env.open_waits(&format!("codex.{id}."));
+                assert_eq!(
+                    waits,
+                    want == "NeedsAttention",
+                    "{name} line {}: session {id} expected {want}",
+                    i + 1
+                );
+                asserted += 1;
+            }
+        }
+        assert!(asserted > 0, "{name}");
+    }
 }

@@ -32,14 +32,22 @@ Marks: ✅ proven by a test; ⚠️ proven by a test, but the detection is a heu
 The `(hook)` rows are the same situations with the opt-in hook the user adds
 to the harness, running `c9watch report` (see [report.md](report.md)). The
 rows without `(hook)` are what c9watch shows with no setup, and they stay as
-they are. In the hook cells the hook events are payloads written from the
-harness documentation, not captured from a running harness; see
+they are. Every Codex (hook) cell rests on real hook events captured from
+Codex CLI 0.174.0 on macOS
+(`src-tauri/core/tests/fixtures/hook-events/captured-2026-12-04/`, ids
+replaced by the fixture's): working and idle on `tools-without-approval`,
+waiting, killed and pid reuse on `approval-approved` up to its
+`PermissionRequest`, subagent on `subagent-denied-then-approved` up to the
+subagent's first tool call. The Cursor (hook) cells use payloads written
+from Cursor's documentation, never captured; see
 [hook-capture-guide.md](hook-capture-guide.md). Codex (hook) × waiting shows
 at once (the escalated call in the test is 1 s old, far inside the 35 s
-guess). Known limit: Codex has no hook event for "the user approved"; the
-wait ends at the tool's `PostToolUse` or the next model request, so after an
-approval a long command can show NeedsAttention until it first returns
-(at most Codex's 30 s yield).
+guess). Known limits: Codex has no hook event for "the user approved"; the
+wait ends at the tool's `PostToolUse` or that agent's next model request, so
+after an approval a long command can show NeedsAttention until it first
+returns (at most Codex's 30 s yield). A denial inside a subagent sends no
+event: the wait ends at that subagent's next model request (about 13-23 s
+later in the capture).
 
 Cursor (hook) is no longer a target: Cursor is being replaced by Grok Build
 (owner decision, 2026-12-04). The row stays because `report --from cursor`

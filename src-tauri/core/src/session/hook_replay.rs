@@ -12,9 +12,19 @@
 //! injected harness process. Nothing reads the real `~/.codex`, `~/.cursor`
 //! or the real report folder.
 //!
-//! Today the only set is `synthetic-from-docs`: payloads written by hand from
-//! the documentation, NOT captured from a running harness. The M10
-//! acceptance asks for real captures; see docs/hook-capture-guide.md.
+//! Sets:
+//! - `captured-2026-12-04`: real Codex CLI 0.174.0 hook payloads from the
+//!   owner's Mac, sanitized (see its `capture-notes.json`). Its expected
+//!   statuses come from the capture notes (what Codex showed, what the owner
+//!   did), not from running this code.
+//! - `synthetic-from-docs`: payloads written by hand from the documentation,
+//!   NOT captured; only the Cursor case is left (the Codex cases were
+//!   replaced by the captured set).
+//!
+//! An expected value is a status, `notWaitingForApproval` (no approval
+//! prompt showed; after a turn end the idle status is the adapter's, which
+//! the fixture keeps mid-turn), or `null`: not asserted, and then listed
+//! with its reason in the case's `notAsserted`.
 
 use super::agent_liveness::{OpenFileEvidence, OpenFileProbe};
 use super::enrichment::enrich_detected_sessions_with_reports;
@@ -22,7 +32,7 @@ use super::report::{self, Harness, ReportSnapshot};
 use super::source::{DetectionDiagnostics, SessionSource};
 use super::SessionStatus;
 use serde::Deserialize;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -39,7 +49,62 @@ struct Case {
     name: String,
     harness: String,
     file: String,
-    expected_status: Vec<SessionStatus>,
+    /// One entry per line, for the session the first line names.
+    expected_status: Vec<Option<String>>,
+    /// One list per line for other sessions the events name (a Codex
+    /// subagent's thread), by session id.
+    #[serde(default)]
+    expected_status_of: BTreeMap<String, Vec<Option<String>>>,
+    /// Why each `null` entry is not asserted.
+    #[serde(default)]
+    not_asserted: Vec<NotAsserted>,
+}
+
+#[derive(Deserialize)]
+struct NotAsserted {
+    session: String,
+    /// `"14"` or `"30-46"` (1-based line numbers).
+    lines: String,
+}
+
+/// What one manifest entry asserts.
+#[derive(Debug, Clone, PartialEq)]
+enum Expect {
+    Status(SessionStatus),
+    NotWaitingForApproval,
+}
+
+fn expect(case: &str, value: &Option<String>) -> Option<Expect> {
+    let value = value.as_deref()?;
+    Some(if value == "notWaitingForApproval" {
+        Expect::NotWaitingForApproval
+    } else {
+        Expect::Status(
+            serde_json::from_value(serde_json::Value::from(value))
+                .unwrap_or_else(|e| panic!("{case}: {value}: {e}")),
+        )
+    })
+}
+
+impl Case {
+    /// Every session the case asserts, with its expectations: the one the
+    /// first line names first.
+    fn sessions(&self, first_id: &str) -> Vec<(String, Vec<Option<Expect>>)> {
+        let parse =
+            |list: &Vec<Option<String>>| list.iter().map(|v| expect(&self.name, v)).collect();
+        let mut out = vec![(first_id.to_string(), parse(&self.expected_status))];
+        for (id, list) in &self.expected_status_of {
+            out.push((id.to_ascii_lowercase(), parse(list)));
+        }
+        out
+    }
+
+    fn waits_anywhere(&self) -> bool {
+        std::iter::once(&self.expected_status)
+            .chain(self.expected_status_of.values())
+            .flatten()
+            .any(|v| v.as_deref() == Some("NeedsAttention"))
+    }
 }
 
 fn sets_root() -> PathBuf {
@@ -85,34 +150,42 @@ fn now_rfc3339(ago_secs: i64) -> String {
     (chrono::Utc::now() - chrono::Duration::seconds(ago_secs)).to_rfc3339()
 }
 
-/// A Codex session `id` that is mid-turn, with no pending tool call.
-fn codex_detected(tmp: &Path, id: &str) -> Vec<super::source::DetectedSession> {
+/// Codex sessions that are mid-turn, with no pending tool call: `ids[0]`,
+/// and each other id as a subagent thread spawned by it.
+fn codex_detected(tmp: &Path, ids: &[String]) -> Vec<super::source::DetectedSession> {
     let day = tmp.join(chrono::Local::now().format("%Y/%m/%d").to_string());
     std::fs::create_dir_all(&day).unwrap();
-    let name = format!("rollout-2026-12-04T10-00-00-{id}.jsonl");
     let line = |kind: &str, payload: serde_json::Value| {
         serde_json::json!({"timestamp": now_rfc3339(5), "type": kind, "payload": payload})
             .to_string()
     };
-    let lines = [
-        line(
-            "session_meta",
-            serde_json::json!({"id": id, "cwd": "/tmp/hook-replay-codex", "source": "cli",
-                "originator": "codex-tui"}),
-        ),
-        line(
-            "event_msg",
-            serde_json::json!({"type": "user_message", "message": "hello"}),
-        ),
-        line("event_msg", serde_json::json!({"type": "task_started"})),
-    ];
-    let path = day.join(&name);
-    std::fs::write(&path, lines.join("\n") + "\n").unwrap();
-    set_age(&path, Duration::from_secs(60));
+    let mut names = HashSet::new();
+    for (i, id) in ids.iter().enumerate() {
+        let name = format!("rollout-2026-12-04T10-00-00-{id}.jsonl");
+        let source = if i == 0 {
+            serde_json::json!("cli")
+        } else {
+            serde_json::json!({"subagent": {"thread_spawn": {"parent_thread_id": ids[0]}}})
+        };
+        let lines = [
+            line(
+                "session_meta",
+                serde_json::json!({"id": id, "cwd": "/tmp/hook-replay-codex", "source": source,
+                    "originator": "codex-tui"}),
+            ),
+            line(
+                "event_msg",
+                serde_json::json!({"type": "user_message", "message": "hello"}),
+            ),
+            line("event_msg", serde_json::json!({"type": "task_started"})),
+        ];
+        let path = day.join(&name);
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+        set_age(&path, Duration::from_secs(60));
+        names.insert(name);
+    }
     let mut source = super::codex::CodexSessionSource::at_root(tmp.to_path_buf())
-        .with_process_probe(Box::new(FixedOpenFiles(OpenFileEvidence::Open(
-            HashSet::from([name]),
-        ))));
+        .with_process_probe(Box::new(FixedOpenFiles(OpenFileEvidence::Open(names))));
     source.detect().unwrap().0
 }
 
@@ -148,26 +221,30 @@ fn replay(set: &Path, case: &Case) {
         "cursor" => Harness::Cursor,
         other => panic!("{}: unknown harness {other}", case.name),
     };
-    let text = std::fs::read_to_string(set.join(&case.file)).unwrap();
-    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
-    assert_eq!(
-        lines.len(),
-        case.expected_status.len(),
-        "{}: one expected status per event line",
-        case.name
-    );
-    let first: report::HarnessPayload = serde_json::from_str(lines[0]).unwrap();
+    let lines = event_lines(set, case);
+    let first: report::HarnessPayload = serde_json::from_str(&lines[0]).unwrap();
     let id = report::harness_session_id(harness, &first)
         .unwrap_or_else(|| panic!("{}: the first event names no session", case.name));
+    let expected = case.sessions(&id);
+    for (session, list) in &expected {
+        assert_eq!(
+            lines.len(),
+            list.len(),
+            "{} ({session}): one expected entry per event line",
+            case.name
+        );
+    }
 
     let tmp = tempfile::tempdir().unwrap();
     let reports_dir = tmp.path().join("reports");
+    let ids: Vec<String> = expected.iter().map(|(id, _)| id.clone()).collect();
     let detected = match harness {
-        Harness::Codex => codex_detected(tmp.path(), &id),
+        Harness::Codex => codex_detected(tmp.path(), &ids),
         Harness::Cursor => cursor_detected(tmp.path(), &id),
     };
     let start = chrono::Utc::now().timestamp_millis();
-    for (i, (line, expected)) in lines.iter().zip(&case.expected_status).enumerate() {
+    let mut asserted = 0;
+    for (i, line) in lines.iter().enumerate() {
         let now = start + i as i64;
         report::ingest(harness, line.as_bytes(), &reports_dir, now)
             .unwrap_or_else(|e| panic!("{} line {}: {e}", case.name, i + 1));
@@ -178,19 +255,45 @@ fn replay(set: &Path, case: &Case) {
             &reports,
         )
         .unwrap();
-        let session = sessions
-            .iter()
-            .find(|s| s.id == id)
-            .unwrap_or_else(|| panic!("{} line {}: session {id} not listed", case.name, i + 1));
-        assert_eq!(
-            &session.status,
-            expected,
-            "{} line {} ({}): status",
-            case.name,
-            i + 1,
-            first_event_name(line)
-        );
+        for (session_id, list) in &expected {
+            let Some(want) = &list[i] else { continue };
+            let session = sessions
+                .iter()
+                .find(|s| s.id == *session_id)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{} line {}: session {session_id} not listed",
+                        case.name,
+                        i + 1
+                    )
+                });
+            let at = format!(
+                "{} line {} ({}), session {session_id}",
+                case.name,
+                i + 1,
+                first_event_name(line)
+            );
+            match want {
+                Expect::Status(status) => assert_eq!(&session.status, status, "{at}: status"),
+                Expect::NotWaitingForApproval => assert_ne!(
+                    session.status,
+                    SessionStatus::NeedsAttention,
+                    "{at}: no approval prompt showed"
+                ),
+            }
+            asserted += 1;
+        }
     }
+    assert!(asserted > 0, "{}: nothing asserted", case.name);
+}
+
+fn event_lines(set: &Path, case: &Case) -> Vec<String> {
+    std::fs::read_to_string(set.join(&case.file))
+        .unwrap()
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 fn first_event_name(line: &str) -> String {
@@ -214,6 +317,60 @@ fn hook_event_files_replay_to_the_expected_status() {
     }
     // Cursor is no longer a target (replaced by Grok Build); Codex must stay.
     assert!(harnesses.contains("codex"));
+}
+
+/// The captured set is replayed, covers the five scenarios M10 needs from
+/// real data, and every entry it does not assert says why.
+#[test]
+fn the_captured_codex_set_is_replayed_and_explains_what_it_skips() {
+    let sets = manifests();
+    let (dir, captured) = sets
+        .iter()
+        .find(|(_, m)| m.origin == "captured")
+        .expect("a captured hook event set");
+    let files: HashSet<&str> = captured.cases.iter().map(|c| c.file.as_str()).collect();
+    for needed in [
+        "codex/approval-approved.jsonl",
+        "codex/approval-denied.jsonl",
+        "codex/apply-patch-approval.jsonl",
+        "codex/tools-without-approval.jsonl",
+        "codex/subagent-denied-then-approved.jsonl",
+    ] {
+        assert!(files.contains(needed), "{needed} is not replayed");
+    }
+    for (dir, manifest) in &sets {
+        for case in &manifest.cases {
+            let lines = event_lines(dir, case);
+            let first: report::HarnessPayload = serde_json::from_str(&lines[0]).unwrap();
+            let harness = if case.harness == "codex" {
+                Harness::Codex
+            } else {
+                Harness::Cursor
+            };
+            let id = report::harness_session_id(harness, &first).unwrap();
+            for (session, list) in case.sessions(&id) {
+                for (i, value) in list.iter().enumerate() {
+                    if value.is_some() {
+                        continue;
+                    }
+                    let line = i + 1;
+                    let listed = case.not_asserted.iter().any(|n| {
+                        n.session.eq_ignore_ascii_case(&session) && {
+                            let (a, b) = n.lines.split_once('-').unwrap_or((&n.lines, &n.lines));
+                            (a.parse::<usize>().unwrap()..=b.parse::<usize>().unwrap())
+                                .contains(&line)
+                        }
+                    });
+                    assert!(
+                        listed,
+                        "{}: line {line} of {session} is not asserted and not explained",
+                        case.name
+                    );
+                }
+            }
+        }
+    }
+    let _ = dir;
 }
 
 /// The synthetic set must say what it is: its folder name and its
@@ -248,18 +405,19 @@ fn waits_are_entered_left_and_never_invented() {
         for case in &manifest.cases {
             let text = std::fs::read_to_string(dir.join(&case.file)).unwrap();
             let asks = text.contains("\"PermissionRequest\"");
-            let waits = case
-                .expected_status
-                .contains(&SessionStatus::NeedsAttention);
             assert_eq!(
-                asks, waits,
+                asks,
+                case.waits_anywhere(),
                 "{}: a wait only where approval is asked",
                 case.name
             );
-            if waits {
+            for list in
+                std::iter::once(&case.expected_status).chain(case.expected_status_of.values())
+            {
+                let last = list.iter().rev().flatten().next();
                 assert_ne!(
-                    case.expected_status.last(),
-                    Some(&SessionStatus::NeedsAttention),
+                    last.map(String::as_str),
+                    Some("NeedsAttention"),
                     "{}: the wait must end",
                     case.name
                 );

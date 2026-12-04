@@ -3,10 +3,12 @@
 The M10 acceptance asks for replays of **real** hook events from Codex and
 a second harness. The second harness is now Grok Build, which replaces
 Cursor (owner decision, 2026-12-04); c9watch has no Grok Build adapter yet.
-The build container has none of these harnesses, so the only events in the
-repository today are written by hand from the documentation:
-`src-tauri/core/tests/fixtures/hook-events/synthetic-from-docs/`. Until real
-captures replace them, that acceptance item is not met.
+Codex is done: the owner captured Codex CLI 0.174.0 on a Mac
+(`src-tauri/core/tests/fixtures/hook-events/captured-2026-12-04/`), and the
+tests replay those files; the hand-written Codex cases were removed. Grok
+Build has not been captured (it was not installed), so that half of the
+acceptance item is not met. The only hand-written case left is Cursor's, in
+`src-tauri/core/tests/fixtures/hook-events/synthetic-from-docs/`.
 
 This guide is for a Mac with Codex installed. Section 3 (Cursor) is kept for
 reference only; for Grok Build, capture the same way: its terminal UI reads
@@ -66,11 +68,16 @@ exit 0
    - **interrupt** (optional): interrupt a turn with Esc while it waits for
      approval.
    - **subagent** (optional): a prompt that spawns a subagent.
+   - **memories** (optional): with memories enabled and the capture hook
+     on, let Codex start its background memory session, and keep its
+     events in a separate file. c9watch does not filter these sessions
+     today because no captured field marks every one of their events.
    - **subagent-denied**: a prompt that makes a subagent run a command that
-     needs approval. Wait 10 s, then deny. c9watch assumes that the next
-     `PreModelRequest` (of any agent) ends that wait, because
-     `PermissionRequest` has no `agent_id`; note which events arrive after
-     the denial, and with which `agent_id`.
+     needs approval. Wait 10 s, then deny. Note which events arrive after
+     the denial, and with which `agent_id`. (Codex 0.174.0, captured in
+     `captured-2026-12-04/`: the subagent's `PermissionRequest` carries
+     its `agent_id`, the denial sends no event, and the wait ends at that
+     subagent's next `PreModelRequest`.)
 4. Check by hand, and write down for the owner: does `PermissionRequest`
    fire for each prompt, including `apply_patch`? Is the hook's
    `session_id` the same id as in the rollout file name

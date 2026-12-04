@@ -120,37 +120,199 @@ fn codex_approval_enters_and_leaves_waiting() {
     }
 }
 
+/// Lines of a captured Codex 0.174.0 file (tests/fixtures/hook-events/
+/// captured-2026-12-04), 1-based.
+fn captured(file: &str, lines: &[usize]) -> Vec<serde_json::Value> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/hook-events/captured-2026-12-04/codex")
+        .join(file);
+    let text = std::fs::read_to_string(path).unwrap();
+    let all: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    lines
+        .iter()
+        .map(|n| serde_json::from_str(all[n - 1]).unwrap())
+        .collect()
+}
+
+/// A main-thread wait ends at the main thread's next model request (the
+/// captured approved case: PostToolUse, then PreModelRequest, both without
+/// `agent_id`), and a subagent's model request does not end it.
+///
+/// Composed from captured payloads: approval-approved.jsonl lines 1-6 (the
+/// main thread's PermissionRequest, no `agent_id`), then the subagent's
+/// PreModelRequest from subagent-denied-then-approved.jsonl line 24 moved
+/// onto that session (its `session_id` and `transcript_path` set to the
+/// main session, as a payload without a rollout path would be keyed). Codex
+/// can run a subagent while the main thread waits; that was not captured
+/// on its own. Round 3 let any model request end waits without an agent
+/// id, which would have dropped this real wait; the captures show every
+/// subagent PermissionRequest carries its `agent_id`, so that rule went.
 #[test]
-fn a_denied_approval_ends_at_the_next_model_request() {
-    // Codex's PermissionRequest has no agent id, so the wait cannot be tied
-    // to an agent. Any model request closes it (main thread or subagent): a
-    // denial inside a subagent sends no PostToolUse, and the wait must not
-    // stay. To verify against real captures (docs/hook-capture-guide.md).
-    for agent in [
-        serde_json::json!({}),
-        serde_json::json!({"agent_id": "sub-1"}),
-    ] {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("reports");
-        codex(
-            &dir,
-            codex_event(
-                "PermissionRequest",
-                serde_json::json!({"tool_name": "Bash"}),
-            ),
-            T0,
-        );
-        assert_eq!(
-            load_one(&dir, T0).status(),
-            Some(SessionStatus::NeedsAttention)
-        );
-        codex(&dir, codex_event("PreModelRequest", agent.clone()), T0 + 1);
-        assert_eq!(
-            load_one(&dir, T0 + 1).status(),
-            Some(SessionStatus::Working),
-            "{agent}"
-        );
+fn a_main_thread_wait_survives_a_subagents_model_request() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("reports");
+    let main = captured("approval-approved.jsonl", &[1, 2, 3, 4, 5, 6, 8]);
+    for (i, payload) in main[..6].iter().enumerate() {
+        codex(&dir, payload.clone(), T0 + i as i64);
     }
+    let one = |now| ReportSnapshot::load(&dir, now).records[0].clone();
+    assert_eq!(one(T0 + 5).status(), Some(SessionStatus::NeedsAttention));
+
+    let mut sub = captured("subagent-denied-then-approved.jsonl", &[24]).remove(0);
+    assert!(
+        sub["agent_id"].is_string(),
+        "the captured line is a subagent's"
+    );
+    sub["session_id"] = main[0]["session_id"].clone();
+    sub["transcript_path"] = main[0]["transcript_path"].clone();
+    codex(&dir, sub, T0 + 10);
+    let r = one(T0 + 10);
+    assert_eq!(r.status(), Some(SessionStatus::NeedsAttention), "{r:?}");
+
+    // The main thread's own next model request (line 8) ends it.
+    codex(&dir, main[6].clone(), T0 + 11);
+    assert_eq!(one(T0 + 11).status(), Some(SessionStatus::Working));
+}
+
+const CAPTURED_PARENT: &str = "00000000-0000-7000-8000-000000000027";
+const CAPTURED_CHILD: &str = "00000000-0000-7000-8000-000000000034";
+
+/// Lines (1-based) of subagent-denied-then-approved.jsonl at which the
+/// record of `session` has an open wait, after feeding `lines` in order.
+fn waits_after_each(lines: &[usize], session: &str) -> Vec<usize> {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("reports");
+    let all = captured("subagent-denied-then-approved.jsonl", lines);
+    let mut out = Vec::new();
+    for (payload, n) in all.into_iter().zip(lines) {
+        codex(&dir, payload, T0 + *n as i64);
+        let waiting = ReportSnapshot::load(&dir, T0 + *n as i64)
+            .records
+            .iter()
+            .any(|r| r.session_id == session && !r.open_waits().is_empty());
+        if waiting {
+            out.push(*n);
+        }
+    }
+    out
+}
+
+/// The subagent case as captured (Codex 0.174.0): its PermissionRequest
+/// carries `agent_id` and names its own rollout, and its `session_id` is
+/// the parent's. The wait is kept on the subagent's thread and on the
+/// parent; the parent's own model requests and its Stop (line 46, before
+/// the approval) leave it; only the subagent's next PreModelRequest ends it
+/// (line 24 after the silent denial, line 47 after the approval).
+#[test]
+fn a_captured_subagent_wait_ends_only_at_its_own_model_request() {
+    let every: Vec<usize> = (1..=52).collect();
+    let mut want: Vec<usize> = (14..=23).collect();
+    want.extend(30..=46);
+    assert_eq!(waits_after_each(&every, CAPTURED_CHILD), want);
+    assert_eq!(waits_after_each(&every, CAPTURED_PARENT), want);
+}
+
+/// A subagent that stops (SubagentStop, keyed to the parent, naming the
+/// subagent's rollout in `agent_transcript_path`) ends its waits on both
+/// sessions. Composed from captured lines: the subagent file up to its
+/// first PermissionRequest (line 14), then its SubagentStop (line 52), as
+/// when a subagent is closed after a silent denial.
+#[test]
+fn a_subagents_stop_ends_its_waits_everywhere() {
+    let mut lines: Vec<usize> = (1..=14).collect();
+    lines.push(52);
+    assert_eq!(waits_after_each(&lines, CAPTURED_PARENT), [14]);
+    assert_eq!(waits_after_each(&lines, CAPTURED_CHILD), [14]);
+}
+
+/// The parent's row while a subagent waits, from the captured records:
+/// its own turn has ended (Stop, line 46, before the approval), and it
+/// still shows the subagent's approval wait while the subagent's thread is
+/// live and mid-turn. The wait is dropped when the subagent's thread is no
+/// longer live, or when the subagent's own turn ended after the wait began
+/// (how a silent denial ends there, if Codex records the turn end in the
+/// subagent's rollout: not captured).
+#[test]
+fn the_parent_shows_a_subagent_wait_after_its_own_turn_ended() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("reports");
+    for (i, payload) in captured(
+        "subagent-denied-then-approved.jsonl",
+        &(1..=46).collect::<Vec<_>>(),
+    )
+    .into_iter()
+    .enumerate()
+    {
+        codex(&dir, payload, T0 + i as i64);
+    }
+    let now = T0 + 60_000;
+    let snapshot = ReportSnapshot::load(&dir, now);
+    let parent = snapshot
+        .for_session(SessionProvider::Codex, CAPTURED_PARENT)
+        .unwrap();
+    let wait_since = parent.open_waits()[0].since_ms;
+    let parent_turn_ended = Some(now);
+    let status = |child: Option<Option<i64>>| {
+        overlay_with_agents(
+            SessionStatus::WaitingForInput,
+            None,
+            Some(parent),
+            parent_turn_ended,
+            None,
+            |agent| {
+                assert!(agent.eq_ignore_ascii_case(CAPTURED_CHILD));
+                child
+            },
+        )
+        .0
+    };
+    assert_eq!(status(Some(None)), SessionStatus::NeedsAttention);
+    assert_eq!(status(None), SessionStatus::WaitingForInput);
+    assert_eq!(
+        status(Some(Some(wait_since + TURN_END_GRACE_MS + 1))),
+        SessionStatus::WaitingForInput
+    );
+    // The plain overlay (no agent lookup) would have hidden it behind the
+    // parent's turn end: the case the captured Stop-before-approval shows.
+    assert_eq!(
+        overlay(
+            SessionStatus::WaitingForInput,
+            None,
+            Some(parent),
+            parent_turn_ended,
+            None
+        )
+        .0,
+        SessionStatus::WaitingForInput
+    );
+}
+
+/// A report never makes a card: the captured approval case, fed for a
+/// Codex session the adapter does not list (a background session Codex
+/// started itself, say), shows nothing, waiting or not.
+#[test]
+fn a_report_for_a_session_the_adapter_does_not_list_makes_no_card() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("reports");
+    for (i, payload) in captured("approval-approved.jsonl", &[1, 2, 3, 4, 5, 6])
+        .into_iter()
+        .enumerate()
+    {
+        codex(&dir, payload, T0 + i as i64);
+    }
+    let snapshot = ReportSnapshot::load(&dir, T0 + 10);
+    assert_eq!(
+        snapshot.records[0].status(),
+        Some(SessionStatus::NeedsAttention)
+    );
+    assert!(snapshot.unregistered_sessions().is_empty());
+    let (sessions, _) = crate::session::enrichment::enrich_detected_sessions_with_reports(
+        Vec::new(),
+        crate::session::source::DetectionDiagnostics::default(),
+        &snapshot,
+    )
+    .unwrap();
+    assert!(sessions.is_empty());
 }
 
 #[test]

@@ -680,7 +680,10 @@ Dated 2026-12-04. CLI contract v1. The inventory and the rules are in
 ## M10
 
 Dated 2026-12-04. Built in a Linux container with neither Codex nor Cursor
-installed: no real hook event was captured.
+installed: no real hook event was captured in the first rounds. The owner
+later captured Codex events on a Mac; what they showed and what changed is
+under "Captured Codex events" below, which supersedes the earlier
+assumptions it names.
 
 ### What the harness docs say (read 2026-12-04)
 
@@ -755,7 +758,9 @@ installed: no real hook event was captured.
 - **Codex: "unmarked approvals such as `apply_patch` outside writable
   roots"** are covered only if `PermissionRequest` fires for them; the docs
   list `apply_patch` as a matcher value but do not say it for that case.
-  The synthetic set assumes it does; a real capture must confirm it.
+  The synthetic set assumed it does. **Confirmed** by the captures:
+  `PermissionRequest` fired for an `apply_patch` outside the writable roots
+  (`captured-2026-12-04/codex/apply-patch-approval.jsonl`).
 - **Codex: leaving a wait has no event.** The hook knows a wait ended only
   at the tool's `PostToolUse`, the next `PreModelRequest`, or a turn end.
 
@@ -798,7 +803,8 @@ installed: no real hook event was captured.
   `PostToolUse` closes the first wait with the same tool name (no call id
   exists on the request); `PreModelRequest` closes the waits of the same
   `agent_id` (none = main thread); `UserPromptSubmit`, `Stop`, `Interrupt`
-  close all; `SessionEnd` ends. `PreToolUse`, `PostModelRequest`,
+  close all; `SessionEnd` ends. (Changed after the captures: see "Captured
+  Codex events" below.) `PreToolUse`, `PostModelRequest`,
   subagent and compact events only mark the session busy. Cursor:
   `sessionStart`, the `after*`/`post*` events, `stop`, `sessionEnd`;
   permission hooks (`preToolUse`, `beforeShellExecution`,
@@ -850,9 +856,8 @@ installed: no real hook event was captured.
   `report::ingest` and checks the status after each line. The only set is
   `synthetic-from-docs/` (4 Codex cases, 1 Cursor case), labelled
   synthetic in its folder name, manifest and README;
-  `synthetic_sets_are_labelled` checks the label. **The acceptance item
-  "replay real hook events from both harnesses" is not met** until real
-  captures (`docs/hook-capture-guide.md`) replace them.
+  `synthetic_sets_are_labelled` checks the label. (Later: the Codex cases
+  were replaced by the captured set; see "Captured Codex events".)
 - End to end: `unregistered_source_reports_end_to_end` (core, flag form →
   `list` JSON, status updates, `ended`, expiry with an injected clock) and
   `src-tauri/tests/cli_report.rs` (the real binary: report, list, ended;
@@ -1061,12 +1066,11 @@ items. Each behaviour fix has a test that fails without it.
   write path prunes the whole folder too, and reads prune as well. Test:
   `a_waiting_session_is_never_crowded_out_by_name_order`,
   `stale_files_are_pruned_on_read_too`. Caps stated in `docs/report.md`.
-- **M2** Codex `PermissionRequest` carries no agent id. **Assumption, to
-  check against real captures:** any `PreModelRequest` ends every wait
-  without an agent id (a denial inside a subagent sends no `PostToolUse`,
-  so the wait would otherwise stay up to the TTL). A wait that does carry an
-  agent id ends only at that agent's model request. The capture guide has a
-  "subagent-denied" scenario for this.
+- **M2** (superseded by the captures, see "Captured Codex events") This
+  round assumed that Codex `PermissionRequest` carries no agent id, and so
+  made any `PreModelRequest` end every wait without an agent id. The
+  captures showed the premise false (a subagent's `PermissionRequest` has
+  `agent_id`); the rule was removed.
 - **L1** `report --install codex` refuses when the running executable is
   not named `c9watch` / `c9watch.exe` (it recognises its entries by name).
 - **L2** Installer: one backup `hooks.c9watch-backup.json` (the output says
@@ -1162,13 +1166,157 @@ New CLI strings in this round, **awaiting the owner's approval**:
   column. Since a reported session disappears 1 hour after its last
   report, a `waiting` threshold over 60 minutes never fires for it.
 
+### Captured Codex events, 2026-12-04
+
+The owner captured real hook payloads from **Codex CLI 0.174.0 on macOS**
+(launched with `-a on-request -s workspace-write`, `approvals_reviewer =
+"user"`, `memories.enabled = false`), sanitized with a closed allowlist
+(ids replaced by counters, paths and text replaced; event names, tool
+names, `agent_id`, `permission_mode`, numbers kept). Folder:
+`src-tauri/core/tests/fixtures/hook-events/captured-2026-12-04/`. `capture-notes.json` there has the timelines (arrival
+offset per line) and the findings; the `.jsonl` files and the notes are
+the records and are not edited. (The notes' `status` field still says
+there is no manifest; it predates `manifest.json`.)
+
+What the captures showed, against what c9watch assumed:
+
+- **Confirmed.** `PermissionRequest` fires for every approval prompt,
+  `Bash` (escalated command) and `apply_patch` (file outside the writable
+  roots). The hook `session_id` of the main thread is the id in the
+  rollout file name. Approved: no event arrives between `PermissionRequest`
+  and the tool's `PostToolUse`. `PermissionRequest` has no `tool_use_id`
+  (`PreToolUse`/`PostToolUse` have one).
+- **Wrong: "PermissionRequest has no agent_id".** A subagent's
+  `PermissionRequest` carries `agent_id` and `agent_type`, like all its
+  events. Its `session_id` is the parent's, and its `transcript_path` is
+  the **subagent's** rollout (so `report` keys it to the subagent's
+  thread, which the Codex adapter lists as a child of the parent).
+  `SubagentStop` is keyed to the parent and names the subagent's rollout
+  in `agent_transcript_path`.
+- **Denied on the main thread** (Esc at the prompt): Codex interrupts the
+  turn; the only event is `Interrupt` (no `PostToolUse`, no
+  `PreModelRequest`, no `Stop`). `approval-denied.jsonl` line 7.
+- **Denied inside a subagent**: no event at all. The subagent's next
+  `PreModelRequest` (same `agent_id`) came about 13-23 s after the denial,
+  when the parent sent it a follow-up (`subagent-denied-then-approved.jsonl`
+  lines 14 → 24).
+- **The parent's turn can end before a subagent's approval**: `Stop` at
+  line 46, the subagent's approval at about line 47, its `PostToolUse` at
+  48, `SubagentStop` at 52.
+
+What changed in the adapter (`session/report.rs`, `enrichment.rs`):
+
+1. **Round-3 rule removed.** "Any `PreModelRequest` ends every wait with no
+   agent id" rested on the false premise. Its cost was real: a subagent's
+   model request would end a real main-thread wait (test
+   `a_main_thread_wait_survives_a_subagents_model_request`, composed from
+   captured lines, fails under the old rule). Now a `PreModelRequest`
+   ends only the waits of the same agent (none = main thread). That is
+   still how a subagent's silent denial ends (captured lines 14 → 24).
+2. **`Stop` ends only main-thread waits**; a subagent's wait stays (line
+   46 comes before the approval). Before, `Stop` cleared every wait.
+3. **`Interrupt` ends every wait** (main-thread denial, line 7), as before;
+   it is now its own event, separate from `Stop`. Not captured: an
+   `Interrupt` while a subagent waits (it clears that wait too).
+4. **`SubagentStop` ends that subagent's waits** (it only marked the
+   session busy before).
+5. **A subagent's wait is shown on the parent too.** Its events key to the
+   subagent's thread, and the app nests a Codex subagent under its
+   parent's card, so a wait only on the child would not be seen on the
+   board. `report` also writes the subagent's `PermissionRequest`,
+   `PostToolUse` and `PreModelRequest` (and `SubagentStop`, from the other
+   side) to the parent's record, changing only that agent's waits.
+6. **The parent's turn end does not hide a subagent's wait.** The overlay
+   dropped a wait when the session's turn ended after it began; for a wait
+   of another agent it now uses that agent's thread
+   (`overlay_with_agents`): the wait counts while the subagent's thread is
+   listed and its own turn has not ended since the wait began; it is
+   dropped when the thread is no longer listed. Test
+   `the_parent_shows_a_subagent_wait_after_its_own_turn_ended`. Whether
+   Codex records a turn end in the subagent's rollout after a silent
+   denial is not captured (still an assumption; it would only end the wait
+   sooner).
+
+Replay (`session/hook_replay.rs`,
+`hook_event_files_replay_to_the_expected_status`, and through the real
+binary `cli_report` › `captured_codex_hook_files_run_end_to_end`): all five
+captured files, with `captured-2026-12-04/manifest.json` (`"origin":
+"captured"`, `harnessVersion` `0.174.0`). Expected statuses come from the
+timelines in the notes, not from what the adapter printed. The replay
+fixture is a mid-turn rollout, so after `Stop`, `Interrupt` or `SessionEnd`
+only "not waiting for approval" is asserted. Lines not asserted (each
+listed in the manifest's `notAsserted` with its reason; the test fails if
+an unasserted line is not listed):
+
+- `subagent-denied-then-approved.jsonl` lines 15-23, parent and subagent:
+  the first request had been denied before line 15 (34819 ms), but no event
+  says so; c9watch shows `NeedsAttention` until line 24 (40678 ms), about
+  13-23 s late. A known limit.
+- the same file, lines 1-7 for the subagent: it did not exist yet.
+
+Cases covered by real data: approved (`approval-approved`), denied on the
+main thread (`approval-denied`), `apply_patch` (`apply-patch-approval`),
+tools with no approval (`tools-without-approval`), subagent denied then
+approved, with the parent's `Stop` before the approval
+(`subagent-denied-then-approved`). Unit tests built from captured lines:
+`a_captured_subagent_wait_ends_only_at_its_own_model_request`,
+`a_subagents_stop_ends_its_waits_everywhere`,
+`a_main_thread_wait_survives_a_subagents_model_request`. Not captured: an
+interrupt with no prompt open, a subagent run with no approval.
+
+The synthetic Codex cases (`synthetic-from-docs/codex/`) were removed: the
+captures cover the same four scenarios. The Cursor case stays there,
+labelled synthetic (Cursor was never captured).
+
+Accuracy matrix: the `Codex (hook)` cells now feed captured 0.174.0
+events (ids replaced by the fixture's): working and idle from
+`tools-without-approval` (lines 1-6, 1-9), waiting, killed and pid reuse
+from `approval-approved` (lines 1-6), subagent from
+`subagent-denied-then-approved` (lines 1-13). The `Cursor (hook)` cells
+stay on payloads written from Cursor's docs.
+
+**Background memory sessions.** The notes say a project-level hook also
+fired for a background session Codex started by itself (cwd
+`~/.codex/memories`, `permission_mode` `bypassPermissions`) while memories
+were enabled, and that those events were left out of the files. Decision:
+**no filter.**
+
+- The mark is not reliable in the captures. No memory-session event is in
+  them, so neither field can be checked. Within the captured files,
+  `permission_mode` is missing on 44 of 92 lines (every `PreModelRequest`,
+  `PostModelRequest` and `SessionEnd`), so a filter on it could not
+  recognise those events. `cwd` is on every line, but a path under
+  `~/.codex/memories` is a guess about where Codex puts that session, not
+  a documented mark.
+- What happens today, with no filter: a Codex report never makes a card by
+  itself; it only changes the status of a session the Codex adapter
+  already lists (test
+  `a_report_for_a_session_the_adapter_does_not_list_makes_no_card`, with
+  captured lines). A session in `bypassPermissions` mode is never asked for
+  approval, so no `PermissionRequest` comes and no wait opens; it cannot
+  show a false "waiting". The cost: `report` writes a small state file for
+  it (source, id, state, times; no content), deleted after 7 days
+  untouched.
+- The option the owner leaned to (drop identified memory sessions, keep
+  nothing on disk) can be added once a capture with memories enabled shows
+  a field that marks every one of their events.
+
+Version: the captures are from Codex 0.174.0; `harness/registry.json`
+verifies Codex record files at 0.171.0 (minor line). The registry is not
+changed: it is about rollout records, which these captures do not test.
+
+**Grok Build was not captured** (not installed on the capture machine, per
+the notes' `notCaptured`). M10 stays ⏸ for it: the roadmap's M10 line
+asks for real hook-event replays from Grok Build as well ("Grok Build 等錄
+到事件後"), and for its hook row in the accuracy matrix and in the check.
+None of that exists.
+
 ### Still unmet
 
-- Replays of **real** hook events: none exist; Codex captures from the
-  owner's Mac are needed (`docs/hook-capture-guide.md`).
-- The second harness (Grok Build): no adapter, no hook row, no check yet;
-  waits for real captures.
+- The second harness (Grok Build): no capture, no adapter, no hook row, no
+  replay, no check. M10 stays ⏸ for this alone.
 - Baselines for the two new visual tests (macOS workflow).
+- The Swift widget change is not compiled here (macOS CI).
 
 ### Open for the owner
 
@@ -1176,7 +1324,11 @@ New CLI strings in this round, **awaiting the owner's approval**:
 - A waiting reported session disappears 1 hour after its last report, like
   any other reported session (review L4). Keep, or keep waiting sessions
   longer?
-- Whether the M2 assumption holds, once captures exist.
+- A subagent's silent denial shows as waiting for about 13-23 s in the
+  capture (until its next model request). Accept, or capture more to find
+  another end signal?
+- Memory sessions: capture once with memories enabled (hooks on) if a
+  filter is wanted; see above.
 - Optional: an app button for the Codex installer (needs new on-screen
   strings).
 

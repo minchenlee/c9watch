@@ -33,6 +33,9 @@
 //! temp report folder, read as a [`ReportSnapshot`] and passed to
 //! `enrich_detected_sessions_with_reports`. The install-free rows above them
 //! are unchanged: a hook does not remove their gaps.
+//! The Codex (hook) cells feed real events captured from Codex CLI 0.174.0
+//! (`captured-2026-12-04`); the Cursor (hook) cells feed payloads written
+//! from Cursor's documentation (never captured).
 
 use super::agent_liveness::{OpenFileEvidence, OpenFileProbe};
 use super::detector::encode_path_for_matching;
@@ -701,50 +704,50 @@ fn with_fields(mut base: serde_json::Value, extra: serde_json::Value) -> serde_j
     base
 }
 
-/// Codex hook payloads (fields from https://learn.chatgpt.com/docs/hooks,
-/// read 2026-12-04). Subagent hooks carry the parent's session id.
+/// Codex hook payloads: real events captured from Codex CLI 0.174.0
+/// (`tests/fixtures/hook-events/captured-2026-12-04`), with the captured
+/// session and subagent ids replaced by this fixture's, in the payload and
+/// in the rollout file name of `transcript_path`.
 fn codex_hook_events(scenario: Scenario) -> Vec<serde_json::Value> {
-    let event = |name: &str, extra: serde_json::Value| {
-        with_fields(
-            serde_json::json!({"session_id": CODEX_ROOT,
-                "transcript_path": format!("/fixture/{}", codex_rollout_name(CODEX_ROOT)),
-                "cwd": "/tmp/accuracy-matrix-codex", "hook_event_name": name, "model": "m"}),
-            extra,
-        )
-    };
-    let bash = serde_json::json!({"turn_id": "t1", "tool_name": "Bash",
-        "tool_input": {"command": "touch probe.txt"}, "permission_mode": "default"});
-    let mut events = vec![
-        event("SessionStart", serde_json::json!({"source": "startup"})),
-        event(
-            "UserPromptSubmit",
-            serde_json::json!({"turn_id": "t1", "prompt": "hello"}),
-        ),
-    ];
-    match scenario {
-        Sc::Working => {
-            events.push(event("PreToolUse", bash.clone()));
-            events.push(event("PostToolUse", bash));
-        }
-        Sc::Waiting => {
-            events.push(event("PreToolUse", bash.clone()));
-            events.push(event("PermissionRequest", bash));
-        }
-        Sc::Idle => events.push(event(
-            "Stop",
-            serde_json::json!({"turn_id": "t1", "stop_hook_active": false,
-                "last_assistant_message": "done"}),
-        )),
-        // The process died with an approval open: the hook said nothing more.
-        Sc::Killed | Sc::PidReuse => events.push(event("PermissionRequest", bash)),
-        Sc::Subagent => events.push(event(
-            "SubagentStart",
-            serde_json::json!({"turn_id": "t1", "agent_id": CODEX_CHILD,
-                "agent_type": "explorer"}),
-        )),
-    }
-    events
+    let (file, lines, ids): (&str, std::ops::RangeInclusive<usize>, &[(&str, &str)]) =
+        match scenario {
+            // A command that ran without a prompt, mid-turn.
+            Sc::Working => ("tools-without-approval.jsonl", 1..=6, &[CAPTURED_TOOLS]),
+            // The approval prompt is up (PermissionRequest, line 6); for
+            // killed / pid reuse the process died there.
+            Sc::Waiting | Sc::Killed | Sc::PidReuse => {
+                ("approval-approved.jsonl", 1..=6, &[CAPTURED_APPROVAL])
+            }
+            // The turn ended (Stop, line 9).
+            Sc::Idle => ("tools-without-approval.jsonl", 1..=9, &[CAPTURED_TOOLS]),
+            // The subagent started and is mid-turn (before its prompt).
+            Sc::Subagent => (
+                "subagent-denied-then-approved.jsonl",
+                1..=13,
+                &[CAPTURED_PARENT, CAPTURED_CHILD],
+            ),
+        };
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/hook-events/captured-2026-12-04/codex")
+        .join(file);
+    let text = std::fs::read_to_string(&path).unwrap();
+    text.lines()
+        .skip(lines.start() - 1)
+        .take(lines.end() - lines.start() + 1)
+        .map(|line| {
+            let line = ids
+                .iter()
+                .fold(line.to_string(), |line, (from, to)| line.replace(from, to));
+            serde_json::from_str(&line).unwrap()
+        })
+        .collect()
 }
+
+/// Captured ids and the fixture ids they stand for.
+const CAPTURED_TOOLS: (&str, &str) = ("00000000-0000-7000-8000-000000000020", CODEX_ROOT);
+const CAPTURED_APPROVAL: (&str, &str) = ("00000000-0000-7000-8000-000000000001", CODEX_ROOT);
+const CAPTURED_PARENT: (&str, &str) = ("00000000-0000-7000-8000-000000000027", CODEX_ROOT);
+const CAPTURED_CHILD: (&str, &str) = ("00000000-0000-7000-8000-000000000034", CODEX_CHILD);
 
 /// Cursor hook payloads (fields from cursor.com/docs/hooks, read
 /// 2026-12-04). Only events that are not permission hooks.

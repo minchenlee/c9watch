@@ -198,10 +198,17 @@ pub enum Event {
     },
     /// A new model request: every tool call of that agent was answered.
     ModelRequest { agent_id: Option<String> },
+    /// A subagent finished (Codex `SubagentStop`): its waits end.
+    AgentDone { agent_id: Option<String> },
     /// Anything else that only shows the session is busy.
     Activity,
-    /// The turn ended (or was interrupted): waits end.
+    /// The turn of the main thread ended: its waits end. A subagent's wait
+    /// stays: Codex can end the parent's turn while a subagent still waits
+    /// for approval (captured, subagent-denied-then-approved.jsonl line 46).
     TurnEnd,
+    /// The user interrupted the turn (Codex `Interrupt`, also sent when an
+    /// approval is denied from the main thread's prompt): every wait ends.
+    Interrupted,
     /// The session ended.
     End,
     /// An event that says nothing about the status.
@@ -261,7 +268,8 @@ pub fn apply(
             tool_name,
             agent_id: _,
         } => {
-            // Tool names only: Codex's PermissionRequest carries no call id.
+            // Tool names only: Codex's PermissionRequest carries no call id
+            // (`tool_use_id` is on PreToolUse and PostToolUse only).
             if let Some(i) = record
                 .waits
                 .iter()
@@ -273,18 +281,28 @@ pub fn apply(
             wake(&mut record);
         }
         Event::ModelRequest { agent_id } => {
-            // Codex's PermissionRequest carries no agent id, so its waits have
-            // none and can belong to any agent (a subagent's denial sends no
-            // PostToolUse). Assumption until real captures show otherwise:
-            // any model request closes them, so a denied wait never stays.
-            record
-                .waits
-                .retain(|w| w.agent_id.is_some() && w.agent_id != *agent_id);
+            // A new model request of an agent means its tool calls were
+            // answered (approved or denied). Only that agent's waits end: a
+            // subagent's PermissionRequest carries its `agent_id`, and the
+            // main thread's has none (captured from Codex 0.174.0,
+            // tests/fixtures/hook-events/captured-2026-12-04). Another
+            // agent's model request says nothing about this wait.
+            record.waits.retain(|w| w.agent_id != *agent_id);
             record.progress_ms = Some(now_ms);
             wake(&mut record);
         }
+        Event::AgentDone { agent_id } => {
+            if agent_id.is_some() {
+                record.waits.retain(|w| w.agent_id != *agent_id);
+            }
+        }
         Event::Activity => wake(&mut record),
         Event::TurnEnd => {
+            record.waits.retain(|w| w.agent_id.is_some());
+            record.progress_ms = Some(now_ms);
+            record.set_state(BaseState::Idle, now_ms);
+        }
+        Event::Interrupted => {
             record.waits.clear();
             record.progress_ms = Some(now_ms);
             record.set_state(BaseState::Idle, now_ms);
@@ -375,6 +393,10 @@ pub struct HarnessPayload {
     pub tool_name: Option<String>,
     #[serde(default)]
     pub agent_id: Option<String>,
+    /// Codex `SubagentStop`: the subagent's rollout. Read only for the
+    /// subagent's thread id in its file name; never stored.
+    #[serde(default)]
+    pub agent_transcript_path: Option<String>,
 }
 
 /// The event a payload means for `harness`.
@@ -396,9 +418,12 @@ pub fn harness_event(harness: Harness, payload: &HarnessPayload) -> Event {
                 agent_id,
             },
             "PreModelRequest" => Event::ModelRequest { agent_id },
-            "PreToolUse" | "PostModelRequest" | "SubagentStart" | "SubagentStop" | "PreCompact"
-            | "PostCompact" => Event::Activity,
-            "Stop" | "Interrupt" => Event::TurnEnd,
+            "SubagentStop" => Event::AgentDone { agent_id },
+            "PreToolUse" | "PostModelRequest" | "SubagentStart" | "PreCompact" | "PostCompact" => {
+                Event::Activity
+            }
+            "Stop" => Event::TurnEnd,
+            "Interrupt" => Event::Interrupted,
             "SessionEnd" => Event::End,
             _ => Event::Ignore,
         },
@@ -486,10 +511,108 @@ fn ingest_limited(
     let session_id = harness_session_id(harness, &payload).ok_or("no session id")?;
     let ctx = Ctx {
         source: harness.source().to_string(),
-        session_id,
+        session_id: session_id.clone(),
         project_path: None,
     };
-    update(dir, &ctx, |current| apply(current, &event, &ctx, now_ms))
+    update(dir, &ctx, |current| apply(current, &event, &ctx, now_ms))?;
+    // A Codex subagent's events name its own rollout, so they key to the
+    // subagent's thread; their `session_id` is the parent's (captured, Codex
+    // 0.174.0). The parent shows the subagent's approval wait too: Codex
+    // shows the prompt in the parent's TUI, and the app nests a subagent
+    // under its parent's card.
+    if let Some(parent) = mirror_target(harness, &payload, &event, &session_id) {
+        let ctx = Ctx {
+            source: harness.source().to_string(),
+            session_id: parent,
+            project_path: None,
+        };
+        update(dir, &ctx, |current| {
+            apply_agent_wait(current, &event, &ctx, now_ms)
+        })?;
+    }
+    Ok(())
+}
+
+/// The other session a Codex subagent's event also applies to: the parent
+/// (`session_id`) of an event keyed to the subagent's thread, or the
+/// subagent's thread (`agent_transcript_path`) of a `SubagentStop` keyed to
+/// the parent. Only events that change a subagent's waits.
+fn mirror_target(
+    harness: Harness,
+    payload: &HarnessPayload,
+    event: &Event,
+    keyed: &str,
+) -> Option<String> {
+    if harness != Harness::Codex || payload.agent_id.is_none() {
+        return None;
+    }
+    let other = match event {
+        Event::AskApproval { .. } | Event::ToolDone { .. } | Event::ModelRequest { .. } => {
+            payload.session_id.as_deref().and_then(clean_id)
+        }
+        Event::AgentDone { .. } => payload
+            .agent_transcript_path
+            .as_deref()
+            .and_then(rollout_thread_id),
+        _ => None,
+    }?
+    .to_ascii_lowercase();
+    (other != keyed).then_some(other)
+}
+
+/// A subagent's event on the other session's record ([`mirror_target`]):
+/// only that agent's waits change, never the state or progress of the
+/// session (a subagent's model request does not answer the parent's own
+/// tool call). An event that ends a wait writes nothing where there is none.
+fn apply_agent_wait(
+    record: Option<ReportRecord>,
+    event: &Event,
+    ctx: &Ctx,
+    now_ms: i64,
+) -> Option<ReportRecord> {
+    let mut record = match record {
+        Some(r) if r.state != BaseState::Ended => r,
+        Some(_) => return None,
+        None if matches!(event, Event::AskApproval { .. }) => {
+            let mut r = ReportRecord::new(&ctx.source, &ctx.session_id, now_ms);
+            r.state = BaseState::Working;
+            r
+        }
+        None => return None,
+    };
+    match event {
+        Event::AskApproval {
+            tool_name,
+            agent_id,
+        } => {
+            if record.waits.len() < MAX_WAITS {
+                record.waits.push(ReportWait {
+                    tool_name: tool_name.clone(),
+                    agent_id: agent_id.clone(),
+                    since_ms: now_ms,
+                });
+            }
+        }
+        Event::ToolDone {
+            tool_name,
+            agent_id,
+        } => {
+            let i = record.waits.iter().position(|w| {
+                w.agent_id == *agent_id && (w.tool_name.is_none() || w.tool_name == *tool_name)
+            })?;
+            record.waits.remove(i);
+        }
+        Event::ModelRequest { agent_id } | Event::AgentDone { agent_id } => {
+            let before = record.waits.len();
+            record.waits.retain(|w| w.agent_id != *agent_id);
+            if record.waits.len() == before {
+                return None;
+            }
+        }
+        _ => return None,
+    }
+    record.updated_ms = now_ms;
+    Some(record)
 }
 
 // ── Validation ──────────────────────────────────────────────────────
@@ -954,11 +1077,44 @@ pub fn overlay(
     turn_ended_at_ms: Option<i64>,
     heuristic_since_ms: Option<i64>,
 ) -> (SessionStatus, Option<String>) {
+    overlay_with_agents(
+        base,
+        base_pending,
+        report,
+        turn_ended_at_ms,
+        heuristic_since_ms,
+        |_| Some(turn_ended_at_ms),
+    )
+}
+
+/// [`overlay`] for a session whose record can hold waits of other agents
+/// (a Codex parent showing its subagents' waits). `agent_turn_end(id)`:
+/// `None` when the agent's own session (thread) is not live, so its wait is
+/// dropped; else when that thread's turn ended, if it did. A wait counts
+/// only while the turn it belongs to has not ended after it began; the
+/// parent's turn end does not end a subagent's wait.
+pub fn overlay_with_agents(
+    base: SessionStatus,
+    base_pending: Option<String>,
+    report: Option<&ReportRecord>,
+    turn_ended_at_ms: Option<i64>,
+    heuristic_since_ms: Option<i64>,
+    agent_turn_end: impl Fn(&str) -> Option<Option<i64>>,
+) -> (SessionStatus, Option<String>) {
     let Some(report) = report else {
         return (base, base_pending);
     };
-    let wait = report.open_waits().first().filter(|wait| {
-        turn_ended_at_ms.is_none_or(|ended| ended <= wait.since_ms + TURN_END_GRACE_MS)
+    let wait = report.open_waits().iter().find(|wait| {
+        let ended = match wait.agent_id.as_deref() {
+            Some(agent) if !agent.eq_ignore_ascii_case(&report.session_id) => {
+                match agent_turn_end(agent) {
+                    Some(ended) => ended,
+                    None => return false,
+                }
+            }
+            _ => turn_ended_at_ms,
+        };
+        ended.is_none_or(|ended| ended <= wait.since_ms + TURN_END_GRACE_MS)
     });
     if let Some(wait) = wait {
         return (

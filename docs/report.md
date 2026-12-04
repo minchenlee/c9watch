@@ -18,7 +18,7 @@ runs `c9watch report`, c9watch learns those states from the harness itself.
 - **Nothing leaves the machine.** It writes one small file per session on
   this computer.
 - **No conversation content.** From a hook event c9watch reads only the event
-  name, the session id (and the rollout file name, for the id), the tool
+  name, the session id (and the rollout file names, for the ids), the tool
   name and the agent id. Prompts, commands, tool input and output, messages
   and every other field are skipped by the parser and never stored.
 
@@ -106,16 +106,38 @@ What each event does:
 | Event | Effect |
 |---|---|
 | `PermissionRequest` | the session waits for you (`NeedsAttention`, with the tool name) |
-| `PostToolUse` | ends a wait for the same tool name |
-| `PreModelRequest` | ends the waits of that agent, and every wait with no agent id (the model got its tool results: approved or denied) |
-| `UserPromptSubmit`, `Stop`, `Interrupt` | end every wait |
+| `PostToolUse` | ends a wait of the same agent for the same tool name |
+| `PreModelRequest` | ends the waits of the same agent (none = the main thread): the model got its tool results, approved or denied |
+| `Stop` | ends the main thread's waits; a subagent's wait stays |
+| `Interrupt` | ends every wait (Codex sends only this when you deny from the main thread's prompt) |
+| `SubagentStop` | ends that subagent's waits |
+| `UserPromptSubmit` | ends every wait |
 | `SessionStart`, `SessionEnd` | start (ends any wait) and end; whether the session is listed is still decided from its files and process |
 
-Codex's `PermissionRequest` has no agent id, so c9watch cannot tell a
-subagent's wait from the main thread's. Until real captures show
-otherwise, any `PreModelRequest` ends such a wait: a denial inside a
-subagent sends no `PostToolUse`, and the wait must not stay. The cost: while
-one agent waits, another agent's model request can hide that wait early.
+These rules come from real events captured from Codex CLI 0.174.0
+(`src-tauri/core/tests/fixtures/hook-events/captured-2026-12-04/`), which
+the tests replay.
+
+**Subagents.** A subagent's events carry its `agent_id`, and name the
+subagent's own rollout, so they apply to the subagent's thread. The app
+shows a Codex subagent inside its parent's card, so c9watch also shows the
+subagent's approval wait on the parent. The parent keeps showing it after
+the parent's own turn ends (Codex can end the parent's turn while a
+subagent still waits), until that subagent's wait ends, its thread stops,
+or its own turn ends.
+
+Known limit: when you deny a subagent's request, Codex sends no event. The
+wait ends at that subagent's next model request; in the capture that came
+about 13-23 s after the denial, so the session showed `NeedsAttention` that
+much longer.
+
+**Background sessions.** Codex can start sessions by itself (for example to
+update its memories), and a project or user hook fires for them too.
+c9watch does not filter them: no field in the captured events marks them
+reliably. They cause no false "waiting": a Codex report only changes the
+status of a session c9watch already lists from its files, never adds one,
+and such sessions run without approval prompts. `report` still writes a
+small state file for them (no content), deleted after 7 days.
 
 Known limit: Codex has no event for "the user approved". After you approve a
 long command, the wait ends when the command first returns (its

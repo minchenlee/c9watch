@@ -4,72 +4,6 @@
   "transcriptFixture": "The replay builds an adapter fixture for the session id of the events: a Codex rollout or Cursor transcript that stays mid-turn and is held open by the harness process. So install-free detection says Working throughout; a hook turn end (Stop, stop) only closes waits.",
   "cases": [
     {
-      "name": "codex-approval-approved",
-      "harness": "codex",
-      "file": "codex/approval-approved.jsonl",
-      "harnessVersion": null,
-      "docs": "https://learn.chatgpt.com/docs/hooks (redirected from https://developers.openai.com/codex/hooks)",
-      "docsRead": "2026-12-04",
-      "expectedStatus": [
-        "Working",
-        "Working",
-        "Working",
-        "Working",
-        "Working",
-        "NeedsAttention",
-        "Working",
-        "Working",
-        "Working"
-      ]
-    },
-    {
-      "name": "codex-approval-denied",
-      "harness": "codex",
-      "file": "codex/approval-denied.jsonl",
-      "harnessVersion": null,
-      "docs": "https://learn.chatgpt.com/docs/hooks (redirected from https://developers.openai.com/codex/hooks)",
-      "docsRead": "2026-12-04",
-      "expectedStatus": [
-        "Working",
-        "Working",
-        "NeedsAttention",
-        "Working",
-        "Working"
-      ]
-    },
-    {
-      "name": "codex-apply-patch-approval",
-      "harness": "codex",
-      "file": "codex/apply-patch-approval.jsonl",
-      "harnessVersion": null,
-      "docs": "https://learn.chatgpt.com/docs/hooks (redirected from https://developers.openai.com/codex/hooks)",
-      "docsRead": "2026-12-04",
-      "expectedStatus": [
-        "Working",
-        "Working",
-        "NeedsAttention",
-        "Working"
-      ]
-    },
-    {
-      "name": "codex-tools-without-approval",
-      "harness": "codex",
-      "file": "codex/tools-without-approval.jsonl",
-      "harnessVersion": null,
-      "docs": "https://learn.chatgpt.com/docs/hooks (redirected from https://developers.openai.com/codex/hooks)",
-      "docsRead": "2026-12-04",
-      "expectedStatus": [
-        "Working",
-        "Working",
-        "Working",
-        "Working",
-        "Working",
-        "Working",
-        "Working",
-        "Working"
-      ]
-    },
-    {
       "name": "cursor-tools-and-stop",
       "harness": "cursor",
       "file": "cursor/tools-and-stop.jsonl",
@@ -88,5 +22,6 @@
         "Working"
       ]
     }
-  ]
+  ],
+  "note": "The Codex cases were removed on 2026-12-04: the captured set (../captured-2026-12-04) covers the same four scenarios with real Codex 0.174.0 payloads. Only the Cursor case is left; Cursor is not a target any more and was never captured."
 }
