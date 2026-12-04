@@ -103,6 +103,17 @@ c9watch tasks <session-id>
 
 Returns `total`, `completed`, `inProgress`, `pending`, and the full `tasks[]` array. Tasks are only available for Claude Code sessions.
 
+### See what a session did
+
+```bash
+c9watch activity <session-key>                  # e.g. claudeCode:<id> or codex:<id>
+c9watch activity <session-key> --compact        # without command text (saves tokens)
+```
+
+Returns one object with `schema: 1`, a `summary` (`filesChanged`, `fileEdits`, `commands`, `subagents`, `waits`, `waitMs`, `waitingSince`, `activeMs`, `cost`) and time-ordered `events` (`prompt`, `fileEdit`, `command`, `subagent`, `wait`, `turnEnd`). Claude Code and Codex only; Cursor, Pi and OpenCode return an error. It reads only and writes nothing.
+
+Use it to answer "what did that session change or run?" without reading the whole conversation. Add `--compact` when you only need which files changed, counts, times or cost: it drops command text and subagent descriptions. `cost` is `null` when the model has no price; the token counts are still there.
+
 ### Stop a session
 
 ```bash
@@ -131,6 +142,7 @@ Streams NDJSON (one JSON object per line). Events: `started`, `status_changed`, 
 | "What did I work on recently?" | `c9watch history -n 20` |
 | "Find that conversation where..." | `c9watch search "<keywords>"` |
 | "How far along is that task?" | `c9watch tasks <id>` |
+| "What did session X change or run?" | `c9watch activity <key> --compact` (drop `--compact` for command text) |
 | "Who am I?" | `c9watch self` |
 | "Stop that other session" | `c9watch list` to find PID, confirm, then `c9watch stop <pid>` |
 

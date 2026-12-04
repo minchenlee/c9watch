@@ -30,3 +30,86 @@ Dated 2026-12-04.
 - **The Cursor replay does not compare the project path.** The transcript has no cwd, and the core decodes the folder name against the local file system, so the result differs by machine.
 - **The Cursor sample is replayed as an Agent CLI chat** (an empty chat store folder and open-file evidence are injected), as `accuracy_matrix` does. The record does not say which surface wrote it. The chat folder is `chats/<md5 of the cwd>/<session id>/`; the core lists every folder under `chats/` and uses only the session id, so the hash in the folder name does not affect the result.
 - **The manifests gained `replayTests`** (test names), and OpenCode's gained `sessionId`, `cwd` and `statusReplay`. These describe the sample; no record file changed.
+
+## M13
+
+Dated 2026-12-04.
+
+### Output
+
+- **`ACTIVITY_SCHEMA = 1`, one JSON object** with `schema`, `sessionKey`, `sessionId`, `provider`, `projectPath`, `summary` and `events`. The field names `events` and `kind` are the ones in the roadmap check. New fields can be added without a new schema number.
+- **Event kinds:** `prompt`, `fileEdit`, `command`, `subagent`, `wait`, `turnEnd`. A prompt carries no text. A Codex `write_stdin` is not a command; Read, Skill and web tools are not events. Subagent transcripts are not read.
+- **Command text is one line, system tags removed, cut at 200 characters** (`COMMAND_MAX_CHARS`), with `truncated: true` when cut. Subagent descriptions and `agentType` are cleaned and cut the same way.
+- **Empty values are left out**: a command whose text is unknown has no `command` field (not `""`); `truncated` and `aborted` are left out when false; `recordedAs` is left out for a tool call record.
+- **An open wait is `summary.waitingSince`, never a duration**, so the output does not depend on the clock. It describes the record, not whether the session is alive. Permission waits are not in v1.
+- **`--compact` drops command text, `truncated` and subagent descriptions** and keeps `agentType`, which `gateway/session_fields.json` classes as metadata (`agentType`, `agentRole`). Without `--compact` the local CLI prints command text, as `view` prints tool input. `summary` never holds command text or descriptions.
+- **Paths as recorded:** absolute for Claude Code, as written in the patch (relative) for Codex.
+- **Cursor, Pi and OpenCode get an error**, exit 1: `activity is not supported for <provider> sessions (supported: Claude Code, Codex)`.
+
+### Session reference
+
+- **`activity` resolves the reference itself and writes nothing.** It lists only file names: Claude Code `~/.claude/projects/<project>/<id>.jsonl` (not `agent-*`) and Codex rollout file names. It does not use the shared resolver of `view` and `tasks`, because that one lists Codex threads through the archive, which writes `~/.codex/c9watch-archive-cache.json`, and probes OpenCode over HTTP. `cli::activity::tests::activity_writes_nothing` and the `cli_golden` cases compare the home directory before and after.
+- **Rules:** a key looks only at its provider; an exact ID wins over longer IDs that start with it; a key with an ID of 32 characters or more that matches no file is passed to the reader (which reports that it found no session); a bare ID of that length that matches nothing asks for a key; an ID found under both providers is ambiguous.
+
+### Codex
+
+- **Execution records are the only command source for a rollout file that has any** (`event_msg` `item_completed` with a `CommandExecution` item, `recordedAs: "execution"`, timestamp = when the command ended). A file without them falls back to shell tool calls and to the `tools.exec_command(...)` call sites of code-mode scripts (`recordedAs: "scriptCallSite"`). Never both in one file. `user_shell` and `unified_exec_interaction` records are left out.
+- **Scripts are read as tokens, never run.** A call site has text only when `cmd` is one plain string literal. A `/` after `)`, `}`, `++` or `--` is read both ways (at most 32 readings); when the readings find different calls, the script's calls keep no text and no patch, rather than a guessed one.
+- **File edits come from patches**: an `apply_patch` call, the argument vector `["apply_patch", "<patch>"]`, a shell heredoc `apply_patch <<'EOF' … EOF`, or `tools.apply_patch("…")` in a script; one event per file header. `FileChange` items are not read (their paths are absolute while patch paths are relative, and the corpus keeps none of their fields).
+- **Text that looks like a patch is never printed as a command** (`apply_patch`, `applypatch` or `*** Begin Patch` outside the forms above gives a command without text).
+- **Child subagent threads are searched only in rollout files named for a day from the day before the parent's first record to the day after its last**, reading only the first line of each file. Their events have no description, end or status.
+- **Every rollout file is opened with `open_regular`** (a FIFO or a link is not read). Claude Code transcripts too.
+- **Several rollout files of one thread:** a repeated line or call id counts once; token totals become differences per file, as in `codex_archive`. A turn rolled back later stays in the timeline.
+
+### Claude Code
+
+- **An interrupted turn ends as `aborted`** on a `user` line that starts with `[Request interrupted by user`. Evidence: one local Claude Code 2.1.336 transcript; no record in the repository has it, so only a synthetic test covers it. The "for tool use" form is not in any record.
+- **Turn ends:** `system`/`turn_duration` wins; an `end_turn` message is held back and becomes a turn end without a duration only when no `turn_duration` follows.
+- **Known limits, left as is for want of a record:** Stop hooks that keep a turn going or end it (`stop_hook_summary` adds nothing), and lines flagged `isVisibleInTranscriptOnly` (treated like any other line).
+
+### Cost
+
+- **One model is named**: the one with the most `totalTokens`; on a tie, the one read first (`primary_model`).
+- **`cost` is `null` with `costAvailable: false` when a counted model has no price.** Tokens are still reported. The `cost` command prints `0` with `costAvailable: false` for the same case; here it is `null` so that it cannot be added up by mistake. No price was added.
+- **`cacheWriteTokens`** is a field of its own (Claude Code `cache_creation_input_tokens`; always 0 for Codex). The meaning of each token field per provider is in `docs/cli.md`.
+- **Claude Code usage is counted once per `message.id`**; `cost.rs` counts every line and was not changed (its price functions were only made `pub(crate)`). On the corpus sample the two differ: 30 assistant lines, 16 message ids (manifest `usage.perLine` and `usage.perMessageId`).
+- **The Claude Code golden's cost (7.56810825 USD) uses the generic `claude-opus` price** in `cost.rs` (15 / 75 / 18.75 / 1.50 USD per million tokens for input / output / cache write / cache read), because the sample's model has no entry of its own. **The Codex golden's model has no price**, so its `cost` is `null`.
+
+### Corpus and tests
+
+- **The manifests gained an `activity` block of counted fields only**, counted in the record with jq, not taken from c9watch output. Claude Code: `basis`, `replayTest`, `startedAt`, `endedAt`, `prompts`, `metaUserLines`, `commands`, `fileEdits`, `filesChanged`, `errorResults`, `subagents`, `waits`, `turnEnds`, `turnEndTimestamp`, `turnDurationMs`, `usage` (`model`, `assistantLines`, `messageIds`, `perLine`, `perMessageId`, `costUsd`, `costBasis`). Codex: `basis`, `prompts`, `promptTimestamps`, `commands`, `commandTexts`, `commandRecords`, `commandSource`, `commandExecutionRecords`, `commandExecutionTimestamps`, `commandExecutionItemFields`, `fileChangeRecords`, `fileEdits`, `turnEnds`, `turnDurationMs`, `subagents`, `waits`, `startedAt`, `endedAt`, `model`, `modelHasPrice`, `tokens`. No record file changed and no record was invented.
+- **The Codex golden's commands have no text** because the sanitized `CommandExecution` items keep only `type`.
+- **The corpus has no subagent, no question, no closed wait and no second turn.** Those paths, interrupted turns, and execution records next to script call sites are covered by synthetic inline tests (most named `synthetic_*`), not by `tests/corpus/`.
+- **The goldens are raw output** (`activity-claude-code.json`, `activity-codex.json` and their `-compact` twins), compared byte for byte by `src-tauri/tests/cli_golden.rs` and the core tests, without the timestamp normalization of the other goldens.
+
+### UI
+
+- **The panel sits after the existing side panels of the expanded card, collapsed by default**, and is its header alone when collapsed, like the sibling panels. The open/closed choice is kept in `localStorage` (`c9watch.activityPanelCollapsed`). A session with no events shows no panel.
+- **The "Waiting for you since" line was removed.** It could contradict the card's status, and status wording is a hard stop. An open wait alone shows nothing.
+- **Clock times use the conversation view's format** (`formatMessageTime`, now shared from `time-utils` and used by `MessageBubble`).
+- **The header count and paging count events; prompts are turn headings** (`Turn {n}`), not rows. The list shows the last 200 events and each press of the paging button adds 200.
+- **Read policy:** one read when a Claude Code or Codex card opens (to know whether to show the panel); further reads only while the panel is open and after the session's update signal changed; one read in flight across cards; at least 5 s between reads, or ten times the last read's length, capped at 60 s; no read while the window is hidden. Nothing is read in the narrow layout (the side column is hidden) or for remote clients (the WebSocket transport returns nothing). The Tauri command `get_session_activity` is allowed in the main window only.
+- **Shared `formatDurationMs` rounding fix:** values are rounded to the unit shown before splitting, so no "60.0s" or "1m 60s". This changes the text elsewhere in the app at those boundaries only.
+- **Text cut at two lines opens in full on click or Enter**; the list is a focusable region.
+- **The demo timeline is built in the demo module** (`src/lib/data/demo/data.ts`, session `demo-5` only).
+- **Every new on-screen string** (the owner approves wording):
+  - Panel: `Activity` (title), the event count, `Activity timeline` (list label), `Turn {n}`, `{n} earlier event` / `{n} earlier events`.
+  - Summary line, parts joined by ` · `: `{n} file changed` / `{n} files changed`, `{n} command` / `{n} commands`, `{n} subagent` / `{n} subagents`, `waited {duration}`, the cost, or `USD pricing unavailable` (the wording of `ConversationMetadata`); `No activity` when no part applies.
+  - Rows: `Added`, `Edited`, `Wrote`, `Deleted`, `Moved`, `Changed` (unknown op); `Ran` and the command, with `…` added when it was cut; `Ran a command` with `(command text not recorded)`; `Subagent`; `Waited for you`; `Waited on a question`; `Turn ended`; `Turn interrupted`; `Prompt` (not shown in the panel, where prompts are headings); for an unknown kind, its name made readable (`Event` when empty).
+  - Row facts: `failed`, `pending`, `running`, `{n} tokens`, durations (`1h 5m` from an hour up), and for a command without text its tool name (not for `CommandExecution`, which only repeats the label).
+  - Glyphs: `+`, `~`, `-`, `>`, `$`, `@`, `…`, `✓`, `×`, `·`.
+
+### Visual baseline
+
+- **The new visual test's baseline can only be made on macOS** (WebKit on the `visual-classic` runner image). Until a PNG is committed, the test checks the panel's content and skips the screenshot with a reason and a CI `::warning::` line.
+- **`.github/workflows/visual-baseline.yml` is manual dispatch only**, writes only missing PNGs, commits nothing and uploads them as an artifact. GitHub offers a manual workflow only once its file is on the default branch, so it can run only after this reaches `main`.
+
+### Open for the owner
+
+Listed, not decided:
+
+- Prices for models that have none (the Codex sample's model, and any Claude Code model outside the families in `cost.rs`). Until then `cost` is `null`.
+- Whether `activity` should print command text by default, or only with a flag.
+- Real corpus records with a subagent and with a second turn (today only synthetic tests cover them), and one with an interrupted turn.
+- `cost.rs` counts Claude Code usage on every transcript line, while one message is written as several lines with the same usage (corpus sample: 30 lines, 16 message ids). `activity` counts once per message id, so the two can show different costs for one session. Changing `cost.rs` would move numbers users already see.
+- The on-screen strings above.
