@@ -1,10 +1,11 @@
 ---
 name: c9watch-cli
 description: >
-  Use c9watch CLI to monitor, query, and coordinate Claude Code sessions.
-  Trigger when the user asks about other running Claude Code sessions,
+  Use c9watch CLI to monitor and query coding-agent sessions (Claude Code,
+  Codex, Cursor Agent, Pi, and OpenCode as a preview).
+  Trigger when the user asks about other running agent sessions,
   wants to check what agents are doing, needs to find past session work,
-  asks about Claude Code costs or spending, wants to stop or coordinate
+  asks about agent costs or spending, wants to stop or coordinate
   sibling sessions, or mentions "c9watch". Also trigger when the user
   says things like "check on my other sessions", "what's running",
   "any sessions stuck", "find that conversation where I...",
@@ -13,9 +14,25 @@ description: >
 
 # c9watch CLI
 
-c9watch is a CLI tool that lets you monitor and manage all Claude Code sessions running on the machine. Every command outputs JSON. Use it to see what other sessions are doing, search past work, track costs, and coordinate with sibling agents.
+c9watch is a CLI tool that lets you monitor the coding-agent sessions running on the machine: **Claude Code**, **Codex**, **Cursor Agent**, **Pi**, and **OpenCode** (preview). Every command outputs JSON. Use it to see what other sessions are doing, search past work, track costs, and coordinate with sibling agents.
 
-c9watch also tracks **pi agent** (`pi`), **Codex**, and **Cursor** sessions. Every session and history entry carries a `provider` (`claudeCode`, `codex`, `cursor`, `pi`) and a provider-scoped `sessionKey` (`provider:id`, e.g. `pi:01a06659-...`). Use the `sessionKey` with `view`/`tasks` whenever an ID could collide across providers.
+Every session carries a `provider` (`claudeCode`, `codex`, `cursor`, `pi`, `opencode`) and a provider-scoped `sessionKey` (`provider:id`, e.g. `pi:01a06659-...`). Use the `sessionKey` with `view` whenever an ID could collide across providers.
+
+## Provider support
+
+| Command | Claude Code | Codex | Cursor Agent | Pi | OpenCode (preview) |
+|---|---|---|---|---|---|
+| `list`, `status`, `watch`, `wait`, `view` | yes | yes | yes | yes | only when configured (below) |
+| `history`, `search` | yes | yes | yes | yes | no |
+| `cost` | yes | yes | no | yes | no |
+| `tasks`, `stop`, `self` | yes | no | no | no | no |
+
+**OpenCode is a preview.** c9watch does not discover OpenCode by itself. It reads one OpenCode HTTP server, and only when `C9WATCH_OPENCODE_URL` is set in the environment that runs `c9watch` (the user starts that server, for example `opencode --port 4096`). Without it, no OpenCode session appears, and that does not mean none is running. When it is set:
+
+- OpenCode sessions show `Working`, `WaitingForInput` or `Connecting`. They never show `NeedsAttention`: a permission wait can still look like `Working`.
+- `view opencode:<session-id>` reads the conversation. `history`, `search`, `cost` and `tasks` have no OpenCode data.
+- They cannot be opened, stopped or renamed (`pid` is 0).
+- OpenCode 2 is not read yet: pointed at an OpenCode 2 server, `list` returns no OpenCode sessions and no error. An empty result does not mean no OpenCode session is running.
 
 ## Before you start
 
@@ -43,11 +60,20 @@ c9watch list --provider codex                   # read only these providers (cla
 c9watch list --status NeedsAttention            # filter by status
 ```
 
-Status values: `Working`, `WaitingForInput`, `NeedsAttention`, `Idle`
+Status values (the same four as `docs/cli.md`; there is no `Idle` or `NeedsPermission` value):
 
-Compact output fields: `id`, `pid`, `status`, `projectPath`, `sessionName`, `pendingToolName`
+| Status | Meaning |
+|---|---|
+| `Working` | The agent runs tools or thinks. |
+| `NeedsAttention` | The agent waits for the user: a permission prompt or a question. |
+| `WaitingForInput` | The agent finished its turn and waits for the next prompt (idle). |
+| `Connecting` | The session is starting, or has had no activity yet. |
 
-Full output adds: `firstPrompt`, `messageCount`, `modified`, `customTitle`, `gitBranch`, `summary`, `latestMessage`, `pendingToolInput`, `sourceHealth`, `taskProgress`
+`NeedsAttention` is reported for Claude Code and Codex (for Codex, the approval of an escalated command shows after about 35 seconds). Cursor Agent, Pi and OpenCode sessions do not report it.
+
+Compact output keeps identity and state and drops the conversation text. Main fields: `id`, `pid`, `status`, `projectPath`, `sessionName`, `sessionKey`, `provider`, `canOpen`, `canStop`, `canRename`, `sourceHealth`, `pendingToolName`, plus parent/subagent and title fields when set (full list in `docs/cli.md`).
+
+Full output adds: `firstPrompt`, `messageCount`, `modified`, `customTitle`, `gitBranch`, `summary`, `latestMessage`, `pendingToolInput`, `taskProgress`
 
 ### Status overview
 
@@ -56,7 +82,7 @@ c9watch status                                  # counts by status and project
 c9watch status --project myapp                  # filtered
 ```
 
-Returns `total`, `byStatus`, `byProject`, and `needsPermission` (sessions waiting for approval). This is the fastest way to answer "is anything stuck?" — check `needsPermission` first.
+Returns `total`, `byStatus`, `byProject`, and `needsPermission`: the sessions whose status is `NeedsAttention` (the field keeps its old name). This is the fastest way to answer "is anything stuck?" — check `needsPermission` first.
 
 ### Identify yourself
 
@@ -84,7 +110,7 @@ c9watch history                                 # all past sessions
 c9watch history -n 20                           # most recent 20
 ```
 
-Returns: `sessionId`, `firstPrompt`, `display`, `date` (ISO 8601), `project`, `projectName`, `customTitle`.
+Returns: `sessionId`, `firstPrompt`, `display`, `date` (ISO 8601), `project`, `projectName`, `customTitle`. Covers Claude Code, Codex, Cursor Agent and Pi; not OpenCode.
 
 Sessions whose transcript was deleted stay listed from c9watch's local index with `"sourceGone": true` and no prompt (`display` and `firstPrompt` are empty); `cost` and `activity` mark them the same way. Their conversation cannot be viewed or searched. The index is filled by the desktop app or by `c9watch index update`; `c9watch index status` shows what it holds.
 
@@ -95,7 +121,7 @@ c9watch search "implement auth middleware"
 c9watch search "fix bug" --project myapp -n 10
 ```
 
-Multi-word queries use AND logic — all words must appear somewhere in the session. Returns `hits[]` with `sessionId`, `snippet`, `projectPath`, `modified`.
+Multi-word queries use AND logic — all words must appear somewhere in the session. Returns `hits[]` with `sessionId`, `snippet`, `projectPath`, `modified`, `provider`. Covers Claude Code, Codex, Cursor Agent and Pi; not OpenCode.
 
 ### View tasks
 
@@ -122,7 +148,7 @@ Use it to answer "what did that session change or run?" without reading the whol
 c9watch stop <pid>
 ```
 
-Takes the PID (not session ID). Get the PID from `c9watch list`. Always confirm with the user before stopping a session — this is destructive and irreversible.
+Takes the PID (not session ID). Get the PID from `c9watch list`. Only Claude Code sessions can be stopped (`canStop` is `true` in `list`). Always confirm with the user before stopping a session — this is destructive and irreversible.
 
 ### Watch for changes
 
@@ -133,6 +159,15 @@ c9watch watch --project myapp --interval 5       # filtered, slower poll
 ```
 
 Streams NDJSON (one JSON object per line). Events: `started`, `status_changed`, `stopped`. This is a long-running command — run it in the background if you need to monitor while doing other work.
+
+### Wait for one session
+
+```bash
+c9watch wait <session> --until needs-input      # NeedsAttention or WaitingForInput
+c9watch wait <session> --until done --timeout 600
+```
+
+Blocks until one live session meets the condition (`needs-input`, `done`, `ended`, `any-change`), prints that event, and exits. Exit codes: `0` met, `2` no single live session matches, `3` stopped before `needs-input`, `124` timeout. Use it in place of polling `list` in a loop.
 
 ## Choosing the right command
 
@@ -154,5 +189,5 @@ Streams NDJSON (one JSON object per line). Events: `started`, `status_changed`, 
 - Use `--last N` on `view` to avoid loading entire long conversations.
 - Pipe through `jq` for filtering: `c9watch list | jq '.sessions[] | select(.status == "NeedsAttention")'`
 - The `self` command only works when called from within a Claude Code session (it needs a claude parent process in the PID tree).
-- pi/Codex/Cursor sessions are read-only in c9watch: they cannot be opened, stopped, or renamed — only listed, viewed, searched, and costed.
+- Codex, Cursor Agent, Pi and OpenCode sessions are read-only in c9watch: they cannot be opened, stopped, or renamed. See the Provider support table for what each command covers.
 - `--pretty` on any command gives indented JSON for human-readable output, but costs more tokens. Skip it when parsing programmatically.
