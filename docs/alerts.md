@@ -22,12 +22,37 @@ lines never start a new episode. For the `stalled` clock only, any write
 to the transcript counts as activity (see below). The message time is
 used only by the rules (`AlertInput::from_session`); `list` is unchanged.
 
-| Rule | Fires when | Data source | Claude Code | Codex | Cursor | Pi | OpenCode |
-|---|---|---|---|---|---|---|---|
-| `stalled` | `Working`, and the last record, the last write to the transcript (Claude Code), and the moment this watcher saw the session turn `Working` are all at least N minutes old (N 1–180, default 15) | status and last record | yes: time of the last user or assistant record | yes: time of the last rollout line | yes: transcript file time | yes: time of the last message | not applicable (1) |
-| `waiting` | `NeedsAttention` or `WaitingForInput`, and the last record is at least N minutes old (N 1–1440, default 30) | status and last record | yes | yes | yes | yes | not applicable (1) |
-| `cost` | the session's cost is over N US dollars (N 0.01–10000, default 5) | the priced cost records of the session, read as the Cost tab reads them, every 60 s | yes | yes, when the model has a price | not applicable: no cost data | yes | not applicable (2) |
-| `error` | `WaitingForInput`, and the last turn ended with an error | the harness's own error marker on the last message | yes (3) | not applicable (4) | not applicable (5) | yes (6) | not applicable (7) |
+| Rule | Fires when | Data source |
+|---|---|---|
+| `stalled` | `Working`, and the last record, the last write to the transcript (Claude Code), and the moment this watcher saw the session turn `Working` are all at least N minutes old (N 1–180, default 15) | status and last record |
+| `waiting` | `NeedsAttention` or `WaitingForInput`, and the last record is at least N minutes old (N 1–1440, default 30) | status and last record |
+| `cost` | the session's cost is over N US dollars (N 0.01–10000, default 5) | the priced cost records of the session, read as the Cost tab reads them, every 60 s |
+| `error` | `WaitingForInput`, and the last turn ended with an error | the harness's own error marker on the last message |
+
+Which provider each rule supports follows from the provider's capabilities
+(`AlertRule::supports`: `stalled` and `waiting` need record times, `cost`
+cost data, `error` an error marker). The table is generated from them, and a
+test compares it with this page:
+
+<!-- harness:alerts:start -->
+| Rule | Claude Code | Codex | Cursor | Pi | OpenCode |
+|---|---|---|---|---|---|
+| `stalled` | yes | yes | yes | yes | not applicable |
+| `waiting` | yes | yes | yes | yes | not applicable |
+| `cost` | yes | yes | not applicable | yes | not applicable |
+| `error` | yes | not applicable | not applicable | yes | not applicable |
+<!-- harness:alerts:end -->
+
+Per provider (the numbers point to the notes below):
+
+- Claude Code: `stalled` reads the time of the last user or assistant
+  record; `error` (3).
+- Codex: `stalled` reads the time of the last rollout line; `cost` only
+  when the model has a price; no `error` (4).
+- Cursor: `stalled` reads the transcript file time; no cost data; no
+  `error` (5).
+- Pi: `stalled` reads the time of the last message; `error` (6).
+- OpenCode: no `stalled` or `waiting` (1), no `cost` (2), no `error` (7).
 
 1. OpenCode is a preview read over HTTP. What its time field means has not
    been checked against its records. Waits for the database reader (M8).

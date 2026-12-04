@@ -13,6 +13,8 @@
 //! a harness that keeps its records in more than one folder lists them
 //! all, and every `recordFiles` pattern is looked for under every root.
 
+#[cfg(test)]
+mod doc_lists;
 pub mod doctor;
 
 use crate::session::SessionProvider;
@@ -239,23 +241,44 @@ fn provider_flag_line(entries: &[HarnessEntry]) -> String {
     )
 }
 
-fn about_line(entries: &[HarnessEntry]) -> String {
-    let names: Vec<String> = entries
+/// A help line that names the providers whose adapter declares `has`:
+/// "`text` (Claude Code, Codex, Pi)", by `helpLabel` or label, in registry
+/// order.
+pub fn help_with_providers(
+    text: &str,
+    has: fn(&crate::session::adapters::Capabilities) -> bool,
+) -> String {
+    let names: Vec<&str> = registry()
+        .providers
         .iter()
-        .map(|e| {
-            let name = e.help_label.as_deref().unwrap_or(&e.label);
-            match e.support {
-                Support::Supported => name.to_string(),
-                Support::Preview => format!("{name} (preview)"),
-            }
-        })
+        .filter(|e| has(&crate::session::adapters::capabilities(e.provider)))
+        .map(|e| e.help_label.as_deref().unwrap_or(&e.label))
         .collect();
-    let list = match names.split_last() {
+    format!("{text} ({})", names.join(", "))
+}
+
+/// The name the help and the docs use: `helpLabel` or label, "(preview)"
+/// for a preview harness.
+fn help_name(e: &HarnessEntry) -> String {
+    let name = e.help_label.as_deref().unwrap_or(&e.label);
+    match e.support {
+        Support::Supported => name.to_string(),
+        Support::Preview => format!("{name} (preview)"),
+    }
+}
+
+/// "Claude Code, Codex and Pi": every entry's [`help_name`], in order.
+fn agent_list(entries: &[HarnessEntry]) -> String {
+    let names: Vec<String> = entries.iter().map(help_name).collect();
+    match names.split_last() {
         Some((last, [])) => last.clone(),
         Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
         None => String::new(),
-    };
-    format!("Monitor coding-agent sessions: {list}")
+    }
+}
+
+fn about_line(entries: &[HarnessEntry]) -> String {
+    format!("Monitor coding-agent sessions: {}", agent_list(entries))
 }
 
 /// The registry entry of `provider`. Every provider has one (tested).
@@ -874,6 +897,10 @@ mod tests {
             provider_flag_help(),
             provider_flag_line(&registry().providers)
         );
+        // The `history`, `search` and `cost` lines M4 wrote by hand.
+        assert!(help_with_providers("x", |c| c.history)
+            .starts_with("x (Claude Code, Codex, Cursor Agent, Pi"));
+        assert!(help_with_providers("x", |c| c.cost).starts_with("x (Claude Code, Codex, Pi"));
     }
 
     /// `verifiedVersion` is the corpus manifest's `harnessVersion` (M3's

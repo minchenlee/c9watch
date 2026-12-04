@@ -1008,12 +1008,60 @@ import), for JSON only.
   provider with no colour of its own is muted, as in the macOS widget
   (`Theme.providerColor` falls back to `textMuted`). Before, it would
   have been amber, Claude Code's colour.
-- **New count: 11 files for a provider, 12 with this decisions record**
-  (`docs/adding-a-provider.md`, "The count"). Not reduced: the corpus
-  manifest and record, the two goldens, the accuracy matrix doc and its
-  table, the compatibility page. Prose that names providers by hand
-  (`docs/cli.md`, the CLI skill, how-it-works, the schemas' "Known
-  values") is listed as optional, not counted.
+- **Docs that named the five providers by hand** (review of M9: a count
+  of 12 reached by leaving them stale was not acceptable). Each is now
+  rendered, read from the capabilities, or worded without a list:
+  - Rendered between `<!-- harness:… -->` markers and checked by
+    `harness::doc_lists` (`UPDATE_DOCS=1` rewrites them): the agent list,
+    the key list and the command × provider coverage table in
+    `docs/cli.md`, `skills/c9watch-cli/SKILL.md` and the compatibility
+    page (whose CLI table was hand-written); the agent list of
+    how-it-works; the rule × provider table of `docs/alerts.md`, from
+    `AlertRule::supports`. The coverage table says "yes"/"no"; the
+    details its cells had (OpenCode needs `C9WATCH_OPENCODE_URL`, what
+    `tree` links) are sentences under it. The alert table's per-cell
+    details moved to a "Per provider" list under it.
+  - Worded without a list: sentences in `docs/cli.md` and the skill that
+    said which providers have History, `activity`, `NeedsAttention`, a
+    Monitor hint or can be opened now point at the coverage table or the
+    accuracy matrix; `SKILLS.md`, the README's key list and agent
+    summary, how-it-works' "cannot be opened" line, the compatibility
+    page's "not verified" line and "five agents".
+  - `docs/schema/*.json`: `provider` is described as an open set ("such
+    as claudeCode or codex … `c9watch list --help` names the providers
+    this build reads"), and `pid` as "0 when c9watch has no local process
+    for the session (for example OpenCode)". This changes what
+    `c9watch schema <name>` prints (description text only; no field,
+    type or schema number); no golden changes.
+  - `docs/cli-contract.md`: the "4 of 5 providers" notes no longer count.
+  - `cli/contract.rs`: the `self`-schema check reads every
+    `list-<provider>.json` of every registry provider that has one instead
+    of four named ones (renamed
+    `list_golden_sessions_match_the_self_schema`, since a golden may come
+    from a synthetic fixture).
+  - `cli/mod.rs`: the `history`, `search` and `cost` help lines are built
+    from the capabilities (`harness::help_with_providers`). Every
+    command's `--help` prints the same bytes as 71501b0 (compared command
+    by command).
+  - `session/owners.rs`: the rename guard (`has_non_claude_session`)
+    also asks each provider without a source slot, through its adapter's
+    `reference_ids`, whether it has the exact id. The four providers with
+    a slot keep their own answer, so nothing changes for them.
+  - Left as they are: the headlines of `README.md`, `index.mdx` and
+    `features.md` name the supported agents only (OpenCode, a preview,
+    was already left out), so a preview provider is not missing there.
+- **New count: 15 files for a provider, 16 with this decisions record**
+  (`docs/adding-a-provider.md`, "The count"). The corpus manifest and
+  record (or the synthetic fixture), the two goldens, the accuracy matrix
+  doc and its table, and five docs whose renderings change: the
+  compatibility page, `docs/cli.md`, the skill, `docs/alerts.md` and
+  how-it-works (which also needs the provider's own row and status
+  rule).
+- **Room for a reports-only provider (M10).** The doc renderings, the
+  frontend lists and the help lines iterate `registry.json` entries, so
+  a provider that is in the adapter registry but not in `registry.json`
+  is in none of them; the frontend can append it after the registry's
+  providers where it belongs (`types.ts`, the stale notice).
 
 ## M11
 

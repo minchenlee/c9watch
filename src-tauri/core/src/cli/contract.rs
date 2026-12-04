@@ -401,16 +401,44 @@ mod tests {
 
     /// `self` prints `versioned(full_session(..))`, the full form of a
     /// `list` session with `schema`. No golden runs `self` (it needs a
-    /// Claude Code parent process), so the sessions of the per-provider
-    /// `list` goldens, built from the corpus, are checked as `self` objects
-    /// against the published and the closed copy; an unnamed field fails.
+    /// Claude Code parent process), so the sessions of every per-provider
+    /// `list` golden (`list-<provider>.json`, built from the corpus or, for a
+    /// provider with no real record yet, from a fixture labelled synthetic)
+    /// are checked as `self` objects against the published and the closed
+    /// copy; an unnamed field fails.
     #[test]
-    fn real_sessions_match_the_self_schema() {
+    fn list_golden_sessions_match_the_self_schema() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cli-golden");
+        // `list-<provider>.json`, the key in kebab case (`list-claude-code`),
+        // for every provider of the registry that has one.
+        let goldens: Vec<String> = crate::harness::registry()
+            .providers
+            .iter()
+            .map(|e| {
+                let kebab: String = e
+                    .provider
+                    .as_key()
+                    .chars()
+                    .flat_map(|c| {
+                        if c.is_ascii_uppercase() {
+                            vec!['-', c.to_ascii_lowercase()]
+                        } else {
+                            vec![c]
+                        }
+                    })
+                    .collect();
+                format!("list-{kebab}")
+            })
+            .filter(|g| dir.join(format!("{g}.json")).is_file())
+            .collect();
+        // The four corpus replays M4 started from are among them.
+        for corpus in ["list-claude-code", "list-codex", "list-cursor", "list-pi"] {
+            assert!(goldens.iter().any(|g| g == corpus), "{corpus} is missing");
+        }
         let mut checked = 0;
-        for golden in ["list-claude-code", "list-codex", "list-cursor", "list-pi"] {
-            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("tests/fixtures/cli-golden")
-                .join(format!("{golden}.json"));
+        for golden in &goldens {
+            let golden = golden.as_str();
+            let path = dir.join(format!("{golden}.json"));
             let list: Value =
                 denormalize(serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap());
             for session in list["sessions"].as_array().unwrap() {
@@ -425,7 +453,8 @@ mod tests {
                 checked += 1;
             }
         }
-        assert_eq!(checked, 4);
+        // At least one session per golden.
+        assert!(checked >= goldens.len(), "only {checked} sessions checked");
     }
 
     /// Roadmap M2's additive fields are named in the schema files: a
