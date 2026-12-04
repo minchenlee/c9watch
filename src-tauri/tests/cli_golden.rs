@@ -8,8 +8,15 @@
 //! real one) whose `agents --json` lists one session on a live `sleep`.
 //! `UPDATE_GOLDEN=1` rewrites the fixtures. `self` is left out: its
 //! output depends on whether the test runs under a Claude Code process.
+//!
+//! `activity` is different: its golden files are the raw JSON the command
+//! prints with `--pretty` for the corpus records in `core/tests/corpus/`,
+//! compared byte for byte with nothing normalized (see [`activity_case`]).
 
 #![cfg(unix)]
+
+#[path = "../core/tests/support/corpus.rs"]
+mod corpus_support;
 
 use serde_json::Value;
 use std::io::{BufRead, BufReader};
@@ -222,4 +229,84 @@ fn watch_matches_the_golden_output() {
     let got = g.normalize(serde_json::from_str(&line).unwrap());
     check("watch-started", &got);
     g.assert_no_engine();
+}
+
+/// Runs `c9watch activity <provider_key>:<corpus session> --pretty` with HOME
+/// set to a copy of the provider's corpus `home`, and compares stdout with
+/// `core/tests/fixtures/cli-golden/<golden>.json` byte for byte. Timestamps
+/// are not normalized: the records are fixed, so the output is too.
+///
+/// The core's unit tests compare `session_activity_in` with the same file
+/// (`session::activity::test_support::assert_matches_golden`).
+fn activity_case(corpus_dir: &str, provider_key: &str, golden: &str) {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let corpus_root = manifest_dir.join("core/tests/corpus");
+    let tmp = tempfile::tempdir().unwrap();
+    let home = corpus_support::stage_home(&corpus_root, corpus_dir, tmp.path());
+    let id = corpus_support::sample_session_id(&corpus_root, corpus_dir);
+    let key = format!("{provider_key}:{id}");
+    let out = Command::new(BIN)
+        .args(["activity", &key, "--pretty"])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", "/usr/bin:/bin")
+        .env("C9WATCH_ENGINE_HOME", tmp.path().join("e"))
+        .current_dir(tmp.path())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "activity {key}: {stderr}");
+    assert_eq!(stderr, "", "activity {key} wrote to stderr");
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    corpus_support::check_raw_golden(
+        &manifest_dir.join("core/tests/fixtures/cli-golden"),
+        golden,
+        &stdout,
+    );
+    assert!(
+        !tmp.path().join("e").exists(),
+        "activity touched the engine home"
+    );
+}
+
+/// Parked: the golden file is written by the Claude Code extraction work.
+/// Remove the `#[ignore]` line in the commit that adds
+/// `core/tests/fixtures/cli-golden/activity-claude-code.json`.
+#[test]
+#[ignore = "waits for activity-claude-code.json (Claude Code extraction)"]
+fn activity_claude_code_matches_the_golden_output() {
+    activity_case("claude-code", "claudeCode", "activity-claude-code");
+}
+
+/// A provider without an activity extractor is an error with exit code 1,
+/// not an empty timeline.
+#[test]
+fn activity_for_an_unsupported_provider_exits_1() {
+    let tmp = tempfile::tempdir().unwrap();
+    let out = Command::new(BIN)
+        .args(["activity", "cursor:00000000-0000-4000-8000-000000030001"])
+        .env_clear()
+        .env("HOME", tmp.path())
+        .env("PATH", "/usr/bin:/bin")
+        .current_dir(tmp.path())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "");
+    let stderr: Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(
+        stderr["error"],
+        "activity is not supported for Cursor sessions (supported: Claude Code, Codex)"
+    );
+}
+
+/// Parked: the golden file is written by the Codex extraction work.
+/// Remove the `#[ignore]` line in the commit that adds
+/// `core/tests/fixtures/cli-golden/activity-codex.json`.
+#[test]
+#[ignore = "waits for activity-codex.json (Codex extraction)"]
+fn activity_codex_matches_the_golden_output() {
+    activity_case("codex", "codex", "activity-codex");
 }

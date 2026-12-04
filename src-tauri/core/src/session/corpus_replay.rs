@@ -209,8 +209,8 @@ impl Corpus {
     /// Copies `<provider>/home` into `tmp/home`, checks the copy of the
     /// record is byte-identical, and ages it by [`TRANSCRIPT_AGE`].
     fn stage(&self, tmp: &Path) -> Staged {
-        let home = tmp.join("home");
-        copy_tree(&corpus_dir(self.provider).join("home"), &home);
+        let corpus_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus");
+        let home = super::corpus_support::stage_home(&corpus_root, self.provider, tmp);
         let relative = self.str("file");
         let relative = relative.strip_prefix("home/").unwrap_or_else(|| {
             panic!(
@@ -298,21 +298,6 @@ impl Corpus {
 struct Staged {
     home: PathBuf,
     record: PathBuf,
-}
-
-fn copy_tree(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    let entries = std::fs::read_dir(from)
-        .unwrap_or_else(|e| panic!("{}: cannot read the corpus tree: {e}", from.display()));
-    for entry in entries {
-        let entry = entry.unwrap();
-        let target = to.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() {
-            copy_tree(&entry.path(), &target);
-        } else {
-            std::fs::copy(entry.path(), &target).unwrap();
-        }
-    }
 }
 
 fn enrich(detected: Vec<DetectedSession>) -> Vec<Session> {

@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 /// Per-model pricing in USD per million tokens.
-struct ModelPricing {
+pub(crate) struct ModelPricing {
     input: f64,
     cache_write: f64,
     cache_read: f64,
@@ -17,13 +17,13 @@ struct ModelPricing {
 
 /// OpenAI Standard short-context API pricing in USD per million tokens.
 /// Source: https://developers.openai.com/api/docs/pricing (checked 2026-07-13).
-struct CodexModelPricing {
+pub(crate) struct CodexModelPricing {
     input: f64,
     cached_input: f64,
     output: f64,
 }
 
-fn get_codex_pricing(model: &str) -> Option<CodexModelPricing> {
+pub(crate) fn get_codex_pricing(model: &str) -> Option<CodexModelPricing> {
     let (input, cached_input, output) = match model {
         "gpt-5.6-sol" | "gpt-5.5" => (5.0, 0.50, 30.0),
         "gpt-5.6-terra" | "gpt-5.4" => (2.50, 0.25, 15.0),
@@ -42,7 +42,7 @@ fn get_codex_pricing(model: &str) -> Option<CodexModelPricing> {
 
 /// Estimate a Codex session's API-equivalent cost. `input_tokens` includes
 /// cached input, while `output_tokens` already includes reasoning output.
-fn estimate_codex_cost(
+pub(crate) fn estimate_codex_cost(
     model: &str,
     input_tokens: u64,
     cached_input_tokens: u64,
@@ -60,7 +60,7 @@ fn estimate_codex_cost(
 
 /// Map model ID strings to their pricing. Handles both dated and undated variants.
 /// Pricing sourced from Claude Code v2.1.76 binary (2026-03-15).
-fn get_pricing(model: &str, speed: &str) -> Option<ModelPricing> {
+pub(crate) fn get_pricing(model: &str, speed: &str) -> Option<ModelPricing> {
     // Match family prefixes to cover both dated and undated variants.
     let (input, cache_write, cache_read, output) = if model.starts_with("claude-sonnet") {
         (3.0, 3.75, 0.30, 15.0)
@@ -88,7 +88,7 @@ fn get_pricing(model: &str, speed: &str) -> Option<ModelPricing> {
 }
 
 /// Calculate USD cost from token counts, model ID, and speed mode.
-fn calculate_cost(
+pub(crate) fn calculate_cost(
     model: &str,
     speed: &str,
     input_tokens: u64,

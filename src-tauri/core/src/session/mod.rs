@@ -1,12 +1,19 @@
 #[cfg(test)]
 mod accuracy_matrix;
+pub mod activity;
 mod agent_liveness;
 mod cache;
+mod claude_activity;
 pub mod claude_files;
 pub use claude_files::{find_claude_session_file, find_claude_session_file_under};
 pub mod codex;
+mod codex_activity;
 #[cfg(test)]
 mod corpus_replay;
+/// Corpus staging and golden comparison, shared with `src-tauri/tests/`.
+#[cfg(test)]
+#[path = "../../tests/support/corpus.rs"]
+pub(crate) mod corpus_support;
 pub mod cursor;
 pub mod custom_names;
 pub mod detector;

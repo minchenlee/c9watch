@@ -1,0 +1,153 @@
+{
+  "schema": 1,
+  "sessionKey": "claudeCode:sample-0000-not-a-real-session",
+  "sessionId": "sample-0000-not-a-real-session",
+  "provider": "claudeCode",
+  "projectPath": "/Users/dev/sample-project",
+  "summary": {
+    "startedAt": "2026-01-01T00:00:00.000Z",
+    "endedAt": "2026-01-01T00:05:01.000Z",
+    "turns": 2,
+    "filesChanged": [
+      "/Users/dev/sample-project/src/a.rs",
+      "/Users/dev/sample-project/src/b.rs"
+    ],
+    "fileEdits": 3,
+    "commands": 2,
+    "subagents": 1,
+    "waits": 2,
+    "waitMs": 90000,
+    "waitingSince": "2026-01-01T00:05:00.000Z",
+    "activeMs": 239000,
+    "cost": {
+      "cost": 0.0325,
+      "costAvailable": true,
+      "model": "claude-sonnet-4-5",
+      "inputTokens": 1200,
+      "cachedInputTokens": 800,
+      "outputTokens": 300,
+      "reasoningOutputTokens": 0,
+      "totalTokens": 1500
+    }
+  },
+  "events": [
+    {
+      "seq": 0,
+      "timestamp": "2026-01-01T00:00:01.000Z",
+      "kind": "prompt"
+    },
+    {
+      "seq": 1,
+      "timestamp": "2026-01-01T00:00:05.000Z",
+      "kind": "command",
+      "tool": "Bash",
+      "command": "cargo test --workspace",
+      "callId": "call-1"
+    },
+    {
+      "seq": 2,
+      "timestamp": "2026-01-01T00:00:20.000Z",
+      "kind": "fileEdit",
+      "tool": "Write",
+      "op": "write",
+      "path": "/Users/dev/sample-project/src/b.rs",
+      "status": "ok",
+      "callId": "call-3"
+    },
+    {
+      "seq": 3,
+      "timestamp": "2026-01-01T00:00:30.000Z",
+      "kind": "subagent",
+      "agentType": "Explore",
+      "description": "Find the config loader",
+      "endedAt": "2026-01-01T00:01:15.000Z",
+      "durationMs": 45000,
+      "status": "ok",
+      "callId": "call-2"
+    },
+    {
+      "seq": 4,
+      "timestamp": "2026-01-01T00:01:20.000Z",
+      "kind": "fileEdit",
+      "tool": "Edit",
+      "op": "edit",
+      "path": "/Users/dev/sample-project/src/a.rs",
+      "status": "ok",
+      "callId": "call-4"
+    },
+    {
+      "seq": 5,
+      "timestamp": "2026-01-01T00:01:25.000Z",
+      "kind": "fileEdit",
+      "tool": "Edit",
+      "op": "edit",
+      "path": "/Users/dev/sample-project/src/a.rs",
+      "status": "ok",
+      "callId": "call-5"
+    },
+    {
+      "seq": 6,
+      "timestamp": "2026-01-01T00:01:30.000Z",
+      "kind": "fileEdit",
+      "tool": "Edit",
+      "op": "edit",
+      "path": "/Users/dev/sample-project/src/denied.rs",
+      "status": "error",
+      "callId": "call-6"
+    },
+    {
+      "seq": 7,
+      "timestamp": "2026-01-01T00:02:00.000Z",
+      "kind": "turnEnd",
+      "durationMs": 119000
+    },
+    {
+      "seq": 8,
+      "timestamp": "2026-01-01T00:02:00.000Z",
+      "kind": "wait",
+      "reason": "input",
+      "durationMs": 60000,
+      "endedAt": "2026-01-01T00:03:00.000Z"
+    },
+    {
+      "seq": 9,
+      "timestamp": "2026-01-01T00:03:00.000Z",
+      "kind": "prompt"
+    },
+    {
+      "seq": 10,
+      "timestamp": "2026-01-01T00:03:20.000Z",
+      "kind": "wait",
+      "reason": "question",
+      "durationMs": 30000,
+      "endedAt": "2026-01-01T00:03:50.000Z",
+      "callId": "call-7"
+    },
+    {
+      "seq": 11,
+      "timestamp": "2026-01-01T00:04:00.000Z",
+      "kind": "command",
+      "tool": "Bash",
+      "command": "npm run check",
+      "durationMs": 12000,
+      "status": "error",
+      "callId": "call-8"
+    },
+    {
+      "seq": 12,
+      "timestamp": "2026-01-01T00:05:00.000Z",
+      "kind": "turnEnd",
+      "durationMs": 120000,
+      "cost": {
+        "cost": 0.0125,
+        "costAvailable": true,
+        "model": "claude-sonnet-4-5",
+        "inputTokens": 1200,
+        "cachedInputTokens": 800,
+        "outputTokens": 300,
+        "reasoningOutputTokens": 0,
+        "totalTokens": 1500
+      }
+    }
+  ]
+}
