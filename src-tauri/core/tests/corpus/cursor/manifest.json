@@ -1,0 +1,31 @@
+{
+  "provider": "cursor",
+  "sanitizedOn": "2026-12-04",
+  "origin": "One real session recorded on macOS, then sanitized. See ../README.md for the rules.",
+  "harnessVersion": null,
+  "harnessVersionSource": "not recorded in the record. Recorded in 2026-09.",
+  "samples": [
+    {
+      "name": "idle-after-edits-and-commands",
+      "file": "home/.cursor/projects/Users-dev-project/agent-transcripts/00000000-0000-4000-8000-000000030001/00000000-0000-4000-8000-000000030001.jsonl",
+      "layout": "~/.cursor/projects/<encoded-cwd>/agent-transcripts/<id>/<id>.jsonl",
+      "sessionId": "00000000-0000-4000-8000-000000030001",
+      "cwd": "/Users/dev/project",
+      "scenario": "idle",
+      "expectedStatus": "WaitingForInput",
+      "expectedStatusBasis": "docs/accuracy-matrix.md: Cursor x idle is listed as WaitingForInput. The record ends with a finished turn and every timestamp is old. The row is only listed when the test injects a live process for the session.",
+      "lines": 14,
+      "conversationMessages": 25,
+      "toolCalls": {
+        "Read": 4,
+        "Shell": 11,
+        "StrReplace": 1,
+        "Write": 1
+      },
+      "notes": [
+        "The last line is turn_ended with status success.",
+        "The transcript has no timestamps and no ids; the id is the file name."
+      ]
+    }
+  ]
+}

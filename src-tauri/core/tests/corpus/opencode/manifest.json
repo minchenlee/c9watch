@@ -1,0 +1,26 @@
+{
+  "provider": "opencode",
+  "sanitizedOn": "2026-12-04",
+  "origin": "One real session recorded on macOS, then sanitized. See ../README.md for the rules.",
+  "harnessVersion": "2.0.15",
+  "harnessVersionSource": "the `version` column of the session_v2 row",
+  "samples": [
+    {
+      "name": "idle-session-rows",
+      "file": "opencode.sql",
+      "layout": "~/.local/share/opencode/opencode.db (SQLite). The sample is SQL text: the DDL of project, session_v2 and session_message, then one project row, one session row and its 16 message rows.",
+      "scenario": "idle",
+      "expectedStatus": null,
+      "expectedStatusBasis": "none yet. c9watch reads OpenCode over HTTP today, so this sample cannot be replayed until a database reader exists. The last message row has type idle with outcome succeeded.",
+      "rows": {
+        "project": 1,
+        "session_v2": 1,
+        "session_message": 16
+      },
+      "notes": [
+        "Load it with `sqlite3 <file.db> \".read opencode.sql\"`.",
+        "Tables that hold accounts, credentials, instructions and key-value state are not included."
+      ]
+    }
+  ]
+}

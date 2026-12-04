@@ -1,0 +1,32 @@
+{
+  "provider": "claude-code",
+  "sanitizedOn": "2026-12-04",
+  "origin": "One real session recorded on macOS, then sanitized. See ../README.md for the rules.",
+  "harnessVersion": "2.1.329",
+  "harnessVersionSource": "the `version` field of the record",
+  "samples": [
+    {
+      "name": "idle-after-edits-and-commands",
+      "file": "home/.claude/projects/-Users-dev-project/00000000-0000-4000-8000-000000000001.jsonl",
+      "layout": "~/.claude/projects/<encoded-cwd>/<session-id>.jsonl",
+      "sessionId": "00000000-0000-4000-8000-000000000001",
+      "cwd": "/Users/dev/project",
+      "scenario": "idle",
+      "expectedStatus": "WaitingForInput",
+      "expectedStatusBasis": "docs/accuracy-matrix.md: Claude Code x idle is listed as WaitingForInput. The record ends with a finished turn and every timestamp is old. The row is only listed when the test injects a live process for the session.",
+      "lines": 188,
+      "conversationMessages": 47,
+      "toolCalls": {
+        "Bash": 12,
+        "Skill": 1,
+        "Read": 1,
+        "Write": 1,
+        "Edit": 1
+      },
+      "notes": [
+        "The last assistant entry has stop_reason end_turn.",
+        "Entry types the core does not parse are kept as a line with only `type` and ids."
+      ]
+    }
+  ]
+}
