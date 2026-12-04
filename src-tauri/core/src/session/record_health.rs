@@ -30,18 +30,6 @@ pub(crate) const NO_TYPE: &str = "(none)";
 /// Bytes read from the end of a Claude Code transcript on each poll.
 pub(crate) const LIVE_TAIL_BYTES: u64 = 256 * 1024;
 
-/// Stop reasons of the Messages API that Claude Code writes. Each one means
-/// the turn stopped or a tool call follows; any other value is (b).
-const CLAUDE_STOP_REASONS: &[&str] = &[
-    "end_turn",
-    "tool_use",
-    "max_tokens",
-    "stop_sequence",
-    "pause_turn",
-    "refusal",
-    "model_context_window_exceeded",
-];
-
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RecordHealth {
     /// Complete records read (lines, valid JSON or not).
@@ -69,14 +57,14 @@ impl RecordHealth {
     }
 
     /// A complete line that is not JSON. Whatever it held, the status after
-    /// it cannot be trusted until a record c9watch understands follows.
-    /// Codex is the exception: no record clears its uncertainty (its status
-    /// reads three event types only), so one bad line would mark the session
-    /// for good; the line is counted, and the status left as it is.
+    /// it cannot be trusted until a record c9watch understands follows,
+    /// unless the provider's adapter says no record clears its uncertainty
+    /// (Codex: `ProviderAdapter::unreadable_record_is_uncertain`); then the
+    /// line is counted, and the status left as it is.
     pub(crate) fn observe_unreadable(&mut self, provider: SessionProvider) {
         self.records += 1;
         self.unreadable_records += 1;
-        if !matches!(provider, SessionProvider::Codex | SessionProvider::Opencode) {
+        if crate::session::adapters::adapter(provider).unreadable_record_is_uncertain() {
             self.uncertain = Some("a record c9watch cannot read".to_string());
         }
     }
@@ -88,69 +76,7 @@ impl RecordHealth {
         if !crate::harness::is_known_record_type(provider, &name) {
             self.count_unknown(&name);
         }
-        match provider {
-            SessionProvider::ClaudeCode => self.claude_status_record(value),
-            SessionProvider::Cursor => {
-                if let Some(role) = value.get("role") {
-                    self.uncertain = match role.as_str() {
-                        Some("user" | "assistant") => None,
-                        _ => Some(format!(
-                            "a Cursor message with the role {}",
-                            describe(role.as_str())
-                        )),
-                    };
-                } else if value.get("type").and_then(Value::as_str) == Some("turn_ended") {
-                    self.uncertain = None;
-                }
-            }
-            SessionProvider::Pi => {
-                if value.get("type").and_then(Value::as_str) == Some("message") {
-                    let role = value.pointer("/message/role").and_then(Value::as_str);
-                    match role {
-                        Some("user" | "assistant" | "toolResult" | "system") => {
-                            self.uncertain = None
-                        }
-                        // Pi 1.3.0 writes a `!command` result (`bashExecution`,
-                        // often the last record of a turn) and extension
-                        // messages (`custom`): known, and neither sets nor
-                        // clears uncertainty, as they say nothing about the
-                        // turn.
-                        Some("bashExecution" | "custom") => {}
-                        other => {
-                            self.uncertain =
-                                Some(format!("a Pi message with the role {}", describe(other)))
-                        }
-                    }
-                }
-            }
-            // Codex's lifecycle reads task_started / task_complete /
-            // turn_aborted only; other records never change it, so an
-            // unknown one is (a), not (b). OpenCode has no record files.
-            SessionProvider::Codex | SessionProvider::Opencode => {}
-        }
-    }
-
-    fn claude_status_record(&mut self, value: &Value) {
-        let kind = value.get("type").and_then(Value::as_str);
-        if !matches!(kind, Some("user" | "assistant")) {
-            return;
-        }
-        let kind = kind.unwrap_or_default();
-        if serde_json::from_value::<super::SessionEntry>(value.clone()).is_err() {
-            self.uncertain = Some(format!("a Claude Code {kind} record c9watch cannot read"));
-            return;
-        }
-        if kind == "assistant" {
-            match value.pointer("/message/stop_reason") {
-                None | Some(Value::Null) => {}
-                Some(Value::String(reason)) if CLAUDE_STOP_REASONS.contains(&reason.as_str()) => {}
-                Some(other) => {
-                    self.uncertain = Some(format!("the stop reason {}", describe(other.as_str())));
-                    return;
-                }
-            }
-        }
-        self.uncertain = None;
+        crate::session::adapters::adapter(provider).observe_status_record(self, value);
     }
 
     fn count_unknown(&mut self, name: &str) {
@@ -182,7 +108,7 @@ impl RecordHealth {
 
 /// A value from a record, quoted when it is a short plain name, for a
 /// reason the user reads. Anything else is not repeated.
-fn describe(value: Option<&str>) -> String {
+pub(crate) fn describe(value: Option<&str>) -> String {
     match value {
         Some(v) if is_plain_name(v) => format!("\"{v}\""),
         Some(_) => "c9watch does not know".to_string(),
@@ -198,27 +124,13 @@ fn is_plain_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':'))
 }
 
-/// The record's type as the registry names it: `type` (Claude Code, Codex,
-/// Pi), `message:<role>` for a Pi message, and the role (or `type` when
-/// there is none) for Cursor. Names that are not short plain names are
-/// counted as [`OTHER_TYPE`], so no record content is repeated.
+/// The record's type as the registry names it: `type` by default, or what
+/// the provider's adapter names it (`ProviderAdapter::record_type_name`:
+/// `message:<role>` for a Pi message, the role for Cursor). Names that are
+/// not short plain names are counted as [`OTHER_TYPE`], so no record
+/// content is repeated.
 pub(crate) fn record_type(provider: SessionProvider, value: &Value) -> String {
-    let raw_type = value.get("type").and_then(Value::as_str);
-    let name = match provider {
-        SessionProvider::Cursor => value
-            .get("role")
-            .and_then(Value::as_str)
-            .or(raw_type)
-            .map(str::to_string),
-        SessionProvider::Pi if raw_type == Some("message") => Some(format!(
-            "message:{}",
-            value
-                .pointer("/message/role")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-        )),
-        _ => raw_type.map(str::to_string),
-    };
+    let name = crate::session::adapters::adapter(provider).record_type_name(value);
     match name {
         None => NO_TYPE.to_string(),
         Some(name) if is_plain_name(&name) => name,

@@ -10,8 +10,10 @@ use crate::session::enrichment::{
 };
 use crate::session::owners::ProviderSourceOwners;
 use crate::session::pi::PiLifecycle;
+use crate::session::record_health::{describe, RecordHealth};
 use crate::session::source::SessionProvider;
 use crate::session::source::{health_from_last_timestamp, DetectedSession, SessionIdentity};
+use serde_json::Value;
 use std::path::Path;
 
 pub(crate) struct PiAdapter;
@@ -40,6 +42,40 @@ impl ProviderAdapter for PiAdapter {
 
     fn detect_polled(&self, owners: &ProviderSourceOwners) -> Option<Detection> {
         owners.detect_pi().map(Detection::from)
+    }
+
+    /// `message:<role>` for a message, else `type`.
+    fn record_type_name(&self, value: &Value) -> Option<String> {
+        let raw_type = value.get("type").and_then(Value::as_str);
+        if raw_type == Some("message") {
+            return Some(format!(
+                "message:{}",
+                value
+                    .pointer("/message/role")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+            ));
+        }
+        raw_type.map(str::to_string)
+    }
+
+    fn observe_status_record(&self, health: &mut RecordHealth, value: &Value) {
+        if value.get("type").and_then(Value::as_str) == Some("message") {
+            let role = value.pointer("/message/role").and_then(Value::as_str);
+            match role {
+                Some("user" | "assistant" | "toolResult" | "system") => health.uncertain = None,
+                // Pi 1.3.0 writes a `!command` result (`bashExecution`,
+                // often the last record of a turn) and extension
+                // messages (`custom`): known, and neither sets nor
+                // clears uncertainty, as they say nothing about the
+                // turn.
+                Some("bashExecution" | "custom") => {}
+                other => {
+                    health.uncertain =
+                        Some(format!("a Pi message with the role {}", describe(other)))
+                }
+            }
+        }
     }
 
     fn enrich(

@@ -10,8 +10,10 @@ use crate::session::enrichment::{
     transcript_status, truncate_string, with_certainty, EnrichContext, Session,
 };
 use crate::session::owners::ProviderSourceOwners;
+use crate::session::record_health::{describe, RecordHealth};
 use crate::session::source::SessionProvider;
 use crate::session::source::{health_from_last_timestamp, DetectedSession, SessionIdentity};
+use serde_json::Value;
 use std::path::Path;
 
 pub(crate) struct CursorAdapter;
@@ -39,6 +41,29 @@ impl ProviderAdapter for CursorAdapter {
 
     fn detect_polled(&self, owners: &ProviderSourceOwners) -> Option<Detection> {
         owners.detect_cursor().map(Detection::from)
+    }
+
+    /// The role, or `type` when there is none.
+    fn record_type_name(&self, value: &Value) -> Option<String> {
+        value
+            .get("role")
+            .and_then(Value::as_str)
+            .or(value.get("type").and_then(Value::as_str))
+            .map(str::to_string)
+    }
+
+    fn observe_status_record(&self, health: &mut RecordHealth, value: &Value) {
+        if let Some(role) = value.get("role") {
+            health.uncertain = match role.as_str() {
+                Some("user" | "assistant") => None,
+                _ => Some(format!(
+                    "a Cursor message with the role {}",
+                    describe(role.as_str())
+                )),
+            };
+        } else if value.get("type").and_then(Value::as_str) == Some("turn_ended") {
+            health.uncertain = None;
+        }
     }
 
     fn enrich(

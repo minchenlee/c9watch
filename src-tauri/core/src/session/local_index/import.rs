@@ -548,15 +548,12 @@ fn sweep_sources(
     Ok(())
 }
 
-/// The folder under `home` that holds a provider's sources.
+/// The folder under `home` that holds a provider's sources: its
+/// `dataRoot` in the harness registry, for a provider with record files.
 fn provider_root(home: &Path, provider: SessionProvider) -> Option<PathBuf> {
-    match provider {
-        SessionProvider::ClaudeCode => Some(home.join(".claude").join("projects")),
-        SessionProvider::Codex => Some(crate::session::codex_archive::default_sessions_root(home)),
-        SessionProvider::Cursor => Some(home.join(".cursor").join("projects")),
-        SessionProvider::Pi => Some(crate::session::pi::pi_sessions_root(home)),
-        SessionProvider::Opencode => None,
-    }
+    let entry = crate::harness::entry(provider);
+    entry.record_files.as_ref()?;
+    Some(crate::harness::data_root(entry, home, None))
 }
 
 /// False when the provider root exists but cannot be listed: its sources

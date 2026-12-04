@@ -41,6 +41,11 @@ impl ProviderAdapter for OpencodeAdapter {
         crate::session::opencode::cached_error()
     }
 
+    /// OpenCode has no record files.
+    fn unreadable_record_is_uncertain(&self) -> bool {
+        false
+    }
+
     fn enrich(
         &self,
         detected: DetectedSession,

@@ -50,6 +50,13 @@ impl ProviderAdapter for CodexAdapter {
         owners.detect_codex().map(Detection::from)
     }
 
+    /// Codex's lifecycle reads task_started / task_complete / turn_aborted
+    /// only; other records never change it, so an unknown one is (a), not
+    /// (b), and no record clears an uncertainty a bad line would set.
+    fn unreadable_record_is_uncertain(&self) -> bool {
+        false
+    }
+
     fn enrich(
         &self,
         detected: DetectedSession,

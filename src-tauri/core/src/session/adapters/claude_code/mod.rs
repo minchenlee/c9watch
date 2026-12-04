@@ -8,15 +8,29 @@ use crate::session::conversation::{Conversation, ConversationMessage};
 use crate::session::enrichment::{EnrichContext, Session};
 use crate::session::owners::ProviderSourceOwners;
 use crate::session::parser::parse_all_entries_with_progress;
+use crate::session::record_health::{describe, RecordHealth};
 use crate::session::source::{DetectedSession, SessionIdentity, SessionProvider};
 use crate::session::{extract_messages, find_claude_session_file_under, MessageType};
 use enrich::enrich_claude_transcript;
+use serde_json::Value;
 use std::path::Path;
 
 pub(crate) mod activity;
 pub(crate) mod enrich;
 
 pub(crate) struct ClaudeCodeAdapter;
+
+/// Stop reasons of the Messages API that Claude Code writes. Each one means
+/// the turn stopped or a tool call follows; any other value is (b).
+const CLAUDE_STOP_REASONS: &[&str] = &[
+    "end_turn",
+    "tool_use",
+    "max_tokens",
+    "stop_sequence",
+    "pause_turn",
+    "refusal",
+    "model_context_window_exceeded",
+];
 
 impl ProviderAdapter for ClaudeCodeAdapter {
     fn provider(&self) -> SessionProvider {
@@ -49,6 +63,30 @@ impl ProviderAdapter for ClaudeCodeAdapter {
             .detect()
             .map(Detection::from)
             .map_err(|error| error.to_string())
+    }
+
+    fn observe_status_record(&self, health: &mut RecordHealth, value: &Value) {
+        let kind = value.get("type").and_then(Value::as_str);
+        if !matches!(kind, Some("user" | "assistant")) {
+            return;
+        }
+        let kind = kind.unwrap_or_default();
+        if serde_json::from_value::<crate::session::SessionEntry>(value.clone()).is_err() {
+            health.uncertain = Some(format!("a Claude Code {kind} record c9watch cannot read"));
+            return;
+        }
+        if kind == "assistant" {
+            match value.pointer("/message/stop_reason") {
+                None | Some(Value::Null) => {}
+                Some(Value::String(reason)) if CLAUDE_STOP_REASONS.contains(&reason.as_str()) => {}
+                Some(other) => {
+                    health.uncertain =
+                        Some(format!("the stop reason {}", describe(other.as_str())));
+                    return;
+                }
+            }
+        }
+        health.uncertain = None;
     }
 
     fn enrich(

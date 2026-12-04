@@ -25,6 +25,7 @@ use crate::session::activity::RawActivity;
 use crate::session::conversation::Conversation;
 use crate::session::enrichment::{DetectResult, EnrichContext, Session};
 use crate::session::owners::ProviderSourceOwners;
+use crate::session::record_health::RecordHealth;
 use crate::session::source::{
     DetectedSession, DetectionDiagnostics, SessionIdentity, SessionProvider,
 };
@@ -189,6 +190,31 @@ pub trait ProviderAdapter: Sync {
     /// source, for a provider that always answers. The default is none.
     fn polled_error(&self) -> Option<String> {
         None
+    }
+
+    /// The type name of one record, as `knownRecordTypes` in the harness
+    /// registry lists it (roadmap M2). The default is the record's `type`.
+    fn record_type_name(&self, value: &serde_json::Value) -> Option<String> {
+        value
+            .get("type")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string)
+    }
+
+    /// Update `health.uncertain` from one record (roadmap M2 case (b)): set
+    /// it when the record the status reads is not understood, clear it when
+    /// a later one is. The default reads nothing: an unknown record is then
+    /// case (a) only.
+    fn observe_status_record(&self, health: &mut RecordHealth, value: &serde_json::Value) {
+        let _ = (health, value);
+    }
+
+    /// Whether a line that is not JSON makes the status uncertain until a
+    /// record that is understood follows. Off for a provider where no
+    /// record clears it (Codex), so one bad line would mark the session for
+    /// good. The default is on.
+    fn unreadable_record_is_uncertain(&self) -> bool {
+        true
     }
 
     /// The card of one detected session: status, prompt, counts, previews,
