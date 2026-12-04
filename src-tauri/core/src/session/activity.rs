@@ -6,7 +6,7 @@
 //!
 //! This module is the shared half. It owns the output types, the ordering,
 //! the derived values and the privacy rules. Reading a provider's records is
-//! done by one extractor per provider (`claude_activity`, `codex_activity`),
+//! done by one extractor per provider (`adapters::claude_code::activity`, `adapters::codex::activity`),
 //! and [`session_activity_in`] holds the only `match` on the provider.
 //!
 //! # Contract for extractor authors
