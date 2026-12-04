@@ -101,8 +101,13 @@ Only an import writes the index. There are two ways to run one:
 
 - **The desktop app** runs an import in the background: the first 90
   seconds after launch, then every 3 hours (every 10 minutes while
-  activity summaries are still left to read). Each pass reads the session
-  metadata and cost, then activity summaries for at most 20 seconds.
+  activity summaries are still left to read, or after a pass was skipped
+  because the index was busy). Each pass reads the session metadata and
+  cost, then activity summaries for at most 20 seconds. A pass never runs
+  while a clear or a retention change runs. If the file at the index path
+  cannot be written (it is not a c9watch index, cannot be read, or was
+  written by a newer c9watch), the app logs that once per run, tries again
+  only every 3 hours, and leaves the file as it is.
 - **`c9watch index update`** runs the same import once, with no time limit,
   and prints what it changed.
 
@@ -216,15 +221,26 @@ Forever. Forever never removes anything. The CLI has no retention command.
 
 Every import prunes: it deletes the sessions (and their cost rows) whose
 last activity is older than the retention. Changing the retention in
-Settings prunes at once. Pruning goes by age only: a session whose
+Settings prunes at once, so when the new setting would remove sessions
+now, Settings first asks "Remove {n} sessions older than {period}?", adds
+"{m} of them have no transcript and cannot be restored." when some of them
+are gone, and changes nothing until you choose Remove. A change that
+removes nothing (a longer retention, or no session that old) is saved
+without asking. Pruning goes by age only: a session whose
 transcript still exists is removed from the index all the same (it is
 still shown from the transcript), and an import does not add sessions that
 are already older than the retention.
 
 ## Clearing
 
-- In the app: Settings › Integration › History index › Clear index, then
-  confirm.
+- In the app: Settings › Integration › History index › Clear index. It
+  asks "Remove all {n} sessions from the index?", with "{m} of them have no
+  transcript and cannot be restored." when some are gone, and clears only
+  after you choose Clear. The button is off while the index holds no
+  session. If the file cannot be read as an index, Settings says "The
+  index file could not be read. c9watch left it untouched." with its path,
+  and offers no clear: c9watch never deletes or replaces a file it cannot
+  identify.
 - From the CLI: `c9watch index clear --yes`. Without `--yes` it refuses and
   changes nothing.
 
