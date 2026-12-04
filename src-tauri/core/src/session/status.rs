@@ -203,6 +203,21 @@ pub fn turn_ended_with_api_error(entries: &[SessionEntry]) -> bool {
         })
 }
 
+/// The time of the last user or assistant entry, in ms since the epoch:
+/// the last real message, whatever lines without a message (a rename's
+/// `custom-title`, `permission-mode`, `last-prompt`, ...) were written
+/// after it. `None` when there is none or its time does not parse.
+pub fn last_message_time_ms(entries: &[SessionEntry]) -> Option<i64> {
+    entries.iter().rev().find_map(|entry| match entry {
+        SessionEntry::User { base, .. } | SessionEntry::Assistant { base, .. } => Some(
+            DateTime::parse_from_rfc3339(&base.timestamp)
+                .ok()
+                .map(|t| t.timestamp_millis()),
+        ),
+        _ => None,
+    })?
+}
+
 /// The text of the API error message Claude Code writes for a request that
 /// was cancelled rather than failed.
 pub const ABORTED_REQUEST_TEXT: &str = "API Error: Request was aborted.";

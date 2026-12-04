@@ -272,11 +272,13 @@ pub struct AlertInput {
 }
 
 impl AlertInput {
-    /// The rule inputs of `session`. The record time is the later of
-    /// `modified` and `transcript_modified_ms`: for Claude Code, `modified`
-    /// can come from a `sessions-index.json` entry that current Claude Code
-    /// no longer updates, so it can stay frozen while the transcript grows.
-    /// What `list` prints (`modified`) is not changed.
+    /// The rule inputs of `session`. The record time is the time of the
+    /// last message when the reader knows it (`last_message_ms`, Claude
+    /// Code), else `modified`. For Claude Code, `modified` can come from a
+    /// `sessions-index.json` entry that current Claude Code no longer
+    /// updates, and the file time also moves when a line that is not a
+    /// message is appended (c9watch's rename, `permission-mode`, ...); the
+    /// last message is the real event. What `list` prints is not changed.
     pub fn from_session(session: &Session) -> Self {
         let modified_ms = chrono::DateTime::parse_from_rfc3339(&session.modified)
             .ok()
@@ -287,7 +289,7 @@ impl AlertInput {
             provider: session.provider,
             status: session.status.clone(),
             source_health: session.source_health,
-            last_record_ms: modified_ms.max(session.transcript_modified_ms),
+            last_record_ms: session.last_message_ms.or(modified_ms),
             turn_ended_with_error: session.turn_ended_with_error,
         }
     }
@@ -358,14 +360,25 @@ impl Alert {
     }
 }
 
-/// What a watcher knows of one rule for one session: the last episode that
-/// fired, or that was already true when the watcher started looking
-/// (`None` if none yet). An episode is named by the record time its
-/// condition counts from, or [`COST_EPISODE`] for `cost`. A condition going
-/// false keeps it, so the same episode never fires twice: not when the
-/// status flips and comes back on the same record, and not when the clock
-/// steps back and forward.
-type Mark = Option<i64>;
+/// The name of an episode: the time of the last message record its
+/// condition counts from (the last user or assistant record for Claude
+/// Code, see [`AlertInput::from_session`]), or [`COST_EPISODE`] for `cost`.
+/// `None`: an `error` ending with no record time, which has no name.
+type Episode = Option<i64>;
+
+/// What a watcher knows of one rule for one session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mark {
+    /// Known, and nothing fired or was recorded since.
+    Clear,
+    /// The last episode that fired, or that was already true when the
+    /// watcher started looking. A condition going false keeps it, so the
+    /// same episode never fires twice: not when the status flips and comes
+    /// back on the same record, and not when the clock steps back and
+    /// forward. An episode with no name (`None`) is cleared by a false
+    /// check instead, so the next error ending can fire.
+    Settled(Episode),
+}
 
 /// The one episode of `cost`: a session alerts once for a threshold. A
 /// threshold change resets the marks, so the new threshold can alert again.
@@ -377,6 +390,13 @@ pub struct AlertState {
     settings: Option<AlertRules>,
     marks: HashMap<(String, AlertRule), Mark>,
     last_seen_ms: HashMap<String, i64>,
+    /// The last status seen of each session.
+    last_status: HashMap<String, SessionStatus>,
+    /// When this watcher saw a session turn `Working` (from another
+    /// status). `stalled` counts from the later of this and the last
+    /// record: a session that shows `Working` for a moment because a line
+    /// that is not a message was written (a rename) has not stalled.
+    working_since: HashMap<String, i64>,
 }
 
 /// The outcome of one rule for one session in one poll.
@@ -386,7 +406,7 @@ enum Check {
     Unknown,
     False,
     True {
-        episode: i64,
+        episode: Episode,
         alert: Alert,
     },
 }
@@ -428,22 +448,33 @@ impl AlertState {
         let mut alerts = Vec::new();
         for session in sessions {
             self.last_seen_ms.insert(session.key.clone(), now_ms);
+            let was = self
+                .last_status
+                .insert(session.key.clone(), session.status.clone());
+            if session.status != SessionStatus::Working {
+                self.working_since.remove(&session.key);
+            } else if was.is_some_and(|was| was != SessionStatus::Working) {
+                self.working_since.insert(session.key.clone(), now_ms);
+            }
+            let working_since = self.working_since.get(&session.key).copied();
             for rule in AlertRule::ALL {
                 if !rules.enabled(rule) {
                     continue;
                 }
                 let mark_key = (session.key.clone(), rule);
-                match check(rule, rules, session, costs, now_ms) {
+                match check(rule, rules, session, working_since, costs, now_ms) {
                     Check::Unknown => {}
                     Check::False => {
-                        // Known now; keep the episode that last fired.
-                        self.marks.entry(mark_key).or_insert(None);
+                        let mark = self.marks.entry(mark_key).or_insert(Mark::Clear);
+                        if *mark == Mark::Settled(None) {
+                            *mark = Mark::Clear;
+                        }
                     }
                     Check::True { episode, alert } => {
-                        match self.marks.insert(mark_key, Some(episode)) {
+                        match self.marks.insert(mark_key, Mark::Settled(episode)) {
                             // Seen for the first time: record, do not send.
                             None => {}
-                            Some(last) if last == Some(episode) => {}
+                            Some(Mark::Settled(last)) if last == episode => {}
                             Some(_) => alerts.push(alert),
                         }
                     }
@@ -455,6 +486,8 @@ impl AlertState {
         self.last_seen_ms.retain(|_, seen| *seen >= forget_before);
         let seen = &self.last_seen_ms;
         self.marks.retain(|(key, _), _| seen.contains_key(key));
+        self.last_status.retain(|key, _| seen.contains_key(key));
+        self.working_since.retain(|key, _| seen.contains_key(key));
         alerts
     }
 }
@@ -467,6 +500,7 @@ fn check(
     rule: AlertRule,
     rules: &AlertRules,
     s: &AlertInput,
+    working_since: Option<i64>,
     costs: Option<&HashMap<String, f64>>,
     now_ms: i64,
 ) -> Check {
@@ -495,24 +529,32 @@ fn check(
         cost_usd,
         threshold_usd,
     };
-    let after = |minutes: u32| -> Check {
-        match s.last_record_ms {
-            None => Check::Unknown,
-            Some(since) if now_ms.saturating_sub(since) >= minutes_ms(minutes) => Check::True {
-                episode: since,
-                alert: alert(Some(since), Some(minutes), None, None),
-            },
-            Some(_) => Check::False,
+    // True once `minutes` have passed since `from`. The episode and the
+    // alert's `since` are the last record, the real event.
+    let after = |minutes: u32, from: Option<i64>| -> Check {
+        match (s.last_record_ms, from) {
+            (Some(since), Some(from)) if now_ms.saturating_sub(from) >= minutes_ms(minutes) => {
+                Check::True {
+                    episode: Some(since),
+                    alert: alert(Some(since), Some(minutes), None, None),
+                }
+            }
+            (Some(_), Some(_)) => Check::False,
+            _ => Check::Unknown,
         }
     };
     match rule {
         AlertRule::Stalled => match s.status {
-            SessionStatus::Working => after(rules.stalled_minutes),
+            SessionStatus::Working => after(
+                rules.stalled_minutes,
+                s.last_record_ms
+                    .map(|since| since.max(working_since.unwrap_or(i64::MIN))),
+            ),
             _ => Check::False,
         },
         AlertRule::Waiting => match s.status {
             SessionStatus::NeedsAttention | SessionStatus::WaitingForInput => {
-                after(rules.waiting_minutes)
+                after(rules.waiting_minutes, s.last_record_ms)
             }
             _ => Check::False,
         },
@@ -525,7 +567,7 @@ fn check(
                 // it): unknown, not under the threshold.
                 None => Check::Unknown,
                 Some(cost) if *cost > rules.cost_usd => Check::True {
-                    episode: COST_EPISODE,
+                    episode: Some(COST_EPISODE),
                     alert: alert(None, None, Some(*cost), Some(rules.cost_usd)),
                 },
                 Some(_) => Check::False,
@@ -533,9 +575,10 @@ fn check(
         }
         AlertRule::Error => {
             if s.status == SessionStatus::WaitingForInput && s.turn_ended_with_error {
-                let since = s.last_record_ms.unwrap_or(0);
+                // Named by the time of the error message; with no time the
+                // ending has no name, and a false check clears it.
                 Check::True {
-                    episode: since,
+                    episode: s.last_record_ms,
                     alert: alert(s.last_record_ms, None, None, None),
                 }
             } else {
@@ -597,6 +640,10 @@ pub const COST_REFRESH: Duration = Duration::from_secs(60);
 struct CostSnapshot {
     costs: Option<HashMap<String, f64>>,
     stale: bool,
+    /// Bumped each time reading is turned off. A read that started under an
+    /// older generation is dropped when it finishes, so costs read before
+    /// the rule was turned off never come back after it is turned on.
+    generation: u64,
 }
 
 /// Reads [`session_costs`] on a thread of its own, every [`COST_REFRESH`]
@@ -633,11 +680,16 @@ impl CostReader {
             .spawn(move || {
                 let mut last: Option<Instant> = None;
                 loop {
-                    if !worker.wanted.load(Ordering::Relaxed) {
+                    if !worker.wanted.load(Ordering::SeqCst) {
                         last = None;
                     } else if last.is_none_or(|t| t.elapsed() >= refresh) {
                         last = Some(Instant::now());
-                        worker.store(read_catching(&read));
+                        let generation = worker.generation();
+                        if !worker.store(generation, read_catching(&read)) {
+                            // Dropped (turned off meanwhile): read again at
+                            // the next tick if it is wanted again.
+                            last = None;
+                        }
                     }
                     std::thread::sleep(Duration::from_secs(1));
                 }
@@ -645,21 +697,36 @@ impl CostReader {
         reader
     }
 
-    fn store(&self, read: Result<HashMap<String, f64>, String>) {
+    fn generation(&self) -> u64 {
+        self.latest
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .generation
+    }
+
+    /// Keep the result of a read that started under `generation`, unless
+    /// reading was turned off since. Returns whether it was kept.
+    fn store(&self, generation: u64, read: Result<HashMap<String, f64>, String>) -> bool {
         let mut latest = self
             .latest
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if latest.generation != generation || !self.wanted.load(Ordering::SeqCst) {
+            return false;
+        }
         match read {
             Ok(costs) => {
                 latest.costs = Some(costs);
                 latest.stale = false;
             }
             Err(e) => {
-                crate::debug_log::log_warn(&format!("Alert rules: could not read costs: {e}"));
+                crate::debug_log::log_warn(&format!(
+                    "Alert rules: could not read costs, so the cost rule is not being checked until a read succeeds: {e}"
+                ));
                 latest.stale = true;
             }
         }
+        true
     }
 
     /// A reader of the user's home, with the Claude Code cost cache the Cost
@@ -673,12 +740,16 @@ impl CostReader {
 
     /// Turn reading on or off. Turned off, the last costs are dropped.
     pub fn set_wanted(&self, wanted: bool) {
-        self.wanted.store(wanted, Ordering::Relaxed);
+        self.wanted.store(wanted, Ordering::SeqCst);
         if !wanted {
-            *self
+            let mut latest = self
                 .latest
                 .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()) = CostSnapshot::default();
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *latest = CostSnapshot {
+                generation: latest.generation.wrapping_add(1),
+                ..CostSnapshot::default()
+            };
         }
     }
 
@@ -1070,44 +1141,91 @@ mod tests {
     }
 
     #[test]
-    fn the_record_time_is_the_later_of_modified_and_the_transcript_time() {
+    fn the_record_time_is_the_last_message_when_known() {
         let mut s = Session::fixture("a", SessionStatus::Working);
         s.modified = "2026-01-01T00:00:00+00:00".into();
         assert_eq!(AlertInput::from_session(&s).last_record_ms, Some(T0));
         // An index entry frozen behind a transcript that kept growing.
-        s.transcript_modified_ms = Some(T0 + 20 * MIN);
+        s.last_message_ms = Some(T0 + 20 * MIN);
         assert_eq!(
             AlertInput::from_session(&s).last_record_ms,
             Some(T0 + 20 * MIN)
         );
-        s.transcript_modified_ms = Some(T0 - MIN);
-        assert_eq!(AlertInput::from_session(&s).last_record_ms, Some(T0));
-        s.modified = String::new();
-        assert_eq!(AlertInput::from_session(&s).last_record_ms, Some(T0 - MIN));
+        // A file time moved by a line that is not a message.
+        s.modified = "2026-01-01T01:00:00+00:00".into();
+        assert_eq!(
+            AlertInput::from_session(&s).last_record_ms,
+            Some(T0 + 20 * MIN)
+        );
+        s.last_message_ms = None;
+        assert_eq!(
+            AlertInput::from_session(&s).last_record_ms,
+            Some(T0 + 60 * MIN)
+        );
         // `list` prints `modified` only.
         let json = serde_json::to_value(&s).unwrap();
-        assert!(!json.to_string().contains("transcriptModified"));
+        assert!(!json.to_string().contains("lastMessage"));
     }
 
     #[test]
     fn a_failed_or_panicking_cost_read_marks_the_costs_stale() {
-        let reader = CostReader::spawn_with(COST_REFRESH, || Ok(HashMap::new()));
-        // Never wanted, so the thread reads nothing; drive it by hand.
-        reader.store(read_catching(&|| {
-            Ok(HashMap::from([("pi:a".to_string(), 1.0)]))
-        }));
+        // A reader with no thread, driven by hand.
+        let reader = CostReader {
+            latest: Arc::new(Mutex::new(CostSnapshot::default())),
+            wanted: Arc::new(AtomicBool::new(true)),
+        };
+        reader.store(
+            0,
+            read_catching(&|| Ok(HashMap::from([("pi:a".to_string(), 1.0)]))),
+        );
         assert_eq!(reader.latest().unwrap().get("pi:a"), Some(&1.0));
         let panicked =
             read_catching(&|| -> Result<HashMap<String, f64>, String> { panic!("bad record") });
         assert_eq!(panicked, Err("the read panicked: bad record".to_string()));
-        reader.store(panicked);
+        reader.store(0, panicked);
         assert_eq!(reader.latest(), None, "stale costs are not used");
-        reader.store(Err("io".into()));
+        assert!(crate::debug_log::get_logs()
+            .iter()
+            .any(|entry| entry.message.contains("the cost rule is not being checked")));
+        reader.store(0, Err("io".into()));
         assert_eq!(reader.latest(), None);
-        reader.store(Ok(HashMap::from([("pi:a".to_string(), 2.0)])));
+        reader.store(0, Ok(HashMap::from([("pi:a".to_string(), 2.0)])));
         assert_eq!(reader.latest().unwrap().get("pi:a"), Some(&2.0));
         reader.set_wanted(false);
         assert_eq!(reader.latest(), None);
+    }
+
+    /// A read still running when the rule is turned off is dropped when it
+    /// finishes, also after the rule is turned on again.
+    #[test]
+    fn a_read_that_finishes_after_the_rule_is_turned_off_is_dropped() {
+        let gate = Arc::new(std::sync::Barrier::new(2));
+        let g = gate.clone();
+        let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let r = reads.clone();
+        let reader = CostReader::spawn_with(Duration::from_secs(3600), move || {
+            if r.fetch_add(1, Ordering::SeqCst) == 0 {
+                g.wait(); // started
+                g.wait(); // may finish
+                Ok(HashMap::from([("pi:a".to_string(), 9.0)]))
+            } else {
+                Ok(HashMap::from([("pi:a".to_string(), 1.0)]))
+            }
+        });
+        reader.set_wanted(true);
+        gate.wait();
+        reader.set_wanted(false);
+        reader.set_wanted(true);
+        gate.wait();
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(reader.latest(), None, "the old read is dropped");
+        // The next read (a new generation) is kept.
+        let start = Instant::now();
+        while reader.latest().is_none() && start.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(reader.latest().unwrap().get("pi:a"), Some(&1.0));
+        reader.set_wanted(false);
     }
 
     #[test]
@@ -1129,6 +1247,89 @@ mod tests {
         assert!(calls.load(Ordering::SeqCst) >= 2);
         assert_eq!(reader.latest().unwrap().get("pi:a"), Some(&3.0));
         reader.set_wanted(false);
+    }
+
+    /// A line that is not a message (a rename's `custom-title`, Claude
+    /// Code's `permission-mode`, ...) moves the file time but not the last
+    /// message: the same error ending and the same wait do not alert again,
+    /// and the brief `Working` the file time causes is not a stall.
+    #[test]
+    fn a_line_that_is_not_a_message_does_not_start_a_new_episode() {
+        let all = AlertRules {
+            stalled: true,
+            waiting: true,
+            error: true,
+            ..AlertRules::default()
+        };
+        let mut state = AlertState::default();
+        let mut poll = |status, error, now| {
+            let mut s = input("a", SessionProvider::ClaudeCode, status);
+            s.turn_ended_with_error = error;
+            // The last message stays at T0 throughout.
+            state
+                .evaluate(&all, &[s], None, now)
+                .iter()
+                .map(|a| a.rule)
+                .collect::<Vec<_>>()
+        };
+        use SessionStatus::*;
+        assert!(poll(Working, false, T0 - MIN).is_empty());
+        assert_eq!(poll(WaitingForInput, true, T0 + 10_000), [AlertRule::Error]);
+        assert_eq!(
+            poll(WaitingForInput, true, T0 + 30 * MIN),
+            [AlertRule::Waiting]
+        );
+        // A rename at T0 + 40 min: `Working` for one poll from the file
+        // time, then waiting again with the same error.
+        assert!(poll(Working, true, T0 + 40 * MIN).is_empty(), "not a stall");
+        assert!(poll(WaitingForInput, true, T0 + 40 * MIN + 10_000).is_empty());
+        assert!(poll(WaitingForInput, true, T0 + 80 * MIN).is_empty());
+    }
+
+    #[test]
+    fn stalled_counts_from_when_the_session_turned_working() {
+        let rules = AlertRules {
+            stalled: true,
+            ..AlertRules::default()
+        };
+        let w = |status| input("a", SessionProvider::ClaudeCode, status);
+        let fired = fired_per_poll(
+            &rules,
+            &[
+                (w(SessionStatus::WaitingForInput), None, T0 + MIN),
+                // Working again with no new message (the file time moved).
+                (w(SessionStatus::Working), None, T0 + 60 * MIN),
+                (w(SessionStatus::Working), None, T0 + 74 * MIN),
+                (w(SessionStatus::Working), None, T0 + 75 * MIN), // 15 min working
+                (w(SessionStatus::Working), None, T0 + 76 * MIN),
+            ],
+        );
+        assert_eq!(fired, [0, 0, 0, 1, 0]);
+    }
+
+    #[test]
+    fn error_endings_without_a_record_time_each_alert() {
+        let rules = AlertRules {
+            error: true,
+            ..AlertRules::default()
+        };
+        let e = |status, error| {
+            let mut s = input("a", SessionProvider::Pi, status);
+            s.last_record_ms = None;
+            s.turn_ended_with_error = error;
+            s
+        };
+        let fired = fired_per_poll(
+            &rules,
+            &[
+                (e(SessionStatus::Working, false), None, T0),
+                (e(SessionStatus::WaitingForInput, true), None, T0 + MIN),
+                (e(SessionStatus::WaitingForInput, true), None, T0 + 2 * MIN),
+                (e(SessionStatus::Working, false), None, T0 + 3 * MIN),
+                (e(SessionStatus::WaitingForInput, true), None, T0 + 4 * MIN),
+            ],
+        );
+        assert_eq!(fired, [0, 1, 0, 0, 1]);
     }
 
     #[test]

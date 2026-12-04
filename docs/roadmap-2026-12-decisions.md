@@ -277,7 +277,7 @@ Dated 2026-12-04. Alert rules. Design and provider table in
 
 | Rule | Data source | Claude Code | Codex | Cursor | Pi | OpenCode |
 |---|---|---|---|---|---|---|
-| `stalled` (Working, no new record for N min) | status and last record time (`modified`; for Claude Code the later of that and the transcript file time) | yes | yes | yes | yes | not applicable |
+| `stalled` (Working, no new record for N min) | status and last record time (`modified`; for Claude Code the time of the last user or assistant record) | yes | yes | yes | yes | not applicable |
 | `waiting` (waiting for the user N min) | status and last record time | yes | yes | yes | yes | not applicable |
 | `cost` (session cost over N USD) | priced cost records, `cost::session_records_in` (the Cost tab's reader), every 60 s | yes | yes (priced models only) | not applicable | yes | not applicable |
 | `error` (turn ended with an error) | the harness's error marker on the last message | yes | not applicable | not applicable | yes | not applicable |
@@ -330,18 +330,30 @@ Dated 2026-12-04. Alert rules. Design and provider table in
   the marks.
 - **`cost` fires once per session per threshold**, even if the cost dips
   under it and rises again.
-- **Last record time for Claude Code:** the later of `modified` and the
-  transcript file time (new skipped field `Session.transcript_modified_ms`,
-  set in the Claude Code branch of `enrichment.rs`; used in
-  `AlertInput::from_session`). `modified` can come from a
-  `sessions-index.json` entry that current Claude Code no longer updates.
-  `list` output is unchanged.
+- **Last record time for Claude Code:** the `timestamp` of the last user
+  or assistant record (new skipped field `Session.last_message_ms`, from
+  `status::last_message_time_ms`, set in the Claude Code branch of
+  `enrichment.rs`; used in `AlertInput::from_session`). Not the file time:
+  `sessions-index.json` can be frozen, and the file time moves for lines
+  that are not messages (c9watch's rename appends `custom-title`; Claude
+  Code writes `permission-mode`, `mode`, `last-prompt`, `cost-state`,
+  `bridge-session` lines), which re-fired the same error and wait (second
+  review). Episodes are named by that time, and `since` in the `alert`
+  line is it. `list` output is unchanged.
+- **`stalled` counts from the later of the last record and when the
+  watcher saw the session turn `Working`**: a write that is not a message
+  shows a waiting Claude Code session as `Working` for a few seconds
+  (`recently_modified(8)`), which is not a stall.
+- **An `error` ending with no record time** is cleared by the next false
+  check, so a second such ending fires (it used to share one episode).
 - **The error marker excludes `API Error: Request was aborted.`**, which
   Claude Code also flags as an API error when a request is cancelled on
   purpose (an interrupt, a parked in-process teammate). Other API errors
   count: server errors, rate-limit and usage-limit messages, refusals.
 - **An error alert replaces "Reply ready"** for its session in the same
-  poll (app only; with the error rule off nothing changes).
+  poll, only when the alert was shown natively (not held back by the
+  switch, the rule, the cooldown or a failed delivery). With the error rule
+  off nothing changes.
 - **`>=` for minutes, `>` for cost:** "at least N minutes"; "over N USD".
 - **Defaults: every rule off** (hard stop: no change to the default
   interface). Thresholds when turned on: 15 min, 30 min, 5 USD.
@@ -359,8 +371,11 @@ Dated 2026-12-04. Alert rules. Design and provider table in
   writes `~/.claude/cost-cache.json` and `~/.codex/c9watch-archive-cache.json`
   as the Cost tab and `c9watch cost` do, holds the Codex archive lock while
   it checks the rollouts (a known cost; see `docs/alerts.md`), and reads
-  every Pi transcript. A failed or panicking read is logged and makes the
-  costs unknown until the next read succeeds; the thread lives on.
+  every Pi transcript. A failed or panicking read is logged ("the cost rule
+  is not being checked") and makes the costs unknown until the next read
+  succeeds; the thread lives on. A read still running when the rule is
+  turned off is dropped (a generation counter), so old costs never come
+  back when it is turned on again.
   Subagent transcripts are not counted, as in the Cost tab.
 - **Settings live in `notifications.json`** under `alerts`, through the
   existing `get_notification_preferences` / `save_notification_preferences`
@@ -370,7 +385,10 @@ Dated 2026-12-04. Alert rules. Design and provider table in
   the other preferences.
 - **Alerts use the existing notification path:** native through the master
   switch, sound and cooldown (`Event::Alert(rule)` beside the three status
-  events) on every platform; the web broadcast with an added `alert` field
+  events). The desktop app is for macOS and its Settings › Notifications is
+  shown only there, so the rules can be turned on only on macOS; on other
+  platforms they are off unless `notifications.json` is edited by hand, and
+  then the same gate applies. The web broadcast with an added `alert` field
   (the rule, class public) and `alertText` (the alert line alone, class
   metadata) in `gateway/session_fields.json`, so a web client without
   conversation access, which gets no `body`, still gets the alert. The
@@ -430,3 +448,8 @@ Dated 2026-12-04. Alert rules. Design and provider table in
   already holds; and turning a rule on, or lowering a threshold, while the
   condition holds.
 - The on-screen strings above.
+- Show in the app when cost reads keep failing: today only the log says
+  that the cost rule is not being checked.
+- `stalled` counts only user and assistant records as activity for Claude
+  Code. A long tool run that writes only progress lines can look stalled;
+  whether those should count is open.

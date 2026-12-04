@@ -123,12 +123,15 @@ pub struct Session {
     /// rules only; not in the JSON.
     #[serde(skip)]
     pub turn_ended_with_error: bool,
-    /// Modification time of the transcript file, in ms since the epoch
-    /// (Claude Code only). `modified` can come from a `sessions-index.json`
-    /// entry that current Claude Code no longer updates; the alert rules
-    /// take the later of the two. Not in the JSON, so `list` is unchanged.
+    /// Time of the last user or assistant record in the transcript, in ms
+    /// since the epoch (Claude Code only). The alert rules count from it
+    /// and name their episodes by it: `modified` can come from a
+    /// `sessions-index.json` entry that current Claude Code no longer
+    /// updates, and the file time also moves for lines that are not
+    /// messages (a rename's `custom-title`, `permission-mode`, ...). Not in
+    /// the JSON, so `list` is unchanged.
     #[serde(skip)]
-    pub transcript_modified_ms: Option<i64>,
+    pub last_message_ms: Option<i64>,
 }
 
 /// Cache for native titles, keyed by file path.
@@ -746,10 +749,7 @@ pub fn enrich_detected_sessions(
             notification_preview,
             pending_tool_name,
             pending_tool_input,
-            transcript_modified_ms: transcript_metadata(&pinned, &session_file_path)
-                .and_then(|m| m.modified())
-                .ok()
-                .map(|t| DateTime::<Utc>::from(t).timestamp_millis()),
+            last_message_ms: crate::session::status::last_message_time_ms(&entries),
             transcript_path: transcript_is_file.then_some(session_file_path),
             turn_ended_with_error: crate::session::status::turn_ended_with_api_error(&entries),
             ..base_session(detected, identity)
@@ -815,7 +815,7 @@ fn base_session(detected: DetectedSession, identity: SessionIdentity) -> Session
         can_stop: detected.can_stop,
         can_rename: detected.can_rename,
         turn_ended_with_error: false,
-        transcript_modified_ms: None,
+        last_message_ms: None,
     }
 }
 
@@ -1525,7 +1525,7 @@ impl Session {
             can_rename: false,
             teammate: None,
             turn_ended_with_error: false,
-            transcript_modified_ms: None,
+            last_message_ms: None,
         }
     }
 
@@ -1893,6 +1893,67 @@ mod placeholder_tests {
     use std::io::Write;
     use std::path::PathBuf;
     use std::time::Duration;
+
+    /// The alert rules count from the last message, not from the file time:
+    /// a line that is not a message (c9watch's rename writes `custom-title`)
+    /// moves the file time but not `last_message_ms`.
+    #[test]
+    fn claude_sessions_carry_the_time_of_their_last_message() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("-tmp-proj");
+        std::fs::create_dir_all(&project).unwrap();
+        let id = "22222222-3333-4444-5555-666666666666";
+        let mut file = std::fs::File::create(project.join(format!("{id}.jsonl"))).unwrap();
+        for line in [
+            r#"{"type":"user","uuid":"u1","timestamp":"2026-01-01T00:00:00Z","message":{"role":"user","content":"hi"}}"#,
+            r#"{"type":"assistant","uuid":"u2","timestamp":"2026-01-01T00:00:02Z","message":{"id":"m2","model":"<synthetic>","role":"assistant","stop_reason":"stop_sequence","stop_sequence":"","type":"message","usage":{"input_tokens":0,"output_tokens":0},"content":[{"type":"text","text":"API Error: 500"}]},"isApiErrorMessage":true}"#,
+            r#"{"type":"custom-title","customTitle":"renamed","sessionId":"22222222-3333-4444-5555-666666666666"}"#,
+        ] {
+            writeln!(file, "{line}").unwrap();
+        }
+        drop(file);
+        let detected = DetectedSession {
+            pid: 12346,
+            cwd: PathBuf::from("/tmp/proj"),
+            project_path: project,
+            session_id: Some(id.to_string()),
+            project_name: "proj".to_string(),
+            kind: SessionKind::Interactive,
+            entrypoint: None,
+            started_at_ms: None,
+            official_name: None,
+            cli_activity: None,
+            cli_reports_prompts: false,
+            provider: SessionProvider::ClaudeCode,
+            surface: SessionSurface::ClaudeCode,
+            agent_kind: AgentKind::Root,
+            parent_thread_id: None,
+            root_session_id: None,
+            agent_path: None,
+            agent_nickname: None,
+            agent_role: None,
+            internal_kind: None,
+            can_open: true,
+            can_stop: true,
+            can_rename: true,
+            codex_summary: None,
+            cursor_summary: None,
+            pi_summary: None,
+            opencode_summary: None,
+            process_start_secs: None,
+            teammate: None,
+            transcript_file: None,
+        };
+        let (sessions, _) =
+            enrich_detected_sessions(vec![detected], DetectionDiagnostics::default()).unwrap();
+        assert_eq!(sessions.len(), 1);
+        let s = &sessions[0];
+        assert_eq!(s.last_message_ms, Some(1_767_225_602_000));
+        assert!(s.turn_ended_with_error);
+        // `modified` is still the file time, as `list` prints it.
+        let modified = DateTime::parse_from_rfc3339(&s.modified).unwrap();
+        assert!(modified.timestamp_millis() > 1_767_225_602_000);
+    }
 
     #[test]
     fn cli_placeholder_session_has_valid_modified_from_started_at_ms() {

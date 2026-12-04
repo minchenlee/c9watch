@@ -12,15 +12,19 @@ caller passes the sessions of one poll, the costs and the time.
 ## Rules, data and providers
 
 "Last record" is the session's `modified` time, the one `c9watch list`
-prints, or for Claude Code the transcript file's modification time when
-that is later: `modified` can come from a `sessions-index.json` entry that
-current Claude Code no longer updates, so it can stay frozen while the
-session runs. The later time is used only by the rules
+prints, except for Claude Code: there it is the `timestamp` of the last
+user or assistant record in the transcript. `modified` can come from a
+`sessions-index.json` entry that current Claude Code no longer updates,
+and the file time also moves for lines that are not messages (c9watch's
+own rename appends a `custom-title` line; Claude Code writes
+`permission-mode`, `last-prompt` and similar lines without a time). Those
+lines are not activity: they neither restart the stall clock nor start a
+new episode. The message time is used only by the rules
 (`AlertInput::from_session`); `list` is unchanged.
 
 | Rule | Fires when | Data source | Claude Code | Codex | Cursor | Pi | OpenCode |
 |---|---|---|---|---|---|---|---|
-| `stalled` | `Working`, and the last record is at least N minutes old (N 1–180, default 15) | status and last record | yes: transcript file time (`sessions-index.json` entry on versions that write one) | yes: time of the last rollout line | yes: transcript file time | yes: time of the last message | not applicable (1) |
+| `stalled` | `Working`, and the last record, and the moment this watcher saw the session turn `Working`, are both at least N minutes old (N 1–180, default 15) | status and last record | yes: time of the last user or assistant record | yes: time of the last rollout line | yes: transcript file time | yes: time of the last message | not applicable (1) |
 | `waiting` | `NeedsAttention` or `WaitingForInput`, and the last record is at least N minutes old (N 1–1440, default 30) | status and last record | yes | yes | yes | yes | not applicable (1) |
 | `cost` | the session's cost is over N US dollars (N 0.01–10000, default 5) | the priced cost records of the session, read as the Cost tab reads them, every 60 s | yes | yes, when the model has a price | not applicable: no cost data | yes | not applicable (2) |
 | `error` | `WaitingForInput`, and the last turn ended with an error | the harness's own error marker on the last message | yes (3) | not applicable (4) | not applicable (5) | yes (6) | not applicable (7) |
@@ -58,10 +62,19 @@ session runs. The later time is used only by the rules
 
 - At most once per episode, per watcher (the app, or one `watch`
   process). An episode is the last record time the condition counts from
-  (`stalled`, `waiting`, `error`). An episode that fired never fires
-  again: not when the status flips and comes back on the same record, and
-  not when the clock steps back and forward. A newer last record is a new
-  episode and can fire.
+  (`stalled`, `waiting`, `error`); the `since` of a `watch` `alert` line is
+  that time. An episode that fired never fires again: not when the status
+  flips and comes back on the same record, not when a line that is not a
+  message is written, and not when the clock steps back and forward. A
+  newer last record is a new episode and can fire.
+- `stalled` counts from the later of the last record and the moment the
+  watcher saw the session turn `Working` from another status. A Claude
+  Code session shows `Working` for a few seconds after any write to its
+  transcript (a rename included); that is not a stall.
+- An `error` ending with no record time has no name: it fires, and the
+  next false check (the session working again) clears it, so the next
+  error ending fires too. A status flip without a new turn can then alert
+  again; this only happens when the record has no time.
 - `cost` sends once per session for a threshold: a later dip under it, or
   a cost read that misses the session, does not send it again. Changing
   the threshold starts over. A session missing from a cost read is
@@ -76,9 +89,11 @@ session runs. The later time is used only by the rules
   while the condition holds.
 - A session missing from a few polls (a provider that did not answer) keeps
   what was sent. A session not seen for an hour is forgotten.
-- In the app, when the `error` alert fires for a session, the "Reply
-  ready" notification of that session in the same poll is not sent: one
-  turn notifies once. With the `error` rule off, nothing changes.
+- In the app, when the `error` alert of a session is shown as a native
+  notification, the "Reply ready" notification of that session in the same
+  poll is not sent: one turn notifies once. If the alert is not shown (the
+  master switch or the rule off, its cooldown, a failed delivery), "Reply
+  ready" goes as usual. With the `error` rule off, nothing changes.
 
 ## Sessions c9watch is not sure about
 
@@ -95,10 +110,13 @@ session runs. The later time is used only by the rules
 
 ## What an alert shows
 
-- Native notification (macOS, and Windows and Linux): the same title as the
-  other notifications, and `{alert} · {provider} · {project}`. No preview
-  text, whatever the detail setting. On every platform it goes through the
-  master switch, the sound and the cooldown of the macOS notifications.
+- Native notification (macOS): the same title as the other notifications,
+  and `{alert} · {provider} · {project}`. No preview text, whatever the
+  detail setting. It goes through the master switch, the sound and the
+  cooldown of the other notifications. The desktop app is for macOS, and
+  Settings › Notifications (where the rules are turned on) is shown only
+  there. On other platforms the rules stay off unless `notifications.json`
+  is edited by hand; the same switch and cooldown then apply.
 - Web clients: the same broadcast as the other notifications, with the body
   `{session name}: {alert}`, an `alert` field naming the rule and an
   `alertText` field with the alert line alone. `alert` is a public field
@@ -145,6 +163,10 @@ thread reads the costs every 60 seconds, the way the Cost tab does:
   refreshed in place), so it is a known cost.
 - Pi: reads every Pi transcript in full (Pi has no cost cache).
 
-A read that fails or panics is logged; the costs are then unknown (no
-`cost` alert, and nothing re-arms) until the next read, a minute later,
-succeeds. The thread lives on.
+A read that fails or panics is logged ("could not read costs, so the cost
+rule is not being checked until a read succeeds"); the costs are then
+unknown (no `cost` alert, and nothing re-arms) until the next read, a
+minute later, succeeds. The thread lives on. A read that fails every time
+therefore turns the `cost` rule off in effect, and the app does not show
+this anywhere but the log (an open question for the owner). A read still
+running when the rule is turned off is dropped when it finishes.

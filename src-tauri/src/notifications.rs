@@ -363,17 +363,24 @@ pub fn alert_rules(app: &AppHandle) -> AlertRules {
 }
 /// Send one alert (roadmap M11) as a native notification, through the same
 /// preferences (master switch, rule, sound) and cooldown as the macOS
-/// status notifications. On every platform: the native alert has no other
-/// path, so the switch and cooldown hold on Windows and Linux too.
-pub fn notify_alert(app: &AppHandle, session: &Session, alert: &Alert) {
+/// status notifications. Returns whether it was handed to the system: not
+/// when the switch, the rule or the cooldown held it back, or delivery
+/// failed. The rules can only be turned on in Settings on macOS (the only
+/// platform the app ships for); elsewhere they are off unless
+/// `notifications.json` is edited, and then this same gate applies.
+pub fn notify_alert(app: &AppHandle, session: &Session, alert: &Alert) -> bool {
     let state = app.state::<NotificationState>();
     let Ok(mut data) = state.data.lock() else {
-        return;
+        return false;
     };
-    if let Err(e) = send_alert(&mut data, session, alert, |title, body, sound| {
+    match send_alert(&mut data, session, alert, |title, body, sound| {
         show(app, title, body, sound)
     }) {
-        crate::debug_log::log_error(&format!("Alert notification failed: {e}"));
+        Ok(delivered) => delivered,
+        Err(e) => {
+            crate::debug_log::log_error(&format!("Alert notification failed: {e}"));
+            false
+        }
     }
 }
 fn send_alert(
@@ -381,14 +388,20 @@ fn send_alert(
     session: &Session,
     alert: &Alert,
     deliver: impl FnOnce(&str, &str, bool) -> Result<(), String>,
-) -> Result<(), String> {
+) -> Result<bool, String> {
+    let mut delivered = false;
     send_notification(
         data,
         &session.session_key,
         Event::Alert(alert.rule),
         |_| alert_content(session, alert),
-        deliver,
-    )
+        |title, body, sound| {
+            deliver(title, body, sound)?;
+            delivered = true;
+            Ok(())
+        },
+    )?;
+    Ok(delivered)
 }
 // Both native sources share the saved preference and successful-delivery
 // history. There is no additional fixed GUI cooldown for core events.
@@ -641,15 +654,15 @@ pub(crate) mod tests {
                 delivered.push((title.to_string(), body.to_string()));
                 Ok(())
             })
-            .unwrap();
+            .unwrap()
         };
-        send(&mut data); // the rule is off
+        assert!(!send(&mut data)); // the rule is off
         data.prefs.alerts.waiting = true;
         data.prefs.enabled = false;
-        send(&mut data); // the master switch is off
+        assert!(!send(&mut data)); // the master switch is off
         data.prefs.enabled = true;
-        send(&mut data);
-        send(&mut data); // within the cooldown
+        assert!(send(&mut data));
+        assert!(!send(&mut data)); // within the cooldown
         assert_eq!(delivered.len(), 1);
         assert!(delivered[0].1.starts_with("Waiting for you for 30 min"));
     }
