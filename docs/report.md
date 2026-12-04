@@ -128,8 +128,10 @@ Its `waiting` alert counts from when its wait began.
 
 A subagent event with no `transcript_path` cannot be put on the
 subagent's thread: `report` keys it to its `session_id`, the parent's
-thread. Its wait then shows on the parent's row as the parent's own, and
-the subagent's next event keyed the same way ends it.
+thread. Its wait then shows on the parent's row as the parent's own. It
+ends at the subagent's next event keyed the same way, at the parent's
+next prompt, interrupt, start or end, at that agent's turn end, or after
+1 hour; a `SubagentStop` alone does not end it.
 
 A subagent's wait ends when:
 

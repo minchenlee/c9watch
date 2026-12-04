@@ -529,8 +529,8 @@ fn ingest_limited(
     // Every event writes one record, so no write can leave a wait on one
     // side only. A Codex subagent's events name its own rollout, so they
     // key to the subagent's thread (their `session_id` is the parent's;
-    // captured, Codex 0.174.0); the parent shows the subagent's waits when
-    // the records are read ([`codex_wait`]). `SubagentStop` is keyed to the
+    // captured, Codex 0.174.0); each row shows only its own record's waits
+    // ([`codex_wait`]). `SubagentStop` is keyed to the
     // parent and names the subagent's rollout: it ends that record's waits.
     if let Event::AgentDone { .. } = event {
         let Some(agent) = payload
