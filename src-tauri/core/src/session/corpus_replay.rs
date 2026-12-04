@@ -38,7 +38,14 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-const PROVIDERS: [&str; 5] = ["claude-code", "codex", "cursor", "pi", "opencode"];
+/// Every provider's corpus folder, in the harness registry's order (M7: a
+/// provider added there has its manifest checked here too).
+fn corpus_providers() -> impl Iterator<Item = &'static str> {
+    crate::harness::registry()
+        .providers
+        .iter()
+        .map(|entry| entry.corpus_dir.as_str())
+}
 
 /// The transcript copy was last written this long ago.
 const TRANSCRIPT_AGE: Duration = Duration::from_secs(60);
@@ -688,7 +695,7 @@ fn opencode_sample_loads_and_matches_its_manifest() {
 /// The fields the daily version check (`scripts/harness-drift.mjs`) reads.
 #[test]
 fn every_manifest_names_its_latest_version_source() {
-    for provider in PROVIDERS {
+    for provider in corpus_providers() {
         let corpus = Corpus::load(provider);
         let source = &corpus.manifest["latestVersionSource"];
         let kind = source["type"].as_str().unwrap_or_else(|| {
