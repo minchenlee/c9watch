@@ -67,7 +67,10 @@ used only by the rules (`AlertInput::from_session`); `list` is unchanged.
    restart it. Such a session disappears 1 hour after its last report, so
    a `waiting` threshold over 60 minutes never fires for it. Reports on
    Codex or Cursor sessions do not change these rules: those sessions are
-   Codex or Cursor rows.
+   Codex or Cursor rows. A Codex wait the hook reported counts from when the wait began.
+   A Codex subagent's reported wait ends after 1 hour
+   ([report.md](report.md)), so a `waiting` threshold over 60 minutes
+   cannot fire for it.
 
 ## When an alert is sent
 
@@ -111,12 +114,6 @@ used only by the rules (`AlertInput::from_session`); `list` is unchanged.
   poll is not sent: one turn notifies once. If the alert is not shown (the
   master switch or the rule off, its cooldown, a failed delivery), "Reply
   ready" goes as usual. With the `error` rule off, nothing changes.
-- A Codex subagent's approval wait reported by the hook
-  ([report.md](report.md)) shows on the subagent's row and on its
-  ancestors'. The `waiting` alert for it is the subagent's, timed from when
-  its wait began; a row that shows `NeedsAttention` only for a subagent's
-  wait (`attentionFrom`) never gets one for it. A subagent's wait ends after
-  1 hour, so a `waiting` threshold over 60 minutes cannot fire for it.
 
 ## Sessions c9watch is not sure about
 

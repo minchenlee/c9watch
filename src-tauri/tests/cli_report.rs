@@ -444,9 +444,9 @@ impl Env {
 /// nothing; after each line each session has an open wait in its own file
 /// exactly where the manifest (from the owner's capture notes) says it
 /// waits for approval (a subagent's wait is in the subagent's file only),
-/// and the binary's `list` shows each row's status as the manifest says,
-/// with `attentionFrom` on a parent that shows only its subagent's wait.
-/// Entries the manifest does not assert are skipped.
+/// and the binary's `list` shows each row's status as the manifest says (a
+/// subagent's wait on the subagent's row only). Entries the manifest does
+/// not assert are skipped.
 #[test]
 fn captured_codex_hook_files_run_end_to_end() {
     let set = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -502,11 +502,9 @@ fn captured_codex_hook_files_run_end_to_end() {
                 let at = format!("{name} line {}: session {id}", i + 1);
                 let want = mismatch(id, i + 1).unwrap_or_else(|| want.to_string());
                 let row = rows.get(id).unwrap_or_else(|| panic!("{at}: not listed"));
-                // What `report` wrote: the session's own file. The parent's
-                // row shows its subagents' waits too (`attentionFrom`).
-                let inherited = k == 0 && !own[0] && own[1..].iter().any(|w| *w);
+                // What `report` wrote: the session's own file.
                 assert_eq!(
-                    own[k] || inherited,
+                    own[k],
                     want == "NeedsAttention",
                     "{at}: open wait, expected {want}"
                 );
@@ -515,11 +513,6 @@ fn captured_codex_hook_files_run_end_to_end() {
                 } else {
                     assert_eq!(row["status"], want.as_str(), "{at}");
                 }
-                assert_eq!(
-                    row.get("attentionFrom").and_then(Value::as_str),
-                    inherited.then_some("subagent"),
-                    "{at}: attentionFrom"
-                );
                 asserted += 1;
             }
         }
@@ -528,11 +521,11 @@ fn captured_codex_hook_files_run_end_to_end() {
 }
 
 /// A grandchild's prompt through the binary: the captured subagent's
-/// request (line 14) moved onto a subagent of the subagent. The grandchild
-/// owns the wait; both ancestors show it, marked `attentionFrom`, and
-/// `status` counts them in `attentionInherited`.
+/// request (line 14) moved onto a subagent of the subagent. Only the
+/// grandchild's row shows NeedsAttention; its ancestors are unchanged, and
+/// `status` counts one session needing attention.
 #[test]
-fn a_grandchilds_prompt_shows_on_every_ancestor() {
+fn a_grandchilds_prompt_shows_on_its_own_row_only() {
     const ROOT: &str = "00000000-0000-7000-8000-000000000027";
     const CHILD: &str = "00000000-0000-7000-8000-000000000034";
     const GRAND: &str = "00000000-0000-7000-8000-0000000000aa";
@@ -547,22 +540,16 @@ fn a_grandchilds_prompt_shows_on_every_ancestor() {
     let ask = lines[13].replace(CHILD, GRAND);
     silent_success(&env.run_stdin(&["report", "--from", "codex"], ask.as_bytes()));
     let rows = env.codex_rows();
-    for (id, from) in [
-        (ROOT, Some("subagent")),
-        (CHILD, Some("subagent")),
-        (GRAND, None),
+    for (id, status) in [
+        (ROOT, "Working"),
+        (CHILD, "Working"),
+        (GRAND, "NeedsAttention"),
     ] {
-        let row = &rows[id];
-        assert_eq!(row["status"], "NeedsAttention", "{id}");
-        assert_eq!(
-            row.get("attentionFrom").and_then(Value::as_str),
-            from,
-            "{id}"
-        );
+        assert_eq!(rows[id]["status"], status, "{id}");
     }
     let out = env.run(&["status"]);
     assert_eq!(out.status.code(), Some(0), "{out:?}");
     let status: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(status["byStatus"]["NeedsAttention"], 3);
-    assert_eq!(status["attentionInherited"], 2);
+    assert_eq!(status["byStatus"]["NeedsAttention"], 1);
+    assert_eq!(status["needsPermission"].as_array().unwrap().len(), 1);
 }

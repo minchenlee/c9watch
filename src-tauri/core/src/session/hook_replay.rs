@@ -196,6 +196,21 @@ fn now_rfc3339(ago_secs: i64) -> String {
 /// Codex sessions that are mid-turn, with no pending tool call: `ids[0]`,
 /// and each other id as a subagent thread spawned by it.
 fn codex_detected(tmp: &Path, ids: &[String]) -> Vec<super::source::DetectedSession> {
+    let threads: Vec<(&str, Option<&str>, bool)> = ids
+        .iter()
+        .enumerate()
+        .map(|(i, id)| (id.as_str(), (i > 0).then(|| ids[0].as_str()), false))
+        .collect();
+    codex_tree_detected(tmp, &threads)
+}
+
+/// Codex threads `(id, parent, idle)`: a root when `parent` is `None`, else
+/// a subagent thread spawned by `parent`; mid-turn, or with its turn
+/// complete when `idle`. Rollout lines are stamped 5 s ago.
+fn codex_tree_detected(
+    tmp: &Path,
+    threads: &[(&str, Option<&str>, bool)],
+) -> Vec<super::source::DetectedSession> {
     let day = tmp.join(chrono::Local::now().format("%Y/%m/%d").to_string());
     std::fs::create_dir_all(&day).unwrap();
     let line = |kind: &str, payload: serde_json::Value| {
@@ -203,14 +218,15 @@ fn codex_detected(tmp: &Path, ids: &[String]) -> Vec<super::source::DetectedSess
             .to_string()
     };
     let mut names = HashSet::new();
-    for (i, id) in ids.iter().enumerate() {
+    for (id, parent, idle) in threads {
         let name = format!("rollout-2026-12-04T10-00-00-{id}.jsonl");
-        let source = if i == 0 {
-            serde_json::json!("cli")
-        } else {
-            serde_json::json!({"subagent": {"thread_spawn": {"parent_thread_id": ids[0]}}})
+        let source = match parent {
+            None => serde_json::json!("cli"),
+            Some(parent) => {
+                serde_json::json!({"subagent": {"thread_spawn": {"parent_thread_id": parent}}})
+            }
         };
-        let lines = [
+        let mut lines = vec![
             line(
                 "session_meta",
                 serde_json::json!({"id": id, "cwd": "/tmp/hook-replay-codex", "source": source,
@@ -222,6 +238,12 @@ fn codex_detected(tmp: &Path, ids: &[String]) -> Vec<super::source::DetectedSess
             ),
             line("event_msg", serde_json::json!({"type": "task_started"})),
         ];
+        if *idle {
+            lines.push(line(
+                "event_msg",
+                serde_json::json!({"type": "task_complete"}),
+            ));
+        }
         let path = day.join(&name);
         std::fs::write(&path, lines.join("\n") + "\n").unwrap();
         set_age(&path, Duration::from_secs(60));
@@ -464,15 +486,15 @@ fn waits_are_entered_left_and_never_invented() {
     }
 }
 
-/// The captured subagent case through the whole pipeline: each approval
-/// prompt of the subagent (lines 14 and 30) shows on the subagent's row and
-/// (inherited, `attentionFrom: subagent`) on the parent's, and gives one
-/// notification, one item needing attention and one `waiting` alert, all
-/// on the subagent's row, the wait's owner.
+/// The captured subagent case through the whole pipeline, with the app's
+/// own notification and alert code unchanged: each approval prompt of the
+/// subagent (lines 14 and 30) shows on the subagent's row only and gives
+/// one notification and one `waiting` alert, on that row. The parent's row
+/// never shows NeedsAttention.
 #[test]
-fn a_captured_subagent_prompt_notifies_counts_and_alerts_once() {
+fn a_captured_subagent_prompt_notifies_and_alerts_on_its_own_row() {
     use super::alerts::{run_alert_poll, AlertRules, AlertState};
-    use super::transitions::{attention_inherited, notification_transitions};
+    use super::transitions::notification_transitions;
     let parent = "00000000-0000-7000-8000-000000000027";
     let child = "00000000-0000-7000-8000-000000000034";
     let set = sets_root().join("captured-2026-12-04");
@@ -510,18 +532,9 @@ fn a_captured_subagent_prompt_notifies_counts_and_alerts_once() {
         let needing: Vec<&str> = sessions
             .iter()
             .filter(|s| s.status == SessionStatus::NeedsAttention)
-            .filter(|s| !attention_inherited(s))
             .map(|s| s.id.as_str())
             .collect();
-        let both = sessions
-            .iter()
-            .filter(|s| s.status == SessionStatus::NeedsAttention)
-            .count();
-        if both > 0 {
-            assert_eq!(both, 2, "line {}: both rows show the wait", i + 1);
-            assert_eq!(needing, [child], "line {}: counted once", i + 1);
-        }
-        // The `waiting` alert, a minute later, for each prompt.
+        assert!(needing.is_empty() || needing == [child], "line {}", i + 1);
         run_alert_poll(&mut alerts, &rules, &sessions, None, now, |_, _| {});
         run_alert_poll(
             &mut alerts,
@@ -537,113 +550,280 @@ fn a_captured_subagent_prompt_notifies_counts_and_alerts_once() {
     assert!(alerted.iter().all(|(_, id)| id == child), "{alerted:?}");
 }
 
-/// One notification, one count and one `waiting` alert per real prompt,
-/// on the row that owns it, whatever else waits: the parent asks for its
-/// own approval, then one subagent asks, then a second subagent asks while
-/// the first waits; and a subagent whose parent is not listed (filtered
-/// out, or hidden) asks. Recombined from captured lines (the main thread's
-/// PermissionRequest of approval-approved.jsonl moved onto the parent, the
-/// subagent's line 14 for each subagent).
-#[test]
-fn every_prompt_notifies_counts_and_alerts_once_on_its_owner() {
+/// A Codex parent and its subagents through the whole pipeline (detection,
+/// reports, the app's unchanged notification and alert code). Each listed
+/// row is `(id, parent, idle)`; events are fed a second apart.
+struct Pipeline {
+    notified: Vec<String>,
+    /// Per event, the rows showing NeedsAttention.
+    needing: Vec<Vec<String>>,
+    /// Per event, the parent row's status (the first listed root).
+    root_status: Vec<SessionStatus>,
+    alerted: Vec<String>,
+}
+
+fn run_pipeline(
+    threads: &[(&str, Option<&str>, bool)],
+    listed: &[&str],
+    events: &[String],
+) -> Pipeline {
     use super::alerts::{run_alert_poll, AlertRules, AlertState};
-    use super::transitions::{attention_inherited, notification_transitions};
-    let parent = "00000000-0000-7000-8000-000000000027";
-    let child = "00000000-0000-7000-8000-000000000034";
-    let second = "00000000-0000-7000-8000-0000000000bb";
-    let set = sets_root().join("captured-2026-12-04/codex");
-    let line = |file: &str, n: usize| -> String {
-        std::fs::read_to_string(set.join(file))
-            .unwrap()
-            .lines()
-            .nth(n - 1)
-            .unwrap()
-            .to_string()
-    };
-    let main_ask = {
-        let mut v: serde_json::Value =
-            serde_json::from_str(&line("approval-approved.jsonl", 6)).unwrap();
-        let p: serde_json::Value =
-            serde_json::from_str(&line("subagent-denied-then-approved.jsonl", 1)).unwrap();
-        v["session_id"] = p["session_id"].clone();
-        v["transcript_path"] = p["transcript_path"].clone();
-        v.to_string()
-    };
-    let child_ask = line("subagent-denied-then-approved.jsonl", 14);
-    let second_ask = child_ask.replace(child, second);
+    use super::transitions::notification_transitions;
     let rules = AlertRules {
         waiting: true,
         waiting_minutes: 1,
         ..AlertRules::default()
     };
-
-    let run = |ids: &[&str], drop_parent: bool, events: &[&str]| {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("reports");
-        let ids: Vec<String> = ids.iter().map(|s| s.to_string()).collect();
-        let mut detected = codex_detected(tmp.path(), &ids);
-        if drop_parent {
-            detected.retain(|d| d.identity().is_some_and(|i| i.session_id != parent));
-        }
-        let mut prev = std::collections::HashMap::new();
-        let mut alerts = AlertState::default();
-        let (mut notified, mut alerted, mut counts) = (Vec::new(), Vec::new(), Vec::new());
-        let start = chrono::Utc::now().timestamp_millis();
-        let poll = |now: i64| {
-            enrich_detected_sessions_with_reports(
-                detected.clone(),
-                DetectionDiagnostics::default(),
-                &ReportSnapshot::load(&dir, now),
-            )
-            .unwrap()
-            .0
-        };
-        let sessions = poll(start);
-        notification_transitions(&mut prev, true, &sessions);
-        run_alert_poll(&mut alerts, &rules, &sessions, None, start, |_, _| {});
-        for (i, event) in events.iter().enumerate() {
-            let now = start + (i as i64 + 1) * 1000;
-            report::ingest(Harness::Codex, event.as_bytes(), &dir, now).unwrap();
-            let sessions = poll(now);
-            for s in notification_transitions(&mut prev, false, &sessions) {
-                notified.push(s.id.clone());
-            }
-            counts.push(
-                sessions
-                    .iter()
-                    .filter(|s| {
-                        s.status == SessionStatus::NeedsAttention && !attention_inherited(s)
-                    })
-                    .count(),
-            );
-            run_alert_poll(&mut alerts, &rules, &sessions, None, now, |_, _| {});
-        }
-        // A minute after the last prompt: one alert per open wait.
-        let later = start + (events.len() as i64 + 1) * 1000 + 61_000;
-        run_alert_poll(&mut alerts, &rules, &poll(later), None, later, |s, _| {
-            alerted.push(s.id.clone())
-        });
-        alerted.sort();
-        (notified, counts, alerted)
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("reports");
+    let mut detected = codex_tree_detected(tmp.path(), threads);
+    detected.retain(|d| {
+        d.identity()
+            .is_some_and(|i| listed.contains(&i.session_id.as_str()))
+    });
+    let root = threads[0].0;
+    let poll = |now: i64| {
+        enrich_detected_sessions_with_reports(
+            detected.clone(),
+            DetectionDiagnostics::default(),
+            &ReportSnapshot::load(&dir, now),
+        )
+        .unwrap()
+        .0
     };
+    let mut prev = std::collections::HashMap::new();
+    let mut alerts = AlertState::default();
+    let mut out = Pipeline {
+        notified: Vec::new(),
+        needing: Vec::new(),
+        root_status: Vec::new(),
+        alerted: Vec::new(),
+    };
+    let start = chrono::Utc::now().timestamp_millis();
+    let sessions = poll(start);
+    notification_transitions(&mut prev, true, &sessions);
+    run_alert_poll(&mut alerts, &rules, &sessions, None, start, |_, _| {});
+    for (i, event) in events.iter().enumerate() {
+        let now = start + (i as i64 + 1) * 1000;
+        report::ingest(Harness::Codex, event.as_bytes(), &dir, now).unwrap();
+        let sessions = poll(now);
+        out.notified.extend(
+            notification_transitions(&mut prev, false, &sessions)
+                .into_iter()
+                .map(|s| s.id.clone()),
+        );
+        out.needing.push(
+            sessions
+                .iter()
+                .filter(|s| s.status == SessionStatus::NeedsAttention)
+                .map(|s| s.id.clone())
+                .collect(),
+        );
+        if let Some(s) = sessions.iter().find(|s| s.id == root) {
+            out.root_status.push(s.status.clone());
+        }
+        run_alert_poll(&mut alerts, &rules, &sessions, None, now, |_, _| {});
+    }
+    // A minute after the last event: one `waiting` alert per open wait.
+    let later = start + (events.len() as i64 + 1) * 1000 + 60_000;
+    run_alert_poll(&mut alerts, &rules, &poll(later), None, later, |s, _| {
+        out.alerted.push(s.id.clone())
+    });
+    out.alerted.sort();
+    out
+}
 
-    // Parent waits for its own prompt, then two subagents ask in turn.
-    let (notified, counts, alerted) = run(
-        &[parent, child, second],
-        false,
-        &[&main_ask, &child_ask, &second_ask],
+const PARENT: &str = "00000000-0000-7000-8000-000000000027";
+const CHILD: &str = "00000000-0000-7000-8000-000000000034";
+const SECOND: &str = "00000000-0000-7000-8000-0000000000bb";
+const GRAND: &str = "00000000-0000-7000-8000-0000000000cc";
+
+fn captured_line(file: &str, n: usize) -> String {
+    std::fs::read_to_string(sets_root().join("captured-2026-12-04/codex").join(file))
+        .unwrap()
+        .lines()
+        .nth(n - 1)
+        .unwrap()
+        .to_string()
+}
+
+/// approval-approved.jsonl's main-thread PermissionRequest (line 6) moved
+/// onto the captured parent: the parent's own prompt.
+fn parent_ask() -> String {
+    let mut v: serde_json::Value =
+        serde_json::from_str(&captured_line("approval-approved.jsonl", 6)).unwrap();
+    let p: serde_json::Value =
+        serde_json::from_str(&captured_line("subagent-denied-then-approved.jsonl", 1)).unwrap();
+    v["session_id"] = p["session_id"].clone();
+    v["transcript_path"] = p["transcript_path"].clone();
+    v.to_string()
+}
+
+/// The captured subagent's PermissionRequest (line 14), moved onto `id`.
+fn subagent_ask(id: &str) -> String {
+    captured_line("subagent-denied-then-approved.jsonl", 14).replace(CHILD, id)
+}
+
+fn sorted(ids: &[&str]) -> Vec<String> {
+    let mut v: Vec<String> = ids.iter().map(|s| s.to_string()).collect();
+    v.sort();
+    v
+}
+
+/// A subagent's prompt notifies once, on the subagent's row, and the
+/// parent's row is not changed by it: parent working, parent idle, parent
+/// already waiting for its own prompt. Recombined from captured lines.
+#[test]
+fn a_subagent_prompt_notifies_once_and_leaves_the_parent_row() {
+    use SessionStatus::{NeedsAttention as Na, WaitingForInput as Idle, Working};
+    for (idle, own_prompt, before) in [
+        (false, false, Working),
+        (true, false, Idle),
+        (false, true, Na),
+    ] {
+        let mut events = Vec::new();
+        if own_prompt {
+            events.push(parent_ask());
+        }
+        events.push(subagent_ask(CHILD));
+        let run = run_pipeline(
+            &[(PARENT, None, idle), (CHILD, Some(PARENT), false)],
+            &[PARENT, CHILD],
+            &events,
+        );
+        let mut want = Vec::new();
+        if own_prompt {
+            want.push(PARENT.to_string());
+        }
+        want.push(CHILD.to_string());
+        assert_eq!(run.notified, want, "parent {before:?}");
+        assert_eq!(run.root_status.last(), Some(&before), "parent {before:?}");
+        let mut waiting = vec![CHILD];
+        if own_prompt {
+            waiting.push(PARENT);
+        }
+        assert_eq!(
+            sorted(
+                &run.needing
+                    .last()
+                    .unwrap()
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+            ),
+            sorted(&waiting)
+        );
+        // The `waiting` rule also covers an idle parent (its own
+        // WaitingForInput), as on main; nothing else alerts.
+        let mut alerting = waiting.clone();
+        if idle {
+            alerting.push(PARENT);
+        }
+        assert_eq!(run.alerted, sorted(&alerting), "parent {before:?}");
+    }
+}
+
+/// Every prompt notifies once on the row that asked: a second subagent
+/// asking while the first waits, then the parent's own prompt while both
+/// wait (the parent's row was never changed by them, so its own prompt is
+/// a plain `Working → NeedsAttention`).
+#[test]
+fn a_second_subagent_and_the_parents_own_prompt_each_notify_once() {
+    let run = run_pipeline(
+        &[
+            (PARENT, None, false),
+            (CHILD, Some(PARENT), false),
+            (SECOND, Some(PARENT), false),
+        ],
+        &[PARENT, CHILD, SECOND],
+        &[subagent_ask(CHILD), subagent_ask(SECOND), parent_ask()],
     );
-    assert_eq!(notified, [parent, child, second]);
-    assert_eq!(counts, [1, 2, 3]);
-    let mut want = vec![parent.to_string(), child.to_string(), second.to_string()];
-    want.sort();
-    assert_eq!(alerted, want);
+    assert_eq!(run.notified, [CHILD, SECOND, PARENT]);
+    assert_eq!(
+        run.needing.iter().map(Vec::len).collect::<Vec<_>>(),
+        [1, 2, 3]
+    );
+    assert_eq!(
+        run.root_status,
+        [
+            SessionStatus::Working,
+            SessionStatus::Working,
+            SessionStatus::NeedsAttention
+        ]
+    );
+    assert_eq!(run.alerted, sorted(&[PARENT, CHILD, SECOND]));
+}
 
-    // The parent is not listed: the subagent's own row still notifies.
-    let (notified, counts, alerted) = run(&[parent, child], true, &[&child_ask]);
-    assert_eq!(notified, [child]);
-    assert_eq!(counts, [1]);
-    assert_eq!(alerted, [child]);
+/// Depth 2, and a subagent whose parent is not listed (a filter, a hidden
+/// session): the row that asked notifies once; no other row changes.
+#[test]
+fn a_grandchild_or_an_orphan_subagent_notifies_once() {
+    let run = run_pipeline(
+        &[
+            (PARENT, None, false),
+            (CHILD, Some(PARENT), false),
+            (GRAND, Some(CHILD), false),
+        ],
+        &[PARENT, CHILD, GRAND],
+        &[subagent_ask(GRAND)],
+    );
+    assert_eq!(run.notified, [GRAND]);
+    assert_eq!(run.needing, [vec![GRAND.to_string()]]);
+    assert_eq!(run.alerted, [GRAND]);
+
+    let run = run_pipeline(
+        &[(PARENT, None, false), (CHILD, Some(PARENT), false)],
+        &[CHILD],
+        &[subagent_ask(CHILD)],
+    );
+    assert_eq!(run.notified, [CHILD]);
+    assert_eq!(run.alerted, [CHILD]);
+}
+
+/// The `waiting` alert for a reported wait counts from the wait's own
+/// start (`last_message_ms`), not from the rollout's last line (5 s
+/// earlier here): with a 1-minute rule it does not fire 59 s after the
+/// prompt, and fires at 60 s.
+#[test]
+fn a_reported_wait_alerts_from_its_own_start() {
+    use super::alerts::{run_alert_poll, AlertRules, AlertState};
+    let rules = AlertRules {
+        waiting: true,
+        waiting_minutes: 1,
+        ..AlertRules::default()
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("reports");
+    let detected = codex_tree_detected(
+        tmp.path(),
+        &[(PARENT, None, false), (CHILD, Some(PARENT), false)],
+    );
+    let poll = |now: i64| {
+        enrich_detected_sessions_with_reports(
+            detected.clone(),
+            DetectionDiagnostics::default(),
+            &ReportSnapshot::load(&dir, now),
+        )
+        .unwrap()
+        .0
+    };
+    let since = chrono::Utc::now().timestamp_millis();
+    report::ingest(Harness::Codex, subagent_ask(CHILD).as_bytes(), &dir, since).unwrap();
+    let child = poll(since).into_iter().find(|s| s.id == CHILD).unwrap();
+    assert_eq!(child.last_message_ms, Some(since));
+    let mut alerts = AlertState::default();
+    let mut fired = Vec::new();
+    for at in [0, 59_000, 60_000, 61_000] {
+        run_alert_poll(
+            &mut alerts,
+            &rules,
+            &poll(since + at),
+            None,
+            since + at,
+            |s, a| fired.push((at, s.id.clone(), a.since_ms)),
+        );
+    }
+    assert_eq!(fired, [(60_000, CHILD.to_string(), Some(since))]);
 }
 
 /// The manifest check, each way it can pass or fail.

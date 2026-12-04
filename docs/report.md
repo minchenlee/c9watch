@@ -120,30 +120,18 @@ the tests replay. Some were not captured and are marked so below.
 
 **Subagents.** A subagent's events carry its `agent_id` and name the
 subagent's own rollout, so `report` writes them to the subagent's thread
-only. The app shows a Codex subagent inside its parent's card, so the
-parent's row (and every listed ancestor's) also shows the subagent's
-approval wait; all rows read the same record, so they agree. The wait
-belongs to the subagent: its own row is the one that notifies, is counted
-(attention inbox, menu bar, popover, Monitor summary, widget) and gets the
-`waiting` alert, timed from when its wait began. An ancestor that shows
-`NeedsAttention` only for that wait carries `attentionFrom: "subagent"`
-and does none of these, whatever it showed before (working, idle). So each
-prompt notifies and counts once, on the row that asked: the parent's own
-prompt on the parent, each subagent's on that subagent, also when two
-subagents wait at once, the subagent is two levels down, or the parent is
-not listed (a filter, a hidden session). A row with a wait of its own and a
-subagent's counts once, as its own. Clicking the notification opens the
-row that asked, as for any notification. The CLI keeps the status as shown
-and marks the ancestor (`attentionFrom`, and `attentionInherited` in
-`status`; [cli-contract.md](cli-contract.md)).
+only, and the wait shows on the subagent's own row only. The parent's row
+is not changed by it. The subagent's row is presented, notifies and is
+counted exactly as when c9watch guesses an approval prompt without the
+hook (after 35 s); the hook only makes that status exact and immediate.
+Its `waiting` alert counts from when its wait began.
 
 A subagent event with no `transcript_path` cannot be put on the
 subagent's thread: `report` keys it to its `session_id`, the parent's
-thread. Its wait then shows on the parent's row as the parent's own (it
-notifies and counts there), and the subagent's next event keyed the same
-way ends it.
+thread. Its wait then shows on the parent's row as the parent's own, and
+the subagent's next event keyed the same way ends it.
 
-A subagent's wait ends, on both rows, when:
+A subagent's wait ends when:
 
 - that subagent's tool returns (`PostToolUse`, same tool) or it makes its
   next model request (`PreModelRequest`; captured);
@@ -155,7 +143,7 @@ A subagent's wait ends, on both rows, when:
   c9watch ends the wait rather than risk showing a prompt that is gone);
 - 1 hour has passed since the wait began (a subagent that was denied and
   never continues sends nothing more). If the prompt is in fact still
-  open, the rows then show what c9watch shows with no hook (never a
+  open, the row then shows what c9watch shows with no hook (never a
   hook-based `Working`), and a `waiting` alert over 60 minutes cannot fire
   for it.
 
@@ -168,8 +156,8 @@ a subagent still waits (captured).
 
 Known limit: when you deny a subagent's request, Codex sends no event. The
 wait ends at that subagent's next model request; in the capture that came
-about 13-23 s after the denial, so the subagent's row and its parent's
-showed `NeedsAttention` that much longer.
+about 13-23 s after the denial, so the subagent's row showed
+`NeedsAttention` that much longer.
 
 **Background sessions.** Codex can start sessions by itself (for example to
 update its memories), and a project or user hook fires for them too.

@@ -129,13 +129,6 @@ pub struct Session {
     /// without an adapter (`provider: reported`). Absent otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reported_source: Option<String>,
-    /// `"subagent"` when the row shows `NeedsAttention` only because one of
-    /// its subagents waits for approval (a Codex wait reported by the hook,
-    /// shown on the parent's row too). The subagent's own row is the one
-    /// that notifies, alerts and is counted; this row is not. Absent
-    /// otherwise.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub attention_from: Option<String>,
     /// The last turn ended with an error marker in the record (Claude Code:
     /// an API error message; Pi: `stopReason: "error"`). Read by the alert
     /// rules only; not in the JSON.
@@ -463,8 +456,8 @@ pub fn enrich_detected_sessions_with_reports(
     let mut sessions = Vec::new();
     let now_ms = Utc::now().timestamp_millis();
     // The listed Codex threads, their parents and when their turn ended: a
-    // thread shows its own reported wait and its subagents'
-    // (`report::codex_wait`). Not built when no report was read.
+    // thread shows its own reported wait, which its ancestors' prompts can
+    // end (`report::codex_wait`). Not built when no report was read.
     let codex_threads: HashMap<String, crate::session::report::CodexThread> = detected_sessions
         .iter()
         .filter(|_| !reports.is_empty())
@@ -536,7 +529,6 @@ pub fn enrich_detected_sessions_with_reports(
                         .map(|m| (&m.message_type, m.content.as_str())),
                 ),
                 pending_tool_name,
-                attention_from: reported.attention_from,
                 // The `waiting` alert counts from the start of the row's own
                 // reported wait.
                 last_message_ms: reported.own_wait_since_ms,
@@ -1043,7 +1035,6 @@ fn base_session(detected: DetectedSession, identity: SessionIdentity) -> Session
         can_stop: detected.can_stop,
         can_rename: detected.can_rename,
         reported_source: None,
-        attention_from: None,
         turn_ended_with_error: false,
         last_message_ms: None,
         transcript_modified_ms: None,
@@ -1142,38 +1133,21 @@ fn codex_status_reported(
             pending.is_some() && action.kind == crate::session::codex::CodexPendingKind::Escalation
         })
         .and_then(|action| action.since_ms);
-    use crate::session::report::overlay_wait;
     let base = codex_status(summary, now_ms);
-    if let Some(shown) = waits.shown.filter(|w| !w.inherited) {
-        let (status, pending_tool_name) =
-            overlay_wait(base, pending, report, Some(shown.wait), heuristic_since_ms);
-        return CodexReported {
-            status,
-            pending_tool_name,
-            attention_from: None,
-            own_wait_since_ms: Some(shown.wait.since_ms),
-        };
-    }
-    // The row's own status: with an own wait past the subagent cap, what
-    // c9watch shows with no hook (never a hook-based `Working`).
-    let (status, pending_tool_name) = if waits.own_capped {
+    // An own wait past the subagent cap: what c9watch shows with no hook
+    // (never a hook-based `Working`).
+    let (status, pending_tool_name) = if waits.own_capped && waits.wait.is_none() {
         (base, pending)
     } else {
-        overlay_wait(base, pending, report, None, heuristic_since_ms)
+        crate::session::report::overlay_wait(base, pending, report, waits.wait, heuristic_since_ms)
     };
-    match waits.shown {
-        Some(shown) if status != SessionStatus::NeedsAttention => CodexReported {
-            status: SessionStatus::NeedsAttention,
-            pending_tool_name: shown.wait.tool_name.clone(),
-            attention_from: Some("subagent".to_string()),
-            own_wait_since_ms: None,
-        },
-        _ => CodexReported {
-            status,
-            pending_tool_name,
-            attention_from: None,
-            own_wait_since_ms: None,
-        },
+    CodexReported {
+        own_wait_since_ms: waits
+            .wait
+            .filter(|_| status == SessionStatus::NeedsAttention)
+            .map(|w| w.since_ms),
+        status,
+        pending_tool_name,
     }
 }
 
@@ -1181,8 +1155,6 @@ fn codex_status_reported(
 struct CodexReported {
     status: SessionStatus,
     pending_tool_name: Option<String>,
-    /// `Some("subagent")`: `NeedsAttention` only from a subagent's wait.
-    attention_from: Option<String>,
     /// The start of the row's own reported wait, when it shows one.
     own_wait_since_ms: Option<i64>,
 }
@@ -1827,7 +1799,6 @@ impl Session {
             can_rename: false,
             teammate: None,
             reported_source: None,
-            attention_from: None,
             turn_ended_with_error: false,
             last_message_ms: None,
             transcript_modified_ms: None,

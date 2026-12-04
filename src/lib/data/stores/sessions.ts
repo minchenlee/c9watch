@@ -8,13 +8,7 @@ import type { Session, Conversation } from '../../types';
 import { SessionStatus } from '../../types';
 import { isDemoMode } from '../../demo/mode';
 import { wsClient, useWebSocket, getStoredConnection, isTauri } from '../../ws';
-import {
-	attentionInherited,
-	providerOf,
-	resolveCodexHierarchy,
-	sessionReturnKind,
-	sessionKeyOf
-} from '../../provider';
+import { providerOf, resolveCodexHierarchy, sessionReturnKind, sessionKeyOf } from '../../provider';
 import { initConversationProgressListener } from './conversation-loader';
 
 /**
@@ -105,9 +99,7 @@ export const sortedSessions = derived(sessions, ($sessions) => {
  */
 export const attentionCount = derived(sessions, ($sessions) => {
 	return $sessions.filter(
-		(s) =>
-			(s.status === SessionStatus.NeedsAttention || s.status === SessionStatus.WaitingForInput) &&
-			!attentionInherited(s)
+		(s) => s.status === SessionStatus.NeedsAttention || s.status === SessionStatus.WaitingForInput
 	).length;
 });
 
@@ -167,9 +159,6 @@ export const attentionInbox = derived(sessions, ($sessions) => {
 			return true;
 		})
 		.filter((session) => session.status === SessionStatus.NeedsAttention)
-		// One item per prompt, the row that owns the wait: a parent that
-		// shows its subagent's wait (`attentionFrom`) is not an item.
-		.filter((session) => !attentionInherited(session))
 		.map((session): AttentionItem => {
 			const pendingTool = session.pendingToolName?.toLowerCase() ?? '';
 			const reason: AttentionReason = pendingTool.includes('question')

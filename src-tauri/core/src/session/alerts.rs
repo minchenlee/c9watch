@@ -279,9 +279,6 @@ pub struct AlertInput {
     /// The last turn ended with an error marker (Claude Code: the last
     /// message is an API error message; Pi: `stopReason: "error"`).
     pub turn_ended_with_error: bool,
-    /// `NeedsAttention` only from a subagent's wait (`attentionFrom`): the
-    /// `waiting` alert is the subagent's row's, on its own clock.
-    pub attention_inherited: bool,
 }
 
 impl AlertInput {
@@ -305,7 +302,6 @@ impl AlertInput {
             last_record_ms: session.last_message_ms.or(modified_ms),
             last_write_ms: session.transcript_modified_ms,
             turn_ended_with_error: session.turn_ended_with_error,
-            attention_inherited: crate::session::transitions::attention_inherited(session),
         }
     }
 }
@@ -575,7 +571,6 @@ fn check(
             _ => Check::False,
         },
         AlertRule::Waiting => match s.status {
-            SessionStatus::NeedsAttention if s.attention_inherited => Check::Unknown,
             SessionStatus::NeedsAttention | SessionStatus::WaitingForInput => {
                 after(rules.waiting_minutes, s.last_record_ms)
             }
@@ -825,7 +820,6 @@ mod tests {
             last_record_ms: Some(T0),
             last_write_ms: None,
             turn_ended_with_error: false,
-            attention_inherited: false,
         }
     }
 
@@ -971,35 +965,6 @@ mod tests {
             open.last_record_ms = Some(now);
             partial.last_record_ms = Some(now);
         }
-    }
-
-    /// One subagent prompt, shown on the subagent's row and (inherited) on
-    /// the parent's: one `waiting` alert, the subagent's, counted from its
-    /// own clock; the parent's inherited row never alerts.
-    #[test]
-    fn a_subagents_wait_alerts_once_on_its_own_row() {
-        let mut parent = input("p", SessionProvider::Codex, SessionStatus::NeedsAttention);
-        parent.attention_inherited = true;
-        // The parent keeps writing: its clock moves on every poll.
-        let child = input("c", SessionProvider::Codex, SessionStatus::NeedsAttention);
-        let mut state = AlertState::default();
-        let rules = AlertRules {
-            waiting: true,
-            waiting_minutes: 45,
-            ..AlertRules::default()
-        };
-        let mut fired = Vec::new();
-        for minute in [1, 20, 44, 45, 46, 90] {
-            parent.last_record_ms = Some(T0 + minute * MIN);
-            let inputs = [parent.clone(), child.clone()];
-            fired.extend(
-                state
-                    .evaluate(&rules, &inputs, None, T0 + minute * MIN)
-                    .into_iter()
-                    .map(|a| (minute, a.session_key, a.since_ms)),
-            );
-        }
-        assert_eq!(fired, [(45, "codex:c".to_string(), Some(T0))]);
     }
 
     #[test]

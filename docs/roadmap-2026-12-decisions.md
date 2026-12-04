@@ -1211,7 +1211,8 @@ ended the copy, that the parent's prompt, interrupt or start cleared the
 copy but not the subagent's record (the rows disagreed), that the copy
 never aged out while the parent kept working, that a failed second write
 could leave a wait on one side, and that one prompt notified twice. The
-rules below are the second version.
+rules below are the version kept after the later reviews: a subagent's
+wait is the subagent's row's only (8 says what was tried and removed).
 
 1. **Round-3 rule removed.** "Any `PreModelRequest` ends every wait with no
    agent id" rested on the false premise. Its cost was real: a subagent's
@@ -1227,19 +1228,19 @@ rules below are the second version.
    record holding both waits),
    `recombined_a_main_thread_tool_result_leaves_a_subagents_wait`,
    `recombined_a_main_thread_tool_result_ends_only_its_own_wait`,
-   `recombined_a_subagents_tool_result_ends_its_wait_on_both_rows`.
+   `recombined_a_subagents_tool_result_ends_its_wait`.
 3. **One record per event.** A subagent's events key to its own thread's
    record (their `transcript_path` is the subagent's rollout), and nothing
    is copied to the parent's record. `SubagentStop`, keyed to the parent,
    writes only the subagent's record (named by `agent_transcript_path`). So
    no failed second write can leave a wait on one side (test
    `a_subagents_wait_is_written_to_its_own_record_only`).
-4. **Every row reads the same records** (`report::codex_wait`). A Codex
-   thread's row shows its own wait or a wait of one of its subagents at any
-   depth (the detection pass's `parent_thread_id`): Codex shows a
-   subagent's prompt in the parent's TUI, and the app nests the subagent in
-   the parent's card. A parent and its subagent therefore always agree.
-5. **How a wait ends**, every way, on both rows:
+4. **A wait shows on the row whose record holds it, only**
+   (`report::codex_wait`). A subagent's wait is on the subagent's record, so
+   it shows on the subagent's row; the parent's row is not changed by it.
+   The detection pass's `parent_thread_id` is used only to find the
+   thread's ancestors for rule 6.
+5. **How a wait ends**, every way:
    - main thread: its `PostToolUse` (same tool) or `PreModelRequest`, its
      `Stop`, `Interrupt` (captured: the only event of a main-thread
      denial), a prompt, a start, the session's end; its turn ending in the
@@ -1252,84 +1253,73 @@ rules below are the second version.
      (not captured; see 6); after **1 hour** (see 7);
    - not: the parent's `Stop` (captured: line 46 comes before the
      subagent's approval), the parent's own model requests or tool results.
-6. **The parent's prompt, interrupt, start or end end its subagents'
-   waits** (`subagent_waits_cleared_ms` on the parent's record; a
-   subagent's wait begun until then no longer counts on either row). What
+6. **An ancestor's prompt, interrupt, start or end ends its subagents'
+   waits** (`subagent_waits_cleared_ms` on the ancestor's record). What
    Codex does to a waiting subagent then is not captured. A wait is ended
    only when it began more than `CLEAR_SKEW_MS` (250 ms) before that event:
    the two come from different hook processes, so a tie or a small skew
    never hides a new prompt (test
    `a_parent_prompt_hides_a_subagent_wait_only_when_clearly_before_it`,
-   at the tie, 250 ms and 251 ms). This rule cannot
-   leave a false "waiting" on either row; it can hide a prompt that is in
-   fact still up, until the subagent asks again (a new `PermissionRequest`
-   shows at once) or, for an escalated command, the install-free 35 s guess
-   on the subagent's row shows it. Keeping the wait instead could leave a
-   false "waiting" for up to an hour. Test:
+   with the literal values: the tie, 250 ms and 251 ms). This rule cannot
+   leave a false "waiting"; it can hide a prompt that is in fact still up,
+   until the subagent asks again (a new `PermissionRequest` shows at once)
+   or, for an escalated command, the install-free 35 s guess on the
+   subagent's row shows it. Keeping the wait instead could leave a false
+   "waiting" for up to an hour. Tests:
    `recombined_the_parents_prompt_interrupt_start_or_end_ends_a_subagents_wait`
    (also checks that `Stop` does not, so treating `Interrupt` as `Stop`
-   fails it).
+   fails it), and two levels up:
+   `a_grandchilds_wait_shows_on_its_own_row_and_any_ancestors_prompt_ends_it`.
+   The ancestors are worked out once per poll, only when a report was read;
+   the walk stops at 32 levels and at a cycle in `parent_thread_id`
+   (`a_parent_cycle_is_cut`, `many_threads_are_read_fast`).
 7. **A subagent's wait shows for at most 1 hour from when it began**
    (`SUBAGENT_WAIT_MAX_MS`), counted from the wait itself, not from the
    last report: a subagent denied that never continues sends nothing more,
    and its thread can stay listed. **Open for the owner** (the number).
-   When the cap hides a wait of the row's own, the row shows what c9watch
-   shows with no hook, never a hook-based `Working` (`CodexWaits::own_capped`,
-   test `a_capped_own_wait_is_flagged`); a `waiting` alert threshold over 60
-   minutes cannot fire for a subagent's prompt (docs/alerts.md).
-   Test: `a_subagents_wait_has_a_bounded_life`. A main-thread wait keeps
-   the existing 24 h limit of a Codex report.
-8. **One notification, one count, one `waiting` alert per prompt, on the
-   row that owns the wait.** The subagent's own row (the parent's row for
-   the parent's own waits) notifies (`notification_transitions`, its own
-   `Working → NeedsAttention`), is counted (`attentionCount`,
-   `attentionInbox` in `src/lib/data/stores/sessions.ts`,
-   `countStatusBuckets` for the popover and the Monitor summary, the
-   widget's approval count) and gets the `waiting` alert, timed from its
-   wait's own start (`last_message_ms` = the wait's `since_ms`). A row whose
-   `NeedsAttention` comes only from a descendant's wait carries the
-   additive `attentionFrom: "subagent"` (`transitions::attention_inherited`,
-   `attentionInherited` in `src/lib/provider.ts`): it shows the status on
-   the card and does none of these, and its last own status is kept for
-   the next transition, so its own later prompt still notifies. In the
-   status buckets it counts as working (the prompt is counted on the
-   subagent). A row with its own wait and an inherited one counts once, as
-   its own. The CLI prints the status unchanged, marks the row
-   (`attentionFrom`), and `status` adds `attentionInherited` (omitted when
-   0; docs/cli-contract.md). The earlier rule (the parent notifies, the
-   subagent's row is folded into it) could give no notification at all
-   (parent idle, parent already waiting for its own prompt, a second
-   subagent asking while the first waits); owner-notifies cannot: each
-   real prompt is a `Working → NeedsAttention` of the row that asked, and
-   that row is never inherited for its own wait. Tests:
-   `transitions::tests::a_subagents_wait_notifies_once_on_its_own_row`
-   (parent working, idle, already waiting for its own prompt),
-   `…a_second_subagents_wait_notifies_too`,
-   `…a_parents_own_prompt_after_an_inherited_wait_notifies`,
-   `alerts::tests::a_subagents_wait_alerts_once_on_its_own_row`,
-   `report::tests::a_grandchilds_wait_shows_on_every_ancestor_as_inherited`,
-   `hook_replay::a_captured_subagent_prompt_notifies_counts_and_alerts_once`
-   (the captured file through the whole pipeline: notifications at lines 14
-   and 30, on the subagent only),
-   `hook_replay::every_prompt_notifies_counts_and_alerts_once_on_its_owner`
-   (the parent's own prompt, then two subagents; and the parent not
-   listed), `macos_widget::tests::a_subagent_prompt_is_one_approval`, and
-   in `scripts/test-attention-return.mjs` and
-   `scripts/test-status-buckets.mjs` the inbox, count and bucket cases.
-   Clicking a notification opens the row that asked, as before.
+   When the cap hides the wait, the row shows what c9watch shows with no
+   hook, never a hook-based `Working` (`CodexWaits::own_capped`, test
+   `a_capped_own_wait_is_flagged`); a `waiting` alert threshold over 60
+   minutes cannot fire for a subagent's prompt (docs/alerts.md). Test:
+   `a_subagents_wait_has_a_bounded_life`. A main-thread wait keeps the
+   existing 24 h limit of a Codex report.
+8. **The app's notifications, alerts and counts are unchanged.** The
+   subagent's row is presented, notified and counted exactly as on main
+   when the install-free 35 s guess shows a child thread's prompt; M10
+   only makes that row's status exact and immediate. No special case in
+   `transitions.rs`, `alerts.rs`, the stores, `status-utils.ts`, the widget
+   or the CLI. One exception, in the Codex overlay: a row's reported wait
+   sets `last_message_ms` to the wait's start, so the `waiting` alert
+   counts from the wait, not from the rollout's last line (test
+   `hook_replay::a_reported_wait_alerts_from_its_own_start`). Tests
+   (pipeline: detection, reports, the unchanged notification and alert
+   code): `a_captured_subagent_prompt_notifies_and_alerts_on_its_own_row`
+   (the captured file: notifications at lines 14 and 30, on the subagent;
+   the parent never shows NeedsAttention),
+   `a_subagent_prompt_notifies_once_and_leaves_the_parent_row` (parent
+   working, idle, waiting for its own prompt),
+   `a_second_subagent_and_the_parents_own_prompt_each_notify_once`,
+   `a_grandchild_or_an_orphan_subagent_notifies_once` (depth 2; the parent
+   not listed); through the binary, `cli_report` ›
+   `a_grandchilds_prompt_shows_on_its_own_row_only`.
+   - **Tried and removed.** Three rounds showed a subagent's wait on its
+     parent's row too (Codex shows the prompt in the parent's TUI, and the
+     app nests the subagent in the parent's card), first with the parent
+     notifying, then with the subagent notifying and the parent marked
+     `attentionFrom`. Each round fixed one counting or notification gap
+     and opened another (no notification when the parent was idle or
+     already waiting, the parent's own prompt not notifying while it
+     showed a subagent's, nested rows missing from the Monitor and popover
+     counts). It is removed; see "Open for the owner".
    - A subagent event with no `transcript_path` is keyed to its
      `session_id` (the parent's thread): its wait shows on the parent as
      the parent's own, and ends with that subagent's next event keyed the
      same way (test
      `a_subagent_request_without_a_rollout_path_shows_on_the_parent_as_its_own`).
-   - The thread tree is built once per poll, and only when a report was
-     read; walks stop at 32 levels and at a cycle in `parent_thread_id`
-     (one owner stays: `a_parent_cycle_leaves_one_owner`). 3,000 threads
-     read in well under a second (`many_threads_are_read_fast`).
 9. **The parent's turn end does not hide a subagent's wait** (captured:
    Stop before the approval). Test
-   `the_parent_shows_a_subagent_wait_after_its_own_turn_ended` (captured
-   lines 1-46; the listing and turn-end values are set by the test).
+   `a_subagents_wait_outlives_the_parents_turn_end` (captured lines 1-46;
+   the listing and turn-end values are set by the test).
 
 Replay (`session/hook_replay.rs`,
 `hook_event_files_replay_to_the_expected_status`, and through the real
@@ -1343,15 +1333,15 @@ only "not waiting for approval" is asserted.
 - **Known mismatch** (manifest `knownMismatch`, checked by the replay:
   c9watch must still show `NeedsAttention` there, so the entry fails when
   it goes stale either way): `subagent-denied-then-approved.jsonl` lines
-  15-23, parent and subagent. The notes settle them: the request was
+  15-23, the subagent. The notes settle them: the request was
   denied with Esc about 10 s after the prompt, so nothing waited
   (`notWaitingForApproval`). No event marks that denial; c9watch shows
   `NeedsAttention` until line 24 (40678 ms), about 13-23 s late.
 - **Not asserted** (manifest `notAsserted`): the same file, lines 1-7 for
   the subagent (it did not exist yet).
-- **Design, not notes:** the parent row's `NeedsAttention` at lines 14 and
-  30-46 follows c9watch's choice to show a subagent's wait on the parent,
-  marked `attentionFrom` (manifest `designChoice`; see 8).
+- The parent's row is "not waiting for approval" throughout: the parent
+  never asks for approval in that capture (the prompts at lines 14 and 30
+  are the subagent's).
 
 Cases covered by real data: approved (`approval-approved`), denied on the
 main thread (`approval-denied`), `apply_patch` (`apply-patch-approval`),
@@ -1436,9 +1426,18 @@ The roadmap's M10 line carries the same list after its ⏸.
 - The 1-hour limit on a subagent's wait (item 7 above), and the rule that
   the parent's prompt, interrupt, start or end ends its subagents' waits
   (item 6; not captured).
-- A parent showing only its subagent's wait counts as working in the
-  status buckets (popover, Monitor summary, widget; item 8). No on-screen
-  string changed; say if it should count elsewhere.
+- Showing a subagent's prompt on its parent's card and in the top-level
+  counts was tried and removed (item 8): every way of counting it once
+  left a case with no notification or a wrong count. Doing it needs the
+  extra captures in `docs/hook-capture-guide.md` (two prompts at once, a
+  subagent of a subagent, an interrupt or a prompt while a subagent
+  waits) and an owner decision on which row notifies and counts.
+- Pre-existing on main, unchanged here: the Monitor's summary and the
+  popover count top-level rows only (`visibleTopLevelSessionIds` in
+  `+page.svelte`'s `filteredSessions` and the popover's `sessions`), so a
+  nested Codex child's prompt, by the hook or by the 35 s guess, is not in
+  those numbers. The attention inbox and count (`attentionCount`,
+  `attentionInbox`) and the macOS widget count every row.
 - Memory sessions: capture once with memories enabled (hooks on) if a
   filter is wanted; see above.
 - Optional: an app button for the Codex installer (needs new on-screen

@@ -346,13 +346,6 @@
           ],
           "x-sensitivity": "metadata"
         },
-        "attentionFrom": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "x-sensitivity": "public"
-        },
         "rootSessionId": {
           "type": [
             "string",

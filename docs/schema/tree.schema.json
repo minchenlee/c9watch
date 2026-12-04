@@ -338,10 +338,6 @@
           "type": "string",
           "description": "With provider reported: the source name the hook gave (1-32 of a-z, 0-9, '-'). Absent for other providers."
         },
-        "attentionFrom": {
-          "type": "string",
-          "description": "subagent: the session shows NeedsAttention only because one of its subagents waits for approval; that subagent's own session is the one to count, and this one is not. Left out otherwise. Known values: subagent."
-        },
         "firstPrompt": {
           "type": "string",
           "description": "First user message, system tags removed, at most 100 characters. Full form only."

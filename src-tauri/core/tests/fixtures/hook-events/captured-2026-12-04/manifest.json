@@ -99,7 +99,7 @@
         "Working",
         "Working",
         "Working",
-        "NeedsAttention",
+        "notWaitingForApproval",
         "notWaitingForApproval",
         "notWaitingForApproval",
         "notWaitingForApproval",
@@ -115,23 +115,23 @@
         "Working",
         "Working",
         "Working",
-        "NeedsAttention",
-        "NeedsAttention",
-        "NeedsAttention",
-        "NeedsAttention",
-        "NeedsAttention",
-        "NeedsAttention",
-        "NeedsAttention",
-        "NeedsAttention",
-        "NeedsAttention",
-        "NeedsAttention",
-        "NeedsAttention",
-        "NeedsAttention",
-        "NeedsAttention",
-        "NeedsAttention",
-        "NeedsAttention",
-        "NeedsAttention",
-        "NeedsAttention",
+        "notWaitingForApproval",
+        "notWaitingForApproval",
+        "notWaitingForApproval",
+        "notWaitingForApproval",
+        "notWaitingForApproval",
+        "notWaitingForApproval",
+        "notWaitingForApproval",
+        "notWaitingForApproval",
+        "notWaitingForApproval",
+        "notWaitingForApproval",
+        "notWaitingForApproval",
+        "notWaitingForApproval",
+        "notWaitingForApproval",
+        "notWaitingForApproval",
+        "notWaitingForApproval",
+        "notWaitingForApproval",
+        "notWaitingForApproval",
         "notWaitingForApproval",
         "notWaitingForApproval",
         "notWaitingForApproval",
@@ -195,7 +195,7 @@
           "notWaitingForApproval"
         ]
       },
-      "why": "The subagent's events name its own rollout in transcript_path, so they key to the subagent's thread (a Codex child session); their session_id is the parent's, and c9watch also shows the subagent's wait on the parent (Codex shows the prompt in the parent's TUI). expectedStatus is the parent's row, expectedStatusOf the subagent's. Line 14: the subagent's PermissionRequest (agent_id set); denied with Esc about 10 s later, with no event. Line 24: the subagent's next PreModelRequest (same agent_id). Line 30: its second PermissionRequest; the prompt still showed when the parent's turn ended (Stop, line 46) and was approved about 70 s after it appeared; line 47 is the subagent's PreModelRequest after the approved call, line 48 its PostToolUse.",
+      "why": "The subagent's events name its own rollout in transcript_path, so they key to the subagent's thread (a Codex child session); their session_id is the parent's. The wait shows on the subagent's row only: the parent itself never waits for approval here (Codex shows the subagent's prompt in the parent's TUI, but the request is the subagent's). expectedStatus is the parent's row, expectedStatusOf the subagent's. Line 14: the subagent's PermissionRequest (agent_id set); denied with Esc about 10 s later, with no event. Line 24: the subagent's next PreModelRequest (same agent_id). Line 30: its second PermissionRequest; the prompt still showed when the parent's turn ended (Stop, line 46) and was approved about 70 s after it appeared; line 47 is the subagent's PreModelRequest after the approved call, line 48 its PostToolUse.",
       "notAsserted": [
         {
           "session": "00000000-0000-7000-8000-000000000034",
@@ -205,19 +205,12 @@
       ],
       "knownMismatch": [
         {
-          "session": "00000000-0000-7000-8000-000000000027",
-          "lines": "15-23",
-          "adapterShows": "NeedsAttention",
-          "reason": "Settled by the notes: the first request was denied with Esc about 10 s after the prompt (near 18 s; line 15 is at 34819 ms), so no approval prompt showed. No event marks a denial inside a subagent, so c9watch shows NeedsAttention until the subagent's next PreModelRequest (line 24, 40678 ms), roughly 13-23 s late. A known limit."
-        },
-        {
           "session": "00000000-0000-7000-8000-000000000034",
           "lines": "15-23",
           "adapterShows": "NeedsAttention",
           "reason": "Settled by the notes: the first request was denied with Esc about 10 s after the prompt (near 18 s; line 15 is at 34819 ms), so no approval prompt showed. No event marks a denial inside a subagent, so c9watch shows NeedsAttention until the subagent's next PreModelRequest (line 24, 40678 ms), roughly 13-23 s late. A known limit."
         }
-      ],
-      "designChoice": "The parent row's NeedsAttention at lines 14 and 30-46 follows c9watch's design, not the notes: the notes say where the prompt showed (in the parent's TUI) but not what a dashboard row should show. c9watch shows a subagent's wait on its parent's row as well as on the subagent's own (the app nests the subagent inside the parent's card), marked attentionFrom \"subagent\" there; it notifies, alerts and counts once, on the subagent's own row, the wait's owner (docs/roadmap-2026-12-decisions.md, ## M10)."
+      ]
     }
   ]
 }

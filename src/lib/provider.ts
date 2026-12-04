@@ -104,17 +104,6 @@ export function isCodexSubagent(session: Session): boolean {
 	return (provider === 'codex' || provider === 'cursor' || provider === 'opencode') && session.agentKind === 'subagent' && !isHiddenInternalSession(session);
 }
 
-/**
- * The row shows NeedsAttention only because one of its subagents waits
- * (`attentionFrom`, set by the backend). The wait's owner, the subagent's
- * own row, is the one item and the one count for that prompt; this row is
- * not counted. Same rule as the backend's `attention_inherited`
- * (notifications, alerts, the widget).
- */
-export function attentionInherited(session: { status: unknown; attentionFrom?: string | null }): boolean {
-	return session.attentionFrom != null && (session.status as string) === 'NeedsAttention';
-}
-
 export interface CodexHierarchy {
 	topLevelIds: Set<string>;
 	subagentsByParent: Map<string, Session[]>;

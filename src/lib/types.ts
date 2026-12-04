@@ -126,12 +126,6 @@ export interface Session {
   provider?: SessionProvider;
   /** Provider `reported` only: the source name the hook passed to `c9watch report`. */
   reportedSource?: string | null;
-  /**
-   * `"subagent"`: the row shows NeedsAttention only because one of its
-   * subagents waits for approval. That subagent's own row notifies and is
-   * counted; this one is not. Absent otherwise.
-   */
-  attentionFrom?: string | null;
   surface?: SessionSurface;
   kind?: SessionKind;
   /**

@@ -11,12 +11,8 @@ const provider = await import('data:text/javascript;base64,' + Buffer.from(trans
 const stores = read('../src/lib/data/stores/sessions.ts');
 const start = stores.indexOf('function attentionTime');
 const end = stores.indexOf('\n/**', start);
-const inbox = new Function('sessions', 'derived', 'SessionStatus', 'providerOf', 'sessionKeyOf', 'sessionReturnKind', 'attentionInherited',
+const inbox = new Function('sessions', 'derived', 'SessionStatus', 'providerOf', 'sessionKeyOf', 'sessionReturnKind',
   transpile(stores.slice(start, end)).replace('export const attentionInbox', 'const attentionInbox') + '\nreturn attentionInbox;');
-const countStart = stores.indexOf('export const attentionCount');
-const countEnd = stores.indexOf('\n});', countStart) + 4;
-const count = new Function('sessions', 'derived', 'SessionStatus', 'attentionInherited',
-  transpile(stores.slice(countStart, countEnd)).replace('export const attentionCount', 'const attentionCount') + '\nreturn attentionCount;');
 const page = read('../src/routes/(app)/+page.svelte');
 const jumpStart = page.indexOf('\tasync function jumpToAttention()');
 const jumpEnd = page.indexOf('\n\tfunction handleKeydown', jumpStart);
@@ -25,9 +21,7 @@ const dispatch = new Function('attentionItems', 'handleOpen', 'expandedSessionId
 const session = (id, openTarget) => ({ id, provider: 'claudeCode', pid: 42, projectPath: '/tmp/shared',
   status: 'NeedsAttention', modified: '2026-10-02T00:00:00Z', canOpen: true, openTarget });
 const items = sessions => inbox(sessions, (value, fn) => fn(value), { NeedsAttention: 'NeedsAttention' },
-  provider.providerOf, provider.sessionKeyOf, provider.sessionReturnKind, provider.attentionInherited);
-const attentionCount = sessions => count(sessions, (value, fn) => fn(value),
-  { NeedsAttention: 'NeedsAttention', WaitingForInput: 'WaitingForInput' }, provider.attentionInherited);
+  provider.providerOf, provider.sessionKeyOf, provider.sessionReturnKind);
 
 test('attention exposes only the backend-declared native guarantee', () => {
   assert.deepEqual(items([session('a', 'terminal'), session('b', 'project'), session('c', 'application'), session('d')])
@@ -51,30 +45,4 @@ test('exact terminal dispatch uses native focus and unknown capabilities use con
     assert.equal(opens.length, target === 'terminal' ? 1 : 0);
     assert.deepEqual(selections, target === 'terminal' ? [] : ['claudeCode:a']);
   }
-});
-
-// A Codex subagent's approval wait shows on its own row and, inherited
-// (`attentionFrom`), on its parent's: one item and one count, the subagent's
-// own row (the wait's owner), whatever the parent shows.
-const codex = (id, status, parentThreadId, attentionFrom) => ({ id, provider: 'codex', pid: 7, projectPath: '/tmp/p', status,
-  modified: '2026-12-04T00:00:00Z', canOpen: false, ...(parentThreadId ? { agentKind: 'subagent', parentThreadId } : {}),
-  ...(attentionFrom ? { attentionFrom } : {}) });
-
-test('a subagent wait is one attention item and one count, on its own row', () => {
-  const both = [codex('P', 'NeedsAttention', null, 'subagent'), codex('c', 'NeedsAttention', 'p')];
-  assert.deepEqual(items(both).map(item => item.key), ['codex:c']);
-  assert.equal(attentionCount(both), 1);
-  // The parent not listed (a filter, or hidden): still one, the subagent.
-  assert.deepEqual(items([codex('c', 'NeedsAttention', 'p')]).map(item => item.key), ['codex:c']);
-});
-
-test('every prompt is one item: the parent\'s own, and two subagents', () => {
-  const list = [codex('p', 'NeedsAttention'), codex('c1', 'NeedsAttention', 'p'), codex('c2', 'NeedsAttention', 'p')];
-  assert.deepEqual(items(list).map(item => item.key).sort(), ['codex:c1', 'codex:c2', 'codex:p']);
-  assert.equal(attentionCount(list), 3);
-  // Depth 2: only the grandchild owns the wait.
-  const deep = [codex('r', 'NeedsAttention', null, 'subagent'), codex('c', 'NeedsAttention', 'r', 'subagent'),
-    codex('g', 'NeedsAttention', 'c')];
-  assert.deepEqual(items(deep).map(item => item.key), ['codex:g']);
-  assert.equal(attentionCount(deep), 1);
 });

@@ -83,6 +83,12 @@ exit 0
      Codex lets you.
    - **main-thread tool while a subagent waits**: let the main thread run a
      command of its own (no approval) meanwhile.
+   - **two prompts at once**: a second subagent asks while the first
+     waits, and the parent asks for its own approval while a subagent
+     waits; note where each prompt shows in the TUI and in which order
+     they are answered.
+   - **a subagent of a subagent asks**: note which `session_id`,
+     `transcript_path` and `agent_id` its events carry.
    - **subagent denied, never continues**: deny the subagent's prompt and
      do not send it a follow-up; wait a few minutes, then end the session.
      Note whether its rollout records a turn end, and whether

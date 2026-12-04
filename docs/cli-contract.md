@@ -66,16 +66,6 @@ For each promised output:
   `status` adds `uncertain`, the count, omitted when 0; roadmap M2). They do
   not change the status value: such a session is still counted under
   `Connecting` in `byStatus`.
-- **One subagent prompt can show on two rows.** A Codex subagent's reported
-  approval wait shows `NeedsAttention` on the subagent's own row and on each
-  listed ancestor's. An ancestor that shows it only for that reason carries
-  the additive `attentionFrom: "subagent"` (`list`, `self`, `tree`, `wait`,
-  `watch`; omitted otherwise). The status value is unchanged, so `byStatus`
-  counts both rows and `needsPermission` lists both, the ancestor's entry
-  with `attentionFrom`; `status` adds `attentionInherited`, the number of
-  such rows, omitted when 0. Prompts waiting = `byStatus.NeedsAttention`
-  minus `attentionInherited`. The desktop app counts and notifies once, on
-  the subagent's row ([report.md](report.md)).
 - **A source that cannot be read is not a status.** `list` names it in
   `diagnostics.unreadableSources` (`provider`, `reason`; left out when empty)
   and shows no session for it with a status (roadmap M2).
