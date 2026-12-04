@@ -1,0 +1,17 @@
+{
+  "exit": 0,
+  "stderr": [],
+  "stdout": [
+    {
+      "items": [
+        {
+          "cost": 14.123280305999996,
+          "sessionCount": 3,
+          "totalTokens": 1242888,
+          "weekStart": "2025-12-29"
+        }
+      ],
+      "schema": 1
+    }
+  ]
+}

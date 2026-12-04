@@ -32,10 +32,6 @@ use crate::session::SessionStatus;
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 
-/// Version of the `c9watch tree` output. New fields can be added without a
-/// new number.
-pub const TREE_SCHEMA: u32 = 1;
-
 /// What the tree needs of one live session. Deserializes from a session as
 /// `c9watch list` prints it.
 #[derive(Debug, Clone, Deserialize)]
@@ -423,7 +419,6 @@ pub fn tree_json(
     }
     let roots = done;
     serde_json::json!({
-        "schema": TREE_SCHEMA,
         "roots": roots,
         "sessions": counts.0,
         "subagents": counts.1,
@@ -596,13 +591,16 @@ mod tests {
 
     /// The roadmap's fixed data (one Claude Code subagent, one teammate, one
     /// Codex thread, plus the fallbacks) gives `cli-golden/tree.json`, byte
-    /// for byte. `UPDATE_GOLDEN=1` rewrites it.
+    /// for byte, with `schema` added as `c9watch tree` prints it.
+    /// `UPDATE_GOLDEN=1` rewrites it.
+    #[cfg(feature = "cli")]
     #[test]
     fn synthetic_tree_matches_the_golden() {
         let (sessions, payloads, subagents) = synthetic_input();
         let none = Default::default();
         let got = tree_json(&sessions, &payloads, &subagents, &none, true);
-        let text = serde_json::to_string_pretty(&got).unwrap() + "\n";
+        let text =
+            serde_json::to_string_pretty(&crate::cli::contract::versioned(&got)).unwrap() + "\n";
         let path =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cli-golden/tree.json");
         if std::env::var_os("UPDATE_GOLDEN").is_some() {

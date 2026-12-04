@@ -10,7 +10,9 @@ reading a terminal pane in a loop.
 
 ## Event line
 
-Every line is a complete JSON object.
+Every line is a complete JSON object. Field definitions as JSON Schema:
+`c9watch schema watch` and `c9watch schema wait` ([schema/watch.schema.json](schema/watch.schema.json));
+what the contract promises: [cli-contract.md](cli-contract.md).
 
 | Field | Type | In | Meaning |
 |---|---|---|---|
@@ -84,7 +86,8 @@ short `session` object). When it is met at once, that event is `started`.
 | Exit code | Meaning |
 |---|---|
 | `0` | The condition is met. The event is on stdout. |
-| `2` | No live session matches, or more than one does. The error is JSON on stderr. |
+| `2` | Usage error (a bad flag or value), text from the argument parser on stderr. |
+| `4` | No live session matches, or more than one does. The error is JSON on stderr. (Up to v0.12.0 this was `2`.) |
 | `3` | The session stopped while waiting for `needs-input`. The `stopped` event is on stdout. |
 | `124` | `--timeout` ran out (same code as `timeout(1)`). Nothing on stdout. |
 | `1` | Other error, such as the session list cannot be read. JSON on stderr. |
@@ -148,8 +151,8 @@ When the condition is met, one line is printed:
 
 Exit codes: `0` met (the line is on stdout), `4` no single live session
 matches (also when `<session>` is a subagent key, which is not a session),
-`124` timeout (nothing on stdout), `1` other errors. Exit `2` and `3` are not
-used. Each poll also reads the subagents of the live Claude Code sessions, so
+`124` timeout (nothing on stdout), `1` other errors, `2` usage errors (as for
+every command). Exit `3` is not used. Each poll also reads the subagents of the live Claude Code sessions, so
 a poll takes a little longer than `c9watch list`.
 
 Limits: a Claude Code subagent is known only from its parent's transcript,
@@ -175,7 +178,7 @@ case $? in
     osascript -e "display notification \"$name: $status\" with title \"c9watch\""
     ;;
   3) echo "session ended before it needed you" ;;
-  2) echo "no single live session matches $session" >&2; exit 2 ;;
+  4) echo "no single live session matches $session" >&2; exit 4 ;;
 esac
 ```
 

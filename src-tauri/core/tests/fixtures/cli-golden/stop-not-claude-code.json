@@ -1,0 +1,9 @@
+{
+  "exit": 1,
+  "stderr": [
+    {
+      "error": "only Claude Code sessions can be stopped; 'codex:00000000-0000-7000-8000-000000010001' is a Codex session"
+    }
+  ],
+  "stdout": []
+}

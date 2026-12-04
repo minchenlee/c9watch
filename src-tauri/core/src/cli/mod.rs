@@ -18,6 +18,7 @@ pub enum CostSortDir {
 }
 
 mod activity;
+pub mod contract;
 mod cost;
 mod index;
 mod session_json;
@@ -53,6 +54,7 @@ pub const CLI_COMMANDS: &[&str] = &[
     "activity",
     "tree",
     "cost",
+    "schema",
     "index",
     "usage-bridge",
     "hooks",
@@ -79,11 +81,57 @@ pub const RESERVED_ENGINE_COMMANDS: &[&str] = &[
     "daemon",
 ];
 
-/// Whether `first` (the first argument) selects the CLI.
+/// Whether `first` (the first argument) is a known CLI command or flag.
 pub fn is_cli_invocation(first: &str) -> bool {
     CLI_COMMANDS.contains(&first)
         || RESERVED_ENGINE_COMMANDS.contains(&first)
-        || matches!(first, "--help" | "-h" | "--version" | "-V")
+        || matches!(first, "--help" | "-h" | "--version" | "-V" | "--pretty")
+}
+
+/// Whether a GUI build opens the desktop app for these arguments: only with
+/// no argument, or when the first argument starts with `-` and is not a CLI
+/// flag (macOS has passed `-psn_…` process serial numbers to apps).
+///
+/// Any other first argument is a command. An unknown one is a usage error
+/// with a non-zero exit code (contract v1), so a script with a typo does not
+/// get the app.
+pub fn launches_gui(first: Option<&std::ffi::OsStr>) -> bool {
+    match first {
+        None => true,
+        Some(first) => {
+            let first = first.to_string_lossy();
+            first.starts_with('-') && !is_cli_invocation(&first)
+        }
+    }
+}
+
+/// What the `c9watch` binary does with its arguments.
+pub enum Entry {
+    /// Open the desktop app. Only returned when a GUI is available.
+    Gui,
+    /// Run this CLI command.
+    Run(Cli),
+    /// Print this and exit with its code: help and `--version` (exit 0), or
+    /// a usage error such as an unknown subcommand (exit 2).
+    Exit(clap::Error),
+}
+
+/// Decides between the app and the CLI and parses the CLI arguments.
+/// `args` includes the program name, as `std::env::args_os()` gives it.
+/// `main` calls this; it starts nothing itself.
+pub fn entry<I, T>(args: I, gui_available: bool) -> Entry
+where
+    I: IntoIterator<Item = T>,
+    T: Into<std::ffi::OsString>,
+{
+    let args: Vec<std::ffi::OsString> = args.into_iter().map(Into::into).collect();
+    if gui_available && launches_gui(args.get(1).map(|a| a.as_os_str())) {
+        return Entry::Gui;
+    }
+    match Cli::try_parse_from(args) {
+        Ok(cli) => Entry::Run(cli),
+        Err(error) => Entry::Exit(error),
+    }
 }
 
 #[derive(Parser)]
@@ -153,7 +201,7 @@ pub enum Commands {
 
         /// Filter by session status: Working, NeedsAttention, WaitingForInput or
         /// Connecting (case-insensitive)
-        #[arg(long)]
+        #[arg(long, value_parser = parse_status_filter)]
         status: Option<String>,
 
         /// Compact output: identity, status and provider fields, without the
@@ -190,6 +238,10 @@ pub enum Commands {
         /// Maximum number of entries to show
         #[arg(short = 'n', long)]
         limit: Option<usize>,
+
+        /// Print `{"schema": 1, "items": [...]}` instead of the bare array
+        #[arg(long)]
+        envelope: bool,
     },
 
     /// Search past sessions by query string (Claude Code, Codex, Cursor Agent, Pi)
@@ -221,9 +273,9 @@ pub enum Commands {
         detect: DetectArgs,
     },
 
-    /// Stop a Claude Code session by PID (other providers cannot be stopped)
+    /// Stop a Claude Code session by PID or session key (other providers cannot be stopped)
     Stop {
-        /// Numeric PID of the Claude Code session's process, as `list` reports it
+        /// The session's PID, or its key `claudeCode:<session-id>`, as `list` reports them
         target: String,
     },
 
@@ -349,6 +401,16 @@ pub enum Commands {
         /// Show cost breakdown for a single session by id prefix (any length, must be unique). Incompatible with --daily/--weekly/--project.
         #[arg(long, conflicts_with_all = ["daily", "weekly", "project", "session"])]
         session_prefix: Option<String>,
+        /// With --daily or --weekly: print `{"schema": 1, "items": [...]}` instead of the bare array
+        #[arg(long)]
+        envelope: bool,
+    },
+
+    /// Print the JSON Schema of a command's output (contract v1, docs/cli-contract.md)
+    Schema {
+        /// A command name, or `error` for the error object on stderr
+        #[arg(value_parser = clap::builder::PossibleValuesParser::new(contract::schema_names()))]
+        command: String,
     },
 
     /// Keep history and cost after transcripts are deleted (local index)
@@ -389,7 +451,7 @@ pub fn run(cli: Cli) {
         ),
         Commands::Status { project, detect } => cmd_status(project.as_deref(), cli.pretty, &detect),
         Commands::View { session_id, last } => cmd_view(&session_id, last, cli.pretty),
-        Commands::History { limit } => cmd_history(limit, cli.pretty),
+        Commands::History { limit, envelope } => cmd_history(limit, envelope, cli.pretty),
         Commands::Search {
             query,
             project,
@@ -445,6 +507,7 @@ pub fn run(cli: Cli) {
             sort_dir,
             session,
             session_prefix,
+            envelope,
         } => cmd_cost(
             daily,
             weekly,
@@ -454,8 +517,10 @@ pub fn run(cli: Cli) {
             sort_dir,
             session.as_deref(),
             session_prefix.as_deref(),
+            envelope,
             cli.pretty,
         ),
+        Commands::Schema { command } => contract::cmd_schema(&command),
         Commands::Index { command } => cmd_index(command, cli.pretty),
     };
 
@@ -488,7 +553,24 @@ fn cmd_list(
 ) -> Result<(), String> {
     let (sessions, diagnostics) =
         session::enrichment::detect_and_enrich_sessions_for(detect.filter())?;
+    let output = list_output(
+        sessions,
+        diagnostics,
+        project_filter,
+        status_filter,
+        compact,
+    );
+    print_json(&output, pretty)
+}
 
+/// What `c9watch list` prints for `sessions` (the result of detection).
+pub(crate) fn list_output(
+    sessions: Vec<session::enrichment::Session>,
+    diagnostics: session::DetectionDiagnostics,
+    project_filter: Option<&str>,
+    status_filter: Option<&str>,
+    compact: bool,
+) -> serde_json::Value {
     let sessions: Vec<serde_json::Value> = sessions
         .into_iter()
         .filter(|s| match project_filter {
@@ -512,11 +594,11 @@ fn cmd_list(
         })
         .collect();
 
-    let output = serde_json::json!({
+    serde_json::json!({
+        "schema": contract::OUTPUT_SCHEMA,
         "sessions": sessions,
         "diagnostics": diagnostics,
-    });
-    print_json(&output, pretty)
+    })
 }
 
 fn cmd_status(
@@ -563,6 +645,7 @@ fn cmd_status(
         .collect();
 
     let output = serde_json::json!({
+        "schema": contract::OUTPUT_SCHEMA,
         "total": total,
         "byStatus": by_status,
         "byProject": by_project,
@@ -587,10 +670,10 @@ fn cmd_view(session_id: &str, last: Option<usize>, pretty: bool) -> Result<(), S
         msg.content = strip_system_tags(&msg.content);
     }
 
-    print_json(&conversation, pretty)
+    print_json(&contract::versioned(&conversation), pretty)
 }
 
-fn cmd_history(limit: Option<usize>, pretty: bool) -> Result<(), String> {
+fn cmd_history(limit: Option<usize>, envelope: bool, pretty: bool) -> Result<(), String> {
     let entries = session::get_history()?;
 
     let enriched: Vec<serde_json::Value> = entries
@@ -599,7 +682,7 @@ fn cmd_history(limit: Option<usize>, pretty: bool) -> Result<(), String> {
         .map(enrich_history_entry)
         .collect();
 
-    print_json(&enriched, pretty)
+    contract::print_array(enriched, envelope, pretty)
 }
 
 fn cmd_search(
@@ -646,6 +729,7 @@ fn cmd_search_output(
         .collect();
 
     let output = serde_json::json!({
+        "schema": contract::OUTPUT_SCHEMA,
         "query": query,
         "hits": enriched,
         "truncated": enriched.len() == limit,
@@ -682,7 +766,7 @@ fn cmd_self(pretty: bool, detect: &DetectArgs) -> Result<(), String> {
         ))?;
 
     let output = full_session(session);
-    print_json(&output, pretty)
+    print_json(&contract::versioned(&output), pretty)
 }
 
 /// Walk up the process tree from `pid` to find the nearest ancestor that is a claude process.
@@ -727,35 +811,117 @@ fn find_claude_ancestor(start_pid: u32) -> Option<u32> {
 }
 
 fn cmd_stop(target: &str, pretty: bool) -> Result<(), String> {
+    let output = stop_output(
+        target,
+        || {
+            session::create_session_source()
+                .detect()
+                .map(|(detected, _)| detected)
+                .map_err(|e| format!("Failed to detect sessions: {e}"))
+        },
+        crate::actions::process_start_secs,
+        crate::actions::send_sigterm,
+    )?;
+    print_json(&output, pretty)
+}
+
+/// What `c9watch stop` was given.
+#[derive(Debug, PartialEq)]
+enum StopTarget {
+    /// A PID, as `list` reports it (the form from before contract v1).
+    Pid(u32),
+    /// A Claude Code session key, `claudeCode:<session-id>`.
+    Key(String),
+}
+
+const STOP_TARGET_HELP: &str = "a PID or a session key such as claudeCode:<session-id>";
+
+/// Reads the target of `stop`. A key of another provider is refused here,
+/// before any process is read: only Claude Code sessions can be stopped.
+/// The four status values `list --status` takes (contract v1).
+const STATUS_VALUES: [&str; 4] = ["Working", "NeedsAttention", "WaitingForInput", "Connecting"];
+
+/// `list --status`: one of the four status values, in any letter case.
+/// Another value is a usage error (exit 2) instead of an empty list.
+fn parse_status_filter(value: &str) -> Result<String, String> {
+    STATUS_VALUES
+        .iter()
+        .find(|status| status.eq_ignore_ascii_case(value))
+        .map(|status| status.to_string())
+        .ok_or_else(|| {
+            format!(
+                "expected one of {} (any letter case)",
+                STATUS_VALUES.join(", ")
+            )
+        })
+}
+
+fn parse_stop_target(target: &str) -> Result<StopTarget, String> {
+    let target = target.trim();
     if target.is_empty() {
-        return Err("stop target required (PID or worker session id/prefix)".to_string());
+        return Err(format!("stop target required: {STOP_TARGET_HELP}"));
     }
-
-    // If target parses as u32, treat as PID (regular Claude session stop).
-    // Only a pid detection reports for a stoppable Claude Code session is
-    // signalled, and only while it is still the process detection saw.
     if let Ok(pid) = target.parse::<u32>() {
-        crate::actions::stop_session_by_pid(
-            pid,
-            || {
-                session::create_session_source()
-                    .detect()
-                    .map(|(detected, _)| detected)
-                    .map_err(|e| format!("Failed to detect sessions: {e}"))
-            },
-            crate::actions::process_start_secs,
-        )?;
-        let output = serde_json::json!({
-            "stopped": true,
-            "pid": pid,
-        });
-        return print_json(&output, pretty);
+        return Ok(StopTarget::Pid(pid));
     }
-
-    Err(format!(
-        "invalid stop target '{}': expected a numeric PID",
-        target
+    let Some((provider, id)) = target.split_once(':') else {
+        return Err(format!(
+            "invalid stop target '{target}': expected {STOP_TARGET_HELP}"
+        ));
+    };
+    let provider = session::SessionProvider::parse_key(provider)?;
+    if provider != session::SessionProvider::ClaudeCode {
+        return Err(format!(
+            "only Claude Code sessions can be stopped; '{target}' is a {} session",
+            provider.label()
+        ));
+    }
+    if id.is_empty() {
+        return Err(format!(
+            "no session id after '{}:'; expected {STOP_TARGET_HELP}",
+            provider.as_key()
+        ));
+    }
+    Ok(StopTarget::Key(
+        session::SessionIdentity::new(provider, id).key(),
     ))
+}
+
+/// Stops `target` and returns what `stop` prints. Only a session that
+/// detection (`resolve`) reports as a stoppable Claude Code session is
+/// signalled, and only while its process start time (`start_time_of`) is
+/// the one detection saw.
+fn stop_output(
+    target: &str,
+    resolve: impl FnOnce() -> Result<Vec<session::DetectedSession>, String>,
+    start_time_of: impl Fn(u32) -> Option<u64>,
+    signal: impl FnOnce(u32) -> Result<(), String>,
+) -> Result<serde_json::Value, String> {
+    match parse_stop_target(target)? {
+        StopTarget::Pid(pid) => {
+            crate::actions::stop_session_by_pid_with(pid, resolve, start_time_of, signal)?;
+            Ok(serde_json::json!({
+                "schema": contract::OUTPUT_SCHEMA,
+                "stopped": true,
+                "pid": pid,
+            }))
+        }
+        StopTarget::Key(key) => {
+            let pid = crate::actions::stop_session_by_key_with(
+                &key,
+                None,
+                resolve,
+                start_time_of,
+                signal,
+            )?;
+            Ok(serde_json::json!({
+                "schema": contract::OUTPUT_SCHEMA,
+                "stopped": true,
+                "pid": pid,
+                "sessionKey": key,
+            }))
+        }
+    }
 }
 
 /// One poll of live sessions as `watch`/`wait` snapshots, keyed by the
@@ -943,6 +1109,7 @@ fn cmd_tasks(session_id: &str, pretty: bool) -> Result<(), String> {
     let tasks = read_session_tasks(&resolved_id)?;
 
     let output = serde_json::json!({
+        "schema": contract::OUTPUT_SCHEMA,
         "sessionId": resolved_id,
         "provider": provider.unwrap_or(session::SessionProvider::ClaudeCode),
         "tasks": tasks,
@@ -1192,5 +1359,306 @@ mod dispatch_tests {
             let value = value.trim_matches('"');
             assert!(list.contains(value), "list help lacks {value}:\n{list}");
         }
+    }
+
+    // ── Entry: app or CLI (contract v1) ─────────────────────────────
+
+    fn route(args: &[&str], gui: bool) -> Entry {
+        entry(std::iter::once("c9watch").chain(args.iter().copied()), gui)
+    }
+
+    /// An unknown first argument is a usage error with a non-zero exit code
+    /// in the GUI build too: it no longer opens the app. Checked through the
+    /// entry function `main` calls; nothing is started.
+    #[test]
+    fn unknown_subcommand_exits_nonzero() {
+        for args in [
+            &["frobnicate"][..],
+            &["lsit", "--compact"],
+            &["List"],
+            &[""],
+            &["mail"],
+        ] {
+            for gui in [true, false] {
+                match route(args, gui) {
+                    Entry::Exit(error) => {
+                        assert_ne!(error.exit_code(), 0, "{args:?} gui={gui}");
+                        assert_eq!(
+                            error.kind(),
+                            clap::error::ErrorKind::InvalidSubcommand,
+                            "{args:?} gui={gui}"
+                        );
+                    }
+                    Entry::Gui => panic!("{args:?} opens the app (gui={gui})"),
+                    Entry::Run(_) => panic!("{args:?} parsed as a command (gui={gui})"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_app_opens_only_without_a_command() {
+        assert!(matches!(route(&[], true), Entry::Gui));
+        // macOS process serial number and other non-CLI flags.
+        assert!(matches!(route(&["-psn_0_12345"], true), Entry::Gui));
+        assert!(matches!(route(&["--some-tauri-flag"], true), Entry::Gui));
+        // Without a GUI, no argument is a usage error (the old behaviour).
+        match route(&[], false) {
+            Entry::Exit(error) => assert_ne!(error.exit_code(), 0),
+            _ => panic!("a CLI-only build with no argument must print the usage"),
+        }
+        for gui in [true, false] {
+            assert!(matches!(route(&["list"], gui), Entry::Run(_)));
+            assert!(matches!(route(&["--pretty", "status"], gui), Entry::Run(_)));
+            assert!(matches!(route(&["schema", "list"], gui), Entry::Run(_)));
+            for flag in ["--help", "--version", "help"] {
+                match route(&[flag], gui) {
+                    Entry::Exit(error) => assert_eq!(error.exit_code(), 0, "{flag}"),
+                    _ => panic!("{flag} must print and exit"),
+                }
+            }
+            // `--pretty` alone is a CLI flag without a command: a usage
+            // error in the desktop build too (it used to open the app).
+            match route(&["--pretty"], gui) {
+                Entry::Exit(error) => assert_eq!(error.exit_code(), 2, "gui={gui}"),
+                _ => panic!("--pretty alone must be a usage error (gui={gui})"),
+            }
+        }
+    }
+
+    // ── stop: PID or provider:id ───────────────────────────────────
+
+    const STOP_ID: &str = "11111111-2222-3333-4444-555555555555";
+
+    /// A Claude Code session detection reports as stoppable, started at 1000.
+    fn claude_session(pid: u32) -> session::DetectedSession {
+        session::DetectedSession {
+            process_start_secs: Some(1_000),
+            ..session::DetectedSession::with_legacy_defaults(
+                pid,
+                "/tmp".into(),
+                "/tmp/proj".into(),
+                Some(STOP_ID.to_string()),
+                "proj".to_string(),
+            )
+        }
+    }
+
+    /// Runs `stop <target>` against `detected` with a recording signal. The
+    /// process table reports `start` as every pid's start time.
+    fn stop_with(
+        target: &str,
+        detected: Vec<session::DetectedSession>,
+        start: u64,
+    ) -> (Result<serde_json::Value, String>, Vec<u32>, bool) {
+        let mut signalled = Vec::new();
+        let mut resolved = false;
+        let result = stop_output(
+            target,
+            || {
+                resolved = true;
+                Ok(detected)
+            },
+            |_| Some(start),
+            |pid| {
+                signalled.push(pid);
+                Ok(())
+            },
+        );
+        (result, signalled, resolved)
+    }
+
+    #[test]
+    fn stop_by_pid_works_as_before() {
+        let (result, signalled, _) = stop_with("4242", vec![claude_session(4242)], 1_000);
+        assert_eq!(
+            result,
+            Ok(serde_json::json!({"schema": 1, "stopped": true, "pid": 4242}))
+        );
+        assert_eq!(signalled, [4242]);
+    }
+
+    #[test]
+    fn stop_by_session_key_signals_the_detected_pid() {
+        let key = format!("claudeCode:{STOP_ID}");
+        let (result, signalled, _) = stop_with(&key, vec![claude_session(4242)], 1_000);
+        assert_eq!(
+            result,
+            Ok(serde_json::json!({
+                "schema": 1, "stopped": true, "pid": 4242, "sessionKey": key,
+            }))
+        );
+        assert_eq!(signalled, [4242]);
+        // Surrounding blanks are ignored, as for a PID.
+        let (result, _, _) = stop_with(&format!(" {key} "), vec![claude_session(4242)], 1_000);
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[test]
+    fn stop_refuses_another_provider_by_key_or_pid() {
+        // By key: refused before any process is read.
+        for provider in ["codex", "cursor", "pi", "opencode"] {
+            let (result, signalled, resolved) = stop_with(
+                &format!("{provider}:{STOP_ID}"),
+                vec![claude_session(4242)],
+                1_000,
+            );
+            let error = result.unwrap_err();
+            assert!(
+                error.starts_with("only Claude Code sessions can be stopped"),
+                "{error}"
+            );
+            assert!(signalled.is_empty() && !resolved, "{provider}");
+        }
+        // By PID or by a Claude Code key that detection reports for Codex.
+        let mut codex = claude_session(5555);
+        codex.provider = session::SessionProvider::Codex;
+        for target in ["5555".to_string(), format!("claudeCode:{STOP_ID}")] {
+            let (result, signalled, _) = stop_with(&target, vec![codex.clone()], 1_000);
+            assert!(result.is_err(), "{target}");
+            assert!(signalled.is_empty(), "{target}");
+        }
+    }
+
+    /// Two live processes report the same session id (a resumed session
+    /// still open twice). `list` shows one row for the key, so the key form
+    /// signals neither and names both PIDs, whichever detection lists first.
+    #[test]
+    fn stop_by_key_refuses_a_key_two_processes_report() {
+        let key = format!("claudeCode:{STOP_ID}");
+        for detected in [
+            vec![claude_session(4242), claude_session(5353)],
+            vec![claude_session(5353), claude_session(4242)],
+        ] {
+            let first = detected[0].pid;
+            let second = detected[1].pid;
+            let (result, signalled, _) = stop_with(&key, detected, 1_000);
+            assert_eq!(
+                result,
+                Err(format!(
+                    "{key} matches 2 processes (PIDs {first}, {second}); \
+                     not stopping any: stop one by PID"
+                ))
+            );
+            assert!(signalled.is_empty());
+        }
+        // Each one can still be stopped by its PID.
+        let (result, signalled, _) = stop_with(
+            "5353",
+            vec![claude_session(4242), claude_session(5353)],
+            1_000,
+        );
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(signalled, [5353]);
+    }
+
+    /// The process detection saw has ended and its PID now belongs to
+    /// another process (another start time): nothing is signalled.
+    #[test]
+    fn stop_refuses_a_reused_pid() {
+        let key = format!("claudeCode:{STOP_ID}");
+        for target in ["4242", key.as_str()] {
+            let (result, signalled, _) = stop_with(target, vec![claude_session(4242)], 1_500);
+            assert_eq!(
+                result,
+                Err("The process has changed since it was detected; not stopping it".to_string()),
+                "{target}"
+            );
+            assert!(signalled.is_empty(), "{target}");
+        }
+    }
+
+    #[test]
+    fn stop_refuses_unknown_and_malformed_targets() {
+        let other_key = "claudeCode:99999999-0000-0000-0000-000000000000";
+        let not_stoppable = {
+            let mut s = claude_session(4242);
+            s.can_stop = false;
+            s
+        };
+        // A prefix of the live session's key: `stop` takes no prefix.
+        let prefix_key = format!("claudeCode:{}", &STOP_ID[..8]);
+        let cases: [(&str, Vec<session::DetectedSession>); 8] = [
+            (prefix_key.as_str(), vec![claude_session(4242)]),
+            ("", vec![claude_session(4242)]),
+            ("abc", vec![claude_session(4242)]),
+            ("gemini:abc", vec![claude_session(4242)]),
+            ("claudeCode:", vec![claude_session(4242)]),
+            ("9999", vec![claude_session(4242)]),
+            (other_key, vec![claude_session(4242)]),
+            ("4242", vec![not_stoppable]),
+        ];
+        for (target, detected) in cases {
+            let (result, signalled, _) = stop_with(target, detected, 1_000);
+            assert!(result.is_err(), "{target:?}: {result:?}");
+            assert!(signalled.is_empty(), "{target:?}");
+        }
+    }
+
+    /// `list --status` takes the four status values in any letter case and
+    /// refuses anything else as a usage error (exit 2) naming the four.
+    #[test]
+    fn list_status_takes_only_the_four_values() {
+        let status_of =
+            |value: &str| match Cli::try_parse_from(["c9watch", "list", "--status", value]) {
+                Ok(Cli {
+                    command: Commands::List { status, .. },
+                    ..
+                }) => Ok(status.unwrap()),
+                Ok(_) => panic!("not list"),
+                Err(error) => Err(error),
+            };
+        for status in [
+            session::SessionStatus::Working,
+            session::SessionStatus::NeedsAttention,
+            session::SessionStatus::WaitingForInput,
+            session::SessionStatus::Connecting,
+        ] {
+            let value = serde_json::to_value(&status).unwrap();
+            let value = value.as_str().unwrap();
+            let mixed: String = value
+                .chars()
+                .enumerate()
+                .map(|(i, c)| {
+                    if i % 2 == 0 {
+                        c.to_ascii_lowercase()
+                    } else {
+                        c.to_ascii_uppercase()
+                    }
+                })
+                .collect();
+            for given in [
+                value.to_string(),
+                value.to_lowercase(),
+                value.to_uppercase(),
+                mixed,
+            ] {
+                assert_eq!(status_of(&given).unwrap(), value, "{given}");
+            }
+        }
+        for bad in [
+            "NeedsPermission",
+            "idle",
+            "",
+            "Working ",
+            "working,connecting",
+        ] {
+            let error = status_of(bad).unwrap_err();
+            assert_eq!(error.exit_code(), 2, "{bad:?}");
+            let text = error.to_string();
+            for allowed in STATUS_VALUES {
+                assert!(text.contains(allowed), "{bad:?}: {text}");
+            }
+        }
+    }
+
+    #[test]
+    fn schema_takes_only_known_names() {
+        for name in contract::schema_names() {
+            let cli = Cli::try_parse_from(["c9watch", "schema", name]).unwrap();
+            assert!(matches!(cli.command, Commands::Schema { .. }), "{name}");
+        }
+        assert!(Cli::try_parse_from(["c9watch", "schema", "nope"]).is_err());
+        assert!(Cli::try_parse_from(["c9watch", "schema"]).is_err());
     }
 }

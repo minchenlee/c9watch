@@ -5,7 +5,7 @@
 //! `docs/cli-events.md` ("wait --children") describe the output.
 
 use super::session_json::{compact_session, full_session};
-use super::{print_json, print_line, watch, DetectArgs, Poll};
+use super::{contract, print_json, print_line, watch, DetectArgs, Poll};
 use crate::session;
 use crate::session::subagents::SubagentStatus;
 use crate::session::tree::{is_stale, recorded_parents, tree_json, SubagentsByParent, TreeSession};
@@ -48,15 +48,8 @@ pub(super) fn cmd_tree(compact: bool, pretty: bool, detect: &DetectArgs) -> Resu
         })
         .collect();
     let tree = tree_json(&nodes, &payloads, &subagents, &diagnostics, compact);
-    print_json(&tree, pretty)
+    print_json(&contract::versioned(&tree), pretty)
 }
-
-/// Exit code of `wait --children` when the reference matches no live
-/// session, or more than one (a subagent key is not a session, so it lands
-/// here too). Plain `wait` still exits [`watch::EXIT_NOT_FOUND`] (2) on this
-/// branch; the owner's decision (2026-12-04) moves it to 4 on the M4 branch,
-/// and 2 stays for usage errors.
-pub(crate) const EXIT_NO_SINGLE_LIVE_SESSION: i32 = 4;
 
 /// One poll for `wait --children`: the live sessions and their subagents.
 pub(crate) struct TreePoll {
@@ -353,7 +346,7 @@ pub(crate) fn wait_children_loop(
                 Ok(target) => wait = Some(TreeWait::new(target)),
                 Err(e) => {
                     eprintln!("{}", serde_json::json!({ "error": e }));
-                    return Ok((EXIT_NO_SINGLE_LIVE_SESSION, None));
+                    return Ok((watch::EXIT_NOT_FOUND, None));
                 }
             }
         }
@@ -644,23 +637,26 @@ mod tests {
         assert_eq!(code, 0);
     }
 
-    /// No single live session: exit 4 (the owner's 2026-12-04 decision; 2
-    /// is for usage errors). A subagent key is not a session.
+    /// No single live session: exit 4, [`watch::EXIT_NOT_FOUND`] as plain
+    /// `wait` (2 is for usage errors). A subagent key is not a session.
     #[test]
     fn no_single_live_match_exits_4_and_timeout_exits_124() {
         let (code, line) = run("nope", Until::Done, vec![poll(vec![], &[])]).unwrap();
-        assert_eq!((code, line), (4, None));
+        assert_eq!((code, line), (watch::EXIT_NOT_FOUND, None));
         let p = poll(
             vec![cc(LEAD, WaitingForInput)],
             &[(LEAD, "toolu_1", SubagentStatus::Running)],
         );
         let sub = format!("claudeCode:{LEAD}#toolu_1");
-        assert_eq!(run(&sub, Until::Done, vec![p]).unwrap(), (4, None));
+        assert_eq!(
+            run(&sub, Until::Done, vec![p]).unwrap(),
+            (watch::EXIT_NOT_FOUND, None)
+        );
         // Two live sessions match the prefix.
         let p = poll(vec![cc(LEAD, Working), cc(MATE, Working)], &[]);
         assert_eq!(
             run("00000000-0000-4000", Until::Done, vec![p]).unwrap(),
-            (4, None)
+            (watch::EXIT_NOT_FOUND, None)
         );
 
         let (tx, rx) = mpsc::channel::<Poll<TreePoll>>();

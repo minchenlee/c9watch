@@ -60,7 +60,7 @@ c9watch list --provider codex                   # read only these providers (cla
 c9watch list --status NeedsAttention            # filter by status
 ```
 
-Status values (the same four as `docs/cli.md`; there is no `Idle` or `NeedsPermission` value):
+Status values (the same four as `docs/cli.md`; no other value is ever printed):
 
 | Status | Meaning |
 |---|---|
@@ -110,7 +110,7 @@ c9watch history                                 # all past sessions
 c9watch history -n 20                           # most recent 20
 ```
 
-Returns: `sessionId`, `firstPrompt`, `display`, `date` (ISO 8601), `project`, `projectName`, `customTitle`. Covers Claude Code, Codex, Cursor Agent and Pi; not OpenCode.
+Returns a JSON array of entries: `sessionId`, `firstPrompt`, `display`, `date` (ISO 8601), `project`, `projectName`, `customTitle`. Covers Claude Code, Codex, Cursor Agent and Pi; not OpenCode. `--envelope` prints `{"schema": 1, "items": [...]}` instead of the bare array.
 
 Sessions whose transcript was deleted stay listed from c9watch's local index with `"sourceGone": true` and no prompt (`display` and `firstPrompt` are empty); `cost` and `activity` mark them the same way. Their conversation cannot be viewed or searched. The index is filled by the desktop app or by `c9watch index update`; `c9watch index status` shows what it holds.
 
@@ -146,9 +146,10 @@ Use it to answer "what did that session change or run?" without reading the whol
 
 ```bash
 c9watch stop <pid>
+c9watch stop claudeCode:<session-id>
 ```
 
-Takes the PID (not session ID). Get the PID from `c9watch list`. Only Claude Code sessions can be stopped (`canStop` is `true` in `list`). Always confirm with the user before stopping a session — this is destructive and irreversible.
+Takes the PID or the whole session key from `c9watch list` (`pid`, `sessionKey`). Only Claude Code sessions can be stopped (`canStop` is `true` in `list`); a key of another provider is refused. c9watch also refuses when the PID now belongs to another process. Always confirm with the user before stopping a session — this is destructive and irreversible.
 
 ### Watch for changes
 
@@ -167,7 +168,11 @@ c9watch wait <session> --until needs-input      # NeedsAttention or WaitingForIn
 c9watch wait <session> --until done --timeout 600
 ```
 
-Blocks until one live session meets the condition (`needs-input`, `done`, `ended`, `any-change`), prints that event, and exits. Exit codes: `0` met, `2` no single live session matches, `3` stopped before `needs-input`, `124` timeout. Use it in place of polling `list` in a loop.
+Blocks until one live session meets the condition (`needs-input`, `done`, `ended`, `any-change`), prints that event, and exits. Exit codes: `0` met, `1` error, `2` usage error, `3` stopped before `needs-input`, `4` no single live session matches (it was `2` up to v0.12.0), `124` timeout. Use it in place of polling `list` in a loop.
+
+## Output contract
+
+Every JSON object on stdout has `"schema": 1` (contract v1, `docs/cli-contract.md`). Read fields by name and ignore fields you do not know: new fields can appear without a new number. `c9watch schema <command>` prints the JSON Schema of a command's output. Errors are `{"error": "..."}` on stderr with exit code 1; an unknown command, or an unknown flag after a command, is a usage error with exit code 2 (an unknown command never opens the app).
 
 ### See who started whom
 
@@ -176,7 +181,7 @@ c9watch tree --compact                                   # one JSON tree of the 
 c9watch wait <session> --children --until done --timeout 600   # wait for the session and all its children
 ```
 
-`tree` returns `{schema: 1, roots: [...]}`. Each node has `key`, `type` (`session` or `subagent`), `status` (sessions) or `subagentStatus` (`running`, `completed`; `stale: true` when the call has no result but the parent went on past it), and `children`; a child also has `relation` (`subagent`, `teammate`, `thread`) and `via` (the recorded field). Claude Code subagents and agent-team teammates hang under their lead, Codex threads under their parent thread. Pi sessions and sessions across providers are never linked. `wait --children` keeps waiting while any session under the addressed one works or any of its subagents runs (not stale ones); it takes `--until done` or `--until ended`, prints one `tree_done` / `tree_ended` line, and exits `4` when no single live session matches. Always pass `--timeout`: a parent that hangs mid-call leaves its subagent `running`.
+`tree` returns `{schema: 1, roots: [...]}`. Each node has `key`, `type` (`session` or `subagent`), `status` (sessions) or `subagentStatus` (`running`, `completed`; `stale: true` when the call has no result but the parent went on past it), and `children`; a child also has `relation` (`subagent`, `teammate`, `thread`) and `via` (the recorded field). Claude Code subagents and agent-team teammates hang under their lead, Codex threads under their parent thread. Pi sessions and sessions across providers are never linked. `wait --children` keeps waiting while any session under the addressed one works or any of its subagents runs (not stale ones); it takes `--until done` or `--until ended`, prints one `tree_done` / `tree_ended` line, and exits `4`, like plain `wait`, when no single live session matches. Always pass `--timeout`: a parent that hangs mid-call leaves its subagent `running`.
 
 ## Choosing the right command
 
