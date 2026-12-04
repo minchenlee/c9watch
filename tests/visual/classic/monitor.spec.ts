@@ -66,18 +66,22 @@ test.describe('monitor tab', () => {
 		await expect(tree).toBeVisible();
 		const sort = page.getByRole('combobox', { name: 'Sort sessions' });
 		await expect(sort).toHaveValue('tree');
-		// A row with an action is reached with Tab and shows a focus mark.
+		// A row with an action is a native button in the tab order; it shows
+		// the dense board's focus mark and opens with Enter. (On the Monitor,
+		// Tab itself is the app's existing shortcut that opens the first
+		// session needing attention, so the button is focused directly.)
 		const title = tree.getByRole('button', { name: 'Dashboard table perf' });
-		await sort.focus();
-		for (let i = 0; i < 40; i++) {
-			await page.keyboard.press('Tab');
-			if (await title.evaluate((el) => el === document.activeElement)) break;
-		}
+		await expect(title).toBeEnabled();
+		expect(await title.evaluate((el) => (el as HTMLElement).tabIndex)).toBe(0);
+		const row = tree.locator('.tree-row', { has: page.getByRole('button', { name: 'Dashboard table perf' }) });
+		await expect(row).toHaveCSS('box-shadow', 'none');
+		await page.keyboard.press('Shift');
+		await title.focus();
 		await expect(title).toBeFocused();
-		const row = tree.locator('.tree-row', { has: title });
 		await expect(row).not.toHaveCSS('box-shadow', 'none');
+		await expect(page.locator('.overlay-header')).toHaveCount(0);
 		await page.keyboard.press('Enter');
-		await expect(page.locator('.overlay-header')).toBeVisible();
+		await expect(page.locator('.overlay-header')).toContainText('Dashboard table perf');
 	});
 
 	test('tree view: leaving a tree saved by an earlier version', async ({ page }) => {
