@@ -88,8 +88,15 @@ test.describe('horizontal session timeline', () => {
 		await page.keyboard.press('ArrowLeft');
 		await expect(conversation).toBeFocused();
 		await expect(conversation).toHaveAttribute('aria-selected', 'true');
-		await page.keyboard.press('Tab');
-		await expect(page.locator('.nav-map-side .panel-header')).toBeFocused();
+		// Tab order: only the selected tab is a stop, and the column's panels come after it.
+		// (Not pressed: Tab skips buttons in WebKit on macOS unless the system setting is on.)
+		await expect(conversation).toHaveAttribute('tabindex', '0');
+		await expect(timelineTab(page)).toHaveAttribute('tabindex', '-1');
+		const panelAfterSwitch = await conversation.evaluate((tab) => {
+			const panel = document.querySelector('.nav-map-side .panel-header');
+			return !!panel && !!(tab.compareDocumentPosition(panel) & Node.DOCUMENT_POSITION_FOLLOWING);
+		});
+		expect(panelAfterSwitch).toBe(true);
 		await expectNoUnhandledCommands(page);
 	});
 
