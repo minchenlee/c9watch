@@ -19,9 +19,11 @@
 //!   item is a `CommandExecution`), one event per record; see "Execution
 //!   records" below. Besides those:
 //!   - a `function_call` `exec_command` / `shell` / `shell_command` /
-//!     `container.exec`, unless an execution record has its call id (then
-//!     the record is the event). A call without one (still running, killed,
-//!     or in a rollout without records) is an event of its own.
+//!     `container.exec`, unless an execution record that is an event has
+//!     its call id (then the record is the event). A call without one
+//!     (still running, killed, in a rollout without records, or whose
+//!     record is left out: `user_shell`, `unified_exec_interaction`, no
+//!     timestamp) is an event of its own.
 //!   - every `tools.exec_command(...)` call site of a code-mode `exec`
 //!     script, in script order, only in a rollout file without execution
 //!     records.
@@ -290,10 +292,9 @@ struct Extractor {
     model: String,
     turn: Turn,
     seen_calls: HashSet<String>,
-    /// Ids of the execution records counted.
+    /// Ids of the execution records that are events. A tool call with one
+    /// of these ids is that event.
     seen_executions: HashSet<String>,
-    /// Ids of every execution record read, counted or not.
-    execution_ids: HashSet<String>,
     open_calls: HashMap<String, OpenCall>,
     /// Command events of the file being read that come from script call
     /// sites. Taken back at the end of the file if it has execution records.
@@ -400,9 +401,6 @@ impl Extractor {
             {
                 // Even a repeated line says that this file has them.
                 self.file_has_executions = true;
-                if let Some(id) = non_empty_str(payload.pointer("/item/id")) {
-                    self.execution_ids.insert(id.to_string());
-                }
                 if !repeated && !timestamp.is_empty() {
                     self.execution(timestamp, &payload["item"]);
                 }
@@ -779,11 +777,11 @@ impl Extractor {
 
     fn finish(mut self) -> RawActivity {
         self.flush_fallback_prompts();
-        // A tool call whose command has an execution record is that record.
-        // One without (still running, killed, or from a rollout without
-        // records) stays.
+        // A tool call whose command has an execution record that is an
+        // event is that event. One without (still running, killed, from a
+        // rollout without records, or whose record is left out) stays.
         for (index, id) in std::mem::take(&mut self.call_commands) {
-            if self.execution_ids.contains(&id) {
+            if self.seen_executions.contains(&id) {
                 self.events[index] = None;
             }
         }
@@ -1047,42 +1045,42 @@ enum ScriptCall {
 /// Every combination of readings is followed to the end of the script, up
 /// to [`MAX_SCRIPT_READINGS`] of them. The true reading is one of them, so:
 ///
-/// - when all readings were followed and they find the same calls (same
-///   place, kind, text and patch), those are the calls;
-/// - otherwise (the readings disagree, or there were too many to follow
-///   all), only a `tools.exec_command` call that every reading followed
-///   finds at the same place is kept, without its text. A question or a
-///   patch is dropped: it would add a wait or file edits on a reading that
-///   may be wrong.
+/// - when they find the same calls (same place, kind, text and patch),
+///   those are the calls;
+/// - when they disagree, only a `tools.exec_command` call that every
+///   reading finds at the same place is kept, without its text. A question
+///   or a patch is dropped: it would add a wait or file edits on a reading
+///   that may be wrong;
+/// - when there are more readings than that, the true one may not be among
+///   those followed, so the script gives no call at all.
 ///
-/// A wrong text is never given, and nothing that only one reading finds is
+/// A wrong text is never given, and nothing that only some readings find is
 /// given; at worst a call is missed.
 ///
 /// The script is run by Codex as an ES module (`code-mode-runtime`
 /// `evaluate_main_module`, Codex 0.171), so `<!--` and `-->` are not
 /// comments: they are read as operators, as V8 reads them.
 fn exec_script_calls(script: &str) -> Vec<ScriptCall> {
+    exec_script_sites(script)
+        .into_iter()
+        .map(|site| site.call)
+        .collect()
+}
+
+/// [`exec_script_calls`] with where each call starts.
+fn exec_script_sites(script: &str) -> Vec<ScriptSite> {
     let chars: Vec<char> = script.chars().collect();
     let mut readings: Vec<Vec<ScriptSite>> = Vec::new();
     // Decisions for the ambiguous `/` met so far: true is a regex.
     let mut pending: Vec<Vec<bool>> = vec![Vec::new()];
-    let mut all_followed = true;
     while let Some(decisions) = pending.pop() {
         if readings.len() + pending.len() >= MAX_SCRIPT_READINGS {
-            // Too many: end every reading not followed yet with each later
-            // ambiguous `/` read as a division. These are possible
-            // readings too, but not all of them.
-            all_followed = false;
-            for decisions in std::iter::once(decisions).chain(pending.drain(..)) {
-                readings.push(script_calls_of(&Lexer::read(
-                    &chars,
-                    &decisions,
-                    Some(false),
-                )));
-            }
-            break;
+            // Too many readings: the true one may not be among those
+            // followed, and a call that all of these find may be in a
+            // string of the true one.
+            return Vec::new();
         }
-        let lexer = Lexer::read(&chars, &decisions, None);
+        let lexer = Lexer::read(&chars, &decisions);
         if lexer.undecided {
             let mut regex = decisions.clone();
             regex.push(true);
@@ -1097,8 +1095,8 @@ fn exec_script_calls(script: &str) -> Vec<ScriptCall> {
     let Some(first) = readings.first() else {
         return Vec::new();
     };
-    if all_followed && readings.iter().all(|reading| reading == first) {
-        return first.iter().map(|site| site.call.clone()).collect();
+    if readings.iter().all(|reading| reading == first) {
+        return first.clone();
     }
     let is_command = |site: &ScriptSite| matches!(site.call, ScriptCall::Command(_));
     first
@@ -1111,7 +1109,10 @@ fn exec_script_calls(script: &str) -> Vec<ScriptCall> {
                         .any(|other| other.at == site.at && is_command(other))
                 })
         })
-        .map(|_| ScriptCall::Command(None))
+        .map(|site| ScriptSite {
+            at: site.at,
+            call: ScriptCall::Command(None),
+        })
         .collect()
 }
 
@@ -1260,9 +1261,6 @@ struct Lexer<'a> {
     failed: bool,
     /// How to read the ambiguous `/` met, in order: true is a regex.
     decisions: &'a [bool],
-    /// How to read an ambiguous `/` past `decisions`. `None`: stop and set
-    /// `undecided`.
-    default_decision: Option<bool>,
     /// Ambiguous `/` met so far.
     met: usize,
     /// The reading stopped at an ambiguous `/` it had no decision for.
@@ -1286,7 +1284,7 @@ fn is_ident_part(c: char) -> bool {
 
 impl<'a> Lexer<'a> {
     /// One reading of `chars`. See [`Lexer::decisions`].
-    fn read(chars: &'a [char], decisions: &'a [bool], default_decision: Option<bool>) -> Self {
+    fn read(chars: &'a [char], decisions: &'a [bool]) -> Self {
         let mut lexer = Lexer {
             chars,
             pos: 0,
@@ -1294,7 +1292,6 @@ impl<'a> Lexer<'a> {
             starts: Vec::new(),
             failed: false,
             decisions,
-            default_decision,
             met: 0,
             undecided: false,
         };
@@ -1403,11 +1400,7 @@ impl<'a> Lexer<'a> {
         if regex_only {
             return true;
         }
-        let decision = self
-            .decisions
-            .get(self.met)
-            .copied()
-            .or(self.default_decision);
+        let decision = self.decisions.get(self.met).copied();
         self.met += 1;
         match decision {
             Some(regex) => regex,
@@ -2491,8 +2484,8 @@ mod tests {
         }
         script.push_str("await tools.exec_command({cmd: \"ls\"});");
         // Each `/` here reads the same both ways, but there are too many to
-        // try every reading: the call is kept without its text.
-        assert_eq!(exec_script_calls(&script), [ScriptCall::Command(None)]);
+        // try every reading: the script gives no call.
+        assert_eq!(exec_script_calls(&script), []);
         // A few are read both ways and agree.
         let short =
             "if (a) /x/.test(b);\nif (a) /y/.test(b);\nawait tools.exec_command({cmd: \"ls\"});";
@@ -2542,7 +2535,9 @@ mod tests {
     #[test]
     fn synthetic_too_many_readings_give_no_call_that_one_reading_lacks() {
         let tail = r#"if (c) /"/.test(d); const z = "tools.exec_command({cmd:'x'})";"#;
-        for n in [5, 8, 12, 20] {
+        // From 33 on, the readings are more than the cap. Before: from 33 on,
+        // `[Command(None)]`, for a call that is in a string.
+        for n in [5, 8, 12, 20, 31, 33, 40, 64] {
             let regexes = "if (a) /x/.test(b);\n".repeat(n);
             assert_eq!(exec_script_calls(&format!("{regexes}{tail}")), [], "{n}");
             assert_eq!(exec_script_calls(&format!("{tail}\n{regexes}")), [], "{n}");
@@ -2592,9 +2587,11 @@ mod tests {
 
     /// Scripts built from pieces whose calls are known, mixing divisions,
     /// regular expressions, strings and templates that hold fake calls,
-    /// comments and keyword-named properties, on one line or several. A
-    /// text, a question or a patch is given only when the whole result is
-    /// the true one, and nothing from a fake call is ever given.
+    /// comments and keyword-named properties, on one line or several, some
+    /// long enough to pass the cap on readings. A text, a question or a
+    /// patch is given only when the whole result is the true one; every call
+    /// given is at the place of a true call of the same kind; and nothing
+    /// from a fake call is ever given.
     #[test]
     fn synthetic_generated_scripts_never_give_a_wrong_text() {
         // (source, true calls); `{k}` is replaced by a number.
@@ -2618,6 +2615,7 @@ mod tests {
             ("h = x / y; const k = \"/\";", ""),
             // Regular expressions.
             ("if (a) /\"/.test(b);", ""),
+            ("if (a) /x/.test(b);", ""),
             ("const r = /'/g;", ""),
             ("t = typeof /\"/;", ""),
             ("u = [/`/];", ""),
@@ -2650,44 +2648,78 @@ mod tests {
             state ^= state << 17;
             (state % bound as u64) as usize
         };
-        let (mut exact, mut with_calls) = (0, 0);
+        let (mut exact, mut with_calls, mut long, mut long_empty) = (0, 0, 0, 0);
         let cases = 3000;
         for case in 0..cases {
             let mut script = String::new();
             let mut truth = Vec::new();
-            for k in 0..1 + next(8) {
+            // One script in five is long: 30 to 59 pieces.
+            let pieces = if case % 5 == 0 {
+                long += 1;
+                30 + next(30)
+            } else {
+                1 + next(8)
+            };
+            for k in 0..pieces {
                 let (source, calls) = PIECES[next(PIECES.len())];
                 let source = source.replace("{k}", &k.to_string());
-                match calls {
-                    "C" => truth.push(ScriptCall::Command(Some(format!("REAL-{k}")))),
-                    "Q" => truth.push(ScriptCall::Question),
-                    "P" => truth.push(ScriptCall::Patch(Some(format!(
+                // The pieces are ASCII: bytes are chars.
+                let at = script.len() + source.find("tools").unwrap_or(0);
+                let call = match calls {
+                    "C" => Some(ScriptCall::Command(Some(format!("REAL-{k}")))),
+                    "Q" => Some(ScriptCall::Question),
+                    "P" => Some(ScriptCall::Patch(Some(format!(
                         "*** Begin Patch\n*** Add File: real-{k}.txt\n+x\n*** End Patch"
                     )))),
-                    _ => {}
+                    _ => None,
+                };
+                if let Some(call) = call {
+                    truth.push(ScriptSite { at, call });
                 }
                 script.push_str(&source);
                 script.push(if next(2) == 0 { ' ' } else { '\n' });
             }
-            let calls = exec_script_calls(&script);
-            let printed = format!("{calls:?}");
+            let sites = exec_script_sites(&script);
+            let printed = format!("{sites:?}");
             assert!(
                 !printed.contains("FAKE"),
                 "case {case}: {script}\n{printed}"
             );
-            let only_bare_commands = calls.iter().all(|call| *call == ScriptCall::Command(None));
-            if !only_bare_commands {
-                assert_eq!(calls, truth, "case {case}: {script}");
+            assert!(sites.len() <= truth.len(), "case {case}: {script}");
+            for site in &sites {
+                let true_site = truth.iter().find(|true_site| true_site.at == site.at);
+                let same_kind = match (true_site.map(|true_site| &true_site.call), &site.call) {
+                    (Some(ScriptCall::Command(_)), ScriptCall::Command(None)) => true,
+                    (Some(call), given) => call == given,
+                    (None, _) => false,
+                };
+                assert!(same_kind, "case {case}: {site:?}\n{script}");
             }
-            if !truth.is_empty() {
+            let only_bare_commands = sites
+                .iter()
+                .all(|site| site.call == ScriptCall::Command(None));
+            if !only_bare_commands {
+                assert_eq!(sites, truth, "case {case}: {script}");
+            }
+            let calls: Vec<ScriptCall> = sites.into_iter().map(|site| site.call).collect();
+            let truth: Vec<ScriptCall> = truth.into_iter().map(|site| site.call).collect();
+            if case % 5 == 0 {
+                if calls.is_empty() && !truth.is_empty() {
+                    long_empty += 1;
+                }
+            } else if !truth.is_empty() {
                 with_calls += 1;
                 if calls == truth {
                     exact += 1;
                 }
             }
         }
-        // Not vacuous: many scripts with calls still give them all.
+        // Not vacuous: many short scripts with calls still give them all.
         assert!(exact * 3 > with_calls, "only {exact} of {with_calls} exact");
+        // Some long scripts with calls give none (the cap, or readings that
+        // disagree), and they still pass the checks above.
+        assert_eq!(long, cases / 5);
+        assert!(long_empty > 0);
     }
 
     // ── apply_patch heredocs ────────────────────────────────────────
@@ -2981,6 +3013,37 @@ mod tests {
                     "command": "cargo build --release", "callId": "c2"},
             ])
         );
+    }
+
+    /// A record that is left out (`user_shell`, or no timestamp) does not
+    /// stand for a tool call with the same id: the call stays. Before: the
+    /// call was dropped and no command was left.
+    #[test]
+    fn synthetic_a_record_that_is_left_out_pairs_with_no_call() {
+        let records = [
+            execution(
+                2,
+                json!({"id": "c1", "command": ["ls"], "source": "user_shell",
+                "status": "completed"}),
+            ),
+            json!({"type": "event_msg", "payload": {"type": "item_completed",
+                "item": {"type": "CommandExecution", "id": "c1", "command": ["make"],
+                "status": "completed"}}})
+            .to_string(),
+        ];
+        for record in records {
+            let activity = synthetic_activity(&[
+                meta(0),
+                function_call(1, "exec_command", "c1", json!({"cmd": "make"})),
+                record.clone(),
+            ]);
+            assert_eq!(
+                serde_json::to_value(&activity.events).unwrap(),
+                json!([{"seq": 0, "timestamp": at(1), "kind": "command",
+                    "tool": "exec_command", "command": "make", "callId": "c1"}]),
+                "{record}"
+            );
+        }
     }
 
     /// A call in one rollout file and its record in the next (a resumed
