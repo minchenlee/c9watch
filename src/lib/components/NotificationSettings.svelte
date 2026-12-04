@@ -2,17 +2,25 @@
     import { onMount } from 'svelte';
     import { invoke } from '$lib/data/commands';
     import { notificationPermission, checkNotificationPermission } from '$lib/stores/sessions';
-    type Preferences = { enabled: boolean; replyReady: boolean; questions: boolean; permissions: boolean; detail: 'brief' | 'detailed'; sound: boolean; cooldownSeconds: number };
+    type AlertRules = { stalled: boolean; stalledMinutes: number; waiting: boolean; waitingMinutes: number; cost: boolean; costUsd: number; error: boolean };
+    type Preferences = { enabled: boolean; replyReady: boolean; questions: boolean; permissions: boolean; detail: 'brief' | 'detailed'; sound: boolean; cooldownSeconds: number; alerts: AlertRules };
+    // The backend's defaults (core `AlertRules::default`): every rule off.
+    const defaultAlerts: AlertRules = { stalled: false, stalledMinutes: 15, waiting: false, waitingMinutes: 30, cost: false, costUsd: 5, error: false };
+    const withAlerts = (p: Preferences): Preferences => ({ ...p, alerts: { ...defaultAlerts, ...(p.alerts ?? {}) } });
+    const wholeIn = (v: number, min: number, max: number) => Number.isInteger(v) && v >= min && v <= max;
     let prefs = $state<Preferences | null>(null);
     let saved = $state('');
     let busy = $state(false);
     let status = $state('');
     let error = $state('');
     let dirty = $derived(prefs !== null && JSON.stringify(prefs) !== saved);
+    let stalledOk = $derived(prefs === null || wholeIn(prefs.alerts.stalledMinutes, 1, 180));
+    let waitingOk = $derived(prefs === null || wholeIn(prefs.alerts.waitingMinutes, 1, 1440));
+    let costOk = $derived(prefs === null || (Number.isFinite(prefs.alerts.costUsd) && prefs.alerts.costUsd >= 0.01 && prefs.alerts.costUsd <= 10000));
     async function load() {
         error = '';
         try {
-            prefs = await invoke<Preferences>('get_notification_preferences');
+            prefs = withAlerts(await invoke<Preferences>('get_notification_preferences'));
             saved = JSON.stringify(prefs);
             await checkNotificationPermission();
         } catch (e) { error = String(e); }
@@ -22,7 +30,7 @@
         if (!prefs) return;
         busy = true; error = ''; status = '';
         try {
-            prefs = await invoke<Preferences>('save_notification_preferences', { preferences: prefs });
+            prefs = withAlerts(await invoke<Preferences>('save_notification_preferences', { preferences: prefs }));
             saved = JSON.stringify(prefs); status = 'Saved';
         } catch (e) { error = String(e); }
         finally { busy = false; }
@@ -61,6 +69,17 @@
                 <div class="row"><span>Play a sound<small>Allow sounds in macOS notification settings too.</small></span><button class="choice" class:active={prefs.sound} aria-label="Play a sound" aria-pressed={prefs.sound} onclick={() => { if (prefs) prefs.sound = !prefs.sound; }}>{prefs.sound ? 'On' : 'Off'}</button></div>
                 <div class="row cooldown"><label for="notification-cooldown">Cooldown<small>Between the same event in a session.<br />Use 0 for no delay.</small></label><div class="number-control"><input id="notification-cooldown" type="number" min="0" max="600" step="1" bind:value={prefs.cooldownSeconds} aria-label="Cooldown in seconds" /><span>sec</span></div></div>
                 {#if !Number.isInteger(prefs.cooldownSeconds) || prefs.cooldownSeconds < 0 || prefs.cooldownSeconds > 600}<p class="error" role="alert">Enter a whole number from 0 to 600 seconds.</p>{/if}
+                <div class="setting-group alerts" role="group" aria-labelledby="alert-heading">
+                    <h3 id="alert-heading">Alert rules</h3>
+                    <p class="hint">Each rule is off until you turn it on. Cost: Claude Code, Codex and Pi. Errors: Claude Code and Pi.</p>
+                    <div class="event-row"><label for="alert-stalled">No new activity while working for</label><div class="rule-controls"><div class="number-control"><input id="alert-stalled" type="number" min="1" max="180" step="1" bind:value={prefs.alerts.stalledMinutes} /><span>min</span></div><button class="choice" class:active={prefs.alerts.stalled} aria-label="No new activity while working" aria-pressed={prefs.alerts.stalled} onclick={() => { if (prefs) prefs.alerts.stalled = !prefs.alerts.stalled; }}>{prefs.alerts.stalled ? 'On' : 'Off'}</button></div></div>
+                    {#if !stalledOk}<p class="error" role="alert">Enter whole minutes from 1 to 180.</p>{/if}
+                    <div class="event-row"><label for="alert-waiting">Waiting for you for</label><div class="rule-controls"><div class="number-control"><input id="alert-waiting" type="number" min="1" max="1440" step="1" bind:value={prefs.alerts.waitingMinutes} /><span>min</span></div><button class="choice" class:active={prefs.alerts.waiting} aria-label="Waiting for you" aria-pressed={prefs.alerts.waiting} onclick={() => { if (prefs) prefs.alerts.waiting = !prefs.alerts.waiting; }}>{prefs.alerts.waiting ? 'On' : 'Off'}</button></div></div>
+                    {#if !waitingOk}<p class="error" role="alert">Enter whole minutes from 1 to 1440.</p>{/if}
+                    <div class="event-row"><label for="alert-cost">Session cost over</label><div class="rule-controls"><div class="number-control"><input id="alert-cost" type="number" min="0.01" max="10000" step="0.01" bind:value={prefs.alerts.costUsd} /><span>USD</span></div><button class="choice" class:active={prefs.alerts.cost} aria-label="Session cost over" aria-pressed={prefs.alerts.cost} onclick={() => { if (prefs) prefs.alerts.cost = !prefs.alerts.cost; }}>{prefs.alerts.cost ? 'On' : 'Off'}</button></div></div>
+                    {#if !costOk}<p class="error" role="alert">Enter an amount from 0.01 to 10000.</p>{/if}
+                    <div class="event-row"><span>Turn ended with an error</span><button class="choice" class:active={prefs.alerts.error} aria-label="Turn ended with an error" aria-pressed={prefs.alerts.error} onclick={() => { if (prefs) prefs.alerts.error = !prefs.alerts.error; }}>{prefs.alerts.error ? 'On' : 'Off'}</button></div>
+                </div>
             </fieldset>
             <aside aria-label="Notification preview and test">
                 <h3>Notification preview</h3>
@@ -71,7 +90,7 @@
                 {#if $notificationPermission !== 'granted'}<p class="permission-note">No notification? Check System Settings → Notifications → c9watch, and your Focus mode.</p>{/if}
             </aside>
         </div>
-        <div class="save-bar"><span class="save-state" role="status">{busy ? 'Working…' : dirty ? 'Unsaved changes' : 'All changes saved'}</span><button class="primary" onclick={save} disabled={busy || !dirty || !Number.isInteger(prefs.cooldownSeconds) || prefs.cooldownSeconds < 0 || prefs.cooldownSeconds > 600}>Save preferences</button></div>
+        <div class="save-bar"><span class="save-state" role="status">{busy ? 'Working…' : dirty ? 'Unsaved changes' : 'All changes saved'}</span><button class="primary" onclick={save} disabled={busy || !dirty || !Number.isInteger(prefs.cooldownSeconds) || prefs.cooldownSeconds < 0 || prefs.cooldownSeconds > 600 || !stalledOk || !waitingOk || !costOk}>Save preferences</button></div>
     {:else if !error}<p class="hint">Loading notification preferences…</p>{/if}
     {#if status && !dirty && status !== 'Saved'}<p role="status" class="feedback">{status}</p>{/if}
     {#if error}<p role="alert" class="error">{error}</p>{#if !prefs}<button onclick={load}>Retry</button>{/if}{/if}
@@ -99,6 +118,10 @@
     button.choice:hover:not(:disabled) { background: rgba(255,255,255,.08); color: var(--text-primary); }
     button.choice.active { background: rgba(255,255,255,.1); color: var(--text-primary); }
     .number-control { display: flex; align-items: center; gap: var(--space-sm); color: var(--text-secondary); }
+    .alerts { border-bottom: 0; }
+    .alerts .hint { margin-bottom: var(--space-sm); }
+    .rule-controls { display: flex; align-items: center; gap: var(--space-lg); }
+    .rule-controls .number-control span { min-width: 3ch; }
     input[type=number] { width: 72px; color: var(--text-primary); background: var(--bg-elevated); border: 1px solid var(--border-default); padding: var(--space-sm) var(--space-md); font: 13px/1.5 var(--font-mono); }
     aside { padding: var(--space-lg); background: var(--bg-card); position: sticky; top: 0; }
     .preview { background: var(--bg-card-hover); border-radius: var(--radius-sm); padding: var(--space-lg); display: flex; flex-direction: column; gap: 7px; font-size: 13px; line-height: 1.5; margin: var(--space-xl) 0; overflow-wrap: anywhere; }

@@ -118,6 +118,11 @@ pub struct Session {
     pub can_open: bool,
     pub can_stop: bool,
     pub can_rename: bool,
+    /// The last turn ended with an error marker in the record (Claude Code:
+    /// an API error message; Pi: `stopReason: "error"`). Read by the alert
+    /// rules only; not in the JSON.
+    #[serde(skip)]
+    pub turn_ended_with_error: bool,
 }
 
 /// Cache for native titles, keyed by file path.
@@ -494,6 +499,7 @@ pub fn enrich_detected_sessions(
                     .unwrap_or_default(),
                 notification_preview: summary.latest_assistant_text.clone(),
                 pending_tool_name: summary.pending_tool_name.clone(),
+                turn_ended_with_error: summary.ended_with_error,
                 ..base_session(detected, identity)
             });
             continue;
@@ -735,6 +741,7 @@ pub fn enrich_detected_sessions(
             pending_tool_name,
             pending_tool_input,
             transcript_path: transcript_is_file.then_some(session_file_path),
+            turn_ended_with_error: crate::session::status::turn_ended_with_api_error(&entries),
             ..base_session(detected, identity)
         });
     }
@@ -797,6 +804,7 @@ fn base_session(detected: DetectedSession, identity: SessionIdentity) -> Session
         can_open: detected.can_open,
         can_stop: detected.can_stop,
         can_rename: detected.can_rename,
+        turn_ended_with_error: false,
     }
 }
 
@@ -1505,6 +1513,7 @@ impl Session {
             can_stop: false,
             can_rename: false,
             teammate: None,
+            turn_ended_with_error: false,
         }
     }
 

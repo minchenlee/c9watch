@@ -179,6 +179,12 @@ pub fn start_polling(
         let mut stale_tracker = StaleTracker::default();
         // Keeps the Claude cards while only Claude detection fails.
         let mut claude_retention = ClaudeRetention::default();
+        // Alert rules (M11): which alerts were sent, and the session costs,
+        // read on their own thread only while the cost rule is on.
+        let mut alert_state = crate::session::alerts::AlertState::default();
+        let alert_costs = crate::session::alerts::CostReader::for_user_home()
+            .map_err(|e| crate::debug_log::log_warn(&format!("Alert rules: {e}")))
+            .ok();
 
         loop {
             // Lock the shared DetectorState only for the detection step itself,
@@ -241,6 +247,15 @@ pub fn start_polling(
                     }
                     is_first_cycle = false;
                     last_notification_time.retain(|id, _| current_session_ids.contains(id));
+
+                    run_alerts(
+                        &app_handle,
+                        &notifications_tx,
+                        &mut alert_state,
+                        alert_costs.as_ref(),
+                        &sessions,
+                        claude_failed,
+                    );
 
                     // Serialize once; skip emit/broadcast when payload is unchanged
                     // so idle dashboards don't rerender every poll cycle.
@@ -333,6 +348,84 @@ fn fire_notification(
     }
 }
 
+/// Evaluate the saved alert rules on this poll and send each alert through
+/// the notifications: macOS native (`notifications::notify_alert`), and the
+/// same broadcast to web clients as a status notification.
+///
+/// While Claude detection fails, the kept Claude cards are left out: they
+/// repeat an old poll. The rules keep what they knew about those sessions.
+fn run_alerts(
+    app_handle: &AppHandle,
+    notifications_tx: &tokio::sync::broadcast::Sender<String>,
+    state: &mut crate::session::alerts::AlertState,
+    costs: Option<&crate::session::alerts::CostReader>,
+    sessions: &[Session],
+    claude_failed: bool,
+) {
+    let rules = crate::notifications::alert_rules(app_handle);
+    if let Some(costs) = costs {
+        costs.set_wanted(rules.cost);
+    }
+    let latest_costs = costs.and_then(|c| c.latest());
+    let fresh: Vec<Session>;
+    let evaluated = if claude_failed && rules.any() {
+        fresh = sessions
+            .iter()
+            .filter(|s| s.provider != SessionProvider::ClaudeCode)
+            .cloned()
+            .collect();
+        &fresh[..]
+    } else {
+        sessions
+    };
+    crate::session::alerts::run_alert_poll(
+        state,
+        &rules,
+        evaluated,
+        latest_costs.as_ref(),
+        chrono::Utc::now().timestamp_millis(),
+        |session, alert| {
+            crate::notifications::notify_alert(app_handle, session, alert);
+            fire_alert(app_handle, notifications_tx, session, alert);
+        },
+    );
+}
+
+/// [`fire_notification`] for an alert: native on other platforms, and the
+/// web broadcast with an added `alert` field (the rule).
+#[cfg_attr(target_os = "macos", allow(unused_variables))]
+fn fire_alert(
+    app_handle: &AppHandle,
+    notifications_tx: &tokio::sync::broadcast::Sender<String>,
+    session: &Session,
+    alert: &crate::session::alerts::Alert,
+) {
+    let text = crate::session::notification::alert_notification_text(session, alert);
+    #[cfg(not(target_os = "macos"))]
+    if let Err(e) = app_handle
+        .notification()
+        .builder()
+        .title(&text.title)
+        .body(&text.body)
+        .show()
+    {
+        crate::debug_log::log_error(&format!("Failed to show notification: {}", e));
+    }
+    if let Ok(json) = serde_json::to_string(&web_alert(session, alert, text)) {
+        let _ = notifications_tx.send(json);
+    }
+}
+
+fn web_alert(
+    session: &Session,
+    alert: &crate::session::alerts::Alert,
+    text: crate::session::notification::NotificationText,
+) -> serde_json::Value {
+    let mut json = web_notification(session, text);
+    json["alert"] = serde_json::json!(alert.rule.as_str());
+    json
+}
+
 /// The notification the WS server broadcasts to web clients. The WS server
 /// sends `redactedTitle` instead of `title` when remote clients may not see
 /// conversation text (`title` can be the first prompt).
@@ -373,6 +466,38 @@ mod tests {
                 "sessionKey": "claudeCode:a",
                 "provider": "claudeCode",
                 "pid": 4242,
+            })
+        );
+    }
+
+    /// An alert goes to web clients as a status notification does, with the
+    /// rule added; its body holds the session name and the alert line only.
+    #[test]
+    fn web_alert_is_a_notification_with_the_rule() {
+        let s = Session::fixture("a", SessionStatus::WaitingForInput);
+        let alert = crate::session::alerts::Alert {
+            rule: crate::session::alerts::AlertRule::Error,
+            session_key: s.session_key.clone(),
+            session_id: s.id.clone(),
+            provider: s.provider,
+            status: s.status.clone(),
+            since_ms: None,
+            minutes: None,
+            cost_usd: None,
+            threshold_usd: None,
+        };
+        let text = crate::session::notification::alert_notification_text(&s, &alert);
+        assert_eq!(
+            web_alert(&s, &alert, text),
+            serde_json::json!({
+                "title": "investigate",
+                "redactedTitle": "project",
+                "body": "name-a: Turn ended with an error",
+                "sessionId": "a",
+                "sessionKey": "claudeCode:a",
+                "provider": "claudeCode",
+                "pid": 4242,
+                "alert": "error",
             })
         );
     }

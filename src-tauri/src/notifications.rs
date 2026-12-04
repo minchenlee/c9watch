@@ -1,4 +1,5 @@
 //! macOS notification preferences and content. Web notifications remain independent.
+use crate::session::alerts::{Alert, AlertRule, AlertRules};
 use crate::session::{is_question_tool, Session, SessionStatus};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -21,6 +22,8 @@ pub struct Preferences {
     pub detail: Detail,
     pub sound: bool,
     pub cooldown_seconds: u64,
+    /// Alert rules (roadmap M11). Every rule is off by default.
+    pub alerts: AlertRules,
 }
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Default)]
 #[serde(rename_all = "camelCase")]
@@ -39,6 +42,7 @@ impl Default for Preferences {
             detail: Detail::Detailed,
             sound: false,
             cooldown_seconds: 30,
+            alerts: AlertRules::default(),
         }
     }
 }
@@ -47,6 +51,7 @@ enum Event {
     Reply,
     Question,
     Permission,
+    Alert(AlertRule),
 }
 impl Event {
     fn from_session(s: &Session) -> Option<Self> {
@@ -62,11 +67,14 @@ impl Event {
             _ => None,
         }
     }
+    /// The event's line in the body. Alerts build theirs from the alert
+    /// (`alert_content`), so they have none here.
     fn label(self) -> &'static str {
         match self {
             Self::Reply => "Reply ready",
             Self::Question => "Your response needed",
             Self::Permission => "Permission needed",
+            Self::Alert(_) => "",
         }
     }
     fn enabled(self, p: &Preferences) -> bool {
@@ -75,6 +83,7 @@ impl Event {
                 Self::Reply => p.reply_ready,
                 Self::Question => p.questions,
                 Self::Permission => p.permissions,
+                Self::Alert(rule) => p.alerts.enabled(rule),
             }
     }
 }
@@ -170,6 +179,7 @@ pub fn save_notification_preferences(
     if preferences.cooldown_seconds > 600 {
         return Err("Cooldown must be between 0 and 600 seconds".into());
     }
+    preferences.alerts.validate()?;
     let mut data = state.data.lock().map_err(|e| e.to_string())?;
     std::fs::create_dir_all(state.path.parent().ok_or("Missing preferences directory")?)
         .map_err(|e| e.to_string())?;
@@ -190,6 +200,23 @@ fn compact(s: &str, limit: usize) -> String {
         result.push('…');
     }
     result
+}
+/// An alert's title and body: the same title as a status notification,
+/// and `{alert} · {provider} · {project}`. Never a preview, whatever the
+/// detail setting.
+fn alert_content(s: &Session, alert: &Alert) -> (String, String) {
+    let (title, _) = content(s, Event::Alert(alert.rule), Detail::Brief);
+    let project = std::path::Path::new(&s.project_path)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(&s.session_name);
+    let body = format!(
+        "{} · {} · {}",
+        alert.label(),
+        s.provider.label(),
+        compact(project, 40)
+    );
+    (title, body)
 }
 fn content(s: &Session, event: Event, detail: Detail) -> (String, String) {
     let name = s
@@ -252,6 +279,7 @@ fn content(s: &Session, event: Event, detail: Detail) -> (String, String) {
                     input
                 )
             }
+            Event::Alert(_) => String::new(),
         };
         if !preview.trim().is_empty() {
             body.push_str(&format!("\n{}", compact(&preview, 240)));
@@ -307,6 +335,33 @@ pub fn notify(app: &AppHandle, session: &Session) {
         |title, body, sound| show(app, title, body, sound),
     ) {
         crate::debug_log::log_error(&format!("Notification failed: {e}"));
+    }
+}
+/// The saved alert rules, for the poll. Default (all off) when the state
+/// is not there.
+pub fn alert_rules(app: &AppHandle) -> AlertRules {
+    app.try_state::<NotificationState>()
+        .and_then(|state| state.data.lock().ok().map(|d| d.prefs.alerts.clone()))
+        .unwrap_or_default()
+}
+/// Send one alert (roadmap M11) as a macOS notification, through the same
+/// preferences, cooldown and delivery as the status notifications.
+pub fn notify_alert(app: &AppHandle, session: &Session, alert: &Alert) {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    let state = app.state::<NotificationState>();
+    let Ok(mut data) = state.data.lock() else {
+        return;
+    };
+    if let Err(e) = send_notification(
+        &mut data,
+        &session.session_key,
+        Event::Alert(alert.rule),
+        |_| alert_content(session, alert),
+        |title, body, sound| show(app, title, body, sound),
+    ) {
+        crate::debug_log::log_error(&format!("Alert notification failed: {e}"));
     }
 }
 // Both native sources share the saved preference and successful-delivery
@@ -501,6 +556,81 @@ pub(crate) mod tests {
         assert!(p.questions);
         assert_eq!(p.cooldown_seconds, 30);
     }
+    fn waiting_alert(session: &Session) -> Alert {
+        Alert {
+            rule: AlertRule::Waiting,
+            session_key: session.session_key.clone(),
+            session_id: session.id.clone(),
+            provider: session.provider,
+            status: session.status.clone(),
+            since_ms: Some(0),
+            minutes: Some(30),
+            cost_usd: None,
+            threshold_usd: None,
+        }
+    }
+
+    #[test]
+    fn alert_content_has_the_usual_title_and_no_preview() {
+        let mut s = Session::codex_subagent_fixture();
+        s.status = SessionStatus::WaitingForInput;
+        s.notification_preview = Some("private reply text".into());
+        s.project_path = "/Users/me/c9watch".into();
+        let (title, body) = alert_content(&s, &waiting_alert(&s));
+        assert_eq!(title, "Codex thread title");
+        assert_eq!(body, "Waiting for you for 30 min · Codex · c9watch");
+        assert!(!body.contains("private"));
+    }
+
+    #[test]
+    fn alerts_are_off_by_default_and_follow_their_rule_and_the_master_switch() {
+        let mut p = Preferences::default();
+        for rule in AlertRule::ALL {
+            assert!(!Event::Alert(rule).enabled(&p), "{rule:?}");
+        }
+        p.alerts.waiting = true;
+        assert!(Event::Alert(AlertRule::Waiting).enabled(&p));
+        assert!(!Event::Alert(AlertRule::Cost).enabled(&p));
+        p.enabled = false;
+        assert!(!Event::Alert(AlertRule::Waiting).enabled(&p));
+        let saved: Preferences = serde_json::from_str(r#"{"enabled":true}"#).unwrap();
+        assert_eq!(
+            saved.alerts,
+            AlertRules::default(),
+            "older files keep working"
+        );
+    }
+
+    #[test]
+    fn an_alert_reaches_native_delivery_once_per_cooldown_and_never_when_off() {
+        let s = Session::codex_subagent_fixture();
+        let alert = waiting_alert(&s);
+        let mut data = StateData {
+            prefs: Preferences::default(),
+            sent: HashMap::new(),
+        };
+        let mut delivered = Vec::new();
+        let mut send = |data: &mut StateData| {
+            send_notification(
+                data,
+                &s.session_key,
+                Event::Alert(alert.rule),
+                |_| alert_content(&s, &alert),
+                |title, body, _| {
+                    delivered.push((title.to_string(), body.to_string()));
+                    Ok(())
+                },
+            )
+            .unwrap();
+        };
+        send(&mut data); // the rule is off
+        data.prefs.alerts.waiting = true;
+        send(&mut data);
+        send(&mut data); // within the cooldown
+        assert_eq!(delivered.len(), 1);
+        assert!(delivered[0].1.starts_with("Waiting for you for 30 min"));
+    }
+
     #[test]
     fn unicode_preview_is_bounded() {
         assert_eq!(compact("  你好\n世界 ", 4), "你好 世…");

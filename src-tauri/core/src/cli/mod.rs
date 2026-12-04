@@ -249,6 +249,9 @@ pub enum Commands {
         json: bool,
 
         #[command(flatten)]
+        alerts: watch::AlertArgs,
+
+        #[command(flatten)]
         detect: DetectArgs,
     },
 
@@ -391,8 +394,18 @@ pub fn run(cli: Cli) {
             compact,
             changes_only,
             json: _,
+            alerts,
             detect,
-        } => cmd_watch(interval, project.as_deref(), compact, changes_only, &detect),
+        } => alerts.rules().and_then(|rules| {
+            cmd_watch(
+                interval,
+                project.as_deref(),
+                compact,
+                changes_only,
+                &rules,
+                &detect,
+            )
+        }),
         Commands::Wait {
             session_id,
             until,
@@ -787,16 +800,35 @@ fn cmd_watch(
     project_filter: Option<&str>,
     compact: bool,
     changes_only: bool,
+    alert_rules: &session::alerts::AlertRules,
     detect: &DetectArgs,
 ) -> Result<(), String> {
     let providers = detect.filter();
     let interval = std::time::Duration::from_secs(interval_secs);
     let mut prev = std::collections::HashMap::new();
+    // Alert rules come from the flags only; with none, nothing below runs
+    // and the output is what it always was.
+    let mut alert_state = session::alerts::AlertState::default();
+    let costs = alert_rules
+        .cost
+        .then(watch::alert_cost_reader)
+        .transpose()?;
 
     loop {
         if let Some((snapshots, sessions)) = poll_sessions(project_filter, providers) {
             for change in watch::diff_sessions(&mut prev, snapshots, !changes_only) {
                 print_line(&change_line(&change, &sessions, compact));
+            }
+            if alert_rules.any() {
+                let now = chrono::Utc::now();
+                session::alerts::run_alert_poll(
+                    &mut alert_state,
+                    alert_rules,
+                    &sessions,
+                    costs.as_ref().and_then(|c| c.latest()).as_ref(),
+                    now.timestamp_millis(),
+                    |_, alert| print_line(&alert.event_json(&now.to_rfc3339())),
+                );
             }
         }
         std::thread::sleep(interval);

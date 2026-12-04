@@ -245,3 +245,128 @@ Dated 2026-12-04.
   - *History:* rows with `sourceGone` get a quiet "Transcript removed" badge and "Prompt not kept" in place of the prompt; opening one loads no conversation and shows the kept metadata and activity summary.
   - *On-screen strings:* Settings: "History index"; "Kept on this computer"; "Keeps sessions in History and Cost after their transcripts are deleted: the session list, cost per day and an activity summary. Conversation text is never kept."; "File"; "Kept"; "{n} sessions · {size}" / "1 session · {size}" / "Nothing kept yet"; "Keep sessions for"; "Older sessions are removed from the index." (+ " Now: {n} days." for a value set elsewhere); "Saving…"; "90 days", "1 year", "2 years", "Forever"; "Remove {n} sessions older than {period}?" (period "90 days", "1 year", "2 years"; "Remove 1 session older than {period}?"); "{m} of them have no transcript and cannot be restored." ("1 of them has …"; "It has no transcript and cannot be restored." when one session is removed); "Remove", "Cancel"; "Clear index"; "Removes everything the index kept. Sessions whose transcripts are still on disk are added back at the next update."; "Remove all {n} sessions from the index?" ("Remove the 1 session from the index?"); "Clear", "Clearing…"; "This index was written by a newer c9watch and is read-only here."; "The index file could not be read. c9watch left it untouched." History: "Transcript removed"; "Prompt not kept"; "The transcript of this session was removed. c9watch kept this summary; it never keeps the conversation itself."; "Project", "Last active" (the History list's own relative time), "Activity", "Turns", "Active time", "Files changed", "and {n} more"; "No activity summary was kept for this session."; "The activity summary could not be read."; close button label "Close".
   - *Outstanding:* two new macOS baselines, `history-gone.png` and `history-gone-overlay.png` (their tests check content and stop before the screenshot until the PNGs are committed from the macOS runner).
+
+## M11
+
+Dated 2026-12-04. Alert rules. Design and provider table in
+`docs/alerts.md`; the `alert` line in `docs/cli-events.md`.
+
+### Data sources (first step)
+
+| Rule | Data source | Claude Code | Codex | Cursor | Pi | OpenCode |
+|---|---|---|---|---|---|---|
+| `stalled` (Working, no new record for N min) | status and `modified` (last record time) | yes | yes | yes | yes | not applicable |
+| `waiting` (waiting for the user N min) | status and `modified` | yes | yes | yes | yes | not applicable |
+| `cost` (session cost over N USD) | priced cost records, `cost::session_records_in` (the Cost tab's reader), every 60 s | yes | yes (priced models only) | not applicable | yes | not applicable |
+| `error` (turn ended with an error) | the harness's error marker on the last message | yes | not applicable | not applicable | yes | not applicable |
+
+- **The "ended with an error" signal was investigated, not guessed.**
+  Claude Code: `isApiErrorMessage: true` on the synthetic assistant message
+  of a failed model request, read in the Claude Code 2.1.336 binary
+  installed on the build machine. Pi: `stopReason: "error"` (type
+  `StopReason` in `@earendil-works/pi-ai` 1.8.0, fetched from npm). Codex:
+  its error events are not written to the rollout
+  (`codex-rs/rollout/src/policy.rs` on main, fetched from GitHub on
+  2026-12-04), so not applicable. Cursor: nothing found. OpenCode: the
+  OpenCode 2 database does record failures (corpus sample: `finish:
+  "error"`, then an `idle` row with `outcome: "failed"`), but c9watch does
+  not read that database before M8, so not applicable for now.
+- **No corpus record has an error ending** for Claude Code or Pi (and none
+  in this machine's own Claude Code transcripts). The tests use lines made
+  from the shapes above and are named `synthetic_*`. No record was added to
+  `tests/corpus/`.
+- **"Ended with an error" means the last turn**, not the process: c9watch
+  cannot see a process's exit status. The rule fires when the status is
+  `WaitingForInput` and the last user or assistant message carries the
+  marker; a retry that succeeded writes a later message.
+- **OpenCode is not applicable for `stalled` and `waiting`** although its
+  sessions have a `modified` time: it is a preview over HTTP, and what that
+  time means was not checked against records. Revisit in M8.
+- **The waiting time is counted from the last record**, not from the M13
+  `waitingSince` (Claude Code and Codex only, and a full transcript read per
+  poll). When an agent stops to wait, its last record is when it stopped.
+
+### Design
+
+- **One pure function:** `AlertState::evaluate(rules, inputs, costs,
+  now_ms)` in `core/src/session/alerts.rs`. The app's poll and `watch` both
+  call it through `run_alert_poll`, which hands each alert to a `deliver`
+  callback (the notification entry).
+- **De-duplication:** per (session key, rule) a mark: armed, or fired for
+  an episode. The episode is the last record time (`stalled`, `waiting`,
+  `error`) or nothing (`cost`). An alert fires only on armed → true, or on
+  true with a new episode. A condition already true when a session is first
+  seen, or right after its rule is turned on or its threshold changed, is
+  recorded without an alert (as the status notifications seed their first
+  poll). Unknown data (no cost read yet, unhealthy source, unsupported
+  provider) leaves the mark as it was. Sessions unseen for an hour are
+  forgotten; shorter gaps (a provider that did not answer) keep the marks.
+- **`cost` fires once per session per threshold**: costs only grow.
+- **`>=` for minutes, `>` for cost:** "at least N minutes"; "over N USD".
+- **Defaults: every rule off** (hard stop: no change to the default
+  interface). Thresholds when turned on: 15 min, 30 min, 5 USD.
+- **Bounds:** `stalled` 1–180 min (under the 4 h window after which a
+  working Codex, Cursor or Pi record is stale); `waiting` 1–1440 min;
+  `cost` 0.01–10000 USD. Checked on save (all thresholds, on or off), by
+  the `watch` flags, and in the form.
+- **Uncertain or stale sessions:** only a `Fresh` source counts; `waiting`
+  also takes `Stale` (Codex, Cursor and Pi mark an idle record stale after
+  30 minutes). `Partial`, `Unavailable`, `Unknown` and no health never
+  alert. `Connecting` never alerts on the status rules. In the app, kept
+  Claude Code cards (Claude detection failing) are left out.
+- **Costs are read on a thread of their own**, every 60 s and only while
+  the cost rule is on, so the first full scan does not hold up a poll. The
+  app uses the Cost tab's cache (`~/.claude/cost-cache.json`); `watch
+  --alert-cost` uses the same file as `c9watch cost`, and writes it as that
+  command does.
+- **Settings live in `notifications.json`** under `alerts`, through the
+  existing `get_notification_preferences` / `save_notification_preferences`
+  commands. No new Tauri command, so no new registrations.
+- **Alerts use the existing notification path:** macOS native through the
+  master switch, sound and cooldown (`Event::Alert(rule)` beside the three
+  status events); the web broadcast with an added `alert` field; native on
+  other platforms as `fire_notification` does.
+
+### CLI
+
+- **`watch` takes flags and does not read the app's settings:**
+  `--alert-stalled <MINUTES>`, `--alert-waiting <MINUTES>`, `--alert-cost
+  <USD>`, `--alert-error`. Without them nothing changes (no `alert` line,
+  no cost read), so existing scripts and the goldens are unaffected, and
+  the CLI never depends on the app (or a macOS config path).
+- **The `alert` line** (`schema: 1`, `event: "alert"`): `rule`,
+  `sessionId`, `sessionKey`, `provider`, `status`, `timestamp`; `since`
+  and `minutes` (`stalled`, `waiting`), `since` (`error`), `costUsd` and
+  `thresholdUsd` (`cost`). No `session` object: alerts carry no
+  conversation text. `wait` is unchanged.
+- **`--changes-only` and `--compact` do not change alert lines.**
+
+### On-screen strings awaiting the owner's approval
+
+- Settings › Notifications, a new group at the end of the form: `Alert
+  rules`; `Each rule is off until you turn it on. Cost: Claude Code, Codex
+  and Pi. Errors: Claude Code and Pi.`; `No new activity while working
+  for` … `min`; `Waiting for you for` … `min`; `Session cost over` …
+  `USD`; `Turn ended with an error`; the existing `On` / `Off`; errors
+  `Enter whole minutes from 1 to 180.`, `Enter whole minutes from 1 to
+  1440.`, `Enter an amount from 0.01 to 10000.`
+- Notification lines: `No new activity for {n} min`, `Waiting for you for
+  {n} min`, `Cost over ${amount}` (two decimals), `Turn ended with an
+  error`. macOS body `{line} · {provider} · {project}`; web body `{session
+  name}: {line}`. Titles are the existing ones.
+- Save errors (only reachable by bypassing the form):
+  `No-activity alert must be from 1 to 180 minutes`, `Waiting alert must
+  be from 1 to 1440 minutes`, `Cost alert must be from 0.01 to 10000 USD`.
+  The same texts are the `watch` flag errors.
+
+### Not done / open for the owner
+
+- The screen check of the Settings group and a real notification need a
+  Mac. The group sits below the fold of the 900×600 `settings-notifications`
+  screenshot.
+- Real records that end with an error, for Claude Code and Pi, to replace
+  the synthetic lines.
+- Codex and Cursor `error`, and OpenCode for all rules: no data today.
+- Whether the first poll should also alert on conditions already true (now:
+  no).
+- The on-screen strings above.

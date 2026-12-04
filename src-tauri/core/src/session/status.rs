@@ -172,6 +172,29 @@ fn pending_tool_uses(
     })
 }
 
+/// Whether the last user or assistant entry is an assistant message that
+/// Claude Code marked `isApiErrorMessage: true`: the turn ended because a
+/// request to the model failed. A retry that went through writes a later
+/// message, so only an error at the end counts. Used by the `error` alert
+/// rule.
+pub fn turn_ended_with_api_error(entries: &[SessionEntry]) -> bool {
+    entries
+        .iter()
+        .rev()
+        .find(|entry| {
+            matches!(
+                entry,
+                SessionEntry::User { .. } | SessionEntry::Assistant { .. }
+            )
+        })
+        .is_some_and(|entry| {
+            matches!(
+                entry,
+                SessionEntry::Assistant { base, .. } if base.is_api_error_message == Some(true)
+            )
+        })
+}
+
 /// Checks if the message content has a pending AskUserQuestion tool use
 fn has_pending_ask_user_question(content: &[MessageContent]) -> bool {
     pending_tool_uses(content).any(|(name, _)| name == "AskUserQuestion")
@@ -360,6 +383,7 @@ mod tests {
             parent_uuid: None,
             is_sidechain: None,
             slug: None,
+            is_api_error_message: None,
         }
     }
 
@@ -1048,5 +1072,54 @@ mod tests {
         assert!(check_all_tools_completed(&[MessageContent::Text {
             text: "hi".to_string()
         }]));
+    }
+
+    /// The shape Claude Code 2.1.336 gives the message it writes when a
+    /// request to the model fails (read from its binary; no real record of
+    /// one is in the corpus, so this line is made up from that shape).
+    const SYNTHETIC_API_ERROR: &str = r#"{"type":"assistant","uuid":"u3","timestamp":"2026-01-01T00:00:02Z","message":{"id":"m3","model":"<synthetic>","role":"assistant","stop_reason":"stop_sequence","stop_sequence":"","type":"message","usage":{"input_tokens":0,"output_tokens":0},"content":[{"type":"text","text":"API Error: 500"}]},"isApiErrorMessage":true}"#;
+    const SYNTHETIC_PROMPT: &str = r#"{"type":"user","uuid":"u1","timestamp":"2026-01-01T00:00:00Z","message":{"role":"user","content":"hi"}}"#;
+    const SYNTHETIC_REPLY: &str = r#"{"type":"assistant","uuid":"u2","timestamp":"2026-01-01T00:00:01Z","message":{"id":"m2","model":"m","role":"assistant","stop_reason":"end_turn","stop_sequence":null,"content":[{"type":"text","text":"done"}]}}"#;
+
+    fn parse(lines: &[&str]) -> Vec<SessionEntry> {
+        lines
+            .iter()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn synthetic_api_error_at_the_end_marks_the_turn_and_is_idle() {
+        let entries = parse(&[SYNTHETIC_PROMPT, SYNTHETIC_API_ERROR]);
+        assert!(turn_ended_with_api_error(&entries));
+        assert_eq!(determine_status(&entries), SessionStatus::WaitingForInput);
+        // A later line that is not a message does not hide it.
+        let mut with_tail = entries.clone();
+        with_tail.push(SessionEntry::Unknown);
+        assert!(turn_ended_with_api_error(&with_tail));
+    }
+
+    #[test]
+    fn synthetic_api_error_followed_by_a_message_is_not_the_end() {
+        assert!(!turn_ended_with_api_error(&parse(&[
+            SYNTHETIC_API_ERROR,
+            SYNTHETIC_REPLY
+        ])));
+        assert!(!turn_ended_with_api_error(&parse(&[
+            SYNTHETIC_API_ERROR,
+            SYNTHETIC_PROMPT
+        ])));
+        assert!(!turn_ended_with_api_error(&parse(&[
+            SYNTHETIC_PROMPT,
+            SYNTHETIC_REPLY
+        ])));
+        assert!(!turn_ended_with_api_error(&[]));
+    }
+
+    #[test]
+    fn the_api_error_flag_is_left_out_of_the_json_when_absent() {
+        let entry: SessionEntry = serde_json::from_str(SYNTHETIC_REPLY).unwrap();
+        let json = serde_json::to_value(&entry).unwrap();
+        assert!(!json.to_string().contains("isApiErrorMessage"));
     }
 }
