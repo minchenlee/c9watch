@@ -129,6 +129,25 @@
       "unreadableRecords": 0,
       "uncertainSessions": 0,
       "reasons": []
+    },
+    {
+      "provider": "grokBuild",
+      "label": "Grok Build",
+      "support": "preview",
+      "monitorHint": false,
+      "state": "notInstalled",
+      "installedVersion": null,
+      "installedVersionSource": null,
+      "verifiedVersion": "",
+      "verifiedLine": "minor",
+      "dataRoot": "~/.grok/sessions, ~/.grok/agent-host/sessions",
+      "dataRootState": "missing",
+      "filesScanned": 0,
+      "recordsScanned": 0,
+      "unknownRecordTypes": {},
+      "unreadableRecords": 0,
+      "uncertainSessions": 0,
+      "reasons": []
     }
   ]
 }

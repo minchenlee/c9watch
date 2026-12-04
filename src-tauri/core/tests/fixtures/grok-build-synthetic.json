@@ -1,0 +1,87 @@
+{
+  "origin": "synthetic",
+  "realRecord": false,
+  "note": "Written by hand for the c9watch tests. No Grok Build session wrote these records, and nothing here was observed on a machine. The shapes come from the sources in builtFrom; the values (ids, times, paths, titles, pids) are made up. Real records go under tests/corpus/ once they are captured (see 'Capturing a Grok Build record' in tests/corpus/README.md); until then the registry has corpusDir null and no verified version.",
+  "builtFrom": {
+    "v1": "github.com/xai-org/grok-build at commit 2bdd1d6 (read on 2026-12-04, not built or run): crates/codegen/xai-grok-session-events/src/types.rs and log.rs (events.jsonl lines, EVENT_SCHEMA_VERSION 1.0), crates/codegen/xai-grok-active-sessions/src/lib.rs (active_sessions.json), crates/codegen/xai-grok-shell/src/session/persistence.rs (summary.json, struct Summary), crates/codegen/xai-grok-config/src/paths.rs (sessions/<encode_cwd_dirname(cwd)>/<id>/)",
+    "v2": "Grok Build 2.0.9, agent host from https://x.ai/cli/unified/agent-host-2.0.9-linux-x86_64.gz (sha256 4a7e09e9...a993, as published; read on 2026-12-04 without running it): the bundled xai-grok-agent-host.cjs, modules agent-host/dist/storage/store/agent-host-storage.js (sessions/<id>/session.sqlite, data.sqlite), storage/session/session-meta.js (meta.json, schema version 1), storage/manifest/session-manifest.js (agentHost:sessionManifest, manifest versions 1 and 2), storage/blobs/session-blob-store.js (agentKv:blob:<hex>), the agent.v1 protobuf descriptors (ConversationStateStructure field 52 last_run: TurnRunRecord; TurnRunStatus 0-4) and agent-host-daemon records (agentHostDaemon:sessionHost:<id>:<pid>); the launcher's help text names <grok home>/agent-host as the default store"
+  },
+  "nowMs": 1767226200000,
+  "processes": [
+    {"pid": 41001, "startSecs": 1767225598, "agentHost": false},
+    {"pid": 42002, "startSecs": 1767225650, "agentHost": true}
+  ],
+  "v1": {
+    "sessionId": "01b6e4c2-0000-7000-8000-0000000000a1",
+    "cwd": "/Users/dev/grok-project",
+    "bucket": "%2FUsers%2Fdev%2Fgrok-project",
+    "expectedStatus": "WaitingForInput",
+    "activeSessions": [
+      {
+        "session_id": "01b6e4c2-0000-7000-8000-0000000000a1",
+        "pid": 41001,
+        "cwd": "/Users/dev/grok-project",
+        "opened_at": "2026-01-01T00:00:00Z"
+      }
+    ],
+    "summary": {
+      "info": {"id": "01b6e4c2-0000-7000-8000-0000000000a1", "cwd": "/Users/dev/grok-project"},
+      "session_summary": "synthetic summary (not from a real session)",
+      "created_at": "2026-01-01T00:00:00Z",
+      "updated_at": "2026-01-01T00:00:12.500Z",
+      "num_messages": 2,
+      "num_chat_messages": 2,
+      "current_model_id": "synthetic-model",
+      "generated_title": "synthetic title 1 (not from a real session)",
+      "last_active_at": "2026-01-01T00:00:12.500Z"
+    },
+    "events": [
+      {"ts": "2026-01-01T00:00:05.000Z", "type": "turn_started", "session_id": "01b6e4c2-0000-7000-8000-0000000000a1", "turn_number": 1, "model_id": "synthetic-model", "yolo_mode": false, "conversation_message_count": 1, "session_relationship": "primary", "schema_version": "1.0"},
+      {"ts": "2026-01-01T00:00:05.100Z", "type": "phase_changed", "phase": "waiting_for_model"},
+      {"ts": "2026-01-01T00:00:06.000Z", "type": "first_token"},
+      {"ts": "2026-01-01T00:00:06.500Z", "type": "phase_changed", "phase": "tool_execution"},
+      {"ts": "2026-01-01T00:00:06.600Z", "type": "tool_started", "tool_name": "run_terminal_cmd"},
+      {"ts": "2026-01-01T00:00:06.700Z", "type": "phase_changed", "phase": "permission_prompt"},
+      {"ts": "2026-01-01T00:00:06.700Z", "type": "permission_requested", "tool_name": "run_terminal_cmd"},
+      {"ts": "2026-01-01T00:00:09.000Z", "type": "permission_resolved", "tool_name": "run_terminal_cmd", "decision": "allow", "wait_ms": 2300},
+      {"ts": "2026-01-01T00:00:09.000Z", "type": "phase_changed", "phase": "tool_execution"},
+      {"ts": "2026-01-01T00:00:10.000Z", "type": "tool_completed", "tool_name": "run_terminal_cmd", "duration_ms": 1000, "outcome": "success", "tool_call_id": "call-synthetic-1"},
+      {"ts": "2026-01-01T00:00:10.100Z", "type": "loop_started", "loop_index": 1},
+      {"ts": "2026-01-01T00:00:10.200Z", "type": "phase_changed", "phase": "streaming_text"},
+      {"ts": "2026-01-01T00:00:12.500Z", "type": "turn_ended", "outcome": "completed"}
+    ]
+  },
+  "v2": {
+    "sessionId": "02c7f5d3-0000-7000-8000-0000000000a2",
+    "cwd": "/Users/dev/grok-agent-host",
+    "expectedStatus": "WaitingForInput",
+    "meta": {
+      "schemaVersion": 1,
+      "sessionId": "02c7f5d3-0000-7000-8000-0000000000a2",
+      "origin": "host-native",
+      "createdAtMs": 1767225660000,
+      "updatedAtMs": 1767225900000,
+      "title": "synthetic title 2 (not from a real session)",
+      "isArchived": false,
+      "workspacePaths": ["/Users/dev/grok-agent-host"],
+      "latestRootBlobIdHex": "00000000000000000000000000000000000000000000000000000000000000a2"
+    },
+    "manifest": {
+      "manifestVersion": 2,
+      "latestRootBlobIdHex": "00000000000000000000000000000000000000000000000000000000000000a2",
+      "listHeads": {"turns": 0, "prompt": 0, "archives": 0}
+    },
+    "root": {
+      "layout": "manifest version 2: u32 LE header length, JSON header, then a ConversationStateStructure without its turns; c9watch's test writes only field 52 (last_run)",
+      "header": {"version": 1},
+      "lastRun": {
+        "runId": "run-synthetic-1",
+        "status": 2,
+        "startedAtMs": 1767225880000,
+        "finishedAtMs": 1767225899000,
+        "attemptCount": 1
+      }
+    },
+    "hostKeys": ["agentHostDaemon:sessionHost:02c7f5d3-0000-7000-8000-0000000000a2:42002"]
+  }
+}

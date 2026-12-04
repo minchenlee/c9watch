@@ -36,12 +36,12 @@ The table is generated from them for the providers c9watch has a reader
 for, and a test compares it with this page:
 
 <!-- harness:alerts:start -->
-| Rule | Claude Code | Codex | Cursor | Pi | OpenCode | Copilot |
-|---|---|---|---|---|---|---|
-| `stalled` | yes | yes | yes | yes | not applicable | yes |
-| `waiting` | yes | yes | yes | yes | not applicable | yes |
-| `cost` | yes | yes | not applicable | yes | not applicable | not applicable |
-| `error` | yes | not applicable | not applicable | yes | not applicable | yes |
+| Rule | Claude Code | Codex | Cursor | Pi | OpenCode | Copilot | Grok Build |
+|---|---|---|---|---|---|---|---|
+| `stalled` | yes | yes | yes | yes | not applicable | yes | yes |
+| `waiting` | yes | yes | yes | yes | not applicable | yes | yes |
+| `cost` | yes | yes | not applicable | yes | not applicable | not applicable | not applicable |
+| `error` | yes | not applicable | not applicable | yes | not applicable | yes | yes |
 <!-- harness:alerts:end -->
 
 Per provider (the numbers point to the notes below):
@@ -57,6 +57,9 @@ Per provider (the numbers point to the notes below):
 - Copilot: `stalled` reads the time of the last event in `events.jsonl`;
   no cost data; `error` (9). A preview read from the published event
   schema, not yet from a real record.
+- Grok Build: `stalled` reads the time of the last event (1.x) or the
+  session's last write (2.x); no cost data; `error` (10). A preview read
+  from Grok Build's source and bundle, not yet from a real record.
 - Reported sessions (8), which have no reader and are not in the table:
   `waiting` only, from when the wait (or the state) began; no `stalled`
   (no activity data), no `cost` and no `error` (no cost or error data).
@@ -107,6 +110,12 @@ Per provider (the numbers point to the notes below):
    has a persisted `session.error` event; c9watch marks the turn as ended
    with an error when it reads one, until the next user message. No real
    record has one yet; the tests use events made from that schema.
+10. Grok Build 1.x writes `turn_ended` with `outcome: "error"`
+    (`TurnOutcomeLabel` in the open-source `xai-grok-session-events`,
+    commit 2bdd1d6); c9watch marks the turn as ended with an error until
+    the next `turn_started`. In 2.x a turn record with the status
+    `failed` sets the same mark, and the status shows as unknown. No real
+    record has either yet; the tests use records made from those sources.
 
 ## When an alert is sent
 

@@ -9,7 +9,7 @@ head:
 ---
 
 :::note[TL;DR]
-c9watch reads these coding agents: <!-- harness:agents -->Claude Code, Codex, Cursor Agent, Pi, OpenCode (preview) and GitHub Copilot CLI (preview)<!-- /harness:agents -->. OpenCode is read from one server that you connect; the others are found from the files and processes they leave on your machine, with no setup. A Rust core turns what it reads into one session list for the desktop app and the CLI.
+c9watch reads these coding agents: <!-- harness:agents -->Claude Code, Codex, Cursor Agent, Pi, OpenCode (preview), GitHub Copilot CLI (preview) and Grok Build CLI (preview)<!-- /harness:agents -->. OpenCode is read from one server that you connect; the others are found from the files and processes they leave on your machine, with no setup. A Rust core turns what it reads into one session list for the desktop app and the CLI.
 :::
 
 c9watch is a native macOS desktop app built with Tauri (Rust + Svelte), plus a `c9watch` CLI for macOS and Linux. It finds sessions by reading local files and OS processes. It has no telemetry and needs no API key. Finding and reading sessions makes one kind of network call: to the OpenCode server you connect, if you connect one. Two other parts of the desktop app use the network: the subscription usage meters (for Cursor, a request to Cursor's API) and the update check.
@@ -68,6 +68,7 @@ Each agent keeps its sessions in a different place, so c9watch has one reader fo
 | Pi | `pi` | Transcripts in `~/.pi/agent/sessions/` | How recently the transcript was written, limited by the number of `pi` processes running in the same folder. |
 | OpenCode (preview) | `opencode` | The HTTP API of one OpenCode server you connect (Settings → Integration, or `C9WATCH_OPENCODE_URL`) | The server lists it as busy or retrying, or as idle and updated in the last 30 minutes. c9watch does not look for OpenCode processes or files. |
 | GitHub Copilot CLI (preview) | `copilot` | `events.jsonl` in each folder of `~/.copilot/session-state/` | How recently the log was written: 30 minutes when idle, 4 hours when working or waiting for you, and not after the session ended (`session.shutdown`). c9watch does not look for Copilot processes, so a killed Copilot CLI stays listed until then. |
+| Grok Build CLI (preview) | `grokBuild` | 1.x: `events.jsonl` in `~/.grok/sessions/*/<session>/`. 2.x: `meta.json` and `session.sqlite` (read-only) in `~/.grok/agent-host/sessions/<session>/` | 1.x: the session is in `~/.grok/active_sessions.json` and its process runs. 2.x: an agent host process runs; a running turn needs the host that serves it; an idle session is listed for 30 minutes after its last write. |
 
 What each agent supports (history, cost, needs-you alerts, stop) is on the [Compatibility](/compatibility/) page.
 
@@ -92,6 +93,7 @@ How the status is decided depends on the agent:
 - **Pi** — working while a tool call is pending, while the last message is the user's, or while the last message is less than 2 minutes old; otherwise idle. No needs-attention state: Pi has no approval step.
 - **OpenCode** — from the server's status: `busy` is Working, `idle` is idle, `retry`, an unknown status or an offline server is Connecting. No needs-attention state.
 - **GitHub Copilot CLI** (preview) — from the events in `events.jsonl`, read as GitHub's published event schema describes them (not yet checked against a real record): a prompt, a turn or a running tool is Working; an open permission request or an `ask_user` question is Needs Attention; the end of a turn that asks for no tool, an interrupt or an error is idle. An event c9watch cannot read makes the status unknown.
+- **Grok Build CLI** (preview, not yet checked against a real record) — 1.x: from `events.jsonl`, read as the open-source Grok Build describes it: a turn that started and has not ended is Working; a permission check still open after 3 seconds, outside yolo mode, is Needs Attention (a heuristic: Grok Build writes the check before it decides whether to ask); an ended turn is idle. 2.x: from the last turn record in `session.sqlite`: completed is idle, running is Working while its agent host runs. Any other record, or a store c9watch cannot read, makes the status unknown. 2.x writes no record of a wait for approval, so it has no Needs Attention state.
 
 The [accuracy matrix](https://github.com/minchenlee/c9watch/blob/main/docs/accuracy-matrix.md) lists what a test proves for each agent in each situation (OpenCode is not in the matrix yet).
 

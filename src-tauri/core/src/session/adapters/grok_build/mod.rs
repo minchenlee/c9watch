@@ -1,0 +1,485 @@
+//! xAI's Grok Build CLI: preview, not verified. Two readers behind one
+//! adapter, one per release line, both read only.
+//!
+//! - 1.x ([`sessions_v1`]), the open-source CLI (github.com/xai-org/grok-build,
+//!   read at commit 2bdd1d6 on 2026-12-04): a session's `events.jsonl` under
+//!   `~/.grok/sessions/<encoded cwd>/<session id>/` gives the status, and
+//!   `~/.grok/active_sessions.json` plus the process table say whether the
+//!   session's process still runs.
+//! - 2.x ([`agent_host`]), the agent host bundled in Grok Build 2.0.9 (read
+//!   from the published bundle without running it, 2026-12-04): each session
+//!   is `~/.grok/agent-host/sessions/<session id>/` with a `meta.json` and a
+//!   `session.sqlite`; the status is the last turn record of the session's
+//!   root, and the host's own store (`~/.grok/agent-host/data.sqlite`) says
+//!   which agent host process serves it.
+//!
+//! No real Grok Build record has been read: the corpus has none
+//! (`corpusDir: null`), the tests run on records made by hand from those
+//! sources (`tests/fixtures/grok-build-synthetic.json`), and nothing here is
+//! an observation. `docs/roadmap-2026-12-decisions.md` ("Grok Build") lists
+//! what a real capture has to settle.
+
+mod agent_host;
+mod sessions_v1;
+
+use super::{Capabilities, DataSource, Detection, ProviderAdapter};
+use crate::session::enrichment::{
+    base_session, nickname_or_project, truncate_string, with_certainty, EnrichContext, Session,
+};
+use crate::session::owners::ProviderSourceOwners;
+use crate::session::record_health::RecordHealth;
+use crate::session::source::{
+    health_from_last_timestamp, DetectedSession, DetectionDiagnostics, ProviderPayload,
+    SessionIdentity, SessionProvider,
+};
+use crate::session::SessionStatus;
+use serde_json::Value;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
+
+/// An idle session is listed while it was written this recently (2.x; a
+/// 1.x session is listed while its process runs).
+const IDLE_WINDOW_SECS: u64 = 30 * 60;
+/// A working session is listed this long after its last write (2.x).
+const ACTIVE_WINDOW_SECS: u64 = 4 * 60 * 60;
+
+pub(crate) struct GrokBuildAdapter;
+
+impl ProviderAdapter for GrokBuildAdapter {
+    fn provider(&self) -> SessionProvider {
+        SessionProvider::GrokBuild
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            // `~/.grok/sessions` (1.x record files), then the 2.x session
+            // stores: the order of the registry's `dataRoot`.
+            data_sources: &[DataSource::Files, DataSource::Database],
+            detection: true,
+            // 1.x only, and a heuristic (`sessions_v1`): 2.x keeps no wait
+            // on disk.
+            waiting_signal: true,
+            error_marker: true,
+            record_times: true,
+            ..Capabilities::NONE
+        }
+    }
+
+    fn detect_checked(&self, _owners: &ProviderSourceOwners) -> Result<Detection, String> {
+        let home = dirs::home_dir().ok_or("the home directory was not found")?;
+        Ok(Detection {
+            sessions: detect_now(&home),
+            diagnostics: Some(DetectionDiagnostics::default()),
+        })
+    }
+
+    fn detect_polled(&self, _owners: &ProviderSourceOwners) -> Option<Detection> {
+        let home = dirs::home_dir()?;
+        Some(Detection {
+            sessions: detect_now(&home),
+            diagnostics: Some(DetectionDiagnostics::default()),
+        })
+    }
+
+    fn observe_status_record(&self, health: &mut RecordHealth, value: &Value) {
+        if let Some(problem) = sessions_v1::status_record_problem(value) {
+            health.uncertain = Some(problem);
+        } else if value
+            .get("type")
+            .and_then(Value::as_str)
+            .is_some_and(sessions_v1::is_status_type)
+        {
+            health.uncertain = None;
+        }
+    }
+
+    fn reference_ids(&self, home: &Path, prefix: &str) -> Vec<String> {
+        let mut ids = sessions_v1::session_ids(home);
+        ids.extend(agent_host::session_ids(home));
+        ids.retain(|id| id.starts_with(prefix));
+        ids.sort();
+        ids.dedup();
+        ids
+    }
+
+    /// A session store or the host's store that is locked or has a layout
+    /// c9watch does not know, as the last detection of this home found it
+    /// (roadmap M2 case (c)). Detection does not stop for it: the sessions
+    /// it concerns are listed as uncertain, and the stores are not opened a
+    /// second time here.
+    fn readable_root_problem(&self, root: &Path, _shown_root: &str) -> Option<String> {
+        LAST_PROBLEM.lock().ok()?.get(root).cloned()
+    }
+
+    fn enrich(
+        &self,
+        detected: DetectedSession,
+        identity: SessionIdentity,
+        _ctx: &EnrichContext,
+    ) -> Option<Session> {
+        let card = detected
+            .payload
+            .as_ref()
+            .and_then(|p| p.get::<GrokCard>())
+            .cloned()?;
+        let window = if card.status == SessionStatus::WaitingForInput {
+            IDLE_WINDOW_SECS
+        } else {
+            ACTIVE_WINDOW_SECS
+        };
+        Some(with_certainty(
+            card.uncertain.clone(),
+            Session {
+                session_name: nickname_or_project(&detected),
+                // As for OpenCode: no prompt is read, the title stands in.
+                first_prompt: card
+                    .title
+                    .as_deref()
+                    .map(|t| truncate_string(t, 100))
+                    .unwrap_or_default(),
+                model: card.model.clone(),
+                message_count: card.turns,
+                modified: card.modified.clone(),
+                status: card.status.clone(),
+                turn_started_at_ms: card.turn_started_at_ms,
+                source_health: Some(health_from_last_timestamp(&card.modified, window)),
+                pending_tool_name: card.pending_tool_name.clone(),
+                turn_ended_with_error: card.ended_with_error,
+                ..base_session(detected, identity)
+            },
+        ))
+    }
+}
+
+/// One session's card, as either reader made it.
+#[derive(Debug, Clone)]
+pub(crate) struct GrokCard {
+    pub(crate) status: SessionStatus,
+    /// Why the status cannot be told (roadmap M2 case (b)).
+    pub(crate) uncertain: Option<String>,
+    pub(crate) title: Option<String>,
+    pub(crate) model: Option<String>,
+    /// RFC 3339 time of the last record.
+    pub(crate) modified: String,
+    pub(crate) turn_started_at_ms: Option<i64>,
+    pub(crate) pending_tool_name: Option<String>,
+    pub(crate) ended_with_error: bool,
+    pub(crate) turns: u32,
+}
+
+/// The processes c9watch saw, for both readers.
+#[derive(Debug, Clone)]
+pub(crate) enum Processes {
+    /// The process table could not be read.
+    Unavailable,
+    /// pid → what c9watch knows of it.
+    Live(HashMap<u32, ProcessInfo>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ProcessInfo {
+    /// Start time, seconds since the epoch.
+    pub(crate) start_secs: Option<u64>,
+    /// The name is one a Grok Build 2.x agent host may run under (not
+    /// confirmed on a real machine: `grok…` or `…agent-host…`).
+    pub(crate) agent_host: bool,
+}
+
+impl Processes {
+    /// Whether `pid` runs and started no later than `started_by_ms` (+5 s):
+    /// a later start is another process that got the pid. With no process
+    /// table, `kill(pid, 0)` answers and reuse cannot be told.
+    pub(crate) fn alive(&self, pid: u32, started_by_ms: Option<i64>) -> bool {
+        match self {
+            Self::Unavailable => crate::session::pid_check::pid_is_alive(pid),
+            Self::Live(table) => table.get(&pid).is_some_and(|p| {
+                let recorded = crate::session::pid_check::RecordedStart {
+                    proc_start_secs: None,
+                    started_at_ms: started_by_ms,
+                };
+                !crate::session::pid_check::pid_was_reused(&recorded, p.start_secs)
+            }),
+        }
+    }
+
+    /// Whether `pid` is a running agent host process.
+    pub(crate) fn is_agent_host(&self, pid: u32) -> bool {
+        match self {
+            Self::Unavailable => crate::session::pid_check::pid_is_alive(pid),
+            Self::Live(table) => table.get(&pid).is_some_and(|p| p.agent_host),
+        }
+    }
+
+    /// M8's rule: the 2.x stores are opened only while an agent host may
+    /// run (one does, or the process table could not be read).
+    pub(crate) fn agent_host_may_run(&self) -> bool {
+        match self {
+            Self::Unavailable => true,
+            Self::Live(table) => table.values().any(|p| p.agent_host),
+        }
+    }
+}
+
+fn is_agent_host_name(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name == "grok" || name.starts_with("grok-") || name.contains("agent-host")
+}
+
+/// One scan of the process table: names and start times only (no argv, no
+/// working folders). The `System` is kept so sysinfo adds new pids only.
+fn scan_processes() -> Processes {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate};
+    static SYSTEM: LazyLock<Mutex<sysinfo::System>> =
+        LazyLock::new(|| Mutex::new(sysinfo::System::new()));
+    if !sysinfo::IS_SUPPORTED_SYSTEM {
+        return Processes::Unavailable;
+    }
+    let Ok(mut system) = SYSTEM.lock() else {
+        return Processes::Unavailable;
+    };
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::new());
+    // The table always holds c9watch itself; empty means it failed.
+    if system.processes().is_empty() {
+        return Processes::Unavailable;
+    }
+    Processes::Live(
+        system
+            .processes()
+            .iter()
+            .map(|(pid, process)| {
+                (
+                    pid.as_u32(),
+                    ProcessInfo {
+                        start_secs: Some(process.start_time()).filter(|s| *s > 0),
+                        agent_host: process.name().to_str().is_some_and(is_agent_host_name),
+                    },
+                )
+            })
+            .collect(),
+    )
+}
+
+/// The last problem detection found per home, by the home's first data
+/// root (`readable_root_problem`).
+static LAST_PROBLEM: LazyLock<Mutex<HashMap<PathBuf, String>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn detect_now(home: &Path) -> Vec<DetectedSession> {
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    // No Grok Build data: the process table is not read.
+    if !sessions_v1::active_file(home).exists() && !agent_host::sessions_root(home).exists() {
+        record_problem(home, None);
+        return Vec::new();
+    }
+    detect_with(home, now_ms, &scan_processes())
+}
+
+/// Both readers' live sessions under `home` at `now_ms`, with `processes`
+/// as the process table.
+pub(crate) fn detect_with(home: &Path, now_ms: i64, processes: &Processes) -> Vec<DetectedSession> {
+    let mut problems = Vec::new();
+    let mut sessions = sessions_v1::detect(home, now_ms, processes, &mut problems);
+    sessions.extend(agent_host::detect(home, now_ms, processes, &mut problems));
+    record_problem(home, problems.into_iter().next());
+    sessions.sort_by(|a, b| a.session_id.cmp(&b.session_id));
+    sessions
+}
+
+fn record_problem(home: &Path, problem: Option<String>) {
+    let root = sessions_v1::sessions_root(home);
+    if let Ok(mut last) = LAST_PROBLEM.lock() {
+        match problem {
+            Some(problem) => {
+                last.insert(root, problem);
+            }
+            None => {
+                last.remove(&root);
+            }
+        }
+    }
+}
+
+/// A detected session of either reader.
+fn detected(id: String, cwd: &str, started_at_ms: Option<i64>, card: GrokCard) -> DetectedSession {
+    let project_name = crate::session::project_name_from_path(cwd);
+    let base = DetectedSession::read_only(
+        SessionProvider::GrokBuild,
+        crate::session::source::SessionSurface::Cli,
+        PathBuf::from(cwd),
+        id,
+        project_name,
+    );
+    DetectedSession {
+        started_at_ms,
+        payload: Some(ProviderPayload::new(card)),
+        ..base
+    }
+}
+
+/// RFC 3339 (milliseconds, UTC) of `ms`.
+fn rfc3339(ms: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(ms)
+        .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+        .unwrap_or_default()
+}
+
+/// Whether `id` can name a session folder: no separator, not hidden.
+fn plain_id(id: &str) -> bool {
+    !id.is_empty() && !id.contains(['/', '\\']) && !id.starts_with('.') && id.len() <= 128
+}
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    //! Synthetic Grok Build data for the tests: written by hand from the
+    //! sources named in `tests/fixtures/grok-build-synthetic.json`, never
+    //! by Grok Build.
+    pub(crate) use super::agent_host::test_support::*;
+    pub(crate) use super::sessions_v1::test_support::*;
+    use super::{ProcessInfo, Processes};
+    use std::collections::HashMap;
+
+    pub(crate) fn fixture() -> serde_json::Value {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/grok-build-synthetic.json");
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    /// A process table of `(pid, start secs, agent host)`.
+    pub(crate) fn processes(rows: &[(u32, u64, bool)]) -> Processes {
+        Processes::Live(
+            rows.iter()
+                .map(|&(pid, start, agent_host)| {
+                    (
+                        pid,
+                        ProcessInfo {
+                            start_secs: Some(start),
+                            agent_host,
+                        },
+                    )
+                })
+                .collect::<HashMap<_, _>>(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_support::*;
+    use super::*;
+    use crate::session::enrichment::enrich_detected_sessions;
+
+    #[test]
+    fn the_fixture_is_labelled_synthetic_and_unverified() {
+        let f = fixture();
+        assert_eq!(f["origin"], "synthetic");
+        assert_eq!(f["realRecord"], false);
+        for line in ["v1", "v2"] {
+            let built = f["builtFrom"][line].as_str().unwrap();
+            assert!(!built.is_empty(), "{line}");
+        }
+        let entry = crate::harness::entry(SessionProvider::GrokBuild);
+        assert_eq!(entry.corpus_dir, None);
+        assert_eq!(entry.verified_version, "");
+        assert!(!entry.version_probe);
+        assert!(!entry.monitor_hint);
+        assert_eq!(entry.support, crate::harness::Support::Preview);
+    }
+
+    /// Both synthetic sessions through detection, the card and `c9watch
+    /// list`'s output, compared with
+    /// `tests/fixtures/cli-golden/list-grokBuild.json`.
+    #[test]
+    fn synthetic_fixture_replays_to_the_list_golden() {
+        let f = fixture();
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let now_ms = f["nowMs"].as_i64().unwrap();
+        write_v1_fixture(&home, &f["v1"]);
+        write_v2_fixture(&home, &f["v2"]);
+        let table = processes(&fixture_processes(&f));
+        let detected = detect_with(&home, now_ms, &table);
+        assert_eq!(detected.len(), 2);
+        let (sessions, _) =
+            enrich_detected_sessions(detected, DetectionDiagnostics::default()).unwrap();
+        assert_eq!(sessions.len(), 2);
+        for (line, session) in [("v1", &f["v1"]), ("v2", &f["v2"])] {
+            let id = session["sessionId"].as_str().unwrap();
+            let card = sessions.iter().find(|s| s.id == id).expect(line);
+            assert_eq!(card.provider, SessionProvider::GrokBuild);
+            assert_eq!(
+                serde_json::to_value(&card.status).unwrap(),
+                session["expectedStatus"],
+                "{line}"
+            );
+            assert_eq!(card.project_path, session["cwd"].as_str().unwrap());
+            assert!(!card.can_open && !card.can_stop && !card.can_rename);
+            assert!(!card.is_uncertain(), "{line}");
+        }
+        #[cfg(feature = "cli")]
+        {
+            let output = crate::cli::list_output(
+                sessions,
+                DetectionDiagnostics::default(),
+                None,
+                None,
+                false,
+            );
+            let text = serde_json::to_string_pretty(&output).unwrap() + "\n";
+            let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cli-golden");
+            crate::session::corpus_support::check_raw_golden(&golden, "list-grokBuild", &text);
+        }
+    }
+
+    #[test]
+    fn every_fixture_record_type_is_known_and_understood() {
+        let f = fixture();
+        let health = v1_health(&f["v1"]["events"]);
+        assert!(health.records > 0);
+        assert!(health.unknown_types.is_empty(), "{health:?}");
+        assert_eq!(health.unreadable_records, 0);
+        assert_eq!(health.uncertain, None);
+    }
+
+    #[test]
+    fn nothing_is_read_without_grok_build_data() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(detect_now(tmp.path()).is_empty());
+        assert!(GrokBuildAdapter
+            .readable_root_problem(&sessions_v1::sessions_root(tmp.path()), "")
+            .is_none());
+    }
+
+    #[test]
+    fn reference_ids_come_from_both_lines_without_opening_a_store() {
+        let f = fixture();
+        let tmp = tempfile::tempdir().unwrap();
+        write_v1_fixture(tmp.path(), &f["v1"]);
+        write_v2_fixture(tmp.path(), &f["v2"]);
+        let v1 = f["v1"]["sessionId"].as_str().unwrap().to_string();
+        let v2 = f["v2"]["sessionId"].as_str().unwrap().to_string();
+        let mut both = vec![v1.clone(), v2.clone()];
+        both.sort();
+        assert_eq!(GrokBuildAdapter.reference_ids(tmp.path(), ""), both);
+        assert_eq!(GrokBuildAdapter.reference_ids(tmp.path(), &v1[..6]), [v1]);
+        assert!(crate::session::owners::other_provider_has_session_under(
+            tmp.path(),
+            &v2
+        ));
+    }
+
+    #[test]
+    fn processes_tell_reuse_and_agent_hosts() {
+        let table = processes(&[(10, 1_000, false), (11, 2_000, true)]);
+        assert!(table.alive(10, Some(1_000_000)));
+        // Started 100 s after the record said it had.
+        assert!(!table.alive(10, Some(900_000)));
+        assert!(!table.alive(12, None));
+        assert!(table.is_agent_host(11) && !table.is_agent_host(10));
+        assert!(table.agent_host_may_run());
+        assert!(!processes(&[(10, 1, false)]).agent_host_may_run());
+        assert!(Processes::Unavailable.agent_host_may_run());
+        assert!(is_agent_host_name("grok") && is_agent_host_name("xai-grok-agent-host"));
+        assert!(!is_agent_host_name("groker") && !is_agent_host_name("node"));
+    }
+}
