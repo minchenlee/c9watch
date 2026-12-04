@@ -31,7 +31,7 @@ impl ProviderAdapter for PiAdapter {
 
     fn capabilities(&self) -> Capabilities {
         Capabilities {
-            data_source: DataSource::Files,
+            data_sources: &[DataSource::Files],
             detection: true,
             conversation: true,
             cost: true,

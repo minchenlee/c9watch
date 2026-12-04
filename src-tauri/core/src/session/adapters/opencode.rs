@@ -19,7 +19,7 @@ impl ProviderAdapter for OpencodeAdapter {
 
     fn capabilities(&self) -> Capabilities {
         Capabilities {
-            data_source: DataSource::Server,
+            data_sources: &[DataSource::Server],
             detection: true,
             conversation: true,
             subagents: true,

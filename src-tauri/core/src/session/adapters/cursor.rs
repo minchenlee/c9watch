@@ -29,7 +29,7 @@ impl ProviderAdapter for CursorAdapter {
 
     fn capabilities(&self) -> Capabilities {
         Capabilities {
-            data_source: DataSource::Files,
+            data_sources: &[DataSource::Files],
             detection: true,
             conversation: true,
             history: true,

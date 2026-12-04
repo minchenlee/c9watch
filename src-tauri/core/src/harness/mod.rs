@@ -8,6 +8,10 @@
 //! (`versionProbe` turns that off for one provider), where the records
 //! live, and the record types c9watch knows. `c9watch doctor`, Settings ›
 //! About and the compatibility page all read it.
+//!
+//! `dataRoot` and `recordFiles` are one string or a list ([`OneOrMany`]):
+//! a harness that keeps its records in more than one folder lists them
+//! all, and every `recordFiles` pattern is looked for under every root.
 
 pub mod doctor;
 
@@ -57,6 +61,55 @@ pub enum DataRootBase {
     XdgData,
 }
 
+/// One string, or a list of them (never empty). Written back the way it
+/// was read: one value as a plain string.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OneOrMany(Vec<String>);
+
+impl OneOrMany {
+    /// The one value, or the list in the order given. Panics on an empty
+    /// list (the registry never has one: a parse error).
+    pub fn new(values: Vec<String>) -> Self {
+        assert!(!values.is_empty(), "a OneOrMany is never empty");
+        Self(values)
+    }
+
+    /// The first value (the only one in the single form).
+    pub fn first(&self) -> &str {
+        &self.0[0]
+    }
+
+    /// Every value, in order.
+    pub fn all(&self) -> &[String] {
+        &self.0
+    }
+}
+
+impl Serialize for OneOrMany {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self.0.as_slice() {
+            [one] => one.serialize(serializer),
+            many => many.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for OneOrMany {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Form {
+            One(String),
+            Many(Vec<String>),
+        }
+        match Form::deserialize(deserializer)? {
+            Form::One(one) => Ok(Self(vec![one])),
+            Form::Many(many) if !many.is_empty() => Ok(Self(many)),
+            Form::Many(_) => Err(serde::de::Error::custom("an empty list")),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct HarnessEntry {
@@ -80,12 +133,15 @@ pub struct HarnessEntry {
     pub monitor_hint_reason: Option<String>,
     /// Dotted JSON path of the harness version inside a record, if any.
     pub record_version: Option<String>,
-    pub data_root: String,
+    /// The folder (or, for OpenCode, the database file) the data is in, or
+    /// several folders.
+    pub data_root: OneOrMany,
     #[serde(default)]
     pub data_root_base: DataRootBase,
-    /// `/`-separated pattern of record files under `dataRoot`; `*` matches
-    /// within one path segment. `None`: the data is not record files.
-    pub record_files: Option<String>,
+    /// `/`-separated patterns of record files under each `dataRoot`; `*`
+    /// matches within one path segment. `None`: the data is not record
+    /// files.
+    pub record_files: Option<OneOrMany>,
     pub known_record_types: Vec<String>,
 }
 
@@ -329,15 +385,35 @@ fn kill_group(child: &mut std::process::Child) {
 
 // ── Sources ─────────────────────────────────────────────────────────
 
-/// `dataRoot` of `entry` for this home.
+/// The first `dataRoot` of `entry` for this home (the only one of every
+/// harness so far).
 pub fn data_root(entry: &HarnessEntry, home: &Path, xdg_data_home: Option<&Path>) -> PathBuf {
+    root_under(entry, entry.data_root.first(), home, xdg_data_home)
+}
+
+/// Every `dataRoot` of `entry` for this home, in order.
+pub fn data_roots(entry: &HarnessEntry, home: &Path, xdg_data_home: Option<&Path>) -> Vec<PathBuf> {
+    entry
+        .data_root
+        .all()
+        .iter()
+        .map(|root| root_under(entry, root, home, xdg_data_home))
+        .collect()
+}
+
+fn root_under(
+    entry: &HarnessEntry,
+    root: &str,
+    home: &Path,
+    xdg_data_home: Option<&Path>,
+) -> PathBuf {
     match entry.data_root_base {
-        DataRootBase::Home => home.join(&entry.data_root),
+        DataRootBase::Home => home.join(root),
         DataRootBase::XdgData => xdg_data_home
             .filter(|p| p.is_absolute())
             .map(Path::to_path_buf)
             .unwrap_or_else(|| home.join(".local").join("share"))
-            .join(&entry.data_root),
+            .join(root),
     }
 }
 
@@ -351,16 +427,20 @@ pub fn record_roots(
     if entry.record_files.is_none() {
         return Vec::new();
     }
-    vec![data_root(entry, home, xdg_data_home)]
+    data_roots(entry, home, xdg_data_home)
 }
 
-/// `dataRoot` as shown to the user: `~/…` under the home directory.
+/// `dataRoot` as shown to the user: `~/…` under the home directory; several
+/// roots joined by ", ".
 pub fn display_root(entry: &HarnessEntry, home: &Path, xdg_data_home: Option<&Path>) -> String {
-    let root = data_root(entry, home, xdg_data_home);
-    match root.strip_prefix(home) {
-        Ok(rest) => format!("~/{}", rest.display()),
-        Err(_) => root.display().to_string(),
-    }
+    data_roots(entry, home, xdg_data_home)
+        .iter()
+        .map(|root| match root.strip_prefix(home) {
+            Ok(rest) => format!("~/{}", rest.display()),
+            Err(_) => root.display().to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -374,13 +454,33 @@ pub enum RootState {
 /// Whether the data of `entry` can be read: a folder that lists, or for
 /// OpenCode a file that opens. A missing root is `Missing`, not an error.
 /// The reason, when unreadable, is a short sentence without OS error text.
+/// With several roots: the first unreadable one, else readable when one
+/// is, else missing.
 pub fn check_data_root(
     entry: &HarnessEntry,
     home: &Path,
     xdg_data_home: Option<&Path>,
 ) -> (RootState, Option<String>) {
-    let root = data_root(entry, home, xdg_data_home);
-    let shown = display_root(entry, home, xdg_data_home);
+    let mut state = (RootState::Missing, None);
+    for root in data_roots(entry, home, xdg_data_home) {
+        let shown = match root.strip_prefix(home) {
+            Ok(rest) => format!("~/{}", rest.display()),
+            Err(_) => root.display().to_string(),
+        };
+        match check_one_root(entry, root, shown) {
+            unreadable @ (RootState::Unreadable, _) => return unreadable,
+            readable @ (RootState::Readable, _) => state = readable,
+            (RootState::Missing, _) => {}
+        }
+    }
+    state
+}
+
+fn check_one_root(
+    entry: &HarnessEntry,
+    root: PathBuf,
+    shown: String,
+) -> (RootState, Option<String>) {
     let meta = match std::fs::metadata(&root) {
         Ok(meta) => meta,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (RootState::Missing, None),
@@ -490,12 +590,23 @@ pub fn unreadable_sources(
 /// Record files of `entry` under `root`, newest first (by modification
 /// time, then path), at most `limit`.
 pub fn record_files(entry: &HarnessEntry, root: &Path, limit: usize) -> Vec<PathBuf> {
-    let Some(pattern) = entry.record_files.as_deref() else {
+    record_files_under(entry, std::slice::from_ref(&root.to_path_buf()), limit)
+}
+
+/// [`record_files`] under every one of `roots`, as one list.
+pub fn record_files_under(entry: &HarnessEntry, roots: &[PathBuf], limit: usize) -> Vec<PathBuf> {
+    let Some(patterns) = entry.record_files.as_ref() else {
         return Vec::new();
     };
-    let segments: Vec<&str> = pattern.split('/').collect();
     let mut found = Vec::new();
-    walk(root, &segments, &mut found);
+    for root in roots {
+        for pattern in patterns.all() {
+            let segments: Vec<&str> = pattern.split('/').collect();
+            walk(root, &segments, &mut found);
+        }
+    }
+    found.sort();
+    found.dedup();
     let mut stamped: Vec<(std::time::SystemTime, PathBuf)> = found
         .into_iter()
         .filter_map(|p| {
@@ -577,10 +688,21 @@ pub fn compatibility_table() -> String {
             // No record files: c9watch reads the harness's server only
             // (OpenCode). Its data root is checked, never read for status.
             (None, _) => format!("The {} server you connect", e.label),
-            (Some(_), DataRootBase::Home) => format!("`~/{}`", e.data_root),
+            (Some(_), DataRootBase::Home) => e
+                .data_root
+                .all()
+                .iter()
+                .map(|root| format!("`~/{root}`"))
+                .collect::<Vec<_>>()
+                .join(", "),
             (Some(_), DataRootBase::XdgData) => format!(
-                "`~/.local/share/{}` (or under `$XDG_DATA_HOME`)",
+                "{} (or under `$XDG_DATA_HOME`)",
                 e.data_root
+                    .all()
+                    .iter()
+                    .map(|root| format!("`~/.local/share/{root}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ),
         };
         out.push_str(&format!(
@@ -896,5 +1018,70 @@ mod tests {
             None
         );
         assert_eq!(find_on_path("../fakeharness", Some(&path)), None);
+    }
+
+    /// The registry keeps the single form: every `dataRoot` and
+    /// `recordFiles` is one string, and writes back as one.
+    #[test]
+    fn the_registry_keeps_one_data_root_per_harness() {
+        let raw: serde_json::Value = serde_json::from_str(REGISTRY_JSON).unwrap();
+        for (e, raw) in registry()
+            .providers
+            .iter()
+            .zip(raw["providers"].as_array().unwrap())
+        {
+            assert!(raw["dataRoot"].is_string(), "{:?}", e.provider);
+            assert_eq!(serde_json::to_value(&e.data_root).unwrap(), raw["dataRoot"]);
+            assert_eq!(
+                serde_json::to_value(&e.record_files).unwrap(),
+                raw["recordFiles"]
+            );
+            assert_eq!(e.data_root.all().len(), 1);
+        }
+    }
+
+    /// A synthetic entry with two roots and two patterns: both forms read,
+    /// the list writes back as a list, an empty list is an error.
+    #[test]
+    fn data_roots_and_record_files_may_be_lists() {
+        let mut raw: serde_json::Value = serde_json::to_value(entry(SessionProvider::Pi)).unwrap();
+        raw["dataRoot"] = serde_json::json!([".fake/a", ".fake/b"]);
+        raw["recordFiles"] = serde_json::json!(["*.jsonl", "s/*.jsonl"]);
+        let e: HarnessEntry = serde_json::from_value(raw.clone()).unwrap();
+        assert_eq!(e.data_root.all(), [".fake/a", ".fake/b"]);
+        assert_eq!(e.data_root.first(), ".fake/a");
+        assert_eq!(
+            serde_json::to_value(&e).unwrap()["dataRoot"],
+            raw["dataRoot"]
+        );
+        raw["dataRoot"] = serde_json::json!([]);
+        assert!(serde_json::from_value::<HarnessEntry>(raw).is_err());
+
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        assert_eq!(check_data_root(&e, home, None), (RootState::Missing, None));
+        assert_eq!(display_root(&e, home, None), "~/.fake/a, ~/.fake/b");
+        assert_eq!(
+            data_roots(&e, home, None),
+            [home.join(".fake/a"), home.join(".fake/b")]
+        );
+        std::fs::create_dir_all(home.join(".fake/b/s")).unwrap();
+        std::fs::write(home.join(".fake/b/s/one.jsonl"), "{}\n").unwrap();
+        std::fs::write(home.join(".fake/b/two.jsonl"), "{}\n").unwrap();
+        assert_eq!(check_data_root(&e, home, None), (RootState::Readable, None));
+        let mut files = record_files_under(&e, &data_roots(&e, home, None), 10);
+        files.sort();
+        assert_eq!(
+            files,
+            [
+                home.join(".fake/b/s/one.jsonl"),
+                home.join(".fake/b/two.jsonl")
+            ]
+        );
+        assert_eq!(record_roots(&e, home, None).len(), 2);
+        // A root that is a file, not a folder, is unreadable, whichever.
+        std::fs::create_dir_all(home.join(".fake")).unwrap();
+        std::fs::write(home.join(".fake/a"), "").unwrap();
+        assert_eq!(check_data_root(&e, home, None).0, RootState::Unreadable);
     }
 }

@@ -4,8 +4,9 @@
 //! is asked for its health, as `list` does), and nothing is written.
 
 use super::{
-    check_data_root, data_root, display_root, find_on_path, probe_version, record_files, registry,
-    version_is_verified, HarnessEntry, RootState, Support, VerifiedLine,
+    check_data_root, data_root, data_roots, display_root, find_on_path, probe_version,
+    record_files_under, registry, version_is_verified, HarnessEntry, RootState, Support,
+    VerifiedLine,
 };
 use crate::session::record_health::{self, RecordHealth};
 use crate::session::SessionProvider;
@@ -208,7 +209,8 @@ fn provider_health(entry: &HarnessEntry, env: &DoctorEnv) -> ProviderHealth {
     let mut uncertain_sessions = 0u64;
     let mut record_version = None;
     if root_state == RootState::Readable {
-        for file in record_files(entry, &root, RECORD_FILES_PER_PROVIDER) {
+        let roots = data_roots(entry, &env.home, xdg);
+        for file in record_files_under(entry, &roots, RECORD_FILES_PER_PROVIDER) {
             let Some((file_health, version)) = scan_record_file(entry, &file) else {
                 continue;
             };

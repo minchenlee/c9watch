@@ -33,7 +33,7 @@ impl ProviderAdapter for FakeAdapter {
 
     fn capabilities(&self) -> Capabilities {
         Capabilities {
-            data_source: DataSource::Files,
+            data_sources: &[DataSource::Files],
             detection: true,
             conversation: true,
             ..Capabilities::NONE

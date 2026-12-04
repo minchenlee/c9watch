@@ -69,7 +69,10 @@ pub enum DataSource {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Capabilities {
-    pub data_source: DataSource,
+    /// Where the sessions come from: one kind per source, in the order the
+    /// harness entry lists its data roots (a harness may read files and a
+    /// database, or files in two places).
+    pub data_sources: &'static [DataSource],
     /// c9watch finds live sessions itself (a detector).
     pub detection: bool,
     /// The conversation can be read (`view`, the expanded card).
@@ -114,7 +117,7 @@ pub struct Capabilities {
 impl Capabilities {
     /// Nothing supported: the start for a provider's own declaration.
     pub const NONE: Self = Self {
-        data_source: DataSource::Reports,
+        data_sources: &[DataSource::Reports],
         detection: false,
         conversation: false,
         activity: false,
@@ -577,14 +580,14 @@ mod tests {
         for a in registry().adapters() {
             let caps = a.capabilities();
             assert_eq!(
-                caps.data_source == DataSource::Files,
+                caps.data_sources.contains(&DataSource::Files),
                 a.harness().record_files.is_some(),
                 "{:?}",
                 a.provider()
             );
             assert_eq!(
                 caps.detection,
-                caps.data_source != DataSource::Reports,
+                caps.data_sources != [DataSource::Reports],
                 "{:?}: a provider c9watch reads is detected",
                 a.provider()
             );
