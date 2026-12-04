@@ -87,6 +87,9 @@ c9watch-core = { path = "core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 chrono = "0.4"
+# The same version as the core crate's (one copy in the lockfile): the app
+# reads SQLite error codes of the local index.
+rusqlite = "0.32"
 
 # ── GUI-only dependencies ────────────────────────────────────────────
 tauri = { version = "2", features = ["tray-icon"], optional = true }

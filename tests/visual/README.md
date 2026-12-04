@@ -70,6 +70,11 @@ To add the baseline:
 2. Download that artifact and look at each image.
 3. Commit the approved PNGs to `classic/__screenshots__/` in a PR.
 
+The same holds for `tabs.spec.ts` › `history tab` › `transcript removed`
+(`history-gone.png`, a History row kept only by the local index) and
+`transcript removed overlay` (`history-gone-overlay.png`, the summary shown
+for it). Both use the harness option `historyGone`.
+
 ## Make the job blocking
 
 - With baselines in the repo, any changed pixel fails the job.

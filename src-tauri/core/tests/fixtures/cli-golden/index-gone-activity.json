@@ -1,0 +1,29 @@
+{
+  "exit": 0,
+  "stderr": [],
+  "stdout": [
+    {
+      "events": [],
+      "projectPath": "/work/app",
+      "provider": "claudeCode",
+      "schema": 1,
+      "sessionId": "aaaaaaaa-0000-4000-8000-000000000001",
+      "sessionKey": "claudeCode:aaaaaaaa-0000-4000-8000-000000000001",
+      "sourceGone": true,
+      "summary": {
+        "activeMs": 120000,
+        "commands": 4,
+        "endedAt": "2025-11-02T10:00:00Z",
+        "fileEdits": 3,
+        "filesChanged": [
+          "/work/app/src/main.rs"
+        ],
+        "startedAt": "2025-11-02T09:50:00Z",
+        "subagents": 0,
+        "turns": 2,
+        "waitMs": 0,
+        "waits": 0
+      }
+    }
+  ]
+}

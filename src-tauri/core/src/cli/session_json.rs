@@ -142,6 +142,11 @@ pub(super) fn enrich_history_entry(entry: session::HistoryEntry) -> serde_json::
             .unwrap()
             .insert("aiTitle".to_string(), serde_json::json!(title));
     }
+    if entry.source_gone {
+        json.as_object_mut()
+            .unwrap()
+            .insert("sourceGone".to_string(), serde_json::json!(true));
+    }
 
     json
 }

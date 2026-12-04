@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import IntegrationSettings from './IntegrationSettings.svelte';
+	import HistoryIndexSettings from './HistoryIndexSettings.svelte';
 	import NotificationSettings from './NotificationSettings.svelte';
 	import RemoteAccessSettings from './RemoteAccessSettings.svelte';
 	import UsageSettings from './UsageSettings.svelte';
@@ -104,7 +105,7 @@
         {#if nativeNotifications}<div hidden={activeSection !== 'notifications'}><NotificationSettings /></div>{/if}
         <div hidden={activeSection !== 'usage'}><UsageSettings /></div>
         <div hidden={activeSection !== 'monitor'}><MonitorCardSettings /></div>
-        {#if isTauri()}<div hidden={activeSection !== 'integration'}><IntegrationSettings /></div>{/if}
+        {#if isTauri()}<div hidden={activeSection !== 'integration'}><IntegrationSettings /><HistoryIndexSettings /></div>{/if}
         {#if isTauri()}<div hidden={activeSection !== 'remote'}><RemoteAccessSettings /></div>{/if}
         <div class="about-panel" hidden={activeSection !== 'about'}>
 		<div class="group" >
