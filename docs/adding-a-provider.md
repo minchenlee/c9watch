@@ -134,7 +134,8 @@ are for `<p>`, the provider's key (for example `copilot`).
    the label list in `provider_labels_are_product_names`. In the core
    crate, `as_key` and `label` are the only exhaustive matches.
 2. `src-tauri/core/src/harness/registry.json`: the harness entry (label,
-   `shortLabel`, optional `helpLabel`, binaries, version probe,
+   `shortLabel`, optional `helpLabel`, `treeLinks` (what `tree` links,
+   "no links" without subagents), binaries, version probe,
    `dataRoot`, `recordFiles`, `knownRecordTypes`, `verifiedVersion`,
    `corpusDir`, `monitorHint`). The frontend's provider lists, the badge
    texts, the `c9watch --help` line and the `--provider` flag help are
@@ -183,9 +184,10 @@ the two corpus files).
     agent and key lists and the CLI coverage table, rendered from
     `registry.json` and the adapters' capabilities; and a line about the
     agent in the agents table and the TL;DR.
-12. `docs/cli.md`: the agent and key lists and the "Provider coverage"
-    table (rendered).
-13. `skills/c9watch-cli/SKILL.md`: the same lists and table (rendered).
+12. `docs/cli.md`: the agent and key lists, the "Provider coverage"
+    table and the providers that can show `NeedsAttention` (rendered).
+13. `skills/c9watch-cli/SKILL.md`: the same lists, table and
+    `NeedsAttention` sentence (rendered).
 14. `docs/alerts.md`: the rule × provider table (rendered from
     `AlertRule::supports`) and the provider's line under "Per provider".
 15. `website/src/content/docs/how-it-works.md`: the agent list
@@ -210,6 +212,9 @@ app (`ProviderBadge.svelte`) as in the macOS widget (`Theme.swift`).
 
 ### Only in some cases
 
+- `docs/cli-contract.md`: its rendered list of `list` goldens replayed
+  from real records changes when the provider gets a `corpusDir` and its
+  corpus golden, not when it starts with a synthetic one.
 - `src-tauri/core/src/session/owners.rs`: a provider whose source keeps
   incremental parsing state shared between the app's poll and the
   commands (as Codex, Cursor and Pi do) adds a slot there. An adapter

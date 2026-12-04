@@ -55,7 +55,8 @@ The `c9watch` CLI reads the same agents: <!-- harness:agents -->Claude Code, Cod
 <!-- harness:coverage:start -->
 | Command | Claude Code | Codex | Cursor Agent | Pi | OpenCode | GitHub Copilot CLI (preview) |
 |---|---|---|---|---|---|---|
-| `list`, `status`, `watch`, `wait`, `tree`, `wait --children` | yes | yes | yes | yes | yes | yes |
+| `list`, `status`, `watch`, `wait` | yes | yes | yes | yes | yes | yes |
+| `tree`, `wait --children` | yes (subagents, teammates) | yes (threads) | yes (subagent chats) | yes (no links) | yes (child sessions) | yes (no links) |
 | `view` | yes | yes | yes | yes | yes | yes |
 | `history`, `search` | yes | yes | yes | yes | no | no |
 | `cost` | yes | yes | no | yes | no | no |

@@ -139,9 +139,11 @@ case-insensitive.
   `reportedSource`. Additive in v1 (a new value of the open provider set, a
   new field); not shown with `--provider`. `view` and `activity` on one
   exit 1 ("a reported session has no conversation").
-- Not every provider has to have a `list` golden (the `list-<provider>.json`
-  files say which do). OpenCode's (`list-opencode.json`, added in M8) comes
-  from its corpus database rows, read by the database reader.
+- The `list` goldens replayed from real records today: <!-- harness:list-goldens -->`list-claude-code.json`, `list-codex.json`, `list-cursor.json`, `list-pi.json` and `list-opencode.json`<!-- /harness:list-goldens -->
+  (a test keeps this list to the files). OpenCode's (`list-opencode.json`,
+  added in M8) comes from its corpus database rows, read by the database
+  reader. A new provider need not have one; one with no real record yet
+  may have a golden from a synthetic fixture (below).
 
 ## How outputs change
 

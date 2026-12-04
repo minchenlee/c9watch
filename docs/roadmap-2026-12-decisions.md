@@ -1474,6 +1474,19 @@ import), for JSON only.
   the generated detection row; what `tree` links for each provider stays
   in the `tree` section. The self-schema check requires `list-opencode`
   among the corpus goldens.
+- **Review fixes (prep).** The coverage tables have M8's `tree`,
+  `wait --children` row back, rendered: "yes (<treeLinks>)" from a
+  registry field `treeLinks` (docs only; "no links" exactly when the
+  adapter has no `subagents`, tested). The providers that can or never
+  show `NeedsAttention` are rendered from `waiting_signal` in `docs/cli.md`
+  and the CLI skill (which no longer points at a file an installed skill
+  does not have). `docs/cli-contract.md` names the `list` goldens replayed
+  from real records today (rendered: registry entries with a `corpusDir`
+  whose golden exists, so a synthetic one does not change it) and says a
+  new provider need not have one. The self-schema check asserts at least
+  one session per golden. `session_ref`'s scope test pins the first five
+  providers' wording, like the other pinned tests. The schemas' `provider`
+  description already points at `c9watch list --help`; unchanged.
 
 ### The provider: GitHub Copilot CLI (preview, not verified)
 
