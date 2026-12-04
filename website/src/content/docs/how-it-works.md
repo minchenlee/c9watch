@@ -9,7 +9,7 @@ head:
 ---
 
 :::note[TL;DR]
-c9watch reads these coding agents: <!-- harness:agents -->Claude Code, Codex, Cursor Agent, Pi and OpenCode (preview)<!-- /harness:agents -->. OpenCode is read from one server that you connect; the others are found from the files and processes they leave on your machine, with no setup. A Rust core turns what it reads into one session list for the desktop app and the CLI.
+c9watch reads these coding agents: <!-- harness:agents -->Claude Code, Codex, Cursor Agent, Pi, OpenCode (preview) and GitHub Copilot CLI (preview)<!-- /harness:agents -->. OpenCode is read from one server that you connect; the others are found from the files and processes they leave on your machine, with no setup. A Rust core turns what it reads into one session list for the desktop app and the CLI.
 :::
 
 c9watch is a native macOS desktop app built with Tauri (Rust + Svelte), plus a `c9watch` CLI for macOS and Linux. It finds sessions by reading local files and OS processes. It has no telemetry and needs no API key. Finding and reading sessions makes one kind of network call: to the OpenCode server you connect, if you connect one. Two other parts of the desktop app use the network: the subscription usage meters (for Cursor, a request to Cursor's API) and the update check.
@@ -67,6 +67,7 @@ Each agent keeps its sessions in a different place, so c9watch has one reader fo
 | Cursor Agent | `cursor` | Transcripts in `~/.cursor/projects/*/agent-transcripts/`; `state.vscdb` (read-only) for the title, folder and model | For the Agent CLI, a process holds its chat store open, or the transcript was written in the last 10 seconds; otherwise how recently the transcript was written. |
 | Pi | `pi` | Transcripts in `~/.pi/agent/sessions/` | How recently the transcript was written, limited by the number of `pi` processes running in the same folder. |
 | OpenCode (preview) | `opencode` | The HTTP API of one OpenCode server you connect (Settings → Integration, or `C9WATCH_OPENCODE_URL`) | The server lists it as busy or retrying, or as idle and updated in the last 30 minutes. c9watch does not look for OpenCode processes or files. |
+| GitHub Copilot CLI (preview) | `copilot` | `events.jsonl` in each folder of `~/.copilot/session-state/` | How recently the log was written: 30 minutes when idle, 4 hours when working or waiting for you, and not after the session ended (`session.shutdown`). c9watch does not look for Copilot processes, so a killed Copilot CLI stays listed until then. |
 
 What each agent supports (history, cost, needs-you alerts, stop) is on the [Compatibility](/compatibility/) page.
 
@@ -90,6 +91,7 @@ How the status is decided depends on the agent:
 - **Cursor Agent** — from the records in the transcript: a message record means working, a `turn_ended` record means idle. `state.vscdb` can also mark a chat as generating, which counts as working. The transcript's modification time only decides when the card expires. No needs-attention state: no approval signal is known in the transcript.
 - **Pi** — working while a tool call is pending, while the last message is the user's, or while the last message is less than 2 minutes old; otherwise idle. No needs-attention state: Pi has no approval step.
 - **OpenCode** — from the server's status: `busy` is Working, `idle` is idle, `retry`, an unknown status or an offline server is Connecting. No needs-attention state.
+- **GitHub Copilot CLI** (preview) — from the events in `events.jsonl`, read as GitHub's published event schema describes them (not yet checked against a real record): a prompt, a turn or a running tool is Working; an open permission request or an `ask_user` question is Needs Attention; the end of a turn that asks for no tool, an interrupt or an error is idle. An event c9watch cannot read makes the status unknown.
 
 The [accuracy matrix](https://github.com/minchenlee/c9watch/blob/main/docs/accuracy-matrix.md) lists what a test proves for each agent in each situation (OpenCode is not in the matrix yet).
 

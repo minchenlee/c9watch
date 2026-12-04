@@ -1065,7 +1065,8 @@ import), for JSON only.
 
 ### The provider: GitHub Copilot CLI (preview, not verified)
 
-Branch `feature/copilot-provider`, on the preparation branch. 12 files.
+Branch `feature/copilot-provider`, on the preparation branch. 16 files
+(the 12-file target is not met; see "The file count" below).
 
 **What the sources say (read 2026-12-04).**
 
@@ -1148,15 +1149,6 @@ planned. Hooks were not used (c9watch does not install them).
   Codex and Pi have) can follow once real records show the sizes.
 - **Badge colour: none of its own** (muted, as the preparation made the
   default), so no Svelte or Swift file changes.
-- **Not edited, to stay at 12 files** (all prose or optional): the
-  `alerts.md` provider table, `docs/cli.md`, the CLI skill, how-it-works,
-  the schemas' "Known values", `docs/cli-contract.md` ("4 of 5
-  providers" in the `list` golden notes: the Copilot golden is
-  synthetic, not a corpus replay), the `self`-schema check of the
-  per-provider `list` goldens in `cli/contract.rs` (the golden is still
-  checked against the `list` schema, published and closed), and
-  `owners.rs` (`has_non_claude_session`: Copilot ids are UUIDs, and the
-  adapter keeps its cache in its own file).
 - **Capture guide** for a real record: `src-tauri/core/tests/corpus/README.md`,
   "Capturing a Copilot CLI record".
 
@@ -1164,9 +1156,26 @@ planned. Hooks were not used (c9watch does not install them).
 (adding a registry entry adds a row). `list-copilot.json`: new. No other
 golden and no schema file changed; the provider key is an open set
 (`docs/cli-contract.md`, "Adding is not breaking"), so no schema number
-changes. `compatibility.md`: the registry table (tested) and the prose
-around it (six agents, the CLI table). `accuracy-matrix.md`: the row and
-a note on its origin.
+changes. `compatibility.md`: the registry table, the agent and key
+lists and the CLI coverage table (rendered), and the Copilot rows of the
+TL;DR and the agents table. `docs/cli.md` and the CLI skill: their
+rendered agent and key lists and coverage tables gain Copilot.
+`docs/alerts.md`: the rendered rule table gains a Copilot column
+(`stalled`, `waiting` and `error` yes, `cost` not applicable), and a
+Copilot line and note 8 under it. How-it-works: the rendered agent list,
+a row in "Providers" and Copilot's status rule. `accuracy-matrix.md`: the
+row and a note on its origin. `c9watch --help` and the `--provider` help
+gain Copilot (rendered); the `history`, `search` and `cost` lines do not
+(no capability).
+
+**The file count.** 16 files: the 12 of the first pass and `docs/cli.md`,
+`skills/c9watch-cli/SKILL.md`, `docs/alerts.md` and how-it-works, which
+the first pass left stale. The preparation now renders their provider
+lists, so they change as outputs of the registry entry and cannot go
+stale, but they still change. `owners.rs` is not among them: Copilot
+keeps no shared state (its cache is a static in `copilot.rs`), and the
+rename guard now asks it through `reference_ids`
+(`the_rename_guard_sees_copilot_sessions`).
 
 **New on-screen strings (awaiting the owner's approval).** Label and
 filter name "Copilot"; badge "COPILOT" (muted); short badge "CPL";
@@ -1189,7 +1198,6 @@ yet): Copilot."; the compatibility page's Copilot rows and sentences.
 - Liveness: once a real capture shows the in-use lock's name and whether
   it goes away when the process dies, use it to close the killed and pid
   reuse gaps.
-- Update the prose lists named above (optional for the build).
 - The acceptance item "有版本標記的語料進 M3 的資料夾" is not met: it needs
   a real record captured on a Mac (guide in the corpus README).
 

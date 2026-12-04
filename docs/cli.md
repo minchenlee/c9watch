@@ -1,6 +1,6 @@
 # c9watch CLI
 
-A JSON-based CLI for monitoring and querying coding-agent sessions: <!-- harness:agents -->Claude Code, Codex, Cursor Agent, Pi and OpenCode (preview)<!-- /harness:agents -->. Designed for agent-to-agent workflows — all output is structured JSON on stdout, with no stderr noise.
+A JSON-based CLI for monitoring and querying coding-agent sessions: <!-- harness:agents -->Claude Code, Codex, Cursor Agent, Pi, OpenCode (preview) and GitHub Copilot CLI (preview)<!-- /harness:agents -->. Designed for agent-to-agent workflows — all output is structured JSON on stdout, with no stderr noise.
 
 Not every command covers every provider. See [Provider coverage](#provider-coverage).
 
@@ -100,7 +100,7 @@ The output is one object: `schema` (`1`), `sessions` (the sessions below) and
 
 Null/empty optional fields are omitted to save tokens.
 
-Every session also has `provider` (<!-- harness:keys -->`claudeCode`, `codex`, `cursor`, `pi`, `opencode`<!-- /harness:keys -->) and `sessionKey` (`provider:id`).
+Every session also has `provider` (<!-- harness:keys -->`claudeCode`, `codex`, `cursor`, `pi`, `opencode`, `copilot`<!-- /harness:keys -->) and `sessionKey` (`provider:id`).
 
 #### Status values
 
@@ -924,7 +924,7 @@ status for it.
 
 `list`, `status`, `self`, `watch`, `wait` and `tree` take `--provider <name>` to read
 only some providers. Names are the `provider` keys of the JSON output:
-<!-- harness:keys -->`claudeCode`, `codex`, `cursor`, `pi`, `opencode`<!-- /harness:keys -->. Repeat the flag or separate
+<!-- harness:keys -->`claudeCode`, `codex`, `cursor`, `pi`, `opencode`, `copilot`<!-- /harness:keys -->. Repeat the flag or separate
 names with commas.
 
 ```bash
@@ -972,14 +972,14 @@ If the prefix is ambiguous (matches multiple sessions), an error is returned. Pr
 ## Provider coverage
 
 <!-- harness:coverage:start -->
-| Command | Claude Code | Codex | Cursor Agent | Pi | OpenCode (preview) |
-|---|---|---|---|---|---|
-| `list`, `status`, `watch`, `wait`, `tree`, `wait --children` | yes | yes | yes | yes | yes |
-| `view` | yes | yes | yes | yes | yes |
-| `history`, `search` | yes | yes | yes | yes | no |
-| `cost` | yes | yes | no | yes | no |
-| `activity` | yes | yes | no | no | no |
-| `tasks`, `stop`, `self` | yes | no | no | no | no |
+| Command | Claude Code | Codex | Cursor Agent | Pi | OpenCode (preview) | GitHub Copilot CLI (preview) |
+|---|---|---|---|---|---|---|
+| `list`, `status`, `watch`, `wait`, `tree`, `wait --children` | yes | yes | yes | yes | yes | yes |
+| `view` | yes | yes | yes | yes | yes | yes |
+| `history`, `search` | yes | yes | yes | yes | no | no |
+| `cost` | yes | yes | no | yes | no | no |
+| `activity` | yes | yes | no | no | no | no |
+| `tasks`, `stop`, `self` | yes | no | no | no | no | no |
 <!-- harness:coverage:end -->
 
 The table is generated from each provider's adapter (a test compares it). OpenCode's

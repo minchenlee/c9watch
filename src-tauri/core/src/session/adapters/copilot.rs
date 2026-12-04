@@ -986,6 +986,23 @@ mod tests {
         assert_eq!(detect_under(&tmp.path().join("none")).unwrap().len(), 0);
     }
 
+    /// A bare id that is a Copilot session's makes a bare rename ask for a
+    /// provider (`ProviderSourceOwners::has_non_claude_session`).
+    #[test]
+    fn the_rename_guard_sees_copilot_sessions() {
+        use crate::session::owners::other_provider_has_session_under;
+        let tmp = tempfile::tempdir().unwrap();
+        let start = event(
+            "session.start",
+            json!({"sessionId": "s", "version": 1, "producer": "p", "copilotVersion": "1.0.121", "startTime": "2026-01-01T00:00:00Z"}),
+        );
+        let id = "0b7e4c2a-0000-4000-8000-0000000000aa";
+        write_log(tmp.path(), id, &[start], Duration::ZERO);
+        assert!(other_provider_has_session_under(tmp.path(), id));
+        assert!(!other_provider_has_session_under(tmp.path(), &id[..8]));
+        assert!(!other_provider_has_session_under(tmp.path(), "missing"));
+    }
+
     #[cfg(unix)]
     #[test]
     fn an_unlistable_session_folder_is_an_error() {

@@ -35,12 +35,12 @@ cost data, `error` an error marker). The table is generated from them, and a
 test compares it with this page:
 
 <!-- harness:alerts:start -->
-| Rule | Claude Code | Codex | Cursor | Pi | OpenCode |
-|---|---|---|---|---|---|
-| `stalled` | yes | yes | yes | yes | not applicable |
-| `waiting` | yes | yes | yes | yes | not applicable |
-| `cost` | yes | yes | not applicable | yes | not applicable |
-| `error` | yes | not applicable | not applicable | yes | not applicable |
+| Rule | Claude Code | Codex | Cursor | Pi | OpenCode | Copilot |
+|---|---|---|---|---|---|---|
+| `stalled` | yes | yes | yes | yes | not applicable | yes |
+| `waiting` | yes | yes | yes | yes | not applicable | yes |
+| `cost` | yes | yes | not applicable | yes | not applicable | not applicable |
+| `error` | yes | not applicable | not applicable | yes | not applicable | yes |
 <!-- harness:alerts:end -->
 
 Per provider (the numbers point to the notes below):
@@ -53,6 +53,9 @@ Per provider (the numbers point to the notes below):
   `error` (5).
 - Pi: `stalled` reads the time of the last message; `error` (6).
 - OpenCode: no `stalled` or `waiting` (1), no `cost` (2), no `error` (7).
+- Copilot: `stalled` reads the time of the last event in `events.jsonl`;
+  no cost data; `error` (8). A preview read from the published event
+  schema, not yet from a real record.
 
 1. OpenCode is a preview read over HTTP. What its time field means has not
    been checked against its records. Waits for the database reader (M8).
@@ -82,6 +85,10 @@ Per provider (the numbers point to the notes below):
 7. The OpenCode 2 database records a failed turn (an `idle` row with
    `outcome: "failed"`, after an assistant row with `finish: "error"`, in
    the corpus sample), but c9watch does not read that database until M8.
+8. GitHub Copilot CLI's session event schema (`@github/copilot` 1.0.121)
+   has a persisted `session.error` event; c9watch marks the turn as ended
+   with an error when it reads one, until the next user message. No real
+   record has one yet; the tests use events made from that schema.
 
 ## When an alert is sent
 

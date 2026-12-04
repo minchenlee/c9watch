@@ -14,21 +14,21 @@ description: >
 
 # c9watch CLI
 
-c9watch is a CLI tool that lets you monitor the coding-agent sessions running on the machine: <!-- harness:agents -->Claude Code, Codex, Cursor Agent, Pi and OpenCode (preview)<!-- /harness:agents -->. Every command outputs JSON. Use it to see what other sessions are doing, search past work, track costs, and coordinate with sibling agents.
+c9watch is a CLI tool that lets you monitor the coding-agent sessions running on the machine: <!-- harness:agents -->Claude Code, Codex, Cursor Agent, Pi, OpenCode (preview) and GitHub Copilot CLI (preview)<!-- /harness:agents -->. Every command outputs JSON. Use it to see what other sessions are doing, search past work, track costs, and coordinate with sibling agents.
 
-Every session carries a `provider` (<!-- harness:keys -->`claudeCode`, `codex`, `cursor`, `pi`, `opencode`<!-- /harness:keys -->) and a provider-scoped `sessionKey` (`provider:id`, e.g. `pi:01a06659-...`). Use the `sessionKey` with `view` whenever an ID could collide across providers.
+Every session carries a `provider` (<!-- harness:keys -->`claudeCode`, `codex`, `cursor`, `pi`, `opencode`, `copilot`<!-- /harness:keys -->) and a provider-scoped `sessionKey` (`provider:id`, e.g. `pi:01a06659-...`). Use the `sessionKey` with `view` whenever an ID could collide across providers.
 
 ## Provider support
 
 <!-- harness:coverage:start -->
-| Command | Claude Code | Codex | Cursor Agent | Pi | OpenCode (preview) |
-|---|---|---|---|---|---|
-| `list`, `status`, `watch`, `wait`, `tree`, `wait --children` | yes | yes | yes | yes | yes |
-| `view` | yes | yes | yes | yes | yes |
-| `history`, `search` | yes | yes | yes | yes | no |
-| `cost` | yes | yes | no | yes | no |
-| `activity` | yes | yes | no | no | no |
-| `tasks`, `stop`, `self` | yes | no | no | no | no |
+| Command | Claude Code | Codex | Cursor Agent | Pi | OpenCode (preview) | GitHub Copilot CLI (preview) |
+|---|---|---|---|---|---|---|
+| `list`, `status`, `watch`, `wait`, `tree`, `wait --children` | yes | yes | yes | yes | yes | yes |
+| `view` | yes | yes | yes | yes | yes | yes |
+| `history`, `search` | yes | yes | yes | yes | no | no |
+| `cost` | yes | yes | no | yes | no | no |
+| `activity` | yes | yes | no | no | no | no |
+| `tasks`, `stop`, `self` | yes | no | no | no | no | no |
 <!-- harness:coverage:end -->
 
 OpenCode's "yes" holds only when it is configured (below).
