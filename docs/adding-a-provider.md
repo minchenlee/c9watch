@@ -98,7 +98,7 @@ it off.
     wait's start. The `waiting` alert rule needs `record_times` or
     `wait_start`; `stalled` still needs `record_times`.
   - `enrich_pass` and `EnrichContext::reports`: the reports read once per
-    pass, and per-provider state built from every session of the pass.
+    enrichment, and per-provider state built from every session of the pass.
     Codex uses both to show a thread's own reported wait, which an
     ancestor thread's prompt ends; Cursor uses the reports only.
 - **OpenCode from its database (M8)**: `data_sources: &[Database]`,

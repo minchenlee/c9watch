@@ -1728,7 +1728,7 @@ tested):
    `provider_support_matches_the_documented_table`).
 3. **A card that depends on other sessions of the pass, and the
    reports.** The Codex overlay needs the reports and the tree of listed
-   Codex threads. Added `EnrichContext::reports()` (read once per pass;
+   Codex threads. Added `EnrichContext::reports()` (read once per enrichment;
    none in unit tests) and `ProviderAdapter::enrich_pass`, which builds a
    provider's state for the pass from every detected session, read back
    with `EnrichContext::pass_state`. Codex builds its thread tree there,
@@ -1746,9 +1746,23 @@ was added.
 
 One change in the app that comes with the contract: the poll now gets
 reported rows from detection, so when only the primary provider's
-detection fails and reported rows exist, the poll lists them and the
-other providers' cards instead of keeping its last cards. This is how
-the contract already treats providers without diagnostics (OpenCode).
+detection fails and reported rows exist, the poll no longer freezes
+the whole list. It lists the reported rows and the other providers'
+cards, and still keeps the last Claude Code cards: they lose the live
+mark from the first failed poll, become uncertain after the usual
+number of failed polls, and `staleProviders` names `claudeCode` in
+place of the whole-list stale mark. Reported waits that start during
+the outage notify. A notice that came from the last Claude Code
+diagnostics (Full Disk Access, hidden sessions) is not shown during the
+outage. This is the path main already takes whenever another provider
+has a session; with no reports the poll is unchanged. In that failure
+case the CLI's `list` and `tree` put reported rows before Codex, Cursor
+and Pi rows.
+
+The report folder is read twice in a pass: once by the Reported
+adapter's `supplied_sessions` and once for `EnrichContext::reports()`.
+A report written between the two reads shows in one and not the other
+for that pass; no status is wrong because of it. Open: read it once.
 
 ### Still unmet
 
