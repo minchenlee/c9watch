@@ -1,27 +1,28 @@
-// The frontend's provider lists follow the harness registry (roadmap M7):
-// the same providers, in the same order, with the same names. The lists
-// stay copies because some of these modules are loaded on their own (as
-// data URLs) by other tests and keep no runtime imports; this test is what
-// keeps them in step. The Rust side pins the registry to the adapters
-// (`session::adapters::tests::adapters_follow_the_harness_registry`).
+// The frontend's provider lists come from the harness registry (roadmap M7,
+// M9): `provider.ts`, `types.ts`, `session-tree.ts` and `session-utils.ts`
+// read `src-tauri/core/src/harness/registry.json` and keep no list of their
+// own, so a new provider is one registry entry and touches none of them.
+// The node test loader inlines that JSON import (`typescript-fixture.mjs`),
+// so the modules still load alone. The Rust side pins the registry to the
+// adapters (`session::adapters::tests::adapters_follow_the_harness_registry`).
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { moduleUrl } from './typescript-fixture.mjs';
+import { dataUrl, moduleUrl } from './typescript-fixture.mjs';
 
 const text = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
+const REGISTRY_IMPORT = '../../src-tauri/core/src/harness/registry.json';
 const registry = JSON.parse(text('../src-tauri/core/src/harness/registry.json'));
 const ids = registry.providers.map((p) => p.provider);
 const labels = registry.providers.map((p) => p.label);
 
-/** The quoted strings of the first match of `re` in `source`, in order. */
-function quoted(source, re, what) {
-  const match = source.match(re);
-  assert.ok(match, `${what} not found`);
-  return [...match[1].matchAll(/'([^']*)'/g)].map((m) => m[1]);
-}
+/** A registry with one more provider than the real one, as a JSON module. */
+const SIXTH = { provider: 'sixthHarness', label: 'Sixth Harness', shortLabel: 'SIX' };
+const withSixth = dataUrl(
+  `export default ${JSON.stringify({ ...registry, providers: [...registry.providers, SIXTH] })};`
+);
 
-test('provider.ts PROVIDERS: ids, badge labels and filter labels', async () => {
+test('provider.ts PROVIDERS: ids, badge labels, filter labels and short labels', async () => {
   const provider = await import(moduleUrl('../src/lib/provider.ts'));
   assert.deepEqual(
     provider.PROVIDERS.map((p) => p.id),
@@ -37,27 +38,69 @@ test('provider.ts PROVIDERS: ids, badge labels and filter labels', async () => {
     provider.PROVIDERS.map((p) => p.filterLabel),
     labels
   );
-});
-
-test('types.ts SessionProvider is the registry, in order', () => {
-  assert.deepEqual(quoted(text('../src/lib/types.ts'), /export type SessionProvider = ([^;]+);/, 'SessionProvider'), ids);
-});
-
-test('session-tree.ts Provider and PROVIDERS are the registry, in order', () => {
-  const source = text('../src/lib/session-tree.ts');
-  assert.deepEqual(quoted(source, /type Provider = ([^;]+);/, 'Provider'), ids);
-  assert.deepEqual(quoted(source, /const PROVIDERS: readonly string\[\] = \[([^\]]+)\]/, 'PROVIDERS'), ids);
-});
-
-test('session-utils.ts STALE_PROVIDER_NAMES are the registry labels', () => {
-  const source = text('../src/lib/session-utils.ts');
-  const body = source.match(/const STALE_PROVIDER_NAMES: Record<SessionProvider, string> = \{([^}]+)\}/);
-  assert.ok(body, 'STALE_PROVIDER_NAMES not found');
-  const pairs = [...body[1].matchAll(/(\w+): '([^']*)'/g)].map((m) => [m[1], m[2]]);
   assert.deepEqual(
-    pairs,
-    ids.map((id, i) => [id, labels[i]])
+    ids.map((id) => provider.providerShortLabel(id)),
+    registry.providers.map((p) => p.shortLabel)
   );
+});
+
+// The values M7 pinned by hand, before the lists were read from the
+// registry: moving them changed nothing for the five providers.
+test('the five providers keep their labels', async () => {
+  const provider = await import(moduleUrl('../src/lib/provider.ts'));
+  assert.deepEqual(
+    provider.PROVIDERS.slice(0, 5).map((p) => [p.id, p.label, p.filterLabel, provider.providerShortLabel(p.id)]),
+    [
+      ['claudeCode', 'CLAUDE CODE', 'Claude Code', 'CC'],
+      ['codex', 'CODEX', 'Codex', 'CDX'],
+      ['cursor', 'CURSOR', 'Cursor', 'CUR'],
+      ['pi', 'PI', 'Pi', 'PI'],
+      ['opencode', 'OPENCODE', 'OpenCode', 'OC']
+    ]
+  );
+  assert.equal(provider.providerShortLabel('notAProvider'), 'CC');
+  assert.equal(provider.providerLabel('notAProvider'), 'CLAUDE CODE');
+  const utils = await import(moduleUrl('../src/lib/session-utils.ts'));
+  assert.match(
+    utils.staleSessionsNotice({ staleProviders: ['claudeCode', 'codex', 'cursor', 'pi', 'opencode'] }),
+    /^Claude Code, Codex, Cursor, Pi, OpenCode session detection is failing\./
+  );
+});
+
+test('a provider added to the registry reaches every list without an edit', async () => {
+  const imports = { [REGISTRY_IMPORT]: withSixth };
+  const provider = await import(moduleUrl('../src/lib/provider.ts', imports));
+  assert.equal(provider.PROVIDERS.at(-1).id, SIXTH.provider);
+  assert.equal(provider.isKnownProvider(SIXTH.provider), true);
+  assert.equal(provider.providerOf({ provider: SIXTH.provider }), SIXTH.provider);
+  assert.equal(provider.providerLabel(SIXTH.provider), 'SIXTH HARNESS');
+  assert.equal(provider.providerFilterLabel(SIXTH.provider), 'Sixth Harness');
+  assert.equal(provider.providerShortLabel(SIXTH.provider), 'SIX');
+
+  const utils = await import(moduleUrl('../src/lib/session-utils.ts', imports));
+  assert.match(utils.staleSessionsNotice({ staleProviders: [SIXTH.provider] }), /^Sixth Harness session detection/);
+
+  const tree = await import(moduleUrl('../src/lib/session-tree.ts', imports));
+  const nodes = tree.buildSessionTree([{ id: 'one', provider: SIXTH.provider, agentKind: 'root' }], new Map());
+  assert.equal(nodes[0].key, `${SIXTH.provider}:one`);
+
+  // Without the entry the same session is read as Claude Code's (the
+  // frontend's rule for an unknown provider).
+  const real = await import(moduleUrl('../src/lib/session-tree.ts'));
+  assert.equal(
+    real.buildSessionTree([{ id: 'one', provider: SIXTH.provider, agentKind: 'root' }], new Map())[0].key,
+    'claudeCode:one'
+  );
+});
+
+test('types.ts, session-tree.ts and session-utils.ts keep no provider list', () => {
+  assert.match(text('../src/lib/types.ts'), /export type SessionProvider = \(typeof import\('\.\.\/\.\.\/src-tauri\/core\/src\/harness\/registry\.json'\)\)/);
+  for (const path of ['../src/lib/types.ts', '../src/lib/session-tree.ts', '../src/lib/session-utils.ts', '../src/lib/provider.ts']) {
+    const source = text(path);
+    // A list would name the last providers; the code names Claude Code (the
+    // default) and a few providers' own rules, never OpenCode and Pi together.
+    assert.ok(!(source.includes("'opencode'") && source.includes("'pi'")), `${path} lists providers`);
+  }
 });
 
 // A label with no colour of its own gets the default (`textMuted`), so a
@@ -71,4 +114,13 @@ test('the macOS widget colours only badge labels', () => {
   assert.ok(cases.length > 0);
   const badges = labels.map((l) => l.toUpperCase());
   for (const label of cases) assert.ok(badges.includes(label), label);
+});
+
+// The same in the app: the badge's base colour is the muted one, and only
+// the providers with a colour of their own get a class.
+test('the app badge of a provider without a colour is muted', () => {
+  const source = text('../src/lib/components/ProviderBadge.svelte');
+  assert.match(source, /\.provider-badge, \.surface-badge \{[^}]*color: var\(--text-muted\);/);
+  assert.doesNotMatch(source, /\t\.provider-badge \{ color:/);
+  assert.match(source, /\.provider-badge\.claudeCode \{ color: var\(--accent-amber\);/);
 });

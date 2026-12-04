@@ -1,8 +1,10 @@
 /**
- * Shared session display logic. Type-only imports keep this module pure, so
+ * Shared session display logic. Type-only imports (and the harness registry,
+ * JSON data the node test loader inlines) keep this module pure, so
  * scripts/test-*.mjs can transpile and test it directly.
  */
 
+import harnessRegistry from '../../src-tauri/core/src/harness/registry.json';
 import type { AwayActivity, DetectionDiagnostics, HiddenClaudeSession, Session, SessionProvider, WaitingFor } from './types';
 
 type SessionTitleFields = Pick<
@@ -109,14 +111,12 @@ export function staleSessionsNotice(
 	return `${list} session detection is failing. The ${list} sessions here are the last ones c9watch could read and may be out of date: sessions that ended can still show here.`;
 }
 
-// Kept here, not imported from provider.ts, so this module stays pure.
-const STALE_PROVIDER_NAMES: Record<SessionProvider, string> = {
-	claudeCode: 'Claude Code',
-	codex: 'Codex',
-	cursor: 'Cursor',
-	pi: 'Pi',
-	opencode: 'OpenCode'
-};
+// The harness labels, read from the registry (JSON) rather than imported
+// from provider.ts, so this module has no TypeScript import and the node
+// tests can load it alone.
+const STALE_PROVIDER_NAMES: Record<SessionProvider, string> = Object.fromEntries(
+	harnessRegistry.providers.map((entry) => [entry.provider, entry.label])
+);
 const staleProviderName = (provider: SessionProvider) => STALE_PROVIDER_NAMES[provider] ?? provider;
 
 // A missing provider means Claude Code.

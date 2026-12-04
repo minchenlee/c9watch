@@ -5,6 +5,7 @@
     {
       "provider": "claudeCode",
       "label": "Claude Code",
+      "shortLabel": "CC",
       "corpusDir": "claude-code",
       "support": "supported",
       "verifiedVersion": "2.1.329",
@@ -45,6 +46,7 @@
     {
       "provider": "codex",
       "label": "Codex",
+      "shortLabel": "CDX",
       "corpusDir": "codex",
       "support": "supported",
       "verifiedVersion": "0.171.0",
@@ -68,6 +70,8 @@
     {
       "provider": "cursor",
       "label": "Cursor",
+      "shortLabel": "CUR",
+      "helpLabel": "Cursor Agent",
       "corpusDir": "cursor",
       "support": "supported",
       "verifiedVersion": "",
@@ -85,6 +89,7 @@
     {
       "provider": "pi",
       "label": "Pi",
+      "shortLabel": "PI",
       "corpusDir": "pi",
       "support": "supported",
       "verifiedVersion": "1.3.0",
@@ -118,6 +123,7 @@
     {
       "provider": "opencode",
       "label": "OpenCode",
+      "shortLabel": "OC",
       "corpusDir": "opencode",
       "support": "preview",
       "verifiedVersion": "",

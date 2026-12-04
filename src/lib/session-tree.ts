@@ -5,8 +5,9 @@
  * `c9watch tree` prints. `scripts/test-session-tree.mjs` runs this file on
  * the synthetic input of the Rust golden test, and on the hand-written
  * cases of `synthetic-tree/cases.json` that the Rust tests run too, so a
- * rule changed on one side only fails a test. Self-contained: no runtime
- * imports, so the node test can load it alone.
+ * rule changed on one side only fails a test. Its only runtime import is
+ * the harness registry (JSON), which the node test loader inlines, so the
+ * test can still load it alone.
  *
  * Not mirrored: whether a running Claude Code subagent call is stale (the
  * parent's transcript moved past it; `stale` in `c9watch tree`). The app
@@ -14,8 +15,11 @@
  * the session cards do.
  */
 
-type Provider = 'claudeCode' | 'codex' | 'cursor' | 'pi' | 'opencode';
-const PROVIDERS: readonly string[] = ['claudeCode', 'codex', 'cursor', 'pi', 'opencode'];
+import harnessRegistry from '../../src-tauri/core/src/harness/registry.json';
+
+type Provider = string;
+/** The provider keys of the harness registry, in display order. */
+const PROVIDERS: readonly string[] = harnessRegistry.providers.map((entry) => entry.provider);
 
 /** What the tree reads of a session (a `Session` has all of it). */
 export interface TreeSessionInput {

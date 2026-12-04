@@ -1,20 +1,24 @@
 import type { Session, SessionProvider, SessionSurface } from './types';
+import harnessRegistry from '../../src-tauri/core/src/harness/registry.json';
 
 export type ProviderFilter = 'all' | SessionProvider;
 export type SessionAction = 'open' | 'stop' | 'rename' | 'conversation';
 type ProviderRecord = { provider?: SessionProvider | null };
 
 /**
- * The single provider registry, in display order. `label` is the uppercase
- * badge text; `filterLabel` is the title-case name used by the provider filter.
+ * The providers, in display order, from the harness registry (roadmap M9: a
+ * new provider is one entry there, not an edit here). `label` is the
+ * uppercase badge text (`ProviderAdapter::badge_label`, as the macOS widget
+ * shows it); `filterLabel` is the harness label used by the provider filter;
+ * `shortLabel` is the tag of dense rows.
  */
-export const PROVIDERS = [
-	{ id: 'claudeCode', label: 'CLAUDE CODE', filterLabel: 'Claude Code' },
-	{ id: 'codex', label: 'CODEX', filterLabel: 'Codex' },
-	{ id: 'cursor', label: 'CURSOR', filterLabel: 'Cursor' },
-	{ id: 'pi', label: 'PI', filterLabel: 'Pi' },
-	{ id: 'opencode', label: 'OPENCODE', filterLabel: 'OpenCode' }
-] as const satisfies ReadonlyArray<{ id: SessionProvider; label: string; filterLabel: string }>;
+export const PROVIDERS: ReadonlyArray<{ id: SessionProvider; label: string; filterLabel: string; shortLabel: string }> =
+	harnessRegistry.providers.map((entry) => ({
+		id: entry.provider,
+		label: entry.label.toUpperCase(),
+		filterLabel: entry.label,
+		shortLabel: entry.shortLabel
+	}));
 
 const KNOWN_PROVIDERS: readonly string[] = PROVIDERS.map((p) => p.id);
 export const ALL_PROVIDERS_LABEL = 'All providers';
@@ -50,11 +54,7 @@ export function providerLabel(provider: SessionProvider): string {
 
 /** Short tag for dense rows; the full name goes in the tooltip. */
 export function providerShortLabel(provider: SessionProvider): string {
-	if (provider === 'codex') return 'CDX';
-	if (provider === 'cursor') return 'CUR';
-	if (provider === 'pi') return 'PI';
-	if (provider === 'opencode') return 'OC';
-	return 'CC';
+	return (providerEntry(provider) ?? PROVIDERS[0]).shortLabel;
 }
 
 export function surfaceLabel(surface?: SessionSurface): string | null {

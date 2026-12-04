@@ -115,7 +115,18 @@ impl<'de> Deserialize<'de> for OneOrMany {
 pub struct HarnessEntry {
     pub provider: SessionProvider,
     pub label: String,
-    pub corpus_dir: String,
+    /// The short badge of dense rows (`providerShortLabel` in
+    /// `src/lib/provider.ts`, which reads it from here).
+    pub short_label: String,
+    /// The name `c9watch --help` uses when it is not the label ("Cursor
+    /// Agent"). See [`cli_about`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub help_label: Option<String>,
+    /// The provider's folder under `tests/corpus` (roadmap M3). `null`: no
+    /// real record exists yet, so nothing can be verified: the entry must
+    /// then be a preview with an empty `verifiedVersion` (tested), and the
+    /// daily version check and the corpus tests skip it.
+    pub corpus_dir: Option<String>,
     pub support: Support,
     /// `harnessVersion` of the corpus manifest; empty when none is known.
     pub verified_version: String,
@@ -205,6 +216,32 @@ static REGISTRY: LazyLock<Registry> =
 
 pub fn registry() -> &'static Registry {
     &REGISTRY
+}
+
+/// The top-level `about` line of `c9watch --help`: every harness of the
+/// registry in order, by its `helpLabel` or label, a preview marked
+/// "(preview)".
+pub fn cli_about() -> String {
+    about_line(&registry().providers)
+}
+
+fn about_line(entries: &[HarnessEntry]) -> String {
+    let names: Vec<String> = entries
+        .iter()
+        .map(|e| {
+            let name = e.help_label.as_deref().unwrap_or(&e.label);
+            match e.support {
+                Support::Supported => name.to_string(),
+                Support::Preview => format!("{name} (preview)"),
+            }
+        })
+        .collect();
+    let list = match names.split_last() {
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        None => String::new(),
+    };
+    format!("Monitor coding-agent sessions: {list}")
 }
 
 /// The registry entry of `provider`. Every provider has one (tested).
@@ -785,22 +822,61 @@ mod tests {
         }
     }
 
+    /// The short badges are distinct, upper case and short: the frontend
+    /// shows them in dense rows (`providerShortLabel`).
+    #[test]
+    fn short_labels_are_distinct_short_capitals() {
+        let mut seen = std::collections::HashSet::new();
+        for e in &registry().providers {
+            let s = &e.short_label;
+            assert!(
+                (2..=3).contains(&s.len()) && s.chars().all(|c| c.is_ascii_uppercase()),
+                "{:?}: {s:?}",
+                e.provider
+            );
+            assert!(seen.insert(s.clone()), "{s} is used twice");
+        }
+    }
+
+    /// The `--help` line is built from the registry. The first five entries
+    /// give the text M1 wrote by hand, byte for byte; a provider added
+    /// after them is appended.
+    #[test]
+    fn the_help_about_line_is_built_from_the_registry() {
+        assert_eq!(
+            about_line(&registry().providers[..5]),
+            "Monitor coding-agent sessions: Claude Code, Codex, Cursor Agent, Pi and OpenCode (preview)"
+        );
+        assert_eq!(cli_about(), about_line(&registry().providers));
+        assert_eq!(
+            about_line(&registry().providers[..1]),
+            "Monitor coding-agent sessions: Claude Code"
+        );
+    }
+
     /// `verifiedVersion` is the corpus manifest's `harnessVersion` (M3's
     /// "last verified version"), or empty when the manifest has none.
     #[test]
     fn verified_versions_match_the_corpus_manifests() {
         for e in &registry().providers {
-            let path = corpus_root().join(&e.corpus_dir).join("manifest.json");
+            assert!(!e.verified_line_reason.is_empty());
+            let Some(corpus_dir) = &e.corpus_dir else {
+                // No real record yet: nothing can be verified, and the
+                // harness is a preview until a record lands in the corpus.
+                assert_eq!(e.verified_version, "", "{:?}", e.provider);
+                assert_eq!(e.support, Support::Preview, "{:?}", e.provider);
+                continue;
+            };
+            let path = corpus_root().join(corpus_dir).join("manifest.json");
             let manifest: serde_json::Value =
                 serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-            assert_eq!(manifest["provider"], e.corpus_dir.as_str(), "{path:?}");
+            assert_eq!(manifest["provider"], corpus_dir.as_str(), "{path:?}");
             let want = manifest["harnessVersion"].as_str().unwrap_or("");
             // Empty: nothing verified on purpose (OpenCode until M8). Never a
             // version the corpus does not hold.
             if !e.verified_version.is_empty() {
                 assert_eq!(e.verified_version, want, "{:?}", e.provider);
             }
-            assert!(!e.verified_line_reason.is_empty());
             assert_eq!(
                 e.monitor_hint,
                 e.monitor_hint_reason.is_none(),
@@ -852,7 +928,10 @@ mod tests {
             .iter()
             .filter(|e| e.record_files.is_some())
         {
-            let root = data_root(e, &corpus_root().join(&e.corpus_dir).join("home"), None);
+            let Some(corpus_dir) = &e.corpus_dir else {
+                continue;
+            };
+            let root = data_root(e, &corpus_root().join(corpus_dir).join("home"), None);
             let files = record_files(e, &root, 100);
             assert!(
                 !files.is_empty(),

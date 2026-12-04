@@ -30,15 +30,20 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 export const CORPUS_DIR = join(root, 'src-tauri/core/tests/corpus');
 
 // The providers and their names come from the harness registry (roadmap
-// M7), in its order: a provider added there is checked here too.
+// M7), in its order: a provider added there is checked here too. A
+// provider with `corpusDir: null` has no real record yet, so no verified
+// version to compare; it is listed as not checked.
 const HARNESS_REGISTRY = JSON.parse(
   readFileSync(join(root, 'src-tauri/core/src/harness/registry.json'), 'utf8')
 );
-export const PROVIDERS = HARNESS_REGISTRY.providers.map((entry) => entry.corpusDir);
+const WITH_CORPUS = HARNESS_REGISTRY.providers.filter((entry) => entry.corpusDir !== null);
+export const PROVIDERS = WITH_CORPUS.map((entry) => entry.corpusDir);
+/** Labels of the providers with no corpus yet, in registry order. */
+export const WITHOUT_CORPUS = HARNESS_REGISTRY.providers
+  .filter((entry) => entry.corpusDir === null)
+  .map((entry) => entry.label);
 
-const LABELS = Object.fromEntries(
-  HARNESS_REGISTRY.providers.map((entry) => [entry.corpusDir, entry.label])
-);
+const LABELS = Object.fromEntries(WITH_CORPUS.map((entry) => [entry.corpusDir, entry.label]));
 
 /** A version string this script will compare and print. */
 const VERSION = /^\d[0-9A-Za-z.+-]*$/;
@@ -310,6 +315,9 @@ export function renderSummary(rows, date) {
       ? 'No harness is known to be behind.'
       : `Behind: ${behind.map((row) => cell(`${row.label} (${row.verified} → ${row.latest})`)).join(', ')}.`
   );
+  if (WITHOUT_CORPUS.length > 0) {
+    lines.push(`Not checked (no real record in the corpus yet): ${WITHOUT_CORPUS.map(cell).join(', ')}.`);
+  }
   if (transient.length > 0) {
     lines.push(
       `⚠️ Lookup failed, not compared today: ${transient.map((row) => cell(`${row.label} (${row.error})`)).join(', ')}.`

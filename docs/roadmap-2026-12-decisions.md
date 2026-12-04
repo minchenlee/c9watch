@@ -947,6 +947,67 @@ cannot import one list. M7 changes no frontend code.
   doctor's environment. A second provider with a server check adds a
   field there (`harness/doctor.rs`), or the field becomes a map.
 
+## M9
+
+Dated 2026-12-04. GitHub Copilot CLI as the sixth harness, on the
+adapter contract (M7).
+
+### Preparation: the provider lists come from the registry
+
+Branch `feature/provider-lists-from-registry`, before the provider. No
+behaviour change: no CLI golden, schema, `--help` text, label or badge
+changed for the five providers; the frontend builds and type-checks.
+It answers M7's "Open for the owner" item on the 12-file target with the
+second of the two ways named there (the node test loader resolves an
+import), for JSON only.
+
+- **The frontend reads `src-tauri/core/src/harness/registry.json`.**
+  `provider.ts` builds `PROVIDERS` (id, badge label = label in
+  capitals, filter label = label, short label) from it; `session-tree.ts`
+  takes its provider keys and `session-utils.ts` its stale-notice names
+  from it; `types.ts` types `SessionProvider` from it. Vite bundles the
+  JSON (about 9 KB). Revert: put the four lists back.
+- **`SessionProvider` is now `string` to the type checker.** A JSON
+  import types its strings as `string`, so a typo like `'codx'` is no
+  longer a type error. The runtime behaviour is the same (unknown keys
+  still fall back to Claude Code). Kept because the alternative, a
+  hand-written union, is one more file per provider. Revert: the union
+  in `types.ts`.
+- **The node test loader inlines relative `.json` imports**
+  (`scripts/typescript-fixture.mjs`, `jsonModuleUrl`): the file is read
+  and served as a data URL whose default export is the parsed value,
+  never run as code. Three tests that transpiled `provider.ts` by hand
+  (`test-attention-return`, `test-preview-loader`, `test-data-client`)
+  now use the same loader or resolve the JSON next to the module.
+- **New registry fields.** `shortLabel` (required: CC, CDX, CUR, PI, OC,
+  the values `providerShortLabel` had) and `helpLabel` (optional: only
+  Cursor has one, "Cursor Agent"). A test checks the short labels are
+  distinct capitals of 2 or 3 letters.
+- **The `--help` about line is built from the registry**
+  (`harness::cli_about`): `helpLabel` or label, "(preview)" for a
+  preview harness, joined with commas and "and". A test pins the first
+  five entries to the text M1 wrote, byte for byte, so a sixth entry
+  appends to it and the test needs no edit.
+- **`corpusDir` may be `null`**: a harness with no real record yet. Then
+  the registry entry must be a preview with an empty `verifiedVersion`
+  (tested), so `doctor` can only show it unverified. The corpus tests
+  skip it, and the daily version check (`scripts/harness-drift.mjs`)
+  writes "Not checked (no real record in the corpus yet): <label>." under
+  its table instead of failing on a missing manifest. The five providers
+  keep their folders, so the check's output is unchanged for them.
+- **The app badge's base colour is muted.** Claude Code's amber moved
+  from `.provider-badge` to `.provider-badge.claudeCode`; the five
+  providers look the same (every session maps to one of them), and a
+  provider with no colour of its own is muted, as in the macOS widget
+  (`Theme.providerColor` falls back to `textMuted`). Before, it would
+  have been amber, Claude Code's colour.
+- **New count: 11 files for a provider, 12 with this decisions record**
+  (`docs/adding-a-provider.md`, "The count"). Not reduced: the corpus
+  manifest and record, the two goldens, the accuracy matrix doc and its
+  table, the compatibility page. Prose that names providers by hand
+  (`docs/cli.md`, the CLI skill, how-it-works, the schemas' "Known
+  values") is listed as optional, not counted.
+
 ## M11
 
 Dated 2026-12-04. Alert rules. Design and provider table in

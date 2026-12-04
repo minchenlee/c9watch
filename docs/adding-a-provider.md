@@ -105,19 +105,21 @@ What a file-based provider with detection, a card, a conversation,
 corpus, a `list` golden and an accuracy-matrix row touches. The paths
 are for `<p>`, the provider's key (for example `copilot`).
 
-### Rust (5 files)
+### Rust (4 files)
 
 1. `src-tauri/core/src/session/source.rs`: the `SessionProvider`
    variant, `ALL`, `as_key`, `label`, the `ProviderFilter::ALL` mask, and
    the label list in `provider_labels_are_product_names`. In the core
    crate, `as_key` and `label` are the only exhaustive matches.
 2. `src-tauri/core/src/harness/registry.json`: the harness entry (label,
-   binaries, version probe, `dataRoot`, `recordFiles`,
-   `knownRecordTypes`, `verifiedVersion`, `corpusDir`, `monitorHint`).
+   `shortLabel`, optional `helpLabel`, binaries, version probe,
+   `dataRoot`, `recordFiles`, `knownRecordTypes`, `verifiedVersion`,
+   `corpusDir`, `monitorHint`). The frontend's provider lists, the badge
+   texts and the `c9watch --help` line are read from it.
 3. `src-tauri/core/src/session/adapters/<p>.rs`: the adapter. It holds
    the reader (detection), the card, the conversation, History and cost
    if any, and the record rules, and its own tests, including the corpus
-   replay that writes the `list` golden (item 8). A provider with a lot
+   replay that writes the `list` golden (item 7). A provider with a lot
    of code can use a folder, `adapters/<p>/mod.rs` and more, like
    `codex/`. That is more files, so keep it to one for M9.
 4. `src-tauri/core/src/session/adapters/mod.rs`: `mod <p>;`, one line in
@@ -127,42 +129,46 @@ are for `<p>`, the provider's key (for example `copilot`).
    `descriptive_capabilities_have_their_reasons` if it has a waiting
    signal or subagents). The order is display order, and it must match
    `SessionProvider::ALL` and `registry.json` (tested).
-5. `src-tauri/core/src/cli/mod.rs`: the top-level `about` line of
-   `c9watch --help`. A test asserts that it names every provider's label.
 
 ### Tests and fixed data (4 files)
 
-6. `src-tauri/core/tests/corpus/<p>/manifest.json`: the corpus manifest
+5. `src-tauri/core/tests/corpus/<p>/manifest.json`: the corpus manifest
    (M3). The daily version check and the manifest test read the provider
    list from the harness registry, so neither needs editing.
-7. `src-tauri/core/tests/corpus/<p>/home/…`: one sanitized record file.
+6. `src-tauri/core/tests/corpus/<p>/home/…`: one sanitized record file.
    It must be real, never made up. Synthetic fixtures go under
    `tests/fixtures/` and are labelled synthetic.
-8. `src-tauri/core/tests/fixtures/cli-golden/list-<p>.json`: the
+7. `src-tauri/core/tests/fixtures/cli-golden/list-<p>.json`: the
    provider's `list` golden (new file).
-9. `src-tauri/core/tests/fixtures/cli-golden/doctor.json`: `doctor` lists
+8. `src-tauri/core/tests/fixtures/cli-golden/doctor.json`: `doctor` lists
    every provider in the registry, so the golden gains a row.
+
+A provider with no real record yet has `"corpusDir": null` in the
+registry instead of items 5 and 6. It must then be a preview with an
+empty `verifiedVersion` (`verified_versions_match_the_corpus_manifests`),
+so `doctor` shows it unverified; the corpus tests skip it, and the daily
+version check lists it as "not checked". Its `list` golden comes from a
+fixture under `tests/fixtures/` labelled synthetic (one file, in place of
+the two corpus files).
 
 ### Docs (3 files)
 
-10. `docs/accuracy-matrix.md`: the provider's row.
-11. `src-tauri/core/src/session/accuracy_matrix.rs`: the cells behind that
+9. `docs/accuracy-matrix.md`: the provider's row.
+10. `src-tauri/core/src/session/accuracy_matrix.rs`: the cells behind that
     row. A test compares the doc with this table.
-12. `website/src/content/docs/compatibility.md`: the harness table, which
+11. `website/src/content/docs/compatibility.md`: the harness table, which
     is rendered from `registry.json`. A test compares them.
 
-### Frontend (4 files)
+### Frontend (0 files)
 
-13. `src/lib/types.ts`: the `SessionProvider` union.
-14. `src/lib/provider.ts`: the `PROVIDERS` list (badge and filter
-    labels) and `providerShortLabel`.
-15. `src/lib/session-tree.ts`: its own provider list. The node tests load
-    the module alone, so it cannot import one.
-16. `src/lib/session-utils.ts`: the provider names in the stale notice.
-    The node tests load this module alone too.
-
-`scripts/test-provider-registry.mjs` fails until items 13 to 16 match
-`registry.json` (order and membership).
+`src/lib/provider.ts` (`PROVIDERS`, badge, filter and short labels),
+`src/lib/types.ts` (`SessionProvider`), `src/lib/session-tree.ts` and
+`src/lib/session-utils.ts` (the stale notice) read `registry.json`. The
+node tests that load these modules alone inline that JSON import
+(`scripts/typescript-fixture.mjs`). `scripts/test-provider-registry.mjs`
+checks that a provider added to the registry reaches all four with no
+edit. A provider with no colour of its own gets the muted badge, in the
+app (`ProviderBadge.svelte`) as in the macOS widget (`Theme.swift`).
 
 ### Only in some cases
 
@@ -182,21 +188,31 @@ are for `<p>`, the provider's key (for example `copilot`).
 - `src-tauri/core/src/session/source.rs` again for a new
   `SessionSurface`, only if the provider's sessions need one (most use
   `Unknown` or `Cli`).
-- `macos-widget/Widget/Theme.swift`: a badge colour of its own. Without
-  one the label is shown in the default colour (`textMuted`).
-- `src/lib/components/ProviderBadge.svelte`: a badge colour.
-- `src/lib/session-tree.ts` already counted: it also names Claude Code
-  where Agent calls hang (`providerOf(session) === 'claudeCode'`), the
-  mirror of the `subagent_calls` capability. A second provider with
-  subagent calls edits that line.
+- `macos-widget/Widget/Theme.swift` and
+  `src/lib/components/ProviderBadge.svelte`: a badge colour of its own.
+  Without one the badge is muted (`textMuted`, `--text-muted`).
+- `src/lib/session-tree.ts`: it names Claude Code where Agent calls hang
+  (`providerOf(session) === 'claudeCode'`), the mirror of the
+  `subagent_calls` capability. A second provider with subagent calls
+  edits that line.
+- Prose that names the providers by hand: `docs/cli.md`, the CLI skill
+  (`skills/c9watch-cli/SKILL.md`, `SKILLS.md`), the website's
+  how-it-works page, the `history` and `search` help lines in
+  `cli/mod.rs` (for a provider with History) and the "Known values" of
+  the `provider` field in `docs/schema/*.json` (the schemas say new
+  providers need no new schema number). Updating them is optional for
+  the build and the tests.
 
 ### The count
 
-**16 files, against the M9 target of 12.** Items 1 to 12 are 12 files:
-the Rust side, the corpus, the goldens and the docs fit the target. The
-4 frontend files are the gap. The fake provider (`SessionProvider::Fake`,
-test builds only) is registered with nothing but an adapter and its own
-harness entry, and reaches every part of the contract listed above.
+**11 files, against the M9 target of 12** (items 1 to 11). Following the
+roadmap, the provider's PR also records its choices in
+`docs/roadmap-2026-12-decisions.md`: 12. Without a real record (see
+above) it is one fewer file and one more fixture: still 11.
+
+The fake provider (`SessionProvider::Fake`, test builds only) is
+registered with nothing but an adapter and its own harness entry, and
+reaches every part of the contract listed above.
 
 Before M7, a new provider also had to edit these, for the build, a test
 or a correct answer: `session/enrichment.rs`, `session/conversation.rs`,
@@ -208,16 +224,10 @@ methods: `session/history.rs`, `session/cost.rs`, `cli/cost.rs`,
 `session/local_index/{mod,read}.rs`, `cli/session_ref.rs`, `cli/tree.rs`,
 `session/tree.rs`, `cli/session_json.rs`, the stop and `tasks` checks in
 `cli/mod.rs`, `session/mod.rs` (rename), `harness/mod.rs`,
-`harness/doctor.rs` and `src-tauri/src/macos_widget.rs`.
-
-The frontend files cannot fold into one without one of these:
-
-- The backend sends each provider's labels (a list from the registry),
-  and the frontend stops keeping its own lists.
-- The node test loader resolves imports between `src/lib` modules.
-
-Both change the frontend, which M7 does not. See "Open for the owner" in
-the M7 section of `docs/roadmap-2026-12-decisions.md`.
+`harness/doctor.rs` and `src-tauri/src/macos_widget.rs`. Before M9's
+preparation (branch `feature/provider-lists-from-registry`) the four
+frontend files above and the `--help` line in `cli/mod.rs` were edited
+too (16 files).
 
 ### Where generic code still names one product
 
@@ -266,13 +276,15 @@ These are about one product and stay as they are:
    - `every_capability_is_pinned`, `alert_rules_follow_the_capabilities`,
      `exactly_one_provider_is_primary` and
      `only_the_primary_provider_stops_and_renames`: the capabilities.
-   - `help_names_every_provider_and_current_statuses`: the `about` line.
+   - `short_labels_are_distinct_short_capitals`: the registry's
+     `shortLabel`.
    - `compatibility_page_matches_the_registry`: the website table.
    - The corpus replay writes `list-<p>.json` when run with
      `UPDATE_GOLDEN=1` (see `core/tests/support/corpus.rs`). Read the
      file before committing it.
-6. Add the accuracy-matrix cells and row, then the frontend files, and
-   run `node --test scripts/test-provider-registry.mjs`.
+6. Add the accuracy-matrix cells and row, and run
+   `node --test scripts/test-provider-registry.mjs` (no frontend file
+   changes; the test checks that the registry reaches every list).
 
 `src-tauri/core/src/session/adapters/fake_provider_tests.rs` registers
 `SessionProvider::Fake` (a variant of test builds only) with only an
@@ -295,18 +307,26 @@ is touched:
 - item 1: `provider_labels_are_product_names`;
 - item 4: `every_capability_is_pinned`,
   `badge_labels_are_the_frontend_and_widget_labels`;
-- item 5: `help_names_every_provider_and_current_statuses`;
-- items 6 and 7 (no corpus in the simulation):
+- the `--help` line (then item 5 of 16):
+  `help_names_every_provider_and_current_statuses`, now built from the
+  registry;
+- the corpus (items 5 and 6 now; no corpus in the simulation):
   `every_corpus_record_type_is_known`,
   `verified_versions_match_the_corpus_manifests`,
   `every_manifest_names_its_latest_version_source`;
-- item 9: `doctor_matches_the_golden_output`;
-- item 12: `compatibility_page_matches_the_registry`.
+- item 8: `doctor_matches_the_golden_output`;
+- item 11: `compatibility_page_matches_the_registry`.
 
 Three tests that listed the five providers by hand were made to read the
 registry instead, so they need no edit: the doctor corpus test, the
-failed-detection test, and the registry's data-root form test. The node
-test `scripts/test-provider-registry.mjs` fails until items 13 to 16 are
-done. Items 10 and 11 are not forced by a test (the accuracy matrix
-test compares the doc with the table, and both can leave a provider
-out); M9 asks for the row.
+failed-detection test, and the registry's data-root form test. Items 9
+and 10 are not forced by a test (the accuracy matrix test compares the
+doc with the table, and both can leave a provider out); M9 asks for the
+row.
+
+That simulation was made on M7, when the count was 16. M9's preparation
+removed five files from the list: the `--help` line is built from the
+registry (`harness::cli_about`), and the four frontend files read the
+registry. `scripts/test-provider-registry.mjs` adds a sixth provider to
+a copy of the registry and checks that it reaches `PROVIDERS`, the short
+label, the stale notice and the tree with no edit.
