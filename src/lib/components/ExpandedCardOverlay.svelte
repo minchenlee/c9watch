@@ -791,7 +791,7 @@
 		top: 0;
 		z-index: 2;
 		flex-shrink: 0;
-		padding: var(--space-sm) var(--space-lg);
+		padding: 0 var(--space-lg);
 		background: var(--bg-card);
 		border-bottom: 1px solid var(--border-muted);
 	}

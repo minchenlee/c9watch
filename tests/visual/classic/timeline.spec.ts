@@ -20,10 +20,12 @@ test.describe('horizontal session timeline', () => {
 
 		const conversation = page.getByRole('tab', { name: /^Conversation/ });
 		await expect(conversation).toHaveAttribute('aria-selected', 'true');
-		// The tab counts events, and the failed ones apart.
+		// The tabs' names keep every count; on screen only the failed events' count shows, in red.
+		await expect(conversation).toHaveAccessibleName('Conversation, 11 messages');
 		await expect(timelineTab(page)).toHaveAccessibleName('Timeline, 11 events, 2 errors');
-		await expect(timelineTab(page).locator('.view-count')).toHaveText(['11', '2']);
-		await expect(timelineTab(page).locator('.view-count.error')).toHaveText('2');
+		await expect(conversation.locator('.view-count')).toHaveCount(0);
+		await expect(timelineTab(page).locator('.view-count')).toHaveText(['2']);
+		await expect(timelineTab(page).locator('.view-count.error')).toHaveAttribute('title', '2 errors');
 		await expect(page.locator('.nav-map-side .panel-title', { hasText: 'Navigation' })).toBeVisible();
 
 		await timelineTab(page).click();
@@ -69,6 +71,10 @@ test.describe('horizontal session timeline', () => {
 			timelineTab(page).boundingBox()
 		]);
 		expect(Math.abs(first!.width - second!.width)).toBeLessThan(1);
+		// The row is as tall as the panel header rows below it.
+		const rowBox = (await page.locator('.view-switch-side').boundingBox())!;
+		const headerBox = (await page.locator('.nav-map-side .panel-header').boundingBox())!;
+		expect(Math.abs(rowBox.height - headerBox.height)).toBeLessThan(1);
 
 		// It stays in view when the column scrolls.
 		const scrolled = await column.evaluate((element) => {
@@ -276,6 +282,15 @@ test.describe('horizontal session timeline', () => {
 		expect(playheadMs, 'a playhead move').toBeLessThan(100);
 		expect(zoomMs, 'a zoom step').toBeLessThan(1000);
 		expect(afterZoom).toBeLessThan(3000);
+		await expectNoUnhandledCommands(page);
+	});
+
+	test('no number on the tabs when no event failed', async ({ page }) => {
+		await openClassic(page, { activity: true, activityWithoutErrors: true });
+		await card(page, 'OAuth2 login with Google and GitHub').click();
+		await settle(page);
+		await expect(timelineTab(page)).toHaveAccessibleName('Timeline, 11 events');
+		await expect(page.getByRole('tablist', { name: 'Session preview mode' }).locator('.view-count')).toHaveCount(0);
 		await expectNoUnhandledCommands(page);
 	});
 

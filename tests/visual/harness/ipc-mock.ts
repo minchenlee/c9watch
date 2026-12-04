@@ -24,6 +24,8 @@ export interface VisualOptions {
 	activitySubagents?: boolean;
 	/** Replace the activity session's events with this many generated ones. */
 	activityEvents?: number;
+	/** Serve the activity session's events with every failed one marked ok. */
+	activityWithoutErrors?: boolean;
 	/** Mark one History row as kept only by the local index (transcript removed). */
 	historyGone?: boolean;
 	/** One old gone session joins the index between the retention preview
@@ -97,7 +99,9 @@ function handle(cmd: string, args: Args): unknown {
 			if (!options.activity) throw 'No activity fixture';
 			{
 				const found = activity[`${String(args?.provider)}:${String(args?.sessionId)}`] ?? null;
-				return found && options.activityEvents ? largeActivity(found, options.activityEvents) : found;
+				const served = found && options.activityEvents ? largeActivity(found, options.activityEvents) : found;
+				if (!served || !options.activityWithoutErrors) return served;
+				return { ...served, events: served.events.map((event) => ('status' in event && event.status === 'error' ? { ...event, status: 'ok' as const } : event)) };
 			}
 		case 'get_gone_session_activity':
 			if (options.historyGone && args?.sessionId === goneSessionId) {
