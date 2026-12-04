@@ -169,6 +169,15 @@ c9watch wait <session> --until done --timeout 600
 
 Blocks until one live session meets the condition (`needs-input`, `done`, `ended`, `any-change`), prints that event, and exits. Exit codes: `0` met, `2` no single live session matches, `3` stopped before `needs-input`, `124` timeout. Use it in place of polling `list` in a loop.
 
+### See who started whom
+
+```bash
+c9watch tree --compact                                   # one JSON tree of the live sessions
+c9watch wait <session> --children --until done --timeout 600   # wait for the session and all its children
+```
+
+`tree` returns `{schema: 1, roots: [...]}`. Each node has `key`, `type` (`session` or `subagent`), `status` (sessions) or `subagentStatus` (`running`, `completed`), and `children`; a child also has `relation` (`subagent`, `teammate`, `thread`) and `via` (the recorded field). Claude Code subagents and agent-team teammates hang under their lead, Codex threads under their parent thread. Pi sessions and sessions across providers are never linked. `wait --children` keeps waiting while any session under the addressed one works or any of its subagents runs; it takes `--until done` or `--until ended` and prints one `tree_done` / `tree_ended` line.
+
 ## Choosing the right command
 
 | User wants to know... | Command |
@@ -180,6 +189,7 @@ Blocks until one live session meets the condition (`needs-input`, `done`, `ended
 | "Find that conversation where..." | `c9watch search "<keywords>"` |
 | "How far along is that task?" | `c9watch tasks <id>` |
 | "What did session X change or run?" | `c9watch activity <key> --compact` (drop `--compact` for command text) |
+| "Which agents did session X start? Are they all done?" | `c9watch tree --compact`; `c9watch wait <key> --children --until done` |
 | "Who am I?" | `c9watch self` |
 | "Stop that other session" | `c9watch list` to find PID, confirm, then `c9watch stop <pid>` |
 

@@ -14,7 +14,7 @@ use crate::session::cache::{
 };
 use crate::session::parser::{parse_jsonl_entries, MessageContent, SessionEntry};
 use chrono::{DateTime, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -23,7 +23,7 @@ use std::sync::{LazyLock, Mutex};
 use std::time::Instant;
 
 /// Status of a detected subagent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SubagentStatus {
     Running,
@@ -31,7 +31,7 @@ pub enum SubagentStatus {
 }
 
 /// A subagent invocation found in a parent session's JSONL.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubagentInfo {
     /// The Agent tool's `tool_use_id` — unique within the parent session.

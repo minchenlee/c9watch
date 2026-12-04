@@ -267,3 +267,78 @@ Dated 2026-12-04.
   - *History:* rows with `sourceGone` get a quiet "Transcript removed" badge and "Prompt not kept" in place of the prompt; opening one loads no conversation and shows the kept metadata and activity summary.
   - *On-screen strings:* Settings: "History index"; "Kept on this computer"; "Keeps sessions in History and Cost after their transcripts are deleted: the session list, cost per day and an activity summary. Conversation text is never kept."; "File"; "Kept"; "{n} sessions · {size}" / "1 session · {size}" / "Nothing kept yet"; "Keep sessions for"; "Older sessions are removed from the index." (+ " Now: {n} days." for a value set elsewhere); "Saving…"; "90 days", "1 year", "2 years", "Forever"; "Remove {n} sessions older than {period}?" (period "90 days", "1 year", "2 years"; "Remove 1 session older than {period}?"); "{m} of them have no transcript and cannot be restored." ("1 of them has …"; "It has no transcript and cannot be restored." when one session is removed); "Remove", "Cancel"; "Clear index"; "Removes everything the index kept. Sessions whose transcripts are still on disk are added back at the next update."; "Remove all {n} sessions from the index?" ("Remove the 1 session from the index?"); "Clear", "Clearing…"; "This index was written by a newer c9watch and is read-only here."; "The index file could not be read. c9watch left it untouched." History: "Transcript removed"; "Prompt not kept"; "The transcript of this session was removed. c9watch kept this summary; it never keeps the conversation itself."; "Project", "Last active" (the History list's own relative time), "Activity", "Turns", "Active time", "Files changed", "and {n} more"; "No activity summary was kept for this session."; "The activity summary could not be read."; close button label "Close".
   - *Outstanding:* two new macOS baselines, `history-gone.png` and `history-gone-overlay.png` (their tests check content and stop before the screenshot until the PNGs are committed from the macOS runner).
+
+## M12
+
+Dated 2026-12-04.
+
+### What links what (read from the code first)
+
+| Child | Field on the child | Parent | Where it is produced |
+|---|---|---|---|
+| Claude Code subagent (Agent or Task tool call) | none: the `tool_use` in the parent's transcript, done when its `tool_result` appears | the Claude Code session whose transcript holds the call | `session/subagents.rs` (`all_subagents_by_session`) |
+| Claude Code agent-team teammate | `teammate.leadSessionId` (from the process's `--parent-session-id`) | `claudeCode:<leadSessionId>` | `session/teammates.rs`, `detector_cli.rs` (`teammate_sessions`) |
+| Codex spawned thread | `agentKind: subagent` with `parentThreadId` (`source.subagent.thread_spawn.parent_thread_id`) and `rootSessionId` (`session_id`) | `codex:<id>` | `session/codex.rs` (`apply_session_meta`) |
+| Cursor subagent chat | `agentKind: subagent`, `parentThreadId` (the folder `agent-transcripts/<parent>/subagents/<child>.jsonl`) | `cursor:<id>` | `session/cursor.rs` |
+| OpenCode child session | `agentKind: subagent`, `parentThreadId` (the server's `parentID`, scoped by directory) | `opencode:<id>` | `session/opencode.rs` |
+
+Not linkable, so never a child: Pi (every session is a root); Claude Code
+sessions started by another program (Agent SDK, `claude -p`): they record no
+parent; a Codex thread started from Claude Code (`originator: Claude Code`,
+`surface: integration`): it does not name the Claude Code session; any link
+across providers; Codex internal threads (guardian, review), which detection
+does not list. A Claude Code subagent's own transcript
+(`<session>/subagents/agent-<id>.jsonl`) is not a session in `list`, so a
+subagent is a node of its own kind, not a session. `agentPath` is read but
+not used for links: it names a place in the agent tree, not a session id.
+
+### CLI
+
+- **`c9watch tree` is one JSON object** `{schema: 1, roots, sessions, subagents}`; nodes have `key`, `type`, `provider`, `id`, `status` or `subagentStatus`, `relation` and `via` (children), `missingParent` (roots), `session` or the subagent fields, and `children` (always present). `TREE_SCHEMA = 1`, additive like the other schemas.
+- **Subagent keys are `<parent sessionKey>#<tool use id>`.** They are not session keys; `view` does not take them.
+- **`subagentStatus` is its own field** (`running`, `completed`, as `SubagentInfo` serializes it), so the four session status values are untouched.
+- **`--compact`** prints `list --compact`'s session object and drops subagent descriptions; without it the session object is `list`'s full form. No text form: no other command has one, and `--pretty` stays pretty-printed JSON.
+- **`--provider`** is accepted, as on the other detection commands. No `--project`.
+- **A child hangs under the first live parent it records**, in this order: `teammate.leadSessionId`, `parentThreadId`, `rootSessionId`. A Codex thread whose parent has stopped hangs under its root. With none live, it is a root with `missingParent` (the first recorded parent).
+- **Order:** roots and child sessions by key (byte order); subagents after child sessions, in transcript order. A loop of links is cut at the smallest key.
+- **Subagents** are those `all_subagents_by_session` returns (running, and completed in the last 60 s), and only under a live parent.
+- **No new Tauri command.** The Monitor builds its tree in TypeScript (`src/lib/session-tree.ts`) from the sessions and subagents it already has; `scripts/test-session-tree.mjs` checks it against the Rust golden. Chosen over a shared Rust function behind a new IPC command so that the default view makes no new calls and remote clients need nothing new. The cost is two copies of the rules, pinned by that test.
+
+### `wait --children`
+
+- **Addressed node:** the one live session `<session>` resolves to, as plain `wait`. Its subtree is waited for, not its parent.
+- **Members:** the addressed session; any live session that records a member as parent (live or not); subagents of member Claude Code sessions. Sticky: a member that stops stays a member (stopped).
+- **`done`:** no member session `Working` and no member subagent `running`, in one poll; met at once when that is so at the start (as plain `done`). `Connecting` is not working.
+- **`ended`:** no member session live and no member subagent running. `needs-input` and `any-change` with `--children` are an error (exit 1): what they would mean for a tree is not defined.
+- **Exit codes as `wait`:** 0, 2, 124, 1. Exit 3 is not used.
+- **Output:** one line, `event: tree_done` or `tree_ended`, with `sessionId`, `sessionKey`, `nodes` (every member seen) and `timestamp`; `schema` is the event schema (1).
+- **Known limits:** a child that starts after the condition was met is not waited for; a Claude Code subagent is seen only while its parent is live (its running entries are dropped with the parent).
+
+### Fixed data
+
+- **The roadmap's fixed data is synthetic**: `src-tauri/core/tests/fixtures/synthetic-tree/input.json` (marked `_synthetic`). The corpus under `tests/corpus/` has no subagent, teammate or Codex child thread, and nothing was added there. It holds a Claude Code lead with two subagents and a teammate, a teammate whose lead is not live, a Codex root with a child thread and a thread whose parent is gone (linked by `rootSessionId`), a running subagent of a session that is not live, and a Pi session.
+- **`cli-golden/tree.json`** is that data through `tree_json` (compact session objects), written by the core test `session::tree::tests::synthetic_tree_matches_the_golden`, not by running the binary: a live teammate needs a real teammate process. `cli-golden/tree-claude-code-subagent.json` and `wait-children-done.json` come from the real binary in `cli_golden.rs`, with a synthetic transcript written by the test.
+- **Golden files written by `UPDATE_GOLDEN=1`** for these three only; no existing golden changed.
+
+### Monitor
+
+- **Opt-in, offered as a fourth entry of the sort menu, `Tree`.** It is the only place that adds no pixels to the default screen: a new view button would widen the header on every Monitor screen. Picking a view button leaves the tree; the choice is remembered in `monitorSort` like the other entries. This puts a view in a menu labelled "Sort sessions" (see open questions).
+- **The tree view lists child sessions as rows of their own**; the other views keep nesting Codex child threads in their parent's card, unchanged. Roots follow the attention order of the other views; children follow the tree's order.
+- **Subagent polling** runs only while the tree view is shown (the component subscribes, not the page).
+- **Status words are the existing ones** (`getSessionStatusLabel`, `getSubagentStatusLabel`); `MATE` is the card's existing teammate badge.
+- **`missingParent` is not shown on screen** (it would need a new string).
+- **New visual test** `monitor tab › tree view: children under the session that started them` uses `snapOrSkipWithoutBaseline` (`monitor-tree.png`, macOS baseline still to be made). Its extra fixture sessions (`tests/visual/classic/fixtures/tree.ts`) are served only with the harness option `tree`.
+
+### On-screen strings (the owner approves wording)
+
+- Sort menu option: `Tree`.
+- Relation badges on child rows: `SUBAGENT`, `THREAD` (new); `MATE` (already on cards).
+- Accessible name of the list: `Session tree`.
+- Everything else on a row is existing text: the session title, provider badge, project name, `getSessionStatusLabel` / `getSubagentStatusLabel` words, a subagent's description and agent type, and the connector glyphs `├─` / `└─`.
+
+### Open for the owner
+
+- Where the tree view is offered: in the sort menu (no change to the default screen) or as a fourth view button (changes the header on every screen, so a change to the default interface).
+- Whether the on-screen strings above are right.
+- Whether `wait --children` should also accept `needs-input` ("tell me when anything in the tree needs me").
+- The macOS visual baseline `monitor-tree.png`, and the screen check on a Mac.

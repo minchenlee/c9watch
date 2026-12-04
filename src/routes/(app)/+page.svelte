@@ -19,6 +19,7 @@
 	import StatusBar from '$lib/components/StatusBar.svelte';
 	import SessionCard from '$lib/components/SessionCard.svelte';
 	import DenseBoard from '$lib/components/DenseBoard.svelte';
+	import SessionTree from '$lib/components/SessionTree.svelte';
 	import ExpandedCardOverlay from '$lib/components/ExpandedCardOverlay.svelte';
 	import ToastNotifications from '$lib/components/ToastNotifications.svelte';
 	import QRCodeModal from '$lib/components/QRCodeModal.svelte';
@@ -43,7 +44,7 @@
 	import type { HiddenClaudeSession, SessionProvider } from '$lib/types';
 	import ProviderFilter from '$lib/components/ProviderFilter.svelte';
 	import { providerFilter } from '$lib/stores/provider-filter';
-	import { matchesProvider, providerFilterLabel, providerSessionKey, providerOf, sessionKeyOf } from '$lib/provider';
+	import { isHiddenInternalSession, matchesProvider, providerFilterLabel, providerSessionKey, providerOf, sessionKeyOf } from '$lib/provider';
 
 	// Keep observing when the Monitor tab or duration fields are hidden.
 	onMount(() => observedWorkingSince.subscribe(() => {}));
@@ -77,9 +78,17 @@
 	let conversation = $derived($currentConversation);
 
 	let viewMode = $state<'project' | 'all' | 'dense'>('project');
-	let isDense = $derived(viewMode === 'dense');
-	type MonitorSort = 'attention' | 'project' | 'last-active';
+	// 'tree' is an opt-in view offered in the sort menu (roadmap M12): it
+	// shows every live session and subagent under the session that started it.
+	type MonitorSort = 'attention' | 'project' | 'last-active' | 'tree';
 	let sortMode = $state<MonitorSort>('attention');
+	let isTree = $derived(sortMode === 'tree');
+	let isDense = $derived(viewMode === 'dense' && !isTree);
+	/** Picking a view button leaves the tree view. */
+	function setViewMode(mode: typeof viewMode) {
+		viewMode = mode;
+		if (isTree) sortMode = 'attention';
+	}
 
 	let isCompact = $state(false);
 
@@ -116,7 +125,7 @@
 				viewMode = saved;
 			}
 			const savedSort = localStorage.getItem('monitorSort');
-			if (savedSort === 'project' || savedSort === 'last-active') {
+			if (savedSort === 'project' || savedSort === 'last-active' || savedSort === 'tree') {
 				sortMode = savedSort;
 			}
 			const savedCompact = localStorage.getItem('sessionViewCompact');
@@ -370,6 +379,14 @@
 		sessions
 			.filter((session) => $visibleTopLevelSessionIds.has(sessionKeyOf(session)))
 			.filter((session) => matchesProvider(session, $providerFilter))
+	);
+
+	// The tree view lists child sessions too (the other views nest them in
+	// their parent's card), in the attention order of `sessions`.
+	let treeSessions = $derived(
+		isTree
+			? sessions.filter((session) => !isHiddenInternalSession(session) && matchesProvider(session, $providerFilter))
+			: []
 	);
 
 	let projectGroups = $derived(groupByProjectAndStatus(filteredSessions));
@@ -680,6 +697,7 @@
 						<option value="attention">Attention first</option>
 						<option value="project">Project (A–Z)</option>
 						<option value="last-active">Last active</option>
+						<option value="tree">Tree</option>
 					</select>
 					<div class="view-toggle">
 						<button
@@ -719,8 +737,8 @@
 					<div class="view-toggle">
 						<button 
 							class="toggle-btn" 
-							class:active={viewMode === 'project'} 
-							onclick={() => viewMode = 'project'}
+							class:active={viewMode === 'project' && !isTree} 
+							onclick={() => setViewMode('project')}
 							title="Group by Project"
 						>
 							<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
@@ -734,8 +752,8 @@
 						</button>
 						<button 
 							class="toggle-btn" 
-							class:active={viewMode === 'all'} 
-							onclick={() => viewMode = 'all'}
+							class:active={viewMode === 'all' && !isTree} 
+							onclick={() => setViewMode('all')}
 							title="Show All"
 						>
 							<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -747,8 +765,8 @@
 						</button>
 						<button
 							class="toggle-btn"
-							class:active={viewMode === 'dense'}
-							onclick={() => viewMode = 'dense'}
+							class:active={viewMode === 'dense' && !isTree}
+							onclick={() => setViewMode('dense')}
 							title="Dense: project tiles, one row per session"
 						>
 							<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -797,7 +815,9 @@
 				</div>
 			{:else}
 
-				{#if viewMode === 'dense'}
+				{#if isTree}
+					<SessionTree sessions={treeSessions} onexpand={handleExpand} />
+				{:else if viewMode === 'dense'}
 					<DenseBoard
 						groups={projectGroups}
 						useGroupOrder={sortMode !== 'attention'}

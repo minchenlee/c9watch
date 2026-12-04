@@ -1,0 +1,233 @@
+{
+  "roots": [
+    {
+      "children": [
+        {
+          "children": [],
+          "id": "00000000-0000-4000-8000-00000000c002",
+          "key": "claudeCode:00000000-0000-4000-8000-00000000c002",
+          "provider": "claudeCode",
+          "relation": "teammate",
+          "session": {
+            "agentKind": "root",
+            "agentNickname": "reviewer",
+            "canOpen": false,
+            "canRename": false,
+            "canStop": false,
+            "id": "00000000-0000-4000-8000-00000000c002",
+            "kind": "interactive",
+            "pid": 41002,
+            "projectPath": "/synthetic/project",
+            "provider": "claudeCode",
+            "sessionKey": "claudeCode:00000000-0000-4000-8000-00000000c002",
+            "sessionName": "project",
+            "sourceHealth": "fresh",
+            "status": "Working",
+            "surface": "claudeCode",
+            "teammate": {
+              "agentName": "reviewer",
+              "agentType": "general-purpose",
+              "leadSessionId": "00000000-0000-4000-8000-00000000c001",
+              "teamName": "session-00000000"
+            }
+          },
+          "status": "Working",
+          "type": "session",
+          "via": "teammate.leadSessionId"
+        },
+        {
+          "agentType": "Explore",
+          "children": [],
+          "completedAt": "2026-01-01T00:01:10.000Z",
+          "id": "toolu_synthetic_01",
+          "key": "claudeCode:00000000-0000-4000-8000-00000000c001#toolu_synthetic_01",
+          "provider": "claudeCode",
+          "relation": "subagent",
+          "startedAt": "2026-01-01T00:00:10.000Z",
+          "subagentStatus": "completed",
+          "type": "subagent",
+          "via": "parentTranscript"
+        },
+        {
+          "agentType": "general-purpose",
+          "children": [],
+          "id": "toolu_synthetic_02",
+          "key": "claudeCode:00000000-0000-4000-8000-00000000c001#toolu_synthetic_02",
+          "provider": "claudeCode",
+          "relation": "subagent",
+          "startedAt": "2026-01-01T00:02:00.000Z",
+          "subagentStatus": "running",
+          "type": "subagent",
+          "via": "parentTranscript"
+        }
+      ],
+      "id": "00000000-0000-4000-8000-00000000c001",
+      "key": "claudeCode:00000000-0000-4000-8000-00000000c001",
+      "provider": "claudeCode",
+      "session": {
+        "agentKind": "root",
+        "canOpen": true,
+        "canRename": true,
+        "canStop": true,
+        "entrypoint": "cli",
+        "id": "00000000-0000-4000-8000-00000000c001",
+        "kind": "interactive",
+        "pid": 41001,
+        "projectPath": "/synthetic/project",
+        "provider": "claudeCode",
+        "sessionKey": "claudeCode:00000000-0000-4000-8000-00000000c001",
+        "sessionName": "project",
+        "sourceHealth": "fresh",
+        "status": "WaitingForInput",
+        "surface": "claudeCode"
+      },
+      "status": "WaitingForInput",
+      "type": "session"
+    },
+    {
+      "children": [],
+      "id": "00000000-0000-4000-8000-00000000c003",
+      "key": "claudeCode:00000000-0000-4000-8000-00000000c003",
+      "missingParent": "claudeCode:00000000-0000-4000-8000-00000000c0ff",
+      "provider": "claudeCode",
+      "session": {
+        "agentKind": "root",
+        "agentNickname": "tester",
+        "canOpen": false,
+        "canRename": false,
+        "canStop": false,
+        "id": "00000000-0000-4000-8000-00000000c003",
+        "kind": "interactive",
+        "pid": 41003,
+        "projectPath": "/synthetic/other",
+        "provider": "claudeCode",
+        "sessionKey": "claudeCode:00000000-0000-4000-8000-00000000c003",
+        "sessionName": "other",
+        "sourceHealth": "fresh",
+        "status": "WaitingForInput",
+        "surface": "claudeCode",
+        "teammate": {
+          "agentName": "tester",
+          "leadSessionId": "00000000-0000-4000-8000-00000000c0ff",
+          "teamName": "session-00000000"
+        }
+      },
+      "status": "WaitingForInput",
+      "type": "session"
+    },
+    {
+      "children": [
+        {
+          "children": [],
+          "id": "00000000-0000-7000-8000-0000000c0d02",
+          "key": "codex:00000000-0000-7000-8000-0000000c0d02",
+          "provider": "codex",
+          "relation": "thread",
+          "session": {
+            "agentKind": "subagent",
+            "agentNickname": "worker",
+            "agentPath": "/root/worker",
+            "agentRole": "explorer",
+            "canOpen": false,
+            "canRename": false,
+            "canStop": false,
+            "id": "00000000-0000-7000-8000-0000000c0d02",
+            "kind": "interactive",
+            "parentThreadId": "00000000-0000-7000-8000-0000000c0d01",
+            "pid": 0,
+            "projectPath": "/synthetic/project",
+            "provider": "codex",
+            "rootSessionId": "00000000-0000-7000-8000-0000000c0d01",
+            "sessionKey": "codex:00000000-0000-7000-8000-0000000c0d02",
+            "sessionName": "project",
+            "sourceHealth": "fresh",
+            "status": "Working",
+            "surface": "cli"
+          },
+          "status": "Working",
+          "type": "session",
+          "via": "parentThreadId"
+        },
+        {
+          "children": [],
+          "id": "00000000-0000-7000-8000-0000000c0d03",
+          "key": "codex:00000000-0000-7000-8000-0000000c0d03",
+          "provider": "codex",
+          "relation": "thread",
+          "session": {
+            "agentKind": "subagent",
+            "agentNickname": "helper",
+            "agentPath": "/root/gone/helper",
+            "canOpen": false,
+            "canRename": false,
+            "canStop": false,
+            "id": "00000000-0000-7000-8000-0000000c0d03",
+            "kind": "interactive",
+            "parentThreadId": "00000000-0000-7000-8000-0000000c0d09",
+            "pid": 0,
+            "projectPath": "/synthetic/project",
+            "provider": "codex",
+            "rootSessionId": "00000000-0000-7000-8000-0000000c0d01",
+            "sessionKey": "codex:00000000-0000-7000-8000-0000000c0d03",
+            "sessionName": "project",
+            "sourceHealth": "fresh",
+            "status": "WaitingForInput",
+            "surface": "cli"
+          },
+          "status": "WaitingForInput",
+          "type": "session",
+          "via": "rootSessionId"
+        }
+      ],
+      "id": "00000000-0000-7000-8000-0000000c0d01",
+      "key": "codex:00000000-0000-7000-8000-0000000c0d01",
+      "provider": "codex",
+      "session": {
+        "agentKind": "root",
+        "canOpen": false,
+        "canRename": false,
+        "canStop": false,
+        "id": "00000000-0000-7000-8000-0000000c0d01",
+        "kind": "interactive",
+        "pid": 0,
+        "projectPath": "/synthetic/project",
+        "provider": "codex",
+        "rootSessionId": "00000000-0000-7000-8000-0000000c0d01",
+        "sessionKey": "codex:00000000-0000-7000-8000-0000000c0d01",
+        "sessionName": "project",
+        "sourceHealth": "fresh",
+        "status": "WaitingForInput",
+        "surface": "cli"
+      },
+      "status": "WaitingForInput",
+      "type": "session"
+    },
+    {
+      "children": [],
+      "id": "00000000-0000-4000-8000-0000000000a1",
+      "key": "pi:00000000-0000-4000-8000-0000000000a1",
+      "provider": "pi",
+      "session": {
+        "agentKind": "root",
+        "canOpen": false,
+        "canRename": false,
+        "canStop": false,
+        "id": "00000000-0000-4000-8000-0000000000a1",
+        "kind": "interactive",
+        "pid": 0,
+        "projectPath": "/synthetic/other",
+        "provider": "pi",
+        "sessionKey": "pi:00000000-0000-4000-8000-0000000000a1",
+        "sessionName": "other",
+        "sourceHealth": "fresh",
+        "status": "Working",
+        "surface": "unknown"
+      },
+      "status": "Working",
+      "type": "session"
+    }
+  ],
+  "schema": 1,
+  "sessions": 7,
+  "subagents": 2
+}

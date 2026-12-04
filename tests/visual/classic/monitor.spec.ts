@@ -9,6 +9,46 @@ test.describe('monitor tab', () => {
 		await snap(page, 'monitor-project');
 	});
 
+	test('tree view: children under the session that started them', async ({ page }, testInfo) => {
+		await openClassic(page, { tree: true });
+		// The default view does not change: the teammate and the Codex thread
+		// are not cards of their own, and nothing reads subagents.
+		await expect(page.locator('.session-tree')).toHaveCount(0);
+		const sort = page.getByRole('combobox', { name: 'Sort sessions' });
+		await sort.selectOption('tree');
+		await settle(page);
+		const tree = page.getByRole('list', { name: 'Session tree' });
+		const rows = tree.locator('.tree-row');
+		// Roots in attention order; children under their parent.
+		const lead = rows.filter({ hasText: 'Dashboard table perf' });
+		await expect(lead).not.toHaveClass(/child/);
+		const children = (text: string) => rows.filter({ hasText: text });
+		await expect(children('perf-reviewer')).toContainText('MATE');
+		await expect(children('perf-reviewer')).toHaveClass(/child/);
+		await expect(children('Benchmark the table with 10k rows')).toContainText('SUBAGENT');
+		await expect(children('Benchmark the table with 10k rows')).toContainText('Running');
+		// Completed more than a minute ago: gone, as in the expanded card.
+		await expect(children('Find every caller of useRows')).toHaveCount(0);
+		await expect(children('style-checker')).toContainText('THREAD');
+		await expect(children('style-checker')).toContainText('Ready');
+		// The teammate, then the subagent, right after the lead.
+		const texts = await rows.allInnerTexts();
+		const at = (text: string) => texts.findIndex((t) => t.includes(text));
+		expect([at('perf-reviewer'), at('Benchmark the table')])
+			.toEqual([at('Dashboard table perf') + 1, at('Dashboard table perf') + 2]);
+		expect(at('style-checker')).toBe(at('Init wizard copy review') + 1);
+		await expect.poll(() => page.evaluate(() => localStorage.getItem('monitorSort'))).toBe('tree');
+
+		// A view button leaves the tree view; the sort menu brings it back.
+		await page.getByTitle('Group by Project').click();
+		await expect(page.locator('.session-tree')).toHaveCount(0);
+		await expect(sort).toHaveValue('attention');
+		await sort.selectOption('tree');
+		await expect(tree).toBeVisible();
+		await expectNoUnhandledCommands(page);
+		await snapOrSkipWithoutBaseline(page, testInfo, 'monitor-tree');
+	});
+
 	test('updates the active turn timer and hides card fields independently', async ({ page }) => {
 		await openClassic(page, { monitorMetadata: true });
 		const codexCard = card(page, 'Init wizard copy review');
