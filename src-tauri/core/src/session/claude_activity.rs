@@ -49,11 +49,15 @@
 //! `isMeta` or a compaction summary, is held back like an `end_turn`, as an
 //! aborted turn end at its own time: a `turn_duration` line that follows
 //! takes its place (and keeps `aborted`), otherwise it becomes a turn end
-//! without a duration. It is ignored when a turn end was already added and
-//! no prompt or assistant line came since. A typed prompt that only starts
-//! with the marker is a prompt. The shape was checked against one Claude
-//! Code 2.1.336 transcript (a `user` line with one text block "[Request
-//! interrupted by user]", then the next prompt, no `turn_duration`); the
+//! without a duration. The text is compared with system tags removed
+//! (`strip_system_tags`), as for prompts. It is ignored when a turn end was
+//! already added and no prompt or assistant line came since. A typed prompt
+//! that only starts with the marker is a prompt. Known limit: a prompt the
+//! user types that is exactly a marker text cannot be told from the marker:
+//! during a turn it ends the turn as aborted, and right after a finished
+//! turn it is neither a prompt nor a turn end. The shape was checked against
+//! one Claude Code 2.1.336 transcript (a `user` line with one text block
+//! "[Request interrupted by user]", then the next prompt, no `turn_duration`); the
 //! "for tool use" form is not in any record we have.
 //!
 //! Not handled, for want of a record that shows them: Stop hooks that keep
@@ -623,7 +627,8 @@ impl Extractor {
             return;
         }
         let trimmed = text.trim();
-        if INTERRUPT_MARKERS.contains(&trimmed) {
+        // System tags removed, as the prompt filter below removes them.
+        if INTERRUPT_MARKERS.contains(&strip_system_tags(trimmed).trim()) {
             // The user stopped the turn. It takes the place of an `end_turn`
             // held back: one turn end, at the time of this line. A turn that
             // already ended, with no prompt and no agent line since, has
@@ -1950,6 +1955,32 @@ mod tests {
             synthetic_turn_duration(10, 9_000),
         ]);
         assert_eq!(turn_end_details(&activity), [(at(10), Some(9_000), false)]);
+    }
+
+    /// The marker with a system tag beside it, in a second text block or the
+    /// same text, is still the interrupt: system tags are left out, as for a
+    /// prompt. Before: a prompt and no turn end.
+    #[test]
+    fn synthetic_interrupt_with_a_system_tag_beside_it_ends_the_turn() {
+        let contents = [
+            json!([{"type": "text", "text": "[Request interrupted by user]"},
+                {"type": "text", "text": "<system-reminder>x</system-reminder>"}]),
+            json!("[Request interrupted by user]\n<system-reminder>x</system-reminder>\n"),
+        ];
+        for content in contents {
+            let activity = timeline(&[
+                synthetic_prompt(1, "first"),
+                synthetic_assistant(5, "m1", thinking(), "tool_use", None),
+                synthetic_line(
+                    15,
+                    "user",
+                    json!({"message": {"role": "user", "content": content.clone()}}),
+                ),
+            ]);
+            assert_eq!(kinds(&activity), ["prompt", "turnEnd"], "{content}");
+            assert_eq!(turn_end_details(&activity), [(at(15), None, true)]);
+            assert_eq!(activity.summary.turns, 1);
+        }
     }
 
     #[test]

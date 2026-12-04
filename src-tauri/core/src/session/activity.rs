@@ -319,10 +319,10 @@ pub enum ActivityDetail {
         /// Cost of this turn.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cost: Option<ActivityCost>,
-        /// The user stopped the turn (Claude Code: a user line that is
-        /// exactly "[Request interrupted by user]" or "[Request interrupted
-        /// by user for tool use]"; Codex: `turn_aborted`). Left out when
-        /// false.
+        /// The user stopped the turn (Claude Code: a user line whose text,
+        /// system tags removed, is exactly "[Request interrupted by user]"
+        /// or "[Request interrupted by user for tool use]"; Codex:
+        /// `turn_aborted`). Left out when false.
         #[serde(default, skip_serializing_if = "is_false")]
         aborted: bool,
     },
