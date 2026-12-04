@@ -3,7 +3,11 @@
 
 use super::{Capabilities, DataSource, ProviderAdapter};
 use crate::session::conversation::Conversation;
+use crate::session::enrichment::{
+    base_session, enrich_claude_transcript, with_certainty, EnrichContext, Session,
+};
 use crate::session::source::SessionProvider;
+use crate::session::source::{health_from_last_timestamp, DetectedSession, SessionIdentity};
 use std::path::Path;
 
 pub(crate) struct OpencodeAdapter;
@@ -21,6 +25,37 @@ impl ProviderAdapter for OpencodeAdapter {
             subagents: true,
             ..Capabilities::NONE
         }
+    }
+
+    fn enrich(
+        &self,
+        detected: DetectedSession,
+        identity: SessionIdentity,
+        ctx: &EnrichContext,
+    ) -> Option<Session> {
+        let Some(summary) = detected.opencode_summary.as_ref() else {
+            // Not from this provider's reader: read as a Claude Code transcript,
+            // as before the adapters.
+            return enrich_claude_transcript(detected, identity, ctx);
+        };
+        let uncertain = summary.uncertain.clone();
+        Some(with_certainty(
+            uncertain,
+            Session {
+                first_prompt: detected.official_name.clone().unwrap_or_default(),
+                modified: summary.modified.clone(),
+                status: summary.status.clone(),
+                // The OpenCode preview is HTTP-polled, not transcript-backed; treat
+                // the snapshot as fresh when it carries a timestamp, partial when not.
+                // The window matches the detector's snapshot freshness bound.
+                source_health: Some(health_from_last_timestamp(
+                    &summary.modified,
+                    (crate::session::opencode::IDLE_FRESHNESS_MS / 1000) as u64,
+                )),
+                latest_message: summary.diagnostic.clone(),
+                ..base_session(detected, identity)
+            },
+        ))
     }
 
     fn conversation(

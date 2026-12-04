@@ -3,8 +3,15 @@
 
 use super::{Capabilities, DataSource, ProviderAdapter};
 use crate::session::activity::RawActivity;
+use crate::session::codex::CodexLifecycle;
 use crate::session::conversation::{Conversation, ConversationMessage};
+use crate::session::enrichment::{
+    assistant_preview_since_last_user, base_session, enrich_claude_transcript, modified_or_started,
+    nickname_or_project, truncate_string, EnrichContext, Session,
+};
 use crate::session::source::SessionProvider;
+use crate::session::source::{health_from_last_timestamp, DetectedSession, SessionIdentity};
+use crate::session::SessionStatus;
 use std::path::Path;
 
 pub(crate) mod activity;
@@ -31,6 +38,55 @@ impl ProviderAdapter for CodexAdapter {
             record_times: true,
             ..Capabilities::NONE
         }
+    }
+
+    fn enrich(
+        &self,
+        detected: DetectedSession,
+        identity: SessionIdentity,
+        ctx: &EnrichContext,
+    ) -> Option<Session> {
+        let Some(summary) = detected.codex_summary.as_ref() else {
+            // Not from this provider's reader: read as a Claude Code transcript,
+            // as before the adapters.
+            return enrich_claude_transcript(detected, identity, ctx);
+        };
+        let session_id = identity.session_id.as_str();
+        let now_ms = ctx.now_ms();
+        Some(Session {
+            session_name: nickname_or_project(&detected),
+            codex_title: crate::session::codex::get_cached_codex_thread_title(session_id),
+            model: summary.model.clone(),
+            reasoning_effort: summary.reasoning_effort.clone(),
+            turn_started_at_ms: summary.turn_started_at_ms,
+            first_prompt: summary
+                .first_prompt()
+                .map(|prompt| truncate_string(prompt, 100))
+                .unwrap_or_else(|| "(No conversation yet)".to_string()),
+            message_count: summary.messages.len() as u32,
+            modified: modified_or_started(&summary.last_timestamp, detected.started_at_ms),
+            status: codex_status(summary, now_ms),
+            source_health: Some(health_from_last_timestamp(
+                &summary.last_timestamp,
+                if summary.lifecycle == CodexLifecycle::Working {
+                    crate::session::codex::WORKING_FRESHNESS_SECS
+                } else {
+                    crate::session::codex::IDLE_FRESHNESS_SECS
+                },
+            )),
+            latest_message: summary
+                .latest_message()
+                .map(|message| truncate_string(message, 200))
+                .unwrap_or_default(),
+            notification_preview: assistant_preview_since_last_user(
+                summary
+                    .messages
+                    .iter()
+                    .map(|m| (&m.message_type, m.content.as_str())),
+            ),
+            pending_tool_name: summary.pending_tool_name(now_ms).map(str::to_string),
+            ..base_session(detected, identity)
+        })
     }
 
     fn conversation(
@@ -61,5 +117,52 @@ impl ProviderAdapter for CodexAdapter {
 
     fn activity_session_ids(&self, home: &Path, prefix: &str) -> Vec<String> {
         activity::thread_ids_under(home, prefix)
+    }
+}
+
+/// Codex status from the rollout lifecycle plus the pending tool call.
+fn codex_status(
+    summary: &crate::session::codex::CodexRolloutSummary,
+    now_ms: i64,
+) -> SessionStatus {
+    if summary.needs_attention_at(now_ms) {
+        SessionStatus::NeedsAttention
+    } else if summary.lifecycle == CodexLifecycle::Working {
+        SessionStatus::Working
+    } else {
+        SessionStatus::WaitingForInput
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codex_pending_user_input_maps_to_needs_attention() {
+        use crate::session::codex::{
+            CodexPendingAction, CodexPendingKind, CodexRolloutSummary,
+            CODEX_ESCALATION_APPROVAL_DELAY_MS,
+        };
+        let mut summary = CodexRolloutSummary {
+            lifecycle: CodexLifecycle::Working,
+            ..Default::default()
+        };
+        assert_eq!(codex_status(&summary, 0), SessionStatus::Working);
+        summary.pending_action = Some(CodexPendingAction {
+            kind: CodexPendingKind::Escalation,
+            tool_name: "exec".into(),
+            since_ms: Some(0),
+        });
+        assert_eq!(codex_status(&summary, 1_000), SessionStatus::Working);
+        assert_eq!(
+            codex_status(&summary, CODEX_ESCALATION_APPROVAL_DELAY_MS),
+            SessionStatus::NeedsAttention
+        );
+        summary.lifecycle = CodexLifecycle::Idle;
+        assert_eq!(
+            codex_status(&summary, CODEX_ESCALATION_APPROVAL_DELAY_MS),
+            SessionStatus::WaitingForInput
+        );
     }
 }

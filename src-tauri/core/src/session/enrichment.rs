@@ -2,16 +2,13 @@ use crate::claude_hooks::{HookSessionState, PendingPermission};
 use crate::session::cache::{
     build_from_line_batches, refresh_incremental_entry, FileVersion, IncrementalEntry,
 };
-use crate::session::codex::CodexLifecycle;
-use crate::session::cursor::CursorLifecycle;
 use crate::session::owners::global_provider_source_owners;
 use crate::session::parser::parse_last_n_entries_from;
 use crate::session::parser::NativeTitles;
 use crate::session::permissions::PermissionChecker;
-use crate::session::pi::PiLifecycle;
 use crate::session::source::{
-    health_from_last_timestamp, AgentKind, CliActivity, DetectedSession, DetectionDiagnostics,
-    ProviderFilter, SessionIdentity, SessionKind, SessionProvider, SessionSurface, SourceHealth,
+    AgentKind, CliActivity, DetectedSession, DetectionDiagnostics, ProviderFilter, SessionIdentity,
+    SessionKind, SessionProvider, SessionSurface, SourceHealth,
 };
 use crate::session::status::{
     determine_status_with, get_pending_tool_input_with, get_pending_tool_name_with, StatusCertainty,
@@ -157,26 +154,6 @@ type NativeTitleStamp = FileVersion;
 static NATIVE_TITLE_CACHE: LazyLock<
     Mutex<HashMap<std::path::PathBuf, (NativeTitleStamp, NativeTitles)>>,
 > = LazyLock::new(|| Mutex::new(HashMap::new()));
-
-fn claude_custom_name(
-    provider: SessionProvider,
-    names: &crate::session::CustomNames,
-    session_id: &str,
-) -> Option<String> {
-    (provider == SessionProvider::ClaudeCode)
-        .then(|| names.get(session_id).cloned())
-        .flatten()
-}
-
-fn claude_custom_title(
-    provider: SessionProvider,
-    titles: &crate::session::CustomTitles,
-    session_id: &str,
-) -> Option<String> {
-    (provider == SessionProvider::ClaudeCode)
-        .then(|| titles.get(session_id).cloned())
-        .flatten()
-}
 
 /// Look up the native custom and AI titles for a session JSONL, using a strong
 /// file stamp when the platform provides one and a safe re-scan otherwise.
@@ -407,188 +384,88 @@ pub fn enrich_detected_sessions(
     detected_sessions: Vec<DetectedSession>,
     diagnostics: DetectionDiagnostics,
 ) -> Result<(Vec<Session>, DetectionDiagnostics), String> {
-    // c9watch's own names and titles apply only to Claude Code sessions and
-    // live in `~/.claude`: skip reading them when there is none.
-    let has_claude = detected_sessions
-        .iter()
-        .any(|detected| detected.provider == SessionProvider::ClaudeCode);
-    let (custom_names, custom_titles) = if has_claude {
-        (
-            crate::session::CustomNames::load(),
-            crate::session::CustomTitles::load(),
-        )
-    } else {
-        Default::default()
-    };
+    let ctx = EnrichContext::new(Utc::now().timestamp_millis());
     let mut sessions = Vec::new();
-    let now_ms = Utc::now().timestamp_millis();
-
-    for mut detected in detected_sessions {
+    for detected in detected_sessions {
         // Get session ID - if not found, skip this session
         let Some(identity) = detected.identity() else {
             continue;
         };
-        let session_id = identity.session_id.as_str();
-
-        if let Some(summary) = detected.codex_summary.as_ref() {
-            sessions.push(Session {
-                session_name: default_session_name(&detected, &custom_names, session_id),
-                custom_title: claude_custom_title(detected.provider, &custom_titles, session_id),
-                codex_title: crate::session::codex::get_cached_codex_thread_title(session_id),
-                model: summary.model.clone(),
-                reasoning_effort: summary.reasoning_effort.clone(),
-                turn_started_at_ms: summary.turn_started_at_ms,
-                first_prompt: summary
-                    .first_prompt()
-                    .map(|prompt| truncate_string(prompt, 100))
-                    .unwrap_or_else(|| "(No conversation yet)".to_string()),
-                message_count: summary.messages.len() as u32,
-                modified: modified_or_started(&summary.last_timestamp, detected.started_at_ms),
-                status: codex_status(summary, now_ms),
-                source_health: Some(health_from_last_timestamp(
-                    &summary.last_timestamp,
-                    if summary.lifecycle == CodexLifecycle::Working {
-                        crate::session::codex::WORKING_FRESHNESS_SECS
-                    } else {
-                        crate::session::codex::IDLE_FRESHNESS_SECS
-                    },
-                )),
-                latest_message: summary
-                    .latest_message()
-                    .map(|message| truncate_string(message, 200))
-                    .unwrap_or_default(),
-                notification_preview: assistant_preview_since_last_user(
-                    summary
-                        .messages
-                        .iter()
-                        .map(|m| (&m.message_type, m.content.as_str())),
-                ),
-                pending_tool_name: summary.pending_tool_name(now_ms).map(str::to_string),
-                ..base_session(detected, identity)
-            });
-            continue;
+        let adapter = crate::session::adapters::adapter(detected.provider);
+        if let Some(session) = adapter.enrich(detected, identity, &ctx) {
+            sessions.push(session);
         }
+    }
 
-        if let Some(summary) = detected.cursor_summary.as_ref() {
-            let working = summary.lifecycle == CursorLifecycle::Working;
-            let uncertain = summary.record_health.uncertain.clone();
-            push_with_certainty(
-                &mut sessions,
-                uncertain,
-                Session {
-                    session_name: default_session_name(&detected, &custom_names, session_id),
-                    custom_title: claude_custom_title(
-                        detected.provider,
-                        &custom_titles,
-                        session_id,
+    let mut sessions = dedup_newest_wins(sessions);
+    fill_away_fields(&mut sessions);
+    Ok((sessions, diagnostics))
+}
+
+/// What every adapter's `enrich` of one pass shares: the time of the pass
+/// and c9watch's own names and titles, read once and only when a provider
+/// with [`Capabilities::c9watch_titles`] asks for them.
+///
+/// [`Capabilities::c9watch_titles`]: crate::session::adapters::Capabilities::c9watch_titles
+pub struct EnrichContext {
+    now_ms: i64,
+    titles: std::cell::OnceCell<(crate::session::CustomNames, crate::session::CustomTitles)>,
+}
+
+impl EnrichContext {
+    pub(crate) fn new(now_ms: i64) -> Self {
+        Self {
+            now_ms,
+            titles: std::cell::OnceCell::new(),
+        }
+    }
+
+    /// The time of this pass, in ms since the epoch.
+    pub fn now_ms(&self) -> i64 {
+        self.now_ms
+    }
+
+    fn titles(
+        &self,
+        provider: SessionProvider,
+    ) -> Option<&(crate::session::CustomNames, crate::session::CustomTitles)> {
+        // c9watch's own names and titles apply only to the providers that
+        // declare them, and live in `~/.claude`: never read otherwise.
+        crate::session::adapters::capabilities(provider)
+            .c9watch_titles
+            .then(|| {
+                self.titles.get_or_init(|| {
+                    (
+                        crate::session::CustomNames::load(),
+                        crate::session::CustomTitles::load(),
                     )
-                    .or_else(|| detected.official_name.clone()),
-                    cursor_title: summary.cursor_title.clone(),
-                    first_prompt: summary
-                        .first_prompt()
-                        .map(|prompt| truncate_string(prompt, 100))
-                        .unwrap_or_else(|| "(No conversation yet)".to_string()),
-                    message_count: summary.messages.len() as u32,
-                    modified: modified_or_started(&summary.last_timestamp, detected.started_at_ms),
-                    status: transcript_status(working, summary.empty),
-                    source_health: Some(health_from_last_timestamp(
-                        &summary.last_timestamp,
-                        if working {
-                            crate::session::cursor::WORKING_FRESHNESS_SECS
-                        } else {
-                            crate::session::cursor::IDLE_FRESHNESS_SECS
-                        },
-                    )),
-                    latest_message: summary
-                        .latest_message()
-                        .map(|message| truncate_string(message, 200))
-                        .unwrap_or_default(),
-                    notification_preview: assistant_preview_since_last_user(
-                        summary
-                            .messages
-                            .iter()
-                            .map(|m| (&m.message_type, m.content.as_str())),
-                    ),
-                    ..base_session(detected, identity)
-                },
-            );
-            continue;
-        }
+                })
+            })
+    }
 
-        if let Some(summary) = detected.opencode_summary.as_ref() {
-            let uncertain = summary.uncertain.clone();
-            push_with_certainty(
-                &mut sessions,
-                uncertain,
-                Session {
-                    custom_title: claude_custom_title(
-                        detected.provider,
-                        &custom_titles,
-                        session_id,
-                    ),
-                    first_prompt: detected.official_name.clone().unwrap_or_default(),
-                    modified: summary.modified.clone(),
-                    status: summary.status.clone(),
-                    // The OpenCode preview is HTTP-polled, not transcript-backed; treat
-                    // the snapshot as fresh when it carries a timestamp, partial when not.
-                    // The window matches the detector's snapshot freshness bound.
-                    source_health: Some(health_from_last_timestamp(
-                        &summary.modified,
-                        (crate::session::opencode::IDLE_FRESHNESS_MS / 1000) as u64,
-                    )),
-                    latest_message: summary.diagnostic.clone(),
-                    ..base_session(detected, identity)
-                },
-            );
-            continue;
-        }
+    /// c9watch's own name for a `provider` session.
+    pub fn custom_name(&self, provider: SessionProvider, session_id: &str) -> Option<String> {
+        self.titles(provider)
+            .and_then(|(names, _)| names.get(session_id).cloned())
+    }
 
-        if let Some(summary) = detected.pi_summary.as_ref() {
-            let working = summary.lifecycle == PiLifecycle::Working;
-            let uncertain = summary.record_health.uncertain.clone();
-            push_with_certainty(
-                &mut sessions,
-                uncertain,
-                Session {
-                    session_name: default_session_name(&detected, &custom_names, session_id),
-                    custom_title: claude_custom_title(
-                        detected.provider,
-                        &custom_titles,
-                        session_id,
-                    ),
-                    first_prompt: summary
-                        .first_prompt
-                        .as_deref()
-                        .map(|prompt| truncate_string(prompt, 100))
-                        .filter(|prompt| !prompt.trim().is_empty())
-                        .unwrap_or_else(|| "(No conversation yet)".to_string()),
-                    model: summary.model.clone(),
-                    reasoning_effort: summary.reasoning_effort.clone(),
-                    message_count: summary.message_count as u32,
-                    modified: modified_or_started(&summary.last_timestamp, detected.started_at_ms),
-                    status: transcript_status(working, summary.empty),
-                    source_health: Some(health_from_last_timestamp(
-                        &summary.last_timestamp,
-                        if working {
-                            crate::session::pi::PI_FRESHNESS_WORKING_SECS
-                        } else {
-                            crate::session::pi::PI_FRESHNESS_IDLE_SECS
-                        },
-                    )),
-                    latest_message: summary
-                        .latest_snippet
-                        .as_deref()
-                        .map(|message| truncate_string(message, 200))
-                        .unwrap_or_default(),
-                    notification_preview: summary.latest_assistant_text.clone(),
-                    pending_tool_name: summary.pending_tool_name.clone(),
-                    turn_ended_with_error: summary.ended_with_error,
-                    ..base_session(detected, identity)
-                },
-            );
-            continue;
-        }
+    /// c9watch's own title for a `provider` session.
+    pub fn custom_title(&self, provider: SessionProvider, session_id: &str) -> Option<String> {
+        self.titles(provider)
+            .and_then(|(_, titles)| titles.get(session_id).cloned())
+    }
+}
 
+/// The card of a session read from a Claude Code transcript: Claude Code's
+/// own sessions, and (as before the adapters) any detected session that
+/// carries no summary of its provider's reader. `None` skips it.
+pub(crate) fn enrich_claude_transcript(
+    mut detected: DetectedSession,
+    identity: SessionIdentity,
+    ctx: &EnrichContext,
+) -> Option<Session> {
+    let session_id = identity.session_id.as_str();
+    {
         // A teammate's transcript was picked through a pinned directory. It
         // is read only through the descriptor that proves the path still
         // names the file selection matched, never reopened by name; a
@@ -600,7 +477,7 @@ pub fn enrich_detected_sessions(
                 let Some(pinned) = detected.project_path.parent().and_then(|projects| {
                     crate::session::teammates::still_names(&path, projects, file)
                 }) else {
-                    continue;
+                    return None;
                 };
                 Some(Pinned(pinned))
             }
@@ -815,11 +692,11 @@ pub fn enrich_detected_sessions(
             SourceHealth::Stale
         };
         if message_count == 0 && !cli_sourced {
-            continue;
+            return None;
         }
 
         // Use custom name if available, otherwise use detected project name
-        if let Some(name) = claude_custom_name(detected.provider, &custom_names, session_id) {
+        if let Some(name) = ctx.custom_name(detected.provider, session_id) {
             detected.project_name = name;
         }
 
@@ -831,10 +708,9 @@ pub fn enrich_detected_sessions(
         };
         let custom_title = native_titles
             .custom
-            .or_else(|| claude_custom_title(detected.provider, &custom_titles, session_id));
+            .or_else(|| ctx.custom_title(detected.provider, session_id));
 
-        push_with_certainty(
-            &mut sessions,
+        Some(with_certainty(
             uncertain,
             Session {
                 custom_title,
@@ -860,25 +736,17 @@ pub fn enrich_detected_sessions(
                 turn_ended_with_error: crate::session::status::turn_ended_with_api_error(&entries),
                 ..base_session(detected, identity)
             },
-        );
+        ))
     }
-
-    let mut sessions = dedup_newest_wins(sessions);
-    fill_away_fields(&mut sessions);
-    Ok((sessions, diagnostics))
 }
 
-/// Push `session`; when `uncertain` holds a reason, mark it uncertain first
-/// (see [`mark_uncertain`]).
-fn push_with_certainty(
-    sessions: &mut Vec<Session>,
-    uncertain: Option<String>,
-    mut session: Session,
-) {
+/// `session`, marked uncertain first when `uncertain` holds a reason (see
+/// [`mark_uncertain`]).
+pub(crate) fn with_certainty(uncertain: Option<String>, mut session: Session) -> Session {
     if let Some(reason) = uncertain {
         mark_uncertain(&mut session, reason);
     }
-    sessions.push(session);
+    session
 }
 
 /// Roadmap M2 case (b): c9watch cannot tell this session's status. The
@@ -904,7 +772,7 @@ impl Session {
 /// Card fields that come straight from the detected session, plus empty
 /// defaults. Provider branches override the fields they compute
 /// (name, prompt, counts, status, health, previews) with struct-update syntax.
-fn base_session(detected: DetectedSession, identity: SessionIdentity) -> Session {
+pub(crate) fn base_session(detected: DetectedSession, identity: SessionIdentity) -> Session {
     Session {
         session_key: identity.key(),
         id: identity.session_id,
@@ -962,19 +830,17 @@ fn base_session(detected: DetectedSession, identity: SessionIdentity) -> Session
     }
 }
 
-/// c9watch custom name, then the agent nickname, then the project name.
-fn default_session_name(
-    detected: &DetectedSession,
-    custom_names: &crate::session::CustomNames,
-    session_id: &str,
-) -> String {
-    claude_custom_name(detected.provider, custom_names, session_id)
-        .or_else(|| detected.agent_nickname.clone())
+/// The agent nickname, else the project name: the name of a card that has
+/// no c9watch name.
+pub(crate) fn nickname_or_project(detected: &DetectedSession) -> String {
+    detected
+        .agent_nickname
+        .clone()
         .unwrap_or_else(|| detected.project_name.clone())
 }
 
 /// The transcript's last timestamp, or the start time when it has none yet.
-fn modified_or_started(last_timestamp: &str, started_at_ms: Option<i64>) -> String {
+pub(crate) fn modified_or_started(last_timestamp: &str, started_at_ms: Option<i64>) -> String {
     if last_timestamp.is_empty() {
         started_at_ms
             .and_then(DateTime::<Utc>::from_timestamp_millis)
@@ -987,7 +853,7 @@ fn modified_or_started(last_timestamp: &str, started_at_ms: Option<i64>) -> Stri
 
 /// Status of a transcript-backed provider: an empty working transcript is
 /// still connecting.
-fn transcript_status(working: bool, empty: bool) -> SessionStatus {
+pub(crate) fn transcript_status(working: bool, empty: bool) -> SessionStatus {
     if !working {
         SessionStatus::WaitingForInput
     } else if empty {
@@ -999,7 +865,7 @@ fn transcript_status(working: bool, empty: bool) -> SessionStatus {
 
 /// Newest non-blank assistant text after the last user message, truncated
 /// for a notification preview. Takes `(message_type, content)` in order.
-fn assistant_preview_since_last_user<'a>(
+pub(crate) fn assistant_preview_since_last_user<'a>(
     messages: impl DoubleEndedIterator<Item = (&'a crate::session::MessageType, &'a str)>,
 ) -> Option<String> {
     messages
@@ -1020,20 +886,6 @@ fn fill_away_fields(sessions: &mut [Session]) {
         );
         session.last_assistant_message =
             crate::session::away::last_assistant_line(session.notification_preview.as_deref());
-    }
-}
-
-/// Codex status from the rollout lifecycle plus the pending tool call.
-fn codex_status(
-    summary: &crate::session::codex::CodexRolloutSummary,
-    now_ms: i64,
-) -> SessionStatus {
-    if summary.needs_attention_at(now_ms) {
-        SessionStatus::NeedsAttention
-    } else if summary.lifecycle == CodexLifecycle::Working {
-        SessionStatus::Working
-    } else {
-        SessionStatus::WaitingForInput
     }
 }
 
@@ -1700,34 +1552,6 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn codex_pending_user_input_maps_to_needs_attention() {
-        use crate::session::codex::{
-            CodexPendingAction, CodexPendingKind, CodexRolloutSummary,
-            CODEX_ESCALATION_APPROVAL_DELAY_MS,
-        };
-        let mut summary = CodexRolloutSummary {
-            lifecycle: CodexLifecycle::Working,
-            ..Default::default()
-        };
-        assert_eq!(codex_status(&summary, 0), SessionStatus::Working);
-        summary.pending_action = Some(CodexPendingAction {
-            kind: CodexPendingKind::Escalation,
-            tool_name: "exec".into(),
-            since_ms: Some(0),
-        });
-        assert_eq!(codex_status(&summary, 1_000), SessionStatus::Working);
-        assert_eq!(
-            codex_status(&summary, CODEX_ESCALATION_APPROVAL_DELAY_MS),
-            SessionStatus::NeedsAttention
-        );
-        summary.lifecycle = CodexLifecycle::Idle;
-        assert_eq!(
-            codex_status(&summary, CODEX_ESCALATION_APPROVAL_DELAY_MS),
-            SessionStatus::WaitingForInput
-        );
-    }
 
     #[test]
     fn test_truncate_string_no_truncation() {
@@ -3244,6 +3068,9 @@ mod hook_prompt_tests {
 #[cfg(test)]
 mod repair_regressions {
     use super::*;
+    use crate::session::codex::CodexLifecycle;
+    use crate::session::cursor::CursorLifecycle;
+    use crate::session::pi::PiLifecycle;
 
     fn fixture() -> tempfile::TempDir {
         // macOS exposes its temporary root through /var -> /private/var.

@@ -5,8 +5,9 @@
 use super::{Capabilities, DataSource, ProviderAdapter};
 use crate::session::activity::RawActivity;
 use crate::session::conversation::{Conversation, ConversationMessage};
+use crate::session::enrichment::{enrich_claude_transcript, EnrichContext, Session};
 use crate::session::parser::parse_all_entries_with_progress;
-use crate::session::source::SessionProvider;
+use crate::session::source::{DetectedSession, SessionIdentity, SessionProvider};
 use crate::session::{extract_messages, find_claude_session_file_under, MessageType};
 use std::path::Path;
 
@@ -38,6 +39,15 @@ impl ProviderAdapter for ClaudeCodeAdapter {
             c9watch_titles: true,
             primary: true,
         }
+    }
+
+    fn enrich(
+        &self,
+        detected: DetectedSession,
+        identity: SessionIdentity,
+        ctx: &EnrichContext,
+    ) -> Option<Session> {
+        enrich_claude_transcript(detected, identity, ctx)
     }
 
     fn conversation(

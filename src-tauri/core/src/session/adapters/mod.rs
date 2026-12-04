@@ -23,7 +23,8 @@
 use crate::harness::HarnessEntry;
 use crate::session::activity::RawActivity;
 use crate::session::conversation::Conversation;
-use crate::session::source::SessionProvider;
+use crate::session::enrichment::{EnrichContext, Session};
+use crate::session::source::{DetectedSession, SessionIdentity, SessionProvider};
 use serde::Serialize;
 use std::path::Path;
 
@@ -124,6 +125,20 @@ pub trait ProviderAdapter: Sync {
     /// The provider's entry in `harness/registry.json`.
     fn harness(&self) -> &'static HarnessEntry {
         crate::harness::entry(self.provider())
+    }
+
+    /// The card of one detected session: status, prompt, counts, previews,
+    /// health and certainty, on top of the fields detection gave
+    /// (`enrichment::base_session`). `None` leaves the session out of the
+    /// list. The default is the detected fields only, status `Connecting`.
+    fn enrich(
+        &self,
+        detected: DetectedSession,
+        identity: SessionIdentity,
+        ctx: &EnrichContext,
+    ) -> Option<Session> {
+        let _ = ctx;
+        Some(crate::session::enrichment::base_session(detected, identity))
     }
 
     /// The conversation of `session_id`, Claude Code transcripts read under
