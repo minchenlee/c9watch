@@ -670,6 +670,31 @@ c9watch hooks --uninstall   # remove them
 With no flags, reads one Claude Code hook event from stdin; Claude Code runs it.
 See [Claude Code hooks](claude-hooks.md).
 
+### `report` — Report Status From a Hook (opt-in)
+
+```bash
+c9watch report --from codex     # in a Codex hook: reads the hook event on stdin
+c9watch report --from cursor    # in a Cursor hook
+c9watch report --source my-agent --session run-1 --state waiting --tool shell
+c9watch report --install codex [--dry-run]    # add the Codex hooks to ~/.codex/hooks.json
+c9watch report --uninstall codex [--dry-run]  # remove them
+```
+
+The hook forms print nothing; `--install` / `--uninstall` print what they
+change. With `--from` it always exits 0, so the hook never decides
+anything. c9watch never edits a harness config on its own: you add the hook
+yourself, or run `--install codex`, which prints every entry it adds, backs
+up the file, refuses a file it cannot parse and is undone by
+`--uninstall codex`. Codex then asks you to review the hooks once in
+`/hooks`.
+Sessions of a `--source` with no adapter are listed by `list`, `status`,
+`watch`, `wait` and `tree` (as roots; not with `--provider`) as
+`provider: "reported"`, with `reportedSource`. A bad value or `--dry-run`
+without `--install`/`--uninstall` is a usage error (exit 2) and writes
+nothing; the flag form prints nothing and exits 0, or 1 with a JSON error
+when the state cannot be written. See [report.md](report.md) and
+[cli-contract.md](cli-contract.md).
+
 ### `index` — Local Index
 
 The [local index](local-index.md) keeps session metadata, cost per day and
@@ -979,7 +1004,7 @@ If the prefix is ambiguous (matches multiple sessions), an error is returned. Pr
 | `activity` | yes | yes | no | no | no |
 | `tasks`, `stop`, `self` | yes | no | no | no | no |
 
-`NeedsAttention` is not reported for every provider: Cursor Agent, Pi and OpenCode sessions never show it, and for Codex an approval of an escalated command is a 35-second heuristic. See [accuracy-matrix.md](accuracy-matrix.md).
+`NeedsAttention` is not reported for every provider: Cursor Agent, Pi and OpenCode sessions never show it, and for Codex an approval of an escalated command is a 35-second heuristic. See [accuracy-matrix.md](accuracy-matrix.md). With the opt-in Codex hook ([report.md](report.md)) a Codex approval shows at once.
 
 ### OpenCode (preview)
 
@@ -1030,4 +1055,4 @@ c9watch search "database migration" --project myapp
 - **An unknown command never opens the app.** In the desktop app's binary, any first argument that does not start with `-` is a CLI command. The app opens with no argument, or with a first argument that starts with `-` and is not a CLI flag (macOS passes `-psn_…` when it starts the app), so an unknown flag in first position opens the app instead of printing a usage error.
 - **No stderr noise** — debug warnings are suppressed in CLI mode.
 - **System XML tags** (e.g., `<local-command-caveat>`, `<system-reminder>`) are stripped from all text fields.
-- **Write path** — `stop` signals a Claude Code process, and `hooks` / `usage-bridge` with `--install` (or `hooks --uninstall`) edit `~/.claude/settings.json` after a backup. No other command changes an agent's sessions or settings. c9watch does write its own caches and state: for example `history`, `search` and `cost` update `~/.codex/c9watch-archive-cache.json`, `hooks` (run by Claude Code) records prompt state, and `usage-bridge` records a usage snapshot. c9watch does not start sessions or send input to them.
+- **Write path** — `stop` signals a Claude Code process, and `hooks` / `usage-bridge` with `--install` (or `hooks --uninstall`) edit `~/.claude/settings.json` after a backup. `report --install codex` / `--uninstall codex` edit `~/.codex/hooks.json` (or `$CODEX_HOME/hooks.json`) after a backup, only when you run them. No other command changes an agent's sessions or settings; `report` itself writes only c9watch's own state files. c9watch does write its own caches and state: for example `history`, `search` and `cost` update `~/.codex/c9watch-archive-cache.json`, `hooks` (run by Claude Code) records prompt state, and `usage-bridge` records a usage snapshot. c9watch does not start sessions or send input to them.

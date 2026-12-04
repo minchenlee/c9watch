@@ -40,6 +40,7 @@ adapter, in `src-tauri/core/src/session/adapters/`:
 | `polled_error` | `detection`, a provider that always answers the poll | no error |
 | `supplied_sessions` (rows with no process: reported to c9watch) | any; asked whether or not `detection` is on | none |
 | `enrich` (the card) | always called | the detected fields, status `Connecting` |
+| `enrich_pass` (what `enrich` shares across one pass, from every session of the pass; read with `EnrichContext::pass_state`) | any | nothing |
 | `conversation` | `conversation` | error: no conversation |
 | `activity`, `activity_session_ids` (M13) | `activity` | not supported, no ids |
 | `history`, `search` (History, `search`) | `history` | not asked |
@@ -53,10 +54,12 @@ adapter, in `src-tauri/core/src/session/adapters/`:
 | `record_type_name`, `observe_status_record`, `unreadable_record_is_uncertain` (M2) | record files | the record's `type`; no status rule; a bad line makes the status uncertain |
 | `detection_failure_reason`, `readable_root_problem`, `doctor_checks` | any | the generic reason; none; nothing added |
 | `badge_label` (frontend badge, macOS widget) | always | the harness label in capitals |
+| `harness` (the registry entry) | not a reports-only provider (`Capabilities::reports_only`) | the provider's `registry.json` entry |
 
 These capabilities are read by code: `detection`, `conversation`,
 `activity`, `cost`, `history`, `tasks`, `subagent_calls`, `error_marker`
-and `record_times` (the alert rules), `stop`, `rename`, `c9watch_titles`
+and `record_times` (the alert rules), `wait_start` (the `waiting` alert
+rule), `stop`, `rename`, `c9watch_titles`
 and `primary`. These are only declared for now: `open`, `subagents`,
 `waiting_signal` and `hooks`. Every capability of every provider is
 written out in `every_capability_is_pinned`, so flipping one fails a
@@ -70,16 +73,34 @@ it off.
 
 ### Providers the contract has to fit
 
-- **`Reported` (PR #281)**: no transcript, no conversation; the harness
-  reports its sessions to c9watch. `data_sources: &[Reports]`,
-  `detection: false`, and `supplied_sessions` returns the reported rows
-  (`DetectedSession::read_only`: pid 0, no open, stop or rename). The
-  list, `watch` and the app's poll ask every registered provider for
-  supplied rows and enrich them through its `enrich`. Nothing in
-  `enrichment.rs` or `state.rs` changes. Checked by the fake provider
-  test `a_reported_provider_without_detection_gets_cards`. Not covered:
-  where the reports come from (an HTTP route or a file) and how long a
-  row lives. That is the adapter's own code.
+- **`Reported` (M10, `adapters/reported.rs`)**: no transcript, no
+  conversation; a hook reports its sessions to c9watch (`c9watch report`,
+  `docs/report.md`). `data_sources: &[Reports]`, `detection: false`, and
+  `supplied_sessions` returns the reported rows
+  (`DetectedSession::read_only`: pid 0, no open, stop or rename; the
+  row in the payload). The list, `watch` and the app's poll ask every
+  registered provider for supplied rows and enrich them through its
+  `enrich`. Also checked by the fake provider test
+  `a_reported_provider_without_detection_gets_cards`. Three additions to
+  the contract came from it (decisions doc, M10, "Ported onto the
+  adapter contract"):
+  - A reports-only provider (`Capabilities::reports_only`) is not a
+    harness and has no `registry.json` entry, so `doctor` never lists
+    it. It is registered after every harness; generic code that reads
+    harness entries (`unreadable_sources_with`) skips it, and
+    `adapters_follow_the_harness_registry` compares the other adapters
+    with the registry. It is not in `SessionProvider::ALL` (no
+    `--provider` value); `ProviderFilter::ALL` includes it, a filter of
+    named providers does not. The frontend lists keep it out of
+    `PROVIDERS` and add it after the registry
+    (`scripts/test-provider-registry.mjs`, `REPORTS_ONLY`).
+  - `wait_start`: while a reported session waits, its alert clock is the
+    wait's start. The `waiting` alert rule needs `record_times` or
+    `wait_start`; `stalled` still needs `record_times`.
+  - `enrich_pass` and `EnrichContext::reports`: the reports read once per
+    enrichment, and per-provider state built from every session of the pass.
+    Codex uses both to show a thread's own reported wait, which an
+    ancestor thread's prompt ends; Cursor uses the reports only.
 - **OpenCode from its database (M8)**: `data_sources: &[Database]`,
   reading in `detect_checked` and `detect_polled`. Its OpenCode 2 checks
   (no server, the database's shape) are already adapter methods

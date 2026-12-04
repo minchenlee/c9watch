@@ -95,7 +95,11 @@ impl AlertRule {
             // A session's time is its last record's (not OpenCode's: a
             // preview read over HTTP, whose time field has not been
             // checked against the records).
-            Self::Stalled | Self::Waiting => caps.record_times,
+            Self::Stalled => caps.record_times,
+            // Or the start of the wait a report gave (`c9watch report`): a
+            // reported session has no records, so a long `working` with no
+            // report is not a stall, but its wait has a start.
+            Self::Waiting => caps.record_times || caps.wait_start,
             // `cost` reads the same records as the Cost tab.
             Self::Cost => caps.cost,
             // The provider writes an error marker that c9watch reads
@@ -934,13 +938,16 @@ mod tests {
     fn provider_support_matches_the_documented_table() {
         use SessionProvider::*;
         let table = [
-            (AlertRule::Stalled, [true, true, true, true, false]),
-            (AlertRule::Waiting, [true, true, true, true, false]),
-            (AlertRule::Cost, [true, true, false, true, false]),
-            (AlertRule::Error, [true, false, false, true, false]),
+            (AlertRule::Stalled, [true, true, true, true, false, false]),
+            (AlertRule::Waiting, [true, true, true, true, false, true]),
+            (AlertRule::Cost, [true, true, false, true, false, false]),
+            (AlertRule::Error, [true, false, false, true, false, false]),
         ];
         for (rule, row) in table {
-            for (provider, expected) in [ClaudeCode, Codex, Cursor, Pi, Opencode].iter().zip(row) {
+            for (provider, expected) in [ClaudeCode, Codex, Cursor, Pi, Opencode, Reported]
+                .iter()
+                .zip(row)
+            {
                 assert_eq!(rule.supports(*provider), expected, "{rule:?} {provider:?}");
             }
         }

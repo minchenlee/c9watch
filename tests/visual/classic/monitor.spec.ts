@@ -292,6 +292,35 @@ test.describe('expanded card overlay', () => {
 	});
 });
 
+test.describe('reported session', () => {
+	const reportedCard = (page: Page) =>
+		page.locator('.session-card').filter({ has: page.locator('.provider-badge', { hasText: 'my-agent' }) });
+
+	test('shows its source in the badge and no actions', async ({ page }, testInfo) => {
+		await page.setViewportSize({ width: 900, height: 1500 });
+		await openClassic(page, { reportedSession: true });
+		const reported = reportedCard(page);
+		await expect(reported).toHaveCount(1);
+		await expect(reported.locator('.provider-badge')).toHaveText('my-agent');
+		for (const title of ['Open', 'Stop', 'Rename']) await expect(reported.getByTitle(title, { exact: true })).toHaveCount(0);
+		await expectNoUnhandledCommands(page);
+		await snapOrSkipWithoutBaseline(page, testInfo, 'monitor-reported');
+	});
+
+	test('opens only the kept status, no conversation', async ({ page }, testInfo) => {
+		await openClassic(page, { reportedSession: true });
+		await reportedCard(page).click();
+		await settle(page);
+		const dialog = page.getByRole('dialog');
+		await expect(dialog.locator('.reported-rows dd').last()).toHaveText('my-agent/run-1');
+		await expect(dialog.locator('.reported-rows')).toContainText('shell');
+		const conversations = await page.evaluate(() => window.__C9_VISUAL_CALLS__?.get_conversation ?? 0);
+		expect(conversations, 'a reported session has no conversation to load').toBe(0);
+		await expectNoUnhandledCommands(page);
+		await snapOrSkipWithoutBaseline(page, testInfo, 'monitor-reported-overlay');
+	});
+});
+
 test.describe('harness health', () => {
 	// Roadmap M2: one hint line for unverified harnesses, and a status
 	// c9watch cannot tell is shown as Unknown with its reason.

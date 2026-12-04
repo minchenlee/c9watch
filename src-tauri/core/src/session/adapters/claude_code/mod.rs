@@ -59,6 +59,7 @@ impl ProviderAdapter for ClaudeCodeAdapter {
             hooks: true,
             error_marker: true,
             record_times: true,
+            wait_start: false,
             c9watch_titles: true,
             primary: true,
         }

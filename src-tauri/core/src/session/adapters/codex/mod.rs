@@ -14,9 +14,13 @@ use crate::session::enrichment::{
 use crate::session::history::{DeepSearchHit, HistoryEntry, SearchQuery};
 use crate::session::local_index::import::IndexPass;
 use crate::session::owners::ProviderSourceOwners;
+use crate::session::report::{CodexThread, CodexThreads, CodexWaits, ReportRecord};
 use crate::session::source::SessionProvider;
-use crate::session::source::{health_from_last_timestamp, DetectedSession, SessionIdentity};
+use crate::session::source::{
+    health_from_last_timestamp, DetectedSession, ProviderPayload, SessionIdentity,
+};
 use crate::session::SessionStatus;
+use std::collections::HashMap;
 use std::path::Path;
 
 pub(crate) mod activity;
@@ -103,6 +107,21 @@ impl ProviderAdapter for CodexAdapter {
         };
         let session_id = identity.session_id.as_str();
         let now_ms = ctx.now_ms();
+        let no_threads;
+        let threads = match ctx.pass_state(self.provider()).and_then(|p| p.get()) {
+            Some(threads) => threads,
+            None => {
+                no_threads = CodexThreads::new(HashMap::new());
+                &no_threads
+            }
+        };
+        let reports = ctx.reports();
+        let reported = codex_status_reported(
+            summary,
+            now_ms,
+            reports.for_session(SessionProvider::Codex, session_id),
+            crate::session::report::codex_wait(reports, threads, session_id),
+        );
         Some(Session {
             session_name: nickname_or_project(&detected),
             codex_title: crate::session::codex::get_cached_codex_thread_title(session_id),
@@ -115,7 +134,7 @@ impl ProviderAdapter for CodexAdapter {
                 .unwrap_or_else(|| "(No conversation yet)".to_string()),
             message_count: summary.messages.len() as u32,
             modified: modified_or_started(&summary.last_timestamp, detected.started_at_ms),
-            status: codex_status(summary, now_ms),
+            status: reported.status,
             source_health: Some(health_from_last_timestamp(
                 &summary.last_timestamp,
                 if summary.lifecycle == CodexLifecycle::Working {
@@ -134,9 +153,46 @@ impl ProviderAdapter for CodexAdapter {
                     .iter()
                     .map(|m| (&m.message_type, m.content.as_str())),
             ),
-            pending_tool_name: summary.pending_tool_name(now_ms).map(str::to_string),
+            pending_tool_name: reported.pending_tool_name,
+            // The `waiting` alert counts from the start of the row's own
+            // reported wait.
+            last_message_ms: reported.own_wait_since_ms,
             ..base_session(detected, identity)
         })
+    }
+
+    /// The listed Codex threads, their parents and when their turn ended: a
+    /// thread shows its own reported wait, which its ancestors' prompts can
+    /// end (`report::codex_wait`). Not built when no report was read.
+    fn enrich_pass(
+        &self,
+        detected: &[DetectedSession],
+        ctx: &EnrichContext,
+    ) -> Option<ProviderPayload> {
+        if ctx.reports().is_empty() {
+            return None;
+        }
+        let threads: HashMap<String, CodexThread> = detected
+            .iter()
+            .filter_map(|d| {
+                let summary = d.codex_summary.as_ref()?;
+                let id = d.identity()?.session_id.to_ascii_lowercase();
+                let parent = d
+                    .parent_thread_id
+                    .as_deref()
+                    .or(summary.parent_thread_id.as_deref())
+                    .map(str::to_ascii_lowercase)
+                    .filter(|parent| *parent != id);
+                Some((
+                    id,
+                    CodexThread {
+                        parent,
+                        turn_ended_at_ms: codex_turn_ended_at_ms(summary),
+                    },
+                ))
+            })
+            .collect();
+        Some(ProviderPayload::new(CodexThreads::new(threads)))
     }
 
     fn conversation(
@@ -182,6 +238,56 @@ fn codex_status(
     } else {
         SessionStatus::WaitingForInput
     }
+}
+
+/// [`codex_status`] and the pending tool, with a `c9watch report` applied:
+/// a reported wait shows at once, and the escalation guess yields to a
+/// report that saw the session move on after the call.
+fn codex_status_reported(
+    summary: &crate::session::codex::CodexRolloutSummary,
+    now_ms: i64,
+    report: Option<&ReportRecord>,
+    waits: CodexWaits<'_>,
+) -> CodexReported {
+    let pending = summary.pending_tool_name(now_ms).map(str::to_string);
+    let heuristic_since_ms = summary
+        .pending_action
+        .as_ref()
+        .filter(|action| {
+            pending.is_some() && action.kind == crate::session::codex::CodexPendingKind::Escalation
+        })
+        .and_then(|action| action.since_ms);
+    let base = codex_status(summary, now_ms);
+    // An own wait past the subagent cap: what c9watch shows with no hook
+    // (never a hook-based `Working`).
+    let (status, pending_tool_name) = if waits.own_capped && waits.wait.is_none() {
+        (base, pending)
+    } else {
+        crate::session::report::overlay_wait(base, pending, report, waits.wait, heuristic_since_ms)
+    };
+    CodexReported {
+        own_wait_since_ms: waits
+            .wait
+            .filter(|_| status == SessionStatus::NeedsAttention)
+            .map(|w| w.since_ms),
+        status,
+        pending_tool_name,
+    }
+}
+
+/// A Codex row's status once `c9watch report` is applied.
+struct CodexReported {
+    status: SessionStatus,
+    pending_tool_name: Option<String>,
+    /// The start of the row's own reported wait, when it shows one.
+    own_wait_since_ms: Option<i64>,
+}
+
+/// When the rollout shows the turn ended, if it did.
+fn codex_turn_ended_at_ms(summary: &crate::session::codex::CodexRolloutSummary) -> Option<i64> {
+    (summary.lifecycle != CodexLifecycle::Working)
+        .then(|| crate::session::report::rfc3339_ms(&summary.last_timestamp))
+        .flatten()
 }
 
 use crate::session::local_index::import::{entry, FoundMap};

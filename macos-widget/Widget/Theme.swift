@@ -62,6 +62,7 @@ enum Theme {
         case "PI": return accentGreen
         case "OPENCODE": return accentPink
         case "CLAUDE CODE": return accentAmber
+        case "REPORTED": return textSecondary
         default: return textMuted
         }
     }

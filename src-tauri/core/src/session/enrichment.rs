@@ -110,6 +110,10 @@ pub struct Session {
     pub can_open: bool,
     pub can_stop: bool,
     pub can_rename: bool,
+    /// The source name a `c9watch report` gave, for a session of a source
+    /// without an adapter (`provider: reported`). Absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reported_source: Option<String>,
     /// The last turn ended with an error marker in the record (Claude Code:
     /// an API error message; Pi: `stopReason: "error"`). Read by the alert
     /// rules only; not in the JSON.
@@ -231,23 +235,61 @@ pub(crate) fn detect_providers_with(
     Ok((sessions, diagnostics))
 }
 
-/// Enrichment-only: takes already-detected sessions and adds JSONL-derived fields.
-/// Split out so callers can drop a lock before doing slow JSONL parsing.
+/// Enrichment-only: takes already-detected sessions and adds JSONL-derived
+/// fields. Split out so callers can drop a lock before doing slow JSONL
+/// parsing. The reports of `c9watch report` under the data folder are read
+/// once for the pass (adapters apply them to their own sessions).
 pub fn enrich_detected_sessions(
     detected_sessions: Vec<DetectedSession>,
     diagnostics: DetectionDiagnostics,
 ) -> Result<(Vec<Session>, DetectionDiagnostics), String> {
-    enrich_detected_sessions_with(adapters::registry(), detected_sessions, diagnostics)
+    let reports = crate::session::report::live_snapshot();
+    enrich_detected_sessions_with_reports(detected_sessions, diagnostics, &reports)
 }
 
-/// [`enrich_detected_sessions`] through the adapters of `registry`. Every
-/// session's provider must be registered.
+/// [`enrich_detected_sessions`] with the `c9watch report` state given, so
+/// tests never read the real data folder.
+pub fn enrich_detected_sessions_with_reports(
+    detected_sessions: Vec<DetectedSession>,
+    diagnostics: DetectionDiagnostics,
+    reports: &crate::session::report::ReportSnapshot,
+) -> Result<(Vec<Session>, DetectionDiagnostics), String> {
+    enrich_detected_sessions_in(
+        adapters::registry(),
+        detected_sessions,
+        diagnostics,
+        reports,
+    )
+}
+
+/// [`enrich_detected_sessions`] through the adapters of `registry`, with no
+/// report. Every session's provider must be registered.
+#[cfg(test)]
 pub(crate) fn enrich_detected_sessions_with(
     registry: &Registry,
     detected_sessions: Vec<DetectedSession>,
     diagnostics: DetectionDiagnostics,
 ) -> Result<(Vec<Session>, DetectionDiagnostics), String> {
-    let ctx = EnrichContext::new(registry, Utc::now().timestamp_millis());
+    let reports = crate::session::report::ReportSnapshot::default();
+    enrich_detected_sessions_in(registry, detected_sessions, diagnostics, &reports)
+}
+
+/// [`enrich_detected_sessions_with_reports`] through the adapters of
+/// `registry`.
+fn enrich_detected_sessions_in(
+    registry: &Registry,
+    detected_sessions: Vec<DetectedSession>,
+    diagnostics: DetectionDiagnostics,
+    reports: &crate::session::report::ReportSnapshot,
+) -> Result<(Vec<Session>, DetectionDiagnostics), String> {
+    let mut ctx = EnrichContext::new(registry, Utc::now().timestamp_millis());
+    ctx.reports = reports.clone();
+    // What each provider shares across the pass, built once from every
+    // session it enriches.
+    ctx.passes = registry
+        .adapters()
+        .filter_map(|a| Some((a.provider(), a.enrich_pass(&detected_sessions, &ctx)?)))
+        .collect();
     let mut sessions = Vec::new();
     for detected in detected_sessions {
         // Get session ID - if not found, skip this session
@@ -265,13 +307,18 @@ pub(crate) fn enrich_detected_sessions_with(
     Ok((sessions, diagnostics))
 }
 
-/// What every adapter's `enrich` of one pass shares: the time of the pass
-/// and c9watch's own names and titles, read once and only when a provider
-/// with [`Capabilities::c9watch_titles`] asks for them.
+/// What every adapter's `enrich` of one pass shares: the time of the pass,
+/// c9watch's own names and titles, read once and only when a provider
+/// with [`Capabilities::c9watch_titles`] asks for them, the reports of
+/// `c9watch report` read for the pass, and what each provider built for the
+/// pass ([`ProviderAdapter::enrich_pass`]).
 ///
 /// [`Capabilities::c9watch_titles`]: crate::session::adapters::Capabilities::c9watch_titles
+/// [`ProviderAdapter::enrich_pass`]: crate::session::adapters::ProviderAdapter::enrich_pass
 pub struct EnrichContext {
     now_ms: i64,
+    reports: crate::session::report::ReportSnapshot,
+    passes: Vec<(SessionProvider, crate::session::source::ProviderPayload)>,
     /// The providers of the registry in use with
     /// [`Capabilities::c9watch_titles`].
     titled: Vec<SessionProvider>,
@@ -283,6 +330,8 @@ impl EnrichContext {
     pub(crate) fn new(registry: &Registry, now_ms: i64) -> Self {
         Self {
             now_ms,
+            reports: Default::default(),
+            passes: Vec::new(),
             titled: registry.providers_with(|c| c.c9watch_titles),
             titles: std::cell::OnceCell::new(),
         }
@@ -291,6 +340,23 @@ impl EnrichContext {
     /// The time of this pass, in ms since the epoch.
     pub fn now_ms(&self) -> i64 {
         self.now_ms
+    }
+
+    /// The reports (`c9watch report`) read for this pass.
+    pub fn reports(&self) -> &crate::session::report::ReportSnapshot {
+        &self.reports
+    }
+
+    /// What `provider` built for this pass
+    /// (`ProviderAdapter::enrich_pass`), if anything.
+    pub fn pass_state(
+        &self,
+        provider: SessionProvider,
+    ) -> Option<&crate::session::source::ProviderPayload> {
+        self.passes
+            .iter()
+            .find(|(p, _)| *p == provider)
+            .map(|(_, payload)| payload)
     }
 
     fn titles(
@@ -406,6 +472,7 @@ pub(crate) fn base_session(detected: DetectedSession, identity: SessionIdentity)
         can_open: detected.can_open,
         can_stop: detected.can_stop,
         can_rename: detected.can_rename,
+        reported_source: None,
         turn_ended_with_error: false,
         last_message_ms: None,
         transcript_modified_ms: None,

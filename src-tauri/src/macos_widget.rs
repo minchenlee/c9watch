@@ -77,9 +77,11 @@ impl<'a> WidgetSession<'a> {
     }
 }
 
-/// `sessionDisplayTitle` in `src/lib/session-utils.ts`.
+/// `sessionDisplayTitle` in `src/lib/session-utils.ts`. A session that is
+/// only reported to c9watch (`c9watch report`) has no title: its
+/// `<source>/<session>` id names it, as on its card.
 fn display_title(session: &Session) -> &str {
-    pick_title(
+    let title = pick_title(
         [
             session.custom_title.as_deref(),
             session.official_name.as_deref(),
@@ -89,7 +91,11 @@ fn display_title(session: &Session) -> &str {
             session.summary.as_deref(),
         ],
         &session.first_prompt,
-    )
+    );
+    if title.is_empty() && crate::session::adapters::capabilities(session.provider).reports_only() {
+        return &session.id;
+    }
+    title
 }
 
 /// The first non-empty field, else `first_prompt`, like the `||` chain in

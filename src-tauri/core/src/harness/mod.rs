@@ -207,7 +207,12 @@ pub fn registry() -> &'static Registry {
     &REGISTRY
 }
 
-/// The registry entry of `provider`. Every provider has one (tested).
+/// The registry entry of `provider`. Every provider of
+/// [`SessionProvider::ALL`] has one (tested). `Reported` has none, on
+/// purpose: it is not a harness c9watch reads (a hook states the status
+/// through `c9watch report`), so it has no version, data root or record
+/// types, and `doctor`, `unreadableSources` and the Monitor hint never name
+/// it. Nothing calls this with `Reported`.
 pub fn entry(provider: SessionProvider) -> &'static HarnessEntry {
     registry()
         .providers
@@ -551,7 +556,11 @@ pub fn unreadable_sources_with(
     let mut out = failures;
     let xdg = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
     if let Some(home) = home {
-        for adapter in adapters.adapters() {
+        // A reports-only provider has no entry and no data root.
+        for adapter in adapters
+            .adapters()
+            .filter(|a| !a.capabilities().reports_only())
+        {
             let entry = adapter.harness();
             if !filter.includes(entry.provider) || out.iter().any(|u| u.provider == entry.provider)
             {

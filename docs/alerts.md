@@ -22,12 +22,12 @@ lines never start a new episode. For the `stalled` clock only, any write
 to the transcript counts as activity (see below). The message time is
 used only by the rules (`AlertInput::from_session`); `list` is unchanged.
 
-| Rule | Fires when | Data source | Claude Code | Codex | Cursor | Pi | OpenCode |
-|---|---|---|---|---|---|---|---|
-| `stalled` | `Working`, and the last record, the last write to the transcript (Claude Code), and the moment this watcher saw the session turn `Working` are all at least N minutes old (N 1–180, default 15) | status and last record | yes: time of the last user or assistant record | yes: time of the last rollout line | yes: transcript file time | yes: time of the last message | not applicable (1) |
-| `waiting` | `NeedsAttention` or `WaitingForInput`, and the last record is at least N minutes old (N 1–1440, default 30) | status and last record | yes | yes | yes | yes | not applicable (1) |
-| `cost` | the session's cost is over N US dollars (N 0.01–10000, default 5) | the priced cost records of the session, read as the Cost tab reads them, every 60 s | yes | yes, when the model has a price | not applicable: no cost data | yes | not applicable (2) |
-| `error` | `WaitingForInput`, and the last turn ended with an error | the harness's own error marker on the last message | yes (3) | not applicable (4) | not applicable (5) | yes (6) | not applicable (7) |
+| Rule | Fires when | Data source | Claude Code | Codex | Cursor | Pi | OpenCode | Reported (8) |
+|---|---|---|---|---|---|---|---|---|
+| `stalled` | `Working`, and the last record, the last write to the transcript (Claude Code), and the moment this watcher saw the session turn `Working` are all at least N minutes old (N 1–180, default 15) | status and last record | yes: time of the last user or assistant record | yes: time of the last rollout line | yes: transcript file time | yes: time of the last message | not applicable (1) | not applicable: no activity data |
+| `waiting` | `NeedsAttention` or `WaitingForInput`, and the last record is at least N minutes old (N 1–1440, default 30) | status and last record | yes | yes | yes | yes | not applicable (1) | yes: from when the wait (or the state) began |
+| `cost` | the session's cost is over N US dollars (N 0.01–10000, default 5) | the priced cost records of the session, read as the Cost tab reads them, every 60 s | yes | yes, when the model has a price | not applicable: no cost data | yes | not applicable (2) | not applicable: no cost data |
+| `error` | `WaitingForInput`, and the last turn ended with an error | the harness's own error marker on the last message | yes (3) | not applicable (4) | not applicable (5) | yes (6) | not applicable (7) | not applicable: no error data |
 
 1. OpenCode is a preview read over HTTP. What its time field means has not
    been checked against its records. Waits for the database reader (M8).
@@ -57,6 +57,20 @@ used only by the rules (`AlertInput::from_session`); `list` is unchanged.
 7. The OpenCode 2 database records a failed turn (an `idle` row with
    `outcome: "failed"`, after an assistant row with `finish: "error"`, in
    the corpus sample), but c9watch does not read that database until M8.
+8. Sessions of a source with no adapter, known only from `c9watch report`
+   ([report.md](report.md)). c9watch keeps their status and nothing else:
+   no transcript, cost or error marker. A hook reports changes of state,
+   not activity, so a long `working` with no report says nothing about a
+   stall. `waiting` counts from the start of the oldest open wait
+   (`NeedsAttention`), or from when the state last changed
+   (`WaitingForInput`); a later report that changes nothing does not
+   restart it. Such a session disappears 1 hour after its last report, so
+   a `waiting` threshold over 60 minutes never fires for it. Reports on
+   Codex or Cursor sessions do not change these rules: those sessions are
+   Codex or Cursor rows. A Codex wait the hook reported counts from when the wait began.
+   A Codex subagent's reported wait ends after 1 hour
+   ([report.md](report.md)), so a `waiting` threshold over 60 minutes
+   cannot fire for it.
 
 ## When an alert is sent
 

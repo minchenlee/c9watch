@@ -49,6 +49,11 @@ pub enum SessionProvider {
     Cursor,
     Pi,
     Opencode,
+    /// A session of a source without a harness entry, known only from
+    /// `c9watch report` (`adapters::reported`). Not in
+    /// [`SessionProvider::ALL`], so it has no `--provider` value; listed only
+    /// without `--provider` ([`ProviderFilter::ALL`]).
+    Reported,
     /// A provider c9watch does not ship, for the tests of the adapter
     /// contract only (`session/adapters/fake_provider_tests.rs`). Not in
     /// [`SessionProvider::ALL`], the live registries or any build but the
@@ -75,6 +80,7 @@ impl SessionProvider {
             Self::Cursor => "cursor",
             Self::Pi => "pi",
             Self::Opencode => "opencode",
+            Self::Reported => "reported",
             #[cfg(test)]
             Self::Fake => "fake",
         }
@@ -102,6 +108,7 @@ impl SessionProvider {
             Self::Cursor => "Cursor",
             Self::Pi => "Pi",
             Self::Opencode => "OpenCode",
+            Self::Reported => "Reported",
             #[cfg(test)]
             Self::Fake => "Fake",
         }
@@ -126,8 +133,10 @@ pub struct ProviderFilter {
 }
 
 impl ProviderFilter {
-    /// Every provider: the behaviour without `--provider`.
-    pub const ALL: Self = Self { mask: 0b1_1111 };
+    /// Every provider: the behaviour without `--provider`. The only filter
+    /// that includes [`SessionProvider::Reported`], which has no
+    /// `--provider` value.
+    pub const ALL: Self = Self { mask: 0b11_1111 };
 
     /// Only `providers`. An empty list means every provider.
     pub fn only(providers: impl IntoIterator<Item = SessionProvider>) -> Self {
@@ -570,7 +579,9 @@ mod tests {
 
     /// `ALL` is written by hand. serde's derived error lists every variant
     /// in declaration order, so a variant missing from `ALL` fails here.
-    /// The test-only variant (`Fake`) comes last and is not in `ALL`.
+    /// `Reported` (sessions known only from `c9watch report`) is left out on
+    /// purpose: it has no `--provider` value. The test-only variant (`Fake`)
+    /// comes last and is not in `ALL`.
     #[test]
     fn provider_all_lists_every_serde_variant() {
         let err = serde_json::from_str::<SessionProvider>("\"__not_a_provider__\"")
@@ -578,6 +589,7 @@ mod tests {
             .to_string();
         let expected = SessionProvider::ALL
             .iter()
+            .chain(&[SessionProvider::Reported])
             .chain(&SessionProvider::TEST_ONLY)
             .map(|p| format!("`{}`", p.as_key()))
             .collect::<Vec<_>>()
@@ -586,6 +598,19 @@ mod tests {
             err.contains(&format!("expected one of {expected} ")),
             "SessionProvider::ALL is out of sync with the enum: {err}"
         );
+    }
+
+    /// Reported sessions are listed without `--provider` only: no
+    /// `--provider` value names them, and a filter of named providers
+    /// leaves them out.
+    #[test]
+    fn only_the_unfiltered_pass_includes_reported_sessions() {
+        assert!(ProviderFilter::ALL.includes(SessionProvider::Reported));
+        assert!(ProviderFilter::only([]).includes(SessionProvider::Reported));
+        for provider in SessionProvider::ALL {
+            assert!(!ProviderFilter::only([provider]).includes(SessionProvider::Reported));
+        }
+        assert!(SessionProvider::parse_key("reported").is_err());
     }
 
     #[test]
