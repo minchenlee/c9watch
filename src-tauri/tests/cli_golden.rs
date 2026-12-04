@@ -569,7 +569,7 @@ fn schema_prints_every_schema_file() {
     // Every command that prints JSON has a schema.
     for command in [
         "list", "status", "self", "view", "history", "search", "stop", "watch", "wait", "tasks",
-        "activity", "cost", "index",
+        "activity", "cost", "index", "tree",
     ] {
         assert!(
             names.iter().any(|n| n == command),
@@ -955,4 +955,141 @@ fn a_deleted_session_survives_in_history_cost_and_activity() {
     if real_before.is_none() {
         assert_eq!(real_index_state(), None, "a test created the real index");
     }
+}
+
+/// `tree` and `wait --children` on the stand-in Claude Code session, with
+/// a synthetic transcript (made up here, not a corpus record) that holds one
+/// Agent tool call. The session itself is idle; its subagent runs until the
+/// transcript gets the call's result.
+#[test]
+fn tree_and_wait_children_follow_a_running_subagent() {
+    use std::io::Write;
+
+    let g = Golden::new();
+    // The session of `Golden::new`, but idle.
+    let agents = serde_json::json!([{
+        "pid": g.sleeper.id(),
+        "cwd": g.root.join("work/proj"),
+        "kind": "interactive",
+        "startedAt": std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64
+            + 1000,
+        "sessionId": SID,
+        "name": "golden",
+        "status": "idle",
+    }]);
+    std::fs::write(g.root.join("bin/agents.json"), agents.to_string()).unwrap();
+    let cwd = g.root.join("work/proj").display().to_string();
+    let encoded: String = cwd
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let dir = g.root.join("h/.claude/projects").join(encoded);
+    std::fs::create_dir_all(&dir).unwrap();
+    let transcript = dir.join(format!("{SID}.jsonl"));
+    let line = |v: Value| v.to_string() + "\n";
+    let prompt = line(serde_json::json!({
+        "type": "user", "uuid": "u0", "timestamp": "2026-01-01T00:00:00.000Z",
+        "sessionId": SID, "cwd": cwd,
+        "message": {"role": "user", "content": "synthetic prompt"}
+    }));
+    let call = line(serde_json::json!({
+        "type": "assistant", "uuid": "u1", "parentUuid": "u0",
+        "timestamp": "2026-01-01T00:00:01.000Z", "sessionId": SID, "cwd": cwd,
+        "message": {"id": "m1", "role": "assistant", "model": "claude",
+            "content": [{"type": "tool_use", "id": "toolu_synthetic_01", "name": "Agent",
+                "input": {"subagent_type": "Explore", "description": "Synthetic: find the callers",
+                    "prompt": "synthetic"}}],
+            "stop_reason": "tool_use", "stop_sequence": null}
+    }));
+    std::fs::write(&transcript, prompt + &call).unwrap();
+
+    check("tree-claude-code-subagent", &g.result(&g.run(&["tree"])));
+
+    // Plain `wait --until done` is met at once: the session is not Working.
+    let plain = g.run(&["wait", "1111", "--until", "done", "--timeout", "30"]);
+    assert_eq!(plain.status.code(), Some(0));
+    // With --children it keeps waiting while the subagent runs.
+    let children = [
+        "wait",
+        "1111",
+        "--children",
+        "--until",
+        "done",
+        "--timeout",
+        "4",
+    ];
+    let out = g.run(&children);
+    assert_eq!(out.status.code(), Some(124), "{:?}", g.result(&out));
+    assert!(out.stdout.is_empty());
+    let append = |text: String| {
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&transcript)
+            .unwrap();
+        file.write_all(text.as_bytes()).unwrap();
+    };
+    let waited = [
+        "wait",
+        "1111",
+        "--children",
+        "--until",
+        "done",
+        "--timeout",
+        "30",
+    ];
+
+    // The call never gets a result, but the parent moves on: a later
+    // prompt and an `end_turn`. Its age is not what counts (it was as old
+    // above): the turn boundary after it is. `tree` marks it `stale` and
+    // `wait --children` no longer waits for it.
+    append(line(serde_json::json!({
+        "type": "user", "uuid": "u2", "parentUuid": "u1",
+        "timestamp": "2026-01-01T01:00:00.000Z", "sessionId": SID, "cwd": cwd,
+        "message": {"role": "user", "content": "synthetic next prompt"}
+    })));
+    append(line(serde_json::json!({
+        "type": "assistant", "uuid": "u3", "parentUuid": "u2",
+        "timestamp": "2026-01-01T01:00:01.000Z", "sessionId": SID, "cwd": cwd,
+        "message": {"id": "m2", "role": "assistant", "model": "claude",
+            "content": [{"type": "text", "text": "synthetic reply"}],
+            "stop_reason": "end_turn", "stop_sequence": null}
+    })));
+    check(
+        "tree-claude-code-subagent-stale",
+        &g.result(&g.run(&["tree", "--compact"])),
+    );
+    check("wait-children-stale", &g.result(&g.run(&waited)));
+
+    // A new call after that boundary is waited for again.
+    append(line(serde_json::json!({
+        "type": "assistant", "uuid": "u4", "parentUuid": "u3",
+        "timestamp": "2026-01-01T01:00:02.000Z", "sessionId": SID, "cwd": cwd,
+        "message": {"id": "m3", "role": "assistant", "model": "claude",
+            "content": [{"type": "tool_use", "id": "toolu_synthetic_02", "name": "Task",
+                "input": {"subagent_type": "Plan", "description": "Synthetic: plan the fix",
+                    "prompt": "synthetic"}}],
+            "stop_reason": "tool_use", "stop_sequence": null}
+    })));
+    let out = g.run(&children);
+    assert_eq!(out.status.code(), Some(124), "{:?}", g.result(&out));
+
+    // Its result arrives: the tree is done. Written now, so the completed
+    // call is still listed (60 s retention) and printed as completed.
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    append(line(serde_json::json!({
+        "type": "user", "uuid": "u5", "parentUuid": "u4",
+        "timestamp": now, "sessionId": SID, "cwd": cwd,
+        "message": {"role": "user", "content": [{"type": "tool_result",
+            "tool_use_id": "toolu_synthetic_02", "content": "synthetic result"}]}
+    })));
+    check("wait-children-done", &g.result(&g.run(&waited)));
+
+    // No single live session (here a subagent key): exit 4.
+    let sub = format!("claudeCode:{SID}#toolu_synthetic_01");
+    let out = g.run(&["wait", &sub, "--children", "--until", "done"]);
+    assert_eq!(out.status.code(), Some(4), "{:?}", g.result(&out));
+    g.assert_no_engine();
 }

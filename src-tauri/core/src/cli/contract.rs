@@ -15,7 +15,7 @@ use serde::Serialize;
 
 /// Schema number of the outputs this module versions: `list`, `status`,
 /// `self`, `view`, `history --envelope`, `search`, `stop`, `tasks`, `cost`,
-/// `index`.
+/// `index`, `tree`.
 /// `watch`/`wait` (`watch::EVENT_SCHEMA`) and `activity`
 /// (`session::activity::ACTIVITY_SCHEMA`) have their own numbers. Each
 /// output's number moves on its own; all are 1 in contract v1.
@@ -110,6 +110,10 @@ pub const SCHEMAS: &[(&str, &str)] = &[
     (
         "index",
         include_str!("../../../../docs/schema/index.schema.json"),
+    ),
+    (
+        "tree",
+        include_str!("../../../../docs/schema/tree.schema.json"),
     ),
     (
         "error",

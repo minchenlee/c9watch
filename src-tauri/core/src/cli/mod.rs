@@ -23,6 +23,7 @@ mod cost;
 mod index;
 mod session_json;
 mod session_ref;
+mod tree;
 use activity::cmd_activity;
 use cost::cmd_cost;
 use index::cmd_index;
@@ -51,6 +52,7 @@ pub const CLI_COMMANDS: &[&str] = &[
     "wait",
     "tasks",
     "activity",
+    "tree",
     "cost",
     "schema",
     "index",
@@ -325,6 +327,25 @@ pub enum Commands {
         #[arg(short, long, default_value = "2")]
         interval: u64,
 
+        /// Wait for the session and every session and subagent under it
+        /// (see `c9watch tree`); with `--until done` or `--until ended` only
+        #[arg(long)]
+        children: bool,
+
+        #[command(flatten)]
+        detect: DetectArgs,
+    },
+
+    /// Show which sessions and subagents started which, as one JSON tree
+    ///
+    /// Prints one JSON object with `schema: 1` and `roots`: Claude Code
+    /// subagents and agent-team teammates under their lead, Codex threads
+    /// under their parent thread (see docs/cli.md).
+    Tree {
+        /// Compact session objects, without subagent descriptions
+        #[arg(long)]
+        compact: bool,
+
         #[command(flatten)]
         detect: DetectArgs,
     },
@@ -460,12 +481,18 @@ pub fn run(cli: Cli) {
             until,
             timeout,
             interval,
+            children,
             detect,
-        } => match cmd_wait(&session_id, until, timeout, interval, &detect) {
+        } => match if children {
+            tree::cmd_wait_children(&session_id, until, timeout, interval, &detect)
+        } else {
+            cmd_wait(&session_id, until, timeout, interval, &detect)
+        } {
             Ok(0) => Ok(()),
             Ok(code) => process::exit(code),
             Err(e) => Err(e),
         },
+        Commands::Tree { compact, detect } => tree::cmd_tree(compact, cli.pretty, &detect),
         Commands::Tasks { session_id } => cmd_tasks(&session_id, cli.pretty),
         Commands::Activity {
             session_id,
