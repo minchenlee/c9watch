@@ -154,18 +154,18 @@ pub fn event_json(
 pub struct AlertArgs {
     /// Add an `alert` line when a Working session has written no new record
     /// for this many minutes (1-180)
-    #[arg(long, value_name = "MINUTES")]
+    #[arg(long, value_name = "MINUTES", value_parser = parse_alert_stalled)]
     pub alert_stalled: Option<u32>,
 
     /// Add an `alert` line when a session has waited for you for this many
     /// minutes (1-1440)
-    #[arg(long, value_name = "MINUTES")]
+    #[arg(long, value_name = "MINUTES", value_parser = parse_alert_waiting)]
     pub alert_waiting: Option<u32>,
 
     /// Add an `alert` line when a session's cost goes over this many US
     /// dollars (0.01-10000; Claude Code, Codex and Pi). Reads the cost
     /// records every 60 s, as `c9watch cost` does
-    #[arg(long, value_name = "USD")]
+    #[arg(long, value_name = "USD", value_parser = parse_alert_cost)]
     pub alert_cost: Option<f64>,
 
     /// Add an `alert` line when a turn ends with an error (Claude Code, Pi)
@@ -173,8 +173,46 @@ pub struct AlertArgs {
     pub alert_error: bool,
 }
 
+/// `--alert-stalled`: whole minutes within the rule's bounds. Anything else
+/// is a usage error (exit 2, contract v1), reported by the argument parser.
+fn parse_alert_stalled(value: &str) -> Result<u32, String> {
+    parse_minutes(value, crate::session::alerts::STALLED_MINUTES)
+}
+
+/// `--alert-waiting`: as [`parse_alert_stalled`], with its own bounds.
+fn parse_alert_waiting(value: &str) -> Result<u32, String> {
+    parse_minutes(value, crate::session::alerts::WAITING_MINUTES)
+}
+
+fn parse_minutes(value: &str, range: std::ops::RangeInclusive<u32>) -> Result<u32, String> {
+    value
+        .trim()
+        .parse::<u32>()
+        .ok()
+        .filter(|minutes| range.contains(minutes))
+        .ok_or_else(|| {
+            format!(
+                "expected whole minutes from {} to {}",
+                range.start(),
+                range.end()
+            )
+        })
+}
+
+/// `--alert-cost`: US dollars within the rule's bounds.
+fn parse_alert_cost(value: &str) -> Result<f64, String> {
+    use crate::session::alerts::{COST_USD_MAX, COST_USD_MIN};
+    value
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|usd| usd.is_finite() && (COST_USD_MIN..=COST_USD_MAX).contains(usd))
+        .ok_or_else(|| format!("expected US dollars from {COST_USD_MIN} to {COST_USD_MAX}"))
+}
+
 impl AlertArgs {
-    /// The rules these flags turn on, checked against their bounds.
+    /// The rules these flags turn on, checked against their bounds (the
+    /// flags' parsers already did; this keeps the two in step).
     pub fn rules(&self) -> Result<crate::session::alerts::AlertRules, String> {
         let defaults = crate::session::alerts::AlertRules::default();
         let rules = crate::session::alerts::AlertRules {
@@ -486,12 +524,21 @@ mod tests {
         for bad in [
             &["--alert-stalled", "0"][..],
             &["--alert-stalled", "181"],
+            &["--alert-stalled", "1.5"],
             &["--alert-waiting", "1441"],
             &["--alert-cost", "0"],
             &["--alert-cost", "NaN"],
+            &["--alert-cost", "inf"],
             &["--alert-waiting", "-5"],
         ] {
             assert!(rules_from(bad).is_err(), "{bad:?}");
+            // A usage error from the argument parser: exit 2 (contract v1).
+            let mut argv = vec!["watch"];
+            argv.extend_from_slice(bad);
+            let Err(err) = <Flags as clap::Parser>::try_parse_from(argv) else {
+                panic!("the parser accepted {bad:?}");
+            };
+            assert_eq!(err.exit_code(), 2, "{bad:?}");
         }
     }
 

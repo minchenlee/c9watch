@@ -83,6 +83,9 @@ the app does not need to run.
 | `--alert-cost <USD>` (0.01–10000) | `cost` | The session's cost goes over this many US dollars. Costs are read every 60 s, the way `c9watch cost` reads them (see below). |
 | `--alert-error` | `error` | The session's last turn ended with an error and it is `WaitingForInput`. |
 
+A value out of its bounds is a usage error: exit 2, the argument parser's
+text on stderr ([cli-contract.md](cli-contract.md#exit-codes)).
+
 Each alert is sent at most once per episode: when its condition turns true
 between two polls. A condition that is already true at the first poll is
 not sent. A new record starts a new episode, so a session that works again
