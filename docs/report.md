@@ -226,7 +226,7 @@ is no install command. Whether Grok Build 2.x runs these hooks is not known.
 
 Per that guide, a `Notification` of type `permission_prompt` "fires only
 when a permission UI is actually waiting", so the hook can show a Grok Build
-approval at once, where the files alone give a 3-second guess (1.x) or
+approval at once, where the files alone give a 35-second guess (1.x) or
 nothing (2.x).
 
 Add a file such as `~/.grok/hooks/c9watch.json`:
@@ -252,21 +252,36 @@ Do not add it to `PreToolUse`: Grok Build reads that hook's output as a
 decision, and `report` ignores the event anyway.
 
 Grok Build also runs the hooks in `~/.claude/settings.json` and
-`~/.cursor/hooks.json` by default (its configuration guide, `[compat.claude]`
-and `[compat.cursor]` `hooks = true`). So the Claude Code hook bridge
-(`c9watch hooks`) and a Cursor `report --from cursor` line may also receive
-Grok Build events; this was not checked.
+`~/.cursor/hooks.json` by default (`[compat.claude]` and `[compat.cursor]`
+`hooks = true`; open-source grok-build 2bdd1d6, `xai-grok-hooks`
+`discovery.rs:342-384`, `compat.rs:298`). So the Claude Code hook bridge
+(`c9watch hooks`) and a Cursor `report --from cursor` line also receive
+Grok Build events; see the decisions log (Grok Build, open for the owner).
 
 What each event means: a `permission_prompt` notification opens a wait; a
 tool result (`PostToolUse`, `PostToolUseFailure`, `PermissionDenied`), a
 turn end (`Stop`, `StopFailure`, the `idle_prompt` notification), an
 interrupt or declined prompt (`StopCancelled`), a new prompt or the session's
 end closes it. An event that carries `subagentType` fired inside a subagent
-and is ignored. Not known until a capture: whether the `permission_prompt`
-notification names the tool (the hook code sends none, so the card shows no
-tool name), and whether a subagent's approval prompt arrives with the
-parent's session id (the hook code suggests it does, so it shows on the
-parent's card until a tool result or turn end of the parent).
+does not move its own session: its tool results (`PostToolUse`,
+`PostToolUseFailure`, `PermissionDenied`) are kept only as a sign that a
+subagent went on, and every other subagent event is ignored. Not known
+until a capture: whether the `permission_prompt` notification names the
+tool (the hook code sends none, so the card shows no tool name).
+
+A subagent's approval prompt arrives with the parent's session id: in the
+hook code only the session that owns the permission manager, the parent,
+sends `permission_prompt`. The subagent's own events carry the subagent's
+session id and no link to the parent (the hook envelope has no parent
+field). So once a wait is open on a parent, c9watch cannot tell whether a
+tool result of a subagent answered it. c9watch keeps, with each Grok Build
+record, an 8-hex tag of the event's `cwd` (a hash; the folder itself is not
+stored). When a subagent record with the same tag shows a tool result after
+the parent's wait opened, the parent's card shows NeedsAttention as
+uncertain, with the reason "a Grok Build subagent in this folder went on
+after the approval prompt opened; c9watch cannot tell whether the prompt is
+still open". Two Grok Build sessions in one folder can cause this too. The
+wait itself still ends at the parent's next tool result or turn end.
 
 ## Other harnesses
 

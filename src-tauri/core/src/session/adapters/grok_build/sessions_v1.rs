@@ -21,7 +21,11 @@
 //! (`acp_session_impl/tool_calls.rs:1824`), so an open request is not proof
 //! of a prompt: it counts only after [`GRACE_MS`] without its
 //! `permission_resolved`, and never while the turn runs in yolo mode, where
-//! nothing is asked.
+//! nothing is asked. The grace is longer than the `auto` mode classifier's
+//! default timeout (30 s, `util/config/resolve/auto_mode.rs`): in `auto`
+//! mode a live model call decides before anything is shown, and the record
+//! does not say whether the session runs in `auto` or `ask` mode (only
+//! `yolo_mode` is written), so every check waits the long grace.
 
 use super::{detected, plain_id, rfc3339, GrokBuildAdapter, GrokCard, Processes};
 use crate::session::record_health::{describe, RecordHealth};
@@ -35,8 +39,11 @@ use std::sync::{LazyLock, Mutex};
 use std::time::SystemTime;
 
 /// How long a permission check stays open before it counts as a prompt the
-/// user has to answer.
-pub(crate) const GRACE_MS: i64 = 3_000;
+/// user has to answer: past the `auto` mode classifier's 30 s default
+/// timeout, the same 35 s as c9watch's Codex guess
+/// (`CODEX_ESCALATION_APPROVAL_DELAY_MS`). A classifier timeout raised in
+/// the config (up to 120 s) can still pass it.
+pub(crate) const GRACE_MS: i64 = 35_000;
 /// Entries of `active_sessions.json` read.
 const MAX_ACTIVE: usize = 256;
 /// The most of one `events.jsonl` read per poll (its end).
@@ -102,6 +109,10 @@ fn read_active(home: &Path, problems: &mut Vec<String>) -> Vec<Active> {
             return Vec::new();
         }
     };
+    // Grok Build reads an empty file as no sessions.
+    if bytes.iter().all(u8::is_ascii_whitespace) {
+        return Vec::new();
+    }
     let Ok(Value::Array(entries)) = serde_json::from_slice::<Value>(&bytes) else {
         problems.push(
             "~/.grok/active_sessions.json has a Grok Build layout c9watch does not know.".into(),
@@ -543,10 +554,10 @@ mod tests {
     #[test]
     fn statuses_follow_the_turn_and_the_permission_checks() {
         assert_eq!(status(&[]).0, SessionStatus::WaitingForInput);
-        assert_eq!(status(&[started(10_000, false)]).0, SessionStatus::Working);
+        assert_eq!(status(&[started(100_000, false)]).0, SessionStatus::Working);
         // A check that is still open after the grace time waits.
         assert_eq!(
-            status(&[started(10_000, false), asked(5_000)]),
+            status(&[started(100_000, false), asked(GRACE_MS)]),
             (
                 SessionStatus::NeedsAttention,
                 Some("run_terminal_cmd".into())
@@ -554,17 +565,17 @@ mod tests {
         );
         // A fresh check is likely decided without asking.
         assert_eq!(
-            status(&[started(10_000, false), asked(GRACE_MS - 1)]).0,
+            status(&[started(100_000, false), asked(GRACE_MS - 1)]).0,
             SessionStatus::Working
         );
         // Nothing is asked in yolo mode.
         assert_eq!(
-            status(&[started(10_000, true), asked(5_000)]).0,
+            status(&[started(100_000, true), asked(GRACE_MS)]).0,
             SessionStatus::Working
         );
-        let toggled = event("yolo_toggled", NOW, 6_000, json!({"enabled": true}));
+        let toggled = event("yolo_toggled", NOW, 60_000, json!({"enabled": true}));
         assert_eq!(
-            status(&[started(10_000, false), toggled, asked(5_000)]).0,
+            status(&[started(100_000, false), toggled, asked(GRACE_MS)]).0,
             SessionStatus::Working
         );
         let resolved = event(
@@ -574,13 +585,13 @@ mod tests {
             json!({"tool_name": "run_terminal_cmd", "decision": "allow", "wait_ms": 1000}),
         );
         assert_eq!(
-            status(&[started(10_000, false), asked(5_000), resolved]).0,
+            status(&[started(100_000, false), asked(GRACE_MS), resolved]).0,
             SessionStatus::Working
         );
         let ended = |outcome: &str| event("turn_ended", NOW, 1_000, json!({ "outcome": outcome }));
         for outcome in OUTCOMES {
             let s = summarize(
-                &lines(&[started(10_000, false), asked(5_000), ended(outcome)]),
+                &lines(&[started(100_000, false), asked(GRACE_MS), ended(outcome)]),
                 false,
             );
             assert_eq!(status_at(&s, NOW).0, SessionStatus::WaitingForInput);
@@ -673,6 +684,13 @@ mod tests {
         let live = processes(&[(4242, 1, false)]);
         assert!(detect(tmp.path(), NOW, &live, &mut problems).is_empty());
         assert_eq!(problems.len(), 1);
+        // Grok Build reads an empty file as no sessions: no problem.
+        for empty in ["", "\n  "] {
+            std::fs::write(active_file(tmp.path()), empty).unwrap();
+            let mut problems = Vec::new();
+            assert!(detect(tmp.path(), NOW, &live, &mut problems).is_empty());
+            assert!(problems.is_empty(), "{empty:?}: {problems:?}");
+        }
         std::fs::write(
             active_file(tmp.path()),
             json!([{"session_id": "s-2", "pid": "not a number", "cwd": "/x"},

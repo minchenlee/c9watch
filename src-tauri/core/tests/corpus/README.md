@@ -232,9 +232,12 @@ Before you start: `grok --version` (it goes into the manifest as `harnessVersion
 ### Grok Build 1.x
 
 1. Make an empty folder (`mkdir ~/c9-grok-capture && cd ~/c9-grok-capture && git init`) and run
-   `grok` there (the full-screen interface, not yolo mode). In one session:
+   `grok` there (the full-screen interface, not yolo mode). Write down the permission mode
+   (Ask or Auto) the session runs in: the records do not say. Do the steps below once in Ask
+   mode and once in Auto mode, each in its own session. In one session:
    - ask something it answers with text only (an idle turn);
-   - ask it to run a shell command, and leave the permission prompt open for at least 10 s;
+   - ask it to run a shell command, and leave the permission prompt open for at least 60 s
+     (in Auto mode, also note whether a prompt appeared at all, and after how long);
    - ask for something that starts a subagent;
    - start a long command and press Ctrl+C;
    - end with `/exit`.
@@ -260,9 +263,15 @@ Before you start: `grok --version` (it goes into the manifest as `harnessVersion
 2. While a turn runs, and again while a permission prompt is open:
    - `ps -axo pid,lstart,comm,args | grep -i grok` (the agent host's process name);
    - `ls -la ~/.grok/agent-host ~/.grok/agent-host/sessions/<id>`;
-   - copy `~/.grok/agent-host/sessions/<id>/` (`meta.json`, `session.sqlite` and its `-wal` and
-     `-shm`, all three at once) and `~/.grok/agent-host/data.sqlite` with its `-wal` and `-shm`;
+   - copy `~/.grok/agent-host/sessions/<id>/meta.json`, and the session store with
+     `sqlite3 ~/.grok/agent-host/sessions/<id>/session.sqlite ".backup /tmp/grok-session.sqlite"`
+     (or copy it while Grok Build is closed). The session stores use journal mode TRUNCATE, so
+     there are no `-wal` and `-shm` files to copy, and a plain `cp` while the agent host writes
+     can catch a torn file;
    - `sqlite3 -readonly ~/.grok/agent-host/data.sqlite "select key from ItemTable where key like 'agentHostDaemon:sessionHost:%'"`.
+     Run only this query on `data.sqlite`; do not copy it. It holds
+     `agentHostDaemon:blobEncryptionKey`, the key to the stored blobs: it must never leave the
+     Mac and must never be committed.
 3. After the session ends: copy the session folder again, and `kill -9` the agent host of a
    second session to see what stays behind (`ls -la` its folder).
 4. Start one session under the strict sandbox profile (`GROK_SANDBOX=strict`) and
@@ -290,12 +299,16 @@ Sanitize every copy with the rules in "What sanitized means" before it leaves th
 
 ### What each capture settles
 
-- 1.x process name and `ps` start time: whether the pid check and the 5 s reuse margin hold.
-- 1.x `permission_requested` time against the clock time the prompt appeared: the 3 s grace.
+- 1.x process name and `ps` start time: whether the pid check and its 5 s start-time margin
+  hold.
+- 1.x `permission_requested` time against the clock time the prompt appeared, in Ask and in
+  Auto mode: the 35 s grace (in Auto mode a model call decides first, 30 s timeout by default).
 - `grok -p`: whether a session without the full-screen interface is in `active_sessions.json`
   (c9watch lists only those that are).
-- 2.x process names: the agent host gate (a process named `grok`, `grok-*` or containing
-  `agent-host`).
+- 2.x process names and start times: whether the pid in the `sessionHost` key is the agent host
+  (c9watch accepts a live pid that started no later than the session's last write, and names
+  `grok`, `grok-*`, a name containing `agent-host`, or `node`/`bun` running an `agent-host`
+  script), and how often a long running turn writes (10 minutes of silence shows uncertain).
 - 2.x `data.sqlite` keys: whether the `sessionHost` keys live there (assumed).
 - 2.x root blob: whether field 52 (the last turn record) is written, and with which statuses.
 - 2.x strict profile: where its store lives (c9watch does not read `daemon/run/` yet).

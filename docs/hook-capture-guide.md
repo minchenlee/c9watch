@@ -2,21 +2,29 @@
 
 The M10 acceptance asks for replays of **real** hook events from Codex and
 a second harness. The second harness is now Grok Build, which replaces
-Cursor (owner decision, 2026-12-04); c9watch has no Grok Build adapter yet.
+Cursor (owner decision, 2026-12-04). c9watch has a Grok Build adapter in
+preview (provider `grokBuild`, `report --from grok`), written from the
+open-source CLI and not checked against Grok Build.
 Codex is done: the owner captured Codex CLI 0.174.0 on a Mac
 (`src-tauri/core/tests/fixtures/hook-events/captured-2026-12-04/`), and the
 tests replay those files; the hand-written Codex cases were removed. Grok
 Build has not been captured (it was not installed), so that half of the
-acceptance item is not met. The only hand-written case left is Cursor's, in
-`src-tauri/core/tests/fixtures/hook-events/synthetic-from-docs/`.
+acceptance item is not met. The hand-written cases left are Cursor's, in
+`src-tauri/core/tests/fixtures/hook-events/synthetic-from-docs/`, and Grok
+Build's, in `src-tauri/core/tests/fixtures/hook-events/synthetic-grok-build/`
+(labelled synthetic; they do not count for the acceptance).
 
 This guide is for a Mac with Codex installed. Section 3 (Cursor) is kept for
 reference only; for Grok Build, capture the same way: its terminal UI reads
 hooks from `~/.grok/hooks/*.json` in the same shape as Codex's, with
 Claude Code-style event names (<https://docs.grok.com/build/features/hooks>,
-read 2026-12-04). Its docs name no "waiting for approval" event, so note
-whether any event (for example `Notification`) arrives when an approval
-prompt appears. Codex takes about 20 minutes.
+read 2026-12-04). Its hook guide in the open-source CLI says a
+`Notification` of type `permission_prompt` fires when a permission prompt
+is shown; note whether it arrives, with which session id when a subagent
+asks, and which permission mode the session ran in (capture once in Ask
+mode and once in Auto mode). The capture steps for Grok Build's own files
+are in `src-tauri/core/tests/corpus/README.md`. Codex takes about 20
+minutes.
 
 To install the Codex hooks that `report` needs (not the capture hook below),
 `c9watch report --install codex` is enough; see [report.md](report.md). Nothing here changes c9watch; the capture hook only writes files in

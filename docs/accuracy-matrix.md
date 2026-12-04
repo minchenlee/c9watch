@@ -74,7 +74,7 @@ Grok Build CLI (preview): no real Grok Build record has been read yet. The 1.x c
 | OpenCode | ✅ Working (note) | ❌ gap (want NeedsAttention) | ✅ WaitingForInput | ✅ hidden | ⚠️ hidden (heuristic) | ✅ Working |
 | GitHub Copilot CLI (synthetic records) | ✅ Working | ✅ NeedsAttention | ✅ WaitingForInput | ❌ gap (want hidden) | ❌ gap (want hidden) | ➖ n/a |
 | Grok Build 1.x (synthetic records) | ✅ Working | ⚠️ NeedsAttention (heuristic) | ✅ WaitingForInput | ✅ hidden | ✅ hidden | ❌ gap (want Working) |
-| Grok Build 2.x (synthetic records) | ✅ Working | ❌ gap (want NeedsAttention) | ✅ WaitingForInput | ✅ hidden | ✅ hidden | ❌ gap (want Working) |
+| Grok Build 2.x (synthetic records) | ✅ Working (note) | ❌ gap (want NeedsAttention) | ✅ WaitingForInput | ✅ hidden | ✅ hidden | ❌ gap (want Working) |
 
 Gaps (each is an `#[ignore = "route1-B: …"]` test):
 
@@ -91,11 +91,12 @@ Heuristic cells (the test passes; known errors):
 
 - Codex × waiting: an escalated tool call with no later record for 35 s (`CODEX_ESCALATION_APPROVAL_DELAY_MS`) counts as waiting for approval. Known errors: (a) after the user approves, approval delay + the command's 30 s yield can pass 35 s and show NeedsAttention for a short time; (b) approvals without a marker (`apply_patch` outside the writable roots, untrusted-mode prompts) stay Working. `request_user_input` is exact. See docs/research/codex-approval-signal-2026-10.md
 - OpenCode × pid reuse: OpenCode writes no pid. A turn in flight (the `time_suspended` claim) counts only while an `opencode` process runs that started before the session's last write (10 s grace). Known errors: (a) an OpenCode that dies mid-turn while another keeps running (the shared `opencode serve` the TUI starts, or a TUI that outlives its server) leaves its claim: Working until nothing was written to the session or its child sessions for 10 minutes, then uncertain; (b) a turn that a new OpenCode resumes at start is hidden until its first write
-- Grok Build 1.x (synthetic records) × waiting: Grok Build 1.x writes `permission_requested` for every permission check, before it decides whether to ask (open-source grok-build 2bdd1d6, `acp_session_impl/tool_calls.rs:1824`), so a check still open after 3 s with no `permission_resolved`, outside yolo mode, counts as a prompt. Known errors: (a) a check that an `auto` mode classifier or a hook takes longer than 3 s to decide shows NeedsAttention for that time; (b) a prompt answered within 3 s is never shown
+- Grok Build 1.x (synthetic records) × waiting: Grok Build 1.x writes `permission_requested` for every permission check, before it decides whether to ask (open-source grok-build 2bdd1d6, `acp_session_impl/tool_calls.rs:1824`). In `auto` mode a model call decides first, with a 30 s default timeout (`util/config/resolve/auto_mode.rs`), and the record does not say whether the session runs in `auto` or `ask` mode. So a check still open after 35 s (`GRACE_MS`, as the Codex guess) with no `permission_resolved`, outside yolo mode, counts as a prompt. Known errors: (a) a prompt shows only 35 s after it opened, and one answered sooner is never shown; (b) a classifier timeout raised in the config (up to 120 s) or a slow hook can show NeedsAttention for a check that was never shown
 
 Notes (the test passes; a limit to know):
 
 - OpenCode × working: OpenCode writes nothing while a tool runs or a permission request waits. A turn in flight with no write to the session or its child sessions for 10 minutes (`STALE_CLAIM_MS`) shows as uncertain, not Working: a tool run or a permission wait longer than that shows uncertain until OpenCode writes again (the shell tool's own timeout is 2 minutes by default)
+- Grok Build 2.x (synthetic records) × working: a running Grok Build 2.x turn counts only while a process named by the session's `sessionHost` key runs and started no later than the session's last write (5 s margin; the name is not required, as the daemon is a bundled `node`). With no write for 10 minutes (`STALE_RUN_MS`) it shows as uncertain, not Working: a tool run or a prompt longer than that shows uncertain until Grok Build writes again (how often the agent host writes during a long tool run is not known)
 
 Not applicable (no test):
 

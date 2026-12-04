@@ -63,6 +63,13 @@ const HOST_PREFIX: &str = "agentHostDaemon:sessionHost:";
 const LAST_RUN_FIELD: u64 = 52;
 const RUNNING: u64 = 1;
 const COMPLETED: u64 = 2;
+/// A running turn with no write for this long is uncertain, as OpenCode's
+/// (`opencode_db::STALE_CLAIM_MS`): the agent host commits a new root at
+/// every checkpoint, but how often a long tool run or a prompt writes is
+/// not known.
+pub(crate) const STALE_RUN_MS: i64 = 10 * 60 * 1000;
+pub(crate) const STALE_RUN: &str =
+    "Grok Build has written nothing for this turn in over 10 minutes";
 
 /// `~/.grok/agent-host/sessions` under `home` (the registry's second
 /// `dataRoot`).
@@ -215,58 +222,67 @@ enum Field<'a> {
     Fixed,
 }
 
-/// The fields of one message, in order. `None`: not a message this reader
-/// can walk (a group, a truncated or overlong field).
-fn fields(buf: &[u8]) -> Option<Vec<(u64, Field<'_>)>> {
-    let mut out = Vec::new();
+/// Walks the fields of one message, in order, without keeping them (a
+/// root of many small fields allocates nothing). An error: not a message
+/// this reader can walk (a group, a truncated or overlong field).
+fn walk<'a>(
+    buf: &'a [u8],
+    mut each: impl FnMut(u64, Field<'a>) -> Result<(), DbProblem>,
+) -> Result<(), DbProblem> {
+    let bad = DbProblem::UnknownLayout;
     let mut at = 0;
     while at < buf.len() {
-        let key = varint(buf, &mut at)?;
+        let key = varint(buf, &mut at).ok_or(bad)?;
         let field = match key & 7 {
-            0 => Field::Varint(varint(buf, &mut at)?),
+            0 => Field::Varint(varint(buf, &mut at).ok_or(bad)?),
             1 | 5 => {
                 at += if key & 7 == 1 { 8 } else { 4 };
-                (at <= buf.len()).then_some(())?;
+                if at > buf.len() {
+                    return Err(bad);
+                }
                 Field::Fixed
             }
             2 => {
-                let len = usize::try_from(varint(buf, &mut at)?).ok()?;
-                let end = at.checked_add(len).filter(|end| *end <= buf.len())?;
+                let len = usize::try_from(varint(buf, &mut at).ok_or(bad)?).map_err(|_| bad)?;
+                let end = at
+                    .checked_add(len)
+                    .filter(|end| *end <= buf.len())
+                    .ok_or(bad)?;
                 let bytes = &buf[at..end];
                 at = end;
                 Field::Bytes(bytes)
             }
-            _ => return None,
+            _ => return Err(bad),
         };
-        out.push((key >> 3, field));
+        each(key >> 3, field)?;
     }
-    Some(out)
+    Ok(())
 }
 
 /// `last_run` of a `ConversationStateStructure` (the last one, as a
 /// decoder merges them). `Ok(None)`: the message has none.
 pub(crate) fn last_run(structure: &[u8]) -> Result<Option<TurnRun>, DbProblem> {
-    let fields = fields(structure).ok_or(DbProblem::UnknownLayout)?;
-    let Some(record) = fields.iter().rev().find_map(|(n, f)| match f {
-        Field::Bytes(b) if *n == LAST_RUN_FIELD => Some(*b),
-        _ => None,
-    }) else {
+    let mut record = None;
+    walk(structure, |n, f| {
+        if let (LAST_RUN_FIELD, Field::Bytes(b)) = (n, f) {
+            record = Some(b);
+        }
+        Ok(())
+    })?;
+    let Some(record) = record else {
         return Ok(None);
     };
     let mut run = TurnRun::default();
-    for (n, f) in fields_of(record)? {
+    walk(record, |n, f| {
         match (n, f) {
             (2, Field::Varint(v)) => run.status = v,
             (3, Field::Varint(v)) => run.started_at_ms = i64::try_from(v).ok(),
             (2 | 3, _) => return Err(DbProblem::UnknownLayout),
             _ => {}
         }
-    }
+        Ok(())
+    })?;
     Ok(Some(run))
-}
-
-fn fields_of(buf: &[u8]) -> Result<Vec<(u64, Field<'_>)>, DbProblem> {
-    fields(buf).ok_or(DbProblem::UnknownLayout)
 }
 
 /// The message inside a root of manifest version `version`.
@@ -408,6 +424,19 @@ fn read_meta(dir: &Path, id: &str) -> Option<Meta> {
     })
 }
 
+/// The later modification time of a session folder's `meta.json` and
+/// `session.sqlite` (ms), or `None` when it has neither. `meta.json` is
+/// rewritten with `updatedAtMs`, so a session written recently has a recent
+/// time here.
+fn folder_written_ms(dir: &Path) -> Option<i64> {
+    ["meta.json", "session.sqlite"]
+        .iter()
+        .filter_map(|name| std::fs::metadata(dir.join(name)).ok()?.modified().ok())
+        .filter_map(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+        .filter_map(|d| i64::try_from(d.as_millis()).ok())
+        .max()
+}
+
 /// Every 2.x session id under `home`, read from folder names only.
 pub(crate) fn session_ids(home: &Path) -> Vec<String> {
     std::fs::read_dir(sessions_root(home))
@@ -481,9 +510,18 @@ pub(crate) fn detect(
         return Vec::new();
     }
     let root = sessions_root(home);
-    let mut metas: Vec<Meta> = session_ids(home)
+    // File times first (no file is read), so a poll reads the `meta.json`
+    // of at most the sessions it may list.
+    let mut recent: Vec<(i64, String)> = session_ids(home)
         .into_iter()
-        .filter_map(|id| read_meta(&root.join(&id), &id))
+        .filter_map(|id| Some((folder_written_ms(&root.join(&id))?, id)))
+        .filter(|(ms, _)| now_ms - ms < ACTIVE_WINDOW_SECS as i64 * 1000)
+        .collect();
+    recent.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    recent.truncate(MAX_SESSIONS);
+    let mut metas: Vec<Meta> = recent
+        .into_iter()
+        .filter_map(|(_, id)| read_meta(&root.join(&id), &id))
         .filter(|m| now_ms - m.written_ms < ACTIVE_WINDOW_SECS as i64 * 1000)
         .collect();
     metas.sort_by(|a, b| b.written_ms.cmp(&a.written_ms).then(a.id.cmp(&b.id)));
@@ -514,15 +552,20 @@ pub(crate) fn detect(
                 let hosts = hosts.get_or_insert_with(|| host_pids(home));
                 match hosts {
                     Ok(hosts) => {
-                        let served = hosts
-                            .get(&meta.id)
-                            .is_some_and(|pids| pids.iter().any(|p| processes.is_agent_host(*p)));
+                        let served = hosts.get(&meta.id).is_some_and(|pids| {
+                            pids.iter().any(|p| processes.serves(*p, meta.written_ms))
+                        });
                         if !served {
                             // The host that ran the turn is gone.
                             continue;
                         }
                         card.status = SessionStatus::Working;
                         card.turn_started_at_ms = run.started_at_ms;
+                        if age_ms > STALE_RUN_MS {
+                            // A host that outlived a dead turn would keep
+                            // it Working for hours.
+                            card.uncertain = Some(STALE_RUN.into());
+                        }
                     }
                     Err(e) => {
                         card.uncertain = Some(e.reason(HOST_STORE));
@@ -681,16 +724,22 @@ pub(crate) mod test_support {
             })
             .unwrap_or_default();
         kv_store(&global_store(home), &hosts);
-        // The store's own write time is the fixture's, not the test's.
+        // The folder's write times are the fixture's, not the test's.
         let written_ms = v2["meta"]["updatedAtMs"]
             .as_u64()
             .or(v2["meta"]["createdAtMs"].as_u64())
             .unwrap();
+        set_mtime(&dir.join("session.sqlite"), written_ms);
+        set_mtime(&dir.join("meta.json"), written_ms);
+    }
+
+    /// Sets the modification time of `path` to `ms`.
+    pub(crate) fn set_mtime(path: &Path, ms: u64) {
         std::fs::File::options()
             .write(true)
-            .open(dir.join("session.sqlite"))
+            .open(path)
             .unwrap()
-            .set_modified(SystemTime::UNIX_EPOCH + Duration::from_millis(written_ms))
+            .set_modified(SystemTime::UNIX_EPOCH + Duration::from_millis(ms))
             .unwrap();
     }
 
@@ -787,6 +836,78 @@ mod tests {
         assert!(none.is_empty());
     }
 
+    /// A running turn with no write for over 10 minutes is uncertain (its
+    /// host may have outlived the turn); under 10 minutes it is Working. A
+    /// host pid that started after the session's last write is another
+    /// process: the turn is not shown.
+    #[test]
+    fn a_long_silent_turn_is_uncertain_and_a_reused_host_pid_does_not_serve() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        write_v2_session(
+            home,
+            "busy",
+            NOW,
+            STALE_RUN_MS - 60_000,
+            Some(RUNNING),
+            Some(HOST),
+        );
+        write_v2_session(
+            home,
+            "silent",
+            NOW,
+            STALE_RUN_MS + 60_000,
+            Some(RUNNING),
+            Some(HOST),
+        );
+        let (found, _) = cards(home, &host_running());
+        let get = |id: &str| found.iter().find(|(i, _)| i == id).map(|(_, c)| c.clone());
+        let busy = get("busy").unwrap();
+        assert_eq!(
+            (busy.status, busy.uncertain),
+            (SessionStatus::Working, None)
+        );
+        let silent = get("silent").unwrap();
+        assert_eq!(silent.status, SessionStatus::Working);
+        assert_eq!(silent.uncertain.as_deref(), Some(STALE_RUN));
+
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        write_v2_session(home, "s", NOW, 60_000, Some(RUNNING), Some(HOST));
+        let written_secs = ((NOW - 60_000) / 1000) as u64;
+        // A `node` daemon (no agent host name) that started before the write.
+        let (found, _) = cards(
+            home,
+            &processes(&[(HOST, written_secs - 30, false), (1, 1, true)]),
+        );
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].1.status, SessionStatus::Working);
+        // The pid now belongs to a process started after the write.
+        let (found, _) = cards(home, &processes(&[(HOST, written_secs + 30, true)]));
+        assert!(found.is_empty(), "{found:?}");
+    }
+
+    /// At most 32 sessions are listed, the most recently written, chosen by
+    /// file times before any `meta.json` is read.
+    #[test]
+    fn the_newest_sessions_are_listed_by_file_time() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        for i in 0..40i64 {
+            write_v2_session(
+                home,
+                &format!("s{i:02}"),
+                NOW,
+                1_000 + i * 1_000,
+                Some(COMPLETED),
+                None,
+            );
+        }
+        let (found, _) = cards(home, &host_running());
+        assert_eq!(found.len(), MAX_SESSIONS);
+        assert!(found.iter().all(|(id, _)| id.as_str() < "s32"), "{found:?}");
+    }
+
     #[test]
     fn archived_odd_and_stale_sessions_are_left_out() {
         let tmp = tempfile::tempdir().unwrap();
@@ -833,6 +954,7 @@ mod tests {
                 br#"{"manifestVersion": 3, "latestRootBlobIdHex": "00ab"}"#.to_vec(),
             )],
         );
+        set_mtime(&store, (NOW - 1_000) as u64);
         let (found, problems) = cards(home, &host_running());
         assert_eq!(found.len(), 1);
         let reason = found[0].1.uncertain.clone().unwrap();

@@ -139,6 +139,15 @@ case-insensitive.
   `reportedSource`. Additive in v1 (a new value of the open provider set, a
   new field); not shown with `--provider`. `view` and `activity` on one
   exit 1 ("a reported session has no conversation").
+- `report --source grok` changed meaning with the Grok Build adapter
+  (provider `grokBuild`, preview): before, `grok` was a source without an
+  adapter and its sessions were listed as `provider: "reported"`, `id:
+  "grok/<session>"` with the given `projectPath`. Now a `grok` report
+  applies to the Grok Build session of that id, like `codex` and `cursor`:
+  the `reported` row for it is no longer listed, `--project` is not used
+  for it, and a `grok` report whose session c9watch does not see on disk
+  shows nowhere. `report --from grok` reads Grok Build hook events
+  (`docs/report.md`).
 - Not every provider has to have a `list` golden (the `list-<provider>.json`
   files say which do). OpenCode's (`list-opencode.json`, added in M8) comes
   from its corpus database rows, read by the database reader.

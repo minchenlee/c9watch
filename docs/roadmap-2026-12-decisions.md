@@ -2981,8 +2981,9 @@ removed or changed.
   subagent's prompt fires on the parent); `Notification` carries no tool
   name.
 - **Assumed, not read anywhere:** the process names (1.x: the pid in the
-  session list; 2.x: an agent host named `grok`, `grok-*` or containing
-  `agent-host`); that the `agentHostDaemon:sessionHost:<id>:<pid>` keys live
+  session list; 2.x: the agent host is a `node` running the bundled
+  `xai-grok-agent-host.cjs`, per the 2.0.9 package layout, so c9watch does
+  not require a name, see below); that the `agentHostDaemon:sessionHost:<id>:<pid>` keys live
   in `data.sqlite` (the code sets them through `this.store.items`); that 2.x
   writes field 52 for every turn; that the session id a hook sends is the
   id of the session folder; whether 2.x runs the 1.x hooks.
@@ -2992,15 +2993,44 @@ removed or changed.
 - **1.x:** a session is listed while its pid is alive and did not start more
   than 5 s after `opened_at` (pid reuse). Working while a `turn_started` has
   no `turn_ended`. NeedsAttention when a `permission_requested` has stayed
-  open 3 s outside yolo mode (a heuristic, ⚠️ in the matrix). Idle after
+  open 35 s (`GRACE_MS`) outside yolo mode (a heuristic, ⚠️ in the matrix).
+  Why 35 s: in `auto` mode a model call decides each check before anything
+  is shown, with a 30 s default timeout (minimum 1 s, maximum 120 s;
+  `xai-grok-shell/src/util/config/resolve/auto_mode.rs`), and `events.jsonl`
+  records only `yolo_mode`, not whether the session runs in `auto` or `ask`
+  mode, so the mode cannot be used. Known errors: a prompt shows only 35 s
+  after it opened, one answered sooner never shows, and a classifier timeout
+  raised past 35 s (or a slow hook) can show NeedsAttention for a check that
+  was never shown. An empty `active_sessions.json` means no sessions (as
+  Grok Build reads it). Idle after
   `turn_ended`; the outcome `error` marks the turn as ended with an error.
   **Uncertain:** a status record c9watch cannot read ("a Grok Build
   {type} record c9watch cannot read"), an unknown outcome ("a Grok Build
   turn_ended record with the outcome {outcome}"), and an unreadable or
   unknown session list (pushed as a problem).
-- **2.x:** a session is considered while written within 4 h (at most 32).
-  Completed: idle, listed while written within 30 min. Running: Working
-  while its host pid is an agent host, hidden when no host is alive.
+- **2.x:** a session is considered while written within 4 h (at most 32):
+  the session folders are ranked by the modification time of `meta.json` and
+  `session.sqlite` first, so a poll reads at most 32 `meta.json` files and
+  their stores. The root blob is decoded by a streaming walk that keeps only
+  field 52 (no field list is built). Completed: idle, listed while written
+  within 30 min. Running: Working while the pid in its `sessionHost` key
+  serves it, hidden when it does not. A pid serves when it is alive and
+  started no later than the session's last write (5 s margin, the pid reuse
+  rule); when its start time is unknown, when its name is `grok`, `grok-*`,
+  contains `agent-host`, or is `node`/`bun` with an argument naming an
+  `agent-host` script. The name alone is not required because the agent
+  host is a bundled `node`. `~/.grok/agent-host/daemon.json` (`pid`,
+  `startTime`, ...) is not read: the units of `startTime` were not
+  confirmed. Remaining uncertainty: a pid reused by an unrelated process
+  that started before the session's last write (within 5 s) still counts;
+  and the stores are opened only while a process that looks like an agent
+  host by the name and argument rule runs (the M8 rule), so an agent host
+  under a name and arguments c9watch does not recognise lists no 2.x
+  session at all.
+  A running turn with no write for over 10 minutes (`STALE_RUN_MS`) is
+  uncertain ("Grok Build has written nothing for this turn in over 10
+  minutes"), like OpenCode's stale claim: how often the agent host writes
+  during a long tool run or an open prompt is not known.
   **Uncertain:** failed, interrupted, unspecified or unknown statuses ("a
   Grok Build turn record with the status {status}"), no turn record ("no
   Grok Build turn record yet"), and any store problem (locked, unknown
@@ -3009,7 +3039,21 @@ removed or changed.
   `permission_prompt` opens a wait that shows NeedsAttention at once; a
   tool result, a turn end (`Stop`, `StopFailure`, `idle_prompt`),
   `StopCancelled`, a prompt or the session's end closes it. Events that
-  carry `subagentType` are ignored. Payloads in
+  carry `subagentType` do not move a session; their tool results are kept
+  as a sign that a subagent went on. A subagent's prompt arrives on the
+  parent, and the subagent's own events carry its own id with no parent
+  link (`HookEventEnvelope` has no parent field), so the fix order asked
+  for was: (a) a parent link (none exists), (b) a process or folder family,
+  (c) a bound. c9watch uses (b) with (c): each Grok Build record keeps an
+  8-hex SHA-256 tag of the event's `cwd` (not the folder) and whether it
+  came from a subagent; when a subagent record with the parent's tag
+  shows a tool result after the parent's wait opened, the parent's
+  NeedsAttention is uncertain ("a Grok Build subagent in this folder went
+  on after the approval prompt opened; c9watch cannot tell whether the
+  prompt is still open"). Two Grok Build sessions in one folder can trigger
+  it too. Codex and Cursor records are unchanged (the two fields are left
+  out of their files; the 101 replayed Codex and Cursor lines give
+  byte-identical report files before and after). Payloads in
   `tests/fixtures/hook-events/synthetic-grok-build/` (origin
   `synthetic-from-docs`); no `Grok Build (hook)` matrix row until a capture.
 
@@ -3044,27 +3088,45 @@ removed or changed.
   readers decide, with the provider marked preview and unverified.
 - **When Cursor is retired.** It stays as it is.
 - **FAILED as uncertain** (2.x), rather than idle with an error mark.
-- **The 3 s grace** for a 1.x permission check.
+- **The 35 s grace** for a 1.x permission check (see above for why).
+- **New uncertainty reasons:** "Grok Build has written nothing for this
+  turn in over 10 minutes" (2.x) and "a Grok Build subagent in this folder
+  went on after the approval prompt opened; c9watch cannot tell whether the
+  prompt is still open" (hook).
 - **`messageCount` is the number of turns** (no message is read).
 - **The binary name `grok`** for `doctor` (no version probe).
 - **Limits:** `$GROK_HOME` is not read (only `~/.grok`); sessions under the
   strict or a custom sandbox profile (`daemon/run/<profile>`) are not listed;
   1.x sessions started with `grok -p` are not listed if they are not in the
   session list; subagent sessions are neither listed nor linked.
-- **Grok Build runs other harnesses' hooks.** Its configuration guide says it
-  reads `~/.claude/settings.json` and `~/.cursor/hooks.json` hooks by
-  default (`[compat.claude]`, `[compat.cursor]` `hooks = true`). A user with
-  the Claude Code hook bridge (`c9watch hooks`) installed may feed Grok Build
-  events into it. Not checked; nothing was changed for it.
+- **Grok Build runs other harnesses' hooks** (verified in the source:
+  open-source grok-build 2bdd1d6, `xai-grok-hooks/src/discovery.rs:342-384`
+  and `compat.rs:298`; `[compat.claude]` and `[compat.cursor]` `hooks =
+  true` by default). It runs the hooks in `~/.claude/settings.json` and
+  `~/.cursor/hooks.json`. For a user with c9watch's Claude Code hook bridge
+  installed, that means one blocking `c9watch hooks` process per Grok Build
+  event, and stray state files under `c9watch/hooks/<grok session id>.json`.
+  It does not change the status of any Claude Code session (those files
+  name ids no Claude Code session has), and it already happens on main,
+  before this adapter. Nothing was changed for it; the owner decides
+  whether `c9watch hooks` should recognise and skip Grok Build payloads.
 - **A cancelled turn's report can arrive late** (the hook guide: it is
   dispatched off the command loop). `report` does not track `promptId`, so a
-  late `StopCancelled` can end a newer wait.
+  late `StopCancelled` can end a newer wait. Known, not fixed.
+- **1.x unregister is best effort.** Grok Build removes a session from
+  `active_sessions.json` on a best-effort basis, so after `/new` the old
+  session can stay listed while the process lives (same pid). Known, not
+  fixed.
+- **The 1.x `events.jsonl` read is not incremental.** A changed file is read
+  again (up to 8 MiB), and the result is cached by the file's stamp, so an
+  unchanged file is not read. An incremental read was left for later.
 
 ### Unmet until a real capture
 
 Everything marked assumed above; `verifiedVersion`, `corpusDir` and a corpus
 sample; a `Grok Build (hook)` matrix row and a captured hook-event set; the
-1.x process name and start time, the `permission_requested` timing, `grok -p`
-sessions, the 2.x agent host's process name, where the `sessionHost` keys
+1.x process name and start time, the `permission_requested` timing in Ask
+and in Auto mode, `grok -p` sessions, the 2.x agent host's process name and
+how often a long turn writes, where the `sessionHost` keys
 live, field 52, and the strict profile's store. How to capture:
 `src-tauri/core/tests/corpus/README.md`, "Capturing a Grok Build record".

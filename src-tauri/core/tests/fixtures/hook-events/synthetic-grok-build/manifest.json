@@ -57,7 +57,24 @@
         "Working",
         "notWaitingForApproval"
       ]
+    },
+    {
+      "name": "grok-subagent-prompt",
+      "harness": "grok",
+      "file": "grok/subagent-prompt.jsonl",
+      "harnessVersion": null,
+      "expectedStatus": [
+        "Working",
+        "Working",
+        "Working",
+        "NeedsAttention",
+        "Connecting",
+        "Connecting",
+        "Working",
+        "notWaitingForApproval"
+      ]
     }
   ],
-  "note": "Lines 4-5 of grok-subagent-and-failure fire inside a subagent (they carry subagentType and the subagent's own session id) and are ignored. Whether a real permission_prompt Notification carries a tool name, and which session id a subagent's approval prompt carries, are not known until a capture."
+  "subagentPromptCase": "grok-subagent-prompt: the subagent's approval prompt fires on the parent (crates/codegen/xai-grok-shell/src/session/acp_session_impl/updates.rs: only the session that owns the permission manager notifies). The subagent's own tool result (line 5) carries only its own session id and the same cwd; from then on c9watch cannot tell whether the prompt is still open, and shows the parent as uncertain (status Connecting) until the parent's own tool result.",
+  "note": "Lines 4-5 of grok-subagent-and-failure fire inside a subagent (they carry subagentType and the subagent's own session id) and do not move any session. Whether a real permission_prompt Notification carries a tool name, and which session id a real subagent's approval prompt carries (the code says the parent's), are not known until a capture."
 }

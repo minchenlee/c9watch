@@ -266,10 +266,20 @@ waiting) old, or until `session.shutdown`";
 
 const GROK_V1_APPROVAL_HEURISTIC: &str = "Grok Build 1.x writes `permission_requested` for \
 every permission check, before it decides whether to ask (open-source grok-build 2bdd1d6, \
-`acp_session_impl/tool_calls.rs:1824`), so a check still open after 3 s with no \
-`permission_resolved`, outside yolo mode, counts as a prompt. Known errors: (a) a check that an \
-`auto` mode classifier or a hook takes longer than 3 s to decide shows NeedsAttention for that \
-time; (b) a prompt answered within 3 s is never shown";
+`acp_session_impl/tool_calls.rs:1824`). In `auto` mode a model call decides first, with a 30 s \
+default timeout (`util/config/resolve/auto_mode.rs`), and the record does not say whether the \
+session runs in `auto` or `ask` mode. So a check still open after 35 s (`GRACE_MS`, as the Codex \
+guess) with no `permission_resolved`, outside yolo mode, counts as a prompt. Known errors: (a) a \
+prompt shows only 35 s after it opened, and one answered sooner is never shown; (b) a classifier \
+timeout raised in the config (up to 120 s) or a slow hook can show NeedsAttention for a check \
+that was never shown";
+
+const GROK_V2_LONG_TURN_NOTE: &str = "a running Grok Build 2.x turn counts only while a process \
+named by the session's `sessionHost` key runs and started no later than the session's last \
+write (5 s margin; the name is not required, as the daemon is a bundled `node`). With no write \
+for 10 minutes (`STALE_RUN_MS`) it shows as uncertain, not Working: a tool run or a prompt \
+longer than that shows uncertain until Grok Build writes again (how often the agent host writes \
+during a long tool run is not known)";
 
 const GROK_SUBAGENT_GAP: &str = "a Grok Build subagent runs as its own session that names its \
 parent (1.x: `summary.json` `parent_session_id`; 2.x: a child session of the agent host), and \
@@ -401,7 +411,12 @@ not move the parent's status (copilot.rs)",
         Listed(Working),
         GROK_SUBAGENT_GAP,
     ),
-    cell(So::GrokV2, Sc::Working, Listed(Working)),
+    noted(
+        So::GrokV2,
+        Sc::Working,
+        Listed(Working),
+        GROK_V2_LONG_TURN_NOTE,
+    ),
     gap(
         So::GrokV2,
         Sc::Waiting,
@@ -1256,10 +1271,11 @@ fn grok_v1(tmp: &Path, scenario: Scenario) -> Fixture {
             50_000,
             json!({"outcome": "completed"}),
         )),
+        // Open for longer than the 35 s grace.
         Sc::Waiting => events.push(event(
             "permission_requested",
             now_ms,
-            30_000,
+            50_000,
             json!({"tool_name": "run_terminal_cmd"}),
         )),
         Sc::Subagent => unreachable!("a gap: not run"),
@@ -1391,6 +1407,16 @@ fn opencode_long_turn_note_matches_the_stale_claim_limit() {
     assert_eq!(super::opencode_db::STALE_CLAIM_MS, 10 * 60 * 1000);
     assert!(OPENCODE_LONG_TURN_NOTE.contains("10 minutes"));
     assert!(OPENCODE_LONG_TURN_NOTE.contains("uncertain"));
+}
+
+/// The Grok Build notes name the limits the readers use; keep them true.
+#[test]
+fn grok_notes_match_the_readers_limits() {
+    use super::adapters::grok_build::{STALE_RUN_MS, V1_GRACE_MS};
+    assert_eq!(STALE_RUN_MS, 10 * 60 * 1000);
+    assert!(GROK_V2_LONG_TURN_NOTE.contains("10 minutes"));
+    assert_eq!(V1_GRACE_MS, 35_000);
+    assert!(GROK_V1_APPROVAL_HEURISTIC.contains("35 s"));
 }
 
 #[test]
