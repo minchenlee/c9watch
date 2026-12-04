@@ -721,7 +721,7 @@ pub fn session_records_in(
 
         // Write updated cache
         if let Ok(json) = serde_json::to_string(&cache) {
-            let _ = std::fs::write(cache_path, json);
+            let _ = replace_file(cache_path, json.as_bytes());
         }
     }
 
@@ -729,6 +729,23 @@ pub fn session_records_in(
     sessions.extend(codex_cost_records(home_dir));
     sessions.extend(crate::session::pi::pi_cost_records(home_dir));
     Ok(sessions)
+}
+
+/// Write `bytes` to a uniquely named file next to `path`, then rename it
+/// over `path`: a reader (the app, `c9watch index update`, another pass)
+/// sees the old file or the new one, never a half-written one. Two writers
+/// each rename a whole file; the last one wins.
+fn replace_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let temp = path.with_file_name(format!(".{name}.{}.tmp", uuid::Uuid::new_v4()));
+    let result = std::fs::write(&temp, bytes).and_then(|()| std::fs::rename(&temp, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result
 }
 
 /// Aggregate flat session records into the CostData structure.
@@ -1072,6 +1089,48 @@ mod tests {
         ];
         let data = aggregate(&sessions);
         assert_eq!(data.total_tokens, 13000);
+    }
+
+    #[test]
+    fn cache_write_replaces_the_file_instead_of_rewriting_it() {
+        let home = tempfile::tempdir().unwrap();
+        let project = home
+            .path()
+            .join(".claude")
+            .join("projects")
+            .join("-tmp-proj");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(
+            project.join("sess-atomic.jsonl"),
+            r#"{"type":"assistant","sessionId":"sess-atomic","timestamp":"2026-03-20T10:00:00Z","cwd":"/tmp/proj","message":{"model":"claude-sonnet-4-6","role":"assistant","id":"m1","content":[],"usage":{"input_tokens":100,"output_tokens":50,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}}}"#,
+        )
+        .unwrap();
+        let cache_dir = home.path().join("cache");
+        std::fs::create_dir_all(&cache_dir).unwrap();
+        let cache = cache_dir.join("cost-cache.json");
+        std::fs::write(&cache, "old").unwrap();
+        // A second name for the old file: an in-place rewrite would change it.
+        let other = cache_dir.join("other-name.json");
+        std::fs::hard_link(&cache, &other).unwrap();
+
+        let records = session_records_in(home.path(), &cache).unwrap();
+        assert_eq!(records.len(), 1);
+
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), "old");
+        let written: CostCache =
+            serde_json::from_str(&std::fs::read_to_string(&cache).unwrap()).unwrap();
+        assert_eq!(written.version, CACHE_VERSION);
+        assert_eq!(written.sessions.len(), 1);
+        let mut names: Vec<_> = std::fs::read_dir(&cache_dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            ["cost-cache.json", "other-name.json"],
+            "no temp file left"
+        );
     }
 
     #[test]
