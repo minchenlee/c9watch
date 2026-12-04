@@ -9,7 +9,7 @@
 //!   a stored value changes).
 //! - Reads return errors, never panic; callers log them and use live data.
 
-use super::clock::{self, Anchor, ClockMeta, ClockStep};
+use super::clock::{self, Anchor, Candidate, ClockMeta, ClockStep};
 use super::schema::{self, SCHEMA_VERSION};
 use super::{
     title_source_is_storable, CostDayInput, IndexedActivity, IndexedCostDay, IndexedSession,
@@ -39,6 +39,7 @@ const META_LAST_IMPORT_MS: &str = "last_import_ms";
 const META_CLOCK_ANCHOR_MS: &str = "clock_anchor_ms";
 const META_CLOCK_CANDIDATE_FIRST_MS: &str = "clock_candidate_first_ms";
 const META_CLOCK_CANDIDATE_LAST_MS: &str = "clock_candidate_last_ms";
+const META_CLOCK_CANDIDATE_PASSES: &str = "clock_candidate_passes";
 
 /// What [`LocalIndex::prune_expecting`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -448,11 +449,17 @@ impl LocalIndex {
                 .flatten()
                 .and_then(|v| v.trim().parse::<i64>().ok()))
         };
+        // A candidate without its pass count (an earlier build) restarts.
         let candidate = match (
             meta_ms(META_CLOCK_CANDIDATE_FIRST_MS)?,
             meta_ms(META_CLOCK_CANDIDATE_LAST_MS)?,
+            meta_ms(META_CLOCK_CANDIDATE_PASSES)?.and_then(|n| u32::try_from(n).ok()),
         ) {
-            (Some(first), Some(last)) if first <= last => Some((first, last)),
+            (Some(first), Some(last), Some(passes)) => Some(Candidate {
+                first,
+                last,
+                passes,
+            }),
             _ => None,
         };
         let has_rows: bool = tx.query_row("SELECT EXISTS (SELECT 1 FROM sessions)", [], |row| {
@@ -469,12 +476,22 @@ impl LocalIndex {
         if let Some(anchor) = step.new_anchor {
             set_meta(&tx, META_CLOCK_ANCHOR_MS, Some(anchor.to_string()))?;
         }
-        let (first, last) = match step.new_candidate {
-            Some((first, last)) => (Some(first.to_string()), Some(last.to_string())),
-            None => (None, None),
-        };
-        set_meta(&tx, META_CLOCK_CANDIDATE_FIRST_MS, first)?;
-        set_meta(&tx, META_CLOCK_CANDIDATE_LAST_MS, last)?;
+        let candidate = step.new_candidate;
+        set_meta(
+            &tx,
+            META_CLOCK_CANDIDATE_FIRST_MS,
+            candidate.map(|c| c.first.to_string()),
+        )?;
+        set_meta(
+            &tx,
+            META_CLOCK_CANDIDATE_LAST_MS,
+            candidate.map(|c| c.last.to_string()),
+        )?;
+        set_meta(
+            &tx,
+            META_CLOCK_CANDIDATE_PASSES,
+            candidate.map(|c| c.passes.to_string()),
+        )?;
         tx.commit()?;
         Ok(step)
     }

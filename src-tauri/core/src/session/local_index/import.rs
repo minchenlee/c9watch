@@ -110,7 +110,9 @@ impl ImportReport {
 /// The metadata pass: session metadata and per-day cost rows for every
 /// session the harness folders under `home` still hold, gone marks for
 /// indexed sessions whose source file no longer exists, then retention
-/// pruning (skipped when the clock is not plausible, see [`super::clock`]).
+/// pruning (skipped when the clock is not plausible, and measured at the
+/// clock's effective time, at most 2 days past the trusted one: see
+/// [`super::clock`]).
 ///
 /// What it costs: the loaders History and Cost already run, no more. The
 /// cost loader parses the Claude Code transcripts that changed since its
@@ -124,7 +126,8 @@ impl ImportReport {
 /// On a pass whose clock is plausible, times taken from records
 /// (`started`, `last activity`) later than `now_ms` are clamped to it, so
 /// one future timestamp in a record cannot keep a row from ever being
-/// pruned. On any other pass nothing is clamped, sessions are not skipped
+/// pruned; sessions are skipped for their age at the effective time the
+/// pass prunes at. On any other pass nothing is clamped, sessions are not skipped
 /// for their age, and rows are written with the later of `now_ms` and the
 /// trusted clock: a clock reset to the past must not date anything back.
 ///
@@ -158,10 +161,9 @@ pub fn import_metadata(
     let found = collect_sessions(home, cost_cache_path, &stored);
     report.sessions_seen = found.len() as u64;
 
-    let cutoff = if clock.plausible {
-        index.retention_cutoff_ms(now_ms)?
-    } else {
-        None
+    let cutoff = match clock.prune_at {
+        Some(prune_at) => index.retention_cutoff_ms(prune_at)?,
+        None => None,
     };
     for mut session in found.into_values() {
         if clock.plausible {
@@ -192,10 +194,9 @@ pub fn import_metadata(
     sweep_sources(home, index, write_ms, &mut report, &|provider| {
         provider_root_listable(home, provider)
     })?;
-    if clock.plausible {
-        report.pruned = index.prune(now_ms)? as u64;
-    } else {
-        report.prune_skipped = true;
+    match clock.prune_at {
+        Some(prune_at) => report.pruned = index.prune(prune_at)? as u64,
+        None => report.prune_skipped = true,
     }
     // For display only: nothing decides on it.
     index.set_last_import_ms(now_ms)?;

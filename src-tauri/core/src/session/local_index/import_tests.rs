@@ -880,6 +880,74 @@ fn a_clock_that_moved_for_good_prunes_only_after_seven_consistent_days() {
     assert_eq!(report.pruned, 4, "{report:?}");
 }
 
+/// Review sequence (`p3_clock_chained_jumps`): the clock jumps 29 days
+/// ahead per pass, minutes apart. Before, every jump was plausible and the
+/// gone rows went at the second pass. Now each plausible pass prunes at
+/// most 2 days past the trusted clock, and the jumps are adopted only on
+/// the fifth consistent pass: nothing is removed before that.
+#[test]
+fn chained_29_day_jumps_prune_nothing_before_adoption() {
+    let fx = Fixture::new();
+    let mut index = imported_then_deleted(&fx);
+    // The 2026-01 records are about 150 days old at NOW.
+    index.set_retention_days(Some(200)).unwrap();
+    let mut at = NOW;
+    for pass in 1..=5 {
+        at += 29 * DAY + 5 * 60 * 1000;
+        let report = fx.import(&mut index, at);
+        assert_eq!(report.pruned, 0, "pass {pass}: {report:?}");
+        assert_eq!(counts(&index), (4, 2), "pass {pass}");
+        let prune = index.last_prune_ms().unwrap().unwrap();
+        assert!(prune <= NOW + 2 * DAY, "pass {pass}: pruned at {prune}");
+    }
+    assert_eq!(index.clock_anchor_ms().unwrap(), Some(at), "adopted");
+}
+
+/// Review sequence (`p3_clock_three_pass_adoption`): +1 year, +1 year and
+/// 7 days, 10 minutes later. Before, the third pass pruned every row.
+#[test]
+fn a_three_pass_jump_is_not_adopted() {
+    let fx = Fixture::new();
+    let mut index = imported_then_deleted(&fx);
+    let jump = NOW + 365 * DAY;
+    for at in [jump, jump + 7 * DAY, jump + 7 * DAY + 10 * 60 * 1000] {
+        let report = fx.import(&mut index, at);
+        assert!(report.prune_skipped, "{report:?}");
+        assert_eq!(report.pruned, 0);
+        assert_eq!(counts(&index), (4, 2));
+        assert_eq!(index.clock_anchor_ms().unwrap(), Some(NOW));
+    }
+}
+
+/// A clock drifting 3 days per pass: every pass prunes at most 2 days past
+/// the trusted clock it starts from. The trusted clock catches up with the
+/// drift only by adoption, at most every fifth pass.
+#[test]
+fn pruning_moves_at_most_two_days_past_the_trusted_clock() {
+    let fx = Fixture::new();
+    let mut index = imported_then_deleted(&fx);
+    let mut at = NOW;
+    let mut since_adoption = 0;
+    for pass in 1..=20 {
+        at += 3 * DAY;
+        let anchor = index.clock_anchor_ms().unwrap().unwrap();
+        fx.import(&mut index, at);
+        let prune = index.last_prune_ms().unwrap().unwrap();
+        assert!(
+            prune <= anchor + 2 * DAY,
+            "pass {pass}: {anchor} -> {prune}"
+        );
+        since_adoption += 1;
+        if index.clock_anchor_ms().unwrap() == Some(at) {
+            assert!(
+                since_adoption >= 5,
+                "pass {pass}: adopted after {since_adoption}"
+            );
+            since_adoption = 0;
+        }
+    }
+}
+
 #[test]
 fn a_clock_going_back_and_forth_never_prunes() {
     let fx = Fixture::new();
@@ -899,10 +967,19 @@ fn a_clock_going_back_and_forth_never_prunes() {
 
 /// An anchor that cannot be read, or an index with rows but no anchor (a
 /// database from an earlier build), is not trusted: no pruning until a
-/// candidate clock has held for seven days.
+/// candidate clock has held for seven days and five passes; an upgraded
+/// index with daily passes prunes on day 8.
 #[test]
 fn an_unreadable_or_missing_anchor_is_not_trusted() {
-    for value in [Some("not a time"), None] {
+    // Review finding 1: an anchor of i64::MIN overflowed (a panic in debug
+    // builds); one past the year 9999 was trusted.
+    for value in [
+        Some("not a time"),
+        None,
+        Some("-9223372036854775808"),
+        Some("-5"),
+        Some("9223372036854775807"),
+    ] {
         let fx = Fixture::new();
         let mut index = fx.open();
         fx.import(&mut index, NOW);
@@ -922,10 +999,13 @@ fn an_unreadable_or_missing_anchor_is_not_trusted() {
                     .unwrap(),
             };
         }
-        // Past the 100-day retention of the 2026-01 records already.
-        let report = fx.import(&mut index, NOW + DAY);
-        assert!(report.prune_skipped, "{value:?}: {report:?}");
-        assert_eq!(counts(&index).0, 4, "{value:?}");
+        // Past the 100-day retention of the 2026-01 records already. Daily
+        // passes: the candidate needs 7 days and 5 passes.
+        for day in 1..8 {
+            let report = fx.import(&mut index, NOW + day * DAY);
+            assert!(report.prune_skipped, "{value:?} day {day}: {report:?}");
+            assert_eq!(counts(&index).0, 4, "{value:?}");
+        }
         let report = fx.import(&mut index, NOW + 8 * DAY);
         assert!(report.prune_skipped, "{value:?}: adopting pass");
         assert_eq!(index.clock_anchor_ms().unwrap(), Some(NOW + 8 * DAY));

@@ -136,22 +136,30 @@ impl Fixture {
         .unwrap()
     }
 
-    /// Passes at most 30 days apart from the trusted clock up to `to`, as a
-    /// machine running the app would make: a single jump of months is not
-    /// a plausible clock and would not prune (see `clock`). The report of
-    /// the pass at `to`.
+    /// Passes from the trusted clock up to `to`, until the trusted clock is
+    /// `to`, as a machine running the app would make: at most 30 days
+    /// apart (a single jump of months is not a plausible clock), each
+    /// moving pruning at most 2 days (see `clock`). The report of the last
+    /// pass, with `pruned` summed over all of them.
     fn import_stepping(&self, to: i64) -> ImportReport {
+        let mut pruned = 0;
         loop {
             let anchor = LocalIndex::open_read_only(&self.index_path)
                 .unwrap()
                 .clock_anchor_ms()
                 .unwrap()
                 .unwrap();
-            let step = anchor + super::clock::CLOCK_STEP_MS;
-            if step >= to {
-                return self.import(to);
+            let at = to.min(anchor + super::clock::CLOCK_STEP_MS);
+            let mut report = self.import(at);
+            pruned += report.pruned;
+            let anchor = LocalIndex::open_read_only(&self.index_path)
+                .unwrap()
+                .clock_anchor_ms()
+                .unwrap();
+            if anchor == Some(to) {
+                report.pruned = pruned;
+                return report;
             }
-            self.import(step);
         }
     }
 
