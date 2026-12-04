@@ -64,7 +64,7 @@ pub(crate) struct WidgetSession<'a> {
 impl<'a> WidgetSession<'a> {
     fn from_session(session: &'a Session) -> Self {
         Self {
-            provider_label: provider_label(session.provider),
+            provider_label: crate::session::adapters::badge_label(session.provider),
             title: display_title(session),
             status: &session.status,
             uncertain: session.is_uncertain(),
@@ -74,18 +74,6 @@ impl<'a> WidgetSession<'a> {
             latest_message: &session.latest_message,
             modified: &session.modified,
         }
-    }
-}
-
-/// Uppercase badge text, as `PROVIDERS[].label` in `src/lib/provider.ts`.
-fn provider_label(provider: crate::session::SessionProvider) -> &'static str {
-    use crate::session::SessionProvider as P;
-    match provider {
-        P::ClaudeCode => "CLAUDE CODE",
-        P::Codex => "CODEX",
-        P::Cursor => "CURSOR",
-        P::Pi => "PI",
-        P::Opencode => "OPENCODE",
     }
 }
 

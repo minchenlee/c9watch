@@ -169,6 +169,13 @@ pub trait ProviderAdapter: Sync {
         crate::harness::entry(self.provider())
     }
 
+    /// The uppercase badge text: `PROVIDERS[].label` in
+    /// `src/lib/provider.ts` and the macOS widget's provider line. The
+    /// harness label in capitals ("CLAUDE CODE", "OPENCODE").
+    fn badge_label(&self) -> String {
+        self.harness().label.to_uppercase()
+    }
+
     /// One detection pass for a command (CLI, web): the shared source in
     /// `owners`, or the provider's own reader. An `Err` is a source that
     /// could not be read, with the reason (roadmap M2 case (c)). Needs
@@ -398,6 +405,23 @@ pub fn adapter(provider: SessionProvider) -> &'static dyn ProviderAdapter {
     registry().get(provider)
 }
 
+/// [`ProviderAdapter::badge_label`] of `provider` in the live registry, kept
+/// for the life of the process.
+pub fn badge_label(provider: SessionProvider) -> &'static str {
+    static LABELS: std::sync::LazyLock<Vec<(SessionProvider, &'static str)>> =
+        std::sync::LazyLock::new(|| {
+            registry()
+                .adapters()
+                .map(|a| (a.provider(), &*Box::leak(a.badge_label().into_boxed_str())))
+                .collect()
+        });
+    LABELS
+        .iter()
+        .find(|(p, _)| *p == provider)
+        .map(|(_, label)| *label)
+        .expect("every provider has an adapter")
+}
+
 /// The capabilities of `provider`.
 pub fn capabilities(provider: SessionProvider) -> Capabilities {
     adapter(provider).capabilities()
@@ -464,6 +488,17 @@ mod tests {
         assert_eq!(registry().providers_with(|c| c.open), primary);
         assert_eq!(registry().providers_with(|c| c.hooks), primary);
         assert_eq!(registry().providers_with(|c| c.c9watch_titles), primary);
+    }
+
+    /// The badge text of the frontend and the macOS widget (and its
+    /// `Theme.providerColor` keys).
+    #[test]
+    fn badge_labels_are_the_frontend_and_widget_labels() {
+        let labels: Vec<&str> = registry()
+            .adapters()
+            .map(|a| badge_label(a.provider()))
+            .collect();
+        assert_eq!(labels, ["CLAUDE CODE", "CODEX", "CURSOR", "PI", "OPENCODE"]);
     }
 
     /// The alert rules a provider supports follow its capabilities
