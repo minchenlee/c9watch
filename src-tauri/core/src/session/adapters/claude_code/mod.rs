@@ -3,11 +3,14 @@
 //! rename. The primary provider.
 
 use super::{Capabilities, DataSource, ProviderAdapter};
+use crate::session::activity::RawActivity;
 use crate::session::conversation::{Conversation, ConversationMessage};
 use crate::session::parser::parse_all_entries_with_progress;
 use crate::session::source::SessionProvider;
 use crate::session::{extract_messages, find_claude_session_file_under, MessageType};
 use std::path::Path;
+
+pub(crate) mod activity;
 
 pub(crate) struct ClaudeCodeAdapter;
 
@@ -45,6 +48,14 @@ impl ProviderAdapter for ClaudeCodeAdapter {
         on_progress: &mut dyn FnMut(u64, u64),
     ) -> Result<Conversation, String> {
         claude_conversation(home, session_id, include_tools, on_progress)
+    }
+
+    fn activity(&self, home: &Path, session_id: &str) -> Result<RawActivity, String> {
+        activity::extract(home, session_id)
+    }
+
+    fn activity_session_ids(&self, home: &Path, prefix: &str) -> Vec<String> {
+        activity::session_ids_under(home, prefix)
     }
 }
 

@@ -2,9 +2,12 @@
 //! stop or rename.
 
 use super::{Capabilities, DataSource, ProviderAdapter};
+use crate::session::activity::RawActivity;
 use crate::session::conversation::{Conversation, ConversationMessage};
 use crate::session::source::SessionProvider;
 use std::path::Path;
+
+pub(crate) mod activity;
 
 pub(crate) struct CodexAdapter;
 
@@ -50,5 +53,13 @@ impl ProviderAdapter for CodexAdapter {
             provider: self.provider(),
             messages,
         })
+    }
+
+    fn activity(&self, home: &Path, session_id: &str) -> Result<RawActivity, String> {
+        activity::extract(home, session_id)
+    }
+
+    fn activity_session_ids(&self, home: &Path, prefix: &str) -> Vec<String> {
+        activity::thread_ids_under(home, prefix)
     }
 }

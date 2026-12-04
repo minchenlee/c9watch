@@ -5,11 +5,9 @@ pub mod adapters;
 mod agent_liveness;
 pub mod alerts;
 mod cache;
-mod claude_activity;
 pub mod claude_files;
 pub use claude_files::{find_claude_session_file, find_claude_session_file_under};
 pub mod codex;
-mod codex_activity;
 #[cfg(test)]
 mod corpus_replay;
 /// Corpus staging and golden comparison, shared with `src-tauri/tests/`.

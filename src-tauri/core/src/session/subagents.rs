@@ -161,7 +161,7 @@ fn scan_raw_lines(lines: &[String]) -> RawScan {
         let Ok(value) = serde_json::from_str::<Value>(line) else {
             continue;
         };
-        if super::claude_activity::is_turn_boundary(&value) {
+        if super::adapters::claude_code::activity::is_turn_boundary(&value) {
             scan.any_boundary = true;
             scan.passed_calls.extend(calls_since_boundary.drain(..));
         }

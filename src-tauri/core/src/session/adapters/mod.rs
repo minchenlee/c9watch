@@ -21,13 +21,14 @@
 //! Adding a provider: see `docs/adding-a-provider.md`.
 
 use crate::harness::HarnessEntry;
+use crate::session::activity::RawActivity;
 use crate::session::conversation::Conversation;
 use crate::session::source::SessionProvider;
 use serde::Serialize;
 use std::path::Path;
 
-mod claude_code;
-mod codex;
+pub(crate) mod claude_code;
+pub(crate) mod codex;
 mod cursor;
 mod opencode;
 mod pi;
@@ -141,6 +142,22 @@ pub trait ProviderAdapter: Sync {
             "{} sessions have no conversation c9watch can read",
             self.provider().label()
         ))
+    }
+
+    /// The activity facts of `session_id`, records read under the user home
+    /// `home` (M13). `session::activity` assembles them into the timeline.
+    /// Needs [`Capabilities::activity`].
+    fn activity(&self, home: &Path, session_id: &str) -> Result<RawActivity, String> {
+        let _ = (home, session_id);
+        Err(crate::session::activity::not_supported(self.provider()))
+    }
+
+    /// The ids of the sessions under `home` whose activity can be read and
+    /// that start with `prefix`, sorted and distinct. Lists names only and
+    /// writes nothing. Needs [`Capabilities::activity`].
+    fn activity_session_ids(&self, home: &Path, prefix: &str) -> Vec<String> {
+        let _ = (home, prefix);
+        Vec::new()
     }
 }
 
@@ -354,14 +371,6 @@ mod tests {
             assert_eq!(AlertRule::Stalled.supports(p), caps.record_times, "{p:?}");
             assert_eq!(AlertRule::Waiting.supports(p), caps.record_times, "{p:?}");
         }
-    }
-
-    #[test]
-    fn activity_providers_are_the_ones_with_the_capability() {
-        assert_eq!(
-            registry().providers_with(|c| c.activity),
-            crate::session::activity::ACTIVITY_PROVIDERS.to_vec()
-        );
     }
 }
 

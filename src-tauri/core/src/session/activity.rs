@@ -396,7 +396,7 @@ pub enum WaitReason {
 /// What an extractor read from one session's records. See the module
 /// documentation for the contract.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub(crate) struct RawActivity {
+pub struct RawActivity {
     /// The session's working directory, as recorded.
     pub project_path: Option<String>,
     /// Timestamp of the first record. `None`: the first event's time.
@@ -411,7 +411,7 @@ pub(crate) struct RawActivity {
 
 /// One fact from the records.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct RawEvent {
+pub struct RawEvent {
     /// RFC 3339, as recorded. For a tool call, the time of the call.
     pub timestamp: String,
     /// Tool call id, when the record has one.
@@ -435,7 +435,7 @@ impl RawEvent {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum RawKind {
+pub enum RawKind {
     /// The user typed a prompt.
     Prompt,
     /// A tool call changed one file. One event per file.
@@ -550,19 +550,18 @@ fn in_live_data(home: &Path, provider: SessionProvider, session_id: &str) -> boo
 
 /// [`session_activity`] with the records read under the user home `home`.
 ///
-/// This is the only place that picks an activity extractor by provider.
+/// The extractor is the provider's adapter
+/// ([`ProviderAdapter::activity`](super::adapters::ProviderAdapter::activity)).
 pub fn session_activity_in(
     home: &Path,
     session_id: &str,
     provider: SessionProvider,
 ) -> Result<SessionActivity, String> {
-    let raw = match provider {
-        SessionProvider::ClaudeCode => super::claude_activity::extract(home, session_id)?,
-        SessionProvider::Codex => super::codex_activity::extract(home, session_id)?,
-        SessionProvider::Cursor | SessionProvider::Pi | SessionProvider::Opencode => {
-            return Err(not_supported(provider))
-        }
-    };
+    let adapter = super::adapters::adapter(provider);
+    if !adapter.capabilities().activity {
+        return Err(not_supported(provider));
+    }
+    let raw = adapter.activity(home, session_id)?;
     Ok(assemble(provider, session_id, raw))
 }
 
@@ -576,26 +575,28 @@ pub fn session_ids_in(
     provider: SessionProvider,
     prefix: &str,
 ) -> Result<Vec<String>, String> {
-    match provider {
-        SessionProvider::ClaudeCode => Ok(super::claude_activity::session_ids_under(home, prefix)),
-        SessionProvider::Codex => Ok(super::codex_activity::thread_ids_under(home, prefix)),
-        SessionProvider::Cursor | SessionProvider::Pi | SessionProvider::Opencode => {
-            Err(not_supported(provider))
-        }
+    let adapter = super::adapters::adapter(provider);
+    if !adapter.capabilities().activity {
+        return Err(not_supported(provider));
     }
+    Ok(adapter.activity_session_ids(home, prefix))
 }
 
-/// The providers that have an activity extractor.
-pub const ACTIVITY_PROVIDERS: [SessionProvider; 2] =
-    [SessionProvider::ClaudeCode, SessionProvider::Codex];
+/// The providers that have an activity extractor, in display order.
+pub fn activity_providers() -> Vec<SessionProvider> {
+    super::adapters::registry().providers_with(|c| c.activity)
+}
 
 /// The error for a provider without an activity extractor.
-fn not_supported(provider: SessionProvider) -> String {
+pub(crate) fn not_supported(provider: SessionProvider) -> String {
+    let supported: Vec<&str> = activity_providers()
+        .into_iter()
+        .map(SessionProvider::label)
+        .collect();
     format!(
-        "activity is not supported for {} sessions (supported: {}, {})",
+        "activity is not supported for {} sessions (supported: {})",
         provider.label(),
-        SessionProvider::ClaudeCode.label(),
-        SessionProvider::Codex.label(),
+        supported.join(", "),
     )
 }
 

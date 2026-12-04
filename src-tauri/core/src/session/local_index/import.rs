@@ -609,10 +609,7 @@ fn max_some(a: Option<i64>, b: Option<i64>) -> Option<i64> {
 
 /// Whether the activity pass reads this provider's sessions.
 fn has_activity(provider: SessionProvider) -> bool {
-    matches!(
-        provider,
-        SessionProvider::ClaudeCode | SessionProvider::Codex
-    )
+    crate::session::adapters::capabilities(provider).activity
 }
 
 /// The activity fingerprint of a source: its path, size and mtime, and the
