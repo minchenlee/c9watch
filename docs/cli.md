@@ -242,7 +242,9 @@ ID, or a unique prefix of either.
   recorded it: a key with its full ID, or its full bare ID (when only one
   provider has a gone session with that ID), returns the stored summary
   instead of the errors above (see "Gone sessions" below). A shorter prefix
-  only matches record files, so it cannot name a gone session.
+  only matches record files, so it cannot name a gone session. The index
+  answers only when no record file of that ID exists: a record file that
+  exists but cannot be read gives its usual error.
 
 Errors are printed as `{"error": "..."}` on stderr with exit code 1.
 
@@ -354,6 +356,7 @@ deleted](#sessions-whose-transcripts-were-deleted) for an example.
 | `inputTokens` | Input neither read from nor written to the cache | All input, cached input included |
 | `cachedInputTokens` | Cache reads (not part of `inputTokens`) | Cached input (part of `inputTokens`) |
 | `cacheWriteTokens` | Cache writes (not part of `inputTokens`) | Always `0`: Codex records no cache writes |
+| `cacheWriteTokensUnknown` | Only on a gone session whose summary the local index kept from an older build: `true` when `cacheWriteTokens` is `0` because cache writes were not recorded (`cost` includes them). Omitted otherwise | Never printed |
 | `outputTokens` | Output | Output, reasoning included |
 | `reasoningOutputTokens` | Always `0`: not recorded apart from the output | Reasoning output (part of `outputTokens`) |
 | `totalTokens` | `inputTokens + outputTokens` (cache reads and writes not included) | `total_tokens` as recorded |
@@ -529,7 +532,7 @@ It prints counts only:
 | `activityPending` | Always `false` here (no time limit) |
 | `markedGone`, `markedPresent` | Sessions whose transcript was found gone, or back |
 | `pruned` | Sessions removed for being older than the retention |
-| `pruneSkipped` | `true` when this run did not prune because its clock is not trusted: earlier than the index's trusted time or more than 30 days after it. A clock that stays in its new place for 7 days of runs becomes trusted, and the run after that prunes. See [local index](local-index.md#when-it-is-filled) |
+| `pruneSkipped` | `true` when this run did not prune because its clock is not trusted: earlier than the index's trusted time or more than 30 days after it. A run that is trusted prunes as of at most 2 days after the trusted time. A new clock becomes trusted once runs have agreed with it for at least 7 days by that clock and over at least 5 runs. These checks measure the machine's clock and cannot tell a clock that is wrong in a steady way from a correct one. See [local index](local-index.md#when-it-is-filled) |
 | `skippedRetention` | Sessions not added because they are already older than the retention |
 
 A second run over unchanged files prints zeros except `sessionsSeen`.
