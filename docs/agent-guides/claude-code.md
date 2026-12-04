@@ -1,0 +1,116 @@
+# c9watch for Claude Code
+
+How an agent running in Claude Code uses the `c9watch` CLI to see the other
+coding-agent sessions on the same machine. The guides for
+[Claude Code](claude-code.md), [Codex](codex.md), [Cursor](cursor.md) and
+[Pi](pi.md) share one structure; only the parts about the harness differ.
+Full reference: [`docs/cli.md`](../cli.md).
+
+## 1. Install the CLI
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/minchenlee/c9watch/main/install-cli.sh | bash
+command -v c9watch && c9watch --version
+```
+
+The script installs the latest release to `~/.local/bin` (macOS, Linux
+x86_64 and arm64). The v0.12.0 Linux builds need glibc 2.39 or newer (for
+example Ubuntu 24.04). If you installed the macOS app instead, the CLI is the
+app's own binary, `c9watch.app/Contents/MacOS/c9watch`; see the
+[README](../../README.md) for linking it onto your `PATH`.
+
+## 2. Give this guide to Claude Code
+
+You choose whether to install it; c9watch never installs it for you. For
+Claude Code, this guide ships as a skill:
+[`skills/c9watch-cli/SKILL.md`](../../skills/c9watch-cli/SKILL.md). Claude
+Code loads personal skills from `~/.claude/skills/<name>/SKILL.md` and
+project skills from `.claude/skills/<name>/SKILL.md`
+([Claude Code docs: skills](https://code.claude.com/docs/en/skills)):
+
+```bash
+mkdir -p ~/.claude/skills/c9watch-cli
+curl -fsSL https://raw.githubusercontent.com/minchenlee/c9watch/main/skills/c9watch-cli/SKILL.md \
+  -o ~/.claude/skills/c9watch-cli/SKILL.md
+```
+
+[`SKILLS.md`](../../SKILLS.md) also shows how to symlink or copy it from a
+clone. Claude Code uses the skill when a request matches its description;
+`/c9watch-cli` loads it explicitly. Section 3 is a short form of the same
+content.
+
+## 3. Instructions for the agent
+
+### c9watch
+
+`c9watch` is a CLI that shows the coding-agent sessions running on this
+machine: Claude Code, Codex, Cursor Agent, Pi and OpenCode (preview).
+Every command prints JSON on stdout; errors are `{"error": "..."}` on
+stderr with a non-zero exit code. Use it to see what sibling sessions are
+doing, to wait for one of them, and to find past work. It does not start
+sessions or send input to them.
+
+**Session key.** Each session has a `provider` (`claudeCode`, `codex`,
+`cursor`, `pi`, `opencode`) and a `sessionKey` of the form `provider:id`,
+for example `claudeCode:46fe2af3-…`. Pass the `sessionKey` to `view`,
+`wait` and `cost --session`; a unique id prefix also works.
+
+**Status.** There are exactly four values:
+
+| Status | Meaning |
+|---|---|
+| `Working` | The agent runs tools or thinks. |
+| `NeedsAttention` | The agent waits for the user: a permission prompt or a question. |
+| `WaitingForInput` | The agent finished its turn and waits for the next prompt. |
+| `Connecting` | The session is starting, or has had no activity yet. |
+
+**Commands.**
+
+```bash
+c9watch status                                    # counts; needsPermission lists NeedsAttention sessions
+c9watch list --compact                            # live sessions, identity and status only
+c9watch list --provider claudeCode --compact      # only Claude Code sessions
+c9watch view claudeCode:<id> --last 5             # last 5 messages of one session
+c9watch wait claudeCode:<id> --until needs-input --timeout 600
+c9watch wait claudeCode:<id> --until done --timeout 600
+c9watch watch --compact --changes-only -i 2       # NDJSON stream; runs until stopped
+c9watch history -n 10                             # past sessions, newest first
+c9watch search "database migration" -n 5          # every word must match
+c9watch cost --daily --since 2026-01-01           # spend per day
+```
+
+- `list` shows only live sessions. `history` and `search` show past ones.
+- `wait` blocks until one live session meets the condition, prints that
+  event and exits: `0` met, `2` no single live session matches, `3` the
+  session stopped before `needs-input`, `124` timeout. `--until done` is met
+  at once if the session is not `Working`. Prefer `wait` over polling
+  `list` in a loop.
+- `watch` never exits by itself; run it in the background or with a
+  timeout.
+- Prefer `--compact` and `view --last N`; full output carries conversation
+  text and costs tokens.
+
+**Claude Code sessions in c9watch.**
+
+| Works | Does not work |
+|---|---|
+| every command: `list`, `status`, `watch`, `wait`, `view`, `history`, `search`, `cost`, `self`, `tasks`, `stop` | — |
+
+```bash
+c9watch self                                      # your own session object
+c9watch tasks claudeCode:<id>                     # task list of one session
+```
+
+- `NeedsAttention` is reported for permission prompts and questions.
+- A Claude Code subagent is not listed as its own session.
+- `stop <pid>` ends another Claude Code session. Ask the user first.
+- c9watch cannot show a Claude Code session that writes no transcript
+  (for example one started from an app that a Claude Code process
+  launched). `list` counts the ones it recognizes in
+  `diagnostics.hiddenClaudeSessions`.
+
+**Finding your own session.** `c9watch self` walks up the process tree to
+the `claude` process that runs you and prints your session (`id`,
+`sessionKey`, `status`, `projectPath`, and `gitBranch` when known). It
+fails with an error when no `claude` ancestor is found, or when that
+process has no matching session.

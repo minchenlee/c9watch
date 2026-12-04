@@ -69,3 +69,39 @@ behaviour change.
   (#268), a one-line deletion, so `main` is taken to behave the same. One sentence was added to `docs/cli.md`, the skill
   and the compatibility page. M2 is to turn this case into a visible
   "cannot read" state and M8 is to read OpenCode 2.
+
+## M5
+
+2026-12-04. Docs and one manual-dispatch workflow. No change to the CLI,
+the installers or the Homebrew tap.
+
+- **One guide per harness in `docs/agent-guides/`, with one structure:**
+  install the CLI, how the user adds the guide to the harness, then a
+  block of instructions for the agent. The block is the same text in all
+  four except the provider name in examples, a table of what works for that
+  harness, and how the agent finds its own session. Claude Code keeps the existing
+  skill as its native form; its guide points at it and does not replace it.
+- **How each guide is added (always by the user, never by an installer):**
+  Codex `~/.codex/AGENTS.md` or the project `AGENTS.md`; Cursor
+  `.cursor/rules/c9watch.mdc` or the project `AGENTS.md`; Pi
+  `~/.pi/agent/AGENTS.md`, the project `AGENTS.md`, or a skill in
+  `~/.pi/agent/skills/`. Read from the harnesses' docs on 2026-12-04. The
+  Cursor docs URLs redirected to the Grok Build docs that day, and whether
+  the Cursor Agent CLI reads `.cursor/rules` was not confirmed; the guide
+  says so.
+- **"Finding your own session" for Codex, Cursor and Pi** gives
+  `list --provider <p> --project "$PWD"` as a way to narrow the list, and
+  says that it is not proof. No harness-specific session id variable is
+  documented because none was verified.
+- **The guides state that the v0.12.0 Linux builds need glibc 2.39** (read
+  from the symbol versions of the published x86_64 and aarch64 binaries).
+- **`.github/workflows/cli-install-arm64.yml`** runs the published
+  `install-cli.sh` on `ubuntu-24.04-arm` and then `c9watch list`. It runs
+  only on manual dispatch, needs no secrets and checks out nothing. A
+  `workflow_dispatch` workflow can be started only once the file is on the
+  default branch. Delete the file after the one run if it is not wanted.
+- **The cask change is not made.** Changing `minchenlee/homebrew-tap` is a
+  hard stop. The proposed stanza is
+  `binary "#{appdir}/c9watch.app/Contents/MacOS/c9watch"`, given to the
+  owner in the M5 report.
+- **`SKILLS.md` links the new guides.**

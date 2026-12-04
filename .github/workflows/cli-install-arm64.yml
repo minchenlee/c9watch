@@ -1,0 +1,32 @@
+name: CLI install check (Linux arm64)
+
+# One-time check for roadmap M5: install the published CLI with the
+# published install-cli.sh on a real arm64 Linux runner and run it.
+# Manual only. Needs no secrets and checks out nothing.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  install-arm64:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Install with install-cli.sh
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          curl -fsSL https://raw.githubusercontent.com/minchenlee/c9watch/main/install-cli.sh | bash
+
+      - name: Run the installed CLI
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.local/bin:$PATH"
+          command -v c9watch
+          file "$(command -v c9watch)" | tee /dev/stderr | grep -q 'ARM aarch64'
+          c9watch --version
+          c9watch list > list.json
+          cat list.json
+          python3 -c 'import json; d = json.load(open("list.json")); assert isinstance(d["sessions"], list)'
+          c9watch status | python3 -c 'import json, sys; json.load(sys.stdin)'
