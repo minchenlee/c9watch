@@ -39,6 +39,8 @@ pub(crate) mod codex;
 mod cursor;
 #[cfg(test)]
 mod detection_tests;
+#[cfg(test)]
+mod fake_provider_tests;
 mod opencode;
 mod pi;
 #[cfg(any(test, feature = "test-support"))]

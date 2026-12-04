@@ -1,4 +1,4 @@
-use crate::session::adapters::{self, Detection};
+use crate::session::adapters::{self, Detection, Registry};
 use crate::session::owners::global_provider_source_owners;
 use crate::session::source::{
     AgentKind, DetectedSession, DetectionDiagnostics, ProviderFilter, SessionIdentity, SessionKind,
@@ -181,7 +181,17 @@ pub(crate) fn detect_providers_in(
     detectors: &mut impl ProviderDetectors,
     home: Option<&Path>,
 ) -> Result<DetectResult, String> {
-    let registry = adapters::registry();
+    detect_providers_with(adapters::registry(), filter, detectors, home)
+}
+
+/// [`detect_providers_in`] for the providers of `registry`: a provider
+/// that is not registered is never detected.
+pub(crate) fn detect_providers_with(
+    registry: &Registry,
+    filter: ProviderFilter,
+    detectors: &mut impl ProviderDetectors,
+    home: Option<&Path>,
+) -> Result<DetectResult, String> {
     let primary = registry.primary().provider();
     let mut failures = Vec::new();
     let mut primary_result = Ok((Vec::new(), DetectionDiagnostics::default()));
@@ -218,6 +228,16 @@ pub fn enrich_detected_sessions(
     detected_sessions: Vec<DetectedSession>,
     diagnostics: DetectionDiagnostics,
 ) -> Result<(Vec<Session>, DetectionDiagnostics), String> {
+    enrich_detected_sessions_with(adapters::registry(), detected_sessions, diagnostics)
+}
+
+/// [`enrich_detected_sessions`] through the adapters of `registry`. Every
+/// session's provider must be registered.
+pub(crate) fn enrich_detected_sessions_with(
+    registry: &Registry,
+    detected_sessions: Vec<DetectedSession>,
+    diagnostics: DetectionDiagnostics,
+) -> Result<(Vec<Session>, DetectionDiagnostics), String> {
     let ctx = EnrichContext::new(Utc::now().timestamp_millis());
     let mut sessions = Vec::new();
     for detected in detected_sessions {
@@ -225,7 +245,7 @@ pub fn enrich_detected_sessions(
         let Some(identity) = detected.identity() else {
             continue;
         };
-        let adapter = adapters::adapter(detected.provider);
+        let adapter = registry.get(detected.provider);
         if let Some(session) = adapter.enrich(detected, identity, &ctx) {
             sessions.push(session);
         }
