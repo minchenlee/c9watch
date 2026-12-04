@@ -72,6 +72,12 @@ pub struct HarnessEntry {
     /// Whether `<binary> --version` may be run. Off: the version is read
     /// from the records only.
     pub version_probe: bool,
+    /// Whether the Monitor hint may name this harness. Default on.
+    #[serde(default = "default_true")]
+    pub monitor_hint: bool,
+    /// Why `monitorHint` is off.
+    #[serde(default)]
+    pub monitor_hint_reason: Option<String>,
     /// Dotted JSON path of the harness version inside a record, if any.
     pub record_version: Option<String>,
     pub data_root: String,
@@ -89,6 +95,51 @@ pub struct Registry {
     pub schema: u32,
     pub about: String,
     pub providers: Vec<HarnessEntry>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Folders a harness installer puts its binary in, searched after `PATH` by
+/// the app: a macOS app started from Finder, the Dock or a login item gets
+/// launchd's short `PATH`, which holds none of them. The Claude Code ones
+/// are `claude_path`'s; the rest are the other harnesses' installers and the
+/// usual global package folders. Version managers (nvm, fnm, asdf) put
+/// binaries in per-version folders and are not searched.
+pub fn app_install_dirs(home: &Path) -> Vec<PathBuf> {
+    let mut dirs = crate::claude_path::candidate_dirs(home);
+    for extra in [
+        home.join(".opencode").join("bin"),
+        home.join(".bun").join("bin"),
+        home.join(".npm-global").join("bin"),
+        home.join(".volta").join("bin"),
+        home.join(".cargo").join("bin"),
+    ] {
+        if !dirs.contains(&extra) {
+            dirs.push(extra);
+        }
+    }
+    dirs
+}
+
+/// `path_var` with `extra` folders appended, for `find_on_path`.
+pub fn path_with(
+    path_var: Option<&std::ffi::OsStr>,
+    extra: &[PathBuf],
+) -> Option<std::ffi::OsString> {
+    let mut dirs: Vec<PathBuf> = path_var
+        .map(|p| std::env::split_paths(p).collect())
+        .unwrap_or_default();
+    for dir in extra {
+        if !dirs.contains(dir) {
+            dirs.push(dir.clone());
+        }
+    }
+    if dirs.is_empty() {
+        return None;
+    }
+    std::env::join_paths(dirs).ok()
 }
 
 pub const REGISTRY_JSON: &str = include_str!("registry.json");
@@ -130,6 +181,24 @@ pub fn parse_version(text: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// As [`parse_version`], but the first line that names `name` (any case)
+/// and holds a version wins, so a wrapper that prints its runtime's version
+/// first (`Node.js v22.11.0`) is not taken for the harness. Falls back to
+/// the first version of `text`.
+pub fn parse_version_named(text: &str, name: &str) -> Option<String> {
+    let name = name.to_lowercase();
+    if !name.is_empty() {
+        if let Some(version) = text
+            .lines()
+            .filter(|line| line.to_lowercase().contains(&name))
+            .find_map(parse_version)
+        {
+            return Some(version);
+        }
+    }
+    parse_version(text)
+}
+
 fn numbers(version: &str) -> Option<Vec<u64>> {
     let core = version.split(['-', '+']).next()?;
     core.split('.').map(|part| part.parse().ok()).collect()
@@ -154,9 +223,10 @@ pub fn version_is_verified(installed: &str, verified: &str, line: VerifiedLine) 
 
 /// Runs `<binary> --version` for the first of `binaries` found on `path_var`
 /// and returns the version it prints. No shell and no other argument; stdin
-/// is closed, stderr dropped, stdout read up to 4 KiB, and the process is
-/// killed after `timeout`. `None` when no binary is found or it prints no
-/// version.
+/// is closed, stderr dropped, stdout read up to 4 KiB. The process runs in
+/// its own process group, and the whole group is killed once `timeout` has
+/// passed, also when a background child it left holds stdout open. `None`
+/// when no binary is found or it prints no version.
 pub fn probe_version(
     binaries: &[String],
     path_var: Option<&std::ffi::OsStr>,
@@ -199,31 +269,62 @@ fn run_version(binary: &Path, timeout: Duration) -> Option<String> {
     use std::io::Read;
     use std::process::{Command, Stdio};
     use wait_timeout::ChildExt;
-    let mut child = Command::new(binary)
+    let deadline = std::time::Instant::now() + timeout;
+    let mut command = Command::new(binary);
+    command
         .arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // Its own group, so a timeout can stop what it started too.
+        command.process_group(0);
+    }
+    let mut child = command.spawn().ok()?;
     let stdout = child.stdout.take()?;
-    // Read on a thread so a chatty child cannot block on a full pipe.
-    let reader = std::thread::spawn(move || {
+    // Read on a thread so a chatty child cannot block on a full pipe. The
+    // result comes back on a channel, so waiting for it has a deadline too:
+    // a background child can hold the pipe open after the binary exits.
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
         let mut buf = Vec::new();
         let _ = stdout.take(4096).read_to_end(&mut buf);
-        buf
+        let _ = tx.send(buf);
     });
     let finished = matches!(child.wait_timeout(timeout), Ok(Some(_)));
-    if !finished {
-        let _ = child.kill();
-        let _ = child.wait();
-        // Not joined: a grandchild may still hold the pipe open. The
-        // thread ends when the pipe closes.
-        drop(reader);
-        return None;
+    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+    let buf = match finished {
+        true => match rx.recv_timeout(remaining) {
+            Ok(buf) => Some(buf),
+            Err(_) => {
+                kill_group(&mut child);
+                // The pipe closes with the group: take what was printed.
+                rx.recv_timeout(Duration::from_millis(200)).ok()
+            }
+        },
+        false => {
+            kill_group(&mut child);
+            None
+        }
+    };
+    let _ = child.wait();
+    let name = binary.file_name()?.to_string_lossy();
+    parse_version_named(&String::from_utf8_lossy(&buf?), &name)
+}
+
+/// Kills the process group `child` leads (unix), else `child` alone.
+fn kill_group(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    if let Ok(pid) = libc::pid_t::try_from(child.id()) {
+        // SAFETY: kill(2) with a negative pid signals that process group;
+        // the group was created for this child (process_group(0)).
+        unsafe {
+            libc::kill(-pid, libc::SIGKILL);
+        }
     }
-    let buf = reader.join().ok()?;
-    parse_version(&String::from_utf8_lossy(&buf))
+    let _ = child.kill();
 }
 
 // ── Sources ─────────────────────────────────────────────────────────
@@ -339,13 +440,29 @@ pub fn unreadable_sources(
             {
                 continue;
             }
-            if let (RootState::Unreadable, Some(reason)) =
-                check_data_root(entry, home, xdg.as_deref())
-            {
-                out.push(UnreadableSource {
+            match check_data_root(entry, home, xdg.as_deref()) {
+                (RootState::Unreadable, Some(reason)) => out.push(UnreadableSource {
                     provider: entry.provider,
                     reason,
-                });
+                }),
+                // Owner decision 8: an OpenCode 2 database with no server
+                // configured is unreadable, in `list` as in `doctor`.
+                (RootState::Readable, _)
+                    if entry.provider == crate::session::SessionProvider::Opencode
+                        && !crate::session::opencode::server_configured()
+                        && doctor::opencode_db_is_v2(&data_root(entry, home, xdg.as_deref()))
+                            == Ok(true) =>
+                {
+                    out.push(UnreadableSource {
+                        provider: entry.provider,
+                        reason: doctor::opencode2_message(&display_root(
+                            entry,
+                            home,
+                            xdg.as_deref(),
+                        )),
+                    })
+                }
+                _ => {}
             }
         }
     }
@@ -443,9 +560,12 @@ pub fn compatibility_table() -> String {
             };
             (e.verified_version.clone(), range)
         };
-        let root = match e.data_root_base {
-            DataRootBase::Home => format!("`~/{}`", e.data_root),
-            DataRootBase::XdgData => format!(
+        let root = match (e.record_files.as_ref(), e.data_root_base) {
+            // No record files: c9watch reads the harness's server only
+            // (OpenCode). Its data root is checked, never read for status.
+            (None, _) => format!("The {} server you connect", e.label),
+            (Some(_), DataRootBase::Home) => format!("`~/{}`", e.data_root),
+            (Some(_), DataRootBase::XdgData) => format!(
                 "`~/.local/share/{}` (or under `$XDG_DATA_HOME`)",
                 e.data_root
             ),
@@ -468,6 +588,41 @@ mod tests {
     use super::*;
     use crate::session::SessionProvider;
 
+    /// Owner, 2026-12-04: the Monitor hint never names Cursor (until Grok
+    /// Build), and OpenCode has no verified version until M8.
+    #[test]
+    fn cursor_and_opencode_are_left_out_of_the_hint_and_not_verified() {
+        let hinted: Vec<SessionProvider> = registry()
+            .providers
+            .iter()
+            .filter(|e| e.monitor_hint)
+            .map(|e| e.provider)
+            .collect();
+        assert_eq!(
+            hinted,
+            [
+                SessionProvider::ClaudeCode,
+                SessionProvider::Codex,
+                SessionProvider::Pi
+            ]
+        );
+        assert_eq!(entry(SessionProvider::Opencode).verified_version, "");
+        assert_eq!(entry(SessionProvider::Cursor).verified_version, "");
+    }
+
+    #[test]
+    fn app_install_dirs_are_searched_after_path() {
+        let home = Path::new("/h");
+        let dirs = app_install_dirs(home);
+        assert_eq!(dirs[0], home.join(".local/bin"));
+        assert!(dirs.contains(&home.join(".opencode/bin")));
+        let joined = path_with(Some(std::ffi::OsStr::new("/usr/bin")), &dirs).unwrap();
+        let split: Vec<PathBuf> = std::env::split_paths(&joined).collect();
+        assert_eq!(split[0], Path::new("/usr/bin"));
+        assert_eq!(split.len(), 1 + dirs.len());
+        assert_eq!(path_with(None, &[]), None);
+    }
+
     #[test]
     fn compatibility_page_matches_the_registry() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -476,6 +631,9 @@ mod tests {
         let start = doc.find(COMPAT_START).expect("start marker") + COMPAT_START.len();
         let end = doc.find(COMPAT_END).expect("end marker");
         let expected = compatibility_table();
+        // Review of M2: OpenCode is read through its server, not the file.
+        assert!(expected.contains("| The OpenCode server you connect |\n"));
+        assert!(!expected.contains("opencode.db"));
         assert!(
             doc[start..end] == expected,
             "compatibility.md is out of date; replace the text between the markers with:\n\n{expected}"
@@ -505,7 +663,18 @@ mod tests {
                 serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
             assert_eq!(manifest["provider"], e.corpus_dir.as_str(), "{path:?}");
             let want = manifest["harnessVersion"].as_str().unwrap_or("");
-            assert_eq!(e.verified_version, want, "{:?}", e.provider);
+            // Empty: nothing verified on purpose (OpenCode until M8). Never a
+            // version the corpus does not hold.
+            if !e.verified_version.is_empty() {
+                assert_eq!(e.verified_version, want, "{:?}", e.provider);
+            }
+            assert!(!e.verified_line_reason.is_empty());
+            assert_eq!(
+                e.monitor_hint,
+                e.monitor_hint_reason.is_none(),
+                "{:?}",
+                e.provider
+            );
             assert!(!e.verified_line_reason.is_empty());
         }
     }
@@ -593,6 +762,51 @@ mod tests {
             Some("2026.10.14-0f9edde")
         );
         assert_eq!(parse_version("no version"), None);
+    }
+
+    #[test]
+    fn the_version_next_to_the_harness_name_wins() {
+        let text = "Node.js v22.11.0\nclaude 2.1.329\n";
+        assert_eq!(parse_version(text).as_deref(), Some("22.11.0"));
+        assert_eq!(
+            parse_version_named(text, "claude").as_deref(),
+            Some("2.1.329")
+        );
+        assert_eq!(
+            parse_version_named("2.1.329 (Claude Code)\n", "claude").as_deref(),
+            Some("2.1.329")
+        );
+        // No line names it: the first version.
+        assert_eq!(
+            parse_version_named("2026.10.14-0f9edde\n", "cursor-agent").as_deref(),
+            Some("2026.10.14-0f9edde")
+        );
+        assert_eq!(parse_version_named("no version", "pi"), None);
+    }
+
+    /// The review's case: the binary exits but leaves a background child
+    /// holding stdout. The probe still ends by its deadline.
+    #[cfg(unix)]
+    #[test]
+    fn the_version_probe_ends_when_a_background_child_holds_stdout() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let script = tmp.path().join("forkingharness");
+        std::fs::write(&script, "#!/bin/sh\nsleep 30 &\necho 4.5.6\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = std::ffi::OsString::from(tmp.path());
+        let started = std::time::Instant::now();
+        let version = probe_version(
+            &["forkingharness".into()],
+            Some(&path),
+            Duration::from_millis(500),
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "took {:?}",
+            started.elapsed()
+        );
+        assert_eq!(version.as_deref(), Some("4.5.6"));
     }
 
     #[test]

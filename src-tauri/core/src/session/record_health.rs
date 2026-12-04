@@ -64,16 +64,21 @@ impl RecordHealth {
         }
         match serde_json::from_str::<Value>(line) {
             Ok(value) => self.observe_value(provider, &value),
-            Err(_) => self.observe_unreadable(),
+            Err(_) => self.observe_unreadable(provider),
         }
     }
 
     /// A complete line that is not JSON. Whatever it held, the status after
     /// it cannot be trusted until a record c9watch understands follows.
-    pub(crate) fn observe_unreadable(&mut self) {
+    /// Codex is the exception: no record clears its uncertainty (its status
+    /// reads three event types only), so one bad line would mark the session
+    /// for good; the line is counted, and the status left as it is.
+    pub(crate) fn observe_unreadable(&mut self, provider: SessionProvider) {
         self.records += 1;
         self.unreadable_records += 1;
-        self.uncertain = Some("a record c9watch cannot read".to_string());
+        if !matches!(provider, SessionProvider::Codex | SessionProvider::Opencode) {
+            self.uncertain = Some("a record c9watch cannot read".to_string());
+        }
     }
 
     /// One parsed record.
@@ -101,10 +106,21 @@ impl RecordHealth {
             SessionProvider::Pi => {
                 if value.get("type").and_then(Value::as_str) == Some("message") {
                     let role = value.pointer("/message/role").and_then(Value::as_str);
-                    self.uncertain = match role {
-                        Some("user" | "assistant" | "toolResult" | "system") => None,
-                        other => Some(format!("a Pi message with the role {}", describe(other))),
-                    };
+                    match role {
+                        Some("user" | "assistant" | "toolResult" | "system") => {
+                            self.uncertain = None
+                        }
+                        // Pi 1.3.0 writes a `!command` result (`bashExecution`,
+                        // often the last record of a turn) and extension
+                        // messages (`custom`): known, and neither sets nor
+                        // clears uncertainty, as they say nothing about the
+                        // turn.
+                        Some("bashExecution" | "custom") => {}
+                        other => {
+                            self.uncertain =
+                                Some(format!("a Pi message with the role {}", describe(other)))
+                        }
+                    }
                 }
             }
             // Codex's lifecycle reads task_started / task_complete /
@@ -262,18 +278,18 @@ impl LineObserver {
         provider: SessionProvider,
         value: &Value,
     ) {
-        self.flush(health);
+        self.flush(health, provider);
         health.observe_value(provider, value);
     }
 
-    pub(crate) fn unreadable(&mut self, health: &mut RecordHealth) {
-        self.flush(health);
+    pub(crate) fn unreadable(&mut self, health: &mut RecordHealth, provider: SessionProvider) {
+        self.flush(health, provider);
         self.pending_unreadable = true;
     }
 
-    fn flush(&mut self, health: &mut RecordHealth) {
+    fn flush(&mut self, health: &mut RecordHealth, provider: SessionProvider) {
         if std::mem::take(&mut self.pending_unreadable) {
-            health.observe_unreadable();
+            health.observe_unreadable(provider);
         }
     }
 }
@@ -342,9 +358,21 @@ mod tests {
 
     #[test]
     fn a_complete_line_that_is_not_json_is_unreadable() {
-        let health = scan(SessionProvider::Codex, "not json\n");
+        let health = scan(SessionProvider::Pi, "not json\n");
         assert_eq!(health.unreadable_records, 1);
         assert!(health.uncertain.is_some());
+    }
+
+    /// The review's case: nothing clears a Codex session's uncertainty, so a
+    /// line that is not JSON is counted but does not mark it uncertain.
+    #[test]
+    fn a_codex_line_that_is_not_json_does_not_make_it_uncertain() {
+        let health = scan(
+            SessionProvider::Codex,
+            "not json\n{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\"}}\n",
+        );
+        assert_eq!(health.unreadable_records, 1);
+        assert_eq!(health.uncertain, None);
     }
 
     #[test]
@@ -399,7 +427,7 @@ mod tests {
     fn a_pending_unreadable_last_line_is_not_counted() {
         let mut health = RecordHealth::default();
         let mut observer = LineObserver::default();
-        observer.unreadable(&mut health);
+        observer.unreadable(&mut health, SessionProvider::Pi);
         assert_eq!(health.unreadable_records, 0);
         observer.value(
             &mut health,

@@ -37,6 +37,12 @@ c9watch status --project c9watch
 ```
 
 `needsPermission` lists every session whose status is `NeedsAttention` (a permission prompt or a question). The field keeps its old name; the status value is `NeedsAttention`.
+
+`uncertain` counts the sessions whose status c9watch cannot tell (`statusCertainty` is `uncertain` in `list`). It is added only when there is at least one, so the output above is unchanged otherwise. Those sessions stay counted in `byStatus` under their status value, `Connecting`, and in `total`; none of them is counted as `Working`.
+
+```json
+{ "total": 3, "byStatus": { "Working": 2, "Connecting": 1 }, "byProject": { "c9watch": 3 }, "needsPermission": [], "uncertain": 1 }
+```
 ```json
 {
   "needsPermission": [
@@ -726,6 +732,25 @@ whose last status record it cannot understand (`uncertainSessions`). It sends
 nothing over the network except to a configured OpenCode server, and writes
 nothing. The same report is in the app under Settings › About & updates.
 
+`monitorHint` is `false` for an agent the app's Monitor hint leaves out
+(Cursor, and OpenCode until c9watch reads OpenCode 2); Settings and `doctor`
+still show its state.
+
+In the app, the checks run once when the Monitor loads, off the UI thread (the
+Monitor never waits for them), again when Settings › About & updates opens or
+**Check now** is pressed, and otherwise at most every six hours. An app opened
+from the Finder or the Dock gets a short `PATH` (`/usr/bin:/bin:/usr/sbin:/sbin`)
+without the folders agents are installed in, so the app also looks, after
+`PATH`, where the Claude Code binary is looked for (`~/.local/bin`,
+`~/.claude/local`, `/opt/homebrew/bin`, `/usr/local/bin`) and in
+`~/.opencode/bin`, `~/.bun/bin`, `~/.npm-global/bin`, `~/.volta/bin` and
+`~/.cargo/bin`. `c9watch doctor` uses the `PATH` it is run with only.
+
+In the Monitor, a session whose status c9watch cannot tell is shown as
+**Unknown**, in its own Unknown group that appears only while there is one.
+The status bar and the menu bar popover count it as unknown and the widget
+shows it as Unknown; none of them counts it as working.
+
 `list` reports an agent whose records cannot be read in
 `diagnostics.unreadableSources` (`provider` and `reason`) instead of showing a
 status for it.
@@ -798,7 +823,7 @@ c9watch does not discover OpenCode. It reads one OpenCode HTTP server that you n
 - Status comes from the server: `busy` is `Working`, `idle` is `WaitingForInput`, `retry`, an unknown status or an offline server is `Connecting` (an unknown status and an offline server also set `statusCertainty`). A permission wait can still show `Working`.
 - Sessions have `pid` 0 and `canOpen`, `canStop`, `canRename` all `false`.
 - `view opencode:<session-id>` reads the conversation (text and tool results). There is no history, search, cost or tasks.
-- OpenCode 2 is not read yet. Pointed at an OpenCode 2 server (checked with 2.0.15), `list` returns no OpenCode sessions and reports no error.
+- OpenCode 2 is not read yet. Pointed at an OpenCode 2 server (checked with 2.0.15), `list` returns no OpenCode sessions and names no error; `doctor` shows OpenCode as not verified. With no server set, an OpenCode 2 database (`$XDG_DATA_HOME/opencode/opencode.db`, by default `~/.local/share/opencode/opencode.db`) is named in `list`'s `unreadableSources` and shown as unreadable by `doctor`.
 
 Details and limits: [opencode-preview.md](opencode-preview.md).
 

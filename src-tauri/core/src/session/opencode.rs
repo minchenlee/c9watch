@@ -500,6 +500,13 @@ pub(crate) fn detect_once() -> Result<Vec<DetectedSession>, String> {
         .unwrap_or_else(|_| Err("OpenCode detection failed".into()))
 }
 
+/// Whether an OpenCode server is configured (Settings or
+/// `C9WATCH_OPENCODE_URL`).
+pub(crate) fn server_configured() -> bool {
+    let cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    cache.connection.is_some() || std::env::var_os("C9WATCH_OPENCODE_URL").is_some()
+}
+
 /// Why the configured server could not be read in the background
 /// detection's last pass. `None` when no server is configured or it answered.
 pub(crate) fn cached_error() -> Option<String> {

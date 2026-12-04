@@ -424,7 +424,7 @@ pub(crate) fn summarize_pi_transcript(path: &Path) -> Option<PiTranscriptSummary
             continue;
         }
         let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
-            observer.unreadable(&mut summary.record_health);
+            observer.unreadable(&mut summary.record_health, SessionProvider::Pi);
             continue;
         };
         observer.value(

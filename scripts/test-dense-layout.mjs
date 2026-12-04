@@ -68,3 +68,13 @@ test('packing: one column keeps order; zero columns still yields one', () => {
   assert.deepEqual(layout.packColumns(items, 1, () => 1), [[1, 2, 3]]);
   assert.deepEqual(layout.packColumns(items, 0, () => 1), [[1, 2, 3]]);
 });
+
+// Roadmap M2: sessions whose status c9watch cannot tell come last, and do
+// not change the tile's tier.
+test('tiles: unknown sessions are listed after working ones', () => {
+  const [tile] = layout.denseTiles([
+    { ...group('p', { working: [s('w1', 1)] }), unknown: [s('u1', 0)] }
+  ]);
+  assert.deepEqual(tile.sessions.map((x) => x.id), ['w1', 'u1']);
+  assert.equal(tile.tier, 2);
+});

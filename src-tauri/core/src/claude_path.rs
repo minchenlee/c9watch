@@ -33,7 +33,7 @@ pub fn ensure_claude_on_path() {
 
 /// Install locations in the order Claude Code's own installers use them:
 /// native installer, legacy local install, Homebrew (Apple silicon, Intel).
-fn candidate_dirs(home: &Path) -> Vec<PathBuf> {
+pub(crate) fn candidate_dirs(home: &Path) -> Vec<PathBuf> {
     vec![
         home.join(".local").join("bin"),
         home.join(".claude").join("local"),

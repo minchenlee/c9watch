@@ -14,12 +14,14 @@ export interface ProjectGroupLike<S extends SessionLike> {
 	attention: S[];
 	idle: S[];
 	working: S[];
+	/** Sessions whose status c9watch cannot tell (roadmap M2). Listed last. */
+	unknown?: S[];
 }
 
 export interface DenseTile<S extends SessionLike> {
 	path: string;
 	displayName: string;
-	/** Needs attention first, then idle, then working. */
+	/** Needs attention first, then idle, then working, then unknown. */
 	sessions: S[];
 	/** 0 = something needs attention, 1 = something is idle, 2 = all working. */
 	tier: 0 | 1 | 2;
@@ -49,7 +51,8 @@ export function denseTiles<S extends SessionLike>(
 		sessions: [
 			...[...group.attention].sort(compareSessions),
 			...[...group.idle].sort(compareSessions),
-			...[...group.working].sort(compareSessions)
+			...[...group.working].sort(compareSessions),
+			...[...(group.unknown ?? [])].sort(compareSessions)
 		],
 		tier: group.attention.length > 0 ? 0 : group.idle.length > 0 ? 1 : 2
 	}));

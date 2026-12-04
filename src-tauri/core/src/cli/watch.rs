@@ -29,6 +29,10 @@ pub struct Snapshot {
     pub pending_tool: Option<String>,
     /// c9watch cannot tell the status (`statusCertainty: "uncertain"`).
     pub uncertain: bool,
+    /// The last status that was certain, kept across uncertain polls by
+    /// [`diff_sessions`] (as the notification gate keeps it). Set `None`
+    /// when building a snapshot.
+    pub last_certain: Option<SessionStatus>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,6 +67,10 @@ pub struct Change {
     /// The current status is uncertain: it meets no `done` or
     /// `needs-input` condition.
     pub uncertain: bool,
+    /// The last certain status before this poll; `None` when there was
+    /// none. `wait --until done` reads it, so a session that went from
+    /// Working through an uncertain spell to idle is done.
+    pub previous_certain: Option<SessionStatus>,
 }
 
 /// Compare the previous poll with `current` and update `prev` in place.
@@ -76,8 +84,14 @@ pub fn diff_sessions(
 ) -> Vec<Change> {
     let mut changes = Vec::new();
     let mut seen = HashSet::new();
-    for snap in current {
+    for mut snap in current {
         seen.insert(snap.key.clone());
+        let previous_certain = prev.get(&snap.key).and_then(|old| old.last_certain.clone());
+        snap.last_certain = if snap.uncertain {
+            previous_certain.clone()
+        } else {
+            Some(snap.status.clone())
+        };
         match prev.get(&snap.key) {
             None if include_started => changes.push(Change {
                 kind: EventKind::Started,
@@ -86,6 +100,7 @@ pub fn diff_sessions(
                 status: Some(snap.status.clone()),
                 previous_status: None,
                 uncertain: snap.uncertain,
+                previous_certain: None,
             }),
             None => {}
             Some(old)
@@ -100,6 +115,7 @@ pub fn diff_sessions(
                     status: Some(snap.status.clone()),
                     previous_status: Some(old.status.clone()),
                     uncertain: snap.uncertain,
+                    previous_certain,
                 })
             }
             Some(_) => {}
@@ -122,6 +138,7 @@ pub fn diff_sessions(
                 status: None,
                 previous_status: Some(old.status),
                 uncertain: false,
+                previous_certain: old.last_certain,
             });
         }
     }
@@ -199,8 +216,11 @@ pub fn wait_outcome(until: Until, change: &Change) -> Option<WaitOutcome> {
         (Until::NeedsInput, EventKind::Started | EventKind::StatusChanged) => needs_input,
         (Until::NeedsInput, EventKind::Stopped) => return Some(WaitOutcome::EndedFirst),
         (Until::Done, EventKind::Started) => not_working,
+        // From Working, or from a session that has been uncertain since the
+        // wait started (a certain non-Working start meets `done` at once).
+        // The last certain status counts, not the uncertain poll before.
         (Until::Done, EventKind::StatusChanged) => {
-            not_working && change.previous_status == Some(SessionStatus::Working)
+            not_working && matches!(change.previous_certain, None | Some(SessionStatus::Working))
         }
         // A session that stops has stopped working.
         (Until::Done, EventKind::Stopped) => true,
@@ -253,6 +273,7 @@ mod tests {
             status,
             pending_tool: None,
             uncertain: false,
+            last_certain: None,
         }
     }
 
@@ -262,8 +283,9 @@ mod tests {
             key: "claudeCode:a".into(),
             id: "a".into(),
             status: now,
-            previous_status: prev,
+            previous_status: prev.clone(),
             uncertain: false,
+            previous_certain: prev,
         }
     }
 
@@ -287,6 +309,60 @@ mod tests {
         let changes = diff_sessions(&mut prev, vec![unsure], true);
         assert_eq!(changes.len(), 1);
         assert!(changes[0].uncertain);
+    }
+
+    /// Review of M2: `wait --until done` is met when a session goes from
+    /// Working through an uncertain spell to idle, and when a wait started
+    /// while uncertain sees a certain non-Working status; not when the
+    /// session comes back Working.
+    #[test]
+    fn done_is_met_after_an_uncertain_spell() {
+        let unsure = |status| {
+            let mut s = snap("claudeCode:a", status);
+            s.uncertain = true;
+            s
+        };
+        let done = |changes: Vec<Change>| {
+            changes
+                .iter()
+                .any(|c| wait_outcome(Until::Done, c) == Some(WaitOutcome::Met))
+        };
+        let mut prev = HashMap::new();
+        assert!(!done(diff_sessions(
+            &mut prev,
+            vec![snap("claudeCode:a", Working)],
+            true
+        )));
+        assert!(!done(diff_sessions(
+            &mut prev,
+            vec![unsure(Connecting)],
+            true
+        )));
+        let idle = diff_sessions(&mut prev, vec![snap("claudeCode:a", WaitingForInput)], true);
+        assert_eq!(idle[0].previous_status, Some(Connecting));
+        assert_eq!(idle[0].previous_certain, Some(Working));
+        assert!(done(idle));
+
+        let mut prev = HashMap::new();
+        assert!(!done(diff_sessions(
+            &mut prev,
+            vec![unsure(Connecting)],
+            true
+        )));
+        assert!(done(diff_sessions(
+            &mut prev,
+            vec![snap("claudeCode:a", WaitingForInput)],
+            true
+        )));
+
+        let mut prev = HashMap::new();
+        diff_sessions(&mut prev, vec![snap("claudeCode:a", Working)], true);
+        diff_sessions(&mut prev, vec![unsure(Connecting)], true);
+        assert!(!done(diff_sessions(
+            &mut prev,
+            vec![snap("claudeCode:a", Working)],
+            true
+        )));
     }
 
     #[test]

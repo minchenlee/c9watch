@@ -437,6 +437,8 @@ fn doctor_matches_the_golden_output() {
         .iter()
         .map(|p| p["provider"].as_str().unwrap())
         .collect();
+    // `dedup` drops only adjacent repeats: sort first.
+    keys.sort_unstable();
     keys.dedup();
     assert_eq!(keys.len(), providers.len());
     for p in providers {

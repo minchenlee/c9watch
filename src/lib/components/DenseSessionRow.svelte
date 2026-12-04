@@ -37,6 +37,7 @@
 	let tone = $derived(
 		session.status === SessionStatus.NeedsAttention ? 'attention'
 		: session.status === SessionStatus.WaitingForInput ? 'idle'
+		: session.statusCertainty === 'uncertain' ? 'unknown'
 		: session.status === SessionStatus.Connecting ? 'connecting'
 		: 'working'
 	);
@@ -220,6 +221,7 @@
 	.row.attention:hover { background: color-mix(in srgb, var(--status-permission) 12%, var(--bg-card-hover)); }
 	.row.idle { --tone: var(--status-input); }
 	.row.connecting { --tone: var(--status-connecting); }
+	.row.unknown { --tone: var(--text-muted); }
 
 	/* Status rail: the colour you scan for down a tile. */
 	.rail {
@@ -297,6 +299,7 @@
 	/* Purple on black is too dark for small type: lift it toward white. */
 	.row.working .chip { color: color-mix(in srgb, var(--tone) 45%, #fff); }
 	.row.connecting .chip { color: var(--text-secondary); }
+	.row.unknown .chip { color: var(--text-secondary); }
 
 	.title {
 		min-width: 0;

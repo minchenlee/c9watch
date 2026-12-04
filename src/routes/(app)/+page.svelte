@@ -25,7 +25,8 @@
 	import ConnectionScreen from '$lib/components/ConnectionScreen.svelte';
 	import type { Session } from '$lib/types';
 	import { SessionStatus } from '$lib/types';
-	import { STATUS_BUCKETS, countStatusBuckets, statusBucket, type StatusBucket } from '$lib/status-utils';
+	import { countStatusBuckets, monitorBuckets, sessionBucket, type StatusBucket } from '$lib/status-utils';
+	import { isStatusUncertain } from '$lib/harness-utils';
 	import SessionHistory from '$lib/components/SessionHistory.svelte';
 	import CostTracker from '$lib/components/CostTracker.svelte';
 	import { refreshCostData } from '$lib/stores/cost';
@@ -298,6 +299,7 @@
 					attention: [],
 					idle: [],
 					working: [],
+					unknown: [],
 					lastModified: 0
 				};
 				groups.push(group);
@@ -308,7 +310,7 @@
 
 		if (sortMode === 'last-active') {
 			for (const group of groups) {
-				for (const { id } of STATUS_BUCKETS) group[id].sort(byLastActive);
+				for (const { id } of monitorBuckets(true)) group[id].sort(byLastActive);
 			}
 			return groups.sort((a, b) => b.lastModified - a.lastModified);
 		}
@@ -321,10 +323,10 @@
 	}
 
 	function groupSessionsByStatus(sessions: Session[]) {
-		const groups: Record<StatusBucket, Session[]> = { attention: [], idle: [], working: [] };
+		const groups: Record<StatusBucket, Session[]> = { attention: [], idle: [], working: [], unknown: [] };
 
 		sessions.forEach(session => {
-			const bucket = statusBucket(session.status);
+			const bucket = sessionBucket(session);
 			if (bucket) groups[bucket].push(session);
 		});
 
@@ -332,7 +334,7 @@
 		const sortSessions = sortMode === 'project' ? byProject :
 			sortMode === 'last-active' ? byLastActive : oldestFirst;
 
-		return STATUS_BUCKETS.map(({ id, label }) => ({
+		return monitorBuckets(groups.unknown.length > 0).map(({ id, label }) => ({
 			id,
 			label,
 			sessions: groups[id].sort(sortSessions),
@@ -346,14 +348,14 @@
 			group.lastModified = modified;
 		}
 
-		const bucket = statusBucket(session.status);
+		const bucket = sessionBucket(session);
 		if (bucket) group[bucket].push(session);
 	}
 
 	/** Count of a project's sessions in the buckets shown before `bucketIndex`. */
 	function bucketStart(group: ProjectGroup, bucketIndex: number): number {
 		let count = 0;
-		for (const { id } of STATUS_BUCKETS.slice(0, bucketIndex)) count += group[id].length;
+		for (const { id } of buckets.slice(0, bucketIndex)) count += group[id].length;
 		return count;
 	}
 
@@ -379,6 +381,8 @@
 	);
 
 	let projectGroups = $derived(groupByProjectAndStatus(filteredSessions));
+	// Roadmap M2: an Unknown column only while a session's status is uncertain.
+	let buckets = $derived(monitorBuckets(filteredSessions.some(isStatusUncertain)));
 	let allStatusGroups = $derived(groupSessionsByStatus(filteredSessions));
 
 	// Running-offset arrays so entry animations share a single index namespace
@@ -390,7 +394,7 @@
 		let acc = 0;
 		for (const g of projectGroups) {
 			offsets.push(acc);
-			acc += 1 + g.attention.length + g.idle.length + g.working.length;
+			acc += 1 + g.attention.length + g.idle.length + g.working.length + g.unknown.length;
 		}
 		return offsets;
 	});
@@ -822,12 +826,12 @@
 							<div class="project-header">
 								<span class="project-name">{group.displayName}</span>
 								<span class="project-count">
-									{group.attention.length + group.idle.length + group.working.length}
+									{group.attention.length + group.idle.length + group.working.length + group.unknown.length}
 								</span>
 							</div>
 
 							<div class="status-groups">
-								{#each STATUS_BUCKETS as bucket, bi}
+								{#each buckets as bucket, bi}
 									{@const bucketSessions = group[bucket.id]}
 									{@const bucketIdx = baseIdx + 1 + bucketStart(group, bi)}
 								<div class="status-group" class:empty={bucketSessions.length === 0} class:compact={isCompact}>
@@ -1148,6 +1152,7 @@
 	.status-header.idle { border-left-color: var(--status-input); }
 	.status-header.working { border-left-color: var(--status-working); }
 	.status-header.connecting { border-left-color: var(--status-connecting); }
+	.status-header.unknown { border-left-color: var(--text-muted); }
 
 	.status-header.all-view {
 		background: transparent;
@@ -1184,6 +1189,10 @@
 
 	.status-indicator.connecting {
 		background: var(--status-connecting);
+	}
+
+	.status-indicator.unknown {
+		background: var(--text-muted);
 	}
 
 	.status-title {

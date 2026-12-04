@@ -10,29 +10,47 @@ export const harnessDoctorError = writable<string | null>(null);
 /** A check is running. */
 export const harnessDoctorChecking = writable(false);
 
-let pending: Promise<void> | null = null;
+/** How often the Monitor asks again. The desktop answers from its copy
+ * until that is 6 hours old, so the checks run at most every 6 hours unless
+ * Settings › About asks for them. */
+export const HARNESS_RECHECK_MS = 60 * 60 * 1000;
 
-/** Runs the check again: each harness's `--version` probe and a record scan. */
-export function refreshHarnessDoctor(): Promise<void> {
-	if (pending) return pending;
+let pending: Promise<void> | null = null;
+let pendingForced = false;
+
+/**
+ * Reads the report. `force` runs each harness's `--version` probe and the
+ * record scan again (Settings › About, "Check now"); otherwise the desktop
+ * may answer from its copy. Never blocks the caller: the checks run on a
+ * desktop worker thread.
+ */
+export function refreshHarnessDoctor(force = false): Promise<void> {
+	if (pending && (pendingForced || !force)) return pending;
 	harnessDoctorChecking.set(true);
-	pending = getHarnessDoctor()
+	pendingForced = force;
+	const request = getHarnessDoctor(force)
 		.then((report) => {
 			harnessDoctor.set(report);
 			harnessDoctorError.set(null);
 		})
 		.catch((err) => harnessDoctorError.set(String(err)))
 		.finally(() => {
-			harnessDoctorChecking.set(false);
-			pending = null;
+			if (pending === request) {
+				harnessDoctorChecking.set(false);
+				pending = null;
+				pendingForced = false;
+			}
 		});
-	return pending;
+	pending = request;
+	return request;
 }
 
-let loaded = false;
-/** The first check of this app run; later calls reuse it. */
+let started = false;
+/** Starts the checks when the app loads, then reads again every hour.
+ * Later calls do nothing. */
 export function loadHarnessDoctor(): void {
-	if (loaded) return;
-	loaded = true;
+	if (started) return;
+	started = true;
 	void refreshHarnessDoctor();
+	if (typeof window !== 'undefined') window.setInterval(() => void refreshHarnessDoctor(), HARNESS_RECHECK_MS);
 }

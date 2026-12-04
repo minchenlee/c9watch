@@ -396,6 +396,8 @@ export interface HarnessHealth {
   provider: SessionProvider;
   label: string;
   support: 'supported' | 'preview';
+  /** Whether the Monitor hint may name this harness (Cursor: no). */
+  monitorHint: boolean;
   state: HarnessState;
   installedVersion: string | null;
   installedVersionSource: 'binary' | 'server' | 'record' | null;

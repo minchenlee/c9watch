@@ -63,6 +63,9 @@ pub struct ProviderHealth {
     pub provider: SessionProvider,
     pub label: String,
     pub support: Support,
+    /// Whether the Monitor hint may name this harness (registry
+    /// `monitorHint`). Settings and `doctor` show every harness.
+    pub monitor_hint: bool,
     pub state: HarnessState,
     pub installed_version: Option<String>,
     pub installed_version_source: Option<VersionSource>,
@@ -92,6 +95,9 @@ pub struct DoctorEnv {
     pub home: PathBuf,
     pub xdg_data_home: Option<PathBuf>,
     pub path_var: Option<OsString>,
+    /// Folders searched after `path_var` (the app's install folders; empty
+    /// for the CLI, which has the shell's `PATH`).
+    pub install_dirs: Vec<PathBuf>,
     pub probe_timeout: Duration,
     /// The configured OpenCode server: `None` when none is configured,
     /// else its version or why it could not be read.
@@ -106,6 +112,7 @@ impl DoctorEnv {
             home: dirs::home_dir().ok_or("Failed to get home directory")?,
             xdg_data_home: std::env::var_os("XDG_DATA_HOME").map(PathBuf::from),
             path_var: std::env::var_os("PATH"),
+            install_dirs: Vec::new(),
             probe_timeout: PROBE_TIMEOUT,
             opencode_server: crate::session::opencode::server_check(),
         })
@@ -115,6 +122,61 @@ impl DoctorEnv {
 /// The doctor report for this machine.
 pub fn doctor() -> Result<DoctorReport, String> {
     Ok(report(&DoctorEnv::from_process()?))
+}
+
+/// How long the app keeps a report before a plain read runs the checks
+/// again. Settings › About and "Check now" always run them.
+pub const APP_REPORT_MAX_AGE: Duration = Duration::from_secs(6 * 60 * 60);
+
+/// The app's last report. One check runs at a time; a read while one runs
+/// waits for it and gets its result.
+pub struct DoctorCache<R: Clone = DoctorReport> {
+    last: std::sync::Mutex<Option<(std::time::Instant, R)>>,
+    running: std::sync::Mutex<()>,
+}
+
+impl<R: Clone> Default for DoctorCache<R> {
+    fn default() -> Self {
+        Self {
+            last: std::sync::Mutex::new(None),
+            running: std::sync::Mutex::new(()),
+        }
+    }
+}
+
+impl<R: Clone> DoctorCache<R> {
+    /// The cached report when it is younger than `max_age` and `force` is
+    /// off; else the result of `make`, which is then cached.
+    pub fn get(
+        &self,
+        force: bool,
+        max_age: Duration,
+        make: impl FnOnce() -> Result<R, String>,
+    ) -> Result<R, String> {
+        let started = std::time::Instant::now();
+        let _running = self.running.lock().unwrap_or_else(|e| e.into_inner());
+        {
+            let last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((at, report)) = last.as_ref() {
+                // A check that finished while this read waited is fresh.
+                if *at >= started || (!force && at.elapsed() < max_age) {
+                    return Ok(report.clone());
+                }
+            }
+        }
+        let report = make()?;
+        *self.last.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some((std::time::Instant::now(), report.clone()));
+        Ok(report)
+    }
+}
+
+/// The doctor report for the app: also looks in the harnesses' install
+/// folders, which a Finder-launched app's `PATH` lacks.
+pub fn doctor_for_app() -> Result<DoctorReport, String> {
+    let mut env = DoctorEnv::from_process()?;
+    env.install_dirs = super::app_install_dirs(&env.home);
+    Ok(report(&env))
 }
 
 pub fn report(env: &DoctorEnv) -> DoctorReport {
@@ -163,13 +225,14 @@ fn provider_health(entry: &HarnessEntry, env: &DoctorEnv) -> ProviderHealth {
         }
     }
 
+    let path = super::path_with(env.path_var.as_deref(), &env.install_dirs);
     let binary_found = entry
         .binaries
         .iter()
-        .any(|b| find_on_path(b, env.path_var.as_deref()).is_some());
+        .any(|b| find_on_path(b, path.as_deref()).is_some());
     let mut installed: Option<(String, VersionSource)> = None;
     if entry.version_probe && binary_found {
-        installed = probe_version(&entry.binaries, env.path_var.as_deref(), env.probe_timeout)
+        installed = probe_version(&entry.binaries, path.as_deref(), env.probe_timeout)
             .map(|v| (v, VersionSource::Binary));
     }
 
@@ -189,9 +252,7 @@ fn provider_health(entry: &HarnessEntry, env: &DoctorEnv) -> ProviderHealth {
                     unreadable = true;
                     reasons.push(Reason {
                         code: "openCode2WithoutServer",
-                        message: format!(
-                            "{shown_root} holds OpenCode 2 data, which c9watch cannot read yet."
-                        ),
+                        message: opencode2_message(&shown_root),
                     });
                 }
                 Ok(false) => reasons.push(no_server_reason()),
@@ -265,6 +326,7 @@ fn provider_health(entry: &HarnessEntry, env: &DoctorEnv) -> ProviderHealth {
         provider: entry.provider,
         label: entry.label.clone(),
         support: entry.support,
+        monitor_hint: entry.monitor_hint,
         state,
         installed_version_source: installed.as_ref().map(|(_, s)| *s),
         installed_version: installed.map(|(v, _)| v),
@@ -385,7 +447,12 @@ fn head_lines(file: std::fs::File) -> std::io::Result<Vec<String>> {
 
 /// Whether the OpenCode database has OpenCode 2's tables. Opened read-only;
 /// `Err` when it cannot be opened or read.
-fn opencode_db_is_v2(path: &Path) -> Result<bool, ()> {
+/// Case (c) for OpenCode with no server: the database is OpenCode 2's.
+pub(crate) fn opencode2_message(shown_root: &str) -> String {
+    format!("{shown_root} holds OpenCode 2 data, which c9watch cannot read yet.")
+}
+
+pub(crate) fn opencode_db_is_v2(path: &Path) -> Result<bool, ()> {
     use rusqlite::{Connection, OpenFlags};
     let conn = Connection::open_with_flags(
         path,
@@ -432,9 +499,54 @@ mod tests {
             home,
             xdg_data_home: None,
             path_var: None,
+            install_dirs: Vec::new(),
             probe_timeout: Duration::from_secs(5),
             opencode_server: None,
         }
+    }
+
+    #[test]
+    fn the_app_cache_runs_the_checks_only_when_asked_or_old() {
+        let cache = DoctorCache::<u32>::default();
+        let runs = std::cell::Cell::new(0);
+        let make = || {
+            runs.set(runs.get() + 1);
+            Ok(runs.get())
+        };
+        let hour = Duration::from_secs(3600);
+        assert_eq!(cache.get(false, hour, make), Ok(1));
+        assert_eq!(cache.get(false, hour, make), Ok(1));
+        assert_eq!(cache.get(true, hour, make), Ok(2));
+        assert_eq!(cache.get(false, Duration::ZERO, make), Ok(3));
+        assert_eq!(cache.get(false, hour, || Err("x".into())), Ok(3));
+        assert_eq!(cache.get(true, hour, || Err("x".into())), Err("x".into()));
+        assert_eq!(cache.get(false, hour, make), Ok(3));
+        assert_eq!(runs.get(), 3);
+    }
+
+    #[test]
+    fn the_app_looks_in_install_dirs_after_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bin = tmp.path().join("install");
+        std::fs::create_dir_all(&bin).unwrap();
+        let pi = bin.join("pi");
+        std::fs::write(&pi, "#!/bin/sh\necho 1.3.4\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&pi, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let mut e = env(tmp.path().join("home"));
+        let without = super::report(&e);
+        assert_eq!(
+            by_provider(&without, SessionProvider::Pi).state,
+            HarnessState::NotInstalled
+        );
+        e.install_dirs = vec![bin];
+        let with = super::report(&e);
+        let pi = by_provider(&with, SessionProvider::Pi);
+        assert_eq!(pi.installed_version.as_deref(), Some("1.3.4"));
+        assert_eq!(pi.state, HarnessState::Verified);
     }
 
     fn by_provider(report: &DoctorReport, p: SessionProvider) -> &ProviderHealth {

@@ -1039,7 +1039,9 @@ fn parse_transcript_range(
         }
         let Ok(value) = serde_json::from_str::<Value>(line) else {
             // Only complete lines get here (a cut last line stopped above).
-            summary.record_health.observe_unreadable();
+            summary
+                .record_health
+                .observe_unreadable(SessionProvider::Cursor);
             continue;
         };
         summary

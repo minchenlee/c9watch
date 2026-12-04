@@ -97,9 +97,10 @@ compatibility table.
    - Pi `minor` (1.3.x): its records carry a session format version, not the
      harness version; a minor release can add record types, patches are
      fixes.
-   - OpenCode `minor` (2.0.x): the corpus sample is 2.0.15, but c9watch reads
-     OpenCode only through an OpenCode 1 server today, so OpenCode 2 shows as
-     unreadable whatever its version (until M8).
+   - OpenCode `minor`, with no version (`verifiedVersion: ""`) until M8
+     (owner, second answers below): c9watch reads OpenCode only through an
+     OpenCode 1 server today, and the corpus sample (2.0.15) is OpenCode 2
+     data it cannot read.
 3. **Pi** `harnessVersion` is "1.3.0" with a `harnessVersionSource` saying it
    was inferred from the install time, not from the record (the owner,
    2026-12-04). The corpus README says so, and `corpus_replay` accepts a
@@ -129,10 +130,13 @@ compatibility table.
    taken from the output by pattern. The switch is per provider
    (`versionProbe` in the registry; on for all five). Tests never run a real
    harness: they put fake scripts on a temp `PATH` and check that the only
-   argument was `--version` (`cli_golden`, `harness::tests`). The GUI runs the
-   same probe when Settings › About opens and once when the Monitor loads.
-   A macOS app started from Finder has a short `PATH`, so a harness may show
-   no installed version there (`unverified`, never a wrong "verified").
+   argument was `--version` (`cli_golden`, `harness::tests`). When the GUI
+   runs it is in the owner's second answers below. The probe runs in its own
+   process group; at the deadline the whole group is killed, also when the
+   binary has exited but left a background child holding stdout (review of
+   M2). The version is taken from the line that names the binary when there
+   is one (`Node.js v22.11.0` then `claude 2.1.329` gives 2.1.329), else the
+   first version in the output.
 5. **Uncertain status** is `status: "Connecting"` plus the additive
    `statusCertainty: "uncertain"` and `statusCertaintyReason`, both omitted
    when the status is certain. `docs/cli.md` and `docs/cli-events.md` say that
@@ -162,7 +166,11 @@ compatibility table.
 - **(b) Data needed for the status that c9watch cannot read** makes the
   session uncertain: Connecting, no pending tool, no `waitingFor`, no
   notification (the notification gate skips it and keeps the last certain
-  status), and `wait` meets neither `done` nor `needs-input`. Sources: a
+  status), and `wait` meets neither `done` nor `needs-input` while it lasts.
+  `wait --until done` keeps the last certain status across the spell:
+  Working, uncertain, then WaitingForInput meets it; a wait started while
+  uncertain is met when the status becomes certain and not Working (review
+  of M2; test `done_is_met_after_an_uncertain_spell`). Sources: a
   Claude Code stop reason c9watch does not know, or a status-bearing Claude
   Code record that does not parse; a Cursor or Pi message with an unknown
   role; an OpenCode status kind it does not know or a server that stopped
@@ -173,7 +181,17 @@ compatibility table.
   `cursor_and_pi_unknown_roles_are_uncertain_but_a_cut_last_line_is_not`
   (extra, not in the plan).
 - **Codex has no (b) case.** Unknown Codex events do not change its
-  lifecycle (it is driven by the events it knows), so they are case (a).
+  lifecycle (it is driven by the events it knows), so they are case (a). A
+  Codex line that is not JSON is counted (`unreadableRecords`) but does not
+  make the session uncertain: no Codex record would ever clear it (review of
+  M2; test `a_codex_line_that_is_not_json_does_not_make_it_uncertain`).
+- **Pi records that say nothing about the turn** are known and neither set
+  nor clear uncertainty: messages with the role `bashExecution` (a
+  `!command` result) or `custom` (extensions). The entry types `compaction`,
+  `branch_summary`, `custom_message`, `label`, `session_info`, `usage` and
+  `context_edit` are known too. Test `pi_bash_execution_and_entry_types_are_known`,
+  on a record written from Pi's source, not captured
+  (`src-tauri/core/tests/fixtures/pi-synthetic/`, outside the corpus).
 - **Claude Code's own report wins.** When the status came from Claude Code
   itself (a hook prompt, `claude agents` reporting waiting, or a CLI that
   reports prompts with activity present), the transcript tail is not scanned
@@ -184,7 +202,13 @@ compatibility table.
   data roots that cannot be listed) and in `doctor` (`unreadable`). Test:
   `unreadable_source_is_not_shown_as_a_status` (the Codex sessions folder of a
   corpus copy replaced by a file; tests run as root, so `chmod 000` cannot
-  be used).
+  be used), and `unreadable_claude_source_is_not_shown_as_a_status`: with
+  nothing else listed, an unreadable `~/.claude/projects` makes `list` return
+  no sessions and the source in `unreadableSources`, not an error (review of
+  M2). The GUI poll keeps its own error path, which drives the stale mark.
+  An OpenCode 2 database with no server configured is listed in
+  `unreadableSources` by `list` as well as by `doctor` (test
+  `opencode_2_database_without_a_server_is_an_unreadable_source`).
 - The replays copy the corpus to a temp home and change the copy at run time;
   nothing was added under `tests/corpus/`.
 
@@ -209,12 +233,13 @@ compatibility table.
   build manifest, `capabilities/default.json`, and the `mainOnly` set of
   `scripts/test-ipc-contract.mjs`. Remote clients and demo mode get `null`, so
   the group and the hint do not show there.
-- **An uncertain card stays in the Working column and counts as Working in
-  the status bar**, because its status is Connecting, which the Monitor has
-  always grouped there. Only the card's own label says Unknown. See the
-  questions below.
+- **An uncertain card has its own Unknown group** (owner, second answers
+  below), never the Working column or the Working count.
 - **Compatibility page:** `website/src/content/docs/compatibility.md` gains a
-  "Verified versions" section. The table between
+  "Verified versions" section. For an agent with no record files (OpenCode)
+  the "Records read from" column says "The OpenCode server you connect",
+  since c9watch reads only the server; the database is checked, never read
+  for a status. The table between
   `<!-- harness-registry:start -->` and `<!-- harness-registry:end -->` is
   rendered from the registry, and `compatibility_page_matches_the_registry`
   fails when they differ (the accuracy-matrix pattern). M1's prose is
@@ -226,7 +251,45 @@ compatibility table.
   the card and stops before its screenshot until a macOS baseline
   (`monitor-harness-attention.png`) is committed.
 
-### New on-screen strings (awaiting owner approval)
+### Owner answers, second round (2026-12-04), as built
+
+1. **Unknown group.** An uncertain session leaves the Working group: the
+   Monitor shows an "Unknown" group, last, only while at least one session
+   is uncertain, so a Monitor without one is unchanged (the Classic visual
+   suite passes against the base snapshots). The same holds for the status
+   bar (a fourth "UNKNOWN" share and legend item, only when there is one),
+   the menu bar popover (an unknown block and a muted dot), the dense board,
+   and the macOS widget ("Unknown", counted in none of its totals). `c9watch
+   status` gains `uncertain` (the count), omitted when 0, so every existing
+   golden is byte-identical; `byStatus` still counts status values, so an
+   uncertain session stays under `Connecting`. `status` has no working
+   field; no uncertain session is counted as `Working` anywhere. Tests:
+   `status_counts_uncertain_sessions_only_when_there_are_some`,
+   `an_uncertain_session_is_unknown_and_not_working` (widget),
+   `scripts/test-status-buckets.mjs`, `scripts/test-dense-layout.mjs`, and
+   the visual test `harness health`.
+2. **Cursor is left out of the Monitor hint** through a registry flag
+   (`monitorHint: false` with `monitorHintReason`); `doctor` reports
+   `monitorHint` per provider. Cursor still shows "Not verified" in Settings
+   and in `doctor`. Tests: `cursor_and_opencode_are_left_out_of_the_hint_and_not_verified`,
+   `scripts/test-harness-health.mjs`.
+3. **When the GUI probes.** Once when the Monitor loads, off the UI thread
+   (`spawn_blocking`; the Monitor never waits for it), again when Settings ›
+   About & updates opens or Check now is pressed, and otherwise at most every
+   6 hours (`DoctorCache`, `APP_REPORT_MAX_AGE`; one check at a time, a
+   forced one waits for a running one). A macOS app started from the Finder
+   or the Dock gets a short `PATH` (`/usr/bin:/bin:/usr/sbin:/sbin`), so the
+   app also looks, after `PATH`, in the folders the Claude Code probe uses
+   (`claude_path::candidate_dirs`) and in `~/.opencode/bin`, `~/.bun/bin`,
+   `~/.npm-global/bin`, `~/.volta/bin` and `~/.cargo/bin`. `c9watch doctor`
+   uses its own `PATH` only. Tests:
+   `the_app_cache_runs_the_checks_only_when_asked_or_old`,
+   `the_app_looks_in_install_dirs_after_path`.
+4. **OpenCode `verifiedVersion` is `""` until M8.** The M2 first-layer check
+   accepts an empty string.
+5. The round-1 strings below are approved as written.
+
+### New on-screen strings (approved by the owner, 2026-12-04)
 
 Settings › About & updates: "Harnesses"; column heads "Harness", "Installed",
 "Verified", "State"; states "Verified", "Not verified", "Cannot read", "Not
@@ -264,16 +327,26 @@ tooltip):
   OpenCode reported that c9watch does not know", "the OpenCode server stopped
   answering", "Claude Code could not be read for several polls".
 
+### New on-screen strings (second round, awaiting owner approval)
+
+- Monitor group title: "Unknown".
+- Status bar legend: "UNKNOWN".
+- macOS widget status: "Unknown".
+- Tooltip fallback when no reason is known: "Status not understood: unknown
+  reason".
+- The expanded card's header shows the card's word, "Unknown", with the same
+  tooltip (it showed "Connecting").
+
 ### Questions for the owner
 
-- Should an uncertain session leave the Working column and the Working count
-  (a fourth group, or no group)? Today it stays there, labelled Unknown.
-- The hint shows for every installed Cursor, because no Cursor version is
-  verified. Keep that, or hide Cursor from the hint until Grok Build lands?
-- Should the GUI probe harnesses on Monitor load, or only when Settings ›
-  About opens?
-- OpenCode's verified version is 2.0.15 although OpenCode 2 is not read. Keep
-  it (it is the corpus version), or leave OpenCode unverified until M8?
+- **OpenCode is left out of the Monitor hint until M8** (my reading of the
+  review of M2, not an owner answer): with no OpenCode version verified, the
+  hint would name every installed OpenCode, as it did Cursor. Settings and
+  `doctor` still show it, and `list` still names an unreadable OpenCode 2
+  database. There is no dismiss control. Keep, or show it?
+- A harness left out of the hint is left out entirely, also when its source
+  cannot be read (an OpenCode 2 database). Should an unreadable source still
+  be named in the hint?
 
 ## M3
 

@@ -72,8 +72,9 @@ export function getSubagentStatusLabel(status: SubagentInfo['status']): string {
 	return status === 'running' ? 'Running' : 'Completed';
 }
 
-/** The three dashboard groups a session status falls into. */
-export type StatusBucket = 'attention' | 'idle' | 'working';
+/** The dashboard groups a session falls into: three by status, and
+ * `unknown` for a status c9watch cannot tell (roadmap M2). */
+export type StatusBucket = 'attention' | 'idle' | 'working' | 'unknown';
 
 /** Bucket order and labels, as the monitor grid shows them. */
 export const STATUS_BUCKETS: ReadonlyArray<{ id: StatusBucket; label: string }> = [
@@ -81,6 +82,22 @@ export const STATUS_BUCKETS: ReadonlyArray<{ id: StatusBucket; label: string }> 
 	{ id: 'idle', label: 'Idle' },
 	{ id: 'working', label: 'Working' }
 ];
+
+/** The group of sessions whose status c9watch cannot tell. Shown last, and
+ * only while there is at least one such session. */
+export const UNKNOWN_BUCKET: { id: StatusBucket; label: string } = { id: 'unknown', label: 'Unknown' };
+
+/** The groups the Monitor shows: the Unknown group only when needed, so a
+ * Monitor without uncertain sessions looks as before. */
+export function monitorBuckets(anyUncertain: boolean): ReadonlyArray<{ id: StatusBucket; label: string }> {
+	return anyUncertain ? [...STATUS_BUCKETS, UNKNOWN_BUCKET] : STATUS_BUCKETS;
+}
+
+/** Bucket of a session: `unknown` when its status is uncertain, else by
+ * status. Unknown statuses return null and are not shown. */
+export function sessionBucket(session: { status: SessionStatus; statusCertainty?: string }): StatusBucket | null {
+	return session.statusCertainty === 'uncertain' ? 'unknown' : statusBucket(session.status);
+}
 
 /** Bucket for a session status. Unknown statuses return null and are not shown. */
 export function statusBucket(status: SessionStatus): StatusBucket | null {
@@ -97,15 +114,20 @@ export function statusBucket(status: SessionStatus): StatusBucket | null {
 	}
 }
 
-/** Per-bucket counts in the shape StatusBar and the popover read. */
-export function countStatusBuckets(sessions: ReadonlyArray<{ status: SessionStatus }>): {
+/** Per-bucket counts in the shape StatusBar and the popover read. An
+ * uncertain session counts as `unknown`, never as working. */
+export function countStatusBuckets(sessions: ReadonlyArray<{ status: SessionStatus; statusCertainty?: string }>): {
 	working: number;
 	permission: number;
 	input: number;
+	unknown: number;
 } {
-	const counts = { working: 0, permission: 0, input: 0 };
+	const counts = { working: 0, permission: 0, input: 0, unknown: 0 };
 	for (const session of sessions) {
-		switch (statusBucket(session.status)) {
+		switch (sessionBucket(session)) {
+			case 'unknown':
+				counts.unknown++;
+				break;
 			case 'working':
 				counts.working++;
 				break;

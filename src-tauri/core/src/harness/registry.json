@@ -38,7 +38,8 @@
         "cost-state",
         "api-request",
         "api-request-blob",
-        "api-request-shape"
+        "api-request-shape",
+        "pr-link"
       ]
     },
     {
@@ -74,6 +75,8 @@
       "verifiedLineReason": "Cursor's builds are dated (2026.10.14-0f9edde), so only the same build counts. No build is verified: the version that wrote the corpus record is not known.",
       "binaries": ["cursor-agent"],
       "versionProbe": true,
+      "monitorHint": false,
+      "monitorHintReason": "The Cursor agent CLI is being replaced by Grok Build (owner, 2026-12-04). No Cursor version is verified, so the Monitor hint would always name it; Settings and doctor still show it as not verified.",
       "recordVersion": null,
       "dataRoot": ".cursor/projects",
       "recordFiles": "*/agent-transcripts/*/*.jsonl",
@@ -100,7 +103,16 @@
         "message:user",
         "message:assistant",
         "message:toolResult",
-        "message:system"
+        "message:system",
+        "message:bashExecution",
+        "message:custom",
+        "compaction",
+        "branch_summary",
+        "custom_message",
+        "label",
+        "session_info",
+        "usage",
+        "context_edit"
       ]
     },
     {
@@ -108,11 +120,13 @@
       "label": "OpenCode",
       "corpusDir": "opencode",
       "support": "preview",
-      "verifiedVersion": "2.0.15",
+      "verifiedVersion": "",
       "verifiedLine": "minor",
-      "verifiedLineReason": "The corpus sample is OpenCode 2.0.15, but c9watch reads OpenCode only through an OpenCode 1 server today, so OpenCode 2 is shown as unreadable whatever its version (until M8).",
+      "verifiedLineReason": "No OpenCode version is verified until M8 (owner, 2026-12-04): c9watch reads OpenCode only through an OpenCode 1 server today, and the corpus sample (OpenCode 2.0.15) is OpenCode 2 data it cannot read. Once a version is verified, a minor release is checked again.",
       "binaries": ["opencode"],
       "versionProbe": true,
+      "monitorHint": false,
+      "monitorHintReason": "Left out until M8, as Cursor is (review of M2, c9watch's reading; an open question for the owner): with no OpenCode version verified, the Monitor hint would name every installed OpenCode. Settings and doctor still show it as not verified.",
       "recordVersion": null,
       "dataRoot": "opencode/opencode.db",
       "dataRootBase": "xdgData",

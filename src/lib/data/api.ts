@@ -19,9 +19,10 @@ export async function getDetectionDiagnostics(): Promise<DetectionDiagnostics | 
     return request('diag.detection');
 }
 /** `c9watch doctor` of the desktop, or `null` where this data source has
- * none (remote clients, demo). */
-export async function getHarnessDoctor(): Promise<HarnessDoctorReport | null> {
-    return (await request('diag.harness')) ?? null;
+ * none (remote clients, demo). The desktop keeps the report for a few hours;
+ * `refresh` runs the checks again. */
+export async function getHarnessDoctor(refresh = false): Promise<HarnessDoctorReport | null> {
+    return (await request('diag.harness', { refresh })) ?? null;
 }
 export interface ConversationProgress { sessionId: string; provider?: SessionProvider; bytesRead: number; bytesTotal: number }
 const progressListeners = new Set<(p: ConversationProgress) => void>();

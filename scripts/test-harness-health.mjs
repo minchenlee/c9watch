@@ -7,7 +7,7 @@ import { moduleUrl } from './typescript-fixture.mjs';
 const utils = await import(moduleUrl('../src/lib/harness-utils.ts'));
 
 const health = (provider, label, state, extra = {}) => ({
-  provider, label, support: 'supported', state, installedVersion: null, installedVersionSource: null,
+  provider, label, support: 'supported', monitorHint: true, state, installedVersion: null, installedVersionSource: null,
   verifiedVersion: '1.2.3', verifiedLine: 'minor', dataRoot: '~', dataRootState: 'readable',
   filesScanned: 0, recordsScanned: 0, unknownRecordTypes: {}, unreadableRecords: 0, uncertainSessions: 0,
   reasons: [], ...extra
@@ -37,6 +37,24 @@ test('an unreadable source shows its reason, the live one first and once', () =>
     utils.harnessNotice(doctor, [{ provider: 'codex', reason: 'Codex could not be read.' }]),
     'Codex could not be read. OpenCode 2 data. See Settings › About & updates.'
   );
+});
+
+test('a harness left out of the Monitor hint is never named there', () => {
+  // Owner, 2026-12-04: Cursor (Grok Build); review of M2: OpenCode until M8.
+  const doctor = report(
+    health('cursor', 'Cursor', 'unverified', { verifiedVersion: '', monitorHint: false }),
+    health('opencode', 'OpenCode', 'unreadable', {
+      verifiedVersion: '', monitorHint: false, reasons: [{ code: 'openCode2WithoutServer', message: 'OpenCode 2 data.' }]
+    }),
+    health('codex', 'Codex', 'unverified', { installedVersion: '0.172.0' })
+  );
+  assert.equal(
+    utils.harnessNotice(doctor, [{ provider: 'opencode', reason: 'OpenCode 2 data.' }]),
+    'c9watch is not verified with Codex 0.172.0: a status may be wrong. See Settings › About & updates.'
+  );
+  assert.equal(utils.harnessNotice(report(doctor.providers[0], doctor.providers[1]), []), null);
+  // No report yet: nothing is named, not even a live unreadable source.
+  assert.equal(utils.harnessNotice(null, [{ provider: 'codex', reason: 'Codex could not be read.' }]), null);
 });
 
 test('verified range follows the verified line', () => {

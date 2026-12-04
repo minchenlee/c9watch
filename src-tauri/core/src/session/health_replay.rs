@@ -120,6 +120,7 @@ impl Staged {
 
     fn doctor(&self) -> doctor::DoctorReport {
         doctor::report(&DoctorEnv {
+            install_dirs: Vec::new(),
             home: self.home.clone(),
             xdg_data_home: None,
             path_var: None,
@@ -392,5 +393,129 @@ fn cursor_and_pi_unknown_roles_are_uncertain_but_a_cut_last_line_is_not() {
     assert_eq!(
         summary.record_health.uncertain.as_deref(),
         Some("a Pi message with the role \"oracle\"")
+    );
+}
+
+/// Review of M2: Pi 1.3.0 writes `bashExecution` and `custom` messages and
+/// several entry types the first version did not know. The lines come from
+/// `tests/fixtures/pi-synthetic/` (synthetic-from-source, shapes taken from
+/// the Pi 1.3.0 package), appended to a copy of the corpus record. They are
+/// known types, and the two roles neither set nor clear uncertainty.
+#[test]
+fn pi_bash_execution_and_entry_types_are_known() {
+    let extra = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/pi-synthetic/bash-execution-and-entries.jsonl"),
+    )
+    .unwrap();
+    let pi = stage("pi");
+    pi.change_record(|text| text + &extra);
+    let summary = super::pi::summarize_pi_transcript(&pi.record).unwrap();
+    assert_eq!(summary.record_health.uncertain, None);
+    assert!(
+        summary.record_health.unknown_types.is_empty(),
+        "{:?}",
+        summary.record_health.unknown_types
+    );
+    let report = pi.doctor();
+    let health = provider_health(&report, SessionProvider::Pi);
+    assert_eq!(health.uncertain_sessions, 0);
+    assert!(health.unknown_record_types.is_empty());
+
+    // After a message c9watch cannot read, a bash result does not clear it.
+    let bash = extra.lines().next().unwrap().to_string();
+    pi.change_record(|text| {
+        text + "{\"type\":\"message\",\"message\":{\"role\":\"oracle\"}}\n" + &bash + "\n"
+    });
+    let summary = super::pi::summarize_pi_transcript(&pi.record).unwrap();
+    assert_eq!(
+        summary.record_health.uncertain.as_deref(),
+        Some("a Pi message with the role \"oracle\"")
+    );
+}
+
+/// The real Claude Code legacy detector at a staged home, with an injected
+/// live process; no other provider.
+struct ClaudeAt(PathBuf, String);
+
+impl ProviderDetectors for ClaudeAt {
+    fn claude(&mut self) -> Result<DetectResult, String> {
+        let start = chrono::Utc::now() - chrono::Duration::seconds(PROCESS_UPTIME_SECS);
+        super::detector::test_support::try_detect_with_processes(
+            &self.0.join(".claude"),
+            &[(CLAUDE_PID, PathBuf::from(&self.1), start.timestamp() as u64)],
+        )
+        .map(|sessions| (sessions, DetectionDiagnostics::default()))
+    }
+    fn codex(&mut self) -> Result<DetectResult, String> {
+        Ok(Default::default())
+    }
+    fn cursor(&mut self) -> Result<DetectResult, String> {
+        Ok(Default::default())
+    }
+    fn pi(&mut self) -> Result<DetectResult, String> {
+        Ok(Default::default())
+    }
+    fn opencode(&mut self) -> Result<Vec<DetectedSession>, String> {
+        Ok(Vec::new())
+    }
+}
+
+/// (c) for Claude Code, the review's case: with no other provider's
+/// sessions, an unreadable `~/.claude/projects` is not an error of `list`.
+/// No session is shown; the source is named in `unreadableSources`.
+#[test]
+fn unreadable_claude_source_is_not_shown_as_a_status() {
+    let staged = stage("claude-code");
+    let cwd = sample_str(&staged.manifest, "cwd");
+    let filter = ProviderFilter::only([SessionProvider::ClaudeCode]);
+    let projects = staged.home.join(".claude/projects");
+    std::fs::rename(&projects, staged.home.join("moved-projects")).unwrap();
+    std::fs::write(&projects, "not a folder").unwrap();
+
+    let (detected, diagnostics) = detect_providers_in(
+        filter,
+        &mut ClaudeAt(staged.home.clone(), cwd),
+        Some(&staged.home),
+    )
+    .expect("an unreadable source is not an error");
+    let (sessions, diagnostics) = enrich_detected_sessions(detected, diagnostics).unwrap();
+    assert!(sessions.is_empty());
+    assert_eq!(diagnostics.unreadable_sources.len(), 1);
+    assert_eq!(
+        diagnostics.unreadable_sources[0].provider,
+        SessionProvider::ClaudeCode
+    );
+    assert_eq!(
+        provider_health(&staged.doctor(), SessionProvider::ClaudeCode).state,
+        HarnessState::Unreadable
+    );
+}
+
+/// Owner decision 8, in `list` too: an OpenCode 2 database with no server
+/// configured is an unreadable source, as `doctor` says.
+#[test]
+fn opencode_2_database_without_a_server_is_an_unreadable_source() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let db = home.join(".local/share/opencode/opencode.db");
+    std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let sql = std::fs::read_to_string(corpus_root().join("opencode/opencode.sql")).unwrap();
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute_batch(&sql)
+        .unwrap();
+    assert!(!super::opencode::server_configured());
+    let filter = ProviderFilter::only([SessionProvider::Opencode]);
+    let (_, diagnostics) = detect_providers_in(
+        filter,
+        &mut ClaudeAt(home.clone(), String::new()),
+        Some(&home),
+    )
+    .unwrap();
+    assert_eq!(diagnostics.unreadable_sources.len(), 1);
+    assert_eq!(
+        diagnostics.unreadable_sources[0].reason,
+        "~/.local/share/opencode/opencode.db holds OpenCode 2 data, which c9watch cannot read yet."
     );
 }

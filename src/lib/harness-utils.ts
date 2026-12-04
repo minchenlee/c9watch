@@ -41,15 +41,20 @@ export function uncertainStatusTitle(session: Pick<Session, 'statusCertaintyReas
 /**
  * The one Monitor line about harness health, or null. Names each installed
  * harness c9watch is not verified with, and each source it cannot read: the
- * live poll's `unreadableSources` first, then the doctor's.
+ * live poll's `unreadableSources` first, then the doctor's. Only harnesses
+ * the report marks `monitorHint` are named (not Cursor or OpenCode), so nothing is
+ * named before the report arrives.
  */
 export function harnessNotice(
 	report: HarnessDoctorReport | null | undefined,
 	unreadable: UnreadableSource[] | null | undefined
 ): string | null {
-	const providers = report?.providers ?? [];
+	const providers = (report?.providers ?? []).filter((h) => h.monitorHint !== false);
+	const hinted = new Set<string>(providers.map((h) => h.provider));
 	const reasons = new Map<string, string>();
-	for (const source of unreadable ?? []) if (!reasons.has(source.provider)) reasons.set(source.provider, source.reason);
+	for (const source of unreadable ?? []) {
+		if (hinted.has(source.provider) && !reasons.has(source.provider)) reasons.set(source.provider, source.reason);
+	}
 	for (const h of providers) {
 		if (h.state === 'unreadable' && !reasons.has(h.provider)) {
 			reasons.set(h.provider, h.reasons[0]?.message ?? `${h.label} could not be read.`);

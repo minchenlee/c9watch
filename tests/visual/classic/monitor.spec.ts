@@ -215,10 +215,15 @@ test.describe('harness health', () => {
 		const notice = page.locator('.harness-notice');
 		await expect(notice).toHaveCount(1);
 		await expect(notice).toHaveText(
-			'c9watch is not verified with Codex 0.172.0, Cursor: a status may be wrong. See Settings › About & updates.'
+			'c9watch is not verified with Codex 0.172.0: a status may be wrong. See Settings › About & updates.'
 		);
 		const status = card(page, 'Dashboard table perf').locator('.status-label');
 		await expect(status).toHaveText('Unknown');
+		// Owner, 2026-12-04: an uncertain card has its own Unknown group,
+		// shown only while one exists (in each project, as the other groups).
+		const unknown = page.locator('.status-group', { has: page.locator('.status-header.unknown') });
+		await expect(unknown.first().locator('.status-title')).toHaveText('Unknown');
+		await expect(unknown.locator('.session-card', { hasText: 'Dashboard table perf' })).toHaveCount(1);
 		await expect(status).toHaveAttribute('title', 'Status not understood: the stop reason "new_stop_reason"');
 		await snapOrSkipWithoutBaseline(page, testInfo, 'monitor-harness-attention');
 	});
@@ -227,6 +232,7 @@ test.describe('harness health', () => {
 		await openClassic(page);
 		await settle(page);
 		await expect(page.locator('.harness-notice')).toHaveCount(0);
+		await expect(page.locator('.status-header.unknown')).toHaveCount(0);
 		await expectNoUnhandledCommands(page);
 	});
 });

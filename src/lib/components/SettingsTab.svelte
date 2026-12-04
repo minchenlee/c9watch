@@ -51,6 +51,11 @@
 		if (update) fetchReleaseNotes();
 	});
 
+	// Opening About runs the harness checks again (roadmap M2).
+	$effect(() => {
+		if (activeSection === 'about') void refreshHarnessDoctor(true);
+	});
+
 	async function handleCheck() {
 		checking = true;
 		justChecked = false;
@@ -182,12 +187,12 @@
 
 		{#if harness || harnessChecking || harnessError}
 			<div class="group harness-group">
-				<div class="group-title group-title--lg">Harnesses</div>
+				<div class="group-title group-title--lg" id="harness-table-title">Harnesses</div>
 				<div class="group-body">
 					{#if harness}
-						<table class="harness-table">
+						<table class="harness-table" aria-labelledby="harness-table-title">
 							<thead>
-								<tr><th>Harness</th><th>Installed</th><th>Verified</th><th>State</th></tr>
+								<tr><th scope="col">Harness</th><th scope="col">Installed</th><th scope="col">Verified</th><th scope="col">State</th></tr>
 							</thead>
 							<tbody>
 								{#each harness.providers as h (h.provider)}
@@ -208,7 +213,7 @@
 						{#if harnessError}
 							<span class="status-text status-text--dim">Could not check: {harnessError}</span>
 						{/if}
-						<button class="btn-ghost" onclick={() => refreshHarnessDoctor()} disabled={harnessChecking}>
+						<button class="btn-ghost" onclick={() => refreshHarnessDoctor(true)} disabled={harnessChecking}>
 							{harnessChecking ? 'Checking…' : 'Check now'}
 						</button>
 					</div>

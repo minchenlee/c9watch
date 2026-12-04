@@ -39,10 +39,10 @@ c9watch reads each agent's own record files, and an agent update can change them
 | Codex | Supported | 0.171.0 | 0.171.x | `~/.codex/sessions` |
 | Cursor | Supported | Not verified yet | None | `~/.cursor/projects` |
 | Pi | Supported | 1.3.0 | 1.3.x | `~/.pi/agent/sessions` |
-| OpenCode | Preview | 2.0.15 | 2.0.x | `~/.local/share/opencode/opencode.db` (or under `$XDG_DATA_HOME`) |
+| OpenCode | Preview | Not verified yet | None | The OpenCode server you connect |
 <!-- harness-registry:end -->
 
-Cursor Agent has no verified version yet, so c9watch always reports it as not verified. For OpenCode, 2.0.15 is the version the checks were run against, but c9watch cannot read OpenCode 2 yet (see Known limits): `c9watch doctor` reports an OpenCode 2 database as unreadable when no server is connected.
+Cursor Agent and OpenCode have no verified version yet, so c9watch reports them as not verified. OpenCode stays unverified until c9watch reads OpenCode 2 (see Known limits); `c9watch doctor` and `c9watch list` report an OpenCode 2 database as unreadable when no server is connected.
 
 When c9watch cannot understand an agent's records, it says so instead of guessing: the session's status shows as unknown, and it sends no notification for that session. When it cannot read an agent's records at all, that agent is listed as unreadable, not as a status.
 
@@ -73,7 +73,7 @@ c9watch finds sessions from the files and processes each agent leaves on your ma
 
 - Codex: an approval prompt is detected by a heuristic and can be missed or shown late. See [the accuracy matrix](https://github.com/minchenlee/c9watch/blob/main/docs/accuracy-matrix.md).
 - Cursor Agent: no needs-you state yet.
-- OpenCode: a session that waits for a permission can still show as working. Sessions shown are the server's recent sessions, not proof that an OpenCode window is still open. OpenCode 2 is not read yet: connected to an OpenCode 2 server (checked with 2.0.15), c9watch shows no OpenCode sessions and no error.
+- OpenCode: a session that waits for a permission can still show as working. Sessions shown are the server's recent sessions, not proof that an OpenCode window is still open. OpenCode 2 is not read yet. Connected to an OpenCode 2 server (checked with 2.0.15), c9watch shows no OpenCode sessions and names no error, and `c9watch doctor` shows OpenCode as not verified. With no server connected, an OpenCode 2 database (`~/.local/share/opencode/opencode.db`) is reported as unreadable, by `c9watch doctor` and in the `unreadableSources` of `c9watch list`.
 - Claude Code: a session in an app that another Claude Code session opened (for example with `open -a Terminal`) turns off its own registry entry and transcript. c9watch cannot show it; the Monitor tab counts these sessions and says how to fix it: quit that app and open it again from the Dock. See [the accuracy matrix](https://github.com/minchenlee/c9watch/blob/main/docs/accuracy-matrix.md#sessions-claude-code-hides).
 - Pi: a session started in one project and resumed into another can show as ended until that Pi exits. An idle Pi in another folder can keep a killed card alive.
 - Subscription usage meters cover Claude Code, Codex and Cursor. Claude Code needs an optional status-line bridge.

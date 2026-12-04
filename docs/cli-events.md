@@ -20,7 +20,7 @@ Every line is a complete JSON object.
 | `sessionKey` | string | all | `provider:sessionId`. Unique. Use this to tell sessions apart. |
 | `timestamp` | string | all | RFC 3339 time of the poll. |
 | `status` | string | `started`, `status_changed` | `Working`, `NeedsAttention`, `WaitingForInput`, or `Connecting`. |
-| `previousStatus` | string | `status_changed`, `stopped` | Status in the previous poll. |
+| `previousStatus` | string | `status_changed`, `stopped` | Status in the previous poll (an uncertain `Connecting` too). |
 | `provider` | string | `started`, `status_changed` | `claudeCode`, `codex`, `cursor`, `pi`, or `opencode`. |
 | `session` | object | `started`, `status_changed` | The session as `c9watch list` shows it (`--compact` gives the short form; `wait` always uses the short form). |
 
@@ -42,7 +42,11 @@ Statuses:
 | `Connecting` | The session is starting, or has had no activity yet. Also used when c9watch cannot understand the status: then `session.statusCertainty` is `uncertain`. |
 
 An uncertain status meets no `needs-input` or `done` condition, and a change
-between certain and uncertain is a `status_changed` event.
+between certain and uncertain is a `status_changed` event. `wait --until done`
+remembers the last certain status across an uncertain spell: `Working`, then
+uncertain, then `WaitingForInput` meets it, as `Working` then
+`WaitingForInput` would. A wait that starts while the status is uncertain is
+met when the status becomes certain and is not `Working`.
 
 ### Example
 
@@ -77,7 +81,7 @@ either, like the other commands. It must match exactly one **live** session
 | Condition | Met when |
 |---|---|
 | `needs-input` | The status is `NeedsAttention` or `WaitingForInput`. Met at once if it already is. |
-| `done` | The status changes from `Working` to anything else, or the session stops. **Met at once if the session is not `Working` at the start** (including `Connecting`). |
+| `done` | The status changes from `Working` to anything else, or the session stops. **Met at once if the session is not `Working` at the start** (including `Connecting`, unless it is uncertain). An uncertain spell in between is skipped: see [Status values](#status-values). |
 | `ended` (alias `stopped`) | A `stopped` event. |
 | `any-change` | Any `status_changed` or `stopped` event after the first poll. |
 

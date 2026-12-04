@@ -6,6 +6,7 @@ import type { HarnessDoctorReport, HarnessHealth } from '../../../../src/lib/typ
 
 const health = (h: Partial<HarnessHealth> & Pick<HarnessHealth, 'provider' | 'label' | 'state'>): HarnessHealth => ({
 	support: 'supported',
+	monitorHint: true,
 	installedVersion: null,
 	installedVersionSource: null,
 	verifiedVersion: '',
@@ -28,8 +29,8 @@ const claude = health({
 });
 const pi = health({ provider: 'pi', label: 'Pi', state: 'notInstalled', verifiedVersion: '1.3.0', dataRoot: '~/.pi/agent/sessions' });
 const opencode = health({
-	provider: 'opencode', label: 'OpenCode', support: 'preview', state: 'notInstalled',
-	verifiedVersion: '2.0.15', dataRoot: '~/.local/share/opencode/opencode.db'
+	provider: 'opencode', label: 'OpenCode', support: 'preview', monitorHint: false, state: 'notInstalled',
+	verifiedVersion: '', dataRoot: '~/.local/share/opencode/opencode.db'
 });
 
 export const harnessDoctor: HarnessDoctorReport = {
@@ -41,13 +42,14 @@ export const harnessDoctor: HarnessDoctorReport = {
 			installedVersionSource: 'binary', verifiedVersion: '0.171.0', dataRoot: '~/.codex/sessions',
 			dataRootState: 'readable', filesScanned: 1, recordsScanned: 114
 		}),
-		health({ provider: 'cursor', label: 'Cursor', state: 'notInstalled', verifiedLine: 'exact', dataRoot: '~/.cursor/projects' }),
+		health({ provider: 'cursor', label: 'Cursor', monitorHint: false, state: 'notInstalled', verifiedLine: 'exact', dataRoot: '~/.cursor/projects' }),
 		pi,
 		opencode
 	]
 };
 
-/** A newer Codex and Cursor data: both unverified. */
+/** A newer Codex and Cursor data: both unverified. Cursor is left out of
+ * the Monitor hint (registry `monitorHint`), so only Codex is named. */
 export const harnessDoctorAttention: HarnessDoctorReport = {
 	schema: 1,
 	providers: [
@@ -59,7 +61,7 @@ export const harnessDoctorAttention: HarnessDoctorReport = {
 			reasons: [{ code: 'notVerified', message: 'Codex 0.172.0 is installed; c9watch is verified with 0.171.x.' }]
 		}),
 		health({
-			provider: 'cursor', label: 'Cursor', state: 'unverified', verifiedLine: 'exact', dataRoot: '~/.cursor/projects',
+			provider: 'cursor', label: 'Cursor', monitorHint: false, state: 'unverified', verifiedLine: 'exact', dataRoot: '~/.cursor/projects',
 			dataRootState: 'readable', filesScanned: 1, recordsScanned: 14,
 			reasons: [{ code: 'notVerified', message: 'No version of Cursor is verified yet.' }]
 		}),

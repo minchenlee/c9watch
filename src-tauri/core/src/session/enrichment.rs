@@ -366,6 +366,10 @@ pub(crate) fn detect_providers_in(
     } else {
         Vec::new()
     };
+    // Claude Code failing with nothing else listed is not an error of the
+    // command: its source is named in `unreadableSources` and no session is
+    // shown with a status (roadmap M2, case c). The GUI's poll keeps its own
+    // error path (`DetectorState`), which drives the stale mark.
     let (sessions, mut diagnostics) = crate::session::state::merge_provider_results(
         claude_result,
         codex_result,
@@ -373,7 +377,7 @@ pub(crate) fn detect_providers_in(
         pi_result,
         opencode_sessions,
     )
-    .map_err(|error| format!("Failed to detect sessions: {error}"))?;
+    .unwrap_or_default();
     diagnostics.unreadable_sources = crate::harness::unreadable_sources(filter, home, failures);
     Ok((sessions, diagnostics))
 }
