@@ -4,6 +4,10 @@
   "origin": "One real session recorded on macOS, then sanitized. See ../README.md for the rules.",
   "harnessVersion": null,
   "harnessVersionSource": "not recorded in the record. Recorded in 2026-09.",
+  "latestVersionSource": {
+    "type": "cursor-install-script",
+    "url": "https://cursor.com/install"
+  },
   "samples": [
     {
       "name": "idle-after-edits-and-commands",
@@ -14,6 +18,9 @@
       "scenario": "idle",
       "expectedStatus": "WaitingForInput",
       "expectedStatusBasis": "docs/accuracy-matrix.md: Cursor x idle is listed as WaitingForInput. The record ends with a finished turn and every timestamp is old. The row is only listed when the test injects a live process for the session.",
+      "replayTests": [
+        "session::corpus_replay::cursor_record_replays_to_the_expected_status"
+      ],
       "lines": 14,
       "conversationMessages": 25,
       "toolCalls": {
@@ -24,7 +31,8 @@
       },
       "notes": [
         "The last line is turn_ended with status success.",
-        "The transcript has no timestamps and no ids; the id is the file name."
+        "The transcript has no timestamps and no ids; the id is the file name.",
+        "The transcript has no cwd. Without Cursor's state.vscdb, c9watch decodes the folder name `Users-dev-project` against the local file system, so the project path it shows depends on the machine. The replay test does not compare it with `cwd`."
       ]
     }
   ]

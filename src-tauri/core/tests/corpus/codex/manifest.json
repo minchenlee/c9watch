@@ -4,6 +4,11 @@
   "origin": "One real session recorded on macOS, then sanitized. See ../README.md for the rules.",
   "harnessVersion": "0.171.0",
   "harnessVersionSource": "`cli_version` in the session_meta line",
+  "latestVersionSource": {
+    "type": "npm",
+    "package": "@openai/codex",
+    "distTag": "latest"
+  },
   "samples": [
     {
       "name": "idle-after-patch-and-commands",
@@ -14,6 +19,9 @@
       "scenario": "idle",
       "expectedStatus": "WaitingForInput",
       "expectedStatusBasis": "docs/accuracy-matrix.md: Codex x idle is listed as WaitingForInput. The record ends with a finished turn and every timestamp is old. The row is only listed when the test injects a live process for the session.",
+      "replayTests": [
+        "session::corpus_replay::codex_record_replays_to_the_expected_status"
+      ],
       "lines": 114,
       "conversationMessages": 33,
       "toolCalls": {

@@ -4,14 +4,25 @@
   "origin": "One real session recorded on macOS, then sanitized. See ../README.md for the rules.",
   "harnessVersion": "2.0.15",
   "harnessVersionSource": "the `version` column of the session_v2 row",
+  "latestVersionSource": {
+    "type": "npm",
+    "package": "@opencode/cli",
+    "distTag": "latest"
+  },
   "samples": [
     {
       "name": "idle-session-rows",
       "file": "opencode.sql",
       "layout": "~/.local/share/opencode/opencode.db (SQLite). The sample is SQL text: the DDL of project, session_v2 and session_message, then one project row, one session row and its 16 message rows.",
+      "sessionId": "ses_00040002",
+      "cwd": "/Users/dev/project",
       "scenario": "idle",
       "expectedStatus": null,
-      "expectedStatusBasis": "none yet. c9watch reads OpenCode over HTTP today, so this sample cannot be replayed until a database reader exists. The last message row has type idle with outcome succeeded.",
+      "expectedStatusBasis": "none yet. c9watch reads OpenCode over HTTP today, and the HTTP status comes from the running server, not from these tables. The sample cannot be replayed for status until a database reader exists (roadmap M8). The last message row has type idle with outcome succeeded. The test only loads the SQL and checks the rows.",
+      "statusReplay": "blocked: waits for the OpenCode database reader (roadmap M8)",
+      "replayTests": [
+        "session::corpus_replay::opencode_sample_loads_and_matches_its_manifest"
+      ],
       "rows": {
         "project": 1,
         "session_v2": 1,

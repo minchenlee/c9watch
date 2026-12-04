@@ -4,6 +4,11 @@
   "origin": "One real session recorded on macOS, then sanitized. See ../README.md for the rules.",
   "harnessVersion": "2.1.329",
   "harnessVersionSource": "the `version` field of the record",
+  "latestVersionSource": {
+    "type": "npm",
+    "package": "@anthropic-ai/claude-code",
+    "distTag": "latest"
+  },
   "samples": [
     {
       "name": "idle-after-edits-and-commands",
@@ -14,6 +19,10 @@
       "scenario": "idle",
       "expectedStatus": "WaitingForInput",
       "expectedStatusBasis": "docs/accuracy-matrix.md: Claude Code x idle is listed as WaitingForInput. The record ends with a finished turn and every timestamp is old. The row is only listed when the test injects a live process for the session.",
+      "replayTests": [
+        "session::corpus_replay::claude_code_record_replays_to_the_expected_status",
+        "session::corpus_replay::claude_code_record_is_listed_by_the_cli_backend"
+      ],
       "lines": 188,
       "conversationMessages": 47,
       "toolCalls": {

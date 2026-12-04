@@ -5,6 +5,8 @@ mod cache;
 pub mod claude_files;
 pub use claude_files::{find_claude_session_file, find_claude_session_file_under};
 pub mod codex;
+#[cfg(test)]
+mod corpus_replay;
 pub mod cursor;
 pub mod custom_names;
 pub mod detector;
