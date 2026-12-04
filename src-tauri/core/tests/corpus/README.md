@@ -295,7 +295,8 @@ Sanitize every copy with the rules in "What sanitized means" before it leaves th
   row, the blob header and the turn record (field 52: status, start time) has been written and
   checked like the others.
 - Hook payloads: keep `hook_event_name`, `hookEventName`, `notificationType`, `toolName`,
-  `subagentType`, `permissionMode`, `reason`, `error` and the id shapes; drop everything else.
+  `subagentType`, `subagentId` (replaced like the other ids, consistently), `permissionMode`,
+  `reason`, `error` and the id shapes; drop everything else.
 
 ### What each capture settles
 
@@ -313,7 +314,8 @@ Sanitize every copy with the rules in "What sanitized means" before it leaves th
 - 2.x root blob: whether field 52 (the last turn record) is written, and with which statuses.
 - 2.x strict profile: where its store lives (c9watch does not read `daemon/run/` yet).
 - Hook payloads: whether `permission_prompt` names the tool, which session id a subagent's
-  prompt carries, and the order of `StopCancelled` against the next prompt.
+  prompt carries, whether the parent's `SubagentStart` `subagentId` is the subagent's own session
+  id (c9watch links them by it), and the order of `StopCancelled` against the next prompt.
 
 Put the sanitized files under `grok-build/home/.grok/...`, write `grok-build/manifest.json` like
 the others (with the `ps`, `ls` and timing findings in `notes`), set `corpusDir` to

@@ -160,16 +160,14 @@ pub struct ReportRecord {
     /// Only for a source without an adapter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_path: Option<String>,
-    /// Grok Build only: 8 hex of the SHA-256 of the session's working folder
-    /// (the folder itself is not kept). A subagent's events carry no parent
-    /// id, only this folder, so it links a subagent's record to the
-    /// sessions that may have spawned it ([`ReportSnapshot::grok_subagent_moved_on`]).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub folder_tag: Option<String>,
-    /// Grok Build only: the record of a subagent's own session (its events
-    /// carry `subagentType`). Only its tool results are written.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub subagent: bool,
+    /// Grok Build only: the session ids of the subagents this session
+    /// started and that have not stopped (from its own `SubagentStart`,
+    /// whose `subagentId` is the child session's id; removed on the child's
+    /// `SubagentStop`). At most [`MAX_SUBAGENTS`], newest kept. A subagent's
+    /// approval prompt arrives on this session, its tool results on its own
+    /// id; this list ties the two ([`ingest`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subagents: Vec<String>,
 }
 
 impl ReportRecord {
@@ -185,8 +183,7 @@ impl ReportRecord {
             waits: Vec::new(),
             subagent_waits_cleared_ms: None,
             project_path: None,
-            folder_tag: None,
-            subagent: false,
+            subagents: Vec::new(),
         }
     }
 
@@ -451,13 +448,14 @@ pub struct HarnessPayload {
     /// Grok Build `Notification`: `permission_prompt`, `idle_prompt`, ...
     #[serde(default, rename = "notificationType")]
     pub notification_type: Option<String>,
-    /// Grok Build: present on an event that fired inside a subagent.
+    /// Grok Build: present on an event that fired inside a subagent, and on
+    /// the parent's `SubagentStart` (the type of the subagent it started).
     #[serde(default, rename = "subagentType")]
     pub subagent_type: Option<String>,
-    /// Grok Build: the session's working folder. Read only for
-    /// [`ReportRecord::folder_tag`]; never stored.
-    #[serde(default)]
-    pub cwd: Option<String>,
+    /// Grok Build `SubagentStart` (fired on the parent) and `SubagentStop`
+    /// (fired on the subagent): the subagent's session id.
+    #[serde(default, rename = "subagentId")]
+    pub subagent_id: Option<String>,
 }
 
 /// The event a payload means for `harness`.
@@ -517,19 +515,25 @@ pub fn harness_event(harness: Harness, payload: &HarnessPayload) -> Event {
         // of type `permission_prompt` "fires only when a permission UI is
         // actually waiting"; `idle_prompt` fires about a minute after any
         // turn end. `StopCancelled` runs instead of `Stop` on an interrupt
-        // or a declined prompt. An event from inside a subagent (it
-        // carries `subagentType` and the subagent's own session id) is not
-        // the session's: only its tool results are kept, on the subagent's
-        // own record, to show that the subagent went on
-        // ([`ReportSnapshot::grok_subagent_moved_on`]).
-        Harness::Grok if payload.subagent_type.is_some() => match name {
-            "PostToolUse" | "PostToolUseFailure" | "PermissionDenied" => Event::ToolDone {
-                tool_name,
-                agent_id: None,
-            },
-            _ => Event::Ignore,
-        },
+        // or a declined prompt. `SubagentStart` fires on the parent session
+        // (it carries `subagentType` too: the type it started) and links the
+        // subagent; `SubagentStop` fires on the subagent and unlinks it
+        // ([`ingest`]). Any other event that carries `subagentType` fired
+        // inside a subagent, under the subagent's own session id: only its
+        // tool results count, and only on a parent that linked it.
         Harness::Grok => match name {
+            "SubagentStart" => Event::Activity,
+            "SubagentStop" => Event::Ignore,
+            _ if payload.subagent_type.is_some() => match name {
+                "PostToolUse" | "PostToolUseFailure" | "PermissionDenied" => Event::ToolDone {
+                    tool_name,
+                    agent_id: None,
+                },
+                // Fires inside a subagent for its own declined permission
+                // (hook guide, `StopCancelled`).
+                "StopCancelled" => Event::Interrupted,
+                _ => Event::Ignore,
+            },
             "SessionStart" => Event::Start,
             "UserPromptSubmit" => Event::Prompt,
             "Notification" => match payload.notification_type.as_deref() {
@@ -544,7 +548,7 @@ pub fn harness_event(harness: Harness, payload: &HarnessPayload) -> Event {
                 tool_name,
                 agent_id: None,
             },
-            "PreToolUse" | "SubagentStart" | "PreCompact" | "PostCompact" => Event::Activity,
+            "PreToolUse" | "PreCompact" | "PostCompact" => Event::Activity,
             "Stop" | "StopFailure" => Event::TurnEnd,
             "StopCancelled" => Event::Interrupted,
             "SessionEnd" => Event::End,
@@ -613,6 +617,9 @@ fn ingest_limited(
     // writes into a closed pipe.
     let _ = std::io::copy(&mut reader, &mut std::io::sink());
     let payload = parsed.map_err(|_| "unreadable hook payload")?;
+    if harness == Harness::Grok {
+        return ingest_grok(&payload, dir, now_ms);
+    }
     let event = harness_event(harness, &payload);
     if event == Event::Ignore {
         return Ok(());
@@ -647,29 +654,107 @@ fn ingest_limited(
         session_id,
         project_path: None,
     };
-    if harness != Harness::Grok {
-        return update(dir, &ctx, |current| apply(current, &event, &ctx, now_ms));
-    }
-    let folder_tag = payload.cwd.as_deref().map(folder_tag);
-    let subagent = payload.subagent_type.is_some();
-    update(dir, &ctx, |current| {
-        apply(current, &event, &ctx, now_ms).map(|mut record| {
-            if folder_tag.is_some() {
-                record.folder_tag = folder_tag.clone();
-            }
-            record.subagent = subagent;
-            record
-        })
-    })
+    update(dir, &ctx, |current| apply(current, &event, &ctx, now_ms))
 }
 
-/// 8 hex of the SHA-256 of a working folder.
-fn folder_tag(cwd: &str) -> String {
-    use sha2::{Digest, Sha256};
-    Sha256::digest(cwd.as_bytes())[..4]
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+/// The most subagents a Grok Build record links.
+pub const MAX_SUBAGENTS: usize = 16;
+
+/// Grok Build. The parent's `SubagentStart` links the subagent's session id
+/// to the parent's record; the subagent's `SubagentStop` unlinks it. A
+/// subagent's events (they carry `subagentType`, or their session id is
+/// linked: its `PermissionDenied` carries no `subagentType`) never change a
+/// record of their own: a tool result of a linked subagent ends one wait of
+/// its parent ([`subagent_answered`]); a subagent no parent linked (its
+/// `SubagentStart` was not seen) is ignored. No record is guessed by folder.
+fn ingest_grok(payload: &HarnessPayload, dir: &Path, now_ms: i64) -> Result<(), String> {
+    let name = payload.hook_event_name.as_deref().unwrap_or_default();
+    let event = harness_event(Harness::Grok, payload);
+    if event == Event::Ignore && name != "SubagentStop" {
+        return Ok(());
+    }
+    let session_id = harness_session_id(Harness::Grok, payload).ok_or("no session id")?;
+    let ctx_of = |session_id: String| Ctx {
+        source: Harness::Grok.source().to_string(),
+        session_id,
+        project_path: None,
+    };
+    let child = payload.subagent_id.as_deref().and_then(clean_id);
+    if name == "SubagentStart" {
+        let ctx = ctx_of(session_id);
+        return update(dir, &ctx, |current| {
+            let mut record = apply(current, &Event::Activity, &ctx, now_ms)?;
+            if let Some(child) = child.filter(|c| *c != ctx.session_id) {
+                record.subagents.retain(|c| *c != child);
+                record.subagents.push(child);
+                let extra = record.subagents.len().saturating_sub(MAX_SUBAGENTS);
+                record.subagents.drain(..extra);
+            }
+            Some(record)
+        });
+    }
+    if name == "SubagentStop" {
+        let child = child.unwrap_or(session_id);
+        let Some(parent) = grok_parent_of(dir, &child, now_ms) else {
+            return Ok(());
+        };
+        return update(dir, &ctx_of(parent), |current| {
+            let mut record = current.filter(|r| r.state != BaseState::Ended)?;
+            let before = record.subagents.len();
+            record.subagents.retain(|c| *c != child);
+            (record.subagents.len() != before).then(|| {
+                record.updated_ms = now_ms;
+                record
+            })
+        });
+    }
+    let parent = grok_parent_of(dir, &session_id, now_ms);
+    if payload.subagent_type.is_none() && parent.is_none() {
+        let ctx = ctx_of(session_id);
+        return update(dir, &ctx, |current| apply(current, &event, &ctx, now_ms));
+    }
+    // A subagent's own event: only a tool result or a cancelled turn of a
+    // linked one counts.
+    match (parent, event) {
+        (Some(parent), Event::ToolDone { .. } | Event::Interrupted) => {
+            update(dir, &ctx_of(parent), |current| {
+                subagent_answered(current, now_ms)
+            })
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The fresh Grok Build record, not ended, that links `child`.
+fn grok_parent_of(dir: &Path, child: &str, now_ms: i64) -> Option<String> {
+    read_all(dir, now_ms)
+        .into_iter()
+        .filter(|r| r.source == Harness::Grok.source() && r.state != BaseState::Ended)
+        .filter(|r| (-FUTURE_SKEW_MS..=ADAPTER_TTL_MS).contains(&(now_ms - r.updated_ms)))
+        .filter(|r| r.subagents.iter().any(|c| c == child))
+        .max_by_key(|r| r.updated_ms)
+        .map(|r| r.session_id)
+}
+
+/// A linked subagent's tool result (or denial) on its parent's record: the
+/// parent's oldest open wait ends, and only that one.
+///
+/// Grok Build sends a subagent's `permission_prompt` on the parent (only
+/// the session that owns the permission manager notifies), with no tool
+/// name and no subagent id, so a result cannot be matched to a prompt by
+/// tool; the subagent's tool result arrives on the subagent's id. A
+/// subagent that goes on had its prompt answered, so one wait ends. Each
+/// result ends at most one wait, the oldest, judged by each wait's own
+/// start: a prompt opened later still shows and notifies, so a second real
+/// prompt is not hidden by the first one's answer. Known error: a linked
+/// subagent's result that needed no approval, arriving while the parent
+/// waits on its own prompt or another subagent's, ends the oldest wait.
+fn subagent_answered(record: Option<ReportRecord>, now_ms: i64) -> Option<ReportRecord> {
+    let mut record = record.filter(|r| r.state != BaseState::Ended)?;
+    let oldest = (0..record.waits.len()).min_by_key(|&i| record.waits[i].since_ms)?;
+    record.waits.remove(oldest);
+    record.updated_ms = now_ms;
+    Some(record)
 }
 
 /// `SubagentStop` on the subagent's own record: its waits end; nothing
@@ -1017,30 +1102,6 @@ impl ReportSnapshot {
         self.records.iter().find(|r| {
             r.source == Harness::Codex.source()
                 && r.session_id == session_id
-                && self.fresh(r, ADAPTER_TTL_MS)
-        })
-    }
-
-    /// Grok Build: whether a subagent in the same working folder reported a
-    /// tool result after `record`'s oldest open wait began. A subagent's
-    /// approval prompt arrives on the parent (the session that owns the
-    /// permission manager), but the subagent's own tool results carry only
-    /// its own session id; so once a subagent of that folder went on, the
-    /// parent's wait may have been answered, and c9watch cannot tell.
-    /// Another session in the same folder counts too (no parent id is sent).
-    pub fn grok_subagent_moved_on(&self, record: &ReportRecord) -> bool {
-        let Some(tag) = record.folder_tag.as_deref() else {
-            return false;
-        };
-        let Some(since) = record.open_waits().iter().map(|w| w.since_ms).min() else {
-            return false;
-        };
-        self.records.iter().any(|r| {
-            r.source == Harness::Grok.source()
-                && r.subagent
-                && r.session_id != record.session_id
-                && r.folder_tag.as_deref() == Some(tag)
-                && r.progress_ms.is_some_and(|p| p > since)
                 && self.fresh(r, ADAPTER_TTL_MS)
         })
     }

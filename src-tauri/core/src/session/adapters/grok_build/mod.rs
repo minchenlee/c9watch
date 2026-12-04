@@ -48,9 +48,6 @@ use std::sync::{LazyLock, Mutex};
 const IDLE_WINDOW_SECS: u64 = 30 * 60;
 /// A working session is listed this long after its last write (2.x).
 const ACTIVE_WINDOW_SECS: u64 = 4 * 60 * 60;
-/// Why a reported Grok Build approval wait is shown as uncertain.
-pub(crate) const SUBAGENT_WENT_ON: &str = "a Grok Build subagent in this folder went on after \
-the approval prompt opened; c9watch cannot tell whether the prompt is still open";
 
 pub(crate) struct GrokBuildAdapter;
 
@@ -193,26 +190,15 @@ impl ProviderAdapter for GrokBuildAdapter {
         // A `c9watch report --from grok` on the session: a reported wait
         // shows at once, unless the records say the turn ended after it.
         let idle = card.status == SessionStatus::WaitingForInput;
-        let report = ctx
-            .reports()
-            .for_session(SessionProvider::GrokBuild, &identity.session_id);
         let (status, pending_tool_name) = crate::session::report::overlay(
             card.status.clone(),
             card.pending_tool_name.clone(),
-            report,
+            ctx.reports()
+                .for_session(SessionProvider::GrokBuild, &identity.session_id),
             idle.then(|| crate::session::report::rfc3339_ms(&card.modified))
                 .flatten(),
             None,
         );
-        // A subagent's prompt arrives on this session, but the subagent's
-        // own tool results do not: once a subagent of this folder went on,
-        // the prompt may have been answered.
-        if status == SessionStatus::NeedsAttention
-            && card.uncertain.is_none()
-            && report.is_some_and(|r| ctx.reports().grok_subagent_moved_on(r))
-        {
-            card.uncertain = Some(SUBAGENT_WENT_ON.to_string());
-        }
         card.status = status;
         card.pending_tool_name = pending_tool_name;
         let window = if card.status == SessionStatus::WaitingForInput {
@@ -684,10 +670,47 @@ mod tests {
         assert!(!is_agent_host_name("groker") && !is_agent_host_name("node"));
     }
 
+    /// The 1.x approval guess at its bound, through the reader and the card:
+    /// a permission check open 35 s (the literal, not `GRACE_MS`) shows
+    /// NeedsAttention, one open 34.999 s still shows Working.
+    #[test]
+    fn a_1x_permission_check_shows_as_a_prompt_from_35_seconds() {
+        use crate::session::enrichment::enrich_detected_sessions_with_reports;
+        use crate::session::report::ReportSnapshot;
+        let now = chrono::Utc::now().timestamp_millis();
+        let id = "01b6e4c2-0000-7000-8000-0000000000d2";
+        let status_after = |open_ms: i64| {
+            let tmp = tempfile::tempdir().unwrap();
+            let home = tmp.path().join("home");
+            let start = serde_json::json!({"session_id": id, "turn_number": 1,
+                "model_id": "m", "yolo_mode": false, "conversation_message_count": 1,
+                "session_relationship": "primary", "schema_version": "1.0"});
+            let events = [
+                event("turn_started", now, 100_000, start),
+                event(
+                    "permission_requested",
+                    now,
+                    open_ms,
+                    serde_json::json!({"tool_name": "run_terminal_cmd"}),
+                ),
+            ];
+            write_v1_session(&home, id, 4_243, now, 120_000, &events);
+            let table = processes(&[(4_243, (now / 1000 - 3600) as u64, false)]);
+            let (sessions, _) = enrich_detected_sessions_with_reports(
+                detect_with(&home, now, &table),
+                DetectionDiagnostics::default(),
+                &ReportSnapshot::from_records(Vec::new(), now),
+            )
+            .unwrap();
+            sessions.into_iter().find(|s| s.id == id).unwrap().status
+        };
+        assert_eq!(status_after(35_000), SessionStatus::NeedsAttention);
+        assert_eq!(status_after(34_999), SessionStatus::Working);
+        assert_eq!(status_after(3_000), SessionStatus::Working);
+    }
+
     /// A reported wait on a 1.x session through the card: it shows at once
-    /// unless the records say the turn ended more than 2 s after it began;
-    /// and a subagent of the same folder that went on after it makes the
-    /// card uncertain.
+    /// unless the records say the turn ended more than 2 s after it began.
     #[test]
     fn a_reported_wait_shows_unless_the_turn_ended_after_it() {
         use crate::session::enrichment::enrich_detected_sessions_with_reports;
@@ -711,27 +734,22 @@ mod tests {
         ];
         write_v1_session(&home, id, 4_242, now, 120_000, &events);
         let table = processes(&[(4_242, (now / 1000 - 3600) as u64, false)]);
-        let record = |session: &str, since: i64, subagent: bool| ReportRecord {
+        let record = |session: &str, since: i64| ReportRecord {
             schema: crate::session::report::REPORT_SCHEMA,
             source: "grok".into(),
             session_id: session.into(),
             state: BaseState::Working,
             state_since_ms: since,
             updated_ms: now,
-            progress_ms: subagent.then_some(now - 1_000),
-            waits: if subagent {
-                Vec::new()
-            } else {
-                vec![ReportWait {
-                    tool_name: None,
-                    agent_id: None,
-                    since_ms: since,
-                }]
-            },
+            progress_ms: None,
+            waits: vec![ReportWait {
+                tool_name: None,
+                agent_id: None,
+                since_ms: since,
+            }],
             subagent_waits_cleared_ms: None,
             project_path: None,
-            folder_tag: Some("0a0b0c0d".into()),
-            subagent,
+            subagents: Vec::new(),
         };
         let card = |records: Vec<ReportRecord>| {
             let snapshot = ReportSnapshot::from_records(records, now);
@@ -744,19 +762,15 @@ mod tests {
             sessions.into_iter().find(|s| s.id == id).unwrap()
         };
         // Opened 30 s ago, before the turn ended: over.
-        let s = card(vec![record(id, now - 30_000, false)]);
+        let s = card(vec![record(id, now - 30_000)]);
         assert_eq!(s.status, SessionStatus::WaitingForInput);
         // Opened 5 s ago, after the turn ended: shown.
-        let s = card(vec![record(id, now - 5_000, false)]);
+        let s = card(vec![record(id, now - 5_000)]);
         assert_eq!(s.status, SessionStatus::NeedsAttention);
         assert!(!s.is_uncertain());
-        // A subagent of the same folder went on after it opened.
-        let s = card(vec![
-            record(id, now - 5_000, false),
-            record("child", now - 5_000, true),
-        ]);
-        assert!(s.is_uncertain());
-        assert_eq!(s.status_certainty_reason.as_deref(), Some(SUBAGENT_WENT_ON));
+        // A record of another session changes nothing.
+        let s = card(vec![record("other", now - 5_000)]);
+        assert_eq!(s.status, SessionStatus::WaitingForInput);
     }
 
     /// The daemon that writes the `sessionHost` keys is a `node` running the

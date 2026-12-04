@@ -5,9 +5,11 @@
     "repository": "https://github.com/xai-org/grok-build",
     "commit": "2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8",
     "files": [
-      "crates/codegen/xai-grok-pager/docs/user-guide/10-hooks.md (event names, when each fires, common fields, notificationType values, subagentType)",
-      "crates/codegen/xai-grok-hooks/src/event.rs (HookEventEnvelope: camelCase keys, the snake_case copies to_hook_json adds, Notification fields)",
-      "crates/codegen/xai-grok-shell/src/session/acp_session_impl/updates.rs (permission_prompt fires from the session that owns the permission manager)"
+      "crates/codegen/xai-grok-pager/docs/user-guide/10-hooks.md (event names, when each fires, common fields, notificationType values, subagentType; SubagentStop fires once, in the subagent; StopCancelled fires inside a subagent for its own declined permission)",
+      "crates/codegen/xai-grok-hooks/src/event.rs (HookEventEnvelope: camelCase keys, the snake_case copies to_hook_json adds, Notification fields; SubagentStart and SubagentStop carry subagentId and subagentType; PermissionDenied carries no subagentType)",
+      "crates/codegen/xai-grok-shell/src/session/acp_session_impl/updates.rs (permission_prompt fires from the session that owns the permission manager; SubagentStart is fired by the parent when it handles SubagentSpawned, lines 654-746)",
+      "crates/codegen/xai-grok-shell/src/extensions/notification.rs (SubagentSpawned is sent on the parent's channel; subagent_id is 'same as child session ID', lines 737-741)",
+      "crates/codegen/xai-grok-shell/src/session/acp_session_impl/stop_gate.rs (a subagent's turn end is SubagentStop with subagent_id = its own session id, lines 208-215)"
     ],
     "read": "2026-12-04"
   },
@@ -68,13 +70,58 @@
         "Working",
         "Working",
         "NeedsAttention",
-        "Connecting",
-        "Connecting",
+        "Working",
+        "Working",
+        "Working",
+        "notWaitingForApproval"
+      ]
+    },
+    {
+      "name": "grok-subagent-then-second-prompt",
+      "harness": "grok",
+      "file": "grok/subagent-then-second-prompt.jsonl",
+      "harnessVersion": null,
+      "expectedStatus": [
+        "Working",
+        "Working",
+        "Working",
+        "NeedsAttention",
+        "Working",
+        "NeedsAttention",
+        "Working",
+        "notWaitingForApproval"
+      ]
+    },
+    {
+      "name": "grok-subagent-declined",
+      "harness": "grok",
+      "file": "grok/subagent-declined.jsonl",
+      "harnessVersion": null,
+      "expectedStatus": [
+        "Working",
+        "Working",
+        "Working",
+        "NeedsAttention",
+        "Working",
+        "Working",
+        "notWaitingForApproval"
+      ]
+    },
+    {
+      "name": "grok-unlinked-subagent",
+      "harness": "grok",
+      "file": "grok/unlinked-subagent.jsonl",
+      "harnessVersion": null,
+      "expectedStatus": [
+        "Working",
+        "Working",
+        "NeedsAttention",
+        "NeedsAttention",
         "Working",
         "notWaitingForApproval"
       ]
     }
   ],
-  "subagentPromptCase": "grok-subagent-prompt: the subagent's approval prompt fires on the parent (crates/codegen/xai-grok-shell/src/session/acp_session_impl/updates.rs: only the session that owns the permission manager notifies). The subagent's own tool result (line 5) carries only its own session id and the same cwd; from then on c9watch cannot tell whether the prompt is still open, and shows the parent as uncertain (status Connecting) until the parent's own tool result.",
-  "note": "Lines 4-5 of grok-subagent-and-failure fire inside a subagent (they carry subagentType and the subagent's own session id) and do not move any session. Whether a real permission_prompt Notification carries a tool name, and which session id a real subagent's approval prompt carries (the code says the parent's), are not known until a capture."
+  "subagentPromptCase": "The parent's SubagentStart (line 3 of the subagent cases) names the child session (subagentId), and c9watch links it to the parent's record. A subagent's approval prompt fires on the parent; the child's tool result (or its StopCancelled for a declined permission) then ends the parent's oldest open wait, and only that one: in grok-subagent-then-second-prompt the second prompt (line 6) shows until a result answers it. In grok-unlinked-subagent no SubagentStart was seen, so the child's tool result (line 4) is ignored and the prompt stays until the parent's own tool result.",
+  "note": "Line 4 of grok-subagent-and-failure fires inside a subagent (it carries subagentType and the subagent's own session id) and moves no session; line 5 (SubagentStop, fired in the subagent) unlinks it. Whether a real permission_prompt Notification carries a tool name, and which session id a real subagent's approval prompt carries (the code says the parent's), are not known until a capture."
 }

@@ -908,6 +908,34 @@ mod tests {
         assert!(found.iter().all(|(id, _)| id.as_str() < "s32"), "{found:?}");
     }
 
+    /// The cut to [`MAX_SESSIONS`] comes before any `meta.json` is read: a
+    /// 33rd folder by file time is not read, even when its `meta.json`
+    /// says it was written last.
+    #[test]
+    fn a_folder_past_the_newest_32_by_file_time_is_not_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        for i in 0..32i64 {
+            write_v2_session(
+                home,
+                &format!("s{i:02}"),
+                NOW,
+                10_000 + i * 1_000,
+                Some(COMPLETED),
+                None,
+            );
+        }
+        // Its meta says 1 s ago; its files say 2 hours ago.
+        write_v2_session(home, "late", NOW, 1_000, Some(COMPLETED), None);
+        let dir = sessions_root(home).join("late");
+        let old = (NOW - 2 * 3_600_000) as u64;
+        set_mtime(&dir.join("meta.json"), old);
+        set_mtime(&dir.join("session.sqlite"), old);
+        let (found, _) = cards(home, &host_running());
+        assert_eq!(found.len(), MAX_SESSIONS);
+        assert!(found.iter().all(|(id, _)| id != "late"), "{found:?}");
+    }
+
     #[test]
     fn archived_odd_and_stale_sessions_are_left_out() {
         let tmp = tempfile::tempdir().unwrap();

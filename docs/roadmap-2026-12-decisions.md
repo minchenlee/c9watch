@@ -2979,7 +2979,14 @@ removed or changed.
   `Notification` of type `permission_prompt` fires only while a permission
   UI waits, and from the session that owns the permission manager (a
   subagent's prompt fires on the parent); `Notification` carries no tool
-  name.
+  name. `SubagentStart` is fired by the parent when it handles
+  `SubagentSpawned` (`acp_session_impl/updates.rs:654-746`), and its
+  `subagentId` is the child session's id (`extensions/notification.rs:737-741`,
+  "same as child session ID"); `SubagentStop` is the subagent's own turn end,
+  fired in the subagent with `subagentId` = its own id
+  (`acp_session_impl/stop_gate.rs:208-215`); `PermissionDenied` carries no
+  `subagentType` (`event.rs:523-532`); `StopCancelled` fires inside a
+  subagent for its own declined permission (hook guide).
 - **Assumed, not read anywhere:** the process names (1.x: the pid in the
   session list; 2.x: the agent host is a `node` running the bundled
   `xai-grok-agent-host.cjs`, per the 2.0.9 package layout, so c9watch does
@@ -3038,22 +3045,31 @@ removed or changed.
 - **Hook (`report --from grok`):** opt-in, no installer. A
   `permission_prompt` opens a wait that shows NeedsAttention at once; a
   tool result, a turn end (`Stop`, `StopFailure`, `idle_prompt`),
-  `StopCancelled`, a prompt or the session's end closes it. Events that
-  carry `subagentType` do not move a session; their tool results are kept
-  as a sign that a subagent went on. A subagent's prompt arrives on the
-  parent, and the subagent's own events carry its own id with no parent
-  link (`HookEventEnvelope` has no parent field), so the fix order asked
-  for was: (a) a parent link (none exists), (b) a process or folder family,
-  (c) a bound. c9watch uses (b) with (c): each Grok Build record keeps an
-  8-hex SHA-256 tag of the event's `cwd` (not the folder) and whether it
-  came from a subagent; when a subagent record with the parent's tag
-  shows a tool result after the parent's wait opened, the parent's
-  NeedsAttention is uncertain ("a Grok Build subagent in this folder went
-  on after the approval prompt opened; c9watch cannot tell whether the
-  prompt is still open"). Two Grok Build sessions in one folder can trigger
-  it too. Codex and Cursor records are unchanged (the two fields are left
-  out of their files; the 101 replayed Codex and Cursor lines give
-  byte-identical report files before and after). Payloads in
+  `StopCancelled`, a prompt or the session's end closes it.
+  **Subagents (pass 2 of the review; the pass-1 folder tag was wrong and is
+  gone, nothing of the folder is stored).** The pass-1 premise, "the
+  envelope gives no parent link", was wrong: the parent's `SubagentStart`
+  names the child session (`subagentId`), and c9watch used to discard it
+  because it carries `subagentType`. Now the parent's record keeps the ids
+  of the subagents it started (`subagents`, at most 16, newest kept;
+  removed at the child's `SubagentStop`, not used once the parent's record
+  ended). A subagent's event (it carries `subagentType`, or its id is
+  linked) never changes a record of its own. Its tool result
+  (`PostToolUse`, `PostToolUseFailure`, `PermissionDenied`) or cancelled
+  turn (`StopCancelled`) ends the linked parent's oldest open wait, and only
+  that one; every other subagent event is ignored. A subagent with no
+  linked parent (its `SubagentStart` was not seen) is ignored; no parent is
+  guessed by folder or process. Rule: each wait is judged by its own start,
+  and one result ends at most one wait, the oldest, so a prompt opened
+  later keeps NeedsAttention and notifies on its own (a prompt shown a
+  little too long is preferred over a real prompt hidden). Known error:
+  `Notification` has no tool name and no subagent id, so a result cannot be
+  tied to its prompt; a linked subagent's result that needed no approval,
+  arriving while the parent waits on its own prompt or another subagent's,
+  ends that wait (shown as Working until the next prompt). Codex and Cursor
+  records are unchanged (the new field is left out of their files; the 101
+  replayed Codex and Cursor lines give byte-identical report files before
+  and after). Payloads in
   `tests/fixtures/hook-events/synthetic-grok-build/` (origin
   `synthetic-from-docs`); no `Grok Build (hook)` matrix row until a capture.
 
@@ -3089,16 +3105,24 @@ removed or changed.
 - **When Cursor is retired.** It stays as it is.
 - **FAILED as uncertain** (2.x), rather than idle with an error mark.
 - **The 35 s grace** for a 1.x permission check (see above for why).
-- **New uncertainty reasons:** "Grok Build has written nothing for this
-  turn in over 10 minutes" (2.x) and "a Grok Build subagent in this folder
-  went on after the approval prompt opened; c9watch cannot tell whether the
-  prompt is still open" (hook).
+- **New uncertainty reason:** "Grok Build has written nothing for this
+  turn in over 10 minutes" (2.x). The pass-1 reason about a subagent "in
+  this folder" was removed with the folder tag.
+- **The subagent rule** above (a linked subagent's result ends its parent's
+  oldest wait) and its known error.
 - **`messageCount` is the number of turns** (no message is read).
 - **The binary name `grok`** for `doctor` (no version probe).
 - **Limits:** `$GROK_HOME` is not read (only `~/.grok`); sessions under the
   strict or a custom sandbox profile (`daemon/run/<profile>`) are not listed;
   1.x sessions started with `grok -p` are not listed if they are not in the
-  session list; subagent sessions are neither listed nor linked.
+  session list; 1.x subagent sessions are not listed; 2.x subagent child
+  sessions probably list as separate top-level rows (their `meta.json` has
+  no parent field, so c9watch cannot tell them from a top-level session;
+  not checked).
+- **Downgrade only:** a build from before this branch reading a report
+  folder written by this one shows a Grok Build record (for example a
+  parent with a linked subagent) as a `reported` row, because `grok` was
+  not an adapter source there. Unreleased, so only a downgrade meets it.
 - **Grok Build runs other harnesses' hooks** (verified in the source:
   open-source grok-build 2bdd1d6, `xai-grok-hooks/src/discovery.rs:342-384`
   and `compat.rs:298`; `[compat.claude]` and `[compat.cursor]` `hooks =

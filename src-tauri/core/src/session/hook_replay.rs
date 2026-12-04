@@ -862,6 +862,136 @@ fn a_reported_wait_alerts_from_its_own_start() {
     assert_eq!(fired, [(60_000, CHILD.to_string(), Some(since))]);
 }
 
+/// One synthetic Grok Build payload (shaped like the hook envelope of
+/// grok-build 2bdd1d6) for session `id`.
+fn grok_line(id: &str, name: &str, extra: serde_json::Value) -> String {
+    let mut payload = serde_json::json!({"hook_event_name": name, "sessionId": id,
+        "session_id": id, "cwd": "/work/project"});
+    payload
+        .as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    payload.to_string()
+}
+
+/// Grok Build sessions `ids` (1.x, mid-turn, each in its own home) fed
+/// `events` a second apart through the reports and the app's unchanged
+/// notification code: the rows notified, and per event the rows showing
+/// NeedsAttention.
+fn grok_pipeline(ids: &[&str], events: &[String]) -> (Vec<String>, Vec<Vec<String>>) {
+    use super::transitions::notification_transitions;
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let dir = tmp.path().join("reports");
+    let mut detected = Vec::new();
+    for (i, id) in ids.iter().enumerate() {
+        let home = tmp.path().join(format!("h{i}"));
+        detected.extend(grok_detected(&home, id));
+    }
+    let poll = |now: i64| {
+        enrich_detected_sessions_with_reports(
+            detected.clone(),
+            DetectionDiagnostics::default(),
+            &ReportSnapshot::load(&dir, now),
+        )
+        .unwrap()
+        .0
+    };
+    let mut prev = std::collections::HashMap::new();
+    let start = chrono::Utc::now().timestamp_millis();
+    let first = poll(start);
+    assert_eq!(first.len(), ids.len());
+    notification_transitions(&mut prev, true, &first);
+    let (mut notified, mut needing) = (Vec::new(), Vec::new());
+    for (i, event) in events.iter().enumerate() {
+        let now = start + (i as i64 + 1) * 1000;
+        report::ingest(Harness::Grok, event.as_bytes(), &dir, now).unwrap();
+        let sessions = poll(now);
+        // A subagent never becomes a row of its own.
+        assert_eq!(sessions.len(), ids.len(), "event {}", i + 1);
+        notified.extend(
+            notification_transitions(&mut prev, false, &sessions)
+                .into_iter()
+                .map(|s| s.id.clone()),
+        );
+        needing.push(
+            sessions
+                .iter()
+                .filter(|s| s.status == SessionStatus::NeedsAttention)
+                .map(|s| s.id.clone())
+                .collect(),
+        );
+    }
+    (notified, needing)
+}
+
+const GROK_P: &str = "01b6e4c2-0000-7000-8000-0000000000b1";
+const GROK_Q: &str = "01b6e4c2-0000-7000-8000-0000000000b2";
+const GROK_C: &str = "01b6e4c2-0000-7000-8000-0000000000c1";
+const GROK_D: &str = "01b6e4c2-0000-7000-8000-0000000000c2";
+
+fn grok_spawn(parent: &str, child: &str) -> String {
+    grok_line(
+        parent,
+        "SubagentStart",
+        serde_json::json!({"subagentType": "explore", "subagentId": child}),
+    )
+}
+
+fn grok_ask(id: &str) -> String {
+    grok_line(
+        id,
+        "Notification",
+        serde_json::json!({"notificationType": "permission_prompt"}),
+    )
+}
+
+fn grok_child_done(child: &str) -> String {
+    grok_line(
+        child,
+        "PostToolUse",
+        serde_json::json!({"subagentType": "explore", "toolName": "run_terminal_command"}),
+    )
+}
+
+/// Grok Build scenario A: the parent waits on a subagent's prompt, it is
+/// answered and the subagent goes on (the wait ends), then a second real
+/// prompt opens: it shows NeedsAttention and notifies once, until the
+/// parent's own tool result.
+#[test]
+fn a_grok_prompt_after_an_answered_subagent_prompt_shows_and_notifies_once() {
+    let events = [
+        grok_spawn(GROK_P, GROK_C),
+        grok_ask(GROK_P),
+        grok_child_done(GROK_C),
+        grok_ask(GROK_P),
+        grok_line(GROK_P, "PostToolUse", serde_json::json!({})),
+    ];
+    let (notified, needing) = grok_pipeline(&[GROK_P], &events);
+    let p = || vec![GROK_P.to_string()];
+    assert_eq!(needing, [vec![], p(), vec![], p(), vec![]]);
+    // One notification per real prompt: the second one notifies on its own.
+    assert_eq!(notified, [GROK_P, GROK_P]);
+}
+
+/// Grok Build scenario B: a subagent of another Grok Build session in the
+/// same folder goes on while the parent waits: the parent's prompt still
+/// shows and notifies once, and the other session is not touched.
+#[test]
+fn a_grok_subagent_of_another_session_does_not_hide_a_prompt() {
+    let events = [
+        grok_spawn(GROK_P, GROK_C),
+        grok_spawn(GROK_Q, GROK_D),
+        grok_ask(GROK_P),
+        grok_child_done(GROK_D),
+        grok_child_done("01b6e4c2-0000-7000-8000-0000000000c9"),
+        grok_child_done(GROK_C),
+    ];
+    let (notified, needing) = grok_pipeline(&[GROK_P, GROK_Q], &events);
+    let p = || vec![GROK_P.to_string()];
+    assert_eq!(needing, [vec![], vec![], p(), p(), p(), vec![]]);
+    assert_eq!(notified, [GROK_P]);
+}
+
 /// The manifest check, each way it can pass or fail.
 #[test]
 fn the_manifest_check_fails_on_a_stale_or_false_entry() {

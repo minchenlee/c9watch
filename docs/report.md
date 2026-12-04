@@ -262,26 +262,29 @@ What each event means: a `permission_prompt` notification opens a wait; a
 tool result (`PostToolUse`, `PostToolUseFailure`, `PermissionDenied`), a
 turn end (`Stop`, `StopFailure`, the `idle_prompt` notification), an
 interrupt or declined prompt (`StopCancelled`), a new prompt or the session's
-end closes it. An event that carries `subagentType` fired inside a subagent
-does not move its own session: its tool results (`PostToolUse`,
-`PostToolUseFailure`, `PermissionDenied`) are kept only as a sign that a
-subagent went on, and every other subagent event is ignored. Not known
-until a capture: whether the `permission_prompt` notification names the
-tool (the hook code sends none, so the card shows no tool name).
+end closes it. Not known until a capture: whether the `permission_prompt`
+notification names the tool (the hook code sends none, so the card shows no
+tool name).
 
-A subagent's approval prompt arrives with the parent's session id: in the
-hook code only the session that owns the permission manager, the parent,
-sends `permission_prompt`. The subagent's own events carry the subagent's
-session id and no link to the parent (the hook envelope has no parent
-field). So once a wait is open on a parent, c9watch cannot tell whether a
-tool result of a subagent answered it. c9watch keeps, with each Grok Build
-record, an 8-hex tag of the event's `cwd` (a hash; the folder itself is not
-stored). When a subagent record with the same tag shows a tool result after
-the parent's wait opened, the parent's card shows NeedsAttention as
-uncertain, with the reason "a Grok Build subagent in this folder went on
-after the approval prompt opened; c9watch cannot tell whether the prompt is
-still open". Two Grok Build sessions in one folder can cause this too. The
-wait itself still ends at the parent's next tool result or turn end.
+Subagents. In the hook code (grok-build 2bdd1d6), `SubagentStart` fires on
+the parent session and its `subagentId` is the subagent's own session id;
+`SubagentStop` fires in the subagent when its turn ends; every other event
+of a subagent carries the subagent's session id (and `subagentType`, except
+`PermissionDenied`). A subagent's approval prompt arrives on the parent:
+only the session that owns the permission manager sends
+`permission_prompt`. So c9watch keeps, on the parent's record, the ids of
+the subagents it started (from `SubagentStart`, removed at `SubagentStop`,
+at most 16). A subagent's events never make a row of their own. A tool
+result, a denial or a cancelled turn (`StopCancelled`) of a
+linked subagent ends the parent's oldest open wait, and only that one: a
+subagent that goes on had its prompt answered. A prompt that opened later
+keeps showing and notifies on its own: the result that answers one prompt
+does not also end the next. A subagent whose `SubagentStart` c9watch did not see (for
+example, the hook was added while it ran) is ignored; c9watch does not
+guess a parent. Known error: the notification names no tool and no
+subagent, so a result cannot be matched to its prompt; a linked subagent's
+result that needed no approval, arriving while the parent waits on another
+prompt, ends that wait (the prompt then shows as Working).
 
 ## Other harnesses
 
