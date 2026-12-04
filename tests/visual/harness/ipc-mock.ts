@@ -9,6 +9,7 @@
 import { mockIPC, mockWindows } from '@tauri-apps/api/mocks';
 import * as fx from '../classic/fixtures';
 import { activity } from '../classic/fixtures/activity';
+import { goneActivity, goneSessionId, historyWithGoneRow, localIndexStatus } from '../classic/fixtures/local-index';
 
 export interface VisualOptions {
 	/** Tauri window label: `main` or `popover`. */
@@ -19,6 +20,8 @@ export interface VisualOptions {
 	monitorMetadata?: boolean;
 	/** Serve the activity timeline fixture. Default: no session has activity. */
 	activity?: boolean;
+	/** Mark one History row as kept only by the local index (transcript removed). */
+	historyGone?: boolean;
 	/** When set, `stop_session` rejects with this message. */
 	stopError?: string | null;
 }
@@ -64,6 +67,10 @@ function handle(cmd: string, args: Args): unknown {
 			return out;
 		}
 		case 'get_session_activity':
+			if (options.historyGone && args?.sessionId === goneSessionId) {
+				const row = fx.history.find((entry) => entry.sessionId === goneSessionId);
+				return goneActivity(row?.project ?? '');
+			}
 			// A session without activity rejects in the app; the panel then shows nothing.
 			if (!options.activity) throw 'No activity fixture';
 			return activity[`${String(args?.provider)}:${String(args?.sessionId)}`] ?? null;
@@ -74,7 +81,7 @@ function handle(cmd: string, args: Args): unknown {
 		case 'get_subagent_transcript':
 			return { messages: [] };
 		case 'get_session_history':
-			return fx.history;
+			return options.historyGone ? historyWithGoneRow(fx.history) : fx.history;
 		case 'deep_search_sessions':
 			return [];
 		case 'get_cost_data':
@@ -93,6 +100,10 @@ function handle(cmd: string, args: Args): unknown {
 			return fx.remoteAccess;
 		case 'get_server_info':
 			return fx.serverInfo;
+		case 'get_local_index_status':
+		case 'set_local_index_retention':
+		case 'clear_local_index':
+			return localIndexStatus;
 		case 'get_debug_logs':
 			return [];
 		case 'get_build_channel':

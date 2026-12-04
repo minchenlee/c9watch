@@ -51,6 +51,11 @@ stops before the screenshot while the PNG is absent. To add the baseline: run
 writes it), let the owner check the image, and commit it. From then on the
 test compares it like every other screen.
 
+The same holds for `tabs.spec.ts` › `history tab` › `transcript removed`
+(`history-gone.png`, a History row kept only by the local index) and
+`transcript removed overlay` (`history-gone-overlay.png`, the summary shown
+for it). Both use the harness option `historyGone`.
+
 ## Make the job blocking
 
 - With baselines in the repo, any changed pixel fails the job.
