@@ -29,6 +29,32 @@ Status names: `Working`, `NeedsAttention` (needs you), `WaitingForInput` (idle),
 
 Marks: ✅ proven by a test; ⚠️ proven by a test, but the detection is a heuristic with known errors; ❌ gap (ignored test); ➖ the situation does not exist for that source (no test).
 
+The `(hook)` rows are the same situations with the opt-in hook the user adds
+to the harness, running `c9watch report` (see [report.md](report.md)). The
+rows without `(hook)` are what c9watch shows with no setup, and they stay as
+they are. Every Codex (hook) cell rests on real hook events captured from
+Codex CLI 0.174.0 on macOS
+(`src-tauri/core/tests/fixtures/hook-events/captured-2026-12-04/`, ids
+replaced by the fixture's): working and idle on `tools-without-approval`,
+waiting, killed and pid reuse on `approval-approved` up to its
+`PermissionRequest`, subagent on `subagent-denied-then-approved` up to the
+subagent's first tool call. The Cursor (hook) cells use payloads written
+from Cursor's documentation, never captured; see
+[hook-capture-guide.md](hook-capture-guide.md). Codex (hook) × waiting shows
+at once (the escalated call in the test is 1 s old, far inside the 35 s
+guess). Known limits: Codex has no hook event for "the user approved"; the
+wait ends at the tool's `PostToolUse` or that agent's next model request, so
+after an approval a long command can show NeedsAttention until it first
+returns (at most Codex's 30 s yield). A denial inside a subagent sends no
+event: the wait ends at that subagent's next model request (about 13-23 s
+later in the capture).
+
+Cursor (hook) is no longer a target: Cursor is being replaced by Grok Build
+(owner decision, 2026-12-04). The row stays because `report --from cursor`
+still exists and is tested never to invent a wait; its waiting cell stays a
+gap. A Grok Build (hook) row is added only once real Grok Build hook events
+are captured.
+
 Codex and Cursor killed / pid reuse: an Agent CLI session ends when no agent process holds its transcript open and it was not written in the last 10 s (`session/agent_liveness.rs`). The cells inject the open-file evidence.
 
 <!-- accuracy-matrix:start -->
@@ -37,12 +63,15 @@ Codex and Cursor killed / pid reuse: an Agent CLI session ends when no agent pro
 | Claude Code (CLI backend) | ✅ Working | ✅ NeedsAttention | ✅ WaitingForInput | ✅ hidden | ✅ hidden | ✅ hidden |
 | Claude Code (legacy backend) | ✅ Working | ✅ NeedsAttention | ✅ WaitingForInput | ✅ hidden | ✅ hidden | ✅ hidden |
 | Codex | ✅ Working | ⚠️ NeedsAttention (heuristic) | ✅ WaitingForInput | ✅ hidden | ✅ hidden | ✅ Working |
+| Codex (hook) | ✅ Working | ✅ NeedsAttention | ✅ WaitingForInput | ✅ hidden | ✅ hidden | ✅ Working |
 | Cursor | ✅ Working | ❌ gap (want NeedsAttention) | ✅ WaitingForInput | ✅ hidden | ✅ hidden | ✅ Working |
+| Cursor (hook) | ✅ Working | ❌ gap (want NeedsAttention) | ✅ WaitingForInput | ✅ hidden | ✅ hidden | ✅ Working |
 | Pi | ✅ Working | ➖ n/a | ✅ WaitingForInput | ✅ hidden | ✅ hidden | ➖ n/a |
 
 Gaps (each is an `#[ignore = "route1-B: …"]` test):
 
 - Cursor × waiting: no approval signal is known in the Cursor transcript (records are role messages and `turn_ended`); not yet checked whether a pending `tool_use` is written before the prompt
+- Cursor (hook) × waiting: no documented Cursor hook event marks a wait for approval (cursor.com/docs/hooks, read 2026-12-04). `beforeShellExecution` and `beforeMCPExecution` run before every command, approved or not, and are permission hooks that `report` must not be
 
 Heuristic cells (the test passes; known errors):
 

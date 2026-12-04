@@ -21,6 +21,7 @@ mod activity;
 pub mod contract;
 mod cost;
 mod index;
+mod report;
 pub(crate) mod session_json;
 mod session_ref;
 mod tree;
@@ -59,6 +60,7 @@ pub const CLI_COMMANDS: &[&str] = &[
     "doctor",
     "usage-bridge",
     "hooks",
+    "report",
     "help",
 ];
 
@@ -194,6 +196,14 @@ pub enum Commands {
         #[arg(long)]
         uninstall: bool,
     },
+    /// Report a session's status from a harness hook you add yourself (opt-in)
+    ///
+    /// `--from codex|cursor` reads one hook event on stdin. The flag form
+    /// (`--source --session --state`) is for harnesses c9watch has no
+    /// adapter for; `list` shows those sessions. Prints nothing; never
+    /// answers a permission. `--install codex` / `--uninstall codex` add or
+    /// remove the Codex hook lines, only when you run them. See docs/report.md.
+    Report(report::ReportArgs),
     /// List all active sessions of every provider
     List {
         /// Filter by project path (substring match)
@@ -456,6 +466,7 @@ pub fn run(cli: Cli) {
             passthrough,
         } => crate::claude_usage::run(install, passthrough),
         Commands::Hooks { install, uninstall } => crate::claude_hooks::run(install, uninstall),
+        Commands::Report(args) => report::cmd_report(args),
         Commands::List {
             project,
             status,
@@ -697,6 +708,9 @@ fn status_json(filtered: &[&session::Session]) -> serde_json::Value {
 }
 
 fn cmd_view(session_id: &str, last: Option<usize>, pretty: bool) -> Result<(), String> {
+    if report::is_reported_reference(session_id) {
+        return Err(report::NO_CONVERSATION.into());
+    }
     let (resolved_id, provider) = resolve_session_reference_lightweight(session_id)?;
     let mut conversation =
         session::conversation::get_conversation_data_for_provider(&resolved_id, provider)?;

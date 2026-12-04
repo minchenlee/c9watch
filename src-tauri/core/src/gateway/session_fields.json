@@ -115,7 +115,8 @@
         "codex",
         "cursor",
         "pi",
-        "opencode"
+        "opencode",
+        "reported"
       ],
       "type": "string",
       "x-open-enum": true
@@ -332,6 +333,13 @@
           "x-sensitivity": "public"
         },
         "reasoningEffort": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-sensitivity": "metadata"
+        },
+        "reportedSource": {
           "type": [
             "string",
             "null"

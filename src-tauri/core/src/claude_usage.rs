@@ -37,29 +37,60 @@ pub fn sanitize(value: &Value, now: i64) -> Value {
     json!({"schemaVersion":1,"updatedAt":now,"rate_limits":limits})
 }
 pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let parent = path.parent().ok_or("Invalid snapshot path")?;
-    fs::create_dir_all(parent).map_err(|_| "Cannot create usage directory")?;
-    let temp = parent.join(format!(".usage-{}.tmp", uuid::Uuid::new_v4()));
+    write_via_temp(path, bytes, 0o600, ".usage-", "usage snapshot")
+}
+
+/// [`atomic_write`] for another file: `mode` for the new file, `label` in
+/// the error messages (for example "the Codex hooks file").
+pub(crate) fn atomic_write_as(
+    path: &Path,
+    bytes: &[u8],
+    mode: u32,
+    label: &str,
+) -> Result<(), String> {
+    write_via_temp(path, bytes, mode, ".c9watch-", label)
+}
+
+fn write_via_temp(
+    path: &Path,
+    bytes: &[u8],
+    mode: u32,
+    prefix: &str,
+    label: &str,
+) -> Result<(), String> {
+    let parent = path.parent().ok_or(format!("Invalid path for {label}"))?;
+    fs::create_dir_all(parent).map_err(|_| format!("Cannot create the folder of {label}"))?;
+    let temp = parent.join(format!("{prefix}{}.tmp", uuid::Uuid::new_v4()));
     let result = (|| {
         let mut options = fs::OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
+            options.mode(mode);
         }
+        #[cfg(not(unix))]
+        let _ = mode;
         let mut file = options
             .open(&temp)
-            .map_err(|_| "Cannot create usage snapshot")?;
+            .map_err(|_| format!("Cannot create {label}"))?;
+        // The umask may have narrowed `mode`; set it exactly.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(fs::Permissions::from_mode(mode))
+                .map_err(|_| format!("Cannot set the permissions of {label}"))?;
+        }
         file.write_all(bytes)
-            .map_err(|_| "Cannot write usage snapshot")?;
-        file.sync_all().map_err(|_| "Cannot flush usage snapshot")?;
-        fs::rename(&temp, path).map_err(|_| "Cannot replace usage snapshot")
+            .map_err(|_| format!("Cannot write {label}"))?;
+        file.sync_all()
+            .map_err(|_| format!("Cannot flush {label}"))?;
+        fs::rename(&temp, path).map_err(|_| format!("Cannot replace {label}"))
     })();
     if result.is_err() {
         let _ = fs::remove_file(&temp);
     }
-    result.map_err(str::to_owned)
+    result
 }
 pub fn record(input: &[u8], path: &Path, now: i64) -> Result<Value, String> {
     let value: Value = serde_json::from_slice(input).map_err(|_| "Invalid status-line JSON")?;

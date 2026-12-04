@@ -113,10 +113,12 @@ export function staleSessionsNotice(
 
 // The harness labels, read from the registry (JSON) rather than imported
 // from provider.ts, so this module has no TypeScript import and the node
-// tests can load it alone.
-const STALE_PROVIDER_NAMES: Record<SessionProvider, string> = Object.fromEntries(
-	harnessRegistry.providers.map((entry) => [entry.provider, entry.label])
-);
+// tests can load it alone; then the reports-only providers (`reported`:
+// a source with no adapter, known only from `c9watch report`).
+const STALE_PROVIDER_NAMES: Record<SessionProvider, string> = {
+	...Object.fromEntries(harnessRegistry.providers.map((entry) => [entry.provider, entry.label])),
+	reported: 'Reported'
+};
 const staleProviderName = (provider: SessionProvider) => STALE_PROVIDER_NAMES[provider] ?? provider;
 
 // A missing provider means Claude Code.

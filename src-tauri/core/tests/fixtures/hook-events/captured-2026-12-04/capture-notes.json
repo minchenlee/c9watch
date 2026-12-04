@@ -1,0 +1,568 @@
+{
+ "origin": "captured",
+ "capturedOn": "2026-12-04",
+ "harness": "codex",
+ "harnessVersion": "0.174.0",
+ "harnessVersionSource": "`codex --version` on the capture machine (codex-cli 0.174.0)",
+ "platform": "macOS",
+ "launch": "codex -a on-request -s workspace-write -c 'approvals_reviewer=\"user\"' -c 'memories.enabled=false', TUI, driven through tmux. Hooks came from a project-level .codex/hooks.json with one command hook (timeout 5) on all 14 events.",
+ "status": "No manifest.json on purpose: the replay test reads every folder that has one, and expectedStatus has not been written or run for these files. Add manifest.json with expectedStatus to turn these into replay cases.",
+ "sanitization": "Closed allowlist. Kept: field names, hook_event_name, tool_name, model, permission_mode, source, reason, kind, status, agent_type, fork_turns, numbers, booleans, null. Replaced: every id (counter, shape kept, same real id -> same fake id across fields and files), cwd, transcript paths (rollout file name pattern kept, id matches session_id or agent_id as in the capture), prompt, last_assistant_message, tool_input strings, tool_response (empty string kept empty). The capture run fails on any unknown key or enum value.",
+ "timing": "offsetMs in each timeline is the arrival time of the hook payload at the capture script, relative to the first event of the file.",
+ "findings": [
+  "PermissionRequest fired for every approval prompt: Bash (escalated command) and apply_patch (file outside the writable roots).",
+  "The hook session_id is the id in the rollout file name (rollout-<date>T<time>-<id>.jsonl) and in transcript_path.",
+  "Approved: no event arrives between PermissionRequest and PostToolUse of the same tool. The prompt was answered about 10 s after it appeared. PermissionRequest has no tool_use_id; PreToolUse and PostToolUse have one.",
+  "Denied from the prompt (Esc, the option \"No, and tell Codex what to do differently\"): Codex interrupts the turn. The only event is Interrupt; there is no PostToolUse, no PreModelRequest and no Stop. SessionEnd arrived when the TUI was quit, much later.",
+  "Subagent: PermissionRequest of a subagent DOES carry agent_id and agent_type (as do its PreToolUse, PostToolUse, PreModelRequest, PostModelRequest, SubagentStart, SubagentStop). session_id stays the parent session; thread_id on the model-request events is the subagent thread, and turn_id is a turn of the subagent.",
+  "Subagent, first request denied (Esc about 10 s after the prompt, so near offset 20000-28000 in subagent-denied-then-approved.jsonl): no event at all marks the denial. No PostToolUse for the denied Bash call. The parent's collaborationwait_agent returned at 34819 (its own timeout), the parent sent a follow-up task, and the subagent started a new turn (PreModelRequest with agent_id at 40678) and asked again (PermissionRequest at 43405).",
+  "Subagent, second request approved late (about 70 s after it appeared; this approval was an operator slip, not planned): the parent turn ended (Stop at 109107) while the subagent was still waiting for approval. PostToolUse of the subagent Bash call came at 113847 and SubagentStop at 120181, both after the parent Stop. No SessionEnd is in this file because the file was cut when the scenario was saved.",
+  "A project-level hook also fired for a background session that Codex started by itself (cwd ~/.codex/memories, permission_mode bypassPermissions) while memories were enabled. Those events are not included. A reporter that trusts every hook payload would list that session.",
+  "With approvals_reviewer = \"guardian_subagent\" (the capture machine's normal setting) no prompt was shown and no PermissionRequest fired: the escalated command was simply blocked. Not included.",
+  "Interrupt and SessionEnd hook timeouts are clamped to 3 s by Codex (warning shown in /hooks).",
+  "Project-level hooks were active without a review step in /hooks on this machine."
+ ],
+ "notCaptured": [
+  "interrupt as its own scenario (approval-denied.jsonl is an Esc at the approval prompt and contains Interrupt)",
+  "a subagent run without approval",
+  "Grok Build: not installed on the capture machine"
+ ],
+ "cases": [
+  {
+   "file": "codex/approval-approved.jsonl",
+   "events": 11,
+   "timeline": [
+    {
+     "line": 1,
+     "offsetMs": 0,
+     "event": "SessionStart"
+    },
+    {
+     "line": 2,
+     "offsetMs": 47,
+     "event": "UserPromptSubmit"
+    },
+    {
+     "line": 3,
+     "offsetMs": 96,
+     "event": "PreModelRequest"
+    },
+    {
+     "line": 4,
+     "offsetMs": 3123,
+     "event": "PostModelRequest"
+    },
+    {
+     "line": 5,
+     "offsetMs": 3134,
+     "event": "PreToolUse",
+     "tool": "Bash"
+    },
+    {
+     "line": 6,
+     "offsetMs": 3173,
+     "event": "PermissionRequest",
+     "tool": "Bash"
+    },
+    {
+     "line": 7,
+     "offsetMs": 14580,
+     "event": "PostToolUse",
+     "tool": "Bash"
+    },
+    {
+     "line": 8,
+     "offsetMs": 14645,
+     "event": "PreModelRequest"
+    },
+    {
+     "line": 9,
+     "offsetMs": 15803,
+     "event": "PostModelRequest"
+    },
+    {
+     "line": 10,
+     "offsetMs": 15845,
+     "event": "Stop"
+    },
+    {
+     "line": 11,
+     "offsetMs": 17680,
+     "event": "SessionEnd"
+    }
+   ]
+  },
+  {
+   "file": "codex/approval-denied.jsonl",
+   "events": 8,
+   "timeline": [
+    {
+     "line": 1,
+     "offsetMs": 0,
+     "event": "SessionStart"
+    },
+    {
+     "line": 2,
+     "offsetMs": 44,
+     "event": "UserPromptSubmit"
+    },
+    {
+     "line": 3,
+     "offsetMs": 89,
+     "event": "PreModelRequest"
+    },
+    {
+     "line": 4,
+     "offsetMs": 2876,
+     "event": "PostModelRequest"
+    },
+    {
+     "line": 5,
+     "offsetMs": 2926,
+     "event": "PreToolUse",
+     "tool": "Bash"
+    },
+    {
+     "line": 6,
+     "offsetMs": 2964,
+     "event": "PermissionRequest",
+     "tool": "Bash"
+    },
+    {
+     "line": 7,
+     "offsetMs": 13444,
+     "event": "Interrupt"
+    },
+    {
+     "line": 8,
+     "offsetMs": 167119,
+     "event": "SessionEnd"
+    }
+   ]
+  },
+  {
+   "file": "codex/apply-patch-approval.jsonl",
+   "events": 11,
+   "timeline": [
+    {
+     "line": 1,
+     "offsetMs": 0,
+     "event": "SessionStart"
+    },
+    {
+     "line": 2,
+     "offsetMs": 41,
+     "event": "UserPromptSubmit"
+    },
+    {
+     "line": 3,
+     "offsetMs": 183,
+     "event": "PreModelRequest"
+    },
+    {
+     "line": 4,
+     "offsetMs": 2902,
+     "event": "PostModelRequest"
+    },
+    {
+     "line": 5,
+     "offsetMs": 3067,
+     "event": "PreToolUse",
+     "tool": "apply_patch"
+    },
+    {
+     "line": 6,
+     "offsetMs": 3109,
+     "event": "PermissionRequest",
+     "tool": "apply_patch"
+    },
+    {
+     "line": 7,
+     "offsetMs": 15562,
+     "event": "PostToolUse",
+     "tool": "apply_patch"
+    },
+    {
+     "line": 8,
+     "offsetMs": 15631,
+     "event": "PreModelRequest"
+    },
+    {
+     "line": 9,
+     "offsetMs": 17100,
+     "event": "PostModelRequest"
+    },
+    {
+     "line": 10,
+     "offsetMs": 17148,
+     "event": "Stop"
+    },
+    {
+     "line": 11,
+     "offsetMs": 20238,
+     "event": "SessionEnd"
+    }
+   ]
+  },
+  {
+   "file": "codex/tools-without-approval.jsonl",
+   "events": 10,
+   "timeline": [
+    {
+     "line": 1,
+     "offsetMs": 0,
+     "event": "SessionStart"
+    },
+    {
+     "line": 2,
+     "offsetMs": 36,
+     "event": "UserPromptSubmit"
+    },
+    {
+     "line": 3,
+     "offsetMs": 86,
+     "event": "PreModelRequest"
+    },
+    {
+     "line": 4,
+     "offsetMs": 2539,
+     "event": "PostModelRequest"
+    },
+    {
+     "line": 5,
+     "offsetMs": 2663,
+     "event": "PreToolUse",
+     "tool": "Bash"
+    },
+    {
+     "line": 6,
+     "offsetMs": 2802,
+     "event": "PostToolUse",
+     "tool": "Bash"
+    },
+    {
+     "line": 7,
+     "offsetMs": 2854,
+     "event": "PreModelRequest"
+    },
+    {
+     "line": 8,
+     "offsetMs": 4851,
+     "event": "PostModelRequest"
+    },
+    {
+     "line": 9,
+     "offsetMs": 4910,
+     "event": "Stop"
+    },
+    {
+     "line": 10,
+     "offsetMs": 7678,
+     "event": "SessionEnd"
+    }
+   ]
+  },
+  {
+   "file": "codex/subagent-denied-then-approved.jsonl",
+   "events": 52,
+   "timeline": [
+    {
+     "line": 1,
+     "offsetMs": 0,
+     "event": "SessionStart"
+    },
+    {
+     "line": 2,
+     "offsetMs": 37,
+     "event": "UserPromptSubmit"
+    },
+    {
+     "line": 3,
+     "offsetMs": 100,
+     "event": "PreModelRequest"
+    },
+    {
+     "line": 4,
+     "offsetMs": 2886,
+     "event": "PreToolUse",
+     "tool": "collaborationspawn_agent"
+    },
+    {
+     "line": 5,
+     "offsetMs": 2886,
+     "event": "PostModelRequest"
+    },
+    {
+     "line": 6,
+     "offsetMs": 2950,
+     "event": "PostToolUse",
+     "tool": "collaborationspawn_agent"
+    },
+    {
+     "line": 7,
+     "offsetMs": 2998,
+     "event": "PreModelRequest"
+    },
+    {
+     "line": 8,
+     "offsetMs": 4277,
+     "event": "SubagentStart",
+     "agent": "00000000-0000-7000-8000-000000000034"
+    },
+    {
+     "line": 9,
+     "offsetMs": 4322,
+     "event": "PreModelRequest",
+     "agent": "00000000-0000-7000-8000-000000000034"
+    },
+    {
+     "line": 10,
+     "offsetMs": 4735,
+     "event": "PreToolUse",
+     "tool": "collaborationwait_agent"
+    },
+    {
+     "line": 11,
+     "offsetMs": 4774,
+     "event": "PostModelRequest"
+    },
+    {
+     "line": 12,
+     "offsetMs": 8054,
+     "event": "PostModelRequest",
+     "agent": "00000000-0000-7000-8000-000000000034"
+    },
+    {
+     "line": 13,
+     "offsetMs": 8223,
+     "event": "PreToolUse",
+     "tool": "Bash",
+     "agent": "00000000-0000-7000-8000-000000000034"
+    },
+    {
+     "line": 14,
+     "offsetMs": 8264,
+     "event": "PermissionRequest",
+     "tool": "Bash",
+     "agent": "00000000-0000-7000-8000-000000000034"
+    },
+    {
+     "line": 15,
+     "offsetMs": 34819,
+     "event": "PostToolUse",
+     "tool": "collaborationwait_agent"
+    },
+    {
+     "line": 16,
+     "offsetMs": 34867,
+     "event": "PreModelRequest"
+    },
+    {
+     "line": 17,
+     "offsetMs": 36754,
+     "event": "PreToolUse",
+     "tool": "collaborationlist_agents"
+    },
+    {
+     "line": 18,
+     "offsetMs": 36774,
+     "event": "PostModelRequest"
+    },
+    {
+     "line": 19,
+     "offsetMs": 36793,
+     "event": "PostToolUse",
+     "tool": "collaborationlist_agents"
+    },
+    {
+     "line": 20,
+     "offsetMs": 36835,
+     "event": "PreModelRequest"
+    },
+    {
+     "line": 21,
+     "offsetMs": 40593,
+     "event": "PreToolUse",
+     "tool": "collaborationfollowup_task"
+    },
+    {
+     "line": 22,
+     "offsetMs": 40614,
+     "event": "PostModelRequest"
+    },
+    {
+     "line": 23,
+     "offsetMs": 40641,
+     "event": "PostToolUse",
+     "tool": "collaborationfollowup_task"
+    },
+    {
+     "line": 24,
+     "offsetMs": 40678,
+     "event": "PreModelRequest",
+     "agent": "00000000-0000-7000-8000-000000000034"
+    },
+    {
+     "line": 25,
+     "offsetMs": 40684,
+     "event": "PreModelRequest"
+    },
+    {
+     "line": 26,
+     "offsetMs": 41907,
+     "event": "PreToolUse",
+     "tool": "collaborationwait_agent"
+    },
+    {
+     "line": 27,
+     "offsetMs": 41910,
+     "event": "PostModelRequest"
+    },
+    {
+     "line": 28,
+     "offsetMs": 43362,
+     "event": "PreToolUse",
+     "tool": "Bash",
+     "agent": "00000000-0000-7000-8000-000000000034"
+    },
+    {
+     "line": 29,
+     "offsetMs": 43400,
+     "event": "PostModelRequest",
+     "agent": "00000000-0000-7000-8000-000000000034"
+    },
+    {
+     "line": 30,
+     "offsetMs": 43405,
+     "event": "PermissionRequest",
+     "tool": "Bash",
+     "agent": "00000000-0000-7000-8000-000000000034"
+    },
+    {
+     "line": 31,
+     "offsetMs": 71965,
+     "event": "PostToolUse",
+     "tool": "collaborationwait_agent"
+    },
+    {
+     "line": 32,
+     "offsetMs": 72014,
+     "event": "PreModelRequest"
+    },
+    {
+     "line": 33,
+     "offsetMs": 73993,
+     "event": "PreToolUse",
+     "tool": "collaborationlist_agents"
+    },
+    {
+     "line": 34,
+     "offsetMs": 74013,
+     "event": "PostModelRequest"
+    },
+    {
+     "line": 35,
+     "offsetMs": 74042,
+     "event": "PostToolUse",
+     "tool": "collaborationlist_agents"
+    },
+    {
+     "line": 36,
+     "offsetMs": 74086,
+     "event": "PreModelRequest"
+    },
+    {
+     "line": 37,
+     "offsetMs": 75792,
+     "event": "PostModelRequest"
+    },
+    {
+     "line": 38,
+     "offsetMs": 75792,
+     "event": "PreToolUse",
+     "tool": "collaborationwait_agent"
+    },
+    {
+     "line": 39,
+     "offsetMs": 105871,
+     "event": "PostToolUse",
+     "tool": "collaborationwait_agent"
+    },
+    {
+     "line": 40,
+     "offsetMs": 105933,
+     "event": "PreModelRequest"
+    },
+    {
+     "line": 41,
+     "offsetMs": 107232,
+     "event": "PreToolUse",
+     "tool": "collaborationlist_agents"
+    },
+    {
+     "line": 42,
+     "offsetMs": 107274,
+     "event": "PostToolUse",
+     "tool": "collaborationlist_agents"
+    },
+    {
+     "line": 43,
+     "offsetMs": 107280,
+     "event": "PostModelRequest"
+    },
+    {
+     "line": 44,
+     "offsetMs": 107322,
+     "event": "PreModelRequest"
+    },
+    {
+     "line": 45,
+     "offsetMs": 109063,
+     "event": "PostModelRequest"
+    },
+    {
+     "line": 46,
+     "offsetMs": 109107,
+     "event": "Stop"
+    },
+    {
+     "line": 47,
+     "offsetMs": 113838,
+     "event": "PreModelRequest",
+     "agent": "00000000-0000-7000-8000-000000000034"
+    },
+    {
+     "line": 48,
+     "offsetMs": 113847,
+     "event": "PostToolUse",
+     "tool": "Bash",
+     "agent": "00000000-0000-7000-8000-000000000034"
+    },
+    {
+     "line": 49,
+     "offsetMs": 115784,
+     "event": "PostModelRequest",
+     "agent": "00000000-0000-7000-8000-000000000034"
+    },
+    {
+     "line": 50,
+     "offsetMs": 115840,
+     "event": "PreModelRequest",
+     "agent": "00000000-0000-7000-8000-000000000034"
+    },
+    {
+     "line": 51,
+     "offsetMs": 120135,
+     "event": "PostModelRequest",
+     "agent": "00000000-0000-7000-8000-000000000034"
+    },
+    {
+     "line": 52,
+     "offsetMs": 120181,
+     "event": "SubagentStop",
+     "agent": "00000000-0000-7000-8000-000000000034"
+    }
+   ]
+  }
+ ]
+}

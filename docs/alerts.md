@@ -30,9 +30,10 @@ used only by the rules (`AlertInput::from_session`); `list` is unchanged.
 | `error` | `WaitingForInput`, and the last turn ended with an error | the harness's own error marker on the last message |
 
 Which provider each rule supports follows from the provider's capabilities
-(`AlertRule::supports`: `stalled` and `waiting` need record times, `cost`
-cost data, `error` an error marker). The table is generated from them, and a
-test compares it with this page:
+(`AlertRule::supports`: `stalled` needs record times, `waiting` record
+times or the start of a wait, `cost` cost data, `error` an error marker).
+The table is generated from them for the providers c9watch has a reader
+for, and a test compares it with this page:
 
 <!-- harness:alerts:start -->
 | Rule | Claude Code | Codex | Cursor | Pi | OpenCode |
@@ -53,6 +54,9 @@ Per provider (the numbers point to the notes below):
   `error` (5).
 - Pi: `stalled` reads the time of the last message; `error` (6).
 - OpenCode: no `stalled` or `waiting` (1), no `cost` (2), no `error` (7).
+- Reported sessions (8), which have no reader and are not in the table:
+  `waiting` only, from when the wait (or the state) began; no `stalled`
+  (no activity data), no `cost` and no `error` (no cost or error data).
 
 1. OpenCode is a preview read over HTTP. What its time field means has not
    been checked against its records. Waits for the database reader (M8).
@@ -82,6 +86,20 @@ Per provider (the numbers point to the notes below):
 7. The OpenCode 2 database records a failed turn (an `idle` row with
    `outcome: "failed"`, after an assistant row with `finish: "error"`, in
    the corpus sample), but c9watch does not read that database until M8.
+8. Sessions of a source with no adapter, known only from `c9watch report`
+   ([report.md](report.md)). c9watch keeps their status and nothing else:
+   no transcript, cost or error marker. A hook reports changes of state,
+   not activity, so a long `working` with no report says nothing about a
+   stall. `waiting` counts from the start of the oldest open wait
+   (`NeedsAttention`), or from when the state last changed
+   (`WaitingForInput`); a later report that changes nothing does not
+   restart it. Such a session disappears 1 hour after its last report, so
+   a `waiting` threshold over 60 minutes never fires for it. Reports on
+   Codex or Cursor sessions do not change these rules: those sessions are
+   Codex or Cursor rows. A Codex wait the hook reported counts from when the wait began.
+   A Codex subagent's reported wait ends after 1 hour
+   ([report.md](report.md)), so a `waiting` threshold over 60 minutes
+   cannot fire for it.
 
 ## When an alert is sent
 
