@@ -15,7 +15,7 @@ use serde::Serialize;
 
 /// Schema number of the outputs this module versions: `list`, `status`,
 /// `self`, `view`, `history --envelope`, `search`, `stop`, `tasks`, `cost`,
-/// `index`, `doctor`.
+/// `index`, `tree`, `doctor`.
 /// `watch`/`wait` (`watch::EVENT_SCHEMA`) and `activity`
 /// (`session::activity::ACTIVITY_SCHEMA`) have their own numbers. Each
 /// output's number moves on its own; all are 1 in contract v1.
@@ -110,6 +110,10 @@ pub const SCHEMAS: &[(&str, &str)] = &[
     (
         "index",
         include_str!("../../../../docs/schema/index.schema.json"),
+    ),
+    (
+        "tree",
+        include_str!("../../../../docs/schema/tree.schema.json"),
     ),
     (
         "doctor",
@@ -400,6 +404,20 @@ mod tests {
         let mut own = list["sessions"][0].clone();
         own["schema"] = Value::from(OUTPUT_SCHEMA);
         assert_valid("self", &own, "self + M2 fields");
+
+        // `tree`: the session of a node is a `list` session; diagnostics
+        // are `list`'s.
+        let mut tree = golden("tree");
+        let node = &mut tree["roots"][0];
+        assert!(node["session"].is_object(), "tree golden: no session node");
+        node["status"] = Value::from("Connecting");
+        node["session"]["status"] = Value::from("Connecting");
+        node["session"]["statusCertainty"] = Value::from("uncertain");
+        node["session"]["statusCertaintyReason"] = Value::from("the stop reason \"x\"");
+        tree["diagnostics"]["unreadableSources"] = serde_json::json!([
+            {"provider": "codex", "reason": "~/.codex/sessions is not a folder."}
+        ]);
+        assert_valid("tree", &tree, "tree + M2 fields");
 
         let mut status = golden("status")["stdout"][0].clone();
         status["uncertain"] = Value::from(1);

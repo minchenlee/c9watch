@@ -11,6 +11,7 @@ import * as fx from '../classic/fixtures';
 import { activity, activityConversations, activitySubagents, largeActivity } from '../classic/fixtures/activity';
 import { harnessDoctor, harnessDoctorAttention, uncertainReason } from '../classic/fixtures/harness';
 import { goneActivity, goneSessionId, historyWithGoneRow, localIndexStatus, retentionChange, retentionPreview } from '../classic/fixtures/local-index';
+import { treeSessions } from '../classic/fixtures/tree';
 
 export interface VisualOptions {
 	/** Tauri window label: `main` or `popover`. */
@@ -35,6 +36,8 @@ export interface VisualOptions {
 	/** `attention`: two unverified harnesses, and one Claude Code session
 	 * whose status c9watch cannot tell (roadmap M2). */
 	harness?: 'attention';
+	/** Add a teammate and a Codex child thread for the tree view. */
+	tree?: boolean;
 }
 
 declare global {
@@ -48,7 +51,7 @@ declare global {
 }
 
 const options: VisualOptions = window.__C9_VISUAL__ ?? {};
-const live = options.sessions === 'empty' ? [] : fx.sessions.map((session) =>
+const live = options.sessions === 'empty' ? [] : [...fx.sessions, ...(options.tree ? treeSessions : [])].map((session) =>
 	options.monitorMetadata && session.id === 'codex-thread-0007' ? {
 		...session,
 		model: 'gpt-6.1-sol',
