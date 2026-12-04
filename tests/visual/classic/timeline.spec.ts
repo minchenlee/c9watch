@@ -46,6 +46,60 @@ test.describe('horizontal session timeline', () => {
 		await snapOrSkipWithoutBaseline(page, testInfo, 'overlay-timeline');
 	});
 
+	test('the switch is the first row of the side column, not in the header', async ({ page }) => {
+		await openClassic(page, { activity: true, activitySubagents: true });
+		// Short enough for the side column to scroll.
+		await page.setViewportSize({ width: 900, height: 200 });
+		await card(page, 'OAuth2 login with Google and GitHub').click();
+		await settle(page);
+		const column = page.locator('.right-column');
+		const switcher = page.getByRole('tablist', { name: 'Session preview mode' });
+		await expect(column.getByRole('tablist', { name: 'Session preview mode' })).toBeVisible();
+		await expect(page.locator('.overlay-header').getByRole('tablist')).toHaveCount(0);
+		await expect(page.locator('.overlay-header.has-view-switch')).toHaveCount(0);
+
+		// Full width of the column, two equal tabs, above Navigation.
+		const columnBox = (await column.boundingBox())!;
+		const switchBox = (await switcher.boundingBox())!;
+		const navBox = (await page.locator('.nav-map-side').boundingBox())!;
+		expect(switchBox.y).toBeLessThan(navBox.y);
+		expect(switchBox.width).toBeGreaterThan(columnBox.width - 40);
+		const [first, second] = await Promise.all([
+			page.getByRole('tab', { name: /^Conversation/ }).boundingBox(),
+			timelineTab(page).boundingBox()
+		]);
+		expect(Math.abs(first!.width - second!.width)).toBeLessThan(1);
+
+		// It stays in view when the column scrolls.
+		const scrolled = await column.evaluate((element) => {
+			element.scrollTop = element.scrollHeight;
+			return element.scrollTop;
+		});
+		expect(scrolled, 'the column scrolls at this height').toBeGreaterThan(0);
+		expect(Math.round((await switcher.boundingBox())!.y)).toBe(Math.round(switchBox.y));
+
+		// Keyboard: arrows move between the tabs; Tab goes on to the column's panels.
+		await column.evaluate((element) => (element.scrollTop = 0));
+		const conversation = page.getByRole('tab', { name: /^Conversation/ });
+		await conversation.focus();
+		await page.keyboard.press('ArrowRight');
+		await expect(timelineTab(page)).toBeFocused();
+		await expect(timelineTab(page)).toHaveAttribute('aria-selected', 'true');
+		await page.keyboard.press('ArrowLeft');
+		await expect(conversation).toBeFocused();
+		await expect(conversation).toHaveAttribute('aria-selected', 'true');
+		// Tab order: only the selected tab is a stop, and the column's panels come after it.
+		// (Not pressed: Tab skips buttons in WebKit on macOS unless the system setting is on.)
+		await expect(conversation).toHaveAttribute('tabindex', '0');
+		await expect(timelineTab(page)).toHaveAttribute('tabindex', '-1');
+		const panelAfterSwitch = await conversation.evaluate((tab) => {
+			const panel = document.querySelector('.nav-map-side .panel-header');
+			return !!panel && !!(tab.compareDocumentPosition(panel) & Node.DOCUMENT_POSITION_FOLLOWING);
+		});
+		expect(panelAfterSwitch).toBe(true);
+		await expectNoUnhandledCommands(page);
+	});
+
 	test('inspecting a clip', async ({ page }, testInfo) => {
 		await openClassic(page, { activity: true });
 		await card(page, 'OAuth2 login with Google and GitHub').click();
@@ -120,7 +174,7 @@ test.describe('horizontal session timeline', () => {
 		await expect(playButton(page)).toHaveAccessibleName('Play timeline replay');
 		await page.getByRole('searchbox').fill('');
 
-		// Header buttons outside the timeline keep Space too.
+		// The switch's tabs, outside the timeline, keep Space too.
 		const conversationTab = page.getByRole('tab', { name: /^Conversation/ });
 		await conversationTab.focus();
 		await page.keyboard.press('Space');
@@ -248,6 +302,8 @@ test.describe('horizontal session timeline', () => {
 		await card(page, 'OAuth2 login with Google and GitHub').click();
 		await settle(page);
 		await expect(page.getByRole('tablist', { name: 'Session preview mode' })).toHaveCount(0);
+		// Not even in the hidden side column.
+		await expect(page.locator('.view-switch-side')).toHaveCount(0);
 		const reads = await page.evaluate(() => window.__C9_VISUAL_CALLS__?.get_session_activity ?? 0);
 		expect(reads, 'no transcript read for a timeline nobody can see').toBe(0);
 		await expectNoUnhandledCommands(page);

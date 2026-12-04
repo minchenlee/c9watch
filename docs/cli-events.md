@@ -10,7 +10,9 @@ reading a terminal pane in a loop.
 
 ## Event line
 
-Every line is a complete JSON object.
+Every line is a complete JSON object. Field definitions as JSON Schema:
+`c9watch schema watch` and `c9watch schema wait` ([schema/watch.schema.json](schema/watch.schema.json));
+what the contract promises: [cli-contract.md](cli-contract.md).
 
 | Field | Type | In | Meaning |
 |---|---|---|---|
@@ -130,7 +132,8 @@ short `session` object). When it is met at once, that event is `started`.
 | Exit code | Meaning |
 |---|---|
 | `0` | The condition is met. The event is on stdout. |
-| `2` | No live session matches, or more than one does. The error is JSON on stderr. |
+| `2` | Usage error (a bad flag or value), text from the argument parser on stderr. |
+| `4` | No live session matches, or more than one does. The error is JSON on stderr. (Up to v0.12.0 this was `2`.) |
 | `3` | The session stopped while waiting for `needs-input`. The `stopped` event is on stdout. |
 | `124` | `--timeout` ran out (same code as `timeout(1)`). Nothing on stdout. |
 | `1` | Other error, such as the session list cannot be read. JSON on stderr. |
@@ -155,7 +158,7 @@ case $? in
     osascript -e "display notification \"$name: $status\" with title \"c9watch\""
     ;;
   3) echo "session ended before it needed you" ;;
-  2) echo "no single live session matches $session" >&2; exit 2 ;;
+  4) echo "no single live session matches $session" >&2; exit 4 ;;
 esac
 ```
 

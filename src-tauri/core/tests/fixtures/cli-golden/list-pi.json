@@ -1,0 +1,31 @@
+{
+  "diagnostics": {
+    "claudeProcessesFound": 0,
+    "fdaLikelyNeeded": false,
+    "hiddenClaudeSessions": [],
+    "processesWithCwd": 0
+  },
+  "schema": 1,
+  "sessions": [
+    {
+      "agentKind": "root",
+      "canOpen": false,
+      "canRename": false,
+      "canStop": false,
+      "firstPrompt": "redacted text 1",
+      "id": "00000000-0000-7000-8000-000000020001",
+      "kind": "interactive",
+      "latestMessage": "redacted text 5",
+      "messageCount": 4,
+      "modified": "<TIME>",
+      "pid": 0,
+      "projectPath": "/Users/dev/project",
+      "provider": "pi",
+      "sessionKey": "pi:00000000-0000-7000-8000-000000020001",
+      "sessionName": "project",
+      "sourceHealth": "stale",
+      "status": "WaitingForInput",
+      "surface": "cli"
+    }
+  ]
+}

@@ -1,7 +1,9 @@
 <script lang="ts">
-	// Conversation / Timeline switch of the expanded card's header, ported from
-	// the owner's reference branch `feature/session-timeline-polish`
-	// (`ExpandedCardOverlay.svelte`, `.header-view-switcher`).
+	// Conversation / Timeline switch of the expanded card, ported from the
+	// owner's reference branch `feature/session-timeline-polish`
+	// (`ExpandedCardOverlay.svelte`, `.header-view-switcher`). Here it is the
+	// first row of the side column (owner, 2026-12-04), full width, two equal
+	// tabs.
 	import { tick } from 'svelte';
 	import type { PreviewView } from '$lib/session-timeline-view.svelte';
 	import { countLabel } from '$lib/timeline';
@@ -93,7 +95,7 @@
 </script>
 
 <div
-	class="header-view-switcher"
+	class="view-switcher"
 	bind:this={root}
 	role="tablist"
 	aria-label="Session preview mode"
@@ -120,7 +122,7 @@
 		onclick={() => onselect('conversation')}
 	>
 		<span>Conversation</span>
-		<span class="view-count" aria-hidden="true">{messageCount}</span>
+		<span class="view-counts"><span class="view-count" aria-hidden="true">{messageCount}</span></span>
 	</button>
 	<button
 		id="session-tab-timeline"
@@ -136,19 +138,22 @@
 	>
 		<span>Timeline</span>
 		<!-- The tab's accessible name says both counts: `Timeline, 11 events, 2 errors`. -->
-		<span class="view-count" aria-hidden="true" title={countLabel(eventCount, 'event', 'events')}>{eventCount}</span>
-		{#if errorCount > 0}
-			<span class="view-count error" aria-hidden="true" title={countLabel(errorCount, 'error', 'errors')}>{errorCount}</span>
-		{/if}
+		<span class="view-counts">
+			<span class="view-count" aria-hidden="true" title={countLabel(eventCount, 'event', 'events')}>{eventCount}</span>
+			{#if errorCount > 0}
+				<span class="view-count error" aria-hidden="true" title={countLabel(errorCount, 'error', 'errors')}>{errorCount}</span>
+			{/if}
+		</span>
 	</button>
 </div>
 
 <style>
-	.header-view-switcher {
+	.view-switcher {
 		position: relative;
-		display: inline-flex;
+		display: flex;
+		width: 100%;
+		min-width: 0;
 		align-items: stretch;
-		flex-shrink: 0;
 		gap: 0;
 		padding: 2px;
 		border: 1px solid var(--border-muted);
@@ -169,13 +174,18 @@
 		transition: transform 320ms cubic-bezier(0.16, 1, 0.3, 1), width 320ms cubic-bezier(0.16, 1, 0.3, 1);
 	}
 
-	.header-view-switcher button {
+	.view-switcher button {
 		position: relative;
 		z-index: 1;
+		flex: 1 1 0;
+		min-width: 0;
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
+		align-content: center;
 		justify-content: center;
-		gap: var(--space-sm);
+		column-gap: var(--space-sm);
+		row-gap: 0;
 		min-height: 26px;
 		padding: 0 10px;
 		background: transparent;
@@ -188,9 +198,16 @@
 		transition: color var(--transition-fast);
 	}
 
-	.header-view-switcher button:hover,
-	.header-view-switcher button.active {
+	.view-switcher button:hover,
+	.view-switcher button.active {
 		color: var(--text-primary);
+	}
+
+	/* A tab too narrow for its label and counts (the column at its minimum
+	   width, large counts) puts the counts, kept together, on a second line. */
+	.view-counts {
+		display: inline-flex;
+		gap: var(--space-sm);
 	}
 
 	.view-count {

@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/minchenlee/c9watch/main/docs/schema/v1/status.schema.json",
+  "title": "c9watch status",
+  "description": "Output of `c9watch status`: one JSON object. Fields may be added without a new schema number; ignore fields you do not know.",
+  "type": "object",
+  "required": [
+    "schema",
+    "total",
+    "byStatus",
+    "byProject",
+    "needsPermission"
+  ],
+  "properties": {
+    "schema": {
+      "const": 1,
+      "description": "Output format version. 1 in contract v1."
+    },
+    "total": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Number of live sessions after the filters."
+    },
+    "byStatus": {
+      "type": "object",
+      "description": "Count per status value.",
+      "propertyNames": {
+        "$ref": "#/$defs/status"
+      },
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "byProject": {
+      "type": "object",
+      "description": "Count per session name.",
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "needsPermission": {
+      "type": "array",
+      "description": "Sessions whose status is NeedsAttention. The field keeps its pre-v1 name.",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "sessionKey",
+          "provider",
+          "sessionName",
+          "pendingToolName"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Session ID."
+          },
+          "sessionKey": {
+            "type": "string",
+            "description": "`provider:id`."
+          },
+          "provider": {
+            "$ref": "#/$defs/provider"
+          },
+          "sessionName": {
+            "type": "string",
+            "description": "Session name."
+          },
+          "pendingToolName": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Tool that waits for approval, or null (a question)."
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "status": {
+      "type": "string",
+      "enum": [
+        "Working",
+        "NeedsAttention",
+        "WaitingForInput",
+        "Connecting"
+      ],
+      "description": "Frozen in contract v1: these four values only. Working: the agent runs tools or thinks. NeedsAttention: it waits for the user (a permission prompt or a question). WaitingForInput: it finished its turn and waits for the next prompt. Connecting: starting, or no activity yet."
+    },
+    "provider": {
+      "type": "string",
+      "description": "Provider key. Known values: claudeCode, codex, cursor, pi, opencode. New providers can be added without a new schema number."
+    }
+  }
+}
