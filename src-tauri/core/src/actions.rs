@@ -1,4 +1,4 @@
-use crate::session::{DetectedSession, SessionProvider};
+use crate::session::DetectedSession;
 use std::collections::HashMap;
 use std::process::Command;
 use std::sync::{LazyLock, Mutex};
@@ -1344,7 +1344,9 @@ pub(crate) fn stop_session_by_pid_with(
 }
 
 fn is_stoppable(session: &DetectedSession) -> bool {
-    session.provider == SessionProvider::ClaudeCode && session.can_stop && session.pid != 0
+    crate::session::adapters::capabilities(session.provider).stop
+        && session.can_stop
+        && session.pid != 0
 }
 
 fn stop_detected(
@@ -1392,6 +1394,7 @@ pub(crate) fn send_sigterm(pid: u32) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session::SessionProvider;
 
     fn cache_lookup(
         cache: &mut OpenTargetCache<OpenTarget>,
