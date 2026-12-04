@@ -105,6 +105,17 @@ impl ProviderAdapter for CursorAdapter {
             return enrich_claude_transcript(detected, identity, ctx);
         };
         let working = summary.lifecycle == CursorLifecycle::Working;
+        // A `c9watch report` on the session: a reported wait shows at once.
+        let (status, pending_tool_name) = crate::session::report::overlay(
+            transcript_status(working, summary.empty),
+            None,
+            ctx.reports()
+                .for_session(SessionProvider::Cursor, &identity.session_id),
+            (!working)
+                .then(|| crate::session::report::rfc3339_ms(&summary.last_timestamp))
+                .flatten(),
+            None,
+        );
         let uncertain = summary.record_health.uncertain.clone();
         Some(with_certainty(
             uncertain,
@@ -118,7 +129,8 @@ impl ProviderAdapter for CursorAdapter {
                     .unwrap_or_else(|| "(No conversation yet)".to_string()),
                 message_count: summary.messages.len() as u32,
                 modified: modified_or_started(&summary.last_timestamp, detected.started_at_ms),
-                status: transcript_status(working, summary.empty),
+                status,
+                pending_tool_name,
                 source_health: Some(health_from_last_timestamp(
                     &summary.last_timestamp,
                     if working {

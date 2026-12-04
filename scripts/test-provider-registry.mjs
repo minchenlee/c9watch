@@ -14,6 +14,16 @@ const registry = JSON.parse(text('../src-tauri/core/src/harness/registry.json'))
 const ids = registry.providers.map((p) => p.provider);
 const labels = registry.providers.map((p) => p.label);
 
+// The reports-only providers (roadmap M10): sessions known only from
+// `c9watch report`. Not harnesses, so not in registry.json (nor in
+// `doctor`), and not in `PROVIDERS` (no filter entry); the lists of every
+// provider a card can have add them after the registry's. The Rust side
+// pins the same list (`adapters_follow_the_harness_registry`) and its
+// badge (`badge_labels_are_the_frontend_and_widget_labels`).
+const REPORTS_ONLY = [{ id: 'reported', label: 'Reported' }];
+const allIds = [...ids, ...REPORTS_ONLY.map((p) => p.id)];
+const allLabels = [...labels, ...REPORTS_ONLY.map((p) => p.label)];
+
 /** The quoted strings of the first match of `re` in `source`, in order. */
 function quoted(source, re, what) {
   const match = source.match(re);
@@ -39,8 +49,17 @@ test('provider.ts PROVIDERS: ids, badge labels and filter labels', async () => {
   );
 });
 
-test('types.ts SessionProvider is the registry, in order', () => {
-  assert.deepEqual(quoted(text('../src/lib/types.ts'), /export type SessionProvider = ([^;]+);/, 'SessionProvider'), ids);
+test('types.ts SessionProvider is the registry, in order, then the reports-only providers', () => {
+  assert.deepEqual(quoted(text('../src/lib/types.ts'), /export type SessionProvider = ([^;]+);/, 'SessionProvider'), allIds);
+});
+
+test('provider.ts knows the reports-only providers, with their badges', async () => {
+  const provider = await import(moduleUrl('../src/lib/provider.ts'));
+  for (const { id, label } of REPORTS_ONLY) {
+    assert.ok(provider.isKnownProvider(id), id);
+    assert.equal(provider.providerLabel(id), label.toUpperCase());
+    assert.ok(!provider.PROVIDERS.some((p) => p.id === id), id);
+  }
 });
 
 test('session-tree.ts Provider and PROVIDERS are the registry, in order', () => {
@@ -56,7 +75,7 @@ test('session-utils.ts STALE_PROVIDER_NAMES are the registry labels', () => {
   const pairs = [...body[1].matchAll(/(\w+): '([^']*)'/g)].map((m) => [m[1], m[2]]);
   assert.deepEqual(
     pairs,
-    ids.map((id, i) => [id, labels[i]])
+    allIds.map((id, i) => [id, allLabels[i]])
   );
 });
 
@@ -69,6 +88,6 @@ test('the macOS widget colours only badge labels', () => {
   assert.ok(body, 'Theme.providerColor not found');
   const cases = [...body[1].matchAll(/case "([^"]+)"/g)].map((m) => m[1]);
   assert.ok(cases.length > 0);
-  const badges = labels.map((l) => l.toUpperCase());
+  const badges = allLabels.map((l) => l.toUpperCase());
   for (const label of cases) assert.ok(badges.includes(label), label);
 });

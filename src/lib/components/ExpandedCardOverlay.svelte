@@ -407,7 +407,7 @@
 
 			<div class="header-info">
 				<div class="header-title">
-					<ProviderBadge provider={session.provider} surface={session.surface} />
+					<ProviderBadge provider={session.provider} surface={session.surface} reportedSource={session.reportedSource} />
 					<!-- svelte-ignore a11y_no_static_element_interactions -->
 					<h2
 						id="overlay-title"

@@ -115,7 +115,8 @@ const STALE_PROVIDER_NAMES: Record<SessionProvider, string> = {
 	codex: 'Codex',
 	cursor: 'Cursor',
 	pi: 'Pi',
-	opencode: 'OpenCode'
+	opencode: 'OpenCode',
+	reported: 'Reported'
 };
 const staleProviderName = (provider: SessionProvider) => STALE_PROVIDER_NAMES[provider] ?? provider;
 

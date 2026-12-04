@@ -1,0 +1,291 @@
+# `c9watch report`: status from a hook (opt-in)
+
+c9watch works without setup: it reads the files each harness writes. Some
+states are not in those files. A Codex approval of an escalated command is a
+35-second guess, a Codex approval with no marker (for example `apply_patch`
+outside the writable folders) does not show, and a Cursor approval does not
+show at all ([accuracy-matrix.md](accuracy-matrix.md)).
+
+A hook is a command the harness runs on its own events. If you add one that
+runs `c9watch report`, c9watch learns those states from the harness itself.
+
+- **You choose.** c9watch never edits a harness config on its own. You add
+  the lines below yourself, or for Codex run `c9watch report --install codex`
+  yourself; you remove them the same way. Without them nothing changes.
+- **Status only.** `report` prints nothing and, with `--from`, always exits 0,
+  so the harness sees a hook that made no decision. It never approves or
+  denies anything.
+- **Nothing leaves the machine.** It writes one small file per session on
+  this computer.
+- **No conversation content.** From a hook event c9watch reads only the event
+  name, the session id (and the rollout file names, for the ids), the tool
+  name and the agent id. Prompts, commands, tool input and output, messages
+  and every other field are skipped by the parser and never stored.
+
+## Codex
+
+Codex hooks are documented at <https://learn.chatgpt.com/docs/hooks>
+(read 2026-12-04).
+
+### With the install command
+
+```bash
+c9watch report --install codex --dry-run   # print what would be added; write nothing
+c9watch report --install codex             # add it
+c9watch report --uninstall codex --dry-run # print what would be removed
+c9watch report --uninstall codex           # remove it
+```
+
+It runs only when you type it: not from the app, not at startup and not from
+a hook event. It edits `$CODEX_HOME/hooks.json` (default
+`~/.codex/hooks.json`):
+
+- It prints the file path and every group it adds or removes, as JSON.
+- It adds one group per event, the eight events listed below, running
+  `'<full path of this c9watch>' report --from codex`. Other entries, other
+  events and other keys keep their values. The file is written back as
+  indented JSON, so spacing and the order of keys can change; the backup
+  keeps the original bytes.
+- It copies the previous file to `hooks.c9watch-backup.json` next to it
+  before writing (replacing the backup of an earlier change, so there is
+  only ever one), and writes the new file in one step. The file keeps its
+  permission bits.
+- It must run as the binary named `c9watch` (`c9watch.exe`): it recognises
+  its entries by that name, so a renamed copy refuses to install.
+- Running it again writes nothing. If c9watch moved, its old entries are
+  replaced.
+- `--uninstall` removes only the entries it wrote (same command, same
+  shape, in a group without a `matcher`), and groups or events left empty
+  by that. An entry you wrote by hand is left alone, even if it runs
+  `report --from codex`; the output counts such entries. If nothing else is
+  left (`{}`) and there is no c9watch backup next to it, install created the
+  file, and uninstall removes it.
+- It refuses, and leaves the file untouched, when the file is not valid
+  JSON (comments included), is not a JSON object, has a `hooks` value that
+  is not an object or an event value that is not a list, holds a number it
+  could not write back exactly (`1.10`, `1e3`, a 30-digit integer), is over
+  1 MiB, is a symlink or has other hard links, or changed while c9watch read
+  it. It does not create `~/.codex`.
+
+**Codex runs new or changed hooks only after you review them: open Codex and
+run `/hooks` once after installing.**
+
+### By hand
+
+Add this to `~/.codex/hooks.json` (or merge the events into the file you
+have), with the path of your `c9watch`:
+
+```json
+{
+  "hooks": {
+    "SessionStart":      [{ "hooks": [{ "type": "command", "command": "c9watch report --from codex", "timeout": 5 }] }],
+    "UserPromptSubmit":  [{ "hooks": [{ "type": "command", "command": "c9watch report --from codex", "timeout": 5 }] }],
+    "PermissionRequest": [{ "hooks": [{ "type": "command", "command": "c9watch report --from codex", "timeout": 5 }] }],
+    "PostToolUse":       [{ "hooks": [{ "type": "command", "command": "c9watch report --from codex", "timeout": 5 }] }],
+    "PreModelRequest":   [{ "hooks": [{ "type": "command", "command": "c9watch report --from codex", "timeout": 5 }] }],
+    "Stop":              [{ "hooks": [{ "type": "command", "command": "c9watch report --from codex", "timeout": 5 }] }],
+    "Interrupt":         [{ "hooks": [{ "type": "command", "command": "c9watch report --from codex" }] }],
+    "SessionEnd":        [{ "hooks": [{ "type": "command", "command": "c9watch report --from codex" }] }]
+  }
+}
+```
+
+Codex asks you to review new hooks once (`/hooks`). The hooks are not
+`async` on purpose: Codex then runs them in order, so a late event cannot
+reopen a wait. `report` takes a few milliseconds and waits at most 250 ms
+for its file lock.
+
+If `c9watch` is not on your `PATH`, use the full path, for example
+`/Applications/c9watch.app/Contents/MacOS/c9watch report --from codex`.
+
+To remove it, delete these entries from `~/.codex/hooks.json`.
+(`--uninstall codex` removes only entries that `--install codex` wrote.)
+
+What each event does:
+
+| Event | Effect |
+|---|---|
+| `PermissionRequest` | the session waits for you (`NeedsAttention`, with the tool name) |
+| `PostToolUse` | ends a wait of the same agent (none = the main thread) for the same tool name |
+| `PreModelRequest` | ends the waits of the same agent (none = the main thread): the model got its tool results, approved or denied |
+| `Stop` | ends the main thread's waits; a subagent's wait stays |
+| `Interrupt` | ends every wait, the subagents' too (Codex sends only this when you deny from the main thread's prompt) |
+| `SubagentStop` | ends that subagent's waits |
+| `UserPromptSubmit` | ends every wait, the subagents' too |
+| `SessionStart`, `SessionEnd` | start and end; each ends every wait, the subagents' too; whether the session is listed is still decided from its files and process |
+
+These rules come from real events captured from Codex CLI 0.174.0
+(`src-tauri/core/tests/fixtures/hook-events/captured-2026-12-04/`), which
+the tests replay. Some were not captured and are marked so below.
+
+**Subagents.** A subagent's events carry its `agent_id` and name the
+subagent's own rollout, so `report` writes them to the subagent's thread
+only, and the wait shows on the subagent's own row only. The parent's row
+is not changed by it. The subagent's row is presented, notifies and is
+counted exactly as when c9watch guesses an approval prompt without the
+hook (after 35 s); the hook only makes that status exact and immediate.
+Its `waiting` alert counts from when its wait began.
+
+A subagent event with no `transcript_path` cannot be put on the
+subagent's thread: `report` keys it to its `session_id`, the parent's
+thread. Its wait then shows on the parent's row as the parent's own. It
+ends at the subagent's next event keyed the same way, at the parent's
+next prompt, interrupt, start or end, at that agent's turn end, or after
+1 hour; a `SubagentStop` alone does not end it.
+
+A subagent's wait ends when:
+
+- that subagent's tool returns (`PostToolUse`, same tool) or it makes its
+  next model request (`PreModelRequest`; captured);
+- it stops (`SubagentStop`; not captured while a wait was open);
+- its thread is no longer listed, or its own turn ends in its rollout
+  after the wait began (not captured);
+- the parent gets a prompt, is interrupted, starts again or ends (not
+  captured: what Codex does to a waiting subagent then is unknown, so
+  c9watch ends the wait rather than risk showing a prompt that is gone);
+- 1 hour has passed since the wait began (a subagent that was denied and
+  never continues sends nothing more). If the prompt is in fact still
+  open, the row then shows what c9watch shows with no hook (never a
+  hook-based `Working`), and a `waiting` alert over 60 minutes cannot fire
+  for it.
+
+A wait that begins at the same moment as the parent's prompt, or up to a
+quarter of a second before it (the two events come from different hook
+processes), is not ended by that prompt.
+
+The parent's `Stop` does not end it: Codex can end the parent's turn while
+a subagent still waits (captured).
+
+Known limit: when you deny a subagent's request, Codex sends no event. The
+wait ends at that subagent's next model request; in the capture that came
+about 13-23 s after the denial, so the subagent's row showed
+`NeedsAttention` that much longer.
+
+**Background sessions.** Codex can start sessions by itself (for example to
+update its memories), and a project or user hook fires for them too.
+c9watch does not filter them: no field in the captured events marks them
+reliably. They cause no false "waiting": a Codex report only changes the
+status of a session c9watch already lists from its files, never adds one,
+and such sessions run without approval prompts. `report` still writes a
+small state file for them (no content), deleted after 7 days.
+
+Known limit: Codex has no event for "the user approved". After you approve a
+long command, the wait ends when the command first returns (its
+`PostToolUse`), at most Codex's 30-second yield later.
+
+## Cursor
+
+Cursor is being replaced by Grok Build (owner decision, 2026-12-04), so
+Cursor is no longer a target and has no install command. `report --from
+cursor` stays because it is harmless: its tool and stop events never open a
+wait. Grok Build support comes once real Grok Build hook events have been
+captured.
+
+Cursor's hook page (<https://cursor.com/docs/hooks>, which on 2026-12-04
+redirects to <https://docs.grok.com/build/agents-window/hooks>) documents
+**no event for "waiting for your approval"**. So the Cursor hook cannot
+show a Cursor approval today; the accuracy matrix keeps that cell as a gap.
+It does report turns and session ends. To try it, add to
+`~/.cursor/hooks.json`:
+
+```json
+{
+  "version": 1,
+  "hooks": {
+    "sessionStart":        [{ "command": "c9watch report --from cursor" }],
+    "postToolUse":         [{ "command": "c9watch report --from cursor" }],
+    "postToolUseFailure":  [{ "command": "c9watch report --from cursor" }],
+    "afterShellExecution": [{ "command": "c9watch report --from cursor" }],
+    "afterMCPExecution":   [{ "command": "c9watch report --from cursor" }],
+    "afterFileEdit":       [{ "command": "c9watch report --from cursor" }],
+    "afterAgentResponse":  [{ "command": "c9watch report --from cursor" }],
+    "stop":                [{ "command": "c9watch report --from cursor" }],
+    "sessionEnd":          [{ "command": "c9watch report --from cursor" }]
+  }
+}
+```
+
+Do not add it to `preToolUse`, `beforeShellExecution`, `beforeMCPExecution`
+or `beforeReadFile`. Those are permission hooks: Cursor reads their output
+as a decision and, per its docs, blocks on output that is not valid JSON.
+`report` ignores those events anyway.
+
+A Cursor forum thread (January 2026) reports that the Cursor CLI runs only
+some of these hooks; this was not checked here.
+
+## Other harnesses
+
+A harness c9watch has no adapter for can report with flags:
+
+```bash
+c9watch report --source my-agent --session "$SESSION_ID" --state working
+c9watch report --source my-agent --session "$SESSION_ID" --state waiting --tool shell
+c9watch report --source my-agent --session "$SESSION_ID" --state idle
+c9watch report --source my-agent --session "$SESSION_ID" --state ended
+```
+
+- `--source`: 1–32 of `a-z`, `0-9`, `-`. `codex` and `cursor` apply to those
+  adapters' sessions; `claude`, `claude-code`, `claudecode`, `pi`, `opencode`
+  and `reported` are refused (Claude Code reports through `c9watch hooks`).
+- `--session`: 1–128 of `A-Z`, `a-z`, `0-9`, `_`, `.`, `-`.
+- `--tool` (only with `waiting`): a tool name, at most 64 of `A-Z`, `a-z`,
+  `0-9`, `_`, `.`, `:`, `-`.
+- `--project`: an absolute path; default the current folder.
+
+A bad argument (or `--tool` without `waiting`) is a usage error: exit 2,
+the argument parser's text on stderr, nothing written. A state that cannot
+be written exits 1 with a JSON error on stderr.
+
+`c9watch list` (also `status`, `watch`, `wait`, `tree`) then shows the session with
+`provider: "reported"`, `id: "<source>/<session>"`, `reportedSource`, the
+status, `pendingToolName` and `waitingFor`. It is not shown with
+`--provider`. It disappears when it reports `ended`, or 1 hour after its last
+report.
+
+The desktop app lists it in the Monitor as an ordinary card with the usual
+status words. The badge shows the source name as given (where a provider
+name normally is); the card title is `<source>/<session>`. It has no Open,
+Stop or Rename. Opening the card shows only what c9watch keeps (project,
+status, waiting tool, last report, id); there is no conversation. Its
+notifications follow the same rules as every card's. It appears under "All
+providers" only: the provider filter has no entry for it. A remote web
+client sees it like the desktop: `reportedSource` is classed `metadata` in
+`gateway/session_fields.json`, like `pendingToolName` and `projectPath`.
+
+## Where it is stored
+
+One JSON file per session, `<source>.<session in lower case>.<8 hex of a
+hash of the exact session id>.json` (two ids that differ only in case get
+two files, also on a file system that ignores case), in
+`com.minchenlee.c9watch/reports/` under the data folder (macOS:
+`~/Library/Application Support`, Linux: `$XDG_DATA_HOME` or
+`~/.local/share`). The folder is created 0700 and files 0600; links are
+refused; each write holds a file lock. A file holds the source, session id,
+state, the times it changed, the open waits (tool name, agent id, time) and,
+for another harness, the project path. Files untouched for 7 days are
+deleted at the next report or read. A report dated more than 5 minutes
+after now (a clock that moved) is not used, and its file is deleted at the
+next read; one up to 5 minutes ahead counts as just now. Delete the folder
+at any time to forget every report.
+
+Limits: a state file is at most 16 KiB with at most 32 open waits. Each
+read scans the whole folder and uses at most 512 records: sessions with an
+open wait first, then the most recently reported. A hook payload is parsed
+up to 64 MiB (Codex `PostToolUse` carries the tool output); a larger one is
+read to the end, discarded and ignored.
+
+## How reports combine with the files c9watch reads
+
+- A report changes a Codex or Cursor session only while c9watch lists it
+  from its files and process, and only for 24 hours after the last report.
+  So a killed session still disappears, even with a wait left open.
+- An open wait shows `NeedsAttention` at once. It ends early if the
+  session's file says the turn ended more than 2 s after the wait began.
+- With the Codex hook, the 35-second guess for an escalated command gives
+  way once the hook saw the session move on after that command (a tool
+  result, a new model request, a prompt or a turn end). Without any hook
+  event after the command, the guess still applies.
+- Codex's own `request_user_input` and `request_permissions` keep showing
+  as before.
+- The desktop app applies Codex and Cursor reports too (a Codex approval
+  shows and notifies at once), and lists sessions of other sources (above).

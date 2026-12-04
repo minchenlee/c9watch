@@ -53,6 +53,10 @@ pub(super) fn resolve_session_reference_lightweight_under(
         if provider_filter.is_some_and(|p| p != adapter.provider()) {
             continue;
         }
+        // A reports-only provider (`reported`) has no ids to list.
+        if adapter.capabilities().reports_only() {
+            continue;
+        }
         scope.push(adapter.provider().label());
         match adapter.reference_ids_checked(home_dir, prefix) {
             Ok(ids) => matches.extend(
@@ -249,9 +253,12 @@ mod tests {
     fn all_providers() -> String {
         let labels: Vec<&str> = crate::session::adapters::registry()
             .adapters()
+            .filter(|a| !a.capabilities().reports_only())
             .map(|a| a.provider().label())
             .collect();
-        scope_text(&labels)
+        let text = scope_text(&labels);
+        assert_eq!(text, "Claude Code, Codex, Cursor, Pi and OpenCode");
+        text
     }
 
     #[test]

@@ -30,6 +30,9 @@ are described in [cli.md](cli.md); the `watch`/`wait` event line in
 | usage errors (unknown command or flag, missing argument) | stderr: text from the argument parser, exit 2 | — | only the non-zero exit code | — |
 | `--help`, `--version` | text | — | no | — |
 | `hooks`, `usage-bridge` | text for Claude Code's hook and status-line protocols, and one line of text for `--install`/`--uninstall` | — | no: they serve Claude Code, not scripts | — |
+| `report --from <harness>` | nothing; always exit 0, whatever the input (a hook must never decide anything) | — | the empty stdout and exit 0 | — |
+| `report --source … --session … --state …` | nothing; exit 0, `1` with the JSON error when the state cannot be written, `2` for an invalid value | — | the empty stdout and the exit codes | — |
+| `report --install codex`, `--uninstall codex` (`--dry-run`) | text: what is or would be added or removed | — | no: text for a person | — |
 
 `--pretty` changes only the whitespace of JSON output.
 
@@ -130,6 +133,12 @@ case-insensitive.
 - `--pretty` has no effect on `watch` and `wait`: they always print one
   compact JSON object per line.
 - `index clear` without `--yes` changes nothing and prints an error (exit 1).
+- `report` adds sessions of sources without an adapter to `list`,
+  `status`, `self`'s session shape, `watch`, `wait` and `tree` (as roots):
+  `provider: "reported"`, `id: "<source>/<session>"`, `pid: 0`,
+  `reportedSource`. Additive in v1 (a new value of the open provider set, a
+  new field); not shown with `--provider`. `view` and `activity` on one
+  exit 1 ("a reported session has no conversation").
 - `list` goldens cover all 5 providers. OpenCode's (`list-opencode.json`,
   added in M8) comes from its corpus database rows, read by the database
   reader.
@@ -188,6 +197,8 @@ none of them and the error names their PIDs (`... matches N processes (PIDs
   `list-pi.json` and `list-opencode.json` (from `session::corpus_replay`):
   5 of 5 providers. OpenCode's was added in M8 (see
   [roadmap-2026-12-decisions.md](roadmap-2026-12-decisions.md#m8)).
+- Reported rows are checked against the `list`, `self` and `tree` files
+  (published and closed) by `cli::report::tests::reported_rows_match_the_schema_files`.
 - The unit test `cli::dispatch_tests::unknown_subcommand_exits_nonzero`
   checks the app/CLI decision of the binary's entry function without
   starting anything.

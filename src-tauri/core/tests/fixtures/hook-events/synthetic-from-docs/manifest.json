@@ -1,0 +1,27 @@
+{
+  "origin": "synthetic-from-docs",
+  "warning": "NOT captured from a running harness. Each payload was written by hand from the harness documentation. Replace with real captures: docs/hook-capture-guide.md.",
+  "transcriptFixture": "The replay builds an adapter fixture for the session id of the events: a Codex rollout or Cursor transcript that stays mid-turn and is held open by the harness process. So install-free detection says Working throughout; a hook turn end (Stop, stop) only closes waits.",
+  "cases": [
+    {
+      "name": "cursor-tools-and-stop",
+      "harness": "cursor",
+      "file": "cursor/tools-and-stop.jsonl",
+      "harnessVersion": null,
+      "docs": "https://docs.grok.com/build/agents-window/hooks (redirected from https://cursor.com/docs/hooks)",
+      "docsRead": "2026-12-04",
+      "expectedStatus": [
+        "Working",
+        "Working",
+        "Working",
+        "Working",
+        "Working",
+        "Working",
+        "Working",
+        "Working",
+        "Working"
+      ]
+    }
+  ],
+  "note": "The Codex cases were removed on 2026-12-04: the captured set (../captured-2026-12-04) covers the same four scenarios with real Codex 0.174.0 payloads. Only the Cursor case is left; Cursor is not a target any more and was never captured."
+}
