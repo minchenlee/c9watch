@@ -90,12 +90,12 @@
     {
       "provider": "opencode",
       "label": "OpenCode",
-      "support": "preview",
-      "monitorHint": false,
-      "state": "unreadable",
-      "installedVersion": null,
-      "installedVersionSource": null,
-      "verifiedVersion": "",
+      "support": "supported",
+      "monitorHint": true,
+      "state": "verified",
+      "installedVersion": "2.0.15",
+      "installedVersionSource": "record",
+      "verifiedVersion": "2.0.15",
       "verifiedLine": "minor",
       "dataRoot": "~/.local/share/opencode/opencode.db",
       "dataRootState": "readable",
@@ -104,12 +104,7 @@
       "unknownRecordTypes": {},
       "unreadableRecords": 0,
       "uncertainSessions": 0,
-      "reasons": [
-        {
-          "code": "openCode2WithoutServer",
-          "message": "~/.local/share/opencode/opencode.db holds OpenCode 2 data, which c9watch cannot read yet."
-        }
-      ]
+      "reasons": []
     }
   ]
 }

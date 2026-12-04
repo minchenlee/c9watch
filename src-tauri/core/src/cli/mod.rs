@@ -138,7 +138,7 @@ where
 #[derive(Parser)]
 #[command(
     name = "c9watch",
-    about = "Monitor coding-agent sessions: Claude Code, Codex, Cursor Agent, Pi and OpenCode (preview)",
+    about = "Monitor coding-agent sessions: Claude Code, Codex, Cursor Agent, Pi and OpenCode",
     version
 )]
 pub struct Cli {

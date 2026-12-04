@@ -80,15 +80,16 @@ it off.
   test `a_reported_provider_without_detection_gets_cards`. Not covered:
   where the reports come from (an HTTP route or a file) and how long a
   row lives. That is the adapter's own code.
-- **OpenCode from its database (M8)**: `data_sources: &[Database]`,
-  reading in `detect_checked` and `detect_polled`. Its OpenCode 2 checks
-  (no server, the database's shape) are already adapter methods
-  (`readable_root_problem`, `doctor_checks`). Missing: `history`,
-  `cost_records` and `index_sessions` read files today; a database
-  reader implements them itself, and `provider_root_listable` (the index
-  sweep) treats a data root that is a file as unlistable, so OpenCode's
-  sources would never be marked gone. M8 needs either an adapter method
-  for "is this source gone" or a rule for file roots.
+- **OpenCode from its database (M8, done)**: `data_sources:
+  &[Database, Server]`, reading in `detect_checked` and `detect_polled`
+  through a shared source in `owners.rs` (`session/opencode_db.rs`). The
+  database's checks (locked, unknown layout) are adapter methods
+  (`readable_root_problem`, `doctor_checks`). Whether an indexed session's
+  source still exists is the adapter method `source_state`: the default
+  checks the file; OpenCode checks the session's row in the database, and
+  answers "unknown" while the database cannot be read (test
+  `a_database_source_is_gone_when_its_row_is_gone`). OpenCode has no
+  `history`, `cost_records` or `index_sessions` yet.
 - **GitHub Copilot CLI (M9)**: a file-based provider, `data_sources:
   &[Files]`, `recordFiles` in the registry. Every method it needs exists.
 - **Grok Build**: records in more than one folder. `dataRoot` and
@@ -173,7 +174,7 @@ are for `<p>`, the provider's key (for example `copilot`).
   Code id on rename. An adapter that keeps its source in a static in its
   own file, or reads without state, does not.
 - `src-tauri/core/src/harness/mod.rs`: only if the new entry leaves
-  `monitorHint` on. `cursor_and_opencode_are_left_out_of_the_hint_and_not_verified`
+  `monitorHint` on. `cursor_is_left_out_of_the_hint_and_not_verified`
   lists the hinted providers (an owner decision).
 - `src-tauri/core/src/harness/doctor.rs`: only for a check that needs
   something from the environment that `DoctorEnv` does not hold yet (as

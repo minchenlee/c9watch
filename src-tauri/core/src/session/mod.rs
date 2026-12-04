@@ -22,6 +22,7 @@ mod health_replay;
 pub mod hidden_sessions;
 mod open_files;
 pub mod opencode;
+pub(crate) mod opencode_db;
 pub mod parser;
 pub mod permissions;
 pub mod pi;

@@ -261,6 +261,13 @@ impl DetectorState {
         self
     }
 
+    /// Test-only: the provider sources the poll reads.
+    #[cfg(test)]
+    pub(crate) fn with_provider_sources(mut self, owners: ProviderSourceOwners) -> Self {
+        self.provider_sources = owners;
+        self
+    }
+
     /// Test-only: poll the providers of `registry` instead of the live ones.
     pub fn with_registry(mut self, registry: &'static adapters::Registry) -> Self {
         self.registry = registry;

@@ -39,14 +39,17 @@ Codex and Cursor killed / pid reuse: an Agent CLI session ends when no agent pro
 | Codex | ✅ Working | ⚠️ NeedsAttention (heuristic) | ✅ WaitingForInput | ✅ hidden | ✅ hidden | ✅ Working |
 | Cursor | ✅ Working | ❌ gap (want NeedsAttention) | ✅ WaitingForInput | ✅ hidden | ✅ hidden | ✅ Working |
 | Pi | ✅ Working | ➖ n/a | ✅ WaitingForInput | ✅ hidden | ✅ hidden | ➖ n/a |
+| OpenCode | ✅ Working | ❌ gap (want NeedsAttention) | ✅ WaitingForInput | ✅ hidden | ⚠️ hidden (heuristic) | ✅ Working |
 
 Gaps (each is an `#[ignore = "route1-B: …"]` test):
 
 - Cursor × waiting: no approval signal is known in the Cursor transcript (records are role messages and `turn_ended`); not yet checked whether a pending `tool_use` is written before the prompt
+- OpenCode × waiting: OpenCode 2.0.15 keeps a pending permission request in memory only (`permission.asked` is an ephemeral event, packages/schema/src/permission.ts); the database shows the turn as in flight, so it reads as Working
 
 Heuristic cells (the test passes; known errors):
 
 - Codex × waiting: an escalated tool call with no later record for 35 s (`CODEX_ESCALATION_APPROVAL_DELAY_MS`) counts as waiting for approval. Known errors: (a) after the user approves, approval delay + the command's 30 s yield can pass 35 s and show NeedsAttention for a short time; (b) approvals without a marker (`apply_patch` outside the writable roots, untrusted-mode prompts) stay Working. `request_user_input` is exact. See docs/research/codex-approval-signal-2026-10.md
+- OpenCode × pid reuse: OpenCode writes no pid. A turn in flight (the `time_suspended` claim) counts only while an `opencode` process runs that started before the session's last write (10 s grace). Known errors: (a) a TUI that outlives its crashed server keeps the dead turn Working; (b) a turn that a new OpenCode resumes at start is hidden until its first write
 
 Not applicable (no test):
 

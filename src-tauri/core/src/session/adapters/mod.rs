@@ -354,6 +354,20 @@ pub trait ProviderAdapter: Sync {
         None
     }
 
+    /// Whether the source a session was indexed from (`path`, with the
+    /// session's id) still exists, for the local index's gone sweep and its
+    /// read path (M14). The default is the file at `path`: present,
+    /// missing (NotFound) or unknown. A provider whose sources are rows of
+    /// one database file answers for the row (OpenCode, M8).
+    fn source_state(
+        &self,
+        path: &Path,
+        session_id: &str,
+    ) -> crate::session::local_index::SourceState {
+        let _ = session_id;
+        crate::session::local_index::source_state(path)
+    }
+
     /// This harness's own `doctor` checks, after the generic ones: reasons,
     /// whether they make it unreadable, an installed version found another
     /// way. The default adds nothing.
@@ -723,7 +737,7 @@ mod tests {
             ),
             (
                 SessionProvider::Opencode,
-                &[Server],
+                &[Database, Server],
                 &["detection", "conversation", "subagents"],
             ),
         ];

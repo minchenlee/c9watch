@@ -1216,3 +1216,58 @@ fn summaries_of_an_older_stored_version_are_read_again() {
         .unwrap();
     assert_eq!(versions, 2);
 }
+
+/// M7's open item, resolved in M8: a session whose source is a row of one
+/// database file (OpenCode) is gone when its row is gone, not when the file
+/// is, and nothing is decided while the database cannot be read (a writer
+/// holds it locked). The adapter answers (`ProviderAdapter::source_state`),
+/// for the sweep and for the read path alike.
+#[test]
+fn a_database_source_is_gone_when_its_row_is_gone() {
+    use crate::session::local_index::SourceRef;
+    let fx = Fixture::new();
+    let db = fx.home.join(".local/share/opencode/opencode.db");
+    fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let sql = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/opencode/opencode.sql"),
+    )
+    .unwrap();
+    let writer = rusqlite::Connection::open(&db).unwrap();
+    writer.execute_batch(&sql).unwrap();
+    let opencode = SessionIdentity::new(SessionProvider::Opencode, "ses_00040002");
+    let mut index = fx.open();
+    let mut meta = SessionMetaInput::new(opencode.clone());
+    meta.source = Some(SourceRef {
+        path: db.display().to_string(),
+        size: None,
+        mtime_ns: None,
+    });
+    index.upsert_session(&meta, NOW).unwrap();
+
+    // The row is there: present.
+    assert_eq!(fx.import(&mut index, NOW).marked_gone, 0);
+    assert!(!session(&index, &opencode).source_gone());
+    assert!(!read::source_is_missing(&session(&index, &opencode)));
+
+    // The row is deleted but not committed, and the writer keeps the
+    // database locked: nothing is decided.
+    writer
+        .execute_batch(
+            "PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; \
+             DELETE FROM session_message WHERE session_id = 'ses_00040002'; \
+             DELETE FROM session_v2 WHERE id = 'ses_00040002';",
+        )
+        .unwrap();
+    assert_eq!(fx.import(&mut index, NOW + DAY).marked_gone, 0);
+    assert!(!session(&index, &opencode).source_gone());
+    assert!(!read::source_is_missing(&session(&index, &opencode)));
+
+    // Committed and unlocked: the database file is still there, the
+    // session's row is not, so the session is gone.
+    writer.execute_batch("COMMIT;").unwrap();
+    drop(writer);
+    let report = fx.import(&mut index, NOW + 2 * DAY);
+    assert_eq!(report.marked_gone, 1, "{report:?}");
+    assert!(session(&index, &opencode).source_gone());
+    assert!(read::source_is_missing(&session(&index, &opencode)));
+}

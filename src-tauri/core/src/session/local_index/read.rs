@@ -54,8 +54,15 @@ pub(crate) fn source_is_missing(session: &IndexedSession) -> bool {
     let Some(source) = session.source.as_ref() else {
         return false;
     };
-    !source.path.is_empty()
-        && super::source_state(Path::new(&source.path)) == super::SourceState::Missing
+    if source.path.is_empty() {
+        return false;
+    }
+    let path = Path::new(&source.path);
+    let state = match crate::session::adapters::registry().find(session.identity.provider) {
+        Some(adapter) => adapter.source_state(path, &session.identity.session_id),
+        None => super::source_state(path),
+    };
+    state == super::SourceState::Missing
 }
 
 /// The gone sessions of `index` that may be added to a live result whose

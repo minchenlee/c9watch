@@ -415,8 +415,10 @@ fn fake_harness(bin: &Path, name: &str, version_line: &str) {
 /// an OpenCode 2 database built from `opencode.sql` with no server
 /// configured. PATH holds stand-ins for `claude` (2.1.329, the verified
 /// version), `codex` (0.172.0, one minor version past the verified 0.171.0)
-/// and `pi` (1.3.0); Cursor and OpenCode have no binary. Compared byte for
-/// byte with `doctor.json`; the home is unchanged afterwards.
+/// and `pi` (1.3.0); Cursor and OpenCode have no binary (OpenCode's version
+/// is read from its database since M8, so it is verified). Compared byte
+/// for byte with `doctor.json`; the home is unchanged afterwards (the
+/// database is opened read-only).
 #[test]
 fn doctor_matches_the_golden_output() {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -491,7 +493,7 @@ fn doctor_matches_the_golden_output() {
     assert_eq!(state("codex"), "unverified");
     assert_eq!(state("cursor"), "unverified");
     assert_eq!(state("pi"), "verified");
-    assert_eq!(state("opencode"), "unreadable");
+    assert_eq!(state("opencode"), "verified");
 }
 
 // ── Contract v1 (roadmap M4) ────────────────────────────────────────

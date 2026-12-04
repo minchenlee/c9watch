@@ -5,7 +5,8 @@
 //! session the scenario is about: listed with a [`SessionStatus`], or not
 //! listed. Process tables (`claude agents --json` output, pid liveness, start
 //! times, Pi's process probe) are injected; nothing reads the real
-//! `~/.claude`, `~/.codex`, `~/.cursor` or `~/.pi` session data. Timestamps
+//! `~/.claude`, `~/.codex`, `~/.cursor` or `~/.pi` session data, nor the
+//! real OpenCode database. Timestamps
 //! are written relative to the real clock, since the status heuristics read
 //! `Utc::now()` themselves.
 //!
@@ -45,14 +46,16 @@ enum Source {
     Codex,
     Cursor,
     Pi,
+    Opencode,
 }
 
-const SOURCES: [Source; 5] = [
+const SOURCES: [Source; 6] = [
     Source::ClaudeCli,
     Source::ClaudeLegacy,
     Source::Codex,
     Source::Cursor,
     Source::Pi,
+    Source::Opencode,
 ];
 
 impl Source {
@@ -63,6 +66,7 @@ impl Source {
             Source::Codex => "Codex",
             Source::Cursor => "Cursor",
             Source::Pi => "Pi",
+            Source::Opencode => "OpenCode",
         }
     }
 }
@@ -186,6 +190,12 @@ NeedsAttention for a short time; (b) approvals without a marker (`apply_patch` o
 writable roots, untrusted-mode prompts) stay Working. `request_user_input` is exact. See \
 docs/research/codex-approval-signal-2026-10.md";
 
+const OPENCODE_PID_REUSE_HEURISTIC: &str = "OpenCode writes no pid. A turn in flight (the \
+`time_suspended` claim) counts only while an `opencode` process runs that started before the \
+session's last write (10 s grace). Known errors: (a) a TUI that outlives its crashed server keeps \
+the dead turn Working; (b) a turn that a new OpenCode resumes at start is hidden until its first \
+write";
+
 const MATRIX: &[Cell] = &[
     cell(So::ClaudeCli, Sc::Working, Listed(Working)),
     cell(So::ClaudeCli, Sc::Waiting, Listed(NeedsAttention)),
@@ -240,6 +250,24 @@ user, assistant and toolResult messages (pi.rs:8-10). Only an extension can ask 
         "Pi 0.87.1 has no built-in subagents (none in its docs); every Pi session is a root \
 (pi.rs:317)",
     ),
+    cell(So::Opencode, Sc::Working, Listed(Working)),
+    gap(
+        So::Opencode,
+        Sc::Waiting,
+        Listed(NeedsAttention),
+        "OpenCode 2.0.15 keeps a pending permission request in memory only (`permission.asked` is \
+an ephemeral event, packages/schema/src/permission.ts); the database shows the turn as in flight, \
+so it reads as Working",
+    ),
+    cell(So::Opencode, Sc::Idle, Listed(WaitingForInput)),
+    cell(So::Opencode, Sc::Killed, Hidden),
+    heuristic(
+        So::Opencode,
+        Sc::PidReuse,
+        Hidden,
+        OPENCODE_PID_REUSE_HEURISTIC,
+    ),
+    cell(So::Opencode, Sc::Subagent, Listed(Working)),
 ];
 
 fn lookup(source: Source, scenario: Scenario) -> &'static Cell {
@@ -276,6 +304,7 @@ fn observe(source: Source, scenario: Scenario) -> Expect {
         So::Codex => codex(tmp.path(), scenario),
         So::Cursor => cursor(tmp.path(), scenario),
         So::Pi => pi(tmp.path(), scenario),
+        So::Opencode => opencode(tmp.path(), scenario),
     };
     let (sessions, _) =
         enrich_detected_sessions(fixture.detected, DetectionDiagnostics::default()).unwrap();
@@ -746,6 +775,72 @@ fn pi(tmp: &Path, scenario: Scenario) -> Fixture {
     }
 }
 
+// ── OpenCode ────────────────────────────────────────────────────────
+
+const OPENCODE_ROOT: &str = "ses_0accuracymatrixroot00000000";
+const OPENCODE_CHILD: &str = "ses_0accuracymatrixchild0000000";
+
+/// An OpenCode 2 database with the corpus sample's DDL (OpenCode 2.0.15)
+/// and made-up rows, read by the real database reader.
+fn opencode(tmp: &Path, scenario: Scenario) -> Fixture {
+    use super::opencode_db::test_support::{corpus_ddl, FixedProcesses};
+    use super::opencode_db::{OpencodeDbSource, OpencodeProcesses};
+    if scenario == Sc::Waiting {
+        panic!("route1-B: no OpenCode approval signal is in the database");
+    }
+    let now = chrono::Utc::now().timestamp_millis();
+    let db = tmp.join("opencode.db");
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute_batch(&corpus_ddl()).unwrap();
+    conn.execute(
+        "INSERT INTO project (id, worktree, time_created, time_updated, sandboxes) \
+         VALUES ('prj_matrix', '/tmp/accuracy-matrix-opencode', ?1, ?1, '[]')",
+        [now - 600_000],
+    )
+    .unwrap();
+    let session = |id: &str, parent: Option<&str>, claimed: bool| {
+        // The last write was a minute ago. A turn in flight holds the claim
+        // (set when it started); a finished one has its idle outcome.
+        conn.execute(
+            "INSERT INTO session_v2 (id, project_id, parent_id, slug, directory, title, version, \
+             time_created, time_updated, time_suspended, time_idle, idle_outcome) \
+             VALUES (?1, 'prj_matrix', ?2, 's', '/tmp/accuracy-matrix-opencode', 'fix it', \
+             '2.0.15', ?3, ?4, ?5, ?6, ?7)",
+            rusqlite::params![
+                id,
+                parent,
+                now - 600_000,
+                now - 60_000,
+                claimed.then_some(now - 90_000),
+                (!claimed).then_some(now - 60_000),
+                (!claimed).then_some("succeeded"),
+            ],
+        )
+        .unwrap();
+    };
+    let claimed = scenario != Sc::Idle;
+    session(OPENCODE_ROOT, None, claimed);
+    if scenario == Sc::Subagent {
+        session(OPENCODE_CHILD, Some(OPENCODE_ROOT), true);
+    }
+    drop(conn);
+    let processes = match scenario {
+        // No `opencode` process any more.
+        Sc::Killed => OpencodeProcesses::Live(vec![]),
+        // A new OpenCode (possibly on the old pid), started after the
+        // session's last write.
+        Sc::PidReuse => OpencodeProcesses::Live(vec![Some(now - 5_000)]),
+        _ => OpencodeProcesses::Live(vec![Some(now - 3_600_000)]),
+    };
+    let mut source = OpencodeDbSource::at(
+        db,
+        "opencode.db".into(),
+        Box::new(FixedProcesses(processes)),
+    );
+    let detected = source.detect().unwrap();
+    subject_fixture(detected, scenario, OPENCODE_ROOT, OPENCODE_CHILD)
+}
+
 // ── Table rendering ─────────────────────────────────────────────────
 
 fn render_cell(cell: &Cell) -> String {
@@ -895,4 +990,16 @@ scenario_tests! { Pi;
     pi_idle => Idle,
     pi_killed => Killed,
     pi_pid_reuse => PidReuse,
+}
+
+scenario_tests! { Opencode;
+    opencode_working => Working,
+    #[ignore = "route1-B: OpenCode 2.0.15 keeps a pending permission request in memory only (`permission.asked` is \
+an ephemeral event, packages/schema/src/permission.ts); the database shows the turn as in flight, \
+so it reads as Working"]
+    opencode_waiting => Waiting,
+    opencode_idle => Idle,
+    opencode_killed => Killed,
+    opencode_pid_reuse => PidReuse,
+    opencode_subagent => Subagent,
 }

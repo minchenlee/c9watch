@@ -942,10 +942,225 @@ cannot import one list. M7 changes no frontend code.
 - **M8's sweep of a database source.** The local index marks a source
   gone only when its provider's data roots can be listed; a root that
   is a file (OpenCode's database) cannot. M8 needs an adapter method
-  for "is this source gone", or a rule for file roots.
+  for "is this source gone", or a rule for file roots. (Resolved in M8:
+  the adapter method `source_state`; see M8.)
 - **`DoctorEnv.opencode_server`** is the one provider-named field of the
   doctor's environment. A second provider with a server check adds a
   field there (`harness/doctor.rs`), or the field becomes a map.
+
+## M8
+
+Dated 2026-12-04. OpenCode with no configuration, read from its own
+database, and formally supported (owner decision 6).
+
+### What OpenCode 2 writes (read from its source)
+
+Read from OpenCode's public source at tag `v2.0.15`
+(`github.com/anomalyco/opencode`, commit `6f3639d`), the version that
+wrote the corpus sample. Not observed on a running OpenCode.
+
+- `session_v2.time_suspended` is OpenCode's execution claim (the column
+  name is historical; `packages/core/src/session/store.ts` `claim` and
+  `release`). It is written in the same transaction as the "execution
+  started" event and cleared by the turn's terminal event
+  (`session/execution.ts`). A claim with no live process is a turn
+  whose process died; OpenCode resumes it at its next start
+  (`session/execution/restart.ts`).
+- `time_idle` and `idle_outcome` (`succeeded`, `failed`,
+  `interrupted`) are written by the terminal event
+  (`session/projector.ts` `projectIdle`).
+- `parent_id` links a child session to its parent (`session/sql.ts`).
+- A pending permission request is kept in memory only:
+  `permission.asked` is an ephemeral event
+  (`packages/schema/src/permission.ts`), and `permission.ts` keeps a
+  `Map` of pending requests. The database has no waiting signal.
+
+### Design
+
+- **Reader:** `src-tauri/core/src/session/opencode_db.rs`. The database
+  is the registry's `dataRoot` (`$XDG_DATA_HOME/opencode/opencode.db`,
+  else `~/.local/share/...`). Opened with `SQLITE_OPEN_READ_ONLY` and a
+  200 ms busy timeout; nothing is written, no `-wal` or `-shm` file is
+  created (test `reading_writes_nothing`; the `doctor` golden checks the
+  home is unchanged). Conversation text is read when asked (`view`, the
+  expanded card) and never stored. The card's latest message is read
+  for the card only.
+- **Status:** a claim (`time_suspended` set) is `Working`; no claim is
+  `WaitingForInput`. An `idle_outcome` other than the three known
+  values is M2 case (b): `Connecting` with `statusCertainty:
+  "uncertain"` and the existing reason "a status OpenCode reported that
+  c9watch does not know". A child session is a subagent with
+  `parentThreadId` set to its parent.
+- **Liveness:** a process probe for `opencode` (process name `opencode`
+  or `opencode-*`, or `node`/`bun` with an `opencode` argv; the Pi
+  probe's scan reused). No `opencode` process: no OpenCode session is
+  listed. A claim counts only while an `opencode` process runs that
+  started before the session's last write (10 s grace, the Pi rule).
+  When the process table cannot be read, claims are trusted and idle
+  sessions are listed by freshness, as Pi does.
+- **Freshness:** a finished session is listed for 30 minutes after its
+  last write (the HTTP reader's window). The last write is the latest of
+  the session's `time_updated`, `time_idle`, `time_suspended` and its
+  messages' `time_updated`. At most 512 sessions per pass, newest first.
+- **The server path stays.** When the user has set a server (Settings ›
+  Integration or `C9WATCH_OPENCODE_URL`), that server is read instead,
+  exactly as before M8: detection, `view`, references and `doctor`.
+  With none set, the database is read. The two are not merged.
+- **Shared source:** the reader and its probe live in
+  `ProviderSourceOwners` (`opencode_db`), like Codex, Cursor and Pi, so
+  the app's poll and the commands use one probe. The adapter's
+  `polled_error` reads the global owners' last error.
+- **Capabilities:** `data_sources` is `[Database, Server]`. Everything
+  else is unchanged: `detection`, `conversation`, `subagents`.
+  `record_times`, `error_marker` and `cost` stay off, so no alert rule
+  applies to OpenCode yet (see Open for the owner).
+- **Card fields:** `surface` is `unknown` (the database does not say
+  which OpenCode client ran the session). `sessionName` and
+  `firstPrompt` are the session title, as on the server path.
+- **Case (c):** a database a writer keeps locked past the busy timeout,
+  a `session_v2` or `session_message` table without a column the reader
+  needs, or a file that does not open, is an unreadable source in
+  `list`, the app's poll and `doctor`, with a reason; no OpenCode status
+  is shown. The layout is checked even when no `opencode` runs. An
+  OpenCode 1 database (no `session_v2`) with no server: no sessions, and
+  `doctor` keeps "c9watch reads OpenCode through its server, and none
+  is configured." Tests:
+  `opencode_database_with_an_unknown_layout_is_an_unreadable_source`,
+  `a_locked_opencode_database_is_an_unreadable_source`,
+  `an_opencode_database_that_cannot_be_read_is_unreadable`,
+  `a_locked_database_is_locked_not_empty`.
+- **M2 owner decision 8 is replaced:** an OpenCode 2 database with no
+  server set is read, not unreadable. The reason code
+  `openCode2WithoutServer` and its sentence are no longer printed
+  (`doctor.schema.json`'s description says so). New codes:
+  `openCodeDatabaseLocked`, `openCodeDatabaseUnknown`.
+- **`doctor`:** the installed version comes from `opencode --version`,
+  else from the `version` column of the newest session
+  (`installedVersionSource: "record"`).
+- **Registry:** OpenCode is `support: "supported"`, `verifiedVersion:
+  "2.0.15"` (the corpus manifest's `harnessVersion`, as for the other
+  providers; the real sample replays to its status), `verifiedLine:
+  "minor"` (OpenCode runs database migrations; a minor release can
+  change the layout), and `monitorHint` on (the M2 exclusion was "until
+  M8").
+- **M7's open item (gone sweep of a file root)** is resolved with an
+  adapter method, `ProviderAdapter::source_state(path, session_id)`.
+  The default checks the file, as before. OpenCode answers for the
+  session's row: missing database or missing row is gone; a database
+  that cannot be read (locked, unknown layout) is unknown and decides
+  nothing. The sweep and the read path (`read::source_is_missing`) both
+  ask the adapter. Test
+  `a_database_source_is_gone_when_its_row_is_gone`. OpenCode itself
+  has no `history` or `index_sessions` yet, so no OpenCode row is
+  indexed today; the method is ready for it.
+- **Accuracy matrix:** an OpenCode row. Working, idle, killed and
+  subagent are ✅. Waiting is a gap (❌, ignored test): no signal in the
+  database. Pid reuse is ⚠️ (heuristic): (a) a terminal window that
+  outlives its crashed server keeps the dead turn Working; (b) a turn a
+  new OpenCode resumes at start is hidden until its first write. The
+  cells use synthetic rows on the sample's DDL.
+- **Monitor path:** `opencode_record_is_the_same_session_in_list_and_the_monitor`
+  runs the corpus database through the commands' detection and through
+  `DetectorState::detect` (the app's poll) with the same owners, and
+  compares id, status and project.
+
+### Corpus, goldens and fixtures
+
+- `opencode.sql` is unchanged. `opencode/manifest.json` changed:
+  `expectedStatus` `WaitingForInput` (with its basis), `statusReplay`
+  removed, `replayTests` names the new replay test
+  (`opencode_record_replays_to_the_expected_status`, which replaces
+  `opencode_sample_loads_and_matches_its_manifest` and keeps its row
+  checks), and `conversationMessages` (36) and `toolCalls` (`shell`:
+  12), counted in the rows with sqlite3 and a JSON parser.
+- The replay injects the clock (one minute after the last write in the
+  rows) instead of an mtime, and an `opencode` process through the
+  probe.
+- **Synthetic data:** no fixture folder was added. Tests that need a
+  turn in flight, a child session, an unknown outcome, an unknown layout
+  or a lock build rows inline (`opencode_db.rs`, `accuracy_matrix.rs`,
+  `health_replay.rs`, `harness/doctor.rs`), on the corpus sample's DDL
+  (OpenCode 2.0.15), with made-up values; the helpers say so. Nothing
+  was added under `tests/corpus/`.
+- **Goldens:** `list-opencode.json` is new (the M8 check's file).
+  `doctor.json` changed in the OpenCode entry only: `support`,
+  `monitorHint`, `state` (`unreadable` → `verified`),
+  `installedVersion` and its source (`2.0.15`, `record`),
+  `verifiedVersion` and `reasons` (the OpenCode 2 reason is gone). Every
+  other golden is byte-identical. `real_sessions_match_the_self_schema`
+  now checks five `list` goldens.
+
+### Docs and CLI text changed
+
+- `--help` about line: "… Pi and OpenCode" (was "OpenCode (preview)").
+- `docs/cli.md` (OpenCode section, coverage table, `doctor`),
+  `docs/cli-contract.md`, `docs/opencode-preview.md` (a note that it
+  describes the server path), `docs/adding-a-provider.md`,
+  `docs/alerts.md` (footnotes 1, 2, 7), `docs/schema/doctor.schema.json`
+  (description only), the corpus README, `skills/c9watch-cli/SKILL.md`,
+  `SKILLS.md`, `README.md` (two lines; the first sentence is
+  unchanged, owner decision 19), and the website's compatibility and
+  how-it-works pages. The compatibility table's OpenCode row is
+  generated from the registry.
+
+### New on-screen strings (awaiting owner approval)
+
+Reasons from the backend (Settings › About & updates, the Monitor hint,
+`unreadableSources`):
+- "{root} is locked by another program; c9watch reads it again on the
+  next check."
+- "{root} has an OpenCode database layout c9watch does not know."
+- "The OpenCode server answered in a form c9watch cannot read. With no
+  server set, c9watch reads OpenCode 2 from its database." (replaces
+  "… OpenCode 2 is not supported yet.", which became false)
+- Removed: "{root} holds OpenCode 2 data, which c9watch cannot read
+  yet."
+
+Data-driven, existing wording: Settings no longer shows " (preview)"
+after OpenCode, and the Monitor hint can name OpenCode ("c9watch is not
+verified with OpenCode 2.4.4: …") when the installed version is off the
+2.0.x line.
+
+Not changed (needs the owner): Settings › Integration's OpenCode panel
+still says "OpenCode PREVIEW" and "Connect to the server used by your
+OpenCode session. …". With M8 that reads as if a server were needed.
+Proposed: heading "OpenCode server (optional)", first line "c9watch
+reads OpenCode from its database with no setup. Connect a server only
+to read an OpenCode 1 server instead."
+
+### Open for the owner
+
+- **Monitor hint for OpenCode** (the M2 question): turned on, because
+  its stated reason was "until M8". With OpenCode 2.4.4 the latest
+  release and 2.0.15 verified, an up-to-date OpenCode is named in the
+  hint until a newer sample is captured. Turn it off again with
+  `monitorHint: false` in the registry.
+- **A configured OpenCode 2 server** still wins over the database and
+  is reported unreadable. Falling back to the database in that case is
+  a small change; not done, to keep the server path as it was.
+- **Alert rules for OpenCode** (`stalled`, `waiting`, `error`): the
+  database has what they need (`modified` is the last write; a failed
+  turn is `idle_outcome: failed`), but the capabilities stay off.
+- **`verifiedVersion` 2.0.15** rests on a real idle sample. The claim
+  and child-session columns are read from the source, not from a
+  captured database.
+- **Process names** come from the source and the npm package layout,
+  not from a Mac's process table.
+
+### What the owner should capture or check on a Mac
+
+1. With OpenCode 2.x running a long turn (a slow shell command): a copy
+   of `~/.local/share/opencode/opencode.db` (plus `-wal`), sanitized
+   like the sample, where the session row has `time_suspended` set.
+   Then the same after the turn ends. That gives a real working sample.
+2. A session that spawned a subagent (a child row with `parent_id`).
+3. While OpenCode waits for a permission: whether anything in the
+   database changes (expected: nothing; the matrix keeps the gap).
+4. `ps -axo pid,lstart,comm,args | grep -i opencode` with the TUI open:
+   the process names, and whether the server is a separate process.
+5. On screen: OpenCode sessions appear in the Monitor with no setting;
+   the Settings › About & updates row shows OpenCode verified (or not,
+   with the hint) and without " (preview)".
 
 ## M11
 
