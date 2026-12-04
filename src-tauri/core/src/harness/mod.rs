@@ -216,13 +216,6 @@ pub fn entry(provider: SessionProvider) -> &'static HarnessEntry {
         .expect("every provider is in the harness registry")
 }
 
-pub(crate) fn is_known_record_type(provider: SessionProvider, name: &str) -> bool {
-    entry(provider)
-        .known_record_types
-        .iter()
-        .any(|known| known == name)
-}
-
 // ── Versions ────────────────────────────────────────────────────────
 
 /// The first version-shaped token of `text` (`2.1.329`, `0.171.0-alpha.1`,
@@ -544,10 +537,22 @@ pub fn unreadable_sources(
     home: Option<&Path>,
     failures: Vec<UnreadableSource>,
 ) -> Vec<UnreadableSource> {
+    unreadable_sources_with(crate::session::adapters::registry(), filter, home, failures)
+}
+
+/// [`unreadable_sources`] for the providers of `registry`, each with its
+/// adapter's harness entry, in the registry's order.
+pub fn unreadable_sources_with(
+    adapters: &crate::session::adapters::Registry,
+    filter: crate::session::ProviderFilter,
+    home: Option<&Path>,
+    failures: Vec<UnreadableSource>,
+) -> Vec<UnreadableSource> {
     let mut out = failures;
     let xdg = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
     if let Some(home) = home {
-        for entry in &registry().providers {
+        for adapter in adapters.adapters() {
+            let entry = adapter.harness();
             if !filter.includes(entry.provider) || out.iter().any(|u| u.provider == entry.provider)
             {
                 continue;
@@ -560,14 +565,10 @@ pub fn unreadable_sources(
                 // A root that opens can still be unreadable to its
                 // adapter (OpenCode 2 without a server: owner decision 8).
                 (RootState::Readable, _) => {
-                    let problem = crate::session::adapters::registry()
-                        .find(entry.provider)
-                        .and_then(|adapter| {
-                            adapter.readable_root_problem(
-                                &data_root(entry, home, xdg.as_deref()),
-                                &display_root(entry, home, xdg.as_deref()),
-                            )
-                        });
+                    let problem = adapter.readable_root_problem(
+                        &data_root(entry, home, xdg.as_deref()),
+                        &display_root(entry, home, xdg.as_deref()),
+                    );
                     if let Some(reason) = problem {
                         out.push(UnreadableSource {
                             provider: entry.provider,
@@ -579,11 +580,7 @@ pub fn unreadable_sources(
             }
         }
     }
-    out.sort_by_key(|u| {
-        crate::session::SessionProvider::ALL
-            .iter()
-            .position(|p| *p == u.provider)
-    });
+    out.sort_by_key(|u| adapters.adapters().position(|a| a.provider() == u.provider));
     out
 }
 

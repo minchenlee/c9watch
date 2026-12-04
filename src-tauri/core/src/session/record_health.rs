@@ -15,6 +15,7 @@
 //! writing. It is never counted and never makes a session uncertain.
 
 use super::source::SessionProvider;
+use crate::session::adapters::{adapter, ProviderAdapter};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom};
@@ -45,14 +46,16 @@ pub struct RecordHealth {
 
 impl RecordHealth {
     /// One complete line (without its newline).
-    pub(crate) fn observe_line(&mut self, provider: SessionProvider, line: &str) {
+    /// The rules are `adapter`'s: the provider's adapter in the registry in
+    /// use.
+    pub(crate) fn observe_line_with(&mut self, adapter: &dyn ProviderAdapter, line: &str) {
         let line = line.trim();
         if line.is_empty() {
             return;
         }
         match serde_json::from_str::<Value>(line) {
-            Ok(value) => self.observe_value(provider, &value),
-            Err(_) => self.observe_unreadable(provider),
+            Ok(value) => self.observe_value_with(adapter, &value),
+            Err(_) => self.observe_unreadable_with(adapter),
         }
     }
 
@@ -62,21 +65,31 @@ impl RecordHealth {
     /// (Codex: `ProviderAdapter::unreadable_record_is_uncertain`); then the
     /// line is counted, and the status left as it is.
     pub(crate) fn observe_unreadable(&mut self, provider: SessionProvider) {
+        self.observe_unreadable_with(adapter(provider));
+    }
+
+    fn observe_unreadable_with(&mut self, adapter: &dyn ProviderAdapter) {
         self.records += 1;
         self.unreadable_records += 1;
-        if crate::session::adapters::adapter(provider).unreadable_record_is_uncertain() {
+        if adapter.unreadable_record_is_uncertain() {
             self.uncertain = Some("a record c9watch cannot read".to_string());
         }
     }
 
     /// One parsed record.
     pub(crate) fn observe_value(&mut self, provider: SessionProvider, value: &Value) {
+        self.observe_value_with(adapter(provider), value);
+    }
+
+    /// [`RecordHealth::observe_value`] with the rules and the known record
+    /// types (`ProviderAdapter::harness`) of `adapter`.
+    pub(crate) fn observe_value_with(&mut self, adapter: &dyn ProviderAdapter, value: &Value) {
         self.records += 1;
-        let name = record_type(provider, value);
-        if !crate::harness::is_known_record_type(provider, &name) {
+        let name = record_type_with(adapter, value);
+        if !adapter.harness().known_record_types.contains(&name) {
             self.count_unknown(&name);
         }
-        crate::session::adapters::adapter(provider).observe_status_record(self, value);
+        adapter.observe_status_record(self, value);
     }
 
     fn count_unknown(&mut self, name: &str) {
@@ -129,9 +142,8 @@ fn is_plain_name(name: &str) -> bool {
 /// `message:<role>` for a Pi message, the role for Cursor). Names that are
 /// not short plain names are counted as [`OTHER_TYPE`], so no record
 /// content is repeated.
-pub(crate) fn record_type(provider: SessionProvider, value: &Value) -> String {
-    let name = crate::session::adapters::adapter(provider).record_type_name(value);
-    match name {
+fn record_type_with(adapter: &dyn ProviderAdapter, value: &Value) -> String {
+    match adapter.record_type_name(value) {
         None => NO_TYPE.to_string(),
         Some(name) if is_plain_name(&name) => name,
         Some(_) => OTHER_TYPE.to_string(),
@@ -168,9 +180,18 @@ pub(crate) fn scan_tail(
     file: std::fs::File,
     max_bytes: u64,
 ) -> std::io::Result<RecordHealth> {
+    scan_tail_with(adapter(provider), file, max_bytes)
+}
+
+/// [`scan_tail`] with the rules of `adapter`.
+pub(crate) fn scan_tail_with(
+    adapter: &dyn ProviderAdapter,
+    file: std::fs::File,
+    max_bytes: u64,
+) -> std::io::Result<RecordHealth> {
     let mut health = RecordHealth::default();
     for line in tail_lines(file, max_bytes)? {
-        health.observe_line(provider, &line);
+        health.observe_line_with(adapter, &line);
     }
     Ok(health)
 }

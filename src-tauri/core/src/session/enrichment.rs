@@ -196,19 +196,27 @@ pub(crate) fn detect_providers_with(
     let mut failures = Vec::new();
     let mut primary_result = Ok((Vec::new(), DetectionDiagnostics::default()));
     let mut others = Vec::new();
-    for provider in registry.providers_with(|c| c.detection) {
+    for adapter in registry.adapters() {
+        let provider = adapter.provider();
         if !filter.includes(provider) {
             continue;
         }
-        let result = detectors.detect(provider);
-        if let Err(error) = &result {
-            failures.push(crate::harness::detection_failure(provider, error));
+        if adapter.capabilities().detection {
+            let result = detectors.detect(provider);
+            if let Err(error) = &result {
+                failures.push(crate::harness::detection_failure(provider, error));
+            }
+            if provider == primary {
+                primary_result =
+                    result.map(|found| (found.sessions, found.diagnostics.unwrap_or_default()));
+            } else if let Ok(found) = result {
+                others.push(found);
+            }
         }
-        if provider == primary {
-            primary_result =
-                result.map(|found| (found.sessions, found.diagnostics.unwrap_or_default()));
-        } else if let Ok(found) = result {
-            others.push(found);
+        // Rows the provider supplies without a process (`Reports`).
+        let supplied = adapter.supplied_sessions();
+        if !supplied.is_empty() {
+            others.push(Detection::sessions_only(supplied));
         }
     }
     // The primary provider failing with nothing else listed is not an
@@ -218,7 +226,8 @@ pub(crate) fn detect_providers_with(
     // stale mark.
     let (sessions, mut diagnostics) =
         crate::session::state::merge_detections(primary_result, others).unwrap_or_default();
-    diagnostics.unreadable_sources = crate::harness::unreadable_sources(filter, home, failures);
+    diagnostics.unreadable_sources =
+        crate::harness::unreadable_sources_with(registry, filter, home, failures);
     Ok((sessions, diagnostics))
 }
 
@@ -238,7 +247,7 @@ pub(crate) fn enrich_detected_sessions_with(
     detected_sessions: Vec<DetectedSession>,
     diagnostics: DetectionDiagnostics,
 ) -> Result<(Vec<Session>, DetectionDiagnostics), String> {
-    let ctx = EnrichContext::new(Utc::now().timestamp_millis());
+    let ctx = EnrichContext::new(registry, Utc::now().timestamp_millis());
     let mut sessions = Vec::new();
     for detected in detected_sessions {
         // Get session ID - if not found, skip this session
@@ -263,13 +272,18 @@ pub(crate) fn enrich_detected_sessions_with(
 /// [`Capabilities::c9watch_titles`]: crate::session::adapters::Capabilities::c9watch_titles
 pub struct EnrichContext {
     now_ms: i64,
+    /// The providers of the registry in use with
+    /// [`Capabilities::c9watch_titles`].
+    titled: Vec<SessionProvider>,
     titles: std::cell::OnceCell<(crate::session::CustomNames, crate::session::CustomTitles)>,
 }
 
 impl EnrichContext {
-    pub(crate) fn new(now_ms: i64) -> Self {
+    /// The context of one pass over the providers of `registry`.
+    pub(crate) fn new(registry: &Registry, now_ms: i64) -> Self {
         Self {
             now_ms,
+            titled: registry.providers_with(|c| c.c9watch_titles),
             titles: std::cell::OnceCell::new(),
         }
     }
@@ -285,16 +299,14 @@ impl EnrichContext {
     ) -> Option<&(crate::session::CustomNames, crate::session::CustomTitles)> {
         // c9watch's own names and titles apply only to the providers that
         // declare them, and live in `~/.claude`: never read otherwise.
-        crate::session::adapters::capabilities(provider)
-            .c9watch_titles
-            .then(|| {
-                self.titles.get_or_init(|| {
-                    (
-                        crate::session::CustomNames::load(),
-                        crate::session::CustomTitles::load(),
-                    )
-                })
+        self.titled.contains(&provider).then(|| {
+            self.titles.get_or_init(|| {
+                (
+                    crate::session::CustomNames::load(),
+                    crate::session::CustomTitles::load(),
+                )
             })
+        })
     }
 
     /// c9watch's own name for a `provider` session.

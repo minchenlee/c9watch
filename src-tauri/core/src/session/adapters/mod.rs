@@ -209,6 +209,17 @@ pub trait ProviderAdapter: Sync {
         Some(Detection::default())
     }
 
+    /// Sessions the provider supplies with no process and no detection
+    /// pass: rows reported to c9watch ([`DataSource::Reports`]). Asked on
+    /// every pass of the list, `watch` and the app's poll, whether or not
+    /// the provider has [`Capabilities::detection`]; the rows are then
+    /// enriched by [`ProviderAdapter::enrich`] like detected ones. Use
+    /// [`DetectedSession::read_only`] (pid 0, no open, stop or rename). The
+    /// default supplies none.
+    fn supplied_sessions(&self) -> Vec<DetectedSession> {
+        Vec::new()
+    }
+
     /// Why the last [`ProviderAdapter::detect_polled`] could not read the
     /// source, for a provider that always answers. The default is none.
     fn polled_error(&self) -> Option<String> {
@@ -591,6 +602,180 @@ mod tests {
                 "{:?}: a provider c9watch reads is detected",
                 a.provider()
             );
+        }
+    }
+
+    /// The names of the capabilities that are on. Destructured, so a new
+    /// capability does not compile until it is listed here and pinned.
+    fn on(caps: &Capabilities) -> (Vec<DataSource>, Vec<&'static str>) {
+        let Capabilities {
+            data_sources,
+            detection,
+            conversation,
+            activity,
+            cost,
+            history,
+            open,
+            stop,
+            rename,
+            tasks,
+            subagents,
+            subagent_calls,
+            waiting_signal,
+            hooks,
+            error_marker,
+            record_times,
+            c9watch_titles,
+            primary,
+        } = *caps;
+        let flags = [
+            ("detection", detection),
+            ("conversation", conversation),
+            ("activity", activity),
+            ("cost", cost),
+            ("history", history),
+            ("open", open),
+            ("stop", stop),
+            ("rename", rename),
+            ("tasks", tasks),
+            ("subagents", subagents),
+            ("subagentCalls", subagent_calls),
+            ("waitingSignal", waiting_signal),
+            ("hooks", hooks),
+            ("errorMarker", error_marker),
+            ("recordTimes", record_times),
+            ("c9watchTitles", c9watch_titles),
+            ("primary", primary),
+        ];
+        (
+            data_sources.to_vec(),
+            flags.iter().filter(|(_, v)| *v).map(|(k, _)| *k).collect(),
+        )
+    }
+
+    /// Every capability of every provider, written out (roadmap M7 review,
+    /// L1): flipping any one of them fails here, whether or not code reads
+    /// it yet. `docs/accuracy-matrix.md` and `docs/alerts.md` say why each
+    /// is on or off; change both together.
+    #[test]
+    fn every_capability_is_pinned() {
+        use DataSource::*;
+        let expected: [(SessionProvider, &[DataSource], &[&str]); 5] = [
+            (
+                SessionProvider::ClaudeCode,
+                &[Files],
+                &[
+                    "detection",
+                    "conversation",
+                    "activity",
+                    "cost",
+                    "history",
+                    "open",
+                    "stop",
+                    "rename",
+                    "tasks",
+                    "subagents",
+                    "subagentCalls",
+                    "waitingSignal",
+                    "hooks",
+                    "errorMarker",
+                    "recordTimes",
+                    "c9watchTitles",
+                    "primary",
+                ],
+            ),
+            (
+                SessionProvider::Codex,
+                &[Files],
+                &[
+                    "detection",
+                    "conversation",
+                    "activity",
+                    "cost",
+                    "history",
+                    "subagents",
+                    "waitingSignal",
+                    "recordTimes",
+                ],
+            ),
+            (
+                SessionProvider::Cursor,
+                &[Files],
+                &[
+                    "detection",
+                    "conversation",
+                    "history",
+                    "subagents",
+                    "recordTimes",
+                ],
+            ),
+            (
+                SessionProvider::Pi,
+                &[Files],
+                &[
+                    "detection",
+                    "conversation",
+                    "cost",
+                    "history",
+                    "errorMarker",
+                    "recordTimes",
+                ],
+            ),
+            (
+                SessionProvider::Opencode,
+                &[Server],
+                &["detection", "conversation", "subagents"],
+            ),
+        ];
+        let got: Vec<_> = registry()
+            .adapters()
+            .map(|a| (a.provider(), on(&a.capabilities())))
+            .collect();
+        for ((provider, sources, flags), (got_provider, (got_sources, got_flags))) in
+            expected.iter().zip(&got)
+        {
+            assert_eq!(provider, got_provider);
+            assert_eq!(got_sources.as_slice(), *sources, "{provider:?}");
+            assert_eq!(got_flags.as_slice(), *flags, "{provider:?}");
+        }
+        assert_eq!(got.len(), expected.len());
+    }
+
+    /// The capabilities that only describe (no code path reads them yet)
+    /// agree with what the providers' records hold: a waiting signal is a
+    /// record the status reads as `NeedsAttention`/`WaitingForInput`, and
+    /// subagents are child sessions or Agent calls the tree links.
+    /// Pinned with their reasons, so a flip has to change this text too.
+    #[test]
+    fn descriptive_capabilities_have_their_reasons() {
+        // Claude Code: `CliActivity::Waiting` and the prompt hooks; Codex:
+        // `request_user_input` and the escalation heuristic. Pi, Cursor and
+        // OpenCode write no record that says they wait for the user.
+        assert_eq!(
+            registry().providers_with(|c| c.waiting_signal),
+            [SessionProvider::ClaudeCode, SessionProvider::Codex]
+        );
+        // Claude Code: Agent calls and teammates; Codex, Cursor and
+        // OpenCode: child sessions that name their parent. Pi links none.
+        assert_eq!(
+            registry().providers_with(|c| c.subagents),
+            [
+                SessionProvider::ClaudeCode,
+                SessionProvider::Codex,
+                SessionProvider::Cursor,
+                SessionProvider::Opencode
+            ]
+        );
+        // Subagents are the providers' own: a child or Agent call never
+        // comes from a provider that declares none.
+        assert_eq!(
+            registry().providers_with(|c| c.subagent_calls),
+            [SessionProvider::ClaudeCode]
+        );
+        for a in registry().adapters() {
+            let caps = a.capabilities();
+            assert!(!caps.subagent_calls || caps.subagents, "{:?}", a.provider());
+            assert!(!caps.tasks || caps.detection, "{:?}", a.provider());
         }
     }
 

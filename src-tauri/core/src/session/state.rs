@@ -105,6 +105,8 @@ pub struct DetectorState {
     make_source: SourceFactory,
     /// Providers that did not answer the last `detect`.
     failed: Vec<SessionProvider>,
+    /// The providers polled: the live registry outside tests.
+    registry: &'static adapters::Registry,
 }
 
 impl DetectorState {
@@ -119,6 +121,7 @@ impl DetectorState {
             probe_cli: Box::new(super::probe_claude_supports_agents_json),
             make_source: Box::new(backend_source),
             failed: Vec::new(),
+            registry: adapters::registry(),
         }
     }
 
@@ -128,7 +131,8 @@ impl DetectorState {
         if self.legacy_recheck_due() {
             self.recheck_and_maybe_swap();
         }
-        let primary = adapters::registry().primary().provider();
+        let registry = self.registry;
+        let primary = registry.primary().provider();
         let claude_result = self.source.detect();
         self.failed.clear();
         if claude_result.is_err() {
@@ -136,17 +140,21 @@ impl DetectorState {
         }
         let mut others = Vec::new();
         let mut errors = Vec::new();
-        for provider in adapters::registry().providers_with(|c| c.detection) {
-            if provider == primary {
-                continue;
+        for adapter in registry.adapters() {
+            let provider = adapter.provider();
+            if provider != primary && adapter.capabilities().detection {
+                match adapter.detect_polled(&self.provider_sources) {
+                    Some(found) => others.push(found),
+                    None => self.failed.push(provider),
+                }
+                if let Some(error) = adapter.polled_error() {
+                    errors.push(crate::harness::detection_failure(provider, &error));
+                }
             }
-            let adapter = adapters::adapter(provider);
-            match adapter.detect_polled(&self.provider_sources) {
-                Some(found) => others.push(found),
-                None => self.failed.push(provider),
-            }
-            if let Some(error) = adapter.polled_error() {
-                errors.push(crate::harness::detection_failure(provider, &error));
+            // Rows the provider supplies without a process (`Reports`).
+            let supplied = adapter.supplied_sessions();
+            if !supplied.is_empty() {
+                others.push(adapters::Detection::sessions_only(supplied));
             }
         }
         match &claude_result {
@@ -166,7 +174,8 @@ impl DetectorState {
         failures.extend(errors);
         merge_detections(claude_result, others).map(|(sessions, mut diagnostics)| {
             // Roadmap M2 case (c): name the sources that could not be read.
-            diagnostics.unreadable_sources = crate::harness::unreadable_sources(
+            diagnostics.unreadable_sources = crate::harness::unreadable_sources_with(
+                registry,
                 super::ProviderFilter::ALL,
                 dirs::home_dir().as_deref(),
                 failures,
@@ -235,6 +244,7 @@ impl DetectorState {
             now: Box::new(Instant::now),
             probe_cli: Box::new(|| false),
             failed: Vec::new(),
+            registry: adapters::registry(),
             make_source: Box::new(|cli| {
                 Box::new(TestSource {
                     name: if cli { "cli" } else { "legacy" },
@@ -248,6 +258,12 @@ impl DetectorState {
         self.last_backend_check = now();
         self.now = now;
         self.probe_cli = probe_cli;
+        self
+    }
+
+    /// Test-only: poll the providers of `registry` instead of the live ones.
+    pub fn with_registry(mut self, registry: &'static adapters::Registry) -> Self {
+        self.registry = registry;
         self
     }
 

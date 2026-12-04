@@ -1344,7 +1344,18 @@ pub(crate) fn stop_session_by_pid_with(
 }
 
 fn is_stoppable(session: &DetectedSession) -> bool {
-    crate::session::adapters::capabilities(session.provider).stop
+    is_stoppable_in(crate::session::adapters::registry(), session)
+}
+
+/// Whether `session` can be stopped: its provider in `registry` has the
+/// `stop` capability, the session allows it, and a process is behind it.
+pub(crate) fn is_stoppable_in(
+    registry: &crate::session::adapters::Registry,
+    session: &DetectedSession,
+) -> bool {
+    registry
+        .find(session.provider)
+        .is_some_and(|a| a.capabilities().stop)
         && session.can_stop
         && session.pid != 0
 }
