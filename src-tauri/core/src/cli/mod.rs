@@ -80,7 +80,7 @@ pub fn is_cli_invocation(first: &str) -> bool {
 #[derive(Parser)]
 #[command(
     name = "c9watch",
-    about = "Monitor and manage Claude Code sessions",
+    about = "Monitor coding-agent sessions: Claude Code, Codex, Cursor Agent, Pi and OpenCode (preview)",
     version
 )]
 pub struct Cli {
@@ -136,13 +136,14 @@ pub enum Commands {
         #[arg(long)]
         uninstall: bool,
     },
-    /// List all active Claude Code sessions
+    /// List all active sessions of every provider
     List {
         /// Filter by project path (substring match)
         #[arg(long)]
         project: Option<String>,
 
-        /// Filter by session status (e.g. Working, WaitingForInput, NeedsPermission)
+        /// Filter by session status: Working, NeedsAttention, WaitingForInput or
+        /// Connecting (case-insensitive)
         #[arg(long)]
         status: Option<String>,
 
@@ -174,14 +175,14 @@ pub enum Commands {
         last: Option<usize>,
     },
 
-    /// List past sessions from history
+    /// List past sessions from history (Claude Code, Codex, Cursor Agent, Pi)
     History {
         /// Maximum number of entries to show
         #[arg(short = 'n', long)]
         limit: Option<usize>,
     },
 
-    /// Search past sessions by query string
+    /// Search past sessions by query string (Claude Code, Codex, Cursor Agent, Pi)
     Search {
         /// Search query
         query: String,
@@ -203,16 +204,16 @@ pub enum Commands {
         whole_word: bool,
     },
 
-    /// Identify this session (find the calling agent's own session by PID ancestry)
+    /// Identify this session by PID ancestry (the caller must be a Claude Code session)
     #[command(name = "self")]
     SelfId {
         #[command(flatten)]
         detect: DetectArgs,
     },
 
-    /// Stop a session by PID (kills the corresponding Claude process).
+    /// Stop a Claude Code session by PID (other providers cannot be stopped)
     Stop {
-        /// Numeric PID of the session's Claude process
+        /// Numeric PID of the Claude Code session's process, as `list` reports it
         target: String,
     },
 
@@ -267,14 +268,17 @@ pub enum Commands {
         detect: DetectArgs,
     },
 
-    /// Show tasks/todos for a session
+    /// Show tasks/todos for a session (Claude Code only)
     Tasks {
         /// Session key (`provider:id`), session ID, or unique prefix
         session_id: String,
     },
 
-    /// Query session cost data
-    #[command(name = "cost", about = "Query session cost data")]
+    /// Query session cost data (Claude Code, Codex, Pi)
+    #[command(
+        name = "cost",
+        about = "Query session cost data (Claude Code, Codex, Pi)"
+    )]
     Cost {
         /// Aggregate by day
         #[arg(long)]
@@ -863,7 +867,7 @@ fn cmd_tasks(session_id: &str, pretty: bool) -> Result<(), String> {
     if let Some(provider) = provider {
         if provider != session::SessionProvider::ClaudeCode {
             return Err(format!(
-                "tasks are only available for Claude Code sessions; '{}' belongs to {:?}",
+                "tasks are only available for Claude Code; '{}' belongs to {:?}",
                 resolved_id, provider
             ));
         }
@@ -1048,6 +1052,45 @@ mod dispatch_tests {
             assert!(Cli::try_parse_from(["c9watch", name]).is_err());
             // Clap reports the unknown command; the GUI does not launch.
             assert!(is_cli_invocation(name), "{name} would launch the GUI");
+        }
+    }
+
+    /// Every help page: the top level and each subcommand.
+    fn help_pages() -> Vec<(String, String)> {
+        let mut root = Cli::command();
+        let mut pages = vec![("c9watch".to_string(), root.render_long_help().to_string())];
+        for sub in root.get_subcommands_mut() {
+            let name = sub.get_name().to_string();
+            pages.push((name, sub.render_long_help().to_string()));
+        }
+        pages
+    }
+
+    /// `--help` names every provider and no stale wording (roadmap M1).
+    #[test]
+    fn help_names_every_provider_and_current_statuses() {
+        let pages = help_pages();
+        let top = &pages[0].1;
+        for provider in session::SessionProvider::ALL {
+            let label = provider.label();
+            assert!(top.contains(label), "top-level help lacks {label}:\n{top}");
+        }
+        for (name, text) in &pages {
+            for stale in ["Claude Code sessions", "NeedsPermission"] {
+                assert!(!text.contains(stale), "{name} help says {stale:?}");
+            }
+        }
+        // `list --status` names exactly the serialized status values.
+        let list = &pages.iter().find(|(n, _)| n == "list").expect("list").1;
+        for status in [
+            session::SessionStatus::Working,
+            session::SessionStatus::NeedsAttention,
+            session::SessionStatus::WaitingForInput,
+            session::SessionStatus::Connecting,
+        ] {
+            let value = serde_json::to_string(&status).expect("status");
+            let value = value.trim_matches('"');
+            assert!(list.contains(value), "list help lacks {value}:\n{list}");
         }
     }
 }

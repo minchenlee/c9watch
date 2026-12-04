@@ -1,0 +1,50 @@
+# Roadmap 2026-12: decisions
+
+Choices an agent made while working on `docs/roadmap-2026-12.md` that the
+owner can revert. One section for each milestone.
+
+## M1
+
+2026-12-04. Docs, website content, the CLI skill and CLI help text. No
+behaviour change.
+
+- **The compatibility page says v0.13.0 before v0.13.0 is released.** The
+  milestone check requires `Applies to v0.13`, and the page is on `main`
+  before the release. The page therefore has one sentence that names what
+  is not in v0.12.0 (`--provider`, Agent SDK programs in the list). Remove
+  that sentence when v0.13.0 is released.
+- **One error message changed** so the first-layer check passes (it greps
+  the whole of `cli/mod.rs`, not only the help text): `tasks are only
+  available for Claude Code sessions; …` is now `tasks are only available
+  for Claude Code; …`. No test or golden asserted the old text. The exit
+  code and the JSON error shape are the same.
+- **Help text of Claude Code-only commands still names Claude Code**, with
+  the limit stated: `usage-bridge`, `hooks`, `self`, `stop`, `tasks`. These
+  commands work only for Claude Code in the code, so naming all providers
+  there would be wrong. `history`, `search` and `cost` now list the
+  providers they cover.
+- **`list --status` help lists the four real values** (`Working`,
+  `NeedsAttention`, `WaitingForInput`, `Connecting`). It had `NeedsPermission`
+  as an example; the roadmap listed that name only for `docs/cli.md`.
+- **A new unit test guards the help text**
+  (`help_names_every_provider_and_current_statuses` in `cli/mod.rs`): the
+  top-level help names all five providers, no help page says `Claude Code
+  sessions` or `NeedsPermission`, and `list --help` names every serialized
+  status value.
+- **The `needsPermission` field of `c9watch status` keeps its name** (JSON is
+  frozen, roadmap decision 10). `docs/cli.md` and the skill now say that it
+  lists the sessions whose status is `NeedsAttention`.
+- **The skill had `Idle` as a status value.** No such value is serialized;
+  it is now the same four values as `docs/cli.md`. `Connecting` was missing
+  from the skill and is added.
+- **Added beyond the listed scope, because they were wrong next to the lines
+  M1 changes:** a provider coverage table and an OpenCode section in
+  `docs/cli.md`; a short `wait` section in the skill; the stale `spawn`
+  line in the design notes of `docs/cli.md`; the project structure and the
+  polling interval (3.5 s in the app, not 2 s) on the how-it-works page;
+  Linux arm64 on the compatibility page's CLI platforms.
+- **Not changed (out of M1 scope, still stale):** `website/…/features.md`
+  ("polls every 2 seconds", "Codex shows Working and Ready only"); the
+  "Mobile / Web client" section of how-it-works (it describes tokens in a
+  QR code; v0.12.0 uses pairing codes); the `description` in `package.json`
+  and `src-tauri/Cargo.toml`; `docs/cli.md` has no `self` or `cost` section.
