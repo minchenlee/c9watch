@@ -27,6 +27,8 @@ pub struct Snapshot {
     pub id: String,
     pub status: SessionStatus,
     pub pending_tool: Option<String>,
+    /// c9watch cannot tell the status (`statusCertainty: "uncertain"`).
+    pub uncertain: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,6 +60,9 @@ pub struct Change {
     pub status: Option<SessionStatus>,
     /// Status in the previous poll; `None` for `started`.
     pub previous_status: Option<SessionStatus>,
+    /// The current status is uncertain: it meets no `done` or
+    /// `needs-input` condition.
+    pub uncertain: bool,
 }
 
 /// Compare the previous poll with `current` and update `prev` in place.
@@ -80,15 +85,21 @@ pub fn diff_sessions(
                 id: snap.id.clone(),
                 status: Some(snap.status.clone()),
                 previous_status: None,
+                uncertain: snap.uncertain,
             }),
             None => {}
-            Some(old) if old.status != snap.status || old.pending_tool != snap.pending_tool => {
+            Some(old)
+                if old.status != snap.status
+                    || old.pending_tool != snap.pending_tool
+                    || old.uncertain != snap.uncertain =>
+            {
                 changes.push(Change {
                     kind: EventKind::StatusChanged,
                     key: snap.key.clone(),
                     id: snap.id.clone(),
                     status: Some(snap.status.clone()),
                     previous_status: Some(old.status.clone()),
+                    uncertain: snap.uncertain,
                 })
             }
             Some(_) => {}
@@ -110,6 +121,7 @@ pub fn diff_sessions(
                 id: old.id,
                 status: None,
                 previous_status: Some(old.status),
+                uncertain: false,
             });
         }
     }
@@ -180,6 +192,9 @@ pub fn wait_outcome(until: Until, change: &Change) -> Option<WaitOutcome> {
         .status
         .as_ref()
         .is_some_and(|s| *s != SessionStatus::Working);
+    // An uncertain status says nothing about the session (roadmap M2).
+    let needs_input = needs_input && !change.uncertain;
+    let not_working = not_working && !change.uncertain;
     let met = match (until, change.kind) {
         (Until::NeedsInput, EventKind::Started | EventKind::StatusChanged) => needs_input,
         (Until::NeedsInput, EventKind::Stopped) => return Some(WaitOutcome::EndedFirst),
@@ -237,6 +252,7 @@ mod tests {
             id: key.rsplit(':').next().unwrap().into(),
             status,
             pending_tool: None,
+            uncertain: false,
         }
     }
 
@@ -247,7 +263,30 @@ mod tests {
             id: "a".into(),
             status: now,
             previous_status: prev,
+            uncertain: false,
         }
+    }
+
+    /// Roadmap M2: an uncertain status (`Connecting` with
+    /// `statusCertainty: "uncertain"`) meets neither `done` nor
+    /// `needs-input`, and turning uncertain is a change `watch` reports.
+    #[test]
+    fn an_uncertain_status_meets_no_done_or_needs_input() {
+        for kind in [EventKind::Started, EventKind::StatusChanged] {
+            let mut c = change(kind, Some(Working), Some(Connecting));
+            c.uncertain = true;
+            assert_eq!(wait_outcome(Until::Done, &c), None, "{kind:?}");
+            assert_eq!(wait_outcome(Until::NeedsInput, &c), None, "{kind:?}");
+            c.uncertain = false;
+            assert_eq!(wait_outcome(Until::Done, &c), Some(WaitOutcome::Met));
+        }
+        let mut prev = HashMap::new();
+        diff_sessions(&mut prev, vec![snap("claudeCode:a", Connecting)], true);
+        let mut unsure = snap("claudeCode:a", Connecting);
+        unsure.uncertain = true;
+        let changes = diff_sessions(&mut prev, vec![unsure], true);
+        assert_eq!(changes.len(), 1);
+        assert!(changes[0].uncertain);
     }
 
     #[test]

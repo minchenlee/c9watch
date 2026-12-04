@@ -1,0 +1,396 @@
+//! Roadmap M2: the three cases of "c9watch does not understand the
+//! harness", each replayed once from the fixed corpus.
+//!
+//! - (a) an unknown but harmless record type: counted, status as usual;
+//! - (b) the data the status needs is not understood: the session is
+//!   uncertain, never a confident status, and never notifies;
+//! - (c) a whole source cannot be read: named as unreadable, no session
+//!   from it is shown with a status.
+//!
+//! Each test copies a corpus `home` into a tempdir and changes the COPY at
+//! run time (one appended line, one changed value, a folder replaced by a
+//! file). Nothing under `tests/corpus/` is changed or added. Each checks
+//! what `list` prints (the session JSON and `diagnostics`), what the
+//! Monitor gets (the same `Session` and `DetectionDiagnostics` the app
+//! serializes), the notification gate (`notification_transitions`), and
+//! what `doctor` reports for the same home.
+
+use super::enrichment::{
+    detect_providers_in, enrich_detected_sessions, DetectResult, ProviderDetectors, Session,
+};
+use super::source::{
+    DetectedSession, DetectionDiagnostics, ProviderFilter, SessionProvider, SessionSource,
+};
+use super::{SessionStatus, StatusCertainty};
+use crate::harness::doctor::{self, DoctorEnv, HarnessState};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+const CLAUDE_PID: u32 = 4_100_078;
+const PROCESS_UPTIME_SECS: i64 = 2 * 60 * 60;
+
+fn corpus_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus")
+}
+
+fn manifest(provider_dir: &str) -> serde_json::Value {
+    let text =
+        std::fs::read_to_string(corpus_root().join(provider_dir).join("manifest.json")).unwrap();
+    serde_json::from_str(&text).unwrap()
+}
+
+fn sample_str(manifest: &serde_json::Value, key: &str) -> String {
+    manifest["samples"][0][key].as_str().unwrap().to_string()
+}
+
+/// The staged copy of a corpus `home` and its record.
+struct Staged {
+    _tmp: tempfile::TempDir,
+    home: PathBuf,
+    record: PathBuf,
+    manifest: serde_json::Value,
+}
+
+fn stage(provider_dir: &str) -> Staged {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = super::corpus_support::stage_home(&corpus_root(), provider_dir, tmp.path());
+    let manifest = manifest(provider_dir);
+    let file = sample_str(&manifest, "file");
+    let record = home.join(file.strip_prefix("home/").unwrap());
+    Staged {
+        _tmp: tmp,
+        home,
+        record,
+        manifest,
+    }
+}
+
+impl Staged {
+    /// Rewrites the copy of the record, then dates it a minute ago (every
+    /// detector drops a transcript that was not written recently).
+    fn change_record(&self, change: impl FnOnce(String) -> String) {
+        let text = std::fs::read_to_string(&self.record).unwrap();
+        std::fs::write(&self.record, change(text)).unwrap();
+        self.age_record();
+    }
+
+    fn age_record(&self) {
+        std::fs::File::options()
+            .write(true)
+            .open(&self.record)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(60))
+            .unwrap();
+    }
+
+    fn session_id(&self) -> String {
+        sample_str(&self.manifest, "sessionId")
+    }
+
+    /// The Claude Code session with a live process injected, through the
+    /// legacy backend (the transcript decides the status), as
+    /// `corpus_replay` replays it.
+    fn claude_sessions(&self) -> Vec<Session> {
+        let claude_dir = self.home.join(".claude");
+        let start = chrono::Utc::now() - chrono::Duration::seconds(PROCESS_UPTIME_SECS);
+        let sessions = claude_dir.join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let cwd = sample_str(&self.manifest, "cwd");
+        std::fs::write(
+            sessions.join(format!("{CLAUDE_PID}.json")),
+            serde_json::json!({
+                "pid": CLAUDE_PID, "sessionId": self.session_id(), "cwd": cwd,
+                "startedAt": start.timestamp_millis() + 2000,
+                "procStart": start.format("%a %b %e %H:%M:%S %Y").to_string(),
+                "pidDomain": "darwin", "kind": "interactive", "entrypoint": "cli",
+                "version": self.manifest["harnessVersion"], "status": "idle",
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let detected = super::detector::test_support::detect_with_processes(
+            &claude_dir,
+            &[(CLAUDE_PID, PathBuf::from(cwd), start.timestamp() as u64)],
+        );
+        enrich_detected_sessions(detected, DetectionDiagnostics::default())
+            .unwrap()
+            .0
+    }
+
+    fn doctor(&self) -> doctor::DoctorReport {
+        doctor::report(&DoctorEnv {
+            home: self.home.clone(),
+            xdg_data_home: None,
+            path_var: None,
+            probe_timeout: Duration::from_secs(2),
+            opencode_server: None,
+        })
+    }
+}
+
+fn provider_health(report: &doctor::DoctorReport, p: SessionProvider) -> &doctor::ProviderHealth {
+    report.providers.iter().find(|h| h.provider == p).unwrap()
+}
+
+/// What `c9watch list` prints for one session (the compact form; the full
+/// form starts from it).
+#[cfg(feature = "cli")]
+fn list_json(session: &Session) -> serde_json::Value {
+    crate::cli::session_json::compact_session(session)
+}
+
+/// Whether the notification gate fires for `session` after a poll that
+/// saw it Working.
+fn notifies_after_working(session: &Session) -> bool {
+    let mut prev = HashMap::from([(session.session_key.clone(), SessionStatus::Working)]);
+    !super::transitions::notification_transitions(&mut prev, false, std::slice::from_ref(session))
+        .is_empty()
+}
+
+/// (a) One record of a type c9watch does not know, after the turn ended:
+/// counted by `doctor`, and the status is the corpus's expected status.
+#[test]
+fn unknown_record_type_is_counted_and_the_status_is_unchanged() {
+    let staged = stage("claude-code");
+    staged.change_record(|text| text + "{\"type\":\"c9watch-replay-unknown-type\"}\n");
+
+    let sessions = staged.claude_sessions();
+    let session = sessions
+        .iter()
+        .find(|s| s.id == staged.session_id())
+        .unwrap();
+    assert_eq!(
+        session.status,
+        SessionStatus::WaitingForInput,
+        "status as usual"
+    );
+    assert_eq!(session.status_certainty, None);
+    assert!(
+        notifies_after_working(session),
+        "a finished turn still notifies"
+    );
+    let json = serde_json::to_value(session).unwrap();
+    assert!(
+        json.get("statusCertainty").is_none(),
+        "Monitor payload: {json}"
+    );
+    #[cfg(feature = "cli")]
+    assert!(list_json(session).get("statusCertainty").is_none());
+
+    let report = staged.doctor();
+    let claude = provider_health(&report, SessionProvider::ClaudeCode);
+    assert_eq!(
+        claude
+            .unknown_record_types
+            .get("c9watch-replay-unknown-type"),
+        Some(&1)
+    );
+    assert_eq!(claude.uncertain_sessions, 0);
+    assert_eq!(
+        claude.state,
+        HarnessState::Verified,
+        "(a) does not change the state"
+    );
+    assert!(claude
+        .reasons
+        .iter()
+        .any(|r| r.code == "unknownRecordTypes"));
+}
+
+/// (b) The last assistant record ends with a stop reason c9watch does not
+/// know. Without the change the record replays to WaitingForInput; with
+/// it the session is uncertain: `Connecting` plus `statusCertainty`, no
+/// "waiting for" fields, and no notification.
+#[test]
+fn status_not_understood_is_uncertain_and_never_notifies() {
+    let staged = stage("claude-code");
+    staged.change_record(|text| {
+        let needle = "\"stop_reason\":\"end_turn\"";
+        let at = text
+            .rfind(needle)
+            .expect("the corpus turn ends with end_turn");
+        format!(
+            "{}\"stop_reason\":\"c9watch_replay_unknown\"{}",
+            &text[..at],
+            &text[at + needle.len()..]
+        )
+    });
+
+    let sessions = staged.claude_sessions();
+    let session = sessions
+        .iter()
+        .find(|s| s.id == staged.session_id())
+        .unwrap();
+    assert_eq!(session.status, SessionStatus::Connecting);
+    assert_eq!(session.status_certainty, Some(StatusCertainty::Uncertain));
+    assert_eq!(
+        session.status_certainty_reason.as_deref(),
+        Some("the stop reason \"c9watch_replay_unknown\"")
+    );
+    assert_eq!(session.waiting_for, None);
+    assert_eq!(session.pending_tool_name, None);
+    assert!(
+        !notifies_after_working(session),
+        "no \"waiting for you\" notification"
+    );
+
+    let json = serde_json::to_value(session).unwrap();
+    assert_eq!(json["status"], "Connecting");
+    assert_eq!(json["statusCertainty"], "uncertain");
+    #[cfg(feature = "cli")]
+    {
+        let listed = list_json(session);
+        assert_eq!(listed["status"], "Connecting");
+        assert_eq!(listed["statusCertainty"], "uncertain");
+        assert!(listed["statusCertaintyReason"].is_string());
+    }
+
+    let report = staged.doctor();
+    let claude = provider_health(&report, SessionProvider::ClaudeCode);
+    assert_eq!(claude.uncertain_sessions, 1);
+    assert!(claude.unknown_record_types.is_empty());
+    assert!(claude.reasons.iter().any(|r| r.code == "uncertainSessions"));
+}
+
+/// The real Codex detector at a staged home, with the corpus rollout held
+/// open by an injected live process; no other provider.
+struct CodexAt(PathBuf);
+
+struct OpenRollouts;
+
+impl super::agent_liveness::OpenFileProbe for OpenRollouts {
+    fn scan(&mut self) -> super::agent_liveness::OpenFileEvidence {
+        let manifest = manifest("codex");
+        let file = sample_str(&manifest, "file");
+        let name = Path::new(&file)
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        super::agent_liveness::OpenFileEvidence::Open([name].into())
+    }
+}
+
+impl ProviderDetectors for CodexAt {
+    fn claude(&mut self) -> Result<DetectResult, String> {
+        Ok(Default::default())
+    }
+    fn codex(&mut self) -> Result<DetectResult, String> {
+        super::codex::CodexSessionSource::at_root(super::codex_archive::default_sessions_root(
+            &self.0,
+        ))
+        .with_process_probe(Box::new(OpenRollouts))
+        .detect()
+        .map_err(|e| e.to_string())
+    }
+    fn cursor(&mut self) -> Result<DetectResult, String> {
+        Ok(Default::default())
+    }
+    fn pi(&mut self) -> Result<DetectResult, String> {
+        Ok(Default::default())
+    }
+    fn opencode(&mut self) -> Result<Vec<DetectedSession>, String> {
+        Ok(Vec::new())
+    }
+}
+
+/// (c) The Codex sessions folder of a staged corpus home is replaced by a
+/// regular file (tests run as root, where `chmod 000` does not stop a
+/// read). The detection lists no Codex session and names the source in
+/// `diagnostics.unreadableSources`; `doctor` reports `unreadable`.
+#[test]
+fn unreadable_source_is_not_shown_as_a_status() {
+    let staged = stage("codex");
+    let filter = ProviderFilter::only([SessionProvider::Codex]);
+    staged.age_record();
+    let (detected, readable) = detect_providers_in(
+        filter,
+        &mut CodexAt(staged.home.clone()),
+        Some(&staged.home),
+    )
+    .unwrap();
+    assert!(readable.unreadable_sources.is_empty());
+    let listed = enrich_detected_sessions(detected, readable).unwrap().0;
+    let before = listed
+        .iter()
+        .find(|s| s.id == staged.session_id())
+        .expect("listed while readable");
+    assert_eq!(before.status, SessionStatus::WaitingForInput);
+    assert_eq!(
+        provider_health(&staged.doctor(), SessionProvider::Codex).state,
+        HarnessState::Verified
+    );
+
+    let root = super::codex_archive::default_sessions_root(&staged.home);
+    std::fs::rename(&root, staged.home.join("moved-sessions")).unwrap();
+    std::fs::write(&root, "not a folder").unwrap();
+
+    let (detected, diagnostics) = detect_providers_in(
+        filter,
+        &mut CodexAt(staged.home.clone()),
+        Some(&staged.home),
+    )
+    .unwrap();
+    let (sessions, diagnostics) = enrich_detected_sessions(detected, diagnostics).unwrap();
+    assert!(
+        sessions
+            .iter()
+            .all(|s| s.provider != SessionProvider::Codex),
+        "no Codex session is shown with a status"
+    );
+    assert_eq!(diagnostics.unreadable_sources.len(), 1);
+    assert_eq!(
+        diagnostics.unreadable_sources[0].provider,
+        SessionProvider::Codex
+    );
+    assert_eq!(
+        diagnostics.unreadable_sources[0].reason,
+        "~/.codex/sessions is not a folder."
+    );
+    let json = serde_json::to_value(&diagnostics).unwrap();
+    assert_eq!(json["unreadableSources"][0]["provider"], "codex");
+    let mut prev = HashMap::new();
+    assert!(super::transitions::notification_transitions(&mut prev, false, &sessions).is_empty());
+
+    let report = staged.doctor();
+    let codex = provider_health(&report, SessionProvider::Codex);
+    assert_eq!(codex.state, HarnessState::Unreadable);
+    assert_eq!(codex.reasons[0].code, "dataRootUnreadable");
+    assert_eq!(codex.files_scanned, 0);
+}
+
+/// (b) for Cursor and Pi, which read every line themselves: a message with
+/// a role c9watch does not know, appended to a copy of the corpus record,
+/// makes the session uncertain; a last line still being written does not.
+#[test]
+fn cursor_and_pi_unknown_roles_are_uncertain_but_a_cut_last_line_is_not() {
+    let cursor = stage("cursor");
+    cursor.change_record(|text| text + "{\"role\":\"assist");
+    let health = super::cursor::summarize_for_test(&cursor.record);
+    assert_eq!(health.uncertain, None);
+    cursor.change_record(|text| {
+        let cut = text.rfind('\n').unwrap() + 1;
+        text[..cut].to_string() + "{\"role\":\"narrator\"}\n"
+    });
+    let health = super::cursor::summarize_for_test(&cursor.record);
+    assert_eq!(
+        health.uncertain.as_deref(),
+        Some("a Cursor message with the role \"narrator\"")
+    );
+
+    let pi = stage("pi");
+    pi.change_record(|text| text + "{\"type\":\"message\",\"mess");
+    let summary = super::pi::summarize_pi_transcript(&pi.record).unwrap();
+    assert_eq!(summary.record_health.uncertain, None);
+    assert_eq!(summary.record_health.unreadable_records, 0);
+    pi.change_record(|text| {
+        let cut = text.rfind('\n').unwrap() + 1;
+        text[..cut].to_string() + "{\"type\":\"message\",\"message\":{\"role\":\"oracle\"}}\n"
+    });
+    let summary = super::pi::summarize_pi_transcript(&pi.record).unwrap();
+    assert_eq!(
+        summary.record_health.uncertain.as_deref(),
+        Some("a Pi message with the role \"oracle\"")
+    );
+}

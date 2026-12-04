@@ -17,6 +17,13 @@ pub fn notification_transitions<'a>(
 ) -> Vec<&'a Session> {
     let mut transitioned = Vec::new();
     for session in sessions {
+        // Roadmap M2: c9watch cannot tell this status, so it never
+        // notifies, and `prev` keeps the last status it could tell: when the
+        // status is understood again, a real Working → waiting change
+        // still notifies.
+        if session.is_uncertain() {
+            continue;
+        }
         if !first_cycle {
             let should_notify = matches!(
                 (prev.get(&session.session_key), &session.status),
@@ -93,6 +100,21 @@ mod tests {
 
         assert!(notification_transitions(&mut prev, false, &sessions).is_empty());
         assert_eq!(prev.get("new"), Some(&SessionStatus::WaitingForInput));
+    }
+
+    #[test]
+    fn an_uncertain_session_never_notifies_and_keeps_its_last_status() {
+        let mut prev = HashMap::new();
+        prev.insert("a".to_string(), SessionStatus::Working);
+        let mut unsure = session("a", SessionStatus::WaitingForInput);
+        crate::session::enrichment::mark_uncertain(&mut unsure, "test".into());
+        assert!(notification_transitions(&mut prev, false, &[unsure]).is_empty());
+        assert_eq!(prev.get("a"), Some(&SessionStatus::Working));
+        let back = vec![session("a", SessionStatus::WaitingForInput)];
+        assert_eq!(
+            keys(notification_transitions(&mut prev, false, &back)),
+            vec!["a"]
+        );
     }
 
     #[test]

@@ -102,8 +102,18 @@ impl ClaudeRetention {
         self.failures.record(!claude_failed);
         let kept_cards = claude_failed && !self.last.is_empty();
         if claude_failed {
+            // Once Claude Code stays unreadable (the stale mark), a kept
+            // card's status is a guess: it is shown as uncertain and never
+            // notifies (roadmap M2).
+            let unreadable = self.failures.stale;
             sessions.extend(self.last.iter().cloned().map(|mut s| {
                 s.source_health = Some(crate::session::source::SourceHealth::Stale);
+                if unreadable {
+                    crate::session::enrichment::mark_uncertain(
+                        &mut s,
+                        "Claude Code could not be read for several polls".to_string(),
+                    );
+                }
                 s
             }));
         } else {
@@ -415,6 +425,14 @@ mod tests {
             let stale = keep.apply(&mut partial, true).stale;
             assert_eq!(keys(&partial), ["codex:b", "claudeCode:a"], "poll {poll}");
             assert_eq!(stale, poll == STALE_AFTER_FAILED_POLLS, "poll {poll}");
+            // Roadmap M2: a kept card is uncertain once Claude stays unreadable.
+            assert_eq!(partial[1].is_uncertain(), stale, "poll {poll}");
+            if stale {
+                assert_eq!(partial[1].status, SessionStatus::Connecting);
+                let mut prev =
+                    HashMap::from([(partial[1].session_key.clone(), SessionStatus::Working)]);
+                assert!(notification_transitions(&mut prev, false, &partial[1..]).is_empty());
+            }
         }
 
         // Claude answers again: its fresh list replaces the kept one.

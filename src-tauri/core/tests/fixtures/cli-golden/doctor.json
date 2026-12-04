@@ -1,0 +1,110 @@
+{
+  "schema": 1,
+  "providers": [
+    {
+      "provider": "claudeCode",
+      "label": "Claude Code",
+      "support": "supported",
+      "state": "verified",
+      "installedVersion": "2.1.329",
+      "installedVersionSource": "binary",
+      "verifiedVersion": "2.1.329",
+      "verifiedLine": "minor",
+      "dataRoot": "~/.claude/projects",
+      "dataRootState": "readable",
+      "filesScanned": 1,
+      "recordsScanned": 188,
+      "unknownRecordTypes": {},
+      "unreadableRecords": 0,
+      "uncertainSessions": 0,
+      "reasons": []
+    },
+    {
+      "provider": "codex",
+      "label": "Codex",
+      "support": "supported",
+      "state": "unverified",
+      "installedVersion": "0.172.0",
+      "installedVersionSource": "binary",
+      "verifiedVersion": "0.171.0",
+      "verifiedLine": "minor",
+      "dataRoot": "~/.codex/sessions",
+      "dataRootState": "readable",
+      "filesScanned": 1,
+      "recordsScanned": 114,
+      "unknownRecordTypes": {},
+      "unreadableRecords": 0,
+      "uncertainSessions": 0,
+      "reasons": [
+        {
+          "code": "notVerified",
+          "message": "Codex 0.172.0 is installed; c9watch is verified with 0.171.x."
+        }
+      ]
+    },
+    {
+      "provider": "cursor",
+      "label": "Cursor",
+      "support": "supported",
+      "state": "unverified",
+      "installedVersion": null,
+      "installedVersionSource": null,
+      "verifiedVersion": "",
+      "verifiedLine": "exact",
+      "dataRoot": "~/.cursor/projects",
+      "dataRootState": "readable",
+      "filesScanned": 1,
+      "recordsScanned": 14,
+      "unknownRecordTypes": {},
+      "unreadableRecords": 0,
+      "uncertainSessions": 0,
+      "reasons": [
+        {
+          "code": "notVerified",
+          "message": "No version of Cursor is verified yet."
+        }
+      ]
+    },
+    {
+      "provider": "pi",
+      "label": "Pi",
+      "support": "supported",
+      "state": "verified",
+      "installedVersion": "1.3.0",
+      "installedVersionSource": "binary",
+      "verifiedVersion": "1.3.0",
+      "verifiedLine": "minor",
+      "dataRoot": "~/.pi/agent/sessions",
+      "dataRootState": "readable",
+      "filesScanned": 1,
+      "recordsScanned": 12,
+      "unknownRecordTypes": {},
+      "unreadableRecords": 0,
+      "uncertainSessions": 0,
+      "reasons": []
+    },
+    {
+      "provider": "opencode",
+      "label": "OpenCode",
+      "support": "preview",
+      "state": "unreadable",
+      "installedVersion": null,
+      "installedVersionSource": null,
+      "verifiedVersion": "2.0.15",
+      "verifiedLine": "minor",
+      "dataRoot": "~/.local/share/opencode/opencode.db",
+      "dataRootState": "readable",
+      "filesScanned": 0,
+      "recordsScanned": 0,
+      "unknownRecordTypes": {},
+      "unreadableRecords": 0,
+      "uncertainSessions": 0,
+      "reasons": [
+        {
+          "code": "openCode2WithoutServer",
+          "message": "~/.local/share/opencode/opencode.db holds OpenCode 2 data, which c9watch cannot read yet."
+        }
+      ]
+    }
+  ]
+}

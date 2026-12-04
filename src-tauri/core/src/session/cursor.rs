@@ -60,6 +60,8 @@ pub struct CursorTranscriptSummary {
     pub started_at_ms: Option<i64>,
     pub last_timestamp: String,
     pub empty: bool,
+    /// Record types and status records c9watch does not understand (M2).
+    pub record_health: super::record_health::RecordHealth,
 }
 
 impl CursorTranscriptSummary {
@@ -959,6 +961,21 @@ fn collect_transcript_refs(projects_root: &Path) -> Vec<TranscriptRef> {
     refs
 }
 
+/// The record health of one transcript, as the detector reads it.
+#[cfg(test)]
+pub(crate) fn summarize_for_test(path: &Path) -> super::record_health::RecordHealth {
+    let transcript = TranscriptRef {
+        path: path.to_path_buf(),
+        session_id: "test".into(),
+        agent_kind: AgentKind::Root,
+        parent_thread_id: None,
+        project_key: String::new(),
+    };
+    parse_transcript(path, &transcript, true)
+        .unwrap()
+        .record_health
+}
+
 fn parse_transcript(
     path: &Path,
     transcript: &TranscriptRef,
@@ -1021,8 +1038,13 @@ fn parse_transcript_range(
             continue;
         }
         let Ok(value) = serde_json::from_str::<Value>(line) else {
+            // Only complete lines get here (a cut last line stopped above).
+            summary.record_health.observe_unreadable();
             continue;
         };
+        summary
+            .record_health
+            .observe_value(super::SessionProvider::Cursor, &value);
         if apply_transcript_line(&mut summary, &value, compact) {
             saw_lifecycle = true;
         }

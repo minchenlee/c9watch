@@ -7,7 +7,7 @@ One sample for each provider. Each provider folder has a `manifest.json` that sa
 |---|---|---|---|---|
 | Claude Code | `claude-code/home/.claude/projects/...` | 2.1.329 | idle | status replay |
 | Codex | `codex/home/.codex/sessions/...` | 0.171.0 | idle | status replay |
-| Pi | `pi/home/.pi/agent/sessions/...` | not recorded | idle | status replay |
+| Pi | `pi/home/.pi/agent/sessions/...` | 1.3.0 (inferred from the install time) | idle | status replay |
 | Cursor | `cursor/home/.cursor/projects/...` | not recorded | idle | status replay |
 | OpenCode | `opencode/opencode.sql` | 2.0.15 | idle | rows only, no status replay (waits for M8) |
 
@@ -39,7 +39,8 @@ For Claude Code, Codex, Cursor and Pi the test:
 6. reads the conversation with the function behind `c9watch view` and compares the number of
    messages with `conversationMessages` and the number of tool calls with the sum of `toolCalls`.
 
-It also checks `lines`, and that `harnessVersion` is the version written in the record.
+It also checks `lines`, and that `harnessVersion` is the version written in the record (or,
+when the record has none, that `harnessVersionSource` says how it was inferred).
 
 Claude Code has a second test for the CLI backend (`claude agents --json`). There the status
 word comes from the injected CLI row, so it only shows that the record is matched and listed.
@@ -142,8 +143,9 @@ The sanitizer is closed-world: it copies a field only when the field is on an ex
   "waiting" case would also need the timestamps inside the record moved; no test does that.
 - `expectedStatus` in the manifests comes from the idle row of `docs/accuracy-matrix.md`.
 - There is one sample for each provider and all of them are finished turns.
-- The Pi and Cursor records do not say which harness version wrote them, so the daily check
-  shows "not recorded" for them and cannot say whether they are behind.
+- The Pi and Cursor records do not say which harness version wrote them. For Pi the owner
+  inferred 1.3.0 from the install time (`harnessVersionSource` says so), so the daily check
+  compares it; Cursor stays "not recorded" and the daily check cannot say whether it is behind.
 - The OpenCode sample has no status replay: c9watch reads OpenCode over HTTP today, and the HTTP
   status comes from the running server, not from these tables. It waits for the database
   reader (roadmap M8).

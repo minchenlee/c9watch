@@ -189,6 +189,15 @@ impl Corpus {
                     self.provider
                 );
             }
+            // The record carries no harness version, and the owner inferred
+            // it from elsewhere (for Pi: the install time); the source says so.
+            (None, Some(Value::String(version))) if source.starts_with("inferred") => {
+                assert!(
+                    !version.is_empty(),
+                    "{}: empty `harnessVersion`",
+                    self.provider
+                )
+            }
             (None, Some(Value::Null)) => assert!(
                 source.starts_with("not recorded"),
                 "{}/manifest.json: a null `harnessVersion` needs a `harnessVersionSource` that \

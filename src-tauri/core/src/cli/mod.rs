@@ -20,7 +20,7 @@ pub enum CostSortDir {
 mod activity;
 mod cost;
 mod index;
-mod session_json;
+pub(crate) mod session_json;
 mod session_ref;
 use activity::cmd_activity;
 use cost::cmd_cost;
@@ -52,6 +52,7 @@ pub const CLI_COMMANDS: &[&str] = &[
     "activity",
     "cost",
     "index",
+    "doctor",
     "usage-bridge",
     "hooks",
     "help",
@@ -341,6 +342,15 @@ pub enum Commands {
         #[command(subcommand)]
         command: IndexCommand,
     },
+
+    /// Check each harness: installed version, last verified version, and
+    /// whether c9watch can read its records
+    ///
+    /// Prints one JSON object with `schema: 1` and one entry per provider:
+    /// `state` is `verified`, `unverified`, `unreadable` or `notInstalled`.
+    /// Runs `<harness> --version` (no other argument) when the harness is on
+    /// PATH. Nothing is sent over the network or written.
+    Doctor,
 }
 
 /// Run the CLI and return the exit code.
@@ -430,6 +440,9 @@ pub fn run(cli: Cli) {
             cli.pretty,
         ),
         Commands::Index { command } => cmd_index(command, cli.pretty),
+        Commands::Doctor => {
+            crate::harness::doctor::doctor().and_then(|r| print_json(&r, cli.pretty))
+        }
     };
 
     if let Err(e) = result {
@@ -750,6 +763,7 @@ fn poll_sessions(
             id: s.id.clone(),
             status: s.status.clone(),
             pending_tool: s.pending_tool_name.clone(),
+            uncertain: s.is_uncertain(),
         })
         .collect();
     Some((snapshots, sessions))
