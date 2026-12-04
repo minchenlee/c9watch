@@ -7,7 +7,7 @@ import { useWebSocket } from '../ws';
 import { get } from 'svelte/store';
 import { localCommand } from './platform';
 import { openLegacySession } from './ws-legacy';
-import type { LocalIndexStatus } from '../local-index-utils';
+import type { LocalIndexStatus, RetentionPreview } from '../local-index-utils';
 export { CapabilityDisabledError } from '../ws';
 export { getServerInfo, createPairingCode, forgetPairedClients, getRemoteAccess, setRemoteAccess, revealInFileManager, getDebugLogs } from './platform';
 export type { ServerInfo, PairingCode, RemoteAccess } from './platform';
@@ -85,9 +85,14 @@ export async function connectOpenCode(url: string, username: string, password: s
 export async function getLocalIndexStatus(): Promise<LocalIndexStatus | null> {
     return (await request('index.status')) ?? null;
 }
-/** `days`: `null` keeps everything forever. Returns the new status. */
-export async function setLocalIndexRetention(days: number | null): Promise<LocalIndexStatus> {
-    return request('index.retention', { days });
+/** What a retention of `days` would remove now. Reads only. */
+export async function previewLocalIndexRetention(days: number | null): Promise<RetentionPreview> {
+    return request('index.preview', { days });
+}
+/** `days`: `null` keeps everything forever. The desktop refuses a change
+ * that removes sessions now unless `confirm` is true. Returns the new status. */
+export async function setLocalIndexRetention(days: number | null, confirm: boolean): Promise<LocalIndexStatus> {
+    return request('index.retention', { days, confirm });
 }
 /** Empties the index. The desktop refuses unless `confirm` is true. */
 export async function clearLocalIndex(confirm: boolean): Promise<LocalIndexStatus> {

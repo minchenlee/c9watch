@@ -7,7 +7,7 @@
  * conversation text. Only the desktop app has it: remote clients get `null`.
  */
 
-import type { SessionActivity } from './types';
+import type { HistoryEntry, SessionActivity } from './types';
 import { activitySummaryLabel, displayPath, formatActivityDuration } from './activity-utils';
 
 /** `IndexStats` of the core crate (`c9watch index status --json`). */
@@ -34,9 +34,18 @@ export interface LocalIndexStatus {
 	path: string;
 	/** False until the first import creates the file. */
 	exists: boolean;
+	/** A file is at the path but cannot be read as an index; it is left as it is. */
+	unreadable: boolean;
 	stats: LocalIndexStats | null;
 	/** The retention in effect; `null` = keep forever. */
 	retentionDays: number | null;
+}
+
+/** What `preview_local_index_retention` returns: what a change would remove now. */
+export interface RetentionPreview {
+	sessions: number;
+	/** Of `sessions`, those whose transcript is gone: they cannot be restored. */
+	goneSessions: number;
 }
 
 /** Used while there is no index file yet (the core default). */
@@ -46,13 +55,15 @@ export interface RetentionOption {
 	/** `null` = keep forever. */
 	days: number | null;
 	label: string;
+	/** In a sentence: "older than {period}". */
+	period: string;
 }
 
 export const RETENTION_OPTIONS: readonly RetentionOption[] = [
-	{ days: 90, label: '90 days' },
-	{ days: 365, label: '1 year' },
-	{ days: 730, label: '2 years' },
-	{ days: null, label: 'Forever' }
+	{ days: 90, label: '90 days', period: '90 days' },
+	{ days: 365, label: '1 year', period: '1 year' },
+	{ days: 730, label: '2 years', period: '2 years' },
+	{ days: null, label: 'Forever', period: 'forever' }
 ];
 
 /** The option for `days`, or `null` when it is not one of the choices. */
@@ -82,16 +93,57 @@ export function keptLabel(status: LocalIndexStatus | null | undefined): string {
 	return `${sessions} ${sessions === 1 ? 'session' : 'sessions'} · ${formatIndexSize(status.stats.fileBytes)}`;
 }
 
-/** Steps of the "Clear index" action: it asks once more before it clears. */
-export type ClearStep = 'idle' | 'confirm' | 'clearing';
-export type ClearEvent = 'request' | 'confirm' | 'cancel' | 'done';
+export const UNREADABLE_TEXT = 'The index file could not be read. c9watch left it untouched.';
 
-export function nextClearStep(step: ClearStep, event: ClearEvent): ClearStep {
+/** The second line of a removal question, or `null` when nothing gone is removed. */
+export function goneWarning(sessions: number, gone: number): string | null {
+	if (!(gone > 0)) return null;
+	if (sessions === 1) return 'It has no transcript and cannot be restored.';
+	return `${gone} of them ${gone === 1 ? 'has' : 'have'} no transcript and cannot be restored.`;
+}
+
+export interface ConfirmText {
+	question: string;
+	warning: string | null;
+}
+
+/** The question before a retention change that removes sessions now. */
+export function retentionConfirmText(days: number | null, preview: RetentionPreview): ConfirmText {
+	const period = retentionOption(days)?.period ?? `${days} days`;
+	const n = preview.sessions;
+	return {
+		question: `Remove ${n} ${n === 1 ? 'session' : 'sessions'} older than ${period}?`,
+		warning: goneWarning(n, preview.goneSessions)
+	};
+}
+
+/** The question before a clear. */
+export function clearConfirmText(stats: Pick<LocalIndexStats, 'sessions' | 'goneSessions'> | null | undefined): ConfirmText {
+	const n = stats?.sessions ?? 0;
+	return {
+		question: n === 1 ? 'Remove the 1 session from the index?' : `Remove all ${n} sessions from the index?`,
+		warning: goneWarning(n, stats?.goneSessions ?? 0)
+	};
+}
+
+/** Whether a retention choice must be confirmed first: it removes sessions now. */
+export function retentionNeedsConfirm(preview: RetentionPreview | null | undefined): boolean {
+	return !!preview && preview.sessions > 0;
+}
+
+/**
+ * Steps of an action that removes sessions (Clear index, a shorter
+ * retention): it asks once more before it runs.
+ */
+export type ConfirmStep = 'idle' | 'confirm' | 'running';
+export type ConfirmEvent = 'request' | 'confirm' | 'cancel' | 'done';
+
+export function nextConfirmStep(step: ConfirmStep, event: ConfirmEvent): ConfirmStep {
 	switch (event) {
 		case 'request':
 			return step === 'idle' ? 'confirm' : step;
 		case 'confirm':
-			return step === 'confirm' ? 'clearing' : step;
+			return step === 'confirm' ? 'running' : step;
 		case 'cancel':
 			return step === 'confirm' ? 'idle' : step;
 		case 'done':
@@ -99,24 +151,22 @@ export function nextClearStep(step: ClearStep, event: ClearEvent): ClearStep {
 	}
 }
 
-/** The clear command runs only from the confirm step. */
-export function clearConfirmed(step: ClearStep): boolean {
+/** The command runs only from the confirm step. */
+export function confirmed(step: ConfirmStep): boolean {
 	return step === 'confirm';
 }
 
-// TODO(M14 WP2): `sourceGone` is being added to `HistoryEntry` in types.ts;
-// use the field directly then and remove this narrow type.
-type MaybeGone = { sourceGone?: boolean };
-
 /**
  * True when History has this session only from the local index: its
- * transcript was deleted, so there is no conversation to open.
+ * transcript was removed, so there is no conversation to open.
  */
-export function isSourceGone(entry: object | null | undefined): boolean {
-	return !!entry && (entry as MaybeGone).sourceGone === true;
+export function isSourceGone(entry: Pick<HistoryEntry, 'sourceGone'> | null | undefined): boolean {
+	return entry?.sourceGone === true;
 }
 
 export const SOURCE_GONE_BADGE = 'Transcript removed';
+/** Shown instead of the prompt on a gone row: the index never keeps it. */
+export const PROMPT_NOT_KEPT = 'Prompt not kept';
 
 /** Files listed in the summary of a removed transcript; the rest are counted. */
 export const GONE_FILES_SHOWN = 20;
@@ -134,11 +184,12 @@ export interface GoneSummary {
 /**
  * What the History overlay shows for a session whose transcript is gone:
  * the kept metadata and activity summary, never conversation text.
+ * `formatTime` is the History list's own time text.
  */
 export function goneSummary(
 	entry: { project?: string | null; timestamp?: number | null },
 	activity: SessionActivity | null | undefined,
-	formatTime: (ms: number) => string = (ms) => new Date(ms).toLocaleString()
+	formatTime: (ms: number) => string
 ): GoneSummary {
 	const rows: { label: string; value: string }[] = [];
 	if (entry.project) rows.push({ label: 'Project', value: entry.project });

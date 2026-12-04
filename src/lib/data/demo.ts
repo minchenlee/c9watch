@@ -1,5 +1,5 @@
 import type { Transport } from './transport';
-import { getDemoSessions, getDemoHistoryEntries, getDemoCostData, demoConversations, getDemoAwayActivity, getDemoSessionActivity, getDemoDiagnostics, getDemoLocalIndexStatus, setDemoLocalIndexRetention, clearDemoLocalIndex } from '../demo/data';
+import { getDemoSessions, getDemoHistoryEntries, getDemoCostData, demoConversations, getDemoAwayActivity, getDemoSessionActivity, getDemoDiagnostics, getDemoLocalIndexStatus, previewDemoLocalIndexRetention, setDemoLocalIndexRetention, clearDemoLocalIndex } from '../demo/data';
 import { demoSubscriptionUsage } from '../subscription-usage';
 export const demoTransport: Transport = {
     async request(method, p) {
@@ -14,7 +14,8 @@ export const demoTransport: Transport = {
             case 'cost.get': return getDemoCostData();
             case 'memory.list': return { projects: [] };
             case 'index.status': return getDemoLocalIndexStatus();
-            case 'index.retention': return setDemoLocalIndexRetention(p.days);
+            case 'index.preview': return previewDemoLocalIndexRetention(p.days);
+            case 'index.retention': return setDemoLocalIndexRetention(p.days, p.confirm);
             case 'index.clear': return clearDemoLocalIndex(p.confirm);
             case 'usage.subscriptions': return { usage: demoSubscriptionUsage() };
             case 'subagent.list': return { subagents: {} };

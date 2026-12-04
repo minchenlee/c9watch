@@ -3,7 +3,7 @@
 	import type { HistoryEntry, SessionActivity } from '$lib/types';
 	import { getSessionActivity } from '$lib/api';
 	import { supportsActivity } from '$lib/activity-utils';
-	import { goneSummary } from '$lib/local-index-utils';
+	import { SOURCE_GONE_BADGE, goneSummary } from '$lib/local-index-utils';
 	import ConversationOverlay from './ConversationOverlay.svelte';
 	import ProviderBadge from './ProviderBadge.svelte';
 
@@ -13,14 +13,17 @@
 	 */
 	interface Props {
 		entry: HistoryEntry;
+		/** The History list's time text, so both say the same. */
+		formatTime: (ms: number) => string;
 		onclose: () => void;
 	}
 
-	let { entry, onclose }: Props = $props();
+	let { entry, formatTime, onclose }: Props = $props();
 
 	let activity = $state<SessionActivity | null>(null);
-	let loaded = $state(false);
-	let summary = $derived(goneSummary(entry, activity));
+	/** `failed`: the read was refused or failed; nothing to show. */
+	let load = $state<'loading' | 'loaded' | 'failed'>('loading');
+	let summary = $derived(goneSummary(entry, activity, formatTime));
 	let title = $derived(entry.customTitle || entry.codexTitle || entry.cursorTitle || entry.aiTitle || entry.projectName);
 
 	onMount(() => {
@@ -28,11 +31,18 @@
 		const provider = entry.provider ?? 'claudeCode';
 		if (supportsActivity(provider)) {
 			getSessionActivity(entry.sessionId, provider)
-				.then((value) => { if (current) activity = value; })
-				.catch(() => { /* nothing kept: the overlay says so */ })
-				.finally(() => { if (current) loaded = true; });
+				.then((value) => {
+					if (!current) return;
+					activity = value;
+					load = 'loaded';
+				})
+				.catch((error) => {
+					if (!current) return;
+					console.error('[history] activity summary of a removed transcript:', error);
+					load = 'failed';
+				});
 		} else {
-			loaded = true;
+			load = 'loaded';
 		}
 		return () => { current = false; };
 	});
@@ -44,18 +54,20 @@
 			<ProviderBadge provider={entry.provider} surface={entry.surface} />
 			<h2 id="overlay-title" class="project-name">{title}</h2>
 		</div>
-		<span class="gone-label">Transcript removed</span>
+		<span class="gone-label">{SOURCE_GONE_BADGE}</span>
 		<button type="button" class="close-btn" onclick={onclose} aria-label="Close">×</button>
 	</header>
 
 	<div class="gone-area">
-		<p class="gone-note">The transcript of this session was deleted. c9watch kept this summary; it never keeps the conversation itself.</p>
+		<p class="gone-note">The transcript of this session was removed. c9watch kept this summary; it never keeps the conversation itself.</p>
 		<dl class="gone-rows">
 			{#each summary.rows as row (row.label)}
 				<dt>{row.label}</dt><dd>{row.value}</dd>
 			{/each}
 		</dl>
-		{#if loaded && !summary.hasActivity}
+		{#if load === 'failed'}
+			<p class="gone-note">The activity summary could not be read.</p>
+		{:else if load === 'loaded' && !summary.hasActivity}
 			<p class="gone-note">No activity summary was kept for this session.</p>
 		{/if}
 		{#if summary.files.length > 0}
@@ -106,9 +118,10 @@
 		font-family: var(--font-pixel);
 		font-size: 9px;
 		color: var(--text-muted);
-		padding: 2px 6px;
+		padding: 1px 5px;
 		border: 1px solid var(--border-muted);
-		letter-spacing: 0.1em;
+		letter-spacing: 0.08em;
+		line-height: 1;
 		text-transform: uppercase;
 		white-space: nowrap;
 		flex-shrink: 0;

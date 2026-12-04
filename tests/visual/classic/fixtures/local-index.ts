@@ -6,7 +6,7 @@
  * the index; no committed baseline uses it yet.
  */
 import type { HistoryEntry, SessionActivity } from '../../../../src/lib/types';
-import type { LocalIndexStatus } from '../../../../src/lib/local-index-utils';
+import type { LocalIndexStatus, RetentionPreview } from '../../../../src/lib/local-index-utils';
 import { history } from './index';
 
 const PATH = '/Users/visual/Library/Application Support/com.minchenlee.c9watch/local-index.sqlite3';
@@ -14,6 +14,7 @@ const PATH = '/Users/visual/Library/Application Support/com.minchenlee.c9watch/l
 export const localIndexStatus: LocalIndexStatus = {
 	path: PATH,
 	exists: true,
+	unreadable: false,
 	retentionDays: 365,
 	stats: {
 		path: PATH,
@@ -31,6 +32,11 @@ export const localIndexStatus: LocalIndexStatus = {
 		lastImportMs: null
 	}
 };
+
+/** What a retention of `days` would remove from the fixture index (1 year now). */
+export function retentionPreview(days: number | null): RetentionPreview {
+	return days === 90 ? { sessions: 121, goneSessions: 23 } : { sessions: 0, goneSessions: 0 };
+}
 
 /** The History row the `historyGone` option marks. */
 export const goneSessionId = 'hist-0001';

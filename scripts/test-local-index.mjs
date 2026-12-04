@@ -1,6 +1,7 @@
 // The local history index (M14) in the app: status text, retention choices,
-// the two-step clear, History rows whose transcript is gone, and the
-// transports (desktop only; remote clients get nothing).
+// the confirmations before anything is removed, History rows whose
+// transcript is gone, and the transports (desktop only; remote clients get
+// nothing).
 process.env.TZ = 'UTC';
 
 import assert from 'node:assert/strict';
@@ -21,8 +22,9 @@ const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
 const status = (overrides = {}, stats = {}) => ({
   path: '/data/com.minchenlee.c9watch/local-index.sqlite3',
   exists: true,
+  unreadable: false,
   retentionDays: 365,
-  stats: { sessions: 214, fileBytes: 2_411_724, retentionDays: 365, readOnly: false, ...stats },
+  stats: { sessions: 214, goneSessions: 37, fileBytes: 2_411_724, retentionDays: 365, readOnly: false, ...stats },
   ...overrides
 });
 
@@ -49,21 +51,52 @@ test('what is kept: sessions and size, or nothing yet', () => {
   assert.equal(utils.formatIndexSize(-1), '0 B');
 });
 
-test('clear asks once more, and only the confirm step sends it', () => {
+test('an action that removes sessions asks once more, and only the confirm step runs it', () => {
   let step = 'idle';
-  assert.equal(utils.clearConfirmed(step), false);
-  step = utils.nextClearStep(step, 'confirm');
+  assert.equal(utils.confirmed(step), false);
+  step = utils.nextConfirmStep(step, 'confirm');
   assert.equal(step, 'idle', 'a confirm without a request does nothing');
-  step = utils.nextClearStep(step, 'request');
+  step = utils.nextConfirmStep(step, 'request');
   assert.equal(step, 'confirm');
-  assert.equal(utils.clearConfirmed(step), true);
-  assert.equal(utils.nextClearStep(step, 'cancel'), 'idle');
-  step = utils.nextClearStep(step, 'confirm');
-  assert.equal(step, 'clearing');
-  assert.equal(utils.clearConfirmed(step), false, 'no second clear while one runs');
-  assert.equal(utils.nextClearStep(step, 'request'), 'clearing');
-  assert.equal(utils.nextClearStep(step, 'cancel'), 'clearing');
-  assert.equal(utils.nextClearStep(step, 'done'), 'idle');
+  assert.equal(utils.confirmed(step), true);
+  assert.equal(utils.nextConfirmStep(step, 'cancel'), 'idle');
+  step = utils.nextConfirmStep(step, 'confirm');
+  assert.equal(step, 'running');
+  assert.equal(utils.confirmed(step), false, 'no second run while one runs');
+  assert.equal(utils.nextConfirmStep(step, 'request'), 'running');
+  assert.equal(utils.nextConfirmStep(step, 'cancel'), 'running');
+  assert.equal(utils.nextConfirmStep(step, 'done'), 'idle');
+});
+
+test('a retention that removes sessions now must be confirmed; one that removes nothing need not', () => {
+  assert.equal(utils.retentionNeedsConfirm({ sessions: 3, goneSessions: 0 }), true);
+  assert.equal(utils.retentionNeedsConfirm({ sessions: 0, goneSessions: 0 }), false);
+  assert.equal(utils.retentionNeedsConfirm(null), false);
+});
+
+test('the removal questions name what cannot be restored', () => {
+  assert.deepEqual({ ...utils.retentionConfirmText(90, { sessions: 121, goneSessions: 23 }) }, {
+    question: 'Remove 121 sessions older than 90 days?',
+    warning: '23 of them have no transcript and cannot be restored.'
+  });
+  assert.deepEqual({ ...utils.retentionConfirmText(365, { sessions: 4, goneSessions: 0 }) }, {
+    question: 'Remove 4 sessions older than 1 year?',
+    warning: null
+  });
+  assert.equal(utils.retentionConfirmText(730, { sessions: 2, goneSessions: 1 }).warning, '1 of them has no transcript and cannot be restored.');
+  assert.deepEqual({ ...utils.retentionConfirmText(90, { sessions: 1, goneSessions: 1 }) }, {
+    question: 'Remove 1 session older than 90 days?',
+    warning: 'It has no transcript and cannot be restored.'
+  });
+  assert.deepEqual({ ...utils.clearConfirmText(status().stats) }, {
+    question: 'Remove all 214 sessions from the index?',
+    warning: '37 of them have no transcript and cannot be restored.'
+  });
+  assert.deepEqual({ ...utils.clearConfirmText({ sessions: 5, goneSessions: 0 }) }, {
+    question: 'Remove all 5 sessions from the index?',
+    warning: null
+  });
+  assert.equal(utils.UNREADABLE_TEXT, 'The index file could not be read. c9watch left it untouched.');
 });
 
 test('only rows marked sourceGone are gone', () => {
@@ -72,6 +105,7 @@ test('only rows marked sourceGone are gone', () => {
     assert.equal(utils.isSourceGone(row), false, JSON.stringify(row));
   }
   assert.equal(utils.SOURCE_GONE_BADGE, 'Transcript removed');
+  assert.equal(utils.PROMPT_NOT_KEPT, 'Prompt not kept');
 });
 
 test('the summary of a gone session holds metadata and the activity summary only', () => {
@@ -105,21 +139,50 @@ test('the summary of a gone session holds metadata and the activity summary only
 
 // ── Transports ──────────────────────────────────────────────────────
 
-test('the desktop transport calls one command each, with the confirm flag', async () => {
+test('the desktop transport calls one command each and forwards confirm as given', async () => {
   globalThis.__indexInvoked = [];
   const core = dataUrl('export const invoke = (cmd, args) => { globalThis.__indexInvoked.push([cmd, args]); return Promise.resolve({ ok: cmd }); };');
   const event = dataUrl('export const listen = () => Promise.resolve(() => {});');
   const { tauriTransport } = await import(moduleUrl('../src/lib/data/tauri-bridge.ts', { '@tauri-apps/api/core': core, '@tauri-apps/api/event': event }));
   await tauriTransport.request('index.status', {});
-  await tauriTransport.request('index.retention', { days: null });
-  await tauriTransport.request('index.retention', { days: 90 });
+  await tauriTransport.request('index.preview', { days: 90 });
+  await tauriTransport.request('index.retention', { days: null, confirm: false });
+  await tauriTransport.request('index.retention', { days: 90, confirm: true });
+  await tauriTransport.request('index.clear', { confirm: false });
   await tauriTransport.request('index.clear', { confirm: true });
   assert.deepEqual(JSON.parse(JSON.stringify(globalThis.__indexInvoked)), [
     ['get_local_index_status', null],
-    ['set_local_index_retention', { days: null }],
-    ['set_local_index_retention', { days: 90 }],
+    ['preview_local_index_retention', { days: 90 }],
+    ['set_local_index_retention', { days: null, confirm: false }],
+    ['set_local_index_retention', { days: 90, confirm: true }],
+    ['clear_local_index', { confirm: false }],
     ['clear_local_index', { confirm: true }]
   ]);
+});
+
+test('the data client passes confirm through unchanged', async () => {
+  const calls = [];
+  const api = await import(moduleUrl('../src/lib/data/api.ts', {
+    './client': dataUrl('export const request = (m, p) => { globalThis.__indexApiCalls.push([m, p]); return Promise.resolve(null); }; export const transport = () => null;'),
+    '../ws': dataUrl('export class CapabilityDisabledError extends Error {}; export const useWebSocket = () => false;'),
+    '../provider': dataUrl('export const sessionKeyOf = () => "";'),
+    '../demo/mode': dataUrl('export const isDemoMode = {};'),
+    'svelte/store': dataUrl('export const get = () => false;'),
+    './platform': dataUrl('export const localCommand = () => null; export const getServerInfo = 0, createPairingCode = 0, forgetPairedClients = 0, getRemoteAccess = 0, setRemoteAccess = 0, revealInFileManager = 0, getDebugLogs = 0;'),
+    './ws-legacy': dataUrl('export const openLegacySession = () => null;')
+  }));
+  globalThis.__indexApiCalls = calls;
+  await api.previewLocalIndexRetention(90);
+  await api.setLocalIndexRetention(90, false);
+  await api.setLocalIndexRetention(null, true);
+  await api.clearLocalIndex(false);
+  assert.deepEqual(calls, [
+    ['index.preview', { days: 90 }],
+    ['index.retention', { days: 90, confirm: false }],
+    ['index.retention', { days: null, confirm: true }],
+    ['index.clear', { confirm: false }]
+  ]);
+  assert.equal(await api.getLocalIndexStatus(), null);
 });
 
 test('the remote transport has no index and sends nothing', async () => {
@@ -128,32 +191,72 @@ test('the remote transport has no index and sends nothing', async () => {
   const ws = dataUrl('export const wsClient = { request: (...args) => { globalThis.__indexWsSent.push(args); return Promise.resolve(null); } };');
   const { legacyTransport } = await import(moduleUrl('../src/lib/data/ws-legacy.ts', { '../ws': ws }));
   assert.equal(await legacyTransport.request('index.status', {}), null);
-  await assert.rejects(legacyTransport.request('index.retention', { days: 90 }), /unavailable/);
+  await assert.rejects(legacyTransport.request('index.preview', { days: 90 }), /unavailable/);
+  await assert.rejects(legacyTransport.request('index.retention', { days: 90, confirm: true }), /unavailable/);
   await assert.rejects(legacyTransport.request('index.clear', { confirm: true }), /unavailable/);
   assert.deepEqual(sent, []);
 });
 
 // ── Wiring ──────────────────────────────────────────────────────────
 
+const group = read('../src/lib/components/HistoryIndexSettings.svelte');
+
 test('the index group sits in the Integration section, not in the Settings nav', () => {
   const settings = read('../src/lib/components/SettingsTab.svelte');
   assert.match(settings, /<div hidden=\{activeSection !== 'integration'\}><IntegrationSettings \/><HistoryIndexSettings \/><\/div>/);
   assert.doesNotMatch(settings, /activeSection === 'index'/);
+  assert.match(group, /<section class="section-block index-block" aria-labelledby="history-index-title"/);
 });
 
-test('the Settings group clears only from the confirm step, and the app refuses without confirm', () => {
-  const group = read('../src/lib/components/HistoryIndexSettings.svelte');
-  assert.equal([...group.matchAll(/clearLocalIndex\(/g)].length, 1, 'one call');
-  assert.match(group, /if \(!clearConfirmed\(clearStep\)\) return;[\s\S]*clearLocalIndex\(true\)/);
+test('Clear and a shorter retention run only from their confirm step, with confirm true', () => {
+  assert.equal([...group.matchAll(/clearLocalIndex\(/g)].length, 1, 'one clear call');
+  assert.match(group, /if \(!confirmed\(clearStep\)\) return;[\s\S]*clearLocalIndex\(true\)/);
+  // The retention is previewed first; it is set without confirm only when the
+  // preview removes nothing, and with confirm only from the confirm step.
+  assert.match(group, /previewLocalIndexRetention\(days\);\s*if \(retentionNeedsConfirm\(preview\)\) \{[\s\S]*?\} else \{\s*await save\(days, false\);/);
+  assert.match(group, /if \(!confirmed\(retentionStep\)\) return;[\s\S]*?await save\(pendingDays, true\);/);
+  assert.equal([...group.matchAll(/save\(/g)].length, 3, 'one definition, two calls');
+  // Clear is off with nothing to clear.
+  assert.match(group, /onclick=\{\(\) => clearEvent\('request'\)\}/);
+  assert.match(group, /disabled=\{busy \|\| readOnly \|\| sessions === 0\}/);
+  assert.match(group, /Removes everything the index kept\. Sessions whose transcripts are still on disk are added back at the next update\./);
+  assert.doesNotMatch(group, /cannot be undone|Transcripts on disk are not touched/);
+  assert.match(group, />Remove<\/button>/);
+  assert.match(group, /Saving…/);
+});
+
+test('both questions take focus, give it back, close on Escape and when hidden', () => {
+  assert.match(group, /clearStep === 'confirm'\) focusLater\(\(\) => clearCancel\)/);
+  assert.match(group, /clearStep === 'idle'\) focusLater\(\(\) => clearButton\)/);
+  assert.match(group, /focusLater\(\(\) => retentionCancel\)/);
+  assert.match(group, /focusLater\(\(\) => optionButtons\[retentionOrigin\]\)/);
+  assert.equal([...group.matchAll(/onkeydown=\{escapeCancels\(/g)].length, 2);
+  assert.match(group, /getClientRects\(\)\.length > 0\) return;\s*if \(clearStep === 'confirm'\) clearStep = 'idle';\s*if \(retentionStep === 'confirm'\) retentionStep = 'idle';/);
+});
+
+test('an unreadable index file gets a plain sentence and no actions', () => {
+  assert.match(group, /\{#if status\?\.unreadable\}\s*<div class="setting-row"><span>\{UNREADABLE_TEXT\}<small class="path">\{status\.path\}<\/small><\/span><\/div>\s*\{:else if status\}/);
   const rust = read('../src-tauri/src/local_index_commands.rs');
-  assert.match(rust, /if !confirm \{\s*return Err/);
-  assert.match(rust, /pub fn status_at[\s\S]*open_read_only/);
+  assert.match(rust, /pub const UNREADABLE_MESSAGE: &str =\s*"The index file could not be read\. c9watch left it untouched\.";/);
 });
 
 test('History opens a gone row without loading a conversation', () => {
   const history = read('../src/lib/components/SessionHistory.svelte');
   assert.match(history, /if \(isSourceGone\(entry\)\) return;\s*await loadPreviewConversation/);
-  assert.match(history, /\{#if selectedEntry && isSourceGone\(selectedEntry\)\}\s*<HistoryGoneOverlay/);
+  assert.match(history, /\{#if selectedEntry && isSourceGone\(selectedEntry\)\}\s*<HistoryGoneOverlay entry=\{selectedEntry\} formatTime=\{relativeTime\}/);
+  // Gone rows say the prompt was not kept; every other row is as before.
+  const prompts = [...history.matchAll(/<span class="row-display">\{@html highlight\(([^\n]*), query\)\}<\/span>/g)].map((m) => m[1]);
+  assert.deepEqual(prompts, Array(2).fill("(snippet ?? entry.display) || (isSourceGone(entry) ? PROMPT_NOT_KEPT : '(no prompt)')"));
   const overlay = read('../src/lib/components/HistoryGoneOverlay.svelte');
   assert.doesNotMatch(overlay, /getConversation|loadPreviewConversation|Loading/);
+  assert.match(overlay, /\{#if load === 'failed'\}\s*<p class="gone-note">The activity summary could not be read\.<\/p>/);
+  assert.match(overlay, /was removed\./);
+  assert.doesNotMatch(overlay, /was deleted/);
+});
+
+test('demo errors are plain strings, as the app\'s are', () => {
+  const demo = read('../src/lib/data/demo/data.ts');
+  const section = demo.slice(demo.indexOf('Demo history index'));
+  assert.doesNotMatch(section, /throw new Error/);
+  assert.match(section, /throw 'Clearing the local index needs confirmation'/);
 });

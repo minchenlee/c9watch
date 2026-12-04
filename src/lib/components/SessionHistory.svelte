@@ -6,7 +6,7 @@
 	import type { HistoryEntry, Conversation } from '$lib/types';
 	import HistoryCardOverlay from './HistoryCardOverlay.svelte';
 	import HistoryGoneOverlay from './HistoryGoneOverlay.svelte';
-	import { isSourceGone, SOURCE_GONE_BADGE } from '$lib/local-index-utils';
+	import { isSourceGone, PROMPT_NOT_KEPT, SOURCE_GONE_BADGE } from '$lib/local-index-utils';
 	import { flyIn } from '$lib/transitions';
 	import { historyEntries, historyLoading, historyError, refreshSessionHistory } from '$lib/stores/history';
 	import { providerFilter } from '$lib/stores/provider-filter';
@@ -446,7 +446,7 @@
 								<span class="row-number">{i + 1}</span>
 								<span class="row-prompt">
 									{#if entryTitle(entry)}<span class="row-title">{@html highlight(entryTitle(entry), query)}</span>{/if}
-									<span class="row-display">{@html highlight((snippet ?? entry.display) || '(no prompt)', query)}</span>
+									<span class="row-display">{@html highlight((snippet ?? entry.display) || (isSourceGone(entry) ? PROMPT_NOT_KEPT : '(no prompt)'), query)}</span>
 								</span>
 								<span class="row-badge-slot"><ProviderBadge provider={entry.provider} surface={entry.surface} compact />{#if isSourceGone(entry)}<span class="gone-badge">{SOURCE_GONE_BADGE}</span>{/if}{#if activeSessionIds.has(entryKey(entry))}<span class="active-badge">ACTIVE</span>{/if}</span>
 								<span class="row-time">{relativeTime(entry.timestamp)}</span>
@@ -473,7 +473,7 @@
 						</div>
 						<span class="row-prompt">
 							{#if entryTitle(entry)}<span class="row-title">{@html highlight(entryTitle(entry), query)}</span>{/if}
-							<span class="row-display">{@html highlight((snippet ?? entry.display) || '(no prompt)', query)}</span>
+							<span class="row-display">{@html highlight((snippet ?? entry.display) || (isSourceGone(entry) ? PROMPT_NOT_KEPT : '(no prompt)'), query)}</span>
 						</span>
 					</div>
 				</button>
@@ -488,7 +488,7 @@
 
 <!-- ── Conversation overlay ───────────────────────────────────────── -->
 {#if selectedEntry && isSourceGone(selectedEntry)}
-	<HistoryGoneOverlay entry={selectedEntry} onclose={handleCloseConversation} />
+	<HistoryGoneOverlay entry={selectedEntry} formatTime={relativeTime} onclose={handleCloseConversation} />
 {:else if selectedEntry}
 	<HistoryCardOverlay
 		entry={selectedEntry}
@@ -713,7 +713,6 @@
 		font-size: 9px;
 		color: var(--text-muted);
 		padding: 1px 5px;
-		margin-left: var(--space-xs);
 		border: 1px solid var(--border-muted);
 		letter-spacing: 0.08em;
 		line-height: 1;

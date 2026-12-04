@@ -6,7 +6,7 @@ import type { Session, Conversation, HistoryEntry, CostData, SessionCostRecord, 
 import { SessionStatus } from '../../types';
 import { isQuestionTool } from '../../status-utils';
 import activitySample from '../samples/activity-timeline.sample.json';
-import type { LocalIndexStatus } from '../../local-index-utils';
+import type { LocalIndexStatus, RetentionPreview } from '../../local-index-utils';
 
 function minutesAgo(minutes: number): string {
 	return new Date(Date.now() - minutes * 60 * 1000).toISOString();
@@ -555,19 +555,20 @@ export function getDemoSessionActivity(sessionId: string, provider: SessionProvi
 
 /**
  * Demo history index: a fixed status whose retention and clear change this
- * page only. Demo history has no removed transcripts.
+ * page only. The demo History list shows none of its gone sessions.
  */
 const DEMO_INDEX_PATH = '~/Library/Application Support/com.minchenlee.c9watch/local-index.sqlite3';
 const demoLocalIndex: LocalIndexStatus = {
 	path: DEMO_INDEX_PATH,
 	exists: true,
+	unreadable: false,
 	retentionDays: 365,
 	stats: {
 		path: DEMO_INDEX_PATH,
 		schemaVersion: 1,
 		readOnly: false,
 		sessions: 128,
-		goneSessions: 0,
+		goneSessions: 32,
 		sessionsWithActivity: 96,
 		costDays: 412,
 		oldestActivityMs: null,
@@ -583,15 +584,35 @@ export function getDemoLocalIndexStatus(): LocalIndexStatus {
 	return { ...demoLocalIndex, stats: demoLocalIndex.stats && { ...demoLocalIndex.stats } };
 }
 
-export function setDemoLocalIndexRetention(days: number | null): LocalIndexStatus {
-	if (days === 0) throw new Error('A retention of 0 days is refused');
+/**
+ * Demo sessions are spread evenly over the last two years; a quarter of
+ * them have no transcript. Errors are plain strings, as the app's are.
+ */
+export function previewDemoLocalIndexRetention(days: number | null): RetentionPreview {
+	if (days === 0) throw 'invalid local index retention: 0 days';
+	const stats = demoLocalIndex.stats;
+	if (!stats || days === null) return { sessions: 0, goneSessions: 0 };
+	const current = demoLocalIndex.retentionDays ?? 730;
+	const kept = Math.min(current, 730);
+	if (days >= kept) return { sessions: 0, goneSessions: 0 };
+	const sessions = Math.round((stats.sessions * (kept - days)) / kept);
+	return { sessions, goneSessions: Math.round(sessions / 4) };
+}
+
+export function setDemoLocalIndexRetention(days: number | null, confirm: boolean): LocalIndexStatus {
+	const removes = previewDemoLocalIndexRetention(days);
+	if (removes.sessions > 0 && !confirm) throw `This retention removes ${removes.sessions} sessions now and needs confirmation`;
 	demoLocalIndex.retentionDays = days;
+	if (demoLocalIndex.stats) {
+		demoLocalIndex.stats.sessions -= removes.sessions;
+		demoLocalIndex.stats.goneSessions = Math.max(0, demoLocalIndex.stats.goneSessions - removes.goneSessions);
+	}
 	if (demoLocalIndex.stats) demoLocalIndex.stats.retentionDays = days;
 	return getDemoLocalIndexStatus();
 }
 
 export function clearDemoLocalIndex(confirm: boolean): LocalIndexStatus {
-	if (!confirm) throw new Error('Clearing the local index needs confirmation');
+	if (!confirm) throw 'Clearing the local index needs confirmation';
 	if (demoLocalIndex.stats) {
 		Object.assign(demoLocalIndex.stats, { sessions: 0, goneSessions: 0, sessionsWithActivity: 0, costDays: 0, fileBytes: 4096 });
 	}

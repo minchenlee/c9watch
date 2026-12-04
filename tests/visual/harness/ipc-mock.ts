@@ -9,7 +9,7 @@
 import { mockIPC, mockWindows } from '@tauri-apps/api/mocks';
 import * as fx from '../classic/fixtures';
 import { activity } from '../classic/fixtures/activity';
-import { goneActivity, goneSessionId, historyWithGoneRow, localIndexStatus } from '../classic/fixtures/local-index';
+import { goneActivity, goneSessionId, historyWithGoneRow, localIndexStatus, retentionPreview } from '../classic/fixtures/local-index';
 
 export interface VisualOptions {
 	/** Tauri window label: `main` or `popover`. */
@@ -100,6 +100,8 @@ function handle(cmd: string, args: Args): unknown {
 			return fx.remoteAccess;
 		case 'get_server_info':
 			return fx.serverInfo;
+		case 'preview_local_index_retention':
+			return retentionPreview((args?.days ?? null) as number | null);
 		case 'get_local_index_status':
 		case 'set_local_index_retention':
 		case 'clear_local_index':
