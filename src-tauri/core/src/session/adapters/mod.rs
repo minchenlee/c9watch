@@ -21,8 +21,10 @@
 //! Adding a provider: see `docs/adding-a-provider.md`.
 
 use crate::harness::HarnessEntry;
+use crate::session::conversation::Conversation;
 use crate::session::source::SessionProvider;
 use serde::Serialize;
+use std::path::Path;
 
 mod claude_code;
 mod codex;
@@ -122,6 +124,24 @@ pub trait ProviderAdapter: Sync {
     fn harness(&self) -> &'static HarnessEntry {
         crate::harness::entry(self.provider())
     }
+
+    /// The conversation of `session_id`, Claude Code transcripts read under
+    /// the user home `home` (the other providers read their own stores).
+    /// `on_progress` gets `(bytes read, bytes total)`. Needs
+    /// [`Capabilities::conversation`].
+    fn conversation(
+        &self,
+        home: &Path,
+        session_id: &str,
+        include_tools: bool,
+        on_progress: &mut dyn FnMut(u64, u64),
+    ) -> Result<Conversation, String> {
+        let _ = (home, session_id, include_tools, on_progress);
+        Err(format!(
+            "{} sessions have no conversation c9watch can read",
+            self.provider().label()
+        ))
+    }
 }
 
 /// The adapters, in display order (the order of `SessionProvider::ALL` and
@@ -163,6 +183,29 @@ impl Registry {
             .collect()
     }
 
+    /// The conversation of `session_id`: from `provider` when given, else
+    /// from the one provider that has a session with that id (every
+    /// provider with a conversation is asked, in display order).
+    pub fn conversation(
+        &self,
+        home: &Path,
+        session_id: &str,
+        provider: Option<SessionProvider>,
+        include_tools: bool,
+        on_progress: &mut dyn FnMut(u64, u64),
+    ) -> Result<Conversation, String> {
+        if let Some(provider) = provider {
+            return self
+                .get(provider)
+                .conversation(home, session_id, include_tools, on_progress);
+        }
+        let probed = self.providers_with(|c| c.conversation);
+        probe_conversation_of(session_id, probed, |provider| {
+            self.get(provider)
+                .conversation(home, session_id, include_tools, on_progress)
+        })
+    }
+
     /// The one adapter with [`Capabilities::primary`].
     pub fn primary(&self) -> &'static dyn ProviderAdapter {
         self.adapters()
@@ -180,6 +223,46 @@ static REGISTRY: std::sync::LazyLock<Registry> = std::sync::LazyLock::new(|| {
         &opencode::OpencodeAdapter,
     ])
 });
+
+/// [`probe_conversation_of`] over the live registry's providers.
+#[cfg(test)]
+fn probe_providerless_conversation(
+    session_id: &str,
+    load: impl FnMut(SessionProvider) -> Result<Conversation, String>,
+) -> Result<Conversation, String> {
+    let providers = registry().providers_with(|c| c.conversation);
+    probe_conversation_of(session_id, providers, load)
+}
+
+/// Ask `load` for every provider of `providers`; the one that answers is
+/// the conversation. None or several is an error.
+fn probe_conversation_of(
+    session_id: &str,
+    providers: Vec<SessionProvider>,
+    mut load: impl FnMut(SessionProvider) -> Result<Conversation, String>,
+) -> Result<Conversation, String> {
+    let mut matches = Vec::new();
+    for provider in providers {
+        if let Ok(conversation) = load(provider) {
+            matches.push((provider, conversation));
+        }
+    }
+    select_provider_conversation(session_id, matches)
+}
+
+fn select_provider_conversation(
+    session_id: &str,
+    mut matches: Vec<(SessionProvider, Conversation)>,
+) -> Result<Conversation, String> {
+    match matches.len() {
+        0 => Err(format!("Session {} not found in any provider", session_id)),
+        1 => Ok(matches.pop().unwrap().1),
+        _ => Err(format!(
+            "Session {} is ambiguous across providers; pass provider explicitly",
+            session_id
+        )),
+    }
+}
 
 /// The live registry.
 pub fn registry() -> &'static Registry {
@@ -279,5 +362,73 @@ mod tests {
             registry().providers_with(|c| c.activity),
             crate::session::activity::ACTIVITY_PROVIDERS.to_vec()
         );
+    }
+}
+
+#[cfg(test)]
+mod conversation_tests {
+    use super::*;
+
+    fn conversation(session_id: &str) -> Conversation {
+        Conversation {
+            session_id: session_id.to_string(),
+            provider: SessionProvider::ClaudeCode,
+            messages: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn providerless_probe_finds_opencode_and_still_rejects_collisions() {
+        let load = |provider| {
+            if provider == SessionProvider::Opencode {
+                Ok(Conversation {
+                    provider,
+                    ..conversation("remote-id")
+                })
+            } else {
+                Err("not found".into())
+            }
+        };
+        let result = probe_providerless_conversation("remote-id", load).unwrap();
+        assert_eq!(result.provider, SessionProvider::Opencode);
+        let error = probe_providerless_conversation("remote-id", |provider| {
+            if provider == SessionProvider::Pi {
+                Ok(Conversation {
+                    provider,
+                    ..conversation("remote-id")
+                })
+            } else {
+                load(provider)
+            }
+        })
+        .unwrap_err();
+        assert!(error.contains("ambiguous across providers"));
+    }
+
+    #[test]
+    fn providerless_conversation_lookup_rejects_cross_provider_collision() {
+        let error = select_provider_conversation(
+            "same-id",
+            vec![
+                (SessionProvider::ClaudeCode, conversation("same-id")),
+                (SessionProvider::Codex, conversation("same-id")),
+                (SessionProvider::Pi, conversation("same-id")),
+            ],
+        )
+        .unwrap_err();
+
+        assert!(error.contains("ambiguous across providers"));
+        assert!(error.contains("pass provider explicitly"));
+    }
+
+    #[test]
+    fn providerless_conversation_lookup_accepts_one_provider() {
+        let result = select_provider_conversation(
+            "only-id",
+            vec![(SessionProvider::Cursor, conversation("only-id"))],
+        )
+        .unwrap();
+
+        assert_eq!(result.session_id, "only-id");
     }
 }

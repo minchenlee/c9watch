@@ -3,7 +3,11 @@
 //! rename. The primary provider.
 
 use super::{Capabilities, DataSource, ProviderAdapter};
+use crate::session::conversation::{Conversation, ConversationMessage};
+use crate::session::parser::parse_all_entries_with_progress;
 use crate::session::source::SessionProvider;
+use crate::session::{extract_messages, find_claude_session_file_under, MessageType};
+use std::path::Path;
 
 pub(crate) struct ClaudeCodeAdapter;
 
@@ -32,4 +36,52 @@ impl ProviderAdapter for ClaudeCodeAdapter {
             primary: true,
         }
     }
+
+    fn conversation(
+        &self,
+        home: &Path,
+        session_id: &str,
+        include_tools: bool,
+        on_progress: &mut dyn FnMut(u64, u64),
+    ) -> Result<Conversation, String> {
+        claude_conversation(home, session_id, include_tools, on_progress)
+    }
+}
+
+fn claude_conversation(
+    home_dir: &Path,
+    session_id: &str,
+    include_tools: bool,
+    on_progress: &mut dyn FnMut(u64, u64),
+) -> Result<Conversation, String> {
+    let Some(session_file) = find_claude_session_file_under(home_dir, session_id) else {
+        return Err(format!(
+            "Claude Code session {} not found in any project directory",
+            session_id
+        ));
+    };
+
+    let entries = parse_all_entries_with_progress(&session_file, on_progress)
+        .map_err(|e| format!("Failed to parse session file: {}", e))?;
+    let messages = extract_messages(&entries);
+    let conversation_messages = messages
+        .into_iter()
+        .filter(|(_, msg_type, _, _)| {
+            include_tools || !matches!(msg_type, MessageType::ToolUse | MessageType::ToolResult)
+        })
+        .map(
+            |(timestamp, msg_type, content, images)| ConversationMessage {
+                timestamp,
+                message_type: msg_type,
+                content,
+                images,
+            },
+        )
+        .collect();
+
+    Ok(Conversation {
+        session_id: session_id.to_string(),
+        provider: SessionProvider::ClaudeCode,
+        messages: conversation_messages,
+    })
 }
