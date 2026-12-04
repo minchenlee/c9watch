@@ -91,26 +91,37 @@ Dated 2026-12-04.
 - **The corpus has no subagent, no question, no closed wait and no second turn.** Those paths, interrupted turns, and execution records next to script call sites are covered by synthetic inline tests (most named `synthetic_*`), not by `tests/corpus/`.
 - **The goldens are raw output** (`activity-claude-code.json`, `activity-codex.json` and their `-compact` twins), compared byte for byte by `src-tauri/tests/cli_golden.rs` and the core tests, without the timestamp normalization of the other goldens.
 
-### UI
+### UI direction changed by the owner, 2026-12-04
 
-- **The panel sits after the existing side panels of the expanded card, collapsed by default**, and is its header alone when collapsed, like the sibling panels. The open/closed choice is kept in `localStorage` (`c9watch.activityPanelCollapsed`). A session with no events shows no panel.
-- **The "Waiting for you since" line was removed.** It could contradict the card's status, and status wording is a hard stop. An open wait alone shows nothing.
-- **Clock times use the conversation view's format** (`formatMessageTime`, now shared from `time-utils` and used by `MessageBubble`).
-- **The header count and paging count events; prompts are turn headings** (`Turn {n}`), not rows. The list shows the last 200 events and each press of the paging button adds 200.
-- **Read policy:** one read when a Claude Code or Codex card opens (to know whether to show the panel); further reads only while the panel is open and after the session's update signal changed; one read in flight across cards; at least 5 s between reads, or ten times the last read's length, capped at 60 s; no read while the window is hidden. Nothing is read in the narrow layout (the side column is hidden) or for remote clients (the WebSocket transport returns nothing). The Tauri command `get_session_activity` is allowed in the main window only.
-- **Shared `formatDurationMs` rounding fix:** values are rounded to the unit shown before splitting, so no "60.0s" or "1m 60s". This changes the text elsewhere in the app at those boundaries only.
-- **Text cut at two lines opens in full on click or Enter**; the list is a focusable region.
-- **The demo timeline is built in the demo module** (`src/lib/data/demo/data.ts`, session `demo-5` only).
-- **Every new on-screen string** (the owner approves wording):
-  - Panel: `Activity` (title), the event count, `Activity timeline` (list label), `Turn {n}`, `{n} earlier event` / `{n} earlier events`.
-  - Summary line, parts joined by ` · `: `{n} file changed` / `{n} files changed`, `{n} command` / `{n} commands`, `{n} subagent` / `{n} subagents`, `waited {duration}`, the cost, or `USD pricing unavailable` (the wording of `ConversationMetadata`); `No activity` when no part applies.
-  - Rows: `Added`, `Edited`, `Wrote`, `Deleted`, `Moved`, `Changed` (unknown op); `Ran` and the command, with `…` added when it was cut; `Ran a command` with `(command text not recorded)`; `Subagent`; `Waited for you`; `Waited on a question`; `Turn ended`; `Turn interrupted`; `Prompt` (not shown in the panel, where prompts are headings); for an unknown kind, its name made readable (`Event` when empty).
-  - Row facts: `failed`, `pending`, `running`, `{n} tokens`, durations (`1h 5m` from an hour up), and for a command without text its tool name (not for `CommandExecution`, which only repeats the label).
-  - Glyphs: `+`, `~`, `-`, `>`, `$`, `@`, `…`, `✓`, `×`, `·`.
+The owner changed the direction of the M13 UI after the first version (an
+event list in the Activity panel) was built. The five points:
+
+1. Core, CLI and goldens are not touched.
+2. The Activity panel loses its event list and keeps only the summary: files, commands, subagents, waits, cost, and "Waiting since".
+3. Duration, failure and the changed file's path go on the existing tool rows of the conversation, not in a second list.
+4. A horizontal timeline is a separate PR by another agent, on another branch.
+5. This entry.
+
+- **Removed:** the event list, turn headings, the "earlier events" paging, row text and glyphs per event kind, the two-line clamp with click/Enter to open, the focusable scroll region, the event count in the panel header, the remembered open/closed state (`c9watch.activityPanelCollapsed`), and their helpers (`groupByTurn`, `timelineRows`, `latestRows`, `countEventRows`, `earlierEventsLabel`, `describeEvent`, `kindLabel`) and tests. The store (`stores/activity.ts`), the types and the Tauri command stay for the timeline PR. The demo timeline of `demo-5` stays: the panel shows only when a session has events.
+- **The panel now:** the same header as the Todos and Subagents panels (title `Activity`, no count), open by default and collapsible like them, not remembered (they are not either). Below it the summary line and, only when `summary.waitingSince` is present and parses, `Waiting since {time}`, in the time format of the conversation's messages. A session with no events shows no panel.
+- **"Waiting since" is back by the owner's instruction.** It replaces the earlier coordinator decision that removed "Waiting for you since". It describes the record (it ends with the agent waiting for the user), not whether the session still runs; no other status wording was added.
+- **Tool rows:** with tools shown, a tool row of the expanded card's conversation gains, before its time and in the time's muted style, the call's duration, a red `failed` mark, and the files the call changed that the row's text does not name already (relative to the project). A row with nothing to add renders as before (no element is added). The history overlay, remote clients and providers without activity are unchanged.
+- **Matching rule:** by id only, never by order. The conversation's tool row text is `[{tool}] {id} - {input}` (core `parser.rs` for Claude Code, `codex.rs` for Codex, where the id is the item's `call_id`, else its `id`, else `unknown`); the id is read from that text (`toolUseIdOf`). Activity `command` and `fileEdit` events carry `callId`. An id with exactly one command gives its duration and failure; an id whose events are all file edits gives their paths and a failure if any failed; an id with several commands, or commands and edits, gives nothing; `unknown` and events without `callId` are never matched.
+- **Coverage:**
+  - Claude Code: every Bash command and file edit tool call has its `tool_use` id as `callId`, the same id as the row, so all match. Duration comes only when the records hold the command's result; the Edit/Write input names the file, so a path is rarely added (only when the input does not hold it).
+  - Codex: a shell `function_call` and its execution record share the call id (`ToolEventCtx::call_id`), so executed commands with a record match their row and give duration and failure. `apply_patch` edits carry the patch call's id and match its row; the patch text names the files, so usually only a failure is added. A script (`exec`) with one call site matches the script's row but has no status or duration, so nothing is added; a script with several calls gives nothing. Execution records of script calls have ids (`exec-<uuid>`) that no row has: no match. The sanitized corpus keeps no id on execution items, so its 17 commands match nothing.
+  - Cursor, Pi, OpenCode: no activity, no change.
+- **Read policy, unchanged in substance:** one read when a Claude Code or Codex card opens; refreshes while the card is open (now always, since the tool rows use them; throttled as before: one read in flight across cards, at least 5 s after the end of the last read or ten times its length, capped at 60 s; none while the window is hidden). Nothing is read in the narrow layout (the side column is hidden; the tool rows then show nothing extra) or for remote clients (the WebSocket transport returns nothing). The expanded card subscribes, not the panel.
+- **Clock times use the conversation view's format** (`formatMessageTime`, shared from `time-utils`).
+- **Shared `formatDurationMs` rounding fix:** values are rounded to the unit shown before splitting, so no "60.0s" or "1m 60s". Tool-row durations use it, as the subagent preview does.
+- **On-screen strings** (the owner approves wording):
+  - Panel: `Activity` (title); the summary line, parts joined by ` · `: `{n} file changed` / `{n} files changed`, `{n} command` / `{n} commands`, `{n} subagent` / `{n} subagents`, `waited {duration}` (`1h 5m` from an hour up), the cost or `USD pricing unavailable` (the wording of `ConversationMetadata`); `No activity` when no part applies; `Waiting since {time}` (for example `Waiting since 03:07 PM`).
+  - Tool rows: the duration (`450ms`, `12.0s`, `1m 5s`), the changed file's path, and `failed`, joined by ` · `.
+  - Removed with the list: `Activity timeline`, `Turn {n}`, `{n} earlier event(s)`, the row labels (`Added`, `Edited`, `Wrote`, `Deleted`, `Moved`, `Changed`, `Ran`, `Ran a command`, `(command text not recorded)`, `Subagent`, `Waited for you`, `Waited on a question`, `Turn ended`, `Turn interrupted`, `Prompt`, readable unknown kinds, `Event`), the row facts `pending`, `running`, `{n} tokens`, and the glyphs.
 
 ### Visual baseline
 
-- **The new visual test's baseline can only be made on macOS** (WebKit on the `visual-classic` runner image). Until a PNG is committed, the test checks the panel's content and skips the screenshot with a reason and a CI `::warning::` line.
+- **The new visual tests' baselines can only be made on macOS** (WebKit on the `visual-classic` runner image): `overlay-activity.png` (the panel) and `overlay-activity-tool-rows.png` (tool rows with facts, from a harness conversation whose ids match the sample). Until a PNG is committed, each test checks its content and skips the screenshot with a reason and a CI `::warning::` line. No committed baseline changed.
 - **`.github/workflows/visual-baseline.yml` is manual dispatch only**, writes only missing PNGs, commits nothing and uploads them as an artifact. GitHub offers a manual workflow only once its file is on the default branch, so it can run only after this reaches `main`.
 
 ### Open for the owner

@@ -41,13 +41,16 @@ The committed 39 PNGs came from `visual-classic`, main run `41216712918`
 at `14a548a`. They were copied unchanged, with matching SHA-256 digests.
 The owner still needs to eyeball the supplied images and the real WKWebView app.
 
-### A test whose baseline is not committed yet
+### Tests whose baseline is not committed yet
 
-`monitor.spec.ts` › `activity timeline` (the expanded card with the activity
-panel open, `overlay-activity.png`) has no committed baseline yet.
+Two tests have no committed baseline yet: `monitor.spec.ts` › `activity
+summary` (the expanded card with the Activity panel, `overlay-activity.png`)
+and › `tool rows show duration, failure and changed file from the activity`
+(`overlay-activity-tool-rows.png`). Both use `snapOrSkipWithoutBaseline` in
+`harness/classic.ts`.
 
 - A comparing run (`npm run test:visual`, the `visual-classic` job) checks the
-  panel's content, then skips the screenshot. The list reporter shows the test
+  content, then skips the screenshot. The list reporter shows the test
   as skipped with the reason, and on CI the log has a `::warning::` line. The
   job stays green.
 - A run that may write snapshots (`--update-snapshots=missing`, `changed` or
