@@ -4,6 +4,13 @@ A JSON-based CLI for monitoring and querying coding-agent sessions: Claude Code,
 
 Not every command covers every provider. See [Provider coverage](#provider-coverage).
 
+**Contract v1.** What a script can rely on (fields, the `schema` number, exit
+codes, how outputs change) is in [cli-contract.md](cli-contract.md). Every JSON
+object a command prints on stdout has `"schema": 1`; `history` and `cost --daily`/`--weekly`
+print a bare array as before, and `{"schema": 1, "items": [...]}` with
+`--envelope`. `c9watch schema <command>` prints the JSON Schema of a command's
+output (the files in [`schema/`](schema/)).
+
 ## Quick Start
 
 ```bash
@@ -29,6 +36,7 @@ c9watch status --project c9watch
 
 ```json
 {
+  "schema": 1,
   "total": 9,
   "byStatus": { "Working": 2, "WaitingForInput": 7 },
   "byProject": { "c9watch": 5, "agentcheck": 1, "liminchen": 2 },
@@ -57,6 +65,9 @@ c9watch list --status NeedsAttention --compact  # Combine filters
 c9watch list --compact --pretty                 # Readable compact output
 c9watch list --provider codex                   # Read only Codex (see Provider Filter)
 ```
+
+The output is one object: `schema` (`1`), `sessions` (the sessions below) and
+`diagnostics` (what detection saw). Schema: `c9watch schema list`.
 
 **Full output fields:**
 
@@ -92,7 +103,7 @@ Every session also has `provider` (`claudeCode`, `codex`, `cursor`, `pi`, `openc
 | `WaitingForInput` | The agent finished its turn and waits for your next prompt (idle). |
 | `Connecting` | The session is starting, or has had no activity yet. |
 
-These are the only four values. `--status` matches them without regard to case. `watch` and `wait` use the same values ([cli-events.md](cli-events.md)).
+These are the only four values. `--status` matches them without regard to case; any other value is a usage error (exit 2) that names the four (up to v0.12.0 it printed an empty list). `watch` and `wait` use the same values ([cli-events.md](cli-events.md)).
 
 **Compact output** (`--compact`) leaves out the conversation text and the per-session details: `firstPrompt`, `latestMessage`, `messageCount`, `modified`, `customTitle`, `gitBranch`, `summary`, `pendingToolInput` and `taskProgress`. It keeps identity and state: `id`, `pid`, `status`, `projectPath`, `sessionName`, `sessionKey`, `provider`, `surface`, `kind`, `agentKind`, `canOpen`, `canStop`, `canRename`, `sourceHealth`, `pendingToolName`, and, when they are set, `entrypoint`, the parent and subagent fields (`parentThreadId`, `rootSessionId`, `agentPath`, `agentNickname`, `agentRole`, `internalKind`, `teammate`) and the agent's own titles (`codexTitle`, `cursorTitle`, `aiTitle`).
 
@@ -146,9 +157,14 @@ Lists past sessions of Claude Code (`~/.claude/history.jsonl`), Codex, Cursor Ag
 ```bash
 c9watch history              # All history
 c9watch history -n 10        # Last 10
+c9watch history --envelope   # {"schema": 1, "items": [...]}
 ```
 
 Each entry includes `firstPrompt` (read from JSONL, not the raw `/resume` command) and `date` (ISO 8601).
+
+The output is a JSON array, as before contract v1, so `c9watch history | jq '.[]'`
+keeps working. `--envelope` prints the same entries as
+`{"schema": 1, "items": [...]}`.
 
 A session whose transcript was deleted after the [local index](local-index.md)
 recorded it is still listed, with `"sourceGone": true`, empty `display` and
@@ -186,7 +202,117 @@ c9watch wait abc123 --until ended                  # the session stops
 c9watch wait abc123 --until any-change -i 1
 ```
 
-Exit codes: `0` met, `2` no single live session matches, `3` stopped before `needs-input`, `124` timeout. `done` is met at once when the session is not Working. Details: [cli-events.md](cli-events.md).
+Exit codes: `0` met, `1` error, `2` usage error, `3` stopped before `needs-input`, `4` no single live session matches (it was `2` up to v0.12.0), `124` timeout. `done` is met at once when the session is not Working. Details: [cli-events.md](cli-events.md).
+
+`wait --children` waits for the session and every session and subagent under
+it (see [`tree`](#tree--who-started-whom)); it takes `--until done` or
+`--until ended`, and exits `4`, like plain `wait`, when no single live session
+matches.
+Details: [cli-events.md](cli-events.md#wait---children).
+
+### `tree` — Who Started Whom
+
+Prints the live sessions as one tree: Claude Code subagents and agent-team
+teammates under the session that started them, Codex threads under their
+parent thread.
+
+```bash
+c9watch tree                       # Full session objects, as `list` prints them
+c9watch tree --compact             # Short session objects, no subagent descriptions
+c9watch tree --provider codex      # Only Codex (see Provider Filter)
+```
+
+**Output.** One JSON object (the `session` objects below are shortened).
+`schema` is `1`; new fields may be added without a new schema number. Golden files: `src-tauri/core/tests/fixtures/cli-golden/tree.json`
+(synthetic data with each kind of link), `tree-claude-code-subagent.json` and
+`tree-claude-code-subagent-stale.json`.
+
+```json
+{
+  "schema": 1,
+  "sessions": 3,
+  "subagents": 1,
+  "diagnostics": { "claudeProcessesFound": 2, "processesWithCwd": 2, "fdaLikelyNeeded": false, "hiddenClaudeSessions": [] },
+  "roots": [
+    {
+      "key": "claudeCode:<lead id>",
+      "type": "session",
+      "provider": "claudeCode",
+      "id": "<lead id>",
+      "status": "WaitingForInput",
+      "session": { "sessionKey": "claudeCode:<lead id>", "status": "WaitingForInput" },
+      "children": [
+        {
+          "key": "claudeCode:<teammate id>",
+          "type": "session",
+          "provider": "claudeCode",
+          "id": "<teammate id>",
+          "status": "Working",
+          "relation": "teammate",
+          "via": "teammate.leadSessionId",
+          "session": { "sessionKey": "claudeCode:<teammate id>", "teammate": { "agentName": "reviewer", "leadSessionId": "<lead id>", "teamName": "session-<8 hex digits>" } },
+          "children": []
+        },
+        {
+          "key": "claudeCode:<lead id>#toolu_01",
+          "type": "subagent",
+          "provider": "claudeCode",
+          "id": "toolu_01",
+          "subagentStatus": "running",
+          "relation": "subagent",
+          "via": "parentTranscript",
+          "agentType": "Explore",
+          "description": "Find the callers",
+          "startedAt": "2026-01-01T00:02:00.000Z",
+          "children": []
+        }
+      ]
+    }
+  ]
+}
+```
+
+| Field | Meaning |
+|-------|---------|
+| `roots` | Sessions with no live parent, sorted by `key` |
+| `sessions`, `subagents` | Number of session and subagent nodes |
+| `diagnostics` | As `list` prints it, with the same fields and the same fields left out |
+| `key` | A session's `sessionKey`; for a subagent, `<parent sessionKey>#<tool use id>`, which is not a session key (`view` does not take it). It is a label: do not split it to get the parent back (use the parent node). It could only equal a session key if a session ID held `#`; no provider writes such IDs today |
+| `type` | `session` or `subagent` |
+| `provider`, `id` | The provider; the session ID, or the subagent's tool use ID |
+| `status` | Session nodes: one of the four [status values](#status-values) |
+| `subagentStatus` | Subagent nodes: `running` or `completed` (not a session status) |
+| `stale` | Subagent nodes, only when `true`: `running` (the call has no result), but the parent's transcript shows a turn boundary after the call (a prompt, an interrupt line, an end of turn), so the parent went on without it. Most likely not running any more; `wait --children` does not wait for it |
+| `relation` | Children only: `subagent`, `teammate` or `thread` |
+| `via` | Children only: the recorded field the link comes from: `parentTranscript`, `teammate.leadSessionId`, `parentThreadId` or `rootSessionId` |
+| `missingParent` | Roots only: the parent key the session records, when that parent is not live |
+| `session` | Session nodes: the session as `list` prints it (`--compact`: as `list --compact` prints it) |
+| `agentType`, `description`, `startedAt`, `completedAt` | Subagent nodes, as the parent's transcript records them. `description` is left out with `--compact` and when empty; `completedAt` until the subagent is done |
+| `children` | Always present; session children sorted by `key`, then subagents in transcript order |
+
+**What links what.** Only links the providers record; nothing is guessed from
+names, times or folders.
+
+| Child | Field | Parent |
+|-------|-------|--------|
+| Claude Code subagent (Agent or Task tool call) | the call in the parent's transcript | the Claude Code session whose transcript holds it |
+| Claude Code agent-team teammate | `teammate.leadSessionId` | `claudeCode:<leadSessionId>` |
+| Codex spawned thread (`agentKind: subagent`) | `parentThreadId`, else `rootSessionId` | `codex:<id>` |
+| Cursor subagent chat (`agentKind: subagent`) | `parentThreadId` | `cursor:<id>` |
+| OpenCode child session (`agentKind: subagent`) | `parentThreadId` | `opencode:<id>` |
+
+A child hangs under the first parent it records that is live. With none live
+it is a root with `missingParent`. Not linked: Pi sessions; Claude Code
+sessions started by another program (Agent SDK, `claude -p`), which record no
+parent; Codex threads started from Claude Code (`surface: integration`), which
+do not name the Claude Code session; anything across providers. Codex
+internal threads (guardian, review) are not listed. A loop of links is cut at
+the session with the smallest key. Subagents are listed while they run and
+for 60 seconds after they complete, and only under a live parent.
+
+The Monitor's tree view (the sort menu's **Tree** entry, on the desktop app
+only) uses the same rules; tests run both on the same data. It does not mark
+stale subagents: the app is not sent that fact.
 
 ### `tasks` — Session Tasks/Todos
 
@@ -486,11 +612,44 @@ Without `--compact`, command text and subagent descriptions are printed, as
 
 ### `stop` — Stop a Session
 
-Stops a detected Claude Code session by PID. Sessions of other providers cannot be stopped.
+Stops a detected Claude Code session, named by its PID or by its session key.
+Sessions of other providers cannot be stopped.
 
 ```bash
-c9watch stop <pid>
+c9watch stop <pid>                       # PID from `list`
+c9watch stop claudeCode:<session-id>     # session key from `list` / `watch`
 ```
+
+```json
+{"schema": 1, "stopped": true, "pid": 4242, "sessionKey": "claudeCode:46fe2af3-..."}
+```
+
+`sessionKey` is printed only for the key form. The key must be a whole Claude
+Code key (no prefix). A key of another provider is refused without reading any
+process:
+`only Claude Code sessions can be stopped; 'codex:<id>' is a Codex session`.
+In both forms c9watch sends SIGTERM only to a session its own detection reports
+as a stoppable Claude Code session (`canStop` in `list`), and only while the
+process has the start time detection saw: a PID that now belongs to another
+process is refused (`The process has changed since it was detected; not stopping it`).
+When more than one stoppable process reports the same key (a session open
+twice; `list` shows one row for it), the key form signals none of them:
+`claudeCode:<id> matches 2 processes (PIDs 4242, 5353); not stopping any: stop one by PID`.
+Refusals exit 1 with `{"error": "..."}` on stderr.
+
+### `schema` — Field Definitions
+
+```bash
+c9watch schema list          # JSON Schema of `list`
+c9watch schema watch         # one `watch` line
+c9watch schema error         # the {"error": ...} object on stderr
+```
+
+Prints the JSON Schema (draft 2020-12) of a command's output, the file
+`docs/schema/<command>.schema.json` as it is in the repository. Names: `list`,
+`status`, `self`, `view`, `history`, `search`, `stop`, `watch`, `wait`, `tasks`,
+`activity`, `cost`, `index`, `tree`, `error` (`wait --children` lines are in
+`wait`). Another name is a usage error (exit 2).
 
 ### `hooks` — Report Permission Prompts
 
@@ -552,6 +711,7 @@ It prints counts only:
   "markedPresent": 0,
   "pruneSkipped": false,
   "pruned": 0,
+  "schema": 1,
   "sessionsChanged": 2,
   "sessionsSeen": 2,
   "skippedRetention": 0
@@ -578,7 +738,8 @@ A second run over unchanged files prints zeros except `sessionsSeen`.
 ```json
 {
   "exists": false,
-  "path": "/Users/you/Library/Application Support/com.minchenlee.c9watch/local-index.sqlite3"
+  "path": "/Users/you/Library/Application Support/com.minchenlee.c9watch/local-index.sqlite3",
+  "schema": 1
 }
 ```
 
@@ -597,13 +758,15 @@ With one:
   "path": "/Users/you/Library/Application Support/com.minchenlee.c9watch/local-index.sqlite3",
   "readOnly": false,
   "retentionDays": 365,
+  "schema": 1,
   "schemaVersion": 1,
   "sessions": 2,
   "sessionsWithActivity": 2
 }
 ```
 
-`fileBytes` is the database plus its `-wal` file. `retentionDays` is `null`
+`schema` is the output format (contract v1); `schemaVersion` is the version
+of the index database. `fileBytes` is the database plus its `-wal` file. `retentionDays` is `null`
 when sessions are kept forever. `readOnly` is `true` when the file was
 written by a newer c9watch: it is still read, but this version does not
 write it.
@@ -619,7 +782,7 @@ changes nothing, prints this on stderr and exits 1:
 With `--yes`:
 
 ```json
-{"path": "/Users/you/Library/Application Support/com.minchenlee.c9watch/local-index.sqlite3", "removed": 2}
+{"path": "/Users/you/Library/Application Support/com.minchenlee.c9watch/local-index.sqlite3", "removed": 2, "schema": 1}
 ```
 
 #### Sessions whose transcripts were deleted
@@ -709,7 +872,7 @@ A session deleted after the last import is missing until the next one runs.
 
 ## Provider Filter
 
-`list`, `status`, `self`, `watch` and `wait` take `--provider <name>` to read
+`list`, `status`, `self`, `watch`, `wait` and `tree` take `--provider <name>` to read
 only some providers. Names are the `provider` keys of the JSON output:
 `claudeCode`, `codex`, `cursor`, `pi`, `opencode`. Repeat the flag or separate
 names with commas.
@@ -760,6 +923,7 @@ If the prefix is ambiguous (matches multiple sessions), an error is returned. Pr
 | Command | Claude Code | Codex | Cursor Agent | Pi | OpenCode (preview) |
 |---|---|---|---|---|---|
 | `list`, `status`, `watch`, `wait` | yes | yes | yes | yes | yes, when `C9WATCH_OPENCODE_URL` is set |
+| `tree`, `wait --children` | yes (subagents, teammates) | yes (threads) | yes (subagent chats) | yes (no links) | yes (child sessions), when `C9WATCH_OPENCODE_URL` is set |
 | `view` | yes | yes | yes | yes | yes, when `C9WATCH_OPENCODE_URL` is set |
 | `history`, `search` | yes | yes | yes | yes | no |
 | `cost` | yes | yes | no | yes | no |
@@ -813,7 +977,8 @@ c9watch search "database migration" --project myapp
 
 ## Design Notes
 
-- **All output is JSON** on stdout. Errors go to stderr as `{"error": "..."}` with exit code 1.
+- **All output is JSON** on stdout. Errors go to stderr as `{"error": "..."}` with exit code 1. Usage errors (an unknown command or flag, a missing argument) are text from the argument parser on stderr, with exit code 2.
+- **An unknown command never opens the app.** In the desktop app's binary, any first argument that does not start with `-` is a CLI command. The app opens with no argument, or with a first argument that starts with `-` and is not a CLI flag (macOS passes `-psn_…` when it starts the app), so an unknown flag in first position opens the app instead of printing a usage error.
 - **No stderr noise** — debug warnings are suppressed in CLI mode.
 - **System XML tags** (e.g., `<local-command-caveat>`, `<system-reminder>`) are stripped from all text fields.
 - **Write path** — `stop` signals a Claude Code process, and `hooks` / `usage-bridge` with `--install` (or `hooks --uninstall`) edit `~/.claude/settings.json` after a backup. `report --install codex` / `--uninstall codex` edit `~/.codex/hooks.json` (or `$CODEX_HOME/hooks.json`) after a backup, only when you run them. No other command changes an agent's sessions or settings; `report` itself writes only c9watch's own state files. c9watch does write its own caches and state: for example `history`, `search` and `cost` update `~/.codex/c9watch-archive-cache.json`, `hooks` (run by Claude Code) records prompt state, and `usage-bridge` records a usage snapshot. c9watch does not start sessions or send input to them.

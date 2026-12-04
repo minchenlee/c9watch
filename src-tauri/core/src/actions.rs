@@ -1279,7 +1279,7 @@ pub fn stop_session_by_key(
     stop_session_by_key_with(key, expect_pid, resolve, start_time_of, send_sigterm)
 }
 
-fn stop_session_by_key_with(
+pub(crate) fn stop_session_by_key_with(
     key: &str,
     expect_pid: Option<u32>,
     resolve: impl FnOnce() -> Result<Vec<DetectedSession>, String>,
@@ -1287,6 +1287,23 @@ fn stop_session_by_key_with(
     signal: impl FnOnce(u32) -> Result<(), String>,
 ) -> Result<u32, String> {
     let sessions = resolve()?;
+    // Without a pid to agree with (`c9watch stop <key>`), a key that more
+    // than one stoppable process reports is ambiguous: `list` shows only one
+    // of them, so signal none and name the pids.
+    if expect_pid.is_none() {
+        let pids: Vec<String> = sessions
+            .iter()
+            .filter(|s| s.identity_key().as_deref() == Some(key) && is_stoppable(s))
+            .map(|s| s.pid.to_string())
+            .collect();
+        if pids.len() > 1 {
+            return Err(format!(
+                "{key} matches {} processes (PIDs {}); not stopping any: stop one by PID",
+                pids.len(),
+                pids.join(", ")
+            ));
+        }
+    }
     let session = sessions
         .iter()
         .find(|s| s.identity_key().as_deref() == Some(key))
@@ -1312,7 +1329,7 @@ pub fn stop_session_by_pid(
     stop_session_by_pid_with(pid, resolve, start_time_of, send_sigterm)
 }
 
-fn stop_session_by_pid_with(
+pub(crate) fn stop_session_by_pid_with(
     pid: u32,
     resolve: impl FnOnce() -> Result<Vec<DetectedSession>, String>,
     start_time_of: impl Fn(u32) -> Option<u64>,
@@ -1346,7 +1363,7 @@ fn stop_detected(
 /// Gracefully terminate `pid` with SIGTERM. SIGTERM is preferred over SIGINT
 /// as Claude Code may trap SIGINT for its own use.
 #[cfg(unix)]
-fn send_sigterm(pid: u32) -> Result<(), String> {
+pub(crate) fn send_sigterm(pid: u32) -> Result<(), String> {
     // pid 0 and negative pids signal process groups (-1: every process this
     // user owns), and pid 1 is init; a u32 above i32::MAX wraps negative.
     let target = libc::pid_t::try_from(pid)
@@ -1366,7 +1383,7 @@ fn send_sigterm(pid: u32) -> Result<(), String> {
 }
 
 #[cfg(not(unix))]
-fn send_sigterm(pid: u32) -> Result<(), String> {
+pub(crate) fn send_sigterm(pid: u32) -> Result<(), String> {
     Err(format!(
         "Stopping process {pid} is not supported on this platform"
     ))

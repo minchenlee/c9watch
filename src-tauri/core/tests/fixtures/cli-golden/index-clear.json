@@ -1,0 +1,11 @@
+{
+  "exit": 0,
+  "stderr": [],
+  "stdout": [
+    {
+      "path": "<INDEX>",
+      "removed": 2,
+      "schema": 1
+    }
+  ]
+}

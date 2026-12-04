@@ -1,0 +1,30 @@
+{
+  "exit": 0,
+  "stderr": [],
+  "stdout": [
+    {
+      "byDay": [
+        {
+          "cost": 0.001315056,
+          "date": "2026-01-01",
+          "model": "deepseek-v4.1-flash",
+          "totalTokens": 7182
+        }
+      ],
+      "earliest": "2026-01-01T00:00:08.053+00:00",
+      "latest": "2026-01-01T00:00:08.053+00:00",
+      "models": [
+        "deepseek-v4.1-flash"
+      ],
+      "project": "/Users/dev/project",
+      "projectName": "project",
+      "provider": "pi",
+      "schema": 1,
+      "sessionId": "00000000-0000-7000-8000-000000020001",
+      "sessionName": "redacted text 1",
+      "totalCost": 0.001315056,
+      "totalTokens": 7182,
+      "turns": 1
+    }
+  ]
+}

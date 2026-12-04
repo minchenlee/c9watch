@@ -1,6 +1,7 @@
 /**
  * State of the expanded card's Conversation / Timeline switch, shared by the
- * header tab, the timeline pane and the inspector in the side column.
+ * switch's tabs (the side column's first row), the timeline pane and the
+ * inspector in the side column.
  *
  * The timeline reads no data of its own: it maps the activity the expanded
  * card already holds from the one activity store (`$lib/stores/activity`),
