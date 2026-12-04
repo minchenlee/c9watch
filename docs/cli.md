@@ -228,6 +228,11 @@ ID, or a unique prefix of either.
 - A reference that matches several sessions:
   `Ambiguous session ID prefix '<ref>' matches <n> sessions across …`. An ID
   that exists under both providers needs a key.
+- An empty reference:
+  `Empty session reference; pass a session key such as claudeCode:<id> or codex:<id>`.
+  A key with no ID (`codex:`):
+  `No session id after 'codex:'; pass a session key such as codex:<id>`.
+- Codex IDs are matched in any letter case and printed in lower case.
 
 Errors are printed as `{"error": "..."}` on stderr with exit code 1.
 
@@ -368,6 +373,11 @@ they were read.
   `tools.exec_command(...)` call found in a code-mode script (a call site, not
   a run: no result, no duration, no status).
 
+A Codex shell tool call (`exec_command`, `shell`, ...) and the execution record
+with its call ID are one event, the record. A tool call with no record (the
+command is still running, was killed, or the rollout has no records) is an
+event of its own, without a status until its output is read.
+
 A Claude Code command, from `activity-claude-code.json`:
 
 ```json
@@ -404,13 +414,18 @@ Without `--compact`, command text and subagent descriptions are printed, as
 
 **Known limits.**
 
-- Codex command text comes from the execution records when a rollout file has
-  them, and only then from them. Older rollouts without them fall back to the
-  call sites in code-mode scripts (`recordedAs: "scriptCallSite"`) and to
-  shell tool calls. A script is read, never run; a command has text only when
-  its `cmd` is one plain string literal. When a `/` in a script can be read two
-  ways and the readings disagree, the commands of that script get no text
-  rather than a guess.
+- Codex commands come from the execution records and from shell tool calls
+  that have no record. A command run from a code-mode script is dispatched
+  with a new ID that no record of the script holds, so script call sites
+  (`recordedAs: "scriptCallSite"`) are used only in a rollout file without
+  records; in a file with records, a script command that is still running is
+  not shown until its record is written.
+- A script is read, never run; a command has text only when its `cmd` is one
+  plain string literal. Every `/` that can be a division or the start of a
+  regular expression is read both ways (up to 32 readings in all). When the
+  readings do not all find the same calls, only the commands that every
+  reading finds at the same place are kept, without text, and questions and
+  patches of that script are dropped: a call is missed rather than guessed.
 - Codex file edits come from `apply_patch` patches. Text that looks like a
   patch is never printed as a command.
 - `cost` is `null` when a model has no price in c9watch. The tokens are still
@@ -420,8 +435,11 @@ Without `--compact`, command text and subagent descriptions are printed, as
 - Codex subagents: only rollout files named for a day from the day before the
   parent's first record to the day after its last are searched. Their events
   have no description, end or status.
-- Claude Code: an interrupted turn is detected from the `[Request interrupted by user`
-  line. Stop hooks that keep a turn going are not handled.
+- Claude Code: an interrupted turn is detected from a user line whose whole
+  text is `[Request interrupted by user]` or `[Request interrupted by user for tool use]`
+  (not `isMeta`, not a compaction summary, and not right after a turn end with
+  nothing since). Only the first form is in a record we have (Claude Code
+  2.1.336). Stop hooks that keep a turn going are not handled.
 - Cursor, Pi and OpenCode have no timeline.
 
 ### `stop` — Stop a Session
