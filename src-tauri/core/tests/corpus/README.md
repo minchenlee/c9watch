@@ -80,6 +80,20 @@ synthetic inline tests in `src/session/activity.rs`, `claude_activity.rs` and
 `codex_activity.rs` (most are named `synthetic_*`), whose records are made up and say so. No
 made-up record is added to this corpus.
 
+## `list` goldens
+
+The Claude Code, Codex, Cursor and Pi replay tests also print the replayed row the way
+`c9watch list` does (`cli::list_output`, full form) and compare it with
+`tests/fixtures/cli-golden/list-<provider>.json` (roadmap M4). Replaced before the comparison:
+`modified` (the copy's mtime) and, for Cursor, the project path and name, which depend on the
+machine (see Limits). The CLI build runs them (`--features cli`). OpenCode has no `list`
+golden: there is no replay of its sample.
+
+`src-tauri/tests/cli_golden.rs` merges the four `home` trees into one, sets every file's mtime to
+2026-01-01T00:00:00Z, and runs `history`, `search`, `view`, `cost` and `stop` on it; their goldens
+are `history*.json`, `search.json`, `view-*.json`, `cost-*.json` and `stop-*.json`. The task list
+used by `tasks.json` is written by that test; it is not a corpus record.
+
 ## Daily version check
 
 `.github/workflows/harness-drift.yml` runs once a day. It runs `scripts/harness-drift.mjs`,

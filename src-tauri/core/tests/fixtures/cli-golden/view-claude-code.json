@@ -1,0 +1,28 @@
+{
+  "exit": 0,
+  "stderr": [],
+  "stdout": [
+    {
+      "messages": [
+        {
+          "content": "[Bash] toolu_00000120 - { \"command\": \"redacted-command-12\", \"description\": \"redacted\" }",
+          "messageType": "ToolUse",
+          "timestamp": "2026-01-01T00:07:22.757Z"
+        },
+        {
+          "content": "redacted output 20",
+          "messageType": "ToolResult",
+          "timestamp": "2026-01-01T00:07:23.914Z"
+        },
+        {
+          "content": "redacted text 21",
+          "messageType": "Assistant",
+          "timestamp": "2026-01-01T00:07:34.634Z"
+        }
+      ],
+      "provider": "claudeCode",
+      "schema": 1,
+      "sessionId": "00000000-0000-4000-8000-000000000001"
+    }
+  ]
+}

@@ -348,6 +348,23 @@ tooltip):
   cannot be read (an OpenCode 2 database). Should an unreadable source still
   be named in the hint?
 
+### Merge of M4 (CLI contract v1)
+
+- **`doctor` is a contract v1 output.** It prints `schema: 1` through
+  `contract::versioned`, like `list`; the report struct no longer carries
+  its own number, and the app's `get_harness_doctor` returns it without
+  `schema` (nothing in the UI read it). `docs/schema/doctor.schema.json`
+  (same `$id` pattern) is served by `c9watch schema doctor`, listed in
+  `docs/cli-contract.md`, and the `doctor.json` golden is validated against
+  it (published and closed copies). The golden's bytes did not change.
+- **M2's fields are in the schema files as optional properties:**
+  `statusCertainty` and `statusCertaintyReason` on the session of `list`,
+  `self`, `watch` and `wait`; `diagnostics.unreadableSources` in `list`;
+  `uncertain` in `status`. The paragraph of `docs/cli-contract.md` that
+  called them planned now says they are printed.
+- Exit codes are main's: `wait` with no single match exits 4, and
+  `list --status <bad>` is a usage error (2). M2 changed neither.
+
 ## M3
 
 Dated 2026-12-04.
@@ -381,6 +398,270 @@ Dated 2026-12-04.
 - **The Cursor replay does not compare the project path.** The transcript has no cwd, and the core decodes the folder name against the local file system, so the result differs by machine.
 - **The Cursor sample is replayed as an Agent CLI chat** (an empty chat store folder and open-file evidence are injected), as `accuracy_matrix` does. The record does not say which surface wrote it. The chat folder is `chats/<md5 of the cwd>/<session id>/`; the core lists every folder under `chats/` and uses only the session id, so the hash in the folder name does not affect the result.
 - **The manifests gained `replayTests`** (test names), and OpenCode's gained `sessionId`, `cwd` and `statusReplay`. These describe the sample; no record file changed.
+
+## M4
+
+Dated 2026-12-04. CLI contract v1. The inventory and the rules are in
+`docs/cli-contract.md`.
+
+### Outputs
+
+- **Every JSON object on stdout gets `schema: 1`**: `list`, `status`, `self`,
+  `view`, `search`, `stop`, `tasks`, and the three object forms of `cost`
+  (no flag, `--project`/`--since`, `--session`). `watch`, `wait` and
+  `activity` already had it. One constant, `cli::contract::OUTPUT_SCHEMA`;
+  each output's number can move on its own later.
+- **`self` gets `schema` inside the session object** (it prints one session).
+  Its schema is the `list` session plus `schema`.
+- **`view` and `cost` (no flag) keep their field order** and get `schema`
+  first (`contract::versioned`, a serde `flatten` wrapper). Field order is not
+  promised.
+- **Array outputs:** `history`, `cost --daily`, `cost --weekly`. The roadmap
+  names `history`; the two `cost` forms are arrays too, so they get
+  `--envelope` as well. `--envelope` on a `cost` form that prints an object
+  is accepted and changes nothing (a script can always pass it).
+- **The error object (`{"error": ...}` on stderr) has a schema file
+  (`error.schema.json`) and no `schema` field.** Adding one would change every
+  error line and the `wait-missing` golden; the shape is promised, the wording
+  is not.
+- **Not promised:** `hooks` and `usage-bridge` (text for Claude Code's hook
+  and status-line protocols, and one text line for `--install`), `--help`,
+  `--version`, and the text of usage errors.
+- **Status values in the schema files are an `enum` of the four frozen
+  values; every other set of values (provider, surface, kind, agentKind,
+  sourceHealth, event kinds, activity kinds) is a plain string with the known
+  values in its description**, because adding a value there is allowed
+  without a new schema number (and M9 adds a provider). `schema` is `const: 1`.
+- **Deprecation rule (decision 9, "keep old fields for at least 2 minor
+  versions")** is written as: marked `"deprecated": true` in the schema file
+  and in the changelog, printed for at least 2 minor releases after that,
+  removed with a new schema number.
+
+### Schema files and their check
+
+- **One file per command in `docs/schema/<command>.schema.json`**, JSON
+  Schema draft 2020-12, plus `error.schema.json`. Each file is
+  self-contained: shared definitions (`session`, `status`, `provider`,
+  `teammate`, `taskProgress`) are copied into each file that uses them, and
+  `shared_definitions_are_the_same_in_every_file` fails if the copies
+  differ. `$id` is the raw GitHub URL of the file on `main`.
+- **The files are open** (no `additionalProperties: false`), so a newer
+  c9watch with more fields still validates against an older file. The test
+  also validates every golden against a closed copy (every object that lists
+  properties rejects other properties), so a field cannot be printed without
+  being named in the schema file.
+- **Validator: the `jsonschema` crate, 0.45, as a dev-dependency of the core,
+  default features off** (no network or file resolution). 0.45 is the newest
+  release that adds packages to `Cargo.lock` without changing the version of
+  any existing package (0.46 and later raise `regex`, `regex-automata`,
+  `regex-syntax` and `zmij`, which the app uses). It does not change
+  `serde_json`'s features. A hand-rolled checker was not used: a checker that
+  ignores a keyword passes silently.
+- **Placeholders in goldens** (`"<PID>"`, `"<TIME>"`) are turned back into a
+  number and a time before validation; `<ROOT>` and `<MACHINE>` are strings
+  in any case.
+- **`c9watch schema <name>`** prints the file compiled in with
+  `include_str!`, byte for byte (`--pretty` changes nothing). Names: the
+  twelve commands that print JSON, and `error`. An unknown name is a clap
+  usage error (exit 2), like an unknown command.
+
+### Goldens
+
+- **`list.json` is now the printed object itself (normalized), not the
+  `{"exit", "stdout", "stderr"}` record.** The roadmap check is
+  `jq -e '.schema == 1'` on `list.json`, which reads the top level; with the
+  record it would read the record. The test asserts exit 0 and an empty
+  stderr instead of storing them. The list object in it is byte-identical to
+  before apart from `"schema": 1`. The other wrapped goldens keep their form.
+- **Existing goldens that changed:** `list.json` (above),
+  `list-compact.json`, `list-status-match.json`, `list-status-none.json`,
+  `list-project-none.json`, `status.json`, `status-project.json` (one line
+  each: `"schema": 1`). Not changed: `wait-done.json`, `wait-missing.json`,
+  `watch-started.json`, the four `activity*.json`, `mail-*.txt`.
+- **New `list` goldens per provider, `list-claude-code.json`,
+  `list-codex.json`, `list-cursor.json`, `list-pi.json`**, made in the core's
+  corpus replay tests (`session::corpus_replay`), not by the binary: Codex,
+  Cursor and Pi need an injected process probe that only the core's test
+  seams offer. They print the replayed rows with `cli::list_output`, the
+  function `c9watch list` uses (it was split out of `cmd_list` for this).
+  Normalized: `modified` (the copy's mtime) and, for Cursor, `projectPath`
+  and `sessionName` (`<MACHINE>`, decoded against the local file system, as
+  in M3). Known limit: `full_session` still reads the first prompt and the
+  task list under the real `$HOME` for a Claude Code session; the corpus
+  session id is not there, so the record's own first prompt is used.
+- **Names follow the corpus folders** (`list-claude-code.json`), as the M8
+  and M9 checks expect `list-opencode.json` and `list-copilot.json`.
+- **New goldens from the binary on the merged corpus homes:** `history`,
+  `history-envelope`, `search`, `view-claude-code`, `view-codex`, `tasks`,
+  `cost-daily`, `cost-daily-envelope`, `cost-weekly-envelope`,
+  `cost-session` (the Pi sample), `stop-not-claude-code`. Every file's mtime
+  is set to 2026-01-01T00:00:00Z so that `history` and `search` do not
+  depend on the clock; Cursor's project fields are `<MACHINE>`. The task
+  list of `tasks.json` is written by the test (no task in the corpus). No
+  `cost` golden without a flag: its rows carry model display names that
+  change with the price table.
+
+### OpenCode `list` golden: not made
+
+- **Stopped on this item, as instructed.** The OpenCode corpus sample is
+  SQL from OpenCode 2.0.15 (`session_v2`). c9watch reads OpenCode only over
+  the HTTP API of OpenCode 1 (`/session`, `/session/status`), and the owner
+  found that a 2.0.15 server answers those paths with an HTML page (M3
+  decisions). A loopback server that serves the corpus rows in the OpenCode 1
+  shape would have to make up the `/session/status` answer (the status) and
+  the shape of a reply that no OpenCode 2 server gives: that is inventing a
+  record. The faithful result for this sample today is "no OpenCode session"
+  (what c9watch lists against 2.0.15), which is not a golden of an OpenCode
+  row. Left for the owner; M8 (reading the database) gives the sample a real
+  replay and its `list-opencode.json`.
+
+### `stop`
+
+- **Forms:** a PID (as before), or an exact key `claudeCode:<session-id>`
+  (`provider` as `--provider` takes it). No prefix: stopping is not undoable.
+- **A key of another provider is refused before detection runs**
+  (`only Claude Code sessions can be stopped; '<key>' is a <Provider> session`).
+  A key with an unknown provider is the `--provider` error; `claudeCode:` with
+  no id is an error.
+- **The key form uses `actions::stop_session_by_key`** (the one the app
+  uses): the PID comes from c9watch's own detection; the session must be
+  Claude Code with `canStop`; the process start time must match what
+  detection saw. `stop_session_by_key_with`, `stop_session_by_pid_with` and
+  `send_sigterm` became `pub(crate)` so the CLI tests can inject the process
+  table and the signal.
+- **Output:** `{schema, stopped, pid}` as before, plus `sessionKey` for the
+  key form.
+- **The error texts changed:** "stop target required (PID or worker session
+  id/prefix)" and "expected a numeric PID" (left stale in M1) now name the
+  two forms.
+
+### Unknown subcommand
+
+- **Rule in the GUI build:** no argument opens the app; a first argument that
+  starts with `-` and is not a CLI flag (`--help`, `-h`, `--version`, `-V`,
+  `--pretty`) opens the app; anything else goes to the CLI parser, which
+  rejects an unknown command with exit 2. An empty first argument (`c9watch ""`,
+  a script with an empty variable) is now an error too; it used to open the
+  app. Kept: unknown flags open the app, because macOS has passed `-psn_…`
+  to apps, and the app does not read its own arguments (checked: no
+  `env::args` in the GUI crate, no autostart or deep-link plugin).
+- **`--pretty` as the first argument now goes to the CLI** (`c9watch --pretty
+  status`); it used to open the app.
+- **The decision is one function, `cli::entry(args, gui_available)`**,
+  returning `Gui`, `Run(cli)` or `Exit(clap::Error)`; `main.rs` only acts on
+  it. `unknown_subcommand_exits_nonzero` calls it; nothing is started.
+  `is_cli_invocation` and `CLI_COMMANDS` stay (the existing tests use them),
+  and `schema` was added to `CLI_COMMANDS`.
+- **Usage errors stay clap's text on stderr with exit 2**, as for a bad flag
+  before; not the JSON error object with exit 1. Documented as "only the
+  non-zero exit code is promised".
+
+### Docs
+
+- `NeedsPermission` is gone as a status name from the docs and the skill
+  (the skill's "there is no `Idle` or `NeedsPermission` value" now says no
+  other value is printed; a code comment in `enrichment.rs` said
+  NeedsPermission). The `needsPermission` field of `status` keeps its name.
+  `CHANGELOG.md` history entries that mention the old name are left.
+- The example script is `scripts/examples/wait-for-turn.sh`; the
+  `cli_golden` test `example_wait_script_runs` runs it against the binary
+  (skipped without `jq`).
+- `website/` is not changed: its `c9watch stop <pid>` line is still right.
+
+### Answered by the owner
+
+- **OpenCode `list` golden:** stays not made. "A `list` golden for every
+  provider" is 4 of 5 until M8; `docs/cli-contract.md` says so.
+- **`--envelope` on a `cost` form that prints an object** stays accepted and
+  changes nothing; documented as known behaviour.
+- **Unknown flags in first position** keep opening the app (macOS
+  `-psn_…`); documented as known behaviour.
+- **Uncertain status (M2, not implemented here):** an uncertain session is
+  `status: "Connecting"` plus additive `statusCertainty: "uncertain"` and
+  `statusCertaintyReason`, omitted when certain. The contract says
+  `Connecting` is the value for "no confident status" and that these fields
+  may accompany it; they are not in the schema files until M2 prints them.
+
+### Merge of M14 (local index)
+
+- **`index status|update|clear` outputs get `schema: 1`** (`cmd_index` wraps
+  them with `versioned`), and `docs/schema/index.schema.json` describes the
+  four object forms (`{exists: false, path}`, an existing index, the
+  update counts with `pruneSkipped`, `{removed, path}`). Its `$defs` are
+  named `indexMissing`, `indexStatus`, `indexUpdate`, `indexClear` so they
+  do not collide with the shared `status` definition. `index clear` without
+  `--yes` is the error object (exit 1).
+- **Additive M14 fields in the schemas:** `sourceGone` on `history` entries,
+  `cost` records and `cost --session`, and `activity`;
+  `cacheWriteTokensUnknown` in the activity `cost`.
+- **Goldens:** `index-status-missing`, `index-gone-cost` and
+  `index-gone-cost-session` gain the `schema` line only. New:
+  `index-status` (`fileBytes` set to 0: it depends on the SQLite build),
+  `index-clear`, `index-update` (an empty home, so no count depends on the
+  clock against the retention). The goldens `index-gone-<command>` are
+  validated against `<command>`'s schema.
+
+### Review fixes
+
+- **`stop <key>` with a key two processes report** (a session open twice:
+  `list` collapses them to one row, newest wins, but the key form signalled
+  the first raw detected process). Owner's decision: when more than one
+  stoppable detected session matches the key, signal none, and the error
+  says the key matches N processes, lists the PIDs and says to stop by PID.
+  One match behaves as before. Only the CLI's key form (no expected PID) is
+  changed; the app's stop passes the card's PID and is unchanged. Test:
+  `stop_by_key_refuses_a_key_two_processes_report` (both orders; each PID
+  can still be stopped by PID).
+- **Versioned `$id`.** Every schema's `$id` is now
+  `https://raw.githubusercontent.com/minchenlee/c9watch/main/docs/schema/v1/<cmd>.schema.json`,
+  an identifier that names the schema number. The files stay at
+  `docs/schema/<cmd>.schema.json` (the roadmap check reads that path) while
+  1 is current; when an output gets a new number its v1 file is kept under
+  `docs/schema/v1/`. `every_schema_file_is_a_json_schema_with_a_matching_id`
+  checks the exact identifier.
+- **`self.schema.json` lists its fields** (the `list` session's properties
+  and required fields, plus `schema`) instead of `allOf` of the session and
+  `{schema}`, so the closed copy can check it. No golden runs `self` (it
+  needs a Claude Code parent process); `real_sessions_match_the_self_schema`
+  checks the corpus sessions of the four per-provider `list` goldens as
+  `self` objects, and the shared-definitions test checks that `self`'s
+  fields are `list`'s session plus `schema`.
+- **`stop` takes no prefix:** `stop_refuses_unknown_and_malformed_targets`
+  now has a prefix of a live key (a prefix-matching mutant survived before).
+- **Written down as known behaviour** (contract and here): `--pretty` alone
+  is a usage error in the desktop build (exit 2; it used to open the app;
+  the owner keeps it, document only); `help` prints the help; `--pretty`
+  has no effect on `watch` and `wait`. The routing cases are in
+  `the_app_opens_only_without_a_command`.
+
+### Owner decisions before v1 is frozen (2026-12-04)
+
+- **`wait`: "no single live session matches" exits `4`** (was `2` up to
+  v0.12.0, the same as a usage error). `0` met, `1` error, `2` usage error
+  (clap), `3` stopped before `needs-input`, `124` timeout stay. `4` was
+  unused: the CLI's only exit codes are `watch::EXIT_*`, `1` from the error
+  path and clap's `0`/`2`. The stderr JSON is unchanged. A deliberate
+  change, marked breaking in the CHANGELOG; the exit-code table for every
+  command is in `docs/cli-contract.md`. Updated: `watch::EXIT_NOT_FOUND`,
+  the golden `wait-missing.json` (`exit` 2 → 4), `example_wait_script_runs`
+  (the script's missing-session exit, 2 → 4), `scripts/examples/wait-for-turn.sh`,
+  `docs/cli.md`, `docs/cli-events.md` (table and shell example), the skill,
+  and the `wait`/`error` schema descriptions. Not changed: the CHANGELOG
+  entry for v0.12.0 and its copy in `website/src/content/docs/changelog.md`
+  (history: "an unknown session exits 2" was true then). The M12 branch
+  (`wait --children`) uses 4 as well.
+- **`list --status <value>` with a value that is not one of the four is a
+  usage error** (exit 2, clap's text naming the four values), matched
+  case-insensitively as before (`parse_status_filter`). Reading of the
+  owner's words: "an error instead of a silent empty list"; a usage error
+  is the code for a bad argument value, so `2`, not `1`. `list` is the only
+  command with `--status` (`watch` and `status` have none). Tests:
+  `list_status_takes_only_the_four_values` (each value in four letter
+  cases, five bad values); golden `list-status-unknown.json`
+  (`--status NeedsPermission`: exit 2, the message). `list-status-none`
+  still means a valid status no live session has (`Working`; the stand-in
+  session is `Connecting`), exit 0 and an empty list, unchanged.
+- `docs/cli.md` lists `index` among the names `schema` takes.
 
 ## M13
 
@@ -484,7 +765,8 @@ Listed, not decided:
 
 Dated 2026-12-04. Owner's instruction: the horizontal timeline is its own PR, its data uses the activity contract; reference branch `feature/session-timeline-polish` (`SessionTimeline.svelte`, `src/lib/timeline.ts`).
 
-- **Placement as in the reference:** a `Conversation` / `Timeline` switch in the expanded card's header; the timeline takes the conversation's place (the conversation stays mounted, hidden, so its scroll is kept); its event inspector takes the Navigation panel's place in the side column. History has no timeline (nor in the reference). The header wraps the title onto its own row below 1100px, only when the switch is shown.
+- **Placement as in the reference:** a `Conversation` / `Timeline` switch; the timeline takes the conversation's place (the conversation stays mounted, hidden, so its scroll is kept); its event inspector takes the Navigation panel's place in the side column. History has no timeline (nor in the reference).
+- **Switch in the side column, not the header (owner, 2026-12-04):** the header was crowded, so the switch is the fixed first row of the right-hand side column, above Navigation / Subagents / the activity summary (or the event inspector while the timeline is open): full column width, two equal tabs, sticky while the column scrolls; when a tab is too narrow for its label and counts (the column near its 240 px minimum, large counts), its counts go together onto a second line. The header is back to its layout before the switch. Shown only when the Timeline tab exists and no subagent preview is open; the narrow layout has no side column and no switch.
 - **Data:** only the activity the expanded card already holds from the activity store (`$lib/stores/activity`, unchanged); no second subscription, no second IPC path, no conversation fallback, no runtime subagent or worker merge (the reference added those). Mapping in `timelineFromActivity` (rules at the top of `src/lib/timeline.ts`): turns are prompt → turn end segments; an aborted turn is `interrupted`; an open turn spans to its last event, has no duration, and is `running` only when it is the last turn of a working session; an event without a duration is a point (a label-wide clip at its time, duration `—`); an end before its start counts as missing; an open wait (`waitingSince`) is not shown; unknown kinds and unparsable times are left out.
 - **Tracks renamed to what the contract holds:** `Turns`, `Commands`, `Files`, `Agents`, `Waits` (the reference: Conversation, Commands & tools, Files, Agents, Attention). Waits use the muted bar, not the reference's red Attention colour; red stays for failed events. A `Waits` filter chip was added (the reference hid Attention's chip).
 - **Read policy unchanged:** the card's own subscription and refresh (see "UI direction changed by the owner") feed the timeline. While the Timeline is the visible view of a wide card, refreshes are `fast`, as with the tool rows shown (`activityRefreshFor`'s `timelineOpen`), whatever the summary panel does, so a live timeline keeps updating; the narrow layout still reads nothing; otherwise the pace is the base's (fast with tool rows, slow with only the summary panel open, none when it is collapsed). The narrow layout reads nothing, so it has no Timeline tab; remote clients get no activity, so no tab either.
@@ -500,7 +782,7 @@ Dated 2026-12-04. Owner's instruction: the horizontal timeline is its own PR, it
 - **No new colours or fonts.** All tokens exist in `src/app.css`; the reference's literal `rgba(255, 255, 255, 0.1)` and `0.03` hovers are kept.
 - **New on-screen strings** (the owner approves wording): tabs `Conversation`, `Timeline` with counts (the Timeline tab shows the event count and, only when there are failed events, their count in red), `Session preview mode`; tab names for screen readers `Conversation, {n} message(s)`, `Timeline, {n} event(s)` plus `, {n} error(s)` when there are any; toolbar `All`, `Turns`, `Cmds`, `Files`, `Agents`, `Waits`, `Errors`, `SEARCH EVENTS…`, `All actors`; tracks `Turns`, `Commands`, `Files`, `Agents`, `Waits`, `{n}/{m} event(s)`; `+{duration} idle`; `No events match the current filters.`, `Clear filters`; playback `1×` `4×` `16×`, `Follow live`, `Live` (its short form, in the markup but hidden at every width this layout has); ruler dates `Jan 3`; inspector `Event`, `Recorded`, tabs `summary` `payload` `schema` `timing`, `Metadata`, `Kind`, `Title`, `Hierarchy`, `Status`, `Actor`, `Tool`, `Content`, `Payload`, `Timing`, `Started`, `Duration`, `Source`, `Session timestamps`, `In progress`, `—`, `Recorded paths`, `Files`, `From tool arguments; this does not prove the final filesystem state.`, `c9watch's short description of this tool, not a provider schema.`, `Select an event to inspect`; three tool descriptions, for the tools the contract records: `Execute a shell command and return stdout/stderr.`, `Write file contents. The path comes from recorded tool arguments.`, `Change files by replacing text or applying a patch. A patch can also add and delete files.`; kinds `TURN`, `COMMAND`, `FILE`, `AGENT`, `WAIT`; hierarchy `Turn {n}`, `Turn {n} › Command|File|Subagent|Wait`, `Session › …`; statuses `Recorded`, `Running`, `Success`, `Error`, `Pending`, `Interrupted`; clips and inspector content `Turn {n}`, `Turn ended`, `Turn interrupted`, `Waited for you`, `Waited on a question`, `Subagent`, `(command text not recorded)`, `failed`, `running`, durations and the turn's cost (`USD pricing unavailable` when unpriced), joined by ` · ` (these were the panel's list wording, removed from the panel, now kept in `src/lib/timeline.ts`). Screen-reader labels as in the reference; the canvas region is `Timeline canvas. Scroll horizontally to view all events.` and `{a} of {n} timeline event(s) visible.`
 - **Open questions for the owner** (kept as ported, not changed in review): points (events without a duration) drawn as label-wide clips; `Recorded` as the neutral status, script call sites included; the inspector tab name `schema`; the vertical wheel always zooming (inherited); chat tools not folded while the timeline is open; the `Waits` chip; the track names; the narrow layout (no Timeline tab).
-- **Visual baselines:** `tests/visual/classic/timeline.spec.ts` adds `overlay-timeline` and `overlay-timeline-inspect`, compared only once made on macOS (skip with a warning until then). `overlay-activity.png` and `overlay-activity-tool-rows.png` (neither committed yet) show the switch in the header, which wraps the title onto its own row and moves the conversation down. No committed baseline changes.
+- **Visual baselines:** `tests/visual/classic/timeline.spec.ts` adds `overlay-timeline` and `overlay-timeline-inspect`, compared only once made on macOS (skip with a warning until then). `overlay-activity.png` and `overlay-activity-tool-rows.png` (neither committed yet) show the switch at the top of the side column. No committed baseline changes.
 
 ## M14
 

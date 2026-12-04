@@ -1,0 +1,24 @@
+{
+  "exit": 0,
+  "stderr": [],
+  "stdout": [
+    {
+      "completed": 0,
+      "inProgress": 1,
+      "pending": 0,
+      "provider": "claudeCode",
+      "schema": 1,
+      "sessionId": "00000000-0000-4000-8000-000000000001",
+      "tasks": [
+        {
+          "blockedBy": [],
+          "blocks": [],
+          "id": "1",
+          "status": "in_progress",
+          "subject": "synthetic task"
+        }
+      ],
+      "total": 1
+    }
+  ]
+}

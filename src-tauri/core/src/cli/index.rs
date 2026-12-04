@@ -49,7 +49,7 @@ pub(super) fn cmd_index(command: IndexCommand, pretty: bool) -> Result<(), Strin
         IndexCommand::Status => index_status(&index_path)?,
         IndexCommand::Clear { yes } => index_clear(&index_path, yes)?,
     };
-    print_json(&output, pretty)
+    print_json(&super::contract::versioned(&output), pretty)
 }
 
 fn index_error(error: IndexError) -> String {

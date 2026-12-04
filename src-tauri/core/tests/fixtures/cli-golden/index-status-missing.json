@@ -4,7 +4,8 @@
   "stdout": [
     {
       "exists": false,
-      "path": "<INDEX>"
+      "path": "<INDEX>",
+      "schema": 1
     }
   ]
 }

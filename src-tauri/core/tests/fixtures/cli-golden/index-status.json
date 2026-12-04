@@ -1,0 +1,23 @@
+{
+  "exit": 0,
+  "stderr": [],
+  "stdout": [
+    {
+      "costDays": 1,
+      "exists": true,
+      "fileBytes": 0,
+      "goneSessions": 2,
+      "lastImportMs": null,
+      "lastPruneMs": null,
+      "newestActivityMs": 1762077600000,
+      "oldestActivityMs": 1762077600000,
+      "path": "<INDEX>",
+      "readOnly": false,
+      "retentionDays": 365,
+      "schema": 1,
+      "schemaVersion": 1,
+      "sessions": 2,
+      "sessionsWithActivity": 1
+    }
+  ]
+}

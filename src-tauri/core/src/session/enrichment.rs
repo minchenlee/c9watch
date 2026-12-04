@@ -73,7 +73,7 @@ pub struct Session {
     #[serde(skip)]
     pub notification_preview: Option<String>,
     pub pending_tool_name: Option<String>,
-    /// The input/arguments of the pending tool (when status is NeedsPermission)
+    /// The input/arguments of the pending tool (when status is NeedsAttention)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_tool_input: Option<serde_json::Value>,
     /// What the session needs from the user (tool name only, never arguments).

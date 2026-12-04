@@ -179,11 +179,28 @@ fn check(name: &str, got: &Value) {
 #[test]
 fn list_status_and_wait_match_the_golden_output() {
     let g = Golden::new();
+    // `list.json` is the printed object itself (normalized), so the roadmap
+    // check `jq '.schema == 1'` reads the output; exit code and stderr are
+    // asserted here instead of being stored.
+    let out = g.run(&["list"]);
+    let result = g.result(&out);
+    assert_eq!(result["exit"], 0, "list: {result}");
+    assert_eq!(result["stderr"], serde_json::json!([]), "list: {result}");
+    assert_eq!(result["stdout"].as_array().map(Vec::len), Some(1));
+    check("list", &result["stdout"][0]);
+
     let cases: &[(&str, &[&str])] = &[
-        ("list", &["list"]),
         ("list-compact", &["list", "--compact"]),
         ("list-status-match", &["list", "--status", "connecting"]),
         ("list-status-none", &["list", "--status", "Working"]),
+        // `list-status-none`: a valid status no live session has (the
+        // stand-in session is Connecting), so an empty list with exit 0.
+        // A status name that is not one of the four is a usage error
+        // (exit 2, text naming the four values), not an empty list.
+        (
+            "list-status-unknown",
+            &["list", "--status", "NeedsPermission"],
+        ),
         (
             "list-project-none",
             &["list", "--project", "no-such-project"],
@@ -455,6 +472,280 @@ fn doctor_matches_the_golden_output() {
     assert_eq!(state("opencode"), "unreadable");
 }
 
+// ── Contract v1 (roadmap M4) ────────────────────────────────────────
+
+/// The four file-based corpus homes merged into one (their session ids do
+/// not collide), with every file's mtime set to one fixed time so that
+/// `history`, `search` and `cost` print the same thing on every run. The
+/// records' content is not changed.
+fn merged_corpus_home(tmp: &Path) -> PathBuf {
+    let corpus_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("core/tests/corpus");
+    let home = tmp.join("home");
+    for provider in ["claude-code", "codex", "cursor", "pi"] {
+        corpus_support::copy_tree(&corpus_root.join(provider).join("home"), &home);
+    }
+    // 2026-01-01T00:00:00Z
+    let fixed = std::time::UNIX_EPOCH + Duration::from_secs(1_767_225_600);
+    let mut pending = vec![home.clone()];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                std::fs::File::options()
+                    .write(true)
+                    .open(&path)
+                    .unwrap()
+                    .set_modified(fixed)
+                    .unwrap();
+            }
+        }
+    }
+    home
+}
+
+/// Runs the CLI-only binary with `HOME` set to `home` and no `claude` on PATH.
+fn run_in_home(home: &Path, args: &[&str]) -> Output {
+    Command::new(BIN)
+        .args(args)
+        .env_clear()
+        .env("HOME", home)
+        .env("PATH", "/usr/bin:/bin")
+        .env("C9WATCH_ENGINE_HOME", home.join("engine-home"))
+        .current_dir(home)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+/// `{"exit", "stdout", "stderr"}` of one run, each stream as JSON values,
+/// with `root` replaced by `<ROOT>` and nothing else changed.
+fn raw_result(out: &Output, root: &Path) -> Value {
+    let root = root.display().to_string();
+    let values = |b: &[u8]| -> Value {
+        let text = String::from_utf8_lossy(b).replace(&root, "<ROOT>");
+        let mut values = Vec::new();
+        let mut stream = serde_json::Deserializer::from_str(&text).into_iter::<Value>();
+        while let Some(next) = stream.next() {
+            match next {
+                Ok(value) => values.push(value),
+                Err(_) => {
+                    // Not JSON (a usage error from the argument parser):
+                    // keep the rest as text lines.
+                    let rest = &text[stream.byte_offset()..];
+                    values.extend(
+                        rest.lines()
+                            .filter(|l| !l.trim().is_empty())
+                            .map(|l| Value::String(l.to_string())),
+                    );
+                    break;
+                }
+            }
+        }
+        Value::Array(values)
+    };
+    serde_json::json!({
+        "exit": out.status.code(),
+        "stdout": cursor_paths_replaced(values(&out.stdout)),
+        "stderr": values(&out.stderr),
+    })
+}
+
+/// The Cursor transcript has no cwd: the core decodes the project folder
+/// name against this machine's file system, so the project fields of a
+/// Cursor row differ between machines (see `tests/corpus/README.md`).
+fn cursor_paths_replaced(value: Value) -> Value {
+    match value {
+        Value::Array(items) => Value::Array(items.into_iter().map(cursor_paths_replaced).collect()),
+        Value::Object(map) => {
+            let cursor = map.get("provider").and_then(Value::as_str) == Some("cursor");
+            Value::Object(
+                map.into_iter()
+                    .map(|(k, v)| match k.as_str() {
+                        "project" | "projectName" | "projectPath" if cursor => {
+                            (k, Value::String("<MACHINE>".into()))
+                        }
+                        _ => (k, cursor_paths_replaced(v)),
+                    })
+                    .collect(),
+            )
+        }
+        other => other,
+    }
+}
+
+const CLAUDE_SAMPLE: &str = "claudeCode:00000000-0000-4000-8000-000000000001";
+const CODEX_SAMPLE: &str = "codex:00000000-0000-7000-8000-000000010001";
+const PI_SAMPLE: &str = "pi:00000000-0000-7000-8000-000000020001";
+
+/// The read commands on the corpus records: each output is compared with a
+/// golden file, and `core/src/cli/contract.rs` validates every golden
+/// against its schema in `docs/schema/`.
+#[test]
+fn corpus_commands_match_the_golden_output() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = merged_corpus_home(tmp.path());
+    // A task list built here (no tasks are in the corpus records).
+    let tasks = home.join(".claude/tasks/00000000-0000-4000-8000-000000000001");
+    std::fs::create_dir_all(&tasks).unwrap();
+    std::fs::write(
+        tasks.join("1.json"),
+        r#"{"id":"1","subject":"synthetic task","status":"in_progress","blocks":[],"blockedBy":[]}"#,
+    )
+    .unwrap();
+    let cases: &[(&str, &[&str])] = &[
+        ("history", &["history"]),
+        ("history-envelope", &["history", "--envelope"]),
+        ("search", &["search", "redacted", "-n", "3"]),
+        ("view-claude-code", &["view", CLAUDE_SAMPLE, "--last", "3"]),
+        ("view-codex", &["view", CODEX_SAMPLE, "--last", "3"]),
+        ("tasks", &["tasks", CLAUDE_SAMPLE]),
+        ("cost-daily", &["cost", "--daily"]),
+        ("cost-daily-envelope", &["cost", "--daily", "--envelope"]),
+        ("cost-weekly-envelope", &["cost", "--weekly", "--envelope"]),
+        ("cost-session", &["cost", "--session", PI_SAMPLE]),
+        ("stop-not-claude-code", &["stop", CODEX_SAMPLE]),
+    ];
+    for (name, args) in cases {
+        let out = run_in_home(&home, args);
+        check(name, &raw_result(&out, tmp.path()));
+    }
+}
+
+/// Scripts written before contract v1 keep working: `history` and
+/// `cost --daily`/`--weekly` still print a bare array (`history | jq '.[]'`),
+/// and `--envelope` holds the same items.
+#[test]
+fn array_outputs_stay_arrays_and_envelope_is_opt_in() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = merged_corpus_home(tmp.path());
+    for args in [
+        &["history"][..],
+        &["cost", "--daily"],
+        &["cost", "--weekly"],
+    ] {
+        let bare: Value = serde_json::from_slice(&run_in_home(&home, args).stdout).unwrap();
+        let items = bare
+            .as_array()
+            .unwrap_or_else(|| panic!("{args:?}: {bare}"));
+        assert!(!items.is_empty(), "{args:?}");
+        let mut with = args.to_vec();
+        with.push("--envelope");
+        let wrapped: Value = serde_json::from_slice(&run_in_home(&home, &with).stdout).unwrap();
+        assert_eq!(wrapped["schema"], 1, "{with:?}");
+        assert_eq!(&wrapped["items"], &bare, "{with:?}");
+        assert_eq!(wrapped.as_object().unwrap().len(), 2, "{with:?}");
+    }
+}
+
+/// `c9watch schema <name>` prints `docs/schema/<name>.schema.json` byte for
+/// byte, for every file in that folder, and an unknown name is a usage error.
+#[test]
+fn schema_prints_every_schema_file() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/schema");
+    let tmp = tempfile::tempdir().unwrap();
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        let file = path.file_name().unwrap().to_string_lossy().into_owned();
+        let name = file
+            .strip_suffix(".schema.json")
+            .unwrap_or_else(|| panic!("{file}: not a .schema.json file"))
+            .to_string();
+        let out = run_in_home(tmp.path(), &["schema", &name]);
+        assert_eq!(out.status.code(), Some(0), "schema {name}");
+        assert_eq!(out.stderr, b"", "schema {name}");
+        assert_eq!(
+            out.stdout,
+            std::fs::read(&path).unwrap(),
+            "schema {name} differs from {file}"
+        );
+        names.push(name);
+    }
+    // Every command that prints JSON has a schema.
+    for command in [
+        "list", "status", "self", "view", "history", "search", "stop", "watch", "wait", "tasks",
+        "activity", "cost", "index", "doctor",
+    ] {
+        assert!(
+            names.iter().any(|n| n == command),
+            "no schema for {command}"
+        );
+    }
+    let out = run_in_home(tmp.path(), &["schema", "no-such-command"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(out.stdout, b"");
+}
+
+/// `scripts/examples/wait-for-turn.sh` (the example of
+/// `docs/cli-contract.md`) runs against this binary: the live stand-in
+/// session is not working, so `wait --until done` is met at once. Skipped
+/// when `jq` is not installed.
+#[test]
+fn example_wait_script_runs() {
+    let Some(jq_dir) = ["/usr/bin", "/usr/local/bin", "/opt/homebrew/bin"]
+        .into_iter()
+        .find(|dir| Path::new(dir).join("jq").exists())
+    else {
+        eprintln!("jq is not installed: example_wait_script_runs skipped");
+        return;
+    };
+    let g = Golden::new();
+    std::os::unix::fs::symlink(BIN, g.root.join("bin/c9watch")).unwrap();
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/examples/wait-for-turn.sh");
+    // The environment of `Golden::cmd`, with jq on PATH.
+    let run = |session: &str| {
+        Command::new("/bin/sh")
+            .arg(&script)
+            .args([session, "30"])
+            .env_clear()
+            .env("HOME", g.root.join("h"))
+            .env(
+                "PATH",
+                format!("{}:{jq_dir}:/usr/bin:/bin", g.root.join("bin").display()),
+            )
+            .env("C9WATCH_ENGINE_HOME", g.root.join("e"))
+            .current_dir(&g.root)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let out = run("1111");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{stdout}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        stdout,
+        format!("claudeCode:{SID} is Connecting\nno activity record for claudeCode:{SID}\n")
+    );
+    let out = run("9999");
+    assert_eq!(out.status.code(), Some(4));
+    assert_eq!(out.stdout, b"");
+}
+
+/// An unknown first argument is a usage error with exit code 2. (This is the
+/// CLI-only binary; the GUI build's choice between app and CLI is the unit
+/// test `cli::dispatch_tests::unknown_subcommand_exits_nonzero`.)
+#[test]
+fn unknown_subcommand_is_a_usage_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    for args in [&["frobnicate"][..], &["lsit", "--compact"], &[""]] {
+        let out = run_in_home(tmp.path(), args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert_eq!(out.stdout, b"", "{args:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("unrecognized subcommand"),
+            "{args:?}: {stderr}"
+        );
+    }
+}
+
 // ── Local index (M14) ───────────────────────────────────────────────
 
 use c9watch_lib::session::local_index::{
@@ -691,6 +982,35 @@ fn index_status_and_clear_without_yes_create_nothing() {
     assert_eq!(status["sessions"], 0);
 
     assert!(!h.root.join("e").exists(), "index touched the engine home");
+    if real_before.is_none() {
+        assert_eq!(real_index_state(), None, "a test created the real index");
+    }
+}
+
+/// The object outputs of `index` (contract v1): `status` of an index, `clear
+/// --yes`, and `update` on an empty home (so the counts do not depend on
+/// the clock against the retention). `fileBytes` depends on the SQLite
+/// build and is set to 0 before the comparison.
+#[test]
+fn index_outputs_match_the_golden_output() {
+    let real_before = real_index_state();
+    let h = IndexHome::new();
+    h.import_then_delete();
+    let mut status = h.result(&h.run(&["index", "status"]));
+    assert!(status["stdout"][0]["fileBytes"].as_u64().unwrap() > 0);
+    status["stdout"][0]["fileBytes"] = Value::from(0);
+    check("index-status", &status);
+    check(
+        "index-clear",
+        &h.result(&h.run(&["index", "clear", "--yes"])),
+    );
+
+    let empty = IndexHome::new();
+    check(
+        "index-update",
+        &empty.result(&empty.run(&["index", "update"])),
+    );
+    assert!(empty.index_path().exists());
     if real_before.is_none() {
         assert_eq!(real_index_state(), None, "a test created the real index");
     }

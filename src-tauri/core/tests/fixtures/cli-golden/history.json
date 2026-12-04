@@ -1,0 +1,44 @@
+{
+  "exit": 0,
+  "stderr": [],
+  "stdout": [
+    [
+      {
+        "agentKind": "root",
+        "date": "2026-01-01T00:02:53.743+00:00",
+        "display": "redacted text 11",
+        "firstPrompt": "redacted text 11",
+        "project": "/Users/dev/project",
+        "projectName": "project",
+        "provider": "codex",
+        "sessionId": "00000000-0000-7000-8000-000000010001",
+        "surface": "cli",
+        "timestamp": 1767225773743
+      },
+      {
+        "agentKind": "root",
+        "date": "2026-01-01T00:00:00+00:00",
+        "display": "redacted",
+        "firstPrompt": "redacted",
+        "project": "<MACHINE>",
+        "projectName": "<MACHINE>",
+        "provider": "cursor",
+        "sessionId": "00000000-0000-4000-8000-000000030001",
+        "surface": "cursor",
+        "timestamp": 1767225600000
+      },
+      {
+        "agentKind": "root",
+        "date": "2026-01-01T00:00:00+00:00",
+        "display": "redacted text 1",
+        "firstPrompt": "redacted text 1",
+        "project": "/Users/dev/project",
+        "projectName": "project",
+        "provider": "pi",
+        "sessionId": "00000000-0000-7000-8000-000000020001",
+        "surface": "cli",
+        "timestamp": 1767225600000
+      }
+    ]
+  ]
+}

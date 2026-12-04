@@ -1,0 +1,14 @@
+{
+  "exit": 0,
+  "stderr": [],
+  "stdout": [
+    [
+      {
+        "cost": 14.123280305999996,
+        "date": "2026-01-01",
+        "sessionCount": 3,
+        "totalTokens": 1242888
+      }
+    ]
+  ]
+}

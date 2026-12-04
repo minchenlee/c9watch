@@ -402,7 +402,7 @@
 	waiting={isWaitingInput}
 >
 	<!-- Header -->
-	<header class="overlay-header" class:has-view-switch={timelineView.switchable} data-tauri-drag-region>
+	<header class="overlay-header" data-tauri-drag-region>
 		<div class="header-left" data-tauri-drag-region>
 
 			<div class="header-info">
@@ -476,15 +476,6 @@
 						<line x1="7" y1="17" x2="18" y2="6" />
 					</svg>
 				</button>
-			{/if}
-			{#if timelineView.switchable}
-				<SessionViewSwitch
-					view={timelineView.view}
-					messageCount={conversation?.messages.length ?? 0}
-					eventCount={timelineView.events.length}
-					errorCount={timelineView.errorCount}
-					onselect={(view) => timelineView.select(view)}
-				/>
 			{/if}
 			<div class="header-divider"></div>
 			<ConversationControls
@@ -641,6 +632,19 @@
 				ondblclick={onSideDblClick}
 				onkeydown={onSideKeydown}
 			></button>
+			{#if timelineView.switchable}
+				<!-- Conversation / Timeline switch: the column's first row, kept in
+				     view while the panels below it scroll. -->
+				<div class="view-switch-side">
+					<SessionViewSwitch
+						view={timelineView.view}
+						messageCount={conversation?.messages.length ?? 0}
+						eventCount={timelineView.events.length}
+						errorCount={timelineView.errorCount}
+						onselect={(view) => timelineView.select(view)}
+					/>
+				</div>
+			{/if}
 			{#if timelineView.open}
 				<!-- The timeline's event inspector takes the Navigation slot. -->
 				<div class="nav-map-side inspector-side">
@@ -783,6 +787,18 @@
 	.side-resizer:focus-visible::before,
 	.side-resizer.dragging::before {
 		background: var(--text-primary);
+	}
+
+	/* Conversation / Timeline switch: first row of the column, sticky so it
+	   stays in view when the column scrolls. */
+	.view-switch-side {
+		position: sticky;
+		top: 0;
+		z-index: 2;
+		flex-shrink: 0;
+		padding: var(--space-sm) var(--space-lg);
+		background: var(--bg-card);
+		border-bottom: 1px solid var(--border-muted);
 	}
 
 	/* Navigation panel card style */
@@ -1250,26 +1266,6 @@
 		position: absolute;
 		inset: 0;
 		overflow: hidden;
-	}
-
-	/* The view switch takes room in the header: from 1100px down, the title
-	   gets its own row (as in the reference). Only when the switch is shown. */
-	@media (max-width: 1100px) {
-		.overlay-header.has-view-switch {
-			align-items: stretch;
-			flex-wrap: wrap;
-			gap: var(--space-lg);
-		}
-
-		.overlay-header.has-view-switch .header-left {
-			flex: 1 1 100%;
-			min-width: 0;
-		}
-
-		.overlay-header.has-view-switch .header-actions {
-			width: 100%;
-			justify-content: flex-end;
-		}
 	}
 
 	.messages {

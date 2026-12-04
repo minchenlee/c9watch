@@ -15,8 +15,6 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// Version of the `doctor` output. New fields can be added without a bump.
-pub const DOCTOR_SCHEMA: u32 = 1;
 /// Newest record files read per provider.
 pub const RECORD_FILES_PER_PROVIDER: usize = 20;
 /// Bytes read from the end of each record file.
@@ -83,10 +81,11 @@ pub struct ProviderHealth {
     pub reasons: Vec<Reason>,
 }
 
+/// The `doctor` report. The CLI prints it with `schema` in front
+/// (`cli::contract::versioned`, contract v1); the app gets it as is.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct DoctorReport {
-    pub schema: u32,
     pub providers: Vec<ProviderHealth>,
 }
 
@@ -181,7 +180,6 @@ pub fn doctor_for_app() -> Result<DoctorReport, String> {
 
 pub fn report(env: &DoctorEnv) -> DoctorReport {
     DoctorReport {
-        schema: DOCTOR_SCHEMA,
         providers: registry()
             .providers
             .iter()

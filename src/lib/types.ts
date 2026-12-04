@@ -415,7 +415,8 @@ export interface HarnessHealth {
 }
 
 export interface HarnessDoctorReport {
-  schema: number;
+  /** Printed by `c9watch doctor`; the app's command leaves it out. */
+  schema?: number;
   providers: HarnessHealth[];
 }
 

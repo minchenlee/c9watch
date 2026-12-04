@@ -1,0 +1,8 @@
+{
+  "exit": 2,
+  "stderr": [
+    "error: invalid value 'NeedsPermission' for '--status <STATUS>': expected one of Working, NeedsAttention, WaitingForInput, Connecting (any letter case)",
+    "For more information, try '--help'."
+  ],
+  "stdout": []
+}

@@ -19,6 +19,7 @@
       "project": "/work/app",
       "projectName": "app",
       "provider": "claudeCode",
+      "schema": 1,
       "sessionId": "aaaaaaaa-0000-4000-8000-000000000001",
       "sessionName": "",
       "sourceGone": true,
