@@ -112,6 +112,8 @@ c9watch history -n 20                           # most recent 20
 
 Returns a JSON array of entries: `sessionId`, `firstPrompt`, `display`, `date` (ISO 8601), `project`, `projectName`, `customTitle`. Covers Claude Code, Codex, Cursor Agent and Pi; not OpenCode. `--envelope` prints `{"schema": 1, "items": [...]}` instead of the bare array.
 
+Sessions whose transcript was deleted stay listed from c9watch's local index with `"sourceGone": true` and no prompt (`display` and `firstPrompt` are empty); `cost` and `activity` mark them the same way. Their conversation cannot be viewed or searched. The index is filled by the desktop app or by `c9watch index update`; `c9watch index status` shows what it holds.
+
 ### Search past sessions
 
 ```bash
@@ -136,7 +138,7 @@ c9watch activity <session-key>                  # e.g. claudeCode:<id> or codex:
 c9watch activity <session-key> --compact        # without command text (saves tokens)
 ```
 
-Returns one object with `schema: 1`, a `summary` (`filesChanged`, `fileEdits`, `commands`, `subagents`, `waits`, `waitMs`, `waitingSince`, `activeMs`, `cost`) and time-ordered `events` (`prompt`, `fileEdit`, `command`, `subagent`, `wait`, `turnEnd`). Claude Code and Codex only; Cursor, Pi and OpenCode return an error. It reads only and writes nothing.
+Returns one object with `schema: 1`, a `summary` (`filesChanged`, `fileEdits`, `commands`, `subagents`, `waits`, `waitMs`, `waitingSince`, `activeMs`, `cost`) and time-ordered `events` (`prompt`, `fileEdit`, `command`, `subagent`, `wait`, `turnEnd`). Claude Code and Codex only; Cursor, Pi and OpenCode return an error. It reads only and writes nothing. For a session whose transcript was deleted, the full key returns the summary kept in the local index with `"events": []` and `"sourceGone": true`.
 
 Use it to answer "what did that session change or run?" without reading the whole conversation. Add `--compact` when you only need which files changed, counts, times or cost: it drops command text and subagent descriptions. `cost` is `null` when the model has no price; the token counts are still there.
 
@@ -170,7 +172,7 @@ Blocks until one live session meets the condition (`needs-input`, `done`, `ended
 
 ## Output contract
 
-Every JSON object on stdout has `"schema": 1` (contract v1, `docs/cli-contract.md`). Read fields by name and ignore fields you do not know: new fields can appear without a new number. `c9watch schema <command>` prints the JSON Schema of a command's output. Errors are `{"error": "..."}` on stderr with exit code 1; an unknown command or flag is a usage error with exit code 2 (it never opens the app).
+Every JSON object on stdout has `"schema": 1` (contract v1, `docs/cli-contract.md`). Read fields by name and ignore fields you do not know: new fields can appear without a new number. `c9watch schema <command>` prints the JSON Schema of a command's output. Errors are `{"error": "..."}` on stderr with exit code 1; an unknown command, or an unknown flag after a command, is a usage error with exit code 2 (an unknown command never opens the app).
 
 ## Choosing the right command
 

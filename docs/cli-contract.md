@@ -21,6 +21,7 @@ are described in [cli.md](cli.md); the `watch`/`wait` event line in
 | `tasks` | one JSON object | `1` | yes | [tasks](schema/tasks.schema.json) |
 | `activity` | one JSON object | `1` | yes | [activity](schema/activity.schema.json) |
 | `cost` | one JSON object (no flag, `--project`/`--since`, `--session`/`--session-prefix`); a JSON array with `--daily` or `--weekly`, `{schema, items}` with `--envelope` | on objects; arrays only with `--envelope` | yes | [cost](schema/cost.schema.json) |
+| `index status`, `index update`, `index clear --yes` | one JSON object (`status` without an index: `{exists: false, path}`) | `1` | yes | [index](schema/index.schema.json) |
 | `schema <command>` | the schema file, as text (it is JSON) | none: the file is the definition | the file content is what `docs/schema/` holds | — |
 | any command, on failure | stderr: one JSON object `{"error": "..."}`, exit 1 (`wait`: exit 2 when no single live session matches) | none | the shape, not the wording | [error](schema/error.schema.json) |
 | usage errors (unknown command or flag, missing argument) | stderr: text from the argument parser, exit 2 | — | only the non-zero exit code | — |
@@ -45,6 +46,12 @@ For each promised output:
   `byStatus` are one of `Working`, `NeedsAttention`, `WaitingForInput`,
   `Connecting`. No other value is printed. A new value would be a breaking
   change.
+- **`Connecting` is also the value for "no confident status".** A session
+  c9watch cannot classify with confidence is printed as `Connecting`, not as
+  a new value. Additive fields may accompany it to say so
+  (`statusCertainty: "uncertain"` and `statusCertaintyReason`, omitted when
+  the status is certain; planned in roadmap M2, not printed yet and not in
+  the schema files). They do not change the status value.
 - **Field names that look old stay.** `status` prints `needsPermission`: the
   sessions whose status is `NeedsAttention`. The field keeps that name; the
   status value is `NeedsAttention`.
@@ -56,9 +63,31 @@ For each promised output:
   The desktop app opens only when `c9watch` gets no argument, or a first
   argument that starts with `-` and is not a CLI flag.
 
+- **Records whose source is gone.** With the local index
+  ([local-index.md](local-index.md)), `history`, `cost` (its records and
+  `--session`) and `activity` can print sessions whose transcript was deleted;
+  they carry `sourceGone: true` (the field is absent otherwise). The `cost`
+  of a gone session's `activity` can carry `cacheWriteTokensUnknown: true`
+  when the index kept a summary that did not record cache writes. `index update` reports `pruneSkipped` and the
+  other counts named in its schema.
+
 Not promised: the order of fields in an object, whitespace, the wording of
 error messages, help text, and the values of fields the schema marks as
 free text (prompts, snippets, titles).
+
+## Known behaviour
+
+- `--envelope` on a `cost` form that prints an object (no flag,
+  `--project`/`--since`, `--session`) is accepted and changes nothing.
+- The desktop binary keeps opening the app for a first argument that starts
+  with `-` and is not a CLI flag: macOS passes `-psn_…` when it starts the
+  app. An unknown flag in that position therefore opens the app instead of
+  printing a usage error; an unknown command (no leading `-`) never does.
+- `index clear` without `--yes` changes nothing and prints an error (exit 1).
+- `list` goldens cover 4 of the 5 providers. OpenCode has no `list` golden:
+  its corpus records are OpenCode 2 database rows, while c9watch reads
+  OpenCode through the OpenCode 1 HTTP API, and serving them would mean
+  inventing records. It stays undone until roadmap M8.
 
 ## How outputs change
 
@@ -103,12 +132,13 @@ detection saw (a PID that now belongs to another process is refused).
   new field cannot be printed without being added to the schema.
 - `src-tauri/tests/cli_golden.rs` runs the CLI binary and compares
   `list`, `status`, `watch`, `wait`, `history`, `search`, `view`, `tasks`,
-  `cost`, `stop` and `activity` with the goldens, and checks that
+  `cost`, `stop`, `activity` and `index` with the goldens, and checks that
   `c9watch schema <name>` prints each file in `docs/schema/` byte for byte.
 - `list` has a golden for each provider whose corpus record can be replayed:
   `list-claude-code.json`, `list-codex.json`, `list-cursor.json` and
-  `list-pi.json` (from `session::corpus_replay`). OpenCode has none yet; see
-  [roadmap-2026-12-decisions.md](roadmap-2026-12-decisions.md#m4).
+  `list-pi.json` (from `session::corpus_replay`): 4 of 5 providers. OpenCode
+  has none until M8 (see Known behaviour and
+  [roadmap-2026-12-decisions.md](roadmap-2026-12-decisions.md#m4)).
 - The unit test `cli::dispatch_tests::unknown_subcommand_exits_nonzero`
   checks the app/CLI decision of the binary's entry function without
   starting anything.

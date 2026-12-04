@@ -15,12 +15,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`c9watch schema <command>`** prints the JSON Schema of a command's output.
 - **`c9watch stop claudeCode:<session-id>`** stops a session by its key, as `list` prints it. The PID form works as before, and only Claude Code sessions can be stopped.
 - **Tool rows show what the activity records.** With tools shown, a Claude Code or Codex tool row whose call id the activity knows gains its duration, a failure mark and the changed files the row does not already show. Other rows are unchanged.
+- **Sessions stay in History and Cost after their transcripts are deleted.** c9watch keeps a local index (a SQLite file in its data folder) of each session's metadata, cost per day and activity summary, and never its prompts, messages or command text. History shows such a session with a "Transcript removed" badge; `history`, `cost` and `activity` mark it `"sourceGone": true`. The app fills the index in the background; `c9watch index update|status|clear --yes` does it from the CLI. Retention (365 days by default) and Clear index are in Settings › Integration. See [docs/local-index.md](docs/local-index.md).
 
 ### Fixed
 - **Running Agent SDK programs show up.** A Python or TypeScript program built on the Claude Agent SDK (`sdk-py`, `sdk-ts`) is now listed in `list`, `watch` and the Monitor while it runs, with its waits, when it writes a project transcript (the SDK's default). Integrations that keep none, such as editors or `persistSession: false`, stay out as before.
 
 ### Changed
-- **An unknown command is an error.** `c9watch <unknown>` (a typo, or a command from a newer version) used to open the desktop app from the app's binary, so a script waited on a window. It now prints a usage error and exits with code 2. The app opens only when `c9watch` gets no argument.
+- **An unknown command is an error.** `c9watch <unknown>` (a typo, or a command from a newer version) used to open the desktop app from the app's binary, so a script waited on a window. It now prints a usage error and exits with code 2. The app opens when `c9watch` gets no argument, or a first argument that starts with `-` and is not a CLI flag (as macOS passes when it starts the app).
 
 ### Removed
 - **`c9watch api schema`.** It printed the schema of the removed engine protocol. `c9watch api` now reports an unknown command, like the other removed engine commands.

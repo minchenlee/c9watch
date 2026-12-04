@@ -134,6 +134,8 @@ struct SessionCostBreakdown {
     earliest: String,
     latest: String,
     daily: Vec<DailyRow>,
+    /// The rows came from the local index: the session's records are gone.
+    source_gone: bool,
 }
 
 #[derive(Debug)]
@@ -205,6 +207,7 @@ fn build_session_breakdown(
         })
         .collect();
 
+    let source_gone = records.iter().any(|s| s.source_gone);
     let first = records.first().unwrap();
     Ok(SessionCostBreakdown {
         session_id: session_id.to_string(),
@@ -218,6 +221,7 @@ fn build_session_breakdown(
         earliest,
         latest,
         daily,
+        source_gone,
     })
 }
 
@@ -234,7 +238,7 @@ fn breakdown_to_json(b: &SessionCostBreakdown) -> serde_json::Value {
             })
         })
         .collect();
-    serde_json::json!({
+    let mut json = serde_json::json!({
         "sessionId": b.session_id,
         "provider": b.provider,
         "sessionName": b.session_name,
@@ -247,7 +251,13 @@ fn breakdown_to_json(b: &SessionCostBreakdown) -> serde_json::Value {
         "earliest": b.earliest,
         "latest": b.latest,
         "byDay": by_day,
-    })
+    });
+    if b.source_gone {
+        json.as_object_mut()
+            .unwrap()
+            .insert("sourceGone".to_string(), serde_json::json!(true));
+    }
+    json
 }
 
 /// Per-session cost breakdown for `c9watch cost --session <id>` / `--session-prefix <prefix>`.
@@ -482,6 +492,7 @@ mod cost_session_tests {
             timestamp: format!("{}T00:00:00Z", date),
             date: date.to_string(),
             session_name: "sample session".to_string(),
+            source_gone: false,
         }
     }
 

@@ -250,6 +250,7 @@ impl UsageTotals {
             output_tokens: self.output,
             reasoning_output_tokens: 0,
             total_tokens: self.input + self.output,
+            cache_write_tokens_unknown: false,
         })
     }
 }

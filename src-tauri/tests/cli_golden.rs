@@ -561,7 +561,7 @@ fn schema_prints_every_schema_file() {
     // Every command that prints JSON has a schema.
     for command in [
         "list", "status", "self", "view", "history", "search", "stop", "watch", "wait", "tasks",
-        "activity", "cost",
+        "activity", "cost", "index",
     ] {
         assert!(
             names.iter().any(|n| n == command),
@@ -638,5 +638,313 @@ fn unknown_subcommand_is_a_usage_error() {
             stderr.contains("unrecognized subcommand"),
             "{args:?}: {stderr}"
         );
+    }
+}
+
+// ── Local index (M14) ───────────────────────────────────────────────
+
+use c9watch_lib::session::local_index::{
+    index_path_in, CostDayInput, IndexTitle, LocalIndex, SessionMetaInput, SourceRef, TitleSource,
+};
+use c9watch_lib::session::{activity::ActivitySummary, SessionIdentity, SessionProvider};
+
+const GONE_ID: &str = "aaaaaaaa-0000-4000-8000-000000000001";
+const KEPT_ID: &str = "bbbbbbbb-0000-4000-8000-000000000002";
+
+/// A temp HOME and data directory for the `index` commands. The binary
+/// gets only these (`env_clear`), so `dirs::data_dir()` resolves under the
+/// temp root on every platform: `$XDG_DATA_HOME` on Linux,
+/// `$HOME/Library/Application Support` on macOS.
+struct IndexHome {
+    _dir: tempfile::TempDir,
+    root: PathBuf,
+}
+
+impl IndexHome {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        std::fs::create_dir_all(root.join("h")).unwrap();
+        IndexHome { _dir: dir, root }
+    }
+
+    fn home(&self) -> PathBuf {
+        self.root.join("h")
+    }
+
+    /// Where the binary looks for the index under this temp root.
+    fn index_path(&self) -> PathBuf {
+        let data_dir = if cfg!(target_os = "macos") {
+            self.home().join("Library/Application Support")
+        } else {
+            self.root.join("xdg")
+        };
+        index_path_in(&data_dir)
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        Command::new(BIN)
+            .args(args)
+            .env_clear()
+            .env("HOME", self.home())
+            .env("XDG_DATA_HOME", self.root.join("xdg"))
+            .env("PATH", "/usr/bin:/bin")
+            .env("C9WATCH_ENGINE_HOME", self.root.join("e"))
+            .current_dir(&self.root)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    }
+
+    /// `{"exit", "stdout", "stderr"}` with the index path shown as
+    /// `<INDEX>`, the rest of the temp root as `<ROOT>` and the history
+    /// timestamps as `<TIME>`.
+    fn result(&self, out: &Output) -> Value {
+        let index = self.index_path().display().to_string();
+        let root = self.root.display().to_string();
+        fn walk(v: Value, index: &str, root: &str) -> Value {
+            match v {
+                Value::String(s) => {
+                    Value::String(s.replace(index, "<INDEX>").replace(root, "<ROOT>"))
+                }
+                Value::Array(a) => {
+                    Value::Array(a.into_iter().map(|x| walk(x, index, root)).collect())
+                }
+                Value::Object(o) => Value::Object(
+                    o.into_iter()
+                        .map(|(k, x)| {
+                            let x = match k.as_str() {
+                                "timestamp" if x.is_u64() => Value::String("<TIME>".into()),
+                                _ => walk(x, index, root),
+                            };
+                            (k, x)
+                        })
+                        .collect(),
+                ),
+                other => other,
+            }
+        }
+        let lines = |b: &[u8]| -> Value {
+            String::from_utf8_lossy(b)
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+                .map(|l| {
+                    walk(
+                        serde_json::from_str(l).unwrap_or_else(|_| Value::String(l.to_string())),
+                        &index,
+                        &root,
+                    )
+                })
+                .collect()
+        };
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        // `--pretty` output is one JSON document over many lines.
+        let stdout = match serde_json::from_str::<Value>(&stdout) {
+            Ok(value) => Value::Array(vec![walk(value, &index, &root)]),
+            Err(_) => lines(&out.stdout),
+        };
+        serde_json::json!({
+            "exit": out.status.code(),
+            "stdout": stdout,
+            "stderr": lines(&out.stderr),
+        })
+    }
+
+    /// Index one Claude Code session as an import would, then delete its
+    /// transcript and mark it gone; and one Codex session marked gone whose
+    /// file is still there (it must not come back).
+    fn import_then_delete(&self) {
+        let transcript = self
+            .home()
+            .join(".claude/projects/-work-app")
+            .join(format!("{GONE_ID}.jsonl"));
+        std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+        std::fs::write(&transcript, "{}\n").unwrap();
+        let kept = self.home().join("elsewhere/rollout-kept.jsonl");
+        std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+        std::fs::write(&kept, "{}\n").unwrap();
+
+        let mut index = LocalIndex::open(&self.index_path()).unwrap();
+        let gone = SessionIdentity::new(SessionProvider::ClaudeCode, GONE_ID);
+        let input = SessionMetaInput {
+            project: Some("/work/app".into()),
+            project_name: Some("app".into()),
+            surface: Some("cli".into()),
+            agent_kind: Some("root".into()),
+            // `None`: the title policy stores no title, so the gone rows
+            // in the goldens have none.
+            title: IndexTitle::new("Release prep", TitleSource::Custom),
+            started_ms: Some(1_762_077_000_000),
+            last_activity_ms: Some(1_762_077_600_000),
+            source: SourceRef::stat(&transcript),
+            ..SessionMetaInput::new(gone.clone())
+        };
+        index.upsert_session(&input, 1).unwrap();
+        let day = CostDayInput {
+            date: "2025-11-02".into(),
+            model: "claude-sonnet-4-5".into(),
+            timestamp: "2025-11-02T09:50:00Z".into(),
+            cost: 1.25,
+            cost_available: true,
+            input_tokens: 1000,
+            cached_input_tokens: 200,
+            output_tokens: 300,
+            reasoning_output_tokens: 0,
+            total_tokens: 1300,
+        };
+        index.merge_cost_days(&gone, &[day], 1).unwrap();
+        let summary = ActivitySummary {
+            started_at: Some("2025-11-02T09:50:00Z".into()),
+            ended_at: Some("2025-11-02T10:00:00Z".into()),
+            turns: 2,
+            files_changed: vec!["/work/app/src/main.rs".into()],
+            file_edits: 3,
+            commands: 4,
+            active_ms: 120_000,
+            ..ActivitySummary::default()
+        };
+        index.set_activity(&gone, &summary, "fp", 1).unwrap();
+
+        let kept_id = SessionIdentity::new(SessionProvider::Codex, KEPT_ID);
+        let kept_input = SessionMetaInput {
+            project: Some("/work/other".into()),
+            last_activity_ms: Some(1_762_077_600_000),
+            source: SourceRef::stat(&kept),
+            ..SessionMetaInput::new(kept_id.clone())
+        };
+        index.upsert_session(&kept_input, 1).unwrap();
+
+        std::fs::remove_file(&transcript).unwrap();
+        index.mark_source_gone(&gone, 2).unwrap();
+        index.mark_source_gone(&kept_id, 2).unwrap();
+    }
+
+    /// What a write would change: the database bytes, and the WAL's bytes
+    /// (empty or absent when nothing was written since the last
+    /// checkpoint). A read-only SQLite handle may create an empty `-wal`
+    /// and a `-shm` next to a WAL database; that is not a write.
+    fn index_files(&self) -> (Vec<u8>, Vec<u8>) {
+        let path = self.index_path();
+        let wal = PathBuf::from(format!("{}-wal", path.display()));
+        (
+            std::fs::read(&path).unwrap(),
+            std::fs::read(wal).unwrap_or_default(),
+        )
+    }
+}
+
+/// The user's real index, which no test may create.
+fn real_index_state() -> Option<std::time::SystemTime> {
+    c9watch_lib::session::local_index::default_index_path()
+        .and_then(|path| std::fs::metadata(path).ok())
+        .and_then(|m| m.modified().ok())
+}
+
+#[test]
+fn index_status_and_clear_without_yes_create_nothing() {
+    let real_before = real_index_state();
+    let h = IndexHome::new();
+    for (name, args) in [
+        ("index-status-missing", &["index", "status"][..]),
+        ("index-clear-without-yes", &["index", "clear"][..]),
+    ] {
+        let out = h.run(args);
+        check(name, &h.result(&out));
+    }
+    assert!(!h.index_path().exists(), "a read created the index");
+    assert!(
+        !h.index_path().parent().unwrap().exists(),
+        "a read created the data directory"
+    );
+
+    // With an index: `clear` without --yes leaves it as it was.
+    h.import_then_delete();
+    let before = h.index_files();
+    let out = h.run(&["index", "clear"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(h.index_files(), before);
+    let status: Value = serde_json::from_slice(&h.run(&["index", "status"]).stdout).unwrap();
+    assert_eq!(status["exists"], true);
+    assert_eq!(status["sessions"], 2);
+    assert_eq!(status["goneSessions"], 2);
+    assert_eq!(status["readOnly"], false);
+
+    let out = h.run(&["index", "clear", "--yes"]);
+    assert_eq!(out.status.code(), Some(0));
+    let cleared: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(cleared["removed"], 2);
+    let status: Value = serde_json::from_slice(&h.run(&["index", "status"]).stdout).unwrap();
+    assert_eq!(status["sessions"], 0);
+
+    assert!(!h.root.join("e").exists(), "index touched the engine home");
+    if real_before.is_none() {
+        assert_eq!(real_index_state(), None, "a test created the real index");
+    }
+}
+
+/// The object outputs of `index` (contract v1): `status` of an index, `clear
+/// --yes`, and `update` on an empty home (so the counts do not depend on
+/// the clock against the retention). `fileBytes` depends on the SQLite
+/// build and is set to 0 before the comparison.
+#[test]
+fn index_outputs_match_the_golden_output() {
+    let real_before = real_index_state();
+    let h = IndexHome::new();
+    h.import_then_delete();
+    let mut status = h.result(&h.run(&["index", "status"]));
+    assert!(status["stdout"][0]["fileBytes"].as_u64().unwrap() > 0);
+    status["stdout"][0]["fileBytes"] = Value::from(0);
+    check("index-status", &status);
+    check(
+        "index-clear",
+        &h.result(&h.run(&["index", "clear", "--yes"])),
+    );
+
+    let empty = IndexHome::new();
+    check(
+        "index-update",
+        &empty.result(&empty.run(&["index", "update"])),
+    );
+    assert!(empty.index_path().exists());
+    if real_before.is_none() {
+        assert_eq!(real_index_state(), None, "a test created the real index");
+    }
+}
+
+/// After an import and the deletion of the transcript, `history`, `cost`
+/// and `activity` still show the session, marked `sourceGone`, and never
+/// write the index.
+#[test]
+fn a_deleted_session_survives_in_history_cost_and_activity() {
+    let real_before = real_index_state();
+    let h = IndexHome::new();
+    h.import_then_delete();
+    let before = h.index_files();
+    let gone_key = format!("claudeCode:{GONE_ID}");
+    let kept_key = format!("codex:{KEPT_ID}");
+    let cases: [(&str, Vec<&str>); 4] = [
+        ("index-gone-history", vec!["history"]),
+        ("index-gone-cost", vec!["cost"]),
+        (
+            "index-gone-cost-session",
+            vec!["cost", "--session", &gone_key],
+        ),
+        ("index-gone-activity", vec!["activity", &gone_key]),
+    ];
+    for (name, args) in &cases {
+        let out = h.run(args);
+        assert_eq!(out.status.code(), Some(0), "{name}: {out:?}");
+        check(name, &h.result(&out));
+    }
+    // The Codex row is marked gone but its file exists: not brought back.
+    let out = h.run(&["activity", &kept_key]);
+    assert_eq!(out.status.code(), Some(1));
+    let history = String::from_utf8(h.run(&["history"]).stdout).unwrap();
+    assert!(!history.contains(KEPT_ID), "{history}");
+
+    assert_eq!(h.index_files(), before, "a read changed the index files");
+    assert!(!h.home().join(".claude/cost-cache.json").exists());
+    if real_before.is_none() {
+        assert_eq!(real_index_state(), None, "a test created the real index");
     }
 }

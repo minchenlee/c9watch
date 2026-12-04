@@ -111,6 +111,10 @@
         "aiTitle": {
           "type": "string",
           "description": "Claude Code's own generated title."
+        },
+        "sourceGone": {
+          "const": true,
+          "description": "The source records are gone; this comes from the local index (`c9watch index`). Left out when false."
         }
       }
     }

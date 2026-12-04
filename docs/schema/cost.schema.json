@@ -160,6 +160,10 @@
         "sessionName": {
           "type": "string",
           "description": "Custom title or first prompt."
+        },
+        "sourceGone": {
+          "const": true,
+          "description": "The source records are gone; this comes from the local index (`c9watch index`). Left out when false."
         }
       }
     },
@@ -459,6 +463,10 @@
         "latest": {
           "type": "string",
           "description": "Last record time."
+        },
+        "sourceGone": {
+          "const": true,
+          "description": "The source records are gone; this comes from the local index (`c9watch index`). Left out when false."
         },
         "byDay": {
           "type": "array",

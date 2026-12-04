@@ -10,6 +10,7 @@
  * load `index.ts` do not resolve.
  */
 import type { Conversation, SessionActivity } from '../../../../src/lib/types';
+import type { SubagentInfo } from '../../../../src/lib/stores/subagents';
 import activitySample from '../../../../src/lib/data/samples/activity-timeline.sample.json';
 import { FIXED_NOW, conversations, sessions } from './index';
 
@@ -48,3 +49,48 @@ export const activityConversations: Record<string, Conversation> = {
 		]
 	}
 };
+
+/**
+ * A subagent of the approval session, served only with the harness's
+ * `activitySubagents` option (other tests keep their Subagents panels).
+ */
+export const activitySubagents: Record<string, SubagentInfo[]> = {
+	[key]: [
+		{ id: 'agent-t1', agentType: 'Explore', description: 'Find the config loader', startedAt: at(2), completedAt: null, parentSessionId: sessions[0].id, status: 'running' }
+	]
+};
+
+const largeCache = new Map<number, SessionActivity>();
+
+/**
+ * The same session with `count` generated events (busy turns of commands,
+ * file edits and subagents, a long pause now and then), ending at the fixed
+ * clock. For the large-session test only; generated once per count.
+ */
+export function largeActivity(base: SessionActivity, count: number): SessionActivity {
+	const cached = largeCache.get(count);
+	if (cached) return cached;
+	const events: Array<Record<string, unknown>> = [];
+	let seconds = 0;
+	for (let i = 0; i < count; i += 1) {
+		if (i % 50 === 0) events.push({ kind: 'prompt', seconds });
+		seconds += i % 997 === 0 ? 400 : 3;
+		const kind = i % 4;
+		if (kind === 0) events.push({ kind: 'command', seconds, tool: 'Bash', callId: `big-${i}`, command: `cmd ${i}`, durationMs: 1500, status: i % 13 ? 'ok' : 'error' });
+		else if (kind === 1) events.push({ kind: 'fileEdit', seconds, tool: 'Edit', op: 'edit', callId: `big-${i}`, path: `/Users/dev/sample-project/src/f${i}.ts`, status: 'ok' });
+		else if (kind === 2) events.push({ kind: 'subagent', seconds, callId: `big-${i}`, agentType: 'Explore', description: `d${i}`, durationMs: 4000, status: 'ok' });
+		else events.push({ kind: 'turnEnd', seconds, durationMs: 2000 });
+	}
+	const start = FIXED_NOW - (seconds + 60) * 1000;
+	const large = {
+		...base,
+		summary: { ...base.summary, waitingSince: null },
+		events: events.map(({ seconds: offset, ...event }, seq) => ({
+			seq,
+			timestamp: new Date(start + (offset as number) * 1000).toISOString(),
+			...event
+		}))
+	} as unknown as SessionActivity;
+	largeCache.set(count, large);
+	return large;
+}

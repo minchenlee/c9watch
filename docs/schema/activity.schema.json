@@ -32,6 +32,10 @@
       "type": "string",
       "description": "Project path as recorded. Left out when unknown."
     },
+    "sourceGone": {
+      "const": true,
+      "description": "The records are gone; summary is the one the local index kept and events is empty. Left out when false."
+    },
     "summary": {
       "type": "object",
       "required": [
@@ -472,6 +476,10 @@
           "type": "integer",
           "minimum": 0,
           "description": "Total tokens."
+        },
+        "cacheWriteTokensUnknown": {
+          "const": true,
+          "description": "Claude Code summary kept by the local index from a build that did not record cache writes: cacheWriteTokens is 0 because it was not recorded. Left out when false."
         }
       }
     }

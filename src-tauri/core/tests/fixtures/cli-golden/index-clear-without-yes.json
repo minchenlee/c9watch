@@ -1,0 +1,9 @@
+{
+  "exit": 1,
+  "stderr": [
+    {
+      "error": "index clear deletes every session from the local index: run `c9watch index clear --yes` to confirm"
+    }
+  ],
+  "stdout": []
+}

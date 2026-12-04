@@ -14,7 +14,8 @@
 use serde::Serialize;
 
 /// Schema number of the outputs this module versions: `list`, `status`,
-/// `self`, `view`, `history --envelope`, `search`, `stop`, `tasks`, `cost`.
+/// `self`, `view`, `history --envelope`, `search`, `stop`, `tasks`, `cost`,
+/// `index`.
 /// `watch`/`wait` (`watch::EVENT_SCHEMA`) and `activity`
 /// (`session::activity::ACTIVITY_SCHEMA`) have their own numbers. Each
 /// output's number moves on its own; all are 1 in contract v1.
@@ -105,6 +106,10 @@ pub const SCHEMAS: &[(&str, &str)] = &[
     (
         "cost",
         include_str!("../../../../docs/schema/cost.schema.json"),
+    ),
+    (
+        "index",
+        include_str!("../../../../docs/schema/index.schema.json"),
     ),
     (
         "error",
@@ -228,13 +233,27 @@ mod tests {
 
     /// Placeholders the golden tests write for values that differ between
     /// runs, put back as values of the right type.
+    /// `<TIME>` is a time string, except for the `timestamp` of a history
+    /// entry, which is milliseconds since the epoch.
     fn denormalize(value: Value) -> Value {
         match value {
             Value::String(s) if s == "<PID>" => Value::from(4242),
             Value::String(s) if s == "<TIME>" => Value::from("2026-01-01T00:00:00+00:00"),
             Value::Array(items) => Value::Array(items.into_iter().map(denormalize).collect()),
             Value::Object(map) => {
-                Value::Object(map.into_iter().map(|(k, v)| (k, denormalize(v))).collect())
+                let history_entry = map.contains_key("firstPrompt") && map.contains_key("display");
+                Value::Object(
+                    map.into_iter()
+                        .map(|(k, v)| match v {
+                            Value::String(s)
+                                if history_entry && k == "timestamp" && s == "<TIME>" =>
+                            {
+                                (k, Value::from(1_767_225_600_000_u64))
+                            }
+                            v => (k, denormalize(v)),
+                        })
+                        .collect(),
+                )
             }
             other => other,
         }
@@ -259,9 +278,12 @@ mod tests {
         }
     }
 
-    /// Which schema a golden file follows, from its name.
+    /// Which schema a golden file follows, from its name: the part before
+    /// the first `-`. `index-gone-<command>` goldens are the output of
+    /// `<command>` over the local index.
     fn schema_of_golden(file: &str) -> &'static str {
         let stem = file.trim_end_matches(".json");
+        let stem = stem.strip_prefix("index-gone-").unwrap_or(stem);
         let command = stem.split('-').next().unwrap_or(stem);
         schema_names()
             .into_iter()

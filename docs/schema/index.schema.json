@@ -1,0 +1,256 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/minchenlee/c9watch/main/docs/schema/index.schema.json",
+  "title": "c9watch index",
+  "description": "Output of `c9watch index status`, `index update` and `index clear --yes`: one JSON object. `index clear` without `--yes` is an error (exit 1). See docs/local-index.md. Fields may be added without a new schema number; ignore fields you do not know.",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/indexMissing"
+    },
+    {
+      "$ref": "#/$defs/indexStatus"
+    },
+    {
+      "$ref": "#/$defs/indexUpdate"
+    },
+    {
+      "$ref": "#/$defs/indexClear"
+    }
+  ],
+  "$defs": {
+    "indexMissing": {
+      "type": "object",
+      "description": "`index status` when there is no index file (nothing is created).",
+      "required": [
+        "schema",
+        "exists",
+        "path"
+      ],
+      "properties": {
+        "schema": {
+          "const": 1,
+          "description": "Output format version. 1 in contract v1."
+        },
+        "exists": {
+          "const": false,
+          "description": "No index file."
+        },
+        "path": {
+          "type": "string",
+          "description": "Where the index would be."
+        }
+      }
+    },
+    "indexStatus": {
+      "type": "object",
+      "description": "`index status` of an existing index.",
+      "required": [
+        "schema",
+        "exists",
+        "path",
+        "schemaVersion",
+        "readOnly",
+        "sessions",
+        "goneSessions",
+        "sessionsWithActivity",
+        "costDays",
+        "oldestActivityMs",
+        "newestActivityMs",
+        "fileBytes",
+        "retentionDays",
+        "lastPruneMs",
+        "lastImportMs"
+      ],
+      "properties": {
+        "schema": {
+          "const": 1,
+          "description": "Output format version. 1 in contract v1."
+        },
+        "exists": {
+          "const": true,
+          "description": "The index file exists."
+        },
+        "path": {
+          "type": "string",
+          "description": "The index file."
+        },
+        "schemaVersion": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Version of the index database (not of this output)."
+        },
+        "readOnly": {
+          "type": "boolean",
+          "description": "The index was written by a newer build; this build only reads it."
+        },
+        "sessions": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Sessions in the index."
+        },
+        "goneSessions": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Of those, sessions whose source records are gone."
+        },
+        "sessionsWithActivity": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Sessions with an activity summary."
+        },
+        "costDays": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Per-day cost rows."
+        },
+        "oldestActivityMs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "Oldest last activity, ms since the epoch."
+        },
+        "newestActivityMs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "Newest last activity, ms since the epoch."
+        },
+        "fileBytes": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Size of the database file and its write-ahead log."
+        },
+        "retentionDays": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "Days kept; null = forever."
+        },
+        "lastPruneMs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "Last retention pass, ms since the epoch."
+        },
+        "lastImportMs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "Last import, ms since the epoch."
+        }
+      }
+    },
+    "indexUpdate": {
+      "type": "object",
+      "description": "`index update`: what the pass changed, as counts.",
+      "required": [
+        "schema",
+        "sessionsSeen",
+        "sessionsChanged",
+        "costSessionsChanged",
+        "activityExtracted",
+        "markedGone",
+        "pruned",
+        "activityPending",
+        "skippedRetention",
+        "markedPresent",
+        "activityFailed",
+        "activityDeferred",
+        "pruneSkipped"
+      ],
+      "properties": {
+        "schema": {
+          "const": 1,
+          "description": "Output format version. 1 in contract v1."
+        },
+        "sessionsSeen": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Sessions the harness folders hold."
+        },
+        "sessionsChanged": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Sessions whose metadata changed."
+        },
+        "costSessionsChanged": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Sessions whose cost rows changed."
+        },
+        "activityExtracted": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Activity summaries stored."
+        },
+        "markedGone": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Sessions newly marked as gone."
+        },
+        "pruned": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Sessions removed by the retention."
+        },
+        "activityPending": {
+          "type": "boolean",
+          "description": "The activity pass stopped on its time budget with work left."
+        },
+        "skippedRetention": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Sessions not written because they are older than the retention."
+        },
+        "markedPresent": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Gone sessions whose source is back."
+        },
+        "activityFailed": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Sources that could not be read; retried next pass."
+        },
+        "activityDeferred": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Sources left for a later pass because they changed just now."
+        },
+        "pruneSkipped": {
+          "type": "boolean",
+          "description": "Pruning was skipped because the clock is not plausible."
+        }
+      }
+    },
+    "indexClear": {
+      "type": "object",
+      "description": "`index clear --yes`.",
+      "required": [
+        "schema",
+        "removed",
+        "path"
+      ],
+      "properties": {
+        "schema": {
+          "const": 1,
+          "description": "Output format version. 1 in contract v1."
+        },
+        "removed": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Sessions removed."
+        },
+        "path": {
+          "type": "string",
+          "description": "The index file."
+        }
+      }
+    }
+  }
+}
