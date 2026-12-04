@@ -112,3 +112,41 @@ impl ProviderAdapter for CursorAdapter {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::session::enrichment::enrich_detected_sessions;
+    use crate::session::source::SessionSource;
+
+    #[test]
+    fn synthetic_cursor_detection_and_enrichment_uses_fixture_cursor_root() {
+        const SESSION_ID: &str = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+        let tmp = tempfile::tempdir().unwrap();
+        let transcript_dir = tmp
+            .path()
+            .join("projects")
+            .join("demo-project")
+            .join("agent-transcripts")
+            .join(SESSION_ID);
+        std::fs::create_dir_all(&transcript_dir).unwrap();
+        std::fs::write(
+            transcript_dir.join(format!("{SESSION_ID}.jsonl")),
+            r#"{"role":"user","message":{"content":[{"type":"text","text":"<user_query>synthetic Cursor fixture</user_query>"}]}}
+"#,
+        )
+        .unwrap();
+
+        let mut source =
+            crate::session::cursor::CursorSessionSource::at_root(tmp.path().join("projects"));
+        let (detected, diagnostics) = source.detect().unwrap();
+        let (sessions, _) = enrich_detected_sessions(detected, diagnostics).unwrap();
+
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].id, SESSION_ID);
+        assert_eq!(
+            sessions[0].provider,
+            crate::session::SessionProvider::Cursor
+        );
+        assert_eq!(sessions[0].first_prompt, "synthetic Cursor fixture");
+    }
+}
