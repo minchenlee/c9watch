@@ -1,0 +1,283 @@
+//! Provider adapters (roadmap M7).
+//!
+//! One adapter per harness. An adapter is the only place that knows how one
+//! provider's sessions are found, turned into cards, read as a
+//! conversation or as an activity timeline. Everything else asks the
+//! registry below: `registry().get(provider)` for one provider, or
+//! `registry().adapters()` for all of them in display order.
+//!
+//! What an adapter can do is declared in [`Capabilities`]. Every capability
+//! is optional: a provider that has no conversation, no activity, no cost,
+//! cannot be stopped or renamed, has no subagents or hooks, or is not
+//! detected at all (a provider whose sessions are only reported to
+//! c9watch) leaves the capability off and the method at its default.
+//!
+//! Data that describes a harness rather than code (label, binaries,
+//! version probe, data root, record file pattern, known record types,
+//! verified version) lives in `harness/registry.json`, not here. An adapter
+//! reads it through [`ProviderAdapter::harness`]; tests pin the two lists to
+//! the same providers in the same order.
+//!
+//! Adding a provider: see `docs/adding-a-provider.md`.
+
+use crate::harness::HarnessEntry;
+use crate::session::source::SessionProvider;
+use serde::Serialize;
+
+mod claude_code;
+mod codex;
+mod cursor;
+mod opencode;
+mod pi;
+
+/// Where a provider's sessions come from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DataSource {
+    /// Record files on disk (`recordFiles` in the harness registry).
+    Files,
+    /// A local database.
+    Database,
+    /// A server the harness runs (OpenCode's preview reads its HTTP API).
+    Server,
+    /// Nothing c9watch reads: the harness reports its sessions to c9watch.
+    Reports,
+}
+
+/// What a provider supports. Every flag is a claim about the provider as a
+/// whole; a single session can still have less (`canOpen`, `canStop` and
+/// `canRename` on the session say what that session allows).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Capabilities {
+    pub data_source: DataSource,
+    /// c9watch finds live sessions itself (a detector).
+    pub detection: bool,
+    /// The conversation can be read (`view`, the expanded card).
+    pub conversation: bool,
+    /// An activity timeline can be extracted (`c9watch activity`, M13).
+    pub activity: bool,
+    /// Priced usage records (Cost tab, `cost` alert rule).
+    pub cost: bool,
+    /// Past sessions are listed in History.
+    pub history: bool,
+    /// c9watch can jump back to the session (Open).
+    pub open: bool,
+    /// c9watch can stop the session's process.
+    pub stop: bool,
+    /// c9watch can rename the session.
+    pub rename: bool,
+    /// Child sessions or subagents are linked to their parent (M12 tree).
+    pub subagents: bool,
+    /// The provider says when it waits for the user (`NeedsAttention`).
+    pub waiting_signal: bool,
+    /// c9watch's own hooks report the provider's prompts.
+    pub hooks: bool,
+    /// The last turn's error marker is read (the `error` alert rule).
+    pub error_marker: bool,
+    /// A session's `modified` is the time of its last record (the
+    /// `stalled` and `waiting` alert rules count from it).
+    pub record_times: bool,
+    /// c9watch's own names and titles (rename, `~/.claude`) apply.
+    pub c9watch_titles: bool,
+    /// The provider whose detection is the poll's backend: its diagnostics
+    /// are the list's, its failure is the poll's failure, and the app keeps
+    /// its last cards while only it fails. Exactly one provider has it.
+    pub primary: bool,
+}
+
+impl Capabilities {
+    /// Nothing supported: the start for a provider's own declaration.
+    pub const NONE: Self = Self {
+        data_source: DataSource::Reports,
+        detection: false,
+        conversation: false,
+        activity: false,
+        cost: false,
+        history: false,
+        open: false,
+        stop: false,
+        rename: false,
+        subagents: false,
+        waiting_signal: false,
+        hooks: false,
+        error_marker: false,
+        record_times: false,
+        c9watch_titles: false,
+        primary: false,
+    };
+}
+
+/// The contract between c9watch and one provider. Only `provider` and
+/// `capabilities` are required; every other method has a default that
+/// matches a capability left off.
+pub trait ProviderAdapter: Sync {
+    /// The provider this adapter reads.
+    fn provider(&self) -> SessionProvider;
+
+    /// What the provider supports.
+    fn capabilities(&self) -> Capabilities;
+
+    /// The provider's entry in `harness/registry.json`.
+    fn harness(&self) -> &'static HarnessEntry {
+        crate::harness::entry(self.provider())
+    }
+}
+
+/// The adapters, in display order (the order of `SessionProvider::ALL` and
+/// of the harness registry; tested).
+pub struct Registry {
+    adapters: Vec<&'static dyn ProviderAdapter>,
+}
+
+impl Registry {
+    /// A registry of `adapters`, in the order given.
+    pub fn new(adapters: Vec<&'static dyn ProviderAdapter>) -> Self {
+        Self { adapters }
+    }
+
+    /// Every adapter, in display order.
+    pub fn adapters(&self) -> impl Iterator<Item = &'static dyn ProviderAdapter> + '_ {
+        self.adapters.iter().copied()
+    }
+
+    /// The adapter of `provider`, when it is registered.
+    pub fn find(&self, provider: SessionProvider) -> Option<&'static dyn ProviderAdapter> {
+        self.adapters().find(|a| a.provider() == provider)
+    }
+
+    /// The adapter of `provider`. Every provider of `SessionProvider::ALL`
+    /// is registered in the live registry (tested).
+    pub fn get(&self, provider: SessionProvider) -> &'static dyn ProviderAdapter {
+        self.find(provider).expect("every provider has an adapter")
+    }
+
+    /// The providers with `capability`, in display order.
+    pub fn providers_with(
+        &self,
+        capability: impl Fn(&Capabilities) -> bool,
+    ) -> Vec<SessionProvider> {
+        self.adapters()
+            .filter(|a| capability(&a.capabilities()))
+            .map(|a| a.provider())
+            .collect()
+    }
+
+    /// The one adapter with [`Capabilities::primary`].
+    pub fn primary(&self) -> &'static dyn ProviderAdapter {
+        self.adapters()
+            .find(|a| a.capabilities().primary)
+            .expect("one provider is primary")
+    }
+}
+
+static REGISTRY: std::sync::LazyLock<Registry> = std::sync::LazyLock::new(|| {
+    Registry::new(vec![
+        &claude_code::ClaudeCodeAdapter,
+        &codex::CodexAdapter,
+        &cursor::CursorAdapter,
+        &pi::PiAdapter,
+        &opencode::OpencodeAdapter,
+    ])
+});
+
+/// The live registry.
+pub fn registry() -> &'static Registry {
+    &REGISTRY
+}
+
+/// The adapter of `provider` in the live registry.
+pub fn adapter(provider: SessionProvider) -> &'static dyn ProviderAdapter {
+    registry().get(provider)
+}
+
+/// The capabilities of `provider`.
+pub fn capabilities(provider: SessionProvider) -> Capabilities {
+    adapter(provider).capabilities()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The adapter registry and the harness registry list the same
+    /// providers in the same order, which is `SessionProvider::ALL`.
+    #[test]
+    fn adapters_follow_the_harness_registry() {
+        let adapters: Vec<_> = registry().adapters().map(|a| a.provider()).collect();
+        let harness: Vec<_> = crate::harness::registry()
+            .providers
+            .iter()
+            .map(|e| e.provider)
+            .collect();
+        assert_eq!(adapters, harness);
+        assert_eq!(adapters, SessionProvider::ALL.to_vec());
+        for a in registry().adapters() {
+            assert_eq!(a.harness().provider, a.provider());
+            assert_eq!(a.harness().label, a.provider().label());
+        }
+    }
+
+    /// A provider with record files reads files, and only those; the
+    /// harness registry's `recordFiles` and the adapter cannot disagree.
+    #[test]
+    fn data_sources_match_the_harness_registry() {
+        for a in registry().adapters() {
+            let caps = a.capabilities();
+            assert_eq!(
+                caps.data_source == DataSource::Files,
+                a.harness().record_files.is_some(),
+                "{:?}",
+                a.provider()
+            );
+            assert_eq!(
+                caps.detection,
+                caps.data_source != DataSource::Reports,
+                "{:?}: a provider c9watch reads is detected",
+                a.provider()
+            );
+        }
+    }
+
+    #[test]
+    fn exactly_one_provider_is_primary() {
+        let primary = registry().providers_with(|c| c.primary);
+        assert_eq!(primary.len(), 1);
+        assert_eq!(registry().primary().provider(), primary[0]);
+    }
+
+    /// Stop and rename write through Claude Code's own process and records;
+    /// both need the primary detection (`claude agents`, the legacy
+    /// process scan). No other provider claims them.
+    #[test]
+    fn only_the_primary_provider_stops_and_renames() {
+        let primary = vec![registry().primary().provider()];
+        assert_eq!(registry().providers_with(|c| c.stop), primary);
+        assert_eq!(registry().providers_with(|c| c.rename), primary);
+        assert_eq!(registry().providers_with(|c| c.open), primary);
+        assert_eq!(registry().providers_with(|c| c.hooks), primary);
+        assert_eq!(registry().providers_with(|c| c.c9watch_titles), primary);
+    }
+
+    /// The alert rules a provider supports follow its capabilities
+    /// (`docs/alerts.md`).
+    #[test]
+    fn alert_rules_follow_the_capabilities() {
+        use crate::session::alerts::AlertRule;
+        for a in registry().adapters() {
+            let (p, caps) = (a.provider(), a.capabilities());
+            assert_eq!(AlertRule::Cost.supports(p), caps.cost, "{p:?}");
+            assert_eq!(AlertRule::Error.supports(p), caps.error_marker, "{p:?}");
+            assert_eq!(AlertRule::Stalled.supports(p), caps.record_times, "{p:?}");
+            assert_eq!(AlertRule::Waiting.supports(p), caps.record_times, "{p:?}");
+        }
+    }
+
+    #[test]
+    fn activity_providers_are_the_ones_with_the_capability() {
+        assert_eq!(
+            registry().providers_with(|c| c.activity),
+            crate::session::activity::ACTIVITY_PROVIDERS.to_vec()
+        );
+    }
+}

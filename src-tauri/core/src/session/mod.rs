@@ -1,6 +1,7 @@
 #[cfg(test)]
 mod accuracy_matrix;
 pub mod activity;
+pub mod adapters;
 mod agent_liveness;
 pub mod alerts;
 mod cache;
