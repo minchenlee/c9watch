@@ -416,7 +416,7 @@ test('store: a read longer than the cap is still followed by the full pause', as
 test('store: the card asks for fast refreshes with tool rows, slow ones with only the panel open, else none', () => {
   const h = storeHarness();
   const mode = (view) => h.exports.activityRefreshFor({
-    narrow: false, showTools: false, panelShown: true, panelCollapsed: false, working: false, ...view
+    narrow: false, showTools: false, panelShown: true, panelCollapsed: false, working: false, timelineOpen: false, ...view
   });
   assert.equal(mode({ showTools: true }), 'fast');
   assert.equal(mode({ showTools: true, panelCollapsed: true }), 'fast');
@@ -428,7 +428,12 @@ test('store: the card asks for fast refreshes with tool rows, slow ones with onl
   // No panel yet (no events): a working session waits for its first events.
   assert.equal(mode({ panelShown: false, working: true }), 'slow');
   assert.equal(mode({ panelShown: false, working: false }), 'off');
-  for (const view of [{ showTools: true }, {}, { panelShown: false, working: true }]) {
+  // An open timeline is a live view: fast, whatever the panel and the tool rows do.
+  assert.equal(mode({ timelineOpen: true }), 'fast');
+  assert.equal(mode({ timelineOpen: true, panelCollapsed: true }), 'fast');
+  assert.equal(mode({ timelineOpen: true, panelCollapsed: true, working: true }), 'fast');
+  assert.equal(mode({ timelineOpen: true, panelShown: false }), 'fast');
+  for (const view of [{ showTools: true }, {}, { panelShown: false, working: true }, { timelineOpen: true }]) {
     assert.equal(mode({ ...view, narrow: true }), 'off', JSON.stringify(view));
   }
 });

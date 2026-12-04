@@ -43,9 +43,10 @@ export type ActivityRefresh = 'off' | 'slow' | 'fast';
 /**
  * The refresh the expanded card asks for: none in the narrow layout (the
  * activity is not shown there), `fast` while the tool rows (which carry the
- * facts) are shown, `slow` while only the summary panel is open, none while
- * it is collapsed. With no panel yet (no events), a working session gets
- * `slow` refreshes so the panel appears once events arrive; others none.
+ * facts) or the horizontal timeline (the visible view) are shown, `slow`
+ * while only the summary panel is open, none while it is collapsed. With no
+ * panel yet (no events), a working session gets `slow` refreshes so the
+ * panel appears once events arrive; others none.
  */
 export function activityRefreshFor(view: {
 	narrow: boolean;
@@ -53,9 +54,11 @@ export function activityRefreshFor(view: {
 	panelShown: boolean;
 	panelCollapsed: boolean;
 	working: boolean;
+	/** The Timeline view is the card's visible view. */
+	timelineOpen?: boolean;
 }): ActivityRefresh {
 	if (view.narrow) return 'off';
-	if (view.showTools) return 'fast';
+	if (view.showTools || view.timelineOpen === true) return 'fast';
 	if (view.panelShown) return view.panelCollapsed ? 'off' : 'slow';
 	return view.working ? 'slow' : 'off';
 }

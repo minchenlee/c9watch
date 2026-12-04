@@ -8,7 +8,7 @@
  */
 import { mockIPC, mockWindows } from '@tauri-apps/api/mocks';
 import * as fx from '../classic/fixtures';
-import { activity, activityConversations } from '../classic/fixtures/activity';
+import { activity, activityConversations, activitySubagents, largeActivity } from '../classic/fixtures/activity';
 import { goneActivity, goneSessionId, historyWithGoneRow, localIndexStatus, retentionChange, retentionPreview } from '../classic/fixtures/local-index';
 
 export interface VisualOptions {
@@ -20,6 +20,10 @@ export interface VisualOptions {
 	monitorMetadata?: boolean;
 	/** Serve the activity timeline fixture. Default: no session has activity. */
 	activity?: boolean;
+	/** Give the activity session a subagent too. */
+	activitySubagents?: boolean;
+	/** Replace the activity session's events with this many generated ones. */
+	activityEvents?: number;
 	/** Mark one History row as kept only by the local index (transcript removed). */
 	historyGone?: boolean;
 	/** One old gone session joins the index between the retention preview
@@ -91,7 +95,10 @@ function handle(cmd: string, args: Args): unknown {
 		case 'get_session_activity':
 			// A session without activity rejects in the app; the panel then shows nothing.
 			if (!options.activity) throw 'No activity fixture';
-			return activity[`${String(args?.provider)}:${String(args?.sessionId)}`] ?? null;
+			{
+				const found = activity[`${String(args?.provider)}:${String(args?.sessionId)}`] ?? null;
+				return found && options.activityEvents ? largeActivity(found, options.activityEvents) : found;
+			}
 		case 'get_gone_session_activity':
 			if (options.historyGone && args?.sessionId === goneSessionId) {
 				const row = fx.history.find((entry) => entry.sessionId === goneSessionId);
@@ -99,7 +106,8 @@ function handle(cmd: string, args: Args): unknown {
 			}
 			return { state: 'notKept' };
 		case 'get_subagents':
-			return options.sessions === 'empty' ? {} : fx.subagents;
+			if (options.sessions === 'empty') return {};
+			return options.activitySubagents ? { ...fx.subagents, ...activitySubagents } : fx.subagents;
 		case 'get_session_tasks':
 			return fx.tasks[String(args?.sessionId)] ?? [];
 		case 'get_subagent_transcript':
