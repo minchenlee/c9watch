@@ -422,10 +422,65 @@ fn segment_matches(pattern: &str, name: &str) -> bool {
     true
 }
 
+/// The harness table of `website/src/content/docs/compatibility.md`,
+/// rendered from the registry. `compatibility_page_matches_the_registry`
+/// fails when the page drifts and prints this text to paste.
+pub fn compatibility_table() -> String {
+    let mut out = String::from(
+        "| Agent | Status | Last verified version | Versions treated as verified | Records read from |\n|---|---|---|---|---|\n",
+    );
+    for e in &registry().providers {
+        let status = match e.support {
+            Support::Supported => "Supported",
+            Support::Preview => "Preview",
+        };
+        let (version, range) = if e.verified_version.is_empty() {
+            ("Not verified yet".to_string(), "None".to_string())
+        } else {
+            let range = match e.verified_line {
+                VerifiedLine::Exact => format!("{} only", e.verified_version),
+                _ => doctor::verified_range(e),
+            };
+            (e.verified_version.clone(), range)
+        };
+        let root = match e.data_root_base {
+            DataRootBase::Home => format!("`~/{}`", e.data_root),
+            DataRootBase::XdgData => format!(
+                "`~/.local/share/{}` (or under `$XDG_DATA_HOME`)",
+                e.data_root
+            ),
+        };
+        out.push_str(&format!(
+            "| {} | {status} | {version} | {range} | {root} |\n",
+            e.label
+        ));
+    }
+    out
+}
+
+#[cfg(test)]
+const COMPAT_START: &str = "<!-- harness-registry:start -->\n";
+#[cfg(test)]
+const COMPAT_END: &str = "<!-- harness-registry:end -->";
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::session::SessionProvider;
+
+    #[test]
+    fn compatibility_page_matches_the_registry() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../website/src/content/docs/compatibility.md");
+        let doc = std::fs::read_to_string(&path).unwrap();
+        let start = doc.find(COMPAT_START).expect("start marker") + COMPAT_START.len();
+        let end = doc.find(COMPAT_END).expect("end marker");
+        let expected = compatibility_table();
+        assert!(
+            doc[start..end] == expected,
+            "compatibility.md is out of date; replace the text between the markers with:\n\n{expected}"
+        );
+    }
 
     fn corpus_root() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus")

@@ -74,6 +74,8 @@ c9watch list --provider codex                   # Read only Codex (see Provider 
 | `pendingToolName` | string | Tool waiting for approval (omitted if none) |
 | `pendingToolInput` | object | Full input of pending tool (omitted if none) |
 | `sourceHealth` | string | Source observation health: `fresh`, `stale`, `partial`, `unavailable`, `unknown` (omitted for older backends) |
+| `statusCertainty` | string | `uncertain` when c9watch cannot tell the status (see [Status values](#status-values)); omitted when the status is certain |
+| `statusCertaintyReason` | string | Why the status is uncertain, such as `the stop reason "x"` (omitted when certain) |
 | `customTitle` | string | User-set session name (omitted if none) |
 | `gitBranch` | string | Git branch (omitted if unknown) |
 | `summary` | string | Session summary (omitted if none) |
@@ -90,11 +92,11 @@ Every session also has `provider` (`claudeCode`, `codex`, `cursor`, `pi`, `openc
 | `Working` | The agent runs tools or thinks. |
 | `NeedsAttention` | The agent waits for you: a permission prompt or a question. |
 | `WaitingForInput` | The agent finished its turn and waits for your next prompt (idle). |
-| `Connecting` | The session is starting, or has had no activity yet. |
+| `Connecting` | The session is starting, or has had no activity yet. Also used when c9watch cannot understand the status: then `statusCertainty` is `uncertain`. |
 
 These are the only four values. `--status` matches them without regard to case. `watch` and `wait` use the same values ([cli-events.md](cli-events.md)).
 
-**Compact output** (`--compact`) leaves out the conversation text and the per-session details: `firstPrompt`, `latestMessage`, `messageCount`, `modified`, `customTitle`, `gitBranch`, `summary`, `pendingToolInput` and `taskProgress`. It keeps identity and state: `id`, `pid`, `status`, `projectPath`, `sessionName`, `sessionKey`, `provider`, `surface`, `kind`, `agentKind`, `canOpen`, `canStop`, `canRename`, `sourceHealth`, `pendingToolName`, and, when they are set, `entrypoint`, the parent and subagent fields (`parentThreadId`, `rootSessionId`, `agentPath`, `agentNickname`, `agentRole`, `internalKind`, `teammate`) and the agent's own titles (`codexTitle`, `cursorTitle`, `aiTitle`).
+**Compact output** (`--compact`) leaves out the conversation text and the per-session details: `firstPrompt`, `latestMessage`, `messageCount`, `modified`, `customTitle`, `gitBranch`, `summary`, `pendingToolInput` and `taskProgress`. It keeps identity and state: `id`, `pid`, `status`, `projectPath`, `sessionName`, `sessionKey`, `provider`, `surface`, `kind`, `agentKind`, `canOpen`, `canStop`, `canRename`, `sourceHealth`, `pendingToolName`, and, when they are set, `statusCertainty`, `statusCertaintyReason`, `entrypoint`, the parent and subagent fields (`parentThreadId`, `rootSessionId`, `agentPath`, `agentNickname`, `agentRole`, `internalKind`, `teammate`) and the agent's own titles (`codexTitle`, `cursorTitle`, `aiTitle`).
 
 ### `view` — Read a Conversation
 
@@ -686,6 +688,48 @@ the full bare ID: a short prefix only matches live transcripts.
 
 A session deleted after the last import is missing until the next one runs.
 
+### `doctor` — Harness Health
+
+Checks each agent (harness): the installed version, the last version c9watch
+was verified with, and whether c9watch can read its records.
+
+```bash
+c9watch doctor
+```
+
+```json
+{"schema": 1, "providers": [
+  {"provider": "codex", "label": "Codex", "support": "supported", "state": "unverified",
+   "installedVersion": "0.172.0", "installedVersionSource": "binary",
+   "verifiedVersion": "0.171.0", "verifiedLine": "minor",
+   "dataRoot": "~/.codex/sessions", "dataRootState": "readable",
+   "filesScanned": 1, "recordsScanned": 114, "unknownRecordTypes": {},
+   "unreadableRecords": 0, "uncertainSessions": 0,
+   "reasons": [{"code": "notVerified", "message": "Codex 0.172.0 is installed; c9watch is verified with 0.171.x."}]}
+]}
+```
+
+| `state` | Meaning |
+|---|---|
+| `verified` | The installed version is on the verified line. |
+| `unverified` | Installed, but the version is newer or older than the verified line, or not known. |
+| `unreadable` | The data is there but c9watch cannot read it (for example an OpenCode 2 database with no server connected). |
+| `notInstalled` | No binary on `PATH` and no data. |
+
+`verifiedLine` says how far the verified version reaches: `exact`, `minor`
+(same `major.minor`) or `major`. The installed version comes from
+`<harness> --version` (no other argument, no shell, 2 s limit), the OpenCode
+server, or the newest record. `doctor` reads up to 20 of the newest record
+files per agent and counts record types c9watch does not know
+(`unknownRecordTypes`), lines it cannot parse (`unreadableRecords`), and files
+whose last status record it cannot understand (`uncertainSessions`). It sends
+nothing over the network except to a configured OpenCode server, and writes
+nothing. The same report is in the app under Settings › About & updates.
+
+`list` reports an agent whose records cannot be read in
+`diagnostics.unreadableSources` (`provider` and `reason`) instead of showing a
+status for it.
+
 ## Provider Filter
 
 `list`, `status`, `self`, `watch` and `wait` take `--provider <name>` to read
@@ -751,7 +795,7 @@ If the prefix is ambiguous (matches multiple sessions), an error is returned. Pr
 
 c9watch does not discover OpenCode. It reads one OpenCode HTTP server that you name: set `C9WATCH_OPENCODE_URL` (and `C9WATCH_OPENCODE_USERNAME` / `C9WATCH_OPENCODE_PASSWORD` if the server asks for Basic authentication) in the environment that runs `c9watch`. Without it, no OpenCode session is listed.
 
-- Status comes from the server: `busy` is `Working`, `idle` is `WaitingForInput`, `retry`, an unknown status or an offline server is `Connecting`. A permission wait can still show `Working`.
+- Status comes from the server: `busy` is `Working`, `idle` is `WaitingForInput`, `retry`, an unknown status or an offline server is `Connecting` (an unknown status and an offline server also set `statusCertainty`). A permission wait can still show `Working`.
 - Sessions have `pid` 0 and `canOpen`, `canStop`, `canRename` all `false`.
 - `view opencode:<session-id>` reads the conversation (text and tool results). There is no history, search, cost or tasks.
 - OpenCode 2 is not read yet. Pointed at an OpenCode 2 server (checked with 2.0.15), `list` returns no OpenCode sessions and reports no error.

@@ -39,7 +39,10 @@ Statuses:
 | `Working` | The agent runs tools or thinks. |
 | `NeedsAttention` | The agent waits for you: a permission prompt or a question. |
 | `WaitingForInput` | The agent finished its turn and waits for your next prompt. |
-| `Connecting` | The session is starting, or has had no activity yet. |
+| `Connecting` | The session is starting, or has had no activity yet. Also used when c9watch cannot understand the status: then `session.statusCertainty` is `uncertain`. |
+
+An uncertain status meets no `needs-input` or `done` condition, and a change
+between certain and uncertain is a `status_changed` event.
 
 ### Example
 
