@@ -20,19 +20,30 @@
 //! - [`RawKind::FileEdit`] for each file a tool call changed. A patch that
 //!   touches three files is three events with the same `call_id`.
 //! - [`RawKind::Command`] for each shell command. `text` is the command as
-//!   recorded: [`assemble`] strips system tags, makes it one line and cuts it
+//!   recorded, or `None` when the records do not give it as one plain
+//!   string: [`assemble`] strips system tags, makes it one line and cuts it
 //!   (see [`command_line`]), so the extractor must not do that itself.
+//!   `recorded_as` says what kind of record the event comes from (see
+//!   [`CommandRecord`]); `None` is a tool call record.
 //! - [`RawKind::Subagent`] for each subagent that was started, with its end
 //!   when the records show one.
 //! - [`RawKind::Question`] for each question tool call (`AskUserQuestion`,
 //!   `request_user_input`), with `ended_at` set to the time of its result,
 //!   or `None` while it has no result.
 //! - [`RawKind::TurnEnd`] where the records show that a turn ended, with the
-//!   turn's duration and cost when they are known.
+//!   turn's duration and cost when they are known, and `aborted` when the
+//!   records show that the user stopped the turn.
 //!
-//! `timestamp` is the RFC 3339 string of the record, unchanged. For a tool
-//! call it is the time of the call, not of its result. `call_id` is the tool
-//! call id when the record has one.
+//! `timestamp` is the RFC 3339 string of the record, unchanged and never
+//! empty. For a tool call it is the time of the call, not of its result. The
+//! one exception is a command from an execution record
+//! ([`CommandRecord::Execution`]): that record is written when the command
+//! has finished, so its time is the end. `call_id` is the tool call id when
+//! the record has one, never an empty string.
+//!
+//! Text fields are never empty: an extractor gives `None` for a value it
+//! does not know, and [`assemble`] leaves out a text that is empty once
+//! cleaned.
 //!
 //! What [`assemble`] derives:
 //!
@@ -49,22 +60,24 @@
 //!   unless the extractor gives `duration_ms` (used as given).
 //! - `summary`: every count, `filesChanged`, `waitMs`, `activeMs` (the sum of
 //!   turn durations), and `waitingSince`.
-//! - `summary.waitingSince`: the time of the last turn end, or of a question
-//!   without a result, when nothing follows it. An open wait is never a
-//!   duration, so the output does not depend on the clock.
+//! - `summary.waitingSince`: set when the record ends with the agent waiting
+//!   for the user: the time of the last turn end, or of a question without
+//!   a result, when no prompt and no agent action follows it. It says what
+//!   the record shows, not whether the session is still running. An open
+//!   wait is never a duration, so the output does not depend on the clock.
 //! - `summary.startedAt` / `endedAt`: [`RawActivity::started_at`] and
 //!   [`RawActivity::ended_at`], or the first and last event time when the
 //!   extractor leaves them out.
 //!
 //! How cost is carried: the extractor computes it. [`RawActivity::cost`] is
 //! the whole session and becomes `summary.cost`; [`RawKind::TurnEnd`] `cost`
-//! is one turn. Both are an [`ActivityCost`]. The token fields have the same
-//! meaning as in `cost::SessionCostRecord`. Set `cost` to `Some(usd)` only
-//! when every counted token has a price in `cost.rs` (`get_pricing`,
-//! `get_codex_pricing`); otherwise leave it `None` and still fill the token
-//! counts. [`assemble`] sets `cost_available` from `cost`. Never invent a
-//! price. Sum floats in record order, so the same records give the same
-//! bytes.
+//! is one turn. Both are an [`ActivityCost`]; its documentation defines each
+//! field per provider. Set `cost` to `Some(usd)` only when every counted
+//! token has a price in `cost.rs` (`get_pricing`, `get_codex_pricing`);
+//! otherwise leave it `None` and still fill the token counts. [`assemble`]
+//! sets `cost_available` from `cost`. Never invent a price. Sum floats in
+//! record order, so the same records give the same bytes. Pick `model` with
+//! [`primary_model`].
 //!
 //! The output must not depend on the clock, on `HashMap` iteration order or
 //! on the machine: the golden files in `tests/fixtures/cli-golden/` are
@@ -74,8 +87,10 @@
 //!
 //! Command text and subagent descriptions are conversation content. The
 //! local CLI prints them like `c9watch view` does. [`compact`] removes them,
-//! and `summary` never holds them. The timeline is not served to remote
-//! clients.
+//! and `summary` never holds them. A subagent's `agentType` is metadata, as
+//! `agentType` and `agentRole` are in `gateway/session_fields.json`: it is
+//! cleaned and cut like the other texts, and [`compact`] keeps it. The
+//! timeline is not served to remote clients.
 
 use super::sanitize::{strip_system_tags, truncate_chars};
 use super::source::{SessionIdentity, SessionProvider};
@@ -130,7 +145,11 @@ pub struct ActivitySummary {
     pub waits: u32,
     /// Sum of the `wait` durations.
     pub wait_ms: u64,
-    /// Set while the session waits for the user: the time the wait began.
+    /// Set when the record ends with the agent waiting for the user: the
+    /// time of the last turn end, or of a question that has no answer, with
+    /// no prompt and no agent action after it. It describes the record
+    /// only: it says nothing about whether the session is still running,
+    /// and a session that was closed while waiting keeps it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_since: Option<String>,
     /// Sum of the turn durations (`turnEnd.durationMs`).
@@ -142,22 +161,64 @@ pub struct ActivitySummary {
 
 /// Token usage and its estimated cost, for a turn or for the session.
 ///
-/// The token fields mean what they mean in `cost::SessionCostRecord`.
+/// The token fields have the meaning of the same fields in
+/// `cost::SessionCostRecord`, which differs between the providers because
+/// the providers record usage differently:
+///
+/// | field | Claude Code | Codex |
+/// |---|---|---|
+/// | `inputTokens` | `input_tokens`: input that was neither read from nor written to the cache | `input_tokens`: all input, cached input included |
+/// | `cachedInputTokens` | `cache_read_input_tokens` (not part of `inputTokens`) | `cached_input_tokens` (part of `inputTokens`) |
+/// | `cacheWriteTokens` | `cache_creation_input_tokens` (not part of `inputTokens`) | always 0: Codex records no cache writes |
+/// | `outputTokens` | `output_tokens` | `output_tokens`, reasoning included |
+/// | `reasoningOutputTokens` | always 0: not recorded apart from the output | `reasoning_output_tokens` (part of `outputTokens`) |
+/// | `totalTokens` | `inputTokens + outputTokens`: cache reads and writes are not in it | `total_tokens` as recorded (`inputTokens + outputTokens`) |
+///
+/// The price: Claude Code `cost::calculate_cost` over input, output, cache
+/// writes and cache reads; Codex `cost::estimate_codex_cost` over uncached
+/// input, cached input and output. Claude Code usage is counted once per
+/// message id (the `cost` command counts every line).
+///
+/// `cost` is `null` and `costAvailable` false when a counted model has no
+/// price. The `cost` command prints `0` with `costAvailable: false` for the
+/// same case; here it is `null` so that it cannot be added up by mistake.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActivityCost {
-    /// USD. `null` when the model has no price: the tokens are still
+    /// USD. `null` when a counted model has no price: the tokens are still
     /// reported. This field is always printed.
     pub cost: Option<f64>,
     /// Whether `cost` is set. [`assemble`] keeps the two in step.
     pub cost_available: bool,
+    /// The model with the most `totalTokens` in this turn or session; on a
+    /// tie, the one read first (see [`primary_model`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     pub input_tokens: u64,
     pub cached_input_tokens: u64,
+    pub cache_write_tokens: u64,
     pub output_tokens: u64,
     pub reasoning_output_tokens: u64,
     pub total_tokens: u64,
+}
+
+/// The `model` of an [`ActivityCost`], the same rule for every provider:
+/// the model with the most total tokens; on a tie, the first in `models`.
+/// `models` holds each model once, with its total tokens, in the order the
+/// models were first read. Empty names are skipped.
+pub(crate) fn primary_model<'a>(
+    models: impl IntoIterator<Item = (&'a str, u64)>,
+) -> Option<String> {
+    let mut best: Option<(&str, u64)> = None;
+    for (model, tokens) in models {
+        if model.is_empty() {
+            continue;
+        }
+        if best.is_none_or(|(_, most)| tokens > most) {
+            best = Some((model, tokens));
+        }
+    }
+    best.map(|(model, _)| model.to_string())
 }
 
 impl ActivityCost {
@@ -209,8 +270,9 @@ pub enum ActivityDetail {
     /// A shell command.
     Command {
         tool: String,
-        /// One line, at most [`COMMAND_MAX_CHARS`] characters. Conversation
-        /// content: [`compact`] removes it.
+        /// One line, at most [`COMMAND_MAX_CHARS`] characters. Left out when
+        /// the records do not give the command as one plain string.
+        /// Conversation content: [`compact`] removes it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         command: Option<String>,
         /// `command` was cut.
@@ -221,6 +283,11 @@ pub enum ActivityDetail {
         duration_ms: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         status: Option<ActivityStatus>,
+        /// What kind of record the event comes from. Left out for a tool
+        /// call record (the usual case): then `timestamp` is the time of the
+        /// call.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recorded_as: Option<CommandRecord>,
     },
     /// A subagent was started.
     Subagent {
@@ -252,11 +319,34 @@ pub enum ActivityDetail {
         /// Cost of this turn.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cost: Option<ActivityCost>,
+        /// The user stopped the turn (Claude Code: the "[Request
+        /// interrupted by user" line; Codex: `turn_aborted`). Left out when
+        /// false.
+        #[serde(default, skip_serializing_if = "is_false")]
+        aborted: bool,
     },
 }
 
 fn is_false(value: &bool) -> bool {
     !*value
+}
+
+/// The kind of record a `command` event comes from, when it is not a tool
+/// call record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CommandRecord {
+    /// A record of a command that ran (Codex `item_completed` with a
+    /// `CommandExecution` item). One per process. Its `timestamp` is the
+    /// time the record was written, when the command had finished; with
+    /// `durationMs` it started that long before.
+    Execution,
+    /// A `tools.exec_command(...)` call site found in a Codex code-mode
+    /// script, for a rollout without execution records. It is not a record
+    /// of a run: a call in a loop is one event, a call in a branch that did
+    /// not run is still one, and it has no status or duration. Its
+    /// `timestamp` and `callId` are the script's.
+    ScriptCallSite,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -318,9 +408,6 @@ pub(crate) struct RawEvent {
     pub kind: RawKind,
 }
 
-// Only the extractors build raw events. Remove this `allow` (and the one on
-// `RawKind`) once both extractors are written.
-#[allow(dead_code)]
 impl RawEvent {
     pub(crate) fn new(timestamp: impl Into<String>, kind: RawKind) -> Self {
         Self {
@@ -336,7 +423,6 @@ impl RawEvent {
     }
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum RawKind {
     /// The user typed a prompt.
@@ -357,17 +443,21 @@ pub(crate) enum RawKind {
     Command {
         /// Tool name as recorded (`Bash`, `exec_command`, ...).
         tool: String,
-        /// The command as recorded. [`assemble`] cleans and cuts it.
-        text: String,
+        /// The command as recorded; `None` when the records do not give it
+        /// as one plain string. [`assemble`] cleans and cuts it.
+        text: Option<String>,
         /// Timestamp of the result record, when there is one.
         ended_at: Option<String>,
         /// Duration, when the records give one. Used instead of the
         /// difference between `ended_at` and the event's timestamp.
         duration_ms: Option<u64>,
         status: Option<ActivityStatus>,
+        /// `None`: a tool call record.
+        recorded_as: Option<CommandRecord>,
     },
     /// A subagent was started.
     Subagent {
+        /// As recorded. [`assemble`] cleans and cuts it.
         agent_type: Option<String>,
         /// As recorded. [`assemble`] cleans and cuts it.
         description: Option<String>,
@@ -392,6 +482,8 @@ pub(crate) enum RawKind {
         duration_ms: Option<u64>,
         /// Cost of this turn.
         cost: Option<ActivityCost>,
+        /// The records show that the user stopped the turn.
+        aborted: bool,
     },
 }
 
@@ -424,6 +516,29 @@ pub fn session_activity_in(
     Ok(assemble(provider, session_id, raw))
 }
 
+/// The ids of `provider`'s sessions under the user home `home` that start
+/// with `prefix`, sorted and distinct: the sessions [`session_activity_in`]
+/// can read. Only directory listings are read and nothing is written (no
+/// cache), so a prefix can be resolved without side effects. A provider
+/// without an extractor is the same error as in [`session_activity_in`].
+pub fn session_ids_in(
+    home: &Path,
+    provider: SessionProvider,
+    prefix: &str,
+) -> Result<Vec<String>, String> {
+    match provider {
+        SessionProvider::ClaudeCode => Ok(super::claude_activity::session_ids_under(home, prefix)),
+        SessionProvider::Codex => Ok(super::codex_activity::thread_ids_under(home, prefix)),
+        SessionProvider::Cursor | SessionProvider::Pi | SessionProvider::Opencode => {
+            Err(not_supported(provider))
+        }
+    }
+}
+
+/// The providers that have an activity extractor.
+pub const ACTIVITY_PROVIDERS: [SessionProvider; 2] =
+    [SessionProvider::ClaudeCode, SessionProvider::Codex];
+
 /// The error for a provider without an activity extractor.
 fn not_supported(provider: SessionProvider) -> String {
     format!(
@@ -435,7 +550,7 @@ fn not_supported(provider: SessionProvider) -> String {
 }
 
 /// `activity` without conversation content: no command text and no subagent
-/// description. Paths, tool names, times and counts stay.
+/// description. Paths, tool names, agent types, times and counts stay.
 pub fn compact(mut activity: SessionActivity) -> SessionActivity {
     for event in &mut activity.events {
         match &mut event.detail {
@@ -465,6 +580,14 @@ pub(crate) fn command_line(text: &str) -> (String, bool) {
     let cut = truncate_chars(&line, COMMAND_MAX_CHARS);
     let truncated = cut.len() < line.len();
     (cut, truncated)
+}
+
+/// A recorded free text (a subagent's description or type) as the timeline
+/// prints it: [`command_line`] without the flag, and `None` when nothing is
+/// left.
+fn free_text(text: Option<String>) -> Option<String> {
+    text.map(|text| command_line(&text).0)
+        .filter(|text| !text.is_empty())
 }
 
 // ── Assembly ────────────────────────────────────────────────────────
@@ -574,17 +697,22 @@ pub(crate) fn assemble(
                 ended_at,
                 duration_ms,
                 status,
+                recorded_as,
             } => {
                 waiting = Waiting::No;
-                let (command, truncated) = command_line(&text);
+                let (command, truncated) = match text.map(|text| command_line(&text)) {
+                    Some((line, truncated)) if !line.is_empty() => (Some(line), truncated),
+                    _ => (None, false),
+                };
                 let duration_ms = duration_ms
                     .or_else(|| ended_at.and_then(|end| millis_between(&timestamp, &end)));
                 let detail = ActivityDetail::Command {
                     tool,
-                    command: Some(command),
+                    command,
                     truncated,
                     duration_ms,
                     status,
+                    recorded_as,
                 };
                 push(&mut events, timestamp, call_id, detail);
             }
@@ -603,10 +731,8 @@ pub(crate) fn assemble(
                         .and_then(|end| millis_between(&timestamp, end))
                 });
                 let detail = ActivityDetail::Subagent {
-                    agent_type,
-                    description: description
-                        .map(|text| command_line(&text).0)
-                        .filter(|text| !text.is_empty()),
+                    agent_type: free_text(agent_type),
+                    description: free_text(description),
                     ended_at,
                     duration_ms,
                     status,
@@ -631,7 +757,11 @@ pub(crate) fn assemble(
                     None => waiting = Waiting::Question(timestamp),
                 }
             }
-            RawKind::TurnEnd { duration_ms, cost } => {
+            RawKind::TurnEnd {
+                duration_ms,
+                cost,
+                aborted,
+            } => {
                 // Two turn ends with nothing between them: the wait began
                 // at the first.
                 if !matches!(waiting, Waiting::Input(_)) {
@@ -640,6 +770,7 @@ pub(crate) fn assemble(
                 let detail = ActivityDetail::TurnEnd {
                     duration_ms,
                     cost: cost.map(ActivityCost::normalized),
+                    aborted,
                 };
                 push(&mut events, timestamp, call_id, detail);
             }
@@ -709,7 +840,6 @@ pub(crate) fn assemble(
 /// assert_matches_golden(GOLDEN_CODEX, &activity);
 /// ```
 #[cfg(test)]
-#[allow(dead_code)]
 pub(crate) mod test_support {
     use super::*;
     use crate::session::corpus_support;
@@ -788,10 +918,11 @@ mod tests {
             at(seconds),
             RawKind::Command {
                 tool: "Bash".to_string(),
-                text: text.to_string(),
+                text: Some(text.to_string()),
                 ended_at: None,
                 duration_ms: None,
                 status: None,
+                recorded_as: None,
             },
         )
     }
@@ -815,6 +946,7 @@ mod tests {
             RawKind::TurnEnd {
                 duration_ms,
                 cost: None,
+                aborted: false,
             },
         )
     }
@@ -831,6 +963,7 @@ mod tests {
             model: Some("claude-sonnet-4-5".to_string()),
             input_tokens: 1200,
             cached_input_tokens: 800,
+            cache_write_tokens: 100,
             output_tokens: 300,
             reasoning_output_tokens: 0,
             total_tokens: 1500,
@@ -845,6 +978,7 @@ mod tests {
             model: Some("model-without-a-price".to_string()),
             input_tokens: 10,
             cached_input_tokens: 0,
+            cache_write_tokens: 0,
             output_tokens: 5,
             reasoning_output_tokens: 2,
             total_tokens: 15,
@@ -917,10 +1051,11 @@ mod tests {
                     at(240),
                     RawKind::Command {
                         tool: "Bash".to_string(),
-                        text: "npm run check".to_string(),
+                        text: Some("npm run check".to_string()),
                         ended_at: Some(at(252)),
                         duration_ms: None,
                         status: Some(ActivityStatus::Error),
+                        recorded_as: None,
                     },
                 )
                 .with_call_id("call-8"),
@@ -929,6 +1064,7 @@ mod tests {
                     RawKind::TurnEnd {
                         duration_ms: Some(120_000),
                         cost: Some(priced(0.0125)),
+                        aborted: false,
                     },
                 ),
             ],
@@ -1183,10 +1319,11 @@ mod tests {
                 at(1),
                 RawKind::Command {
                     tool: "exec_command".to_string(),
-                    text: "ls".to_string(),
+                    text: Some("ls".to_string()),
                     ended_at: Some(at(9)),
                     duration_ms: Some(1_234),
                     status: None,
+                    recorded_as: None,
                 },
             )],
             ..RawActivity::default()
@@ -1206,6 +1343,7 @@ mod tests {
                 RawKind::TurnEnd {
                     duration_ms: None,
                     cost: Some(unpriced()),
+                    aborted: false,
                 },
             )],
             cost: Some(unpriced()),
@@ -1390,6 +1528,165 @@ mod tests {
             COMMAND_MAX_CHARS
         );
         assert_eq!(value["events"][0]["truncated"], true);
+    }
+
+    #[test]
+    fn an_unknown_or_empty_command_text_is_left_out() {
+        let unknown = |seconds: u32, text: Option<&str>| {
+            RawEvent::new(
+                at(seconds),
+                RawKind::Command {
+                    tool: "exec_command".to_string(),
+                    text: text.map(str::to_string),
+                    ended_at: None,
+                    duration_ms: None,
+                    status: None,
+                    recorded_as: None,
+                },
+            )
+        };
+        let raw = RawActivity {
+            events: vec![
+                unknown(1, None),
+                unknown(2, Some("")),
+                unknown(3, Some("  \n\t ")),
+                unknown(4, Some("<system-reminder>only a tag</system-reminder>")),
+            ],
+            ..RawActivity::default()
+        };
+        let value = serde_json::to_value(assemble(SessionProvider::Codex, "id", raw)).unwrap();
+        for event in value["events"].as_array().unwrap() {
+            let object = event.as_object().unwrap();
+            assert!(!object.contains_key("command"), "{event}");
+            assert!(!object.contains_key("truncated"), "{event}");
+        }
+        assert_eq!(value["summary"]["commands"], 4);
+        let text = value.to_string();
+        assert!(!text.contains("\"\""), "an empty string is printed: {text}");
+    }
+
+    #[test]
+    fn agent_type_is_cleaned_and_cut_like_other_text_and_kept_by_compact() {
+        let long = "t".repeat(300);
+        let subagent = |seconds: u32, agent_type: &str| {
+            RawEvent::new(
+                at(seconds),
+                RawKind::Subagent {
+                    agent_type: Some(agent_type.to_string()),
+                    description: Some(String::new()),
+                    ended_at: None,
+                    duration_ms: None,
+                    status: None,
+                    child_session_key: None,
+                },
+            )
+        };
+        let raw = RawActivity {
+            events: vec![
+                subagent(1, &long),
+                subagent(2, "Explore\n<system-reminder>x</system-reminder>  now"),
+                subagent(3, " "),
+            ],
+            ..RawActivity::default()
+        };
+        let activity = compact(assemble(SessionProvider::ClaudeCode, "id", raw));
+        let types: Vec<Option<String>> = activity
+            .events
+            .iter()
+            .map(|event| match &event.detail {
+                ActivityDetail::Subagent {
+                    agent_type,
+                    description,
+                    ..
+                } => {
+                    assert_eq!(*description, None);
+                    agent_type.clone()
+                }
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            types,
+            [
+                Some("t".repeat(COMMAND_MAX_CHARS)),
+                Some("Explore now".to_string()),
+                None
+            ]
+        );
+    }
+
+    #[test]
+    fn aborted_and_recorded_as_are_printed_only_when_set() {
+        let raw = RawActivity {
+            events: vec![
+                RawEvent::new(
+                    at(1),
+                    RawKind::Command {
+                        tool: "exec_command".to_string(),
+                        text: None,
+                        ended_at: None,
+                        duration_ms: Some(5),
+                        status: Some(ActivityStatus::Ok),
+                        recorded_as: Some(CommandRecord::Execution),
+                    },
+                ),
+                RawEvent::new(
+                    at(2),
+                    RawKind::Command {
+                        tool: "exec_command".to_string(),
+                        text: Some("ls".to_string()),
+                        ended_at: None,
+                        duration_ms: None,
+                        status: None,
+                        recorded_as: Some(CommandRecord::ScriptCallSite),
+                    },
+                ),
+                RawEvent::new(
+                    at(3),
+                    RawKind::TurnEnd {
+                        duration_ms: None,
+                        cost: None,
+                        aborted: true,
+                    },
+                ),
+                turn_end(4, None),
+            ],
+            ..RawActivity::default()
+        };
+        let value = serde_json::to_value(assemble(SessionProvider::Codex, "id", raw)).unwrap();
+        assert_eq!(
+            value["events"],
+            serde_json::json!([
+                {"seq": 0, "timestamp": at(1), "kind": "command", "tool": "exec_command",
+                    "durationMs": 5, "status": "ok", "recordedAs": "execution"},
+                {"seq": 1, "timestamp": at(2), "kind": "command", "tool": "exec_command",
+                    "command": "ls", "recordedAs": "scriptCallSite"},
+                {"seq": 2, "timestamp": at(3), "kind": "turnEnd", "aborted": true},
+                {"seq": 3, "timestamp": at(4), "kind": "turnEnd"},
+            ])
+        );
+    }
+
+    #[test]
+    fn primary_model_has_the_most_tokens_and_the_first_wins_a_tie() {
+        assert_eq!(primary_model([]), None);
+        assert_eq!(primary_model([("", 10)]), None);
+        assert_eq!(
+            primary_model([("a", 5), ("b", 9), ("c", 9)]),
+            Some("b".to_string())
+        );
+        assert_eq!(primary_model([("a", 0), ("", 7)]), Some("a".to_string()));
+    }
+
+    #[test]
+    fn the_cost_block_prints_cache_writes() {
+        let text = serde_json::to_string(&priced(1.0).normalized()).unwrap();
+        assert_eq!(
+            text,
+            "{\"cost\":1.0,\"costAvailable\":true,\"model\":\"claude-sonnet-4-5\",\
+             \"inputTokens\":1200,\"cachedInputTokens\":800,\"cacheWriteTokens\":100,\
+             \"outputTokens\":300,\"reasoningOutputTokens\":0,\"totalTokens\":1500}"
+        );
     }
 
     #[test]

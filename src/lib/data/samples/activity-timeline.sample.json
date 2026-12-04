@@ -25,6 +25,7 @@
       "model": "claude-sonnet-4-5",
       "inputTokens": 1200,
       "cachedInputTokens": 800,
+      "cacheWriteTokens": 100,
       "outputTokens": 300,
       "reasoningOutputTokens": 0,
       "totalTokens": 1500
@@ -144,6 +145,7 @@
         "model": "claude-sonnet-4-5",
         "inputTokens": 1200,
         "cachedInputTokens": 800,
+        "cacheWriteTokens": 100,
         "outputTokens": 300,
         "reasoningOutputTokens": 0,
         "totalTokens": 1500

@@ -24,6 +24,7 @@
       "model": "claude-opus-5-5",
       "inputTokens": 32,
       "cachedInputTokens": 2184198,
+      "cacheWriteTokens": 139279,
       "outputTokens": 22398,
       "reasoningOutputTokens": 0,
       "totalTokens": 22430
@@ -186,6 +187,7 @@
         "model": "claude-opus-5-5",
         "inputTokens": 32,
         "cachedInputTokens": 2184198,
+        "cacheWriteTokens": 139279,
         "outputTokens": 22398,
         "reasoningOutputTokens": 0,
         "totalTokens": 22430
