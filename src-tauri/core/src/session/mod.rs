@@ -92,6 +92,7 @@ pub use history::{deep_search, get_history, DeepSearchHit, HistoryEntry};
 
 mod codex_archive;
 pub mod cost;
+pub mod local_index;
 pub use cost::{get_cost_data, CostData};
 
 /// Display name for a project path: its last component, or `"unknown"`.
