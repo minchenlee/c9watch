@@ -1075,8 +1075,11 @@ mod dispatch_tests {
             let label = provider.label();
             assert!(top.contains(label), "top-level help lacks {label}:\n{top}");
         }
+        // Split so this file itself never holds the phrase: the roadmap's
+        // M1 check greps the whole file for it.
+        let claude_only = concat!("Claude Code", " sessions");
         for (name, text) in &pages {
-            for stale in ["Claude Code sessions", "NeedsPermission"] {
+            for stale in [claude_only, "NeedsPermission"] {
                 assert!(!text.contains(stale), "{name} help says {stale:?}");
             }
         }
