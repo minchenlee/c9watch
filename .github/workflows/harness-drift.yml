@@ -1,0 +1,81 @@
+name: Harness drift
+
+# Daily check (roadmap M3): which harness has released a version newer than
+# the one c9watch is verified against, and do the corpus records still
+# replay to the expected status.
+#
+# Green means the check ran. A harness that is behind stays green and is
+# reported in the job summary. So does a lookup that fails for a passing
+# reason (timeout, network error, HTTP 5xx): it gets a warning annotation.
+# Red means the check itself is broken: a script error, an unreadable
+# manifest, a version source that has changed for good (HTTP 404 or 410, or
+# a reply with no version in it), or a corpus test that failed or did not run.
+#
+# No secrets, no API keys, and no harness is installed. The versions come
+# from public registries (see `latestVersionSource` in each
+# src-tauri/core/tests/corpus/<provider>/manifest.json).
+
+on:
+  schedule:
+    # 05:17 UTC every day. Scheduled runs use the workflow on the default branch.
+    - cron: '17 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: harness-drift
+  cancel-in-progress: false
+
+jobs:
+  drift:
+    # The core crate builds and its tests pass without the GUI libraries, so
+    # this runs on Linux, the cheapest runner (same setup as ci.yml linux-cli).
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Version check self-test
+        run: node --test scripts/test-harness-drift.mjs
+
+      - name: Compare harness versions
+        # Writes the table to the job summary. Exits 0 when harnesses are behind.
+        run: node scripts/harness-drift.mjs
+
+      - name: Install system packages
+        if: ${{ !cancelled() }}
+        # reqwest uses native-tls, which links OpenSSL on Linux.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libssl-dev pkg-config
+
+      - name: Install Rust
+        if: ${{ !cancelled() }}
+        # Same pin as ci.yml.
+        uses: dtolnay/rust-toolchain@1.95.0
+
+      - name: Rust cache
+        if: ${{ !cancelled() }}
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Replay the corpus
+        if: ${{ !cancelled() }}
+        run: |
+          set -uo pipefail
+          cargo_exit=0
+          cargo test --manifest-path src-tauri/Cargo.toml -p c9watch-core --lib corpus_replay \
+            2>&1 | tee "$RUNNER_TEMP/corpus-replay.log" || cargo_exit=$?
+          # A filter that matches nothing also exits 0, so the script requires
+          # every test named in a manifest's `replayTests` to have passed. It
+          # writes the "Corpus replay" block to the summary, also on failure.
+          node scripts/harness-drift.mjs \
+            --check-replay-log "$RUNNER_TEMP/corpus-replay.log" --cargo-exit "$cargo_exit"

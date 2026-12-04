@@ -720,7 +720,7 @@ fn read_pi_conversation_under(
     read_pi_conversation_under_with_tools(home, session_id, true)
 }
 
-fn read_pi_conversation_under_with_tools(
+pub(crate) fn read_pi_conversation_under_with_tools(
     home: &Path,
     session_id: &str,
     include_tools: bool,
