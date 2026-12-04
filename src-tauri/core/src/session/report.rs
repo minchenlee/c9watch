@@ -23,8 +23,8 @@
 //!   end). A wait ends early when the transcript says the turn ended after
 //!   the wait began. `ended` changes nothing: the adapter decides.
 //! - **Any other source** ([`SessionProvider::Reported`]): the report is the
-//!   whole session. It is listed by `c9watch list` and friends (not by the
-//!   app), and it disappears when it reports `ended` or has sent nothing for
+//!   whole session. It is listed by `c9watch list` and friends and by the
+//!   app, and it disappears when it reports `ended` or has sent nothing for
 //!   [`UNREGISTERED_TTL_MS`].
 //!
 //! `report` never answers a permission: it prints nothing and always exits 0
@@ -49,14 +49,23 @@ pub const ADAPTER_TTL_MS: i64 = 24 * 60 * 60 * 1000;
 pub const UNREGISTERED_TTL_MS: i64 = 60 * 60 * 1000;
 /// A wait ends when the transcript's turn ended this long after it began.
 pub const TURN_END_GRACE_MS: i64 = 2_000;
-/// State files untouched this long are removed on the next write.
+/// State files untouched this long are removed on the next write or read.
 const STALE_FILE_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+/// A report dated more than this after now is not used, and its file is
+/// removed (a clock that jumped back, or a forged time). Within it, a report
+/// in the future counts as just now.
+pub const FUTURE_SKEW_MS: i64 = 5 * 60 * 1000;
 const MAX_STATE_BYTES: u64 = 16 * 1024;
-/// A harness payload larger than this is not read (it fails to parse and is
-/// ignored). Codex `PostToolUse` carries the tool output, so it is generous.
+/// A harness payload larger than this is not parsed (and is ignored); the
+/// rest of the input is still read and discarded, so the harness never sees
+/// a closed pipe. Codex `PostToolUse` carries the tool output, and its event
+/// must still close a wait, so the limit is generous; serde skips the fields
+/// it does not name without keeping them.
 const MAX_PAYLOAD_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_WAITS: usize = 32;
-const MAX_FILES_READ: usize = 512;
+/// At most this many records are used per read: open waits first, then the
+/// newest. The whole folder is scanned before the cut.
+pub const MAX_FILES_READ: usize = 512;
 const MAX_TOOL_NAME: usize = 64;
 const MAX_PROJECT_PATH: usize = 4096;
 
@@ -228,7 +237,8 @@ pub fn apply(
         }
     };
     match event {
-        Event::Start => {}
+        // A new or resumed session has nothing waiting yet.
+        Event::Start => record.waits.clear(),
         Event::Prompt => {
             record.waits.clear();
             record.progress_ms = Some(now_ms);
@@ -263,7 +273,13 @@ pub fn apply(
             wake(&mut record);
         }
         Event::ModelRequest { agent_id } => {
-            record.waits.retain(|w| w.agent_id != *agent_id);
+            // Codex's PermissionRequest carries no agent id, so its waits have
+            // none and can belong to any agent (a subagent's denial sends no
+            // PostToolUse). Assumption until real captures show otherwise:
+            // any model request closes them, so a denied wait never stays.
+            record
+                .waits
+                .retain(|w| w.agent_id.is_some() && w.agent_id != *agent_id);
             record.progress_ms = Some(now_ms);
             wake(&mut record);
         }
@@ -447,8 +463,22 @@ pub fn ingest(
     dir: &Path,
     now_ms: i64,
 ) -> Result<(), String> {
-    let payload: HarnessPayload = serde_json::from_reader(reader.take(MAX_PAYLOAD_BYTES))
-        .map_err(|_| "unreadable hook payload")?;
+    ingest_limited(harness, reader, dir, now_ms, MAX_PAYLOAD_BYTES)
+}
+
+fn ingest_limited(
+    harness: Harness,
+    mut reader: impl std::io::Read,
+    dir: &Path,
+    now_ms: i64,
+    limit: u64,
+) -> Result<(), String> {
+    let parsed: Result<HarnessPayload, _> =
+        serde_json::from_reader(std::io::Read::take(&mut reader, limit));
+    // Read the rest (an oversized payload) to the end, so the harness never
+    // writes into a closed pipe.
+    let _ = std::io::copy(&mut reader, &mut std::io::sink());
+    let payload = parsed.map_err(|_| "unreadable hook payload")?;
     let event = harness_event(harness, &payload);
     if event == Event::Ignore {
         return Ok(());
@@ -527,8 +557,14 @@ pub fn clean_project_path(path: &str) -> Option<String> {
     ok.then(|| path.to_string())
 }
 
+/// `<source>.<session id, lower case>.<8 hex of the exact id's SHA-256>.json`:
+/// ids that differ only in case get different names, also on a file system
+/// that ignores case.
 fn file_name(source: &str, session_id: &str) -> String {
-    format!("{source}.{session_id}.json")
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(session_id.as_bytes());
+    let tag: String = digest[..4].iter().map(|b| format!("{b:02x}")).collect();
+    format!("{source}.{}.{tag}.json", session_id.to_ascii_lowercase())
 }
 
 // ── Store ───────────────────────────────────────────────────────────
@@ -609,16 +645,65 @@ fn parse_record(bytes: &[u8]) -> Option<ReportRecord> {
 }
 
 /// Removes state files untouched for [`STALE_FILE_MS`] by the real clock
-/// (file times are real times).
+/// (file times are real times). Every file in the folder is checked.
 #[cfg(unix)]
 fn prune_stale(dir: &Path, directory: &std::fs::File) {
-    use crate::claude_hooks::{lock, safe_file};
+    scan(dir, directory, None);
+}
+
+/// Whether the file was last written more than [`STALE_FILE_MS`] ago.
+#[cfg(unix)]
+fn untouched_too_long(file: &std::fs::File) -> bool {
+    file.metadata()
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|modified| modified.elapsed().ok())
+        .is_some_and(|age| age.as_millis() > STALE_FILE_MS as u128)
+}
+
+/// Unlinks `name` once its exclusive lock is held and `still` holds for it
+/// (checked again under the lock, so a write in between is not lost).
+#[cfg(unix)]
+fn remove_if(
+    directory: &std::fs::File,
+    name: &std::ffi::OsStr,
+    still: impl Fn(&std::fs::File, Option<&ReportRecord>) -> bool,
+) {
+    use crate::claude_hooks::{bounded_read, lock, safe_file};
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::io::AsRawFd;
-    let Ok(entries) = std::fs::read_dir(dir) else {
+    let Ok(file) = safe_file(directory, name, false) else {
         return;
     };
-    for entry in entries.flatten().take(4 * MAX_FILES_READ) {
+    let Ok(mut file) = lock(file, true) else {
+        return;
+    };
+    let record = bounded_read(&mut file, MAX_STATE_BYTES)
+        .ok()
+        .and_then(|bytes| parse_record(&bytes));
+    if still(&file, record.as_ref()) {
+        if let Ok(name) = std::ffi::CString::new(name.as_bytes()) {
+            unsafe {
+                libc::unlinkat(directory.as_raw_fd(), name.as_ptr(), 0);
+            }
+        }
+    }
+}
+
+/// One pass over the whole folder. Removes files untouched for
+/// [`STALE_FILE_MS`] and, when `now_ms` is given (a read), reports dated more
+/// than [`FUTURE_SKEW_MS`] after it; returns the other valid records then.
+#[cfg(unix)]
+fn scan(dir: &Path, directory: &std::fs::File, now_ms: Option<i64>) -> Vec<ReportRecord> {
+    use crate::claude_hooks::{bounded_read, lock, safe_file};
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let future = |r: Option<&ReportRecord>| {
+        now_ms.is_some_and(|now| r.is_some_and(|r| r.updated_ms > now + FUTURE_SKEW_MS))
+    };
+    let mut records = Vec::new();
+    for entry in entries.flatten() {
         let name = entry.file_name();
         if !name.to_str().is_some_and(|n| n.ends_with(".json")) {
             continue;
@@ -626,23 +711,34 @@ fn prune_stale(dir: &Path, directory: &std::fs::File) {
         let Ok(file) = safe_file(directory, &name, false) else {
             continue;
         };
-        let Ok(file) = lock(file, true) else {
+        if untouched_too_long(&file) {
+            drop(file);
+            remove_if(directory, &name, |f, _| untouched_too_long(f));
+            continue;
+        }
+        if now_ms.is_none() {
+            continue;
+        }
+        let Ok(mut file) = lock(file, false) else {
             continue;
         };
-        let stale = file
-            .metadata()
-            .and_then(|m| m.modified())
+        let Some(record) = bounded_read(&mut file, MAX_STATE_BYTES)
             .ok()
-            .and_then(|modified| modified.elapsed().ok())
-            .is_some_and(|age| age.as_millis() > STALE_FILE_MS as u128);
-        if stale {
-            if let Ok(name) = std::ffi::CString::new(name.as_bytes()) {
-                unsafe {
-                    libc::unlinkat(directory.as_raw_fd(), name.as_ptr(), 0);
-                }
-            }
+            .and_then(|bytes| parse_record(&bytes))
+        else {
+            continue;
+        };
+        if name.to_str() != Some(file_name(&record.source, &record.session_id).as_str()) {
+            continue;
         }
+        if future(Some(&record)) {
+            drop(file);
+            remove_if(directory, &name, |_, r| future(r));
+            continue;
+        }
+        records.push(record);
     }
+    records
 }
 
 /// The reports one detection pass uses, read once.
@@ -657,7 +753,7 @@ impl ReportSnapshot {
     /// file that is busy, invalid or too large, gives no report.
     pub fn load(dir: &Path, now_ms: i64) -> Self {
         ReportSnapshot {
-            records: read_all(dir),
+            records: read_all(dir, now_ms),
             now_ms,
         }
     }
@@ -668,6 +764,13 @@ impl ReportSnapshot {
 
     pub fn is_empty(&self) -> bool {
         self.records.is_empty()
+    }
+
+    /// Reported within `ttl_ms`. A report up to [`FUTURE_SKEW_MS`] in the
+    /// future counts as just now; one further ahead is not used.
+    fn fresh(&self, record: &ReportRecord, ttl_ms: i64) -> bool {
+        let age = self.now_ms.saturating_sub(record.updated_ms);
+        (-FUTURE_SKEW_MS..=ttl_ms).contains(&age)
     }
 
     /// The fresh report on an adapter's session.
@@ -691,7 +794,7 @@ impl ReportSnapshot {
             r.source == source
                 && r.session_id == wanted
                 && r.state != BaseState::Ended
-                && self.now_ms.saturating_sub(r.updated_ms) <= ADAPTER_TTL_MS
+                && self.fresh(r, ADAPTER_TTL_MS)
         })
     }
 
@@ -702,7 +805,7 @@ impl ReportSnapshot {
             .records
             .iter()
             .filter(|r| r.source != Harness::Codex.source() && r.source != Harness::Cursor.source())
-            .filter(|r| self.now_ms.saturating_sub(r.updated_ms) <= UNREGISTERED_TTL_MS)
+            .filter(|r| self.fresh(r, UNREGISTERED_TTL_MS))
             .filter_map(|r| r.status().map(|status| reported_session(r, status)))
             .collect();
         sessions.sort_by(|a, b| a.session_key.cmp(&b.session_key));
@@ -710,38 +813,29 @@ impl ReportSnapshot {
     }
 }
 
+/// Every usable record in `dir`, after pruning, ranked open waits first,
+/// then newest report, and cut to [`MAX_FILES_READ`]. The rank comes before
+/// the cut, so many quiet sessions cannot hide one that waits.
 #[cfg(unix)]
-fn read_all(dir: &Path) -> Vec<ReportRecord> {
-    use crate::claude_hooks::{bounded_read, lock, safe_directory, safe_file};
+fn read_all(dir: &Path, now_ms: i64) -> Vec<ReportRecord> {
+    use crate::claude_hooks::safe_directory;
     let Ok(directory) = safe_directory(dir, false) else {
         return Vec::new();
     };
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut names: Vec<std::ffi::OsString> = entries
-        .flatten()
-        .map(|e| e.file_name())
-        .filter(|n| n.to_str().is_some_and(|n| n.ends_with(".json")))
-        .take(4 * MAX_FILES_READ)
-        .collect();
-    names.sort();
-    names
-        .into_iter()
-        .filter_map(|name| {
-            let file = safe_file(&directory, &name, false).ok()?;
-            let mut file = lock(file, false).ok()?;
-            let bytes = bounded_read(&mut file, MAX_STATE_BYTES).ok()?;
-            let record = parse_record(&bytes)?;
-            (name.to_str() == Some(file_name(&record.source, &record.session_id).as_str()))
-                .then_some(record)
-        })
-        .take(MAX_FILES_READ)
-        .collect()
+    let mut records = scan(dir, &directory, Some(now_ms));
+    records.sort_by(|a, b| {
+        let waits = |r: &ReportRecord| r.open_waits().is_empty();
+        waits(a)
+            .cmp(&waits(b))
+            .then(b.updated_ms.cmp(&a.updated_ms))
+            .then_with(|| (&a.source, &a.session_id).cmp(&(&b.source, &b.session_id)))
+    });
+    records.truncate(MAX_FILES_READ);
+    records
 }
 
 #[cfg(not(unix))]
-fn read_all(_dir: &Path) -> Vec<ReportRecord> {
+fn read_all(_dir: &Path, _now_ms: i64) -> Vec<ReportRecord> {
     Vec::new()
 }
 

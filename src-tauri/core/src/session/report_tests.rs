@@ -113,7 +113,7 @@ fn codex_approval_enters_and_leaves_waiting() {
     );
 
     // Nothing from the payloads but state was stored.
-    let bytes = std::fs::read(dir.join(format!("codex.{CODEX_ID}.json"))).unwrap();
+    let bytes = std::fs::read(dir.join(file_name("codex", CODEX_ID))).unwrap();
     let text = String::from_utf8(bytes).unwrap();
     for secret in ["secret", "/home/u", "\"m\""] {
         assert!(!text.contains(secret), "{secret} leaked into {text}");
@@ -122,6 +122,62 @@ fn codex_approval_enters_and_leaves_waiting() {
 
 #[test]
 fn a_denied_approval_ends_at_the_next_model_request() {
+    // Codex's PermissionRequest has no agent id, so the wait cannot be tied
+    // to an agent. Any model request closes it (main thread or subagent): a
+    // denial inside a subagent sends no PostToolUse, and the wait must not
+    // stay. To verify against real captures (docs/hook-capture-guide.md).
+    for agent in [
+        serde_json::json!({}),
+        serde_json::json!({"agent_id": "sub-1"}),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("reports");
+        codex(
+            &dir,
+            codex_event(
+                "PermissionRequest",
+                serde_json::json!({"tool_name": "Bash"}),
+            ),
+            T0,
+        );
+        assert_eq!(
+            load_one(&dir, T0).status(),
+            Some(SessionStatus::NeedsAttention)
+        );
+        codex(&dir, codex_event("PreModelRequest", agent.clone()), T0 + 1);
+        assert_eq!(
+            load_one(&dir, T0 + 1).status(),
+            Some(SessionStatus::Working),
+            "{agent}"
+        );
+    }
+}
+
+#[test]
+fn a_wait_with_an_agent_id_ends_only_at_that_agents_model_request() {
+    let ctx = Ctx {
+        source: "codex".into(),
+        session_id: CODEX_ID.into(),
+        project_path: None,
+    };
+    let ask = Event::AskApproval {
+        tool_name: Some("Bash".into()),
+        agent_id: Some("sub-1".into()),
+    };
+    let r = apply(None, &ask, &ctx, T0).unwrap();
+    let other = Event::ModelRequest {
+        agent_id: Some("sub-2".into()),
+    };
+    let r = apply(Some(r), &other, &ctx, T0 + 1).unwrap();
+    assert_eq!(r.waits.len(), 1);
+    let own = Event::ModelRequest {
+        agent_id: Some("sub-1".into()),
+    };
+    assert!(apply(Some(r), &own, &ctx, T0 + 2).unwrap().waits.is_empty());
+}
+
+#[test]
+fn a_session_start_clears_waits() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("reports");
     codex(
@@ -134,23 +190,10 @@ fn a_denied_approval_ends_at_the_next_model_request() {
     );
     codex(
         &dir,
-        codex_event("PreModelRequest", serde_json::json!({"agent_id": "sub-1"})),
+        codex_event("SessionStart", serde_json::json!({"source": "resume"})),
         T0 + 1,
     );
-    assert_eq!(
-        load_one(&dir, T0 + 1).status(),
-        Some(SessionStatus::NeedsAttention),
-        "a subagent's model request does not answer the main thread's wait"
-    );
-    codex(
-        &dir,
-        codex_event("PreModelRequest", serde_json::json!({})),
-        T0 + 2,
-    );
-    assert_eq!(
-        load_one(&dir, T0 + 2).status(),
-        Some(SessionStatus::Working)
-    );
+    assert!(load_one(&dir, T0 + 1).waits.is_empty());
 }
 
 #[test]
@@ -279,7 +322,7 @@ fn cursor_events_never_wait_and_permission_hooks_are_ignored() {
     );
     send("sessionEnd", T0 + 5);
     assert_eq!(load_one(&dir, T0 + 5).status(), None);
-    let text = std::fs::read_to_string(dir.join("cursor.conv-1.json")).unwrap();
+    let text = std::fs::read_to_string(dir.join(file_name("cursor", "conv-1"))).unwrap();
     assert!(!text.contains("secret"), "{text}");
 }
 
@@ -527,7 +570,11 @@ fn store_is_private_and_refuses_links() {
     flag(&dir, "aider", "s1", ReportState::Working, None, T0);
     let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(&dir) & 0o077, 0, "folder is 0700");
-    assert_eq!(mode(&dir.join("aider.s1.json")) & 0o077, 0, "file is 0600");
+    assert_eq!(
+        mode(&dir.join(file_name("aider", "s1"))) & 0o077,
+        0,
+        "file is 0600"
+    );
 
     // A linked folder is refused for writes and reads nothing.
     let linked = tmp.path().join("linked");
@@ -545,7 +592,11 @@ fn store_is_private_and_refuses_links() {
 
     // A linked state file is not read.
     std::fs::write(tmp.path().join("other.json"), b"{}").unwrap();
-    std::os::unix::fs::symlink(tmp.path().join("other.json"), dir.join("aider.s3.json")).unwrap();
+    std::os::unix::fs::symlink(
+        tmp.path().join("other.json"),
+        dir.join(file_name("aider", "s3")),
+    )
+    .unwrap();
     assert_eq!(ReportSnapshot::load(&dir, T0).records.len(), 1);
 }
 
@@ -554,10 +605,10 @@ fn files_with_another_schema_or_name_are_ignored() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("reports");
     flag(&dir, "aider", "s1", ReportState::Working, None, T0);
-    let good = std::fs::read_to_string(dir.join("aider.s1.json")).unwrap();
-    std::fs::write(dir.join("aider.s2.json"), &good).unwrap();
+    let good = std::fs::read_to_string(dir.join(file_name("aider", "s1"))).unwrap();
+    std::fs::write(dir.join(file_name("aider", "s2")), &good).unwrap();
     std::fs::write(
-        dir.join("aider.s3.json"),
+        dir.join(file_name("aider", "s3")),
         good.replace("\"schema\":1", "\"schema\":2")
             .replace("s1", "s3"),
     )
@@ -573,7 +624,7 @@ fn stale_files_are_pruned_on_write() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("reports");
     flag(&dir, "aider", "old", ReportState::Working, None, T0);
-    let old = dir.join("aider.old.json");
+    let old = dir.join(file_name("aider", "old"));
     std::fs::File::options()
         .write(true)
         .open(&old)
@@ -583,7 +634,156 @@ fn stale_files_are_pruned_on_write() {
     let now = chrono::Utc::now().timestamp_millis();
     flag(&dir, "aider", "new", ReportState::Working, None, now);
     assert!(!old.exists());
-    assert!(dir.join("aider.new.json").exists());
+    assert!(dir.join(file_name("aider", "new")).exists());
+}
+
+#[test]
+fn stale_files_are_pruned_on_read_too() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("reports");
+    flag(&dir, "aider", "old", ReportState::Working, None, T0);
+    let old = dir.join(file_name("aider", "old"));
+    std::fs::File::options()
+        .write(true)
+        .open(&old)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 24 * 3600))
+        .unwrap();
+    assert!(ReportSnapshot::load(&dir, T0).is_empty());
+    assert!(!old.exists());
+}
+
+#[test]
+fn a_waiting_session_is_never_crowded_out_by_name_order() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("reports");
+    // Sorts last by name, and is older than every other report.
+    flag(
+        &dir,
+        "zzz",
+        "victim",
+        ReportState::Waiting,
+        Some("shell"),
+        T0,
+    );
+    for i in 0..(MAX_FILES_READ + 40) {
+        flag(
+            &dir,
+            "aaa",
+            &format!("s{i}"),
+            ReportState::Working,
+            None,
+            T0 + 1 + i as i64,
+        );
+    }
+    let now = T0 + 10_000;
+    let snapshot = ReportSnapshot::load(&dir, now);
+    assert_eq!(snapshot.records.len(), MAX_FILES_READ);
+    let listed = snapshot.unregistered_sessions();
+    let victim = listed
+        .iter()
+        .find(|s| s.id == "zzz/victim")
+        .expect("waiting session listed");
+    assert_eq!(victim.status, SessionStatus::NeedsAttention);
+    // After the waits, the newest reports are kept: the oldest quiet ones go.
+    assert!(listed
+        .iter()
+        .any(|s| s.id == format!("aaa/s{}", MAX_FILES_READ + 39)));
+    assert!(!listed.iter().any(|s| s.id == "aaa/s0"));
+}
+
+#[test]
+fn a_report_far_in_the_future_is_dropped_and_removed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("reports");
+    flag(
+        &dir,
+        "aider",
+        "skew",
+        ReportState::Working,
+        None,
+        T0 + FUTURE_SKEW_MS,
+    );
+    flag(
+        &dir,
+        "aider",
+        "far",
+        ReportState::Working,
+        None,
+        T0 + FUTURE_SKEW_MS + 1,
+    );
+    let snapshot = ReportSnapshot::load(&dir, T0);
+    let ids: Vec<_> = snapshot
+        .unregistered_sessions()
+        .into_iter()
+        .map(|s| s.id)
+        .collect();
+    assert_eq!(ids, ["aider/skew"], "a small skew counts as now");
+    assert!(dir.join(file_name("aider", "skew")).exists());
+    assert!(!dir.join(file_name("aider", "far")).exists());
+    // Records given directly (no file) follow the same rule.
+    let far = ReportRecord::new("aider", "x", T0 + FUTURE_SKEW_MS + 1);
+    assert!(ReportSnapshot::from_records(vec![far], T0)
+        .unregistered_sessions()
+        .is_empty());
+}
+
+#[test]
+fn ids_that_differ_only_in_case_get_their_own_files() {
+    assert_ne!(file_name("aider", "ABC"), file_name("aider", "abc"));
+    assert_eq!(
+        file_name("aider", "ABC").to_ascii_lowercase(),
+        file_name("aider", "ABC"),
+        "names are lower case, so a case-insensitive file system cannot merge them"
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("reports");
+    flag(
+        &dir,
+        "aider",
+        "ABC",
+        ReportState::Waiting,
+        Some("shell"),
+        T0,
+    );
+    flag(&dir, "aider", "abc", ReportState::Idle, None, T0 + 1);
+    let mut ids: Vec<_> = ReportSnapshot::load(&dir, T0 + 2)
+        .unregistered_sessions()
+        .into_iter()
+        .map(|s| (s.id, s.status))
+        .collect();
+    ids.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(
+        ids,
+        [
+            ("aider/ABC".to_string(), SessionStatus::NeedsAttention),
+            ("aider/abc".to_string(), SessionStatus::WaitingForInput)
+        ]
+    );
+}
+
+#[test]
+fn an_oversized_payload_is_read_to_the_end_and_ignored() {
+    struct Counting<'a>(&'a [u8], usize);
+    impl std::io::Read for Counting<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = std::io::Read::read(&mut self.0, buf)?;
+            self.1 += n;
+            Ok(n)
+        }
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("reports");
+    let mut payload = codex_event(
+        "PermissionRequest",
+        serde_json::json!({"tool_name": "Bash"}),
+    );
+    payload["tool_input"] = serde_json::json!("x".repeat(10_000));
+    let bytes = payload.to_string().into_bytes();
+    let mut reader = Counting(&bytes, 0);
+    assert!(ingest_limited(Harness::Codex, &mut reader, &dir, T0, 1_000).is_err());
+    assert_eq!(reader.1, bytes.len(), "the whole input was read");
+    assert!(ReportSnapshot::load(&dir, T0).is_empty());
 }
 
 #[test]

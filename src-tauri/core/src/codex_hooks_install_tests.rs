@@ -44,7 +44,7 @@ impl Home {
                     .unwrap()
                     .file_name()
                     .to_string_lossy()
-                    .starts_with("hooks.c9watch-backup-")
+                    .starts_with("hooks.c9watch-backup")
             })
             .count()
     }
@@ -280,4 +280,128 @@ fn a_file_changed_after_planning_is_not_overwritten() {
         "{err}"
     );
     assert_eq!(home.read(), json!({"hooks": {}}));
+}
+
+#[test]
+fn an_executable_not_named_c9watch_is_refused() {
+    let home = Home::new();
+    let err = run_in(&home.codex, true, false, Path::new("/opt/bin/c9watch-cli")).unwrap_err();
+    assert!(err.contains("not c9watch"), "{err}");
+    assert!(!home.file().exists());
+    assert!(run_in(&home.codex, true, true, Path::new("/opt/bin/c9watch.exe")).is_ok());
+}
+
+#[test]
+fn only_one_backup_is_kept() {
+    let home = Home::new();
+    home.write(&others());
+    home.install().unwrap();
+    run_in(&home.codex, true, false, Path::new("/new/place/c9watch")).unwrap();
+    let out = home.uninstall().unwrap();
+    assert!(out.contains("replacing an earlier c9watch backup"), "{out}");
+    assert_eq!(home.backups(), 1);
+    assert!(home.codex.join("hooks.c9watch-backup.json").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn the_file_keeps_its_permission_bits() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = Home::new();
+    home.write(&others());
+    fs::set_permissions(home.file(), fs::Permissions::from_mode(0o644)).unwrap();
+    home.install().unwrap();
+    let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&home.file()), 0o644);
+    assert_eq!(mode(&home.codex.join("hooks.c9watch-backup.json")), 0o644);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_hard_linked_file_is_refused() {
+    let home = Home::new();
+    home.write(&others());
+    let other = home.codex.join("elsewhere.json");
+    fs::hard_link(home.file(), &other).unwrap();
+    let before = fs::read(&other).unwrap();
+    for result in [home.install(), home.uninstall()] {
+        let err = result.unwrap_err();
+        assert!(err.contains("hard links"), "{err}");
+    }
+    assert_eq!(fs::read(&other).unwrap(), before);
+    assert_eq!(home.backups(), 0);
+}
+
+#[test]
+fn a_number_that_would_change_is_refused() {
+    for text in [
+        r#"{"x": 1.10}"#,
+        r#"{"x": 1e3}"#,
+        r#"{"x": 123456789012345678901234567890}"#,
+        r#"{"x": -0.0e0}"#,
+    ] {
+        let home = Home::new();
+        fs::write(home.file(), text).unwrap();
+        let err = home.install().unwrap_err();
+        assert!(
+            err.contains("could not write back exactly"),
+            "{text}: {err}"
+        );
+        assert_eq!(fs::read_to_string(home.file()).unwrap(), text);
+    }
+    // Numbers that round-trip, and digits inside strings, are fine.
+    let home = Home::new();
+    fs::write(
+        home.file(),
+        r#"{"x": [1, -2, 3.5, 0.25], "y": "1.10 1e3", "z": 18446744073709551615}"#,
+    )
+    .unwrap();
+    home.install().unwrap();
+    assert_eq!(home.read()["z"], json!(18446744073709551615u64));
+}
+
+#[test]
+fn uninstall_removes_a_file_that_install_created() {
+    let home = Home::new();
+    home.install().unwrap();
+    let out = home.uninstall().unwrap();
+    assert!(out.contains("Removed the file"), "{out}");
+    assert!(!home.file().exists());
+    // A file that existed before install is kept, even when left empty.
+    home.write(&json!({}));
+    home.install().unwrap();
+    home.uninstall().unwrap();
+    assert_eq!(home.read(), json!({}));
+}
+
+#[test]
+fn an_entry_in_a_group_with_a_matcher_is_never_ours() {
+    let home = Home::new();
+    let lookalike =
+        json!({"hooks": {"Stop": [{"matcher": "x", "hooks": [hook_entry(&command(), Some(5))]}]}});
+    home.write(&lookalike);
+    let out = home.install().unwrap();
+    assert!(out.contains("Note: 1 other hook(s)"), "{out}");
+    assert_eq!(
+        home.read()["hooks"]["Stop"][0],
+        lookalike["hooks"]["Stop"][0]
+    );
+    home.uninstall().unwrap();
+    assert_eq!(home.read(), lookalike);
+}
+
+#[test]
+fn a_write_failure_names_the_hooks_file() {
+    let home = Home::new();
+    home.write(&others());
+    // A folder where the backup goes: the write fails, also as root.
+    fs::create_dir(home.codex.join("hooks.c9watch-backup.json")).unwrap();
+    fs::write(home.codex.join("hooks.c9watch-backup.json/x"), b"x").unwrap();
+    let before = fs::read(home.file()).unwrap();
+    let err = home.install().unwrap_err();
+    assert!(
+        err.contains("Codex hooks backup") && !err.contains("usage"),
+        "{err}"
+    );
+    assert_eq!(fs::read(home.file()).unwrap(), before);
 }

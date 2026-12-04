@@ -50,7 +50,8 @@ pub enum SessionProvider {
     Pi,
     Opencode,
     /// A session of a source without an adapter, known only from
-    /// `c9watch report` (CLI only; not in [`SessionProvider::ALL`]).
+    /// `c9watch report` (listed by the CLI and the app; not in
+    /// [`SessionProvider::ALL`], so it has no `--provider` value).
     Reported,
 }
 

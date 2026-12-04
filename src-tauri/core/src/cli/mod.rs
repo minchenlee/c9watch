@@ -556,6 +556,9 @@ fn cmd_status(
 }
 
 fn cmd_view(session_id: &str, last: Option<usize>, pretty: bool) -> Result<(), String> {
+    if report::is_reported_reference(session_id) {
+        return Err(report::NO_CONVERSATION.into());
+    }
     let (resolved_id, provider) = resolve_session_reference_lightweight(session_id)?;
     let mut conversation =
         session::conversation::get_conversation_data_for_provider(&resolved_id, provider)?;

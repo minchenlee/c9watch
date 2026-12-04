@@ -512,7 +512,8 @@ c9watch report --install codex [--dry-run]    # add the Codex hooks to ~/.codex/
 c9watch report --uninstall codex [--dry-run]  # remove them
 ```
 
-Prints nothing. With `--from` it always exits 0, so the hook never decides
+The hook forms print nothing; `--install` / `--uninstall` print what they
+change. With `--from` it always exits 0, so the hook never decides
 anything. c9watch never edits a harness config on its own: you add the hook
 yourself, or run `--install codex`, which prints every entry it adds, backs
 up the file, refuses a file it cannot parse and is undone by
@@ -815,4 +816,4 @@ c9watch search "database migration" --project myapp
 - **All output is JSON** on stdout. Errors go to stderr as `{"error": "..."}` with exit code 1.
 - **No stderr noise** — debug warnings are suppressed in CLI mode.
 - **System XML tags** (e.g., `<local-command-caveat>`, `<system-reminder>`) are stripped from all text fields.
-- **Write path** — `stop` signals a Claude Code process, and `hooks` / `usage-bridge` with `--install` (or `hooks --uninstall`) edit `~/.claude/settings.json` after a backup. No other command changes an agent's sessions or settings. c9watch does write its own caches and state: for example `history`, `search` and `cost` update `~/.codex/c9watch-archive-cache.json`, `hooks` (run by Claude Code) records prompt state, and `usage-bridge` records a usage snapshot. c9watch does not start sessions or send input to them.
+- **Write path** — `stop` signals a Claude Code process, and `hooks` / `usage-bridge` with `--install` (or `hooks --uninstall`) edit `~/.claude/settings.json` after a backup. `report --install codex` / `--uninstall codex` edit `~/.codex/hooks.json` (or `$CODEX_HOME/hooks.json`) after a backup, only when you run them. No other command changes an agent's sessions or settings; `report` itself writes only c9watch's own state files. c9watch does write its own caches and state: for example `history`, `search` and `cost` update `~/.codex/c9watch-archive-cache.json`, `hooks` (run by Claude Code) records prompt state, and `usage-bridge` records a usage snapshot. c9watch does not start sessions or send input to them.

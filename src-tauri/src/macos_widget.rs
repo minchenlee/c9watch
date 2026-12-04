@@ -82,12 +82,16 @@ fn provider_label(provider: crate::session::SessionProvider) -> &'static str {
         P::Cursor => "CURSOR",
         P::Pi => "PI",
         P::Opencode => "OPENCODE",
+        // No source name here: the badge's fallback text, like a web client
+        // below the metadata level sees it.
+        P::Reported => "REPORTED",
     }
 }
 
-/// `sessionDisplayTitle` in `src/lib/session-utils.ts`.
+/// `sessionDisplayTitle` in `src/lib/session-utils.ts`; a reported session
+/// has none, so its `<source>/<session>` id names it, as on its card.
 fn display_title(session: &Session) -> &str {
-    pick_title(
+    let title = pick_title(
         [
             session.custom_title.as_deref(),
             session.official_name.as_deref(),
@@ -97,7 +101,11 @@ fn display_title(session: &Session) -> &str {
             session.summary.as_deref(),
         ],
         &session.first_prompt,
-    )
+    );
+    if title.is_empty() && session.provider == crate::session::SessionProvider::Reported {
+        return &session.id;
+    }
+    title
 }
 
 /// The first non-empty field, else `first_prompt`, like the `||` chain in
@@ -350,6 +358,32 @@ mod tests {
         let mut newer = session(&working, "2026-11-30T10:00:00.500+00:00");
         newer.title = "newer";
         assert_eq!(build_snapshot(&[older, newer]).title, "newer");
+    }
+
+    #[test]
+    fn every_provider_has_the_badge_label() {
+        use crate::session::SessionProvider as P;
+        let labels: Vec<_> = [
+            P::ClaudeCode,
+            P::Codex,
+            P::Cursor,
+            P::Pi,
+            P::Opencode,
+            P::Reported,
+        ]
+        .map(provider_label)
+        .to_vec();
+        assert_eq!(
+            labels,
+            [
+                "CLAUDE CODE",
+                "CODEX",
+                "CURSOR",
+                "PI",
+                "OPENCODE",
+                "REPORTED"
+            ]
+        );
     }
 
     #[test]

@@ -23,6 +23,9 @@ use crate::session::{SessionIdentity, SessionProvider};
 use std::path::Path;
 
 pub(super) fn cmd_activity(reference: &str, compact: bool, pretty: bool) -> Result<(), String> {
+    if super::report::is_reported_reference(reference) {
+        return Err(super::report::NO_CONVERSATION.into());
+    }
     let home = dirs::home_dir().ok_or("Failed to get home directory")?;
     let index_path = crate::session::local_index::default_index_path();
     let activity = activity_output_with_index(&home, index_path.as_deref(), reference, compact)?;

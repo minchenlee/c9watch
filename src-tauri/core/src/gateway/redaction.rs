@@ -194,11 +194,34 @@ fn project_at(
         }
     }
 }
+/// A reported session's id is `<source>/<session>`: names the user's hook
+/// chose, classed like `reportedSource` (metadata). Other providers' ids are
+/// opaque ids, public. Below `metadata`, a reported row gets a stable opaque
+/// id instead (`reported-` + 16 hex of SHA-256 of the id), and its key and a
+/// notification's `sessionId` follow.
+fn opaque_reported_id(value: &mut Value, id_field: &str, ceiling: Sensitivity) {
+    use sha2::{Digest, Sha256};
+    if ceiling >= Sensitivity::Metadata || value["provider"] != "reported" {
+        return;
+    }
+    let Some(id) = value[id_field].as_str() else {
+        return;
+    };
+    let digest = Sha256::digest(id.as_bytes());
+    let hex: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
+    let opaque = format!("reported-{hex}");
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert("sessionKey".into(), format!("reported:{opaque}").into());
+        obj.insert(id_field.into(), opaque.into());
+    }
+}
+
 pub fn legacy_sessions(data: &mut Value, ceiling: Sensitivity) {
     let root = schema();
     let session = &root["$defs"]["SessionView"];
     if let Some(sessions) = data.as_array_mut() {
         for value in sessions {
+            opaque_reported_id(value, "id", ceiling);
             let mut out = project(value, session, root, ceiling);
             // Required conversation strings are blank on /ws for the old SPA.
             if let (Some(input), Some(output)) = (value.as_object(), out.as_object_mut()) {
@@ -227,6 +250,11 @@ pub fn legacy_notification(data: &mut Value, ceiling: Sensitivity) {
     let root = schema();
     let had_session_id = data.get("sessionId").is_some();
     let mut input = data.clone();
+    opaque_reported_id(
+        &mut input,
+        if had_session_id { "sessionId" } else { "id" },
+        ceiling,
+    );
     if had_session_id {
         input["id"] = input["sessionId"].clone();
     }
@@ -285,5 +313,32 @@ mod tests {
         legacy_sessions(&mut metadata, Sensitivity::Metadata);
         assert_eq!(metadata[0]["provider"], "reported");
         assert_eq!(metadata[0]["reportedSource"], "my-agent");
+        assert_eq!(metadata[0]["id"], "my-agent/run-1");
+    }
+    #[test]
+    fn below_metadata_a_reported_card_has_an_opaque_stable_id() {
+        let card = json!([{"id":"my-agent/run-1","sessionKey":"reported:my-agent/run-1","provider":"reported","reportedSource":"my-agent"}]);
+        let mut first = card.clone();
+        legacy_sessions(&mut first, Sensitivity::Public);
+        let mut second = card;
+        legacy_sessions(&mut second, Sensitivity::Public);
+        assert_eq!(first, second, "stable across polls");
+        let text = first.to_string();
+        assert!(
+            !text.contains("my-agent") && !text.contains("run-1"),
+            "{text}"
+        );
+        let id = first[0]["id"].as_str().unwrap();
+        assert!(id.starts_with("reported-"), "{id}");
+        assert_eq!(first[0]["sessionKey"], format!("reported:{id}"));
+        // Other providers' ids are untouched.
+        let mut codex = json!([{"id":"019f-abc","sessionKey":"codex:019f-abc","provider":"codex"}]);
+        legacy_sessions(&mut codex, Sensitivity::Public);
+        assert_eq!(codex[0]["id"], "019f-abc");
+        // A notification about it carries the same opaque id.
+        let mut note = json!({"sessionId":"my-agent/run-1","sessionKey":"reported:my-agent/run-1","provider":"reported","status":"needs_attention","title":"t","redactedTitle":"Reported","body":"b","pid":0,"name":"n","pendingTool":null});
+        legacy_notification(&mut note, Sensitivity::Public);
+        assert_eq!(note["sessionId"], id, "{note}");
+        assert!(!note.to_string().contains("my-agent"), "{note}");
     }
 }

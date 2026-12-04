@@ -46,18 +46,26 @@ a hook event. It edits `$CODEX_HOME/hooks.json` (default
   events and other keys keep their values. The file is written back as
   indented JSON, so spacing and the order of keys can change; the backup
   keeps the original bytes.
-- It copies the previous file to `hooks.c9watch-backup-<id>.json` next to it
-  before writing, and writes the new file in one step.
+- It copies the previous file to `hooks.c9watch-backup.json` next to it
+  before writing (replacing the backup of an earlier change, so there is
+  only ever one), and writes the new file in one step. The file keeps its
+  permission bits.
+- It must run as the binary named `c9watch` (`c9watch.exe`): it recognises
+  its entries by that name, so a renamed copy refuses to install.
 - Running it again writes nothing. If c9watch moved, its old entries are
   replaced.
 - `--uninstall` removes only the entries it wrote (same command, same
-  shape), and groups or events left empty by that. An entry you wrote by
-  hand is left alone, even if it runs `report --from codex`; the output
-  counts such entries.
+  shape, in a group without a `matcher`), and groups or events left empty
+  by that. An entry you wrote by hand is left alone, even if it runs
+  `report --from codex`; the output counts such entries. If nothing else is
+  left (`{}`) and there is no c9watch backup next to it, install created the
+  file, and uninstall removes it.
 - It refuses, and leaves the file untouched, when the file is not valid
   JSON (comments included), is not a JSON object, has a `hooks` value that
-  is not an object or an event value that is not a list, is over 1 MiB, is a
-  symlink, or changed while c9watch read it. It does not create `~/.codex`.
+  is not an object or an event value that is not a list, holds a number it
+  could not write back exactly (`1.10`, `1e3`, a 30-digit integer), is over
+  1 MiB, is a symlink or has other hard links, or changed while c9watch read
+  it. It does not create `~/.codex`.
 
 **Codex runs new or changed hooks only after you review them: open Codex and
 run `/hooks` once after installing.**
@@ -99,9 +107,15 @@ What each event does:
 |---|---|
 | `PermissionRequest` | the session waits for you (`NeedsAttention`, with the tool name) |
 | `PostToolUse` | ends a wait for the same tool name |
-| `PreModelRequest` | ends the waits of that agent (the model got its tool results: approved or denied) |
+| `PreModelRequest` | ends the waits of that agent, and every wait with no agent id (the model got its tool results: approved or denied) |
 | `UserPromptSubmit`, `Stop`, `Interrupt` | end every wait |
-| `SessionStart`, `SessionEnd` | start and end; whether the session is listed is still decided from its files and process |
+| `SessionStart`, `SessionEnd` | start (ends any wait) and end; whether the session is listed is still decided from its files and process |
+
+Codex's `PermissionRequest` has no agent id, so c9watch cannot tell a
+subagent's wait from the main thread's. Until real captures show
+otherwise, any `PreModelRequest` ends such a wait: a denial inside a
+subagent sends no `PostToolUse`, and the wait must not stay. The cost: while
+one agent waits, another agent's model request can hide that wait early.
 
 Known limit: Codex has no event for "the user approved". After you approve a
 long command, the wait ends when the command first returns (its
@@ -186,15 +200,25 @@ client sees it like the desktop: `reportedSource` is classed `metadata` in
 
 ## Where it is stored
 
-One JSON file per session, `<source>.<session>.json`, in
+One JSON file per session, `<source>.<session in lower case>.<8 hex of a
+hash of the exact session id>.json` (two ids that differ only in case get
+two files, also on a file system that ignores case), in
 `com.minchenlee.c9watch/reports/` under the data folder (macOS:
 `~/Library/Application Support`, Linux: `$XDG_DATA_HOME` or
 `~/.local/share`). The folder is created 0700 and files 0600; links are
 refused; each write holds a file lock. A file holds the source, session id,
 state, the times it changed, the open waits (tool name, agent id, time) and,
 for another harness, the project path. Files untouched for 7 days are
-deleted at the next report. Delete the folder at any time to forget every
-report.
+deleted at the next report or read. A report dated more than 5 minutes
+after now (a clock that moved) is not used, and its file is deleted at the
+next read; one up to 5 minutes ahead counts as just now. Delete the folder
+at any time to forget every report.
+
+Limits: a state file is at most 16 KiB with at most 32 open waits. Each
+read scans the whole folder and uses at most 512 records: sessions with an
+open wait first, then the most recently reported. A hook payload is parsed
+up to 64 MiB (Codex `PostToolUse` carries the tool output); a larger one is
+read to the end, discarded and ignored.
 
 ## How reports combine with the files c9watch reads
 

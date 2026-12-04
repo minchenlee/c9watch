@@ -56,15 +56,15 @@ pub struct ReportArgs {
     pub dry_run: bool,
 
     /// Source name for a harness c9watch has no adapter for: 1-32 of a-z, 0-9, '-'
-    #[arg(long, required_unless_present_any = ["from", "install", "uninstall"])]
+    #[arg(long, required_unless_present_any = ["from", "install", "uninstall", "dry_run"])]
     pub source: Option<String>,
 
     /// Session id within the source: 1-128 of A-Z, a-z, 0-9, '_', '.', '-'
-    #[arg(long, required_unless_present_any = ["from", "install", "uninstall"])]
+    #[arg(long, required_unless_present_any = ["from", "install", "uninstall", "dry_run"])]
     pub session: Option<String>,
 
     /// The session's state now
-    #[arg(long, value_enum, required_unless_present_any = ["from", "install", "uninstall"])]
+    #[arg(long, value_enum, required_unless_present_any = ["from", "install", "uninstall", "dry_run"])]
     pub state: Option<StateArg>,
 
     /// With `--state waiting`: the tool that waits for approval (a name only)
@@ -74,6 +74,22 @@ pub struct ReportArgs {
     /// Absolute project path (default: the current directory)
     #[arg(long)]
     pub project: Option<String>,
+}
+
+/// What `view` and `activity` say for a reported session.
+pub(super) const NO_CONVERSATION: &str =
+    "a reported session has no conversation: c9watch keeps only its status";
+
+/// Whether `reference` names a reported session: its key
+/// (`reported:<source>/<session>`) or its id (`<source>/<session>`, which no
+/// adapter's id looks like).
+pub(super) fn is_reported_reference(reference: &str) -> bool {
+    if reference.starts_with("reported:") {
+        return true;
+    }
+    reference.split_once('/').is_some_and(|(source, session)| {
+        check_source(source).is_ok() && clean_id(session).as_deref() == Some(session)
+    })
 }
 
 pub(super) fn cmd_report(args: ReportArgs) -> Result<(), String> {

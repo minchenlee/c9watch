@@ -66,6 +66,11 @@ exit 0
    - **interrupt** (optional): interrupt a turn with Esc while it waits for
      approval.
    - **subagent** (optional): a prompt that spawns a subagent.
+   - **subagent-denied**: a prompt that makes a subagent run a command that
+     needs approval. Wait 10 s, then deny. c9watch assumes that the next
+     `PreModelRequest` (of any agent) ends that wait, because
+     `PermissionRequest` has no `agent_id`; note which events arrive after
+     the denial, and with which `agent_id`.
 4. Check by hand, and write down for the owner: does `PermissionRequest`
    fire for each prompt, including `apply_patch`? Is the hook's
    `session_id` the same id as in the rollout file name
@@ -107,6 +112,9 @@ name:
 - Keep `hook_event_name`, `session_id`, `conversation_id`, `turn_id`,
   `tool_name`, `tool_use_id`, `agent_id`, `agent_type`, `source`, `reason`,
   `status`, `permission_mode` as captured (ids are random, not personal).
+
+When you are done, delete `~/c9watch-hook-capture` (and remove the capture
+hooks): the raw files hold your prompts, commands and file contents.
 
 ## 5. Put them in the repository
 

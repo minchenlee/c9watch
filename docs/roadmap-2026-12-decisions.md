@@ -603,7 +603,10 @@ adapter) in the Monitor, like the CLI.
   would have been projected to null) and `reportedSource` classed
   `metadata` (a name the user's hook chose, like `pendingToolName`), so a
   client at the `public` ceiling sees the card without the source name
-  (badge `REPORTED`), and one at `metadata` or above sees it.
+  (badge `REPORTED`), and one at `metadata` or above sees it. Below
+  `metadata` the card's `id` and `sessionKey` are also replaced by an
+  opaque stable value (`reported-<16 hex of a hash>`, see the review round
+  below), since the id is `<source>/<session>`.
 - Tests: `gateway::redaction` ›
   `a_reported_card_keeps_its_provider_and_shows_its_source_from_metadata_up`
   (gui feature), `scripts/test-opencode-provider.mjs` (provider rules, capability
@@ -630,6 +633,74 @@ after its last report (was 6 h): `UNREGISTERED_TTL_MS`. The 24 h limit
 for reports on Codex/Cursor sessions and the 7-day file pruning stay.
 Tests use the constant, so they follow it; `docs/report.md` says 1 hour.
 
+### Review round, 2026-12-04
+
+An independent review of `63e42aa` found one High, two Medium and ten Low
+items. Each behaviour fix has a test that fails without it.
+
+- **H1** The macOS widget's `provider_label` had no arm for `Reported`, so
+  the macOS build would fail. It now answers `REPORTED`, the widget's title
+  falls back to the id `<source>/<session>` (as the app's card does), and
+  Swift `Theme.providerColor` gives `REPORTED` the secondary text colour.
+  No other `cfg`-gated match on the provider exists in the app crate or
+  the widget. The module is gated to macOS; here it was compiled and its 8
+  tests run on Linux by lifting that gate in a local, uncommitted copy of
+  `lib.rs` (`every_provider_has_the_badge_label` covers the new arm). The
+  Swift change is not compiled here.
+- **M1** Reading scans the whole folder, drops stale files, then keeps at
+  most 512 records: sessions with an open wait first, then the newest. The
+  write path prunes the whole folder too, and reads prune as well. Test:
+  `a_waiting_session_is_never_crowded_out_by_name_order`,
+  `stale_files_are_pruned_on_read_too`. Caps stated in `docs/report.md`.
+- **M2** Codex `PermissionRequest` carries no agent id. **Assumption, to
+  check against real captures:** any `PreModelRequest` ends every wait
+  without an agent id (a denial inside a subagent sends no `PostToolUse`,
+  so the wait would otherwise stay up to the TTL). A wait that does carry an
+  agent id ends only at that agent's model request. The capture guide has a
+  "subagent-denied" scenario for this.
+- **L1** `report --install codex` refuses when the running executable is
+  not named `c9watch` / `c9watch.exe` (it recognises its entries by name).
+- **L2** Installer: one backup `hooks.c9watch-backup.json` (the output says
+  it replaces an earlier one); the file keeps its permission bits; a file
+  with other hard links is refused; a number that would not be written back
+  exactly is refused; uninstall removes the file when install created it
+  and only `{}` is left (no c9watch backup next to it); a group with a
+  `matcher` is never treated as c9watch's; write errors name "the Codex
+  hooks file" / "the Codex hooks backup" instead of the usage snapshot.
+- **L3** Below the `metadata` ceiling a reported card's `id` / `sessionKey`
+  are opaque (`reported-<hash>` / `reported:reported-<hash>`), stable
+  across polls. Test:
+  `below_metadata_a_reported_card_has_an_opaque_stable_id`.
+- **L4** Not changed: a waiting reported session also disappears 1 hour
+  after its last report. Listed below for the owner.
+- **L5** A report dated up to 5 minutes ahead counts as age 0; one further
+  ahead is not used and its file is removed at the next read.
+- **L6** State file names are `<source>.<session lower case>.<8 hex of a
+  hash of the exact id>.json`, so ids that differ only in case never share
+  a file on a case-insensitive file system.
+- **L7** `SessionStart` clears open waits.
+- **L8** A payload past the 64 MiB limit is read to the end (the harness
+  never sees a broken pipe) and ignored.
+- **L9** Left as documented.
+- **L10** Comments in `report.rs` / `source.rs` say the app lists reported
+  sessions; `docs/cli.md` "Write path" names the Codex installer (explicit
+  command only) and "Prints nothing" is qualified; `view` / `activity` on a
+  reported key or id answer "a reported session has no conversation";
+  `report --dry-run` alone reaches its own error; the capture guide tells
+  the owner to delete `~/c9watch-hook-capture` afterwards.
+
+New CLI strings in this round, **awaiting the owner's approval**:
+- `a reported session has no conversation: c9watch keeps only its status`
+- `This executable is named '<name>', not c9watch, … Nothing written.`
+- `<file> has other hard links; c9watch leaves it untouched…`
+- `<file> has a number c9watch could not write back exactly (<number>)…`
+- `Written. The previous file is saved as <path> (replacing an earlier
+  c9watch backup, if any).`
+- `Removed the file: install had created it and nothing else is in it.`
+- error labels `the Codex hooks file`, `the Codex hooks backup` (in
+  `Cannot create <label>` and similar).
+- macOS widget badge `REPORTED`.
+
 ### Still unmet
 
 - Replays of **real** hook events: none exist; Codex captures from the
@@ -640,6 +711,10 @@ Tests use the constant, so they follow it; `docs/report.md` says 1 hour.
 
 ### Open for the owner
 
-- Approval of the new on-screen strings above.
+- Approval of the new on-screen strings above (both lists).
+- A waiting reported session disappears 1 hour after its last report, like
+  any other reported session (review L4). Keep, or keep waiting sessions
+  longer?
+- Whether the M2 assumption holds, once captures exist.
 - Optional: an app button for the Codex installer (needs new on-screen
   strings).

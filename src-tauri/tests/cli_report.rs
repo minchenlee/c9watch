@@ -63,6 +63,20 @@ impl Env {
         data.join("com.minchenlee.c9watch/reports")
     }
 
+    /// The one state file whose name starts with `prefix`.
+    fn state_file(&self, prefix: &str) -> PathBuf {
+        let found: Vec<PathBuf> = std::fs::read_dir(self.reports_dir())
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| {
+                let name = p.file_name().unwrap().to_string_lossy().into_owned();
+                name.starts_with(prefix) && name.ends_with(".json")
+            })
+            .collect();
+        assert_eq!(found.len(), 1, "{found:?}");
+        found.into_iter().next().unwrap()
+    }
+
     fn reported_rows(&self) -> Vec<Value> {
         let out = self.run(&["list", "--compact"]);
         assert_eq!(out.status.code(), Some(0), "{out:?}");
@@ -137,10 +151,7 @@ fn a_reported_source_is_listed_updated_and_removed() {
     use std::os::unix::fs::PermissionsExt;
     let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(&env.reports_dir()) & 0o077, 0);
-    assert_eq!(
-        mode(&env.reports_dir().join("my-agent.run-1.json")) & 0o077,
-        0
-    );
+    assert_eq!(mode(&env.state_file("my-agent.run-1.")) & 0o077, 0);
 }
 
 #[test]
@@ -178,12 +189,40 @@ fn a_harness_payload_is_folded_silently_and_never_answers() {
     assert!(out_is_empty_stderr(
         &env.run_stdin(&["report", "--from", "codex"], b"garbage")
     ));
-    let state =
-        std::fs::read_to_string(env.reports_dir().join(format!("codex.{id}.json"))).unwrap();
+    let state = std::fs::read_to_string(env.state_file(&format!("codex.{id}."))).unwrap();
     assert!(state.contains("\"toolName\":\"Bash\""), "{state}");
     assert!(!state.contains("secret-command"), "{state}");
     // A Codex report is not a row of its own: the Codex adapter owns it.
     assert!(env.reported_rows().is_empty());
+}
+
+#[test]
+fn view_and_activity_say_a_reported_session_has_no_conversation() {
+    let env = Env::new();
+    silent_success(&env.run(&[
+        "report",
+        "--source",
+        "my-agent",
+        "--session",
+        "run-1",
+        "--state",
+        "idle",
+    ]));
+    for command in ["view", "activity"] {
+        for reference in ["reported:my-agent/run-1", "my-agent/run-1"] {
+            let out = env.run(&[command, reference]);
+            assert_eq!(out.status.code(), Some(1), "{command} {reference}");
+            let err: Value = serde_json::from_slice(&out.stderr).unwrap();
+            assert_eq!(
+                err["error"],
+                "a reported session has no conversation: c9watch keeps only its status"
+            );
+        }
+    }
+    let out = env.run(&["report", "--dry-run"]);
+    assert_eq!(out.status.code(), Some(1));
+    let err: Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(err["error"], "--dry-run goes with --install or --uninstall");
 }
 
 fn out_is_empty_stderr(out: &Output) -> bool {
