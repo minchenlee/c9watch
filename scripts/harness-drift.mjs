@@ -26,18 +26,19 @@ import { appendFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const PROVIDERS = ['claude-code', 'codex', 'cursor', 'pi', 'opencode'];
-
-const LABELS = {
-  'claude-code': 'Claude Code',
-  codex: 'Codex',
-  cursor: 'Cursor',
-  pi: 'Pi',
-  opencode: 'OpenCode'
-};
-
 const root = fileURLToPath(new URL('..', import.meta.url));
 export const CORPUS_DIR = join(root, 'src-tauri/core/tests/corpus');
+
+// The providers and their names come from the harness registry (roadmap
+// M7), in its order: a provider added there is checked here too.
+const HARNESS_REGISTRY = JSON.parse(
+  readFileSync(join(root, 'src-tauri/core/src/harness/registry.json'), 'utf8')
+);
+export const PROVIDERS = HARNESS_REGISTRY.providers.map((entry) => entry.corpusDir);
+
+const LABELS = Object.fromEntries(
+  HARNESS_REGISTRY.providers.map((entry) => [entry.corpusDir, entry.label])
+);
 
 /** A version string this script will compare and print. */
 const VERSION = /^\d[0-9A-Za-z.+-]*$/;

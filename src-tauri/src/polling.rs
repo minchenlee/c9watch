@@ -74,6 +74,13 @@ fn stale_diagnostics(
     }
 }
 
+/// The provider whose detection is the poll's backend (Claude Code, the
+/// adapter with the `primary` capability): its cards are kept while only
+/// it fails, and it is the one marked stale.
+fn primary_provider() -> SessionProvider {
+    crate::session::adapters::registry().primary().provider()
+}
+
 /// Keeps the last good Claude Code sessions for polls where Claude detection
 /// fails but another provider answers. Without it those polls return only
 /// the other providers' sessions, and every Claude card disappears.
@@ -111,15 +118,19 @@ impl ClaudeRetention {
                 if unreadable {
                     crate::session::enrichment::mark_uncertain(
                         &mut s,
-                        "Claude Code could not be read for several polls".to_string(),
+                        format!(
+                            "{} could not be read for several polls",
+                            primary_provider().label()
+                        ),
                     );
                 }
                 s
             }));
         } else {
+            let primary = primary_provider();
             self.last = sessions
                 .iter()
-                .filter(|s| s.provider == SessionProvider::ClaudeCode)
+                .filter(|s| s.provider == primary)
                 .cloned()
                 .collect();
         }
@@ -206,9 +217,7 @@ pub fn start_polling(
                     Err(poisoned) => poisoned.into_inner(),
                 };
                 let result = state.detect();
-                let claude_failed = state
-                    .failed_providers()
-                    .contains(&SessionProvider::ClaudeCode);
+                let claude_failed = state.failed_providers().contains(&primary_provider());
                 (result, claude_failed)
             };
             let (detect_result, claude_failed) = detect_result;
@@ -225,7 +234,7 @@ pub fn start_polling(
                     // them stale. The mark clears when Claude answers.
                     let retained = claude_retention.apply(&mut sessions, claude_failed);
                     if retained.stale {
-                        diagnostics.stale_providers = vec![SessionProvider::ClaudeCode];
+                        diagnostics.stale_providers = vec![primary_provider()];
                     }
                     // A good poll clears the stale mark: `diagnostics` comes
                     // from detection with `sessions_stale` false, so it
@@ -388,9 +397,10 @@ fn evaluate_alerts(
     let latest_costs = costs.and_then(|c| c.latest());
     let fresh: Vec<Session>;
     let evaluated = if claude_failed && rules.any() {
+        let primary = primary_provider();
         fresh = sessions
             .iter()
-            .filter(|s| s.provider != SessionProvider::ClaudeCode)
+            .filter(|s| s.provider != primary)
             .cloned()
             .collect();
         &fresh[..]
@@ -491,7 +501,6 @@ fn web_notification(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::session::SessionSource;
 
     /// The web notification is the pre-move JSON, built from the same
     /// `notification_text` the engine's `notification.*` data uses.
@@ -641,18 +650,30 @@ mod tests {
         sessions.iter().map(|s| s.session_key.as_str()).collect()
     }
 
+    /// A card of the primary provider (Claude Code), whose cards are kept.
+    fn kept(id: &str) -> Session {
+        with_provider(id, primary_provider())
+    }
+
+    /// A card of the first other provider (Codex), which still answers.
+    fn other(id: &str) -> Session {
+        let other = crate::session::adapters::registry()
+            .adapters()
+            .find(|a| !a.capabilities().primary)
+            .expect("a provider that is not primary")
+            .provider();
+        with_provider(id, other)
+    }
+
     #[test]
     fn claude_cards_stay_while_only_claude_detection_fails() {
         let mut keep = ClaudeRetention::default();
-        let mut good = vec![
-            with_provider("a", SessionProvider::ClaudeCode),
-            with_provider("b", SessionProvider::Codex),
-        ];
+        let mut good = vec![kept("a"), other("b")];
         assert!(!keep.apply(&mut good, false).stale);
 
         // Claude fails; Codex still answers. The Claude card stays.
         for poll in 1..=STALE_AFTER_FAILED_POLLS {
-            let mut partial = vec![with_provider("b", SessionProvider::Codex)];
+            let mut partial = vec![other("b")];
             let stale = keep.apply(&mut partial, true).stale;
             assert_eq!(keys(&partial), ["codex:b", "claudeCode:a"], "poll {poll}");
             assert_eq!(stale, poll == STALE_AFTER_FAILED_POLLS, "poll {poll}");
@@ -667,7 +688,7 @@ mod tests {
         }
 
         // Claude answers again: its fresh list replaces the kept one.
-        let mut back = vec![with_provider("c", SessionProvider::ClaudeCode)];
+        let mut back = vec![kept("c")];
         assert!(!keep.apply(&mut back, false).stale, "the mark clears");
         assert_eq!(keys(&back), ["claudeCode:c"]);
         let mut partial = vec![];
@@ -678,7 +699,7 @@ mod tests {
     #[test]
     fn kept_claude_cards_never_show_live_and_are_always_emitted() {
         let mut keep = ClaudeRetention::default();
-        let mut good = vec![with_provider("a", SessionProvider::ClaudeCode)];
+        let mut good = vec![kept("a")];
         good[0].source_health = Some(crate::session::source::SourceHealth::Fresh);
         let first = keep.apply(&mut good, false);
         assert!(!first.kept_cards);
@@ -687,7 +708,7 @@ mod tests {
             Some(crate::session::source::SourceHealth::Fresh)
         );
 
-        let mut partial = vec![with_provider("b", SessionProvider::Codex)];
+        let mut partial = vec![other("b")];
         let retained = keep.apply(&mut partial, true);
         assert!(retained.kept_cards, "emit even if the payload is unchanged");
         assert_eq!(
@@ -697,19 +718,19 @@ mod tests {
         );
 
         let mut nothing_kept = ClaudeRetention::default();
-        let mut partial = vec![with_provider("b", SessionProvider::Codex)];
+        let mut partial = vec![other("b")];
         assert!(!nothing_kept.apply(&mut partial, true).kept_cards);
     }
 
     #[test]
     fn polls_that_returned_nothing_count_toward_the_claude_mark() {
         let mut keep = ClaudeRetention::default();
-        let mut good = vec![with_provider("a", SessionProvider::ClaudeCode)];
+        let mut good = vec![kept("a")];
         keep.apply(&mut good, false);
         for _ in 1..STALE_AFTER_FAILED_POLLS {
             keep.record_failed_poll();
         }
-        let mut partial = vec![with_provider("b", SessionProvider::Codex)];
+        let mut partial = vec![other("b")];
         assert!(
             keep.apply(&mut partial, true).stale,
             "third failure in a row"
@@ -722,7 +743,7 @@ mod tests {
         let fresh = serde_json::to_value(crate::session::DetectionDiagnostics::default()).unwrap();
         assert!(fresh.get("staleProviders").is_none());
         let marked = crate::session::DetectionDiagnostics {
-            stale_providers: vec![SessionProvider::ClaudeCode],
+            stale_providers: vec![primary_provider()],
             ..Default::default()
         };
         let json = serde_json::to_value(&marked).unwrap();
@@ -787,38 +808,6 @@ mod tests {
             Some(empty.as_str())
         ));
         assert_eq!(empty, "[]");
-    }
-
-    #[test]
-    fn synthetic_cursor_detection_and_enrichment_uses_fixture_cursor_root() {
-        const SESSION_ID: &str = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
-        let tmp = tempfile::tempdir().unwrap();
-        let transcript_dir = tmp
-            .path()
-            .join("projects")
-            .join("demo-project")
-            .join("agent-transcripts")
-            .join(SESSION_ID);
-        std::fs::create_dir_all(&transcript_dir).unwrap();
-        std::fs::write(
-            transcript_dir.join(format!("{SESSION_ID}.jsonl")),
-            r#"{"role":"user","message":{"content":[{"type":"text","text":"<user_query>synthetic Cursor fixture</user_query>"}]}}
-"#,
-        )
-        .unwrap();
-
-        let mut source =
-            crate::session::cursor::CursorSessionSource::at_root(tmp.path().join("projects"));
-        let (detected, diagnostics) = source.detect().unwrap();
-        let (sessions, _) = enrich_detected_sessions(detected, diagnostics).unwrap();
-
-        assert_eq!(sessions.len(), 1);
-        assert_eq!(sessions[0].id, SESSION_ID);
-        assert_eq!(
-            sessions[0].provider,
-            crate::session::SessionProvider::Cursor
-        );
-        assert_eq!(sessions[0].first_prompt, "synthetic Cursor fixture");
     }
 
     #[test]

@@ -105,12 +105,12 @@
 //! totals are cumulative per file; they are turned into differences per
 //! file, as `codex_archive` does.
 
-use super::activity::{
+use crate::session::activity::{
     primary_model, ActivityCost, ActivityStatus, CommandRecord, FileOp, RawActivity, RawEvent,
     RawKind,
 };
-use super::codex_archive::CodexTokenUsage;
-use super::source::{SessionIdentity, SessionProvider};
+use crate::session::codex_archive::CodexTokenUsage;
+use crate::session::source::{SessionIdentity, SessionProvider};
 use serde_json::Value;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
@@ -127,7 +127,7 @@ const CHILD_HEADER_MAX_BYTES: u64 = 1024 * 1024;
 /// files under `home/.codex/sessions`.
 pub(crate) fn extract(home: &Path, session_id: &str) -> Result<RawActivity, String> {
     extract_under(
-        &super::codex_archive::default_sessions_root(home),
+        &crate::session::codex_archive::default_sessions_root(home),
         session_id,
     )
 }
@@ -139,7 +139,7 @@ pub(crate) fn extract_under(sessions_root: &Path, thread_id: &str) -> Result<Raw
         return Err(not_found());
     }
     // One walk of the tree: names and metadata only, nothing is written.
-    let mut all = super::codex::collect_rollout_paths(sessions_root);
+    let mut all = crate::session::codex::collect_rollout_paths(sessions_root);
     all.sort();
     // Thread ids are UUIDs; `codex::thread_id_from_rollout_filename` gives
     // them in lower case, whatever the case of the file name.
@@ -181,11 +181,11 @@ pub(crate) fn extract_under(sessions_root: &Path, thread_id: &str) -> Result<Raw
 /// Ids are in lower case, and `prefix` matches in any case, as
 /// [`extract_under`] matches the file names.
 pub(crate) fn thread_ids_under(home: &Path, prefix: &str) -> Vec<String> {
-    let root = super::codex_archive::default_sessions_root(home);
+    let root = crate::session::codex_archive::default_sessions_root(home);
     let prefix = prefix.to_ascii_lowercase();
-    let mut ids: Vec<String> = super::codex::collect_rollout_paths(&root)
+    let mut ids: Vec<String> = crate::session::codex::collect_rollout_paths(&root)
         .iter()
-        .filter_map(|path| super::codex::thread_id_from_rollout_filename(path))
+        .filter_map(|path| crate::session::codex::thread_id_from_rollout_filename(path))
         .filter(|id| id.starts_with(&prefix))
         .collect();
     ids.sort();
@@ -237,7 +237,7 @@ impl Usage {
         let mut usd = Some(0.0);
         for (model, usage) in &self.per_model {
             total.add_assign(*usage);
-            let price = super::cost::estimate_codex_cost(
+            let price = crate::session::cost::estimate_codex_cost(
                 model,
                 usage.input_tokens,
                 usage.cached_input_tokens,
@@ -318,7 +318,7 @@ struct Extractor {
 
 impl Extractor {
     fn read_rollout(&mut self, path: &Path) -> io::Result<()> {
-        let mut reader = BufReader::new(super::cache::open_regular(path)?);
+        let mut reader = BufReader::new(crate::session::cache::open_regular(path)?);
         self.stream_total = CodexTokenUsage::default();
         self.file_script_commands.clear();
         self.file_has_executions = false;
@@ -435,13 +435,12 @@ impl Extractor {
             },
             Some("response_item") => match payload_type {
                 Some("message") => {
-                    let is_prompt = super::codex::response_item_message_text(payload).is_some_and(
-                        |(role, text, title_candidate)| {
+                    let is_prompt = crate::session::codex::response_item_message_text(payload)
+                        .is_some_and(|(role, text, title_candidate)| {
                             role == "user"
                                 && title_candidate
                                 && !crate::session::parser::is_system_content(&text)
-                        },
-                    );
+                        });
                     if is_prompt {
                         self.turn.fallback_prompts.push(timestamp.to_string());
                     }
@@ -1696,7 +1695,7 @@ fn child_thread_events(
 /// says that `parent_id` spawned it.
 fn child_header(path: &Path, parent_id: &str) -> Option<(String, String, Option<String>)> {
     let mut line = Vec::new();
-    BufReader::new(super::cache::open_regular(path).ok()?)
+    BufReader::new(crate::session::cache::open_regular(path).ok()?)
         .take(CHILD_HEADER_MAX_BYTES)
         .read_until(b'\n', &mut line)
         .ok()?;

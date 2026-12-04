@@ -75,16 +75,32 @@ impl AlertRule {
     /// Whether c9watch has the data this rule needs for `provider`. A rule
     /// never fires for a provider it does not support (see the table in
     /// `docs/alerts.md`).
+    /// The provider's adapter declares it (M7).
     pub fn supports(self, provider: SessionProvider) -> bool {
-        use SessionProvider::*;
+        self.supports_in(crate::session::adapters::registry(), provider)
+    }
+
+    /// [`AlertRule::supports`] for the providers of `registry`: a provider
+    /// it does not have supports no rule.
+    pub fn supports_in(
+        self,
+        registry: &crate::session::adapters::Registry,
+        provider: SessionProvider,
+    ) -> bool {
+        let Some(adapter) = registry.find(provider) else {
+            return false;
+        };
+        let caps = adapter.capabilities();
         match self {
-            // OpenCode is a preview read over HTTP; what its time field
-            // means has not been checked against the records.
-            Self::Stalled | Self::Waiting => !matches!(provider, Opencode),
+            // A session's time is its last record's (not OpenCode's: a
+            // preview read over HTTP, whose time field has not been
+            // checked against the records).
+            Self::Stalled | Self::Waiting => caps.record_times,
             // `cost` reads the same records as the Cost tab.
-            Self::Cost => matches!(provider, ClaudeCode | Codex | Pi),
-            // Only these two write an error marker that c9watch reads.
-            Self::Error => matches!(provider, ClaudeCode | Pi),
+            Self::Cost => caps.cost,
+            // The provider writes an error marker that c9watch reads
+            // (Claude Code and Pi).
+            Self::Error => caps.error_marker,
         }
     }
 }

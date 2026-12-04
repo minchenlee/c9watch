@@ -289,20 +289,23 @@ pub fn build_tree(sessions: &[TreeSession], subagents: &SubagentsByParent) -> Ve
                     .collect()
             })
             .unwrap_or_default();
-        if sessions[i].provider == SessionProvider::ClaudeCode {
-            if let Some(list) = subagents.get(&key) {
-                // `<parent key>#<tool use id>`: a label, not parsed back
-                // (`#` may also be in the id). It could only equal a session
-                // key if a session id held `#`; no id in the corpus of any
-                // provider does (Claude Code and Codex write UUIDs).
-                kids.extend(list.iter().enumerate().map(|(j, sa)| TreeNode {
-                    key: format!("{key}#{}", sa.id),
-                    item: NodeItem::Subagent(i, j),
-                    link: Some((Relation::Subagent, Via::ParentTranscript)),
-                    missing_parent: None,
-                    children: Vec::new(),
-                }));
-            }
+        // Subagent calls hang only under a provider that has them (Claude
+        // Code's Agent calls), whatever `subagents` holds.
+        let calls = crate::session::adapters::registry()
+            .find(sessions[i].provider)
+            .is_some_and(|a| a.capabilities().subagent_calls);
+        if let Some(list) = subagents.get(&key).filter(|_| calls) {
+            // `<parent key>#<tool use id>`: a label, not parsed back
+            // (`#` may also be in the id). It could only equal a session
+            // key if a session id held `#`; no id in the corpus of any
+            // provider does (Claude Code and Codex write UUIDs).
+            kids.extend(list.iter().enumerate().map(|(j, sa)| TreeNode {
+                key: format!("{key}#{}", sa.id),
+                item: NodeItem::Subagent(i, j),
+                link: Some((Relation::Subagent, Via::ParentTranscript)),
+                missing_parent: None,
+                children: Vec::new(),
+            }));
         }
         let node = TreeNode {
             key,

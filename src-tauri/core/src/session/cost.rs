@@ -502,7 +502,7 @@ fn scan_file(path: &std::path::Path) -> Vec<SessionCostRecord> {
     records
 }
 
-fn codex_cost_records(home_dir: &std::path::Path) -> Vec<SessionCostRecord> {
+pub(crate) fn codex_cost_records(home_dir: &std::path::Path) -> Vec<SessionCostRecord> {
     super::codex_archive::load_default_listing(home_dir)
         .into_iter()
         .filter(|snapshot| !snapshot.is_internal())
@@ -592,6 +592,29 @@ pub fn get_cost_data_in(
 /// Codex. Updates the Claude Code cache at `cache_path` as
 /// [`get_cost_data_in`] does.
 pub fn session_records_in(
+    home_dir: &std::path::Path,
+    cache_path: &std::path::Path,
+) -> Result<Vec<SessionCostRecord>, String> {
+    session_records_with(super::adapters::registry(), home_dir, cache_path)
+}
+
+/// [`session_records_in`] from the providers of `registry` with the `cost`
+/// capability, in display order. A provider's error is the whole call's.
+pub(crate) fn session_records_with(
+    registry: &super::adapters::Registry,
+    home_dir: &std::path::Path,
+    cache_path: &std::path::Path,
+) -> Result<Vec<SessionCostRecord>, String> {
+    let mut sessions = Vec::new();
+    for adapter in registry.adapters().filter(|a| a.capabilities().cost) {
+        sessions.extend(adapter.cost_records(home_dir, cache_path)?);
+    }
+    Ok(sessions)
+}
+
+/// Claude Code's cost records: every transcript under `~/.claude/projects/`,
+/// through the cache at `cache_path`, which is updated.
+pub(crate) fn claude_cost_records(
     home_dir: &std::path::Path,
     cache_path: &std::path::Path,
 ) -> Result<Vec<SessionCostRecord>, String> {
@@ -725,10 +748,7 @@ pub fn session_records_in(
         }
     }
 
-    let mut sessions = cache.sessions;
-    sessions.extend(codex_cost_records(home_dir));
-    sessions.extend(crate::session::pi::pi_cost_records(home_dir));
-    Ok(sessions)
+    Ok(cache.sessions)
 }
 
 /// Temp files of [`replace_file`] older than this are left from a crash and

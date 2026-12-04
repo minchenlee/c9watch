@@ -376,7 +376,11 @@ impl IndexedActivity {
             if old {
                 cost.remove("model");
             }
-            if old && provider == SessionProvider::ClaudeCode {
+            if old
+                && crate::session::adapters::registry()
+                    .find(provider)
+                    .is_some_and(|a| a.old_stored_cost_lacks_cache_writes())
+            {
                 cost.insert(
                     "cacheWriteTokensUnknown".to_string(),
                     serde_json::Value::Bool(true),

@@ -49,6 +49,12 @@ pub enum SessionProvider {
     Cursor,
     Pi,
     Opencode,
+    /// A provider c9watch does not ship, for the tests of the adapter
+    /// contract only (`session/adapters/fake_provider_tests.rs`). Not in
+    /// [`SessionProvider::ALL`], the live registries or any build but the
+    /// tests'.
+    #[cfg(test)]
+    Fake,
 }
 
 impl SessionProvider {
@@ -69,13 +75,22 @@ impl SessionProvider {
             Self::Cursor => "cursor",
             Self::Pi => "pi",
             Self::Opencode => "opencode",
+            #[cfg(test)]
+            Self::Fake => "fake",
         }
     }
+
+    /// The test-only providers [`SessionProvider::from_key`] also knows.
+    #[cfg(test)]
+    const TEST_ONLY: [SessionProvider; 1] = [Self::Fake];
+    #[cfg(not(test))]
+    const TEST_ONLY: [SessionProvider; 0] = [];
 
     /// Inverse of [`SessionProvider::as_key`]. Unknown keys return `None`.
     pub(crate) fn from_key(key: &str) -> Option<Self> {
         Self::ALL
             .into_iter()
+            .chain(Self::TEST_ONLY)
             .find(|provider| provider.as_key() == key)
     }
 
@@ -87,6 +102,8 @@ impl SessionProvider {
             Self::Cursor => "Cursor",
             Self::Pi => "Pi",
             Self::Opencode => "OpenCode",
+            #[cfg(test)]
+            Self::Fake => "Fake",
         }
     }
 
@@ -333,6 +350,12 @@ pub struct DetectedSession {
     pub pi_summary: Option<PiTranscriptSummary>,
     #[serde(skip)]
     pub opencode_summary: Option<super::opencode::OpenCodeSummary>,
+    /// What the provider's detection keeps for its own adapter's card, of
+    /// a type only that adapter knows (`ProviderPayload::get`). A new
+    /// provider puts its detection summary here instead of adding a
+    /// `<provider>_summary` field. Never in the JSON.
+    #[serde(skip)]
+    pub payload: Option<ProviderPayload>,
     /// Start time (seconds since the epoch) of `pid` when it was detected.
     /// Stop re-reads it before signalling, so a pid the OS has since handed
     /// to another process is never killed. `None` when the backend has no
@@ -351,6 +374,29 @@ pub struct DetectedSession {
 
 fn default_true() -> bool {
     true
+}
+
+/// A provider's own detection data on a [`DetectedSession`], opaque to the
+/// rest of the code. The adapter that put it there reads it back with
+/// [`ProviderPayload::get`], naming its own type.
+#[derive(Clone)]
+pub struct ProviderPayload(std::sync::Arc<dyn std::any::Any + Send + Sync>);
+
+impl ProviderPayload {
+    pub fn new<T: std::any::Any + Send + Sync>(value: T) -> Self {
+        Self(std::sync::Arc::new(value))
+    }
+
+    /// The payload as a `T`, if it is one.
+    pub fn get<T: std::any::Any>(&self) -> Option<&T> {
+        self.0.downcast_ref::<T>()
+    }
+}
+
+impl std::fmt::Debug for ProviderPayload {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ProviderPayload(..)")
+    }
 }
 
 impl DetectedSession {
@@ -400,6 +446,7 @@ impl DetectedSession {
             cursor_summary: None,
             pi_summary: None,
             opencode_summary: None,
+            payload: None,
             process_start_secs: None,
             teammate: None,
             transcript_file: None,
@@ -523,6 +570,7 @@ mod tests {
 
     /// `ALL` is written by hand. serde's derived error lists every variant
     /// in declaration order, so a variant missing from `ALL` fails here.
+    /// The test-only variant (`Fake`) comes last and is not in `ALL`.
     #[test]
     fn provider_all_lists_every_serde_variant() {
         let err = serde_json::from_str::<SessionProvider>("\"__not_a_provider__\"")
@@ -530,6 +578,7 @@ mod tests {
             .to_string();
         let expected = SessionProvider::ALL
             .iter()
+            .chain(&SessionProvider::TEST_ONLY)
             .map(|p| format!("`{}`", p.as_key()))
             .collect::<Vec<_>>()
             .join(", ");
@@ -686,6 +735,7 @@ mod tests {
         );
         assert!(d.codex_summary.is_none() && d.cursor_summary.is_none());
         assert!(d.pi_summary.is_none() && d.opencode_summary.is_none());
+        assert!(d.payload.is_none());
         assert_eq!(d.process_start_secs, None);
     }
 

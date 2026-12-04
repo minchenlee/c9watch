@@ -34,7 +34,7 @@
       },
       "activity": {
         "basis": "Counted from the record with jq, not taken from the output of the activity extractor.",
-        "replayTest": "session::claude_activity::tests::corpus_record_gives_the_expected_timeline",
+        "replayTest": "session::adapters::claude_code::activity::tests::corpus_record_gives_the_expected_timeline",
         "startedAt": "2026-01-01T00:00:00.000Z",
         "endedAt": "2026-01-01T00:07:34.782Z",
         "prompts": 1,

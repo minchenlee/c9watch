@@ -149,24 +149,39 @@ pub fn get_history_with_index(
 
 /// `get_history` for the user home `home_dir`.
 pub fn get_history_in(home_dir: &Path) -> Result<Vec<HistoryEntry>, String> {
+    get_history_with(super::adapters::registry(), home_dir)
+}
+
+/// [`get_history_in`] from the providers of `registry` with the `history`
+/// capability, in display order, newest first. A provider's error is the
+/// whole call's.
+pub(crate) fn get_history_with(
+    registry: &super::adapters::Registry,
+    home_dir: &Path,
+) -> Result<Vec<HistoryEntry>, String> {
+    let mut entries = Vec::new();
+    for adapter in registry.adapters().filter(|a| a.capabilities().history) {
+        entries.extend(adapter.history(home_dir)?);
+    }
+    entries.sort_by(|left, right| right.timestamp.cmp(&left.timestamp));
+    Ok(entries)
+}
+
+/// Claude Code's History: `~/.claude/history.jsonl`, rows whose transcript
+/// exists, with their native titles.
+pub(crate) fn claude_history_entries(home_dir: &Path) -> Result<Vec<HistoryEntry>, String> {
     let path = home_dir.join(".claude").join("history.jsonl");
     let projects_dir = home_dir.join(".claude").join("projects");
-    let mut entries = if path.exists() {
+    Ok(if path.exists() {
         let content = std::fs::read_to_string(&path)
             .map_err(|e| format!("Failed to read history.jsonl: {e}"))?;
         filter_and_enrich(parse_history_jsonl(&content), &projects_dir, true)
     } else {
         Vec::new()
-    };
-
-    entries.extend(codex_history_entries(home_dir));
-    entries.extend(crate::session::cursor::cursor_history_entries(home_dir));
-    entries.extend(crate::session::pi::pi_history_entries(home_dir));
-    entries.sort_by(|left, right| right.timestamp.cmp(&left.timestamp));
-    Ok(entries)
+    })
 }
 
-fn codex_history_entries(home_dir: &std::path::Path) -> Vec<HistoryEntry> {
+pub(crate) fn codex_history_entries(home_dir: &std::path::Path) -> Vec<HistoryEntry> {
     super::codex_archive::load_default_listing(home_dir)
         .into_iter()
         .filter(|snapshot| !snapshot.is_internal())
@@ -218,7 +233,8 @@ pub(crate) fn filter_and_enrich(
                 return None;
             }
             if enrich_titles {
-                let titles = super::enrichment::get_cached_native_titles(&session_file);
+                let titles =
+                    super::adapters::claude_code::enrich::get_cached_native_titles(&session_file);
                 if titles.custom.is_some() {
                     entry.custom_title = titles.custom;
                 }
@@ -276,7 +292,7 @@ fn codex_snapshot_metadata(
 /// Returns true if `haystack` contains `needle` according to the given mode flags.
 /// - `case_sensitive = false`: both sides are lowercased (haystack is assumed pre-lowered when passed in).
 /// - `whole_word = true`: the match must be flanked by non-alphanumeric chars (or the string ends).
-fn phrase_match(haystack: &str, needle: &str, whole_word: bool) -> bool {
+pub(crate) fn phrase_match(haystack: &str, needle: &str, whole_word: bool) -> bool {
     if needle.is_empty() {
         return false;
     }
@@ -308,7 +324,7 @@ fn phrase_match(haystack: &str, needle: &str, whole_word: bool) -> bool {
 /// `query_norm` is the case-normalised query (lowercased if case-insensitive, original if
 /// case-sensitive). `text_norm` is the matching-form of `text`.
 /// Returns at most 200 characters with the match roughly in the middle.
-fn extract_snippet(text: &str, text_norm: &str, query_norm: &str) -> String {
+pub(crate) fn extract_snippet(text: &str, text_norm: &str, query_norm: &str) -> String {
     if query_norm.is_empty() {
         return text.chars().take(200).collect();
     }
@@ -407,8 +423,34 @@ pub fn deep_search_under(
     case_sensitive: bool,
     whole_word: bool,
 ) -> Result<Vec<DeepSearchHit>, String> {
-    let projects_dir = home_dir.join(".claude").join("projects");
+    deep_search_with(
+        super::adapters::registry(),
+        home_dir,
+        query,
+        case_sensitive,
+        whole_word,
+    )
+}
 
+/// One deep search, as each provider's adapter receives it.
+pub struct SearchQuery<'a> {
+    /// The query as typed.
+    pub raw: &'a str,
+    /// The query to match: lowercased unless `case_sensitive`. Not empty.
+    pub norm: &'a str,
+    pub case_sensitive: bool,
+    pub whole_word: bool,
+}
+
+/// [`deep_search_under`] over the providers of `registry` with the
+/// `history` capability, sorted by provider key, then session id.
+pub(crate) fn deep_search_with(
+    registry: &super::adapters::Registry,
+    home_dir: &Path,
+    query: &str,
+    case_sensitive: bool,
+    whole_word: bool,
+) -> Result<Vec<DeepSearchHit>, String> {
     let query_norm = if case_sensitive {
         query.to_string()
     } else {
@@ -417,6 +459,34 @@ pub fn deep_search_under(
     if query_norm.is_empty() {
         return Ok(vec![]);
     }
+    let search = SearchQuery {
+        raw: query,
+        norm: &query_norm,
+        case_sensitive,
+        whole_word,
+    };
+    let mut result = Vec::new();
+    for adapter in registry.adapters().filter(|a| a.capabilities().history) {
+        result.extend(adapter.search(home_dir, &search)?);
+    }
+    result.sort_by(|left, right| {
+        left.provider
+            .cmp(&right.provider)
+            .then_with(|| left.session_id.cmp(&right.session_id))
+    });
+
+    Ok(result)
+}
+
+/// Claude Code's deep search: every transcript under `~/.claude/projects/`,
+/// user and assistant text only, read on threads.
+pub(crate) fn claude_deep_search(
+    home_dir: &Path,
+    search: &SearchQuery<'_>,
+) -> Result<Vec<DeepSearchHit>, String> {
+    let projects_dir = home_dir.join(".claude").join("projects");
+    let (case_sensitive, whole_word) = (search.case_sensitive, search.whole_word);
+    let query_norm = search.norm.to_string();
 
     // Collect all candidate JSONL file paths
     let mut candidates: Vec<(String, std::path::PathBuf)> = Vec::new();
@@ -499,11 +569,22 @@ pub fn deep_search_under(
         let _ = handle.join();
     }
 
-    let mut result = Arc::try_unwrap(matched)
+    let result = Arc::try_unwrap(matched)
         .map_err(|_| "Arc unwrap failed")?
         .into_inner()
         .map_err(|e| format!("Mutex poisoned: {e}"))?;
+    Ok(result)
+}
 
+/// Codex's deep search: the rollouts of the archive listing (internal
+/// threads excluded), on up to four threads.
+pub(crate) fn codex_deep_search(
+    home_dir: &Path,
+    search: &SearchQuery<'_>,
+) -> Result<Vec<DeepSearchHit>, String> {
+    use std::sync::{Arc, Mutex};
+    let (case_sensitive, whole_word) = (search.case_sensitive, search.whole_word);
+    let query_norm = Arc::new(search.norm.to_string());
     let codex_snapshots: Vec<_> = super::codex_archive::load_default_snapshots(home_dir)
         .into_iter()
         .filter(|snapshot| !snapshot.is_internal())
@@ -555,32 +636,10 @@ pub fn deep_search_under(
     for handle in handles {
         let _ = handle.join();
     }
-    result.extend(
-        Arc::try_unwrap(codex_matched)
-            .map_err(|_| "Codex search Arc unwrap failed")?
-            .into_inner()
-            .map_err(|error| format!("Codex search mutex poisoned: {error}"))?,
-    );
-    result.extend(crate::session::cursor::search_cursor_transcripts(
-        home_dir,
-        query_norm.as_str(),
-        case_sensitive,
-        whole_word,
-        phrase_match,
-        extract_snippet,
-    ));
-    result.extend(crate::session::pi::pi_deep_search(
-        home_dir,
-        query,
-        case_sensitive,
-        whole_word,
-    ));
-    result.sort_by(|left, right| {
-        left.provider
-            .cmp(&right.provider)
-            .then_with(|| left.session_id.cmp(&right.session_id))
-    });
-
+    let result = Arc::try_unwrap(codex_matched)
+        .map_err(|_| "Codex search Arc unwrap failed")?
+        .into_inner()
+        .map_err(|error| format!("Codex search mutex poisoned: {error}"))?;
     Ok(result)
 }
 
