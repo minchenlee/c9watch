@@ -873,7 +873,7 @@ enum StopTarget {
 const STOP_TARGET_HELP: &str = "a PID or a session key such as claudeCode:<session-id>";
 
 /// Reads the target of `stop`. A key of another provider is refused here,
-/// before any process is read: only Claude Code sessions can be stopped.
+/// before any process is read: only a Claude Code session can be stopped.
 /// The four status values `list --status` takes (contract v1).
 const STATUS_VALUES: [&str; 4] = ["Working", "NeedsAttention", "WaitingForInput", "Connecting"];
 
@@ -908,7 +908,7 @@ fn parse_stop_target(target: &str) -> Result<StopTarget, String> {
     let provider = session::SessionProvider::parse_key(provider)?;
     if provider != session::SessionProvider::ClaudeCode {
         return Err(format!(
-            "only Claude Code sessions can be stopped; '{target}' is a {} session",
+            "only a Claude Code session can be stopped; '{target}' is a {} session",
             provider.label()
         ));
     }
@@ -1579,7 +1579,7 @@ mod dispatch_tests {
             );
             let error = result.unwrap_err();
             assert!(
-                error.starts_with("only Claude Code sessions can be stopped"),
+                error.starts_with("only a Claude Code session can be stopped"),
                 "{error}"
             );
             assert!(signalled.is_empty() && !resolved, "{provider}");
