@@ -287,6 +287,7 @@ c9watch does not discover OpenCode. It reads one OpenCode HTTP server that you n
 - Status comes from the server: `busy` is `Working`, `idle` is `WaitingForInput`, `retry`, an unknown status or an offline server is `Connecting`. A permission wait can still show `Working`.
 - Sessions have `pid` 0 and `canOpen`, `canStop`, `canRename` all `false`.
 - `view opencode:<session-id>` reads the conversation (text and tool results). There is no history, search, cost or tasks.
+- OpenCode 2 is not read yet. Pointed at an OpenCode 2 server (checked with 2.0.15), `list` returns no OpenCode sessions and reports no error.
 
 Details and limits: [opencode-preview.md](opencode-preview.md).
 

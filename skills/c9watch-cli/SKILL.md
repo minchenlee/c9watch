@@ -32,6 +32,7 @@ Every session carries a `provider` (`claudeCode`, `codex`, `cursor`, `pi`, `open
 - OpenCode sessions show `Working`, `WaitingForInput` or `Connecting`. They never show `NeedsAttention`: a permission wait can still look like `Working`.
 - `view opencode:<session-id>` reads the conversation. `history`, `search`, `cost` and `tasks` have no OpenCode data.
 - They cannot be opened, stopped or renamed (`pid` is 0).
+- OpenCode 2 is not read yet: pointed at an OpenCode 2 server, `list` returns no OpenCode sessions and no error. An empty result does not mean no OpenCode session is running.
 
 ## Before you start
 

@@ -55,7 +55,7 @@ c9watch finds sessions from the files and processes each agent leaves on your ma
 
 - Codex: an approval prompt is detected by a heuristic and can be missed or shown late. See [the accuracy matrix](https://github.com/minchenlee/c9watch/blob/main/docs/accuracy-matrix.md).
 - Cursor Agent: no needs-you state yet.
-- OpenCode: a session that waits for a permission can still show as working. Sessions shown are the server's recent sessions, not proof that an OpenCode window is still open.
+- OpenCode: a session that waits for a permission can still show as working. Sessions shown are the server's recent sessions, not proof that an OpenCode window is still open. OpenCode 2 is not read yet: connected to an OpenCode 2 server (checked with 2.0.15), c9watch shows no OpenCode sessions and no error.
 - Claude Code: a session in an app that another Claude Code session opened (for example with `open -a Terminal`) turns off its own registry entry and transcript. c9watch cannot show it; the Monitor tab counts these sessions and says how to fix it: quit that app and open it again from the Dock. See [the accuracy matrix](https://github.com/minchenlee/c9watch/blob/main/docs/accuracy-matrix.md#sessions-claude-code-hides).
 - Pi: a session started in one project and resumed into another can show as ended until that Pi exits. An idle Pi in another folder can keep a killed card alive.
 - Subscription usage meters cover Claude Code, Codex and Cursor. Claude Code needs an optional status-line bridge.

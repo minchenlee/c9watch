@@ -60,3 +60,12 @@ behaviour change.
 - **`--compact` help and docs no longer say "only" six fields.**
   `compact_session` emits about twenty; the output is unchanged. The
   `watch --compact` help line had the same error and is fixed too.
+- **The docs now say the OpenCode preview does not read OpenCode 2.** The
+  owner found on a Mac on 2026-12-04 (not re-checked in the build
+  container): c9watch 0.12.0 pointed at the server of OpenCode 2.0.15
+  lists no sessions, exits 0 and gives no diagnostic, because that server
+  answers the paths c9watch reads with an HTML page and keeps its API under
+  `/api/`. `session/opencode.rs` has one commit on `main` since v0.12.0
+  (#268), a one-line deletion, so `main` is taken to behave the same. One sentence was added to `docs/cli.md`, the skill
+  and the compatibility page. M2 is to turn this case into a visible
+  "cannot read" state and M8 is to read OpenCode 2.
