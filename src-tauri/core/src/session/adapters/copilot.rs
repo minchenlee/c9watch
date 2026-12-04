@@ -672,8 +672,7 @@ impl LogState {
         let due = turn
             .permissions
             .values()
-            .filter(|p| now_ms.saturating_sub(p.at_ms.unwrap_or(written_ms)) >= PERMISSION_GRACE_MS)
-            .next_back();
+            .rfind(|p| now_ms.saturating_sub(p.at_ms.unwrap_or(written_ms)) >= PERMISSION_GRACE_MS);
         if let Some(permission) = due {
             summary.phase = Phase::Waiting;
             summary.pending_tool_name = Some(permission.asked.clone());
