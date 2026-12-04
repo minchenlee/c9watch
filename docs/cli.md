@@ -1012,7 +1012,7 @@ If the prefix is ambiguous (matches multiple sessions), an error is returned. Pr
 The table is generated from each provider's adapter (a test compares it).
 What `tree` links for each provider is in [`tree`](#tree--who-started-whom).
 
-`NeedsAttention` is not reported for every provider: <!-- harness:needs-attention -->Claude Code, Codex and GitHub Copilot CLI sessions can show it; Cursor Agent, Pi and OpenCode sessions never do<!-- /harness:needs-attention -->. For Codex an approval of an escalated command is a 35-second heuristic. [accuracy-matrix.md](accuracy-matrix.md) says, for each provider, whether a test proves it. With the opt-in Codex hook ([report.md](report.md)) a Codex approval shows at once.
+`NeedsAttention` is not reported for every provider: <!-- harness:needs-attention -->Claude Code, Codex and GitHub Copilot CLI sessions can show it; Cursor Agent, Pi and OpenCode sessions never do<!-- /harness:needs-attention -->. For Codex an approval of an escalated command is a 35-second heuristic, and so is a GitHub Copilot CLI permission request. [accuracy-matrix.md](accuracy-matrix.md) says, for each provider, whether a test proves it. With the opt-in Codex hook ([report.md](report.md)) a Codex approval shows at once.
 
 ### OpenCode
 

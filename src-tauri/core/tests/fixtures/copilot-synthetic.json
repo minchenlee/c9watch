@@ -11,7 +11,7 @@
     "layout": "~/.copilot/session-state/<sessionId>/events.jsonl, one event per line"
   },
   "sessionId": "0b7e4c2a-5f1d-4e8a-9c3b-000000000001",
-  "cwd": "/Users/dev/project",
+  "cwd": "/Users/dev/synthetic-copilot",
   "expectedStatus": "WaitingForInput",
   "conversationMessages": 3,
   "toolCalls": 1,
@@ -29,8 +29,8 @@
         "startTime": "2026-01-01T00:00:00.000Z",
         "selectedModel": "synthetic-model",
         "context": {
-          "cwd": "/Users/dev/project",
-          "gitRoot": "/Users/dev/project",
+          "cwd": "/Users/dev/synthetic-copilot",
+          "gitRoot": "/Users/dev/synthetic-copilot",
           "branch": "synthetic-branch"
         }
       }
@@ -66,7 +66,7 @@
             "toolCallId": "synthetic-call-1",
             "name": "view",
             "arguments": {
-              "path": "/Users/dev/project/src/file-1.ts"
+              "path": "/Users/dev/synthetic-copilot/src/file-1.ts"
             }
           }
         ]
@@ -81,7 +81,7 @@
         "toolCallId": "synthetic-call-1",
         "toolName": "view",
         "arguments": {
-          "path": "/Users/dev/project/src/file-1.ts"
+          "path": "/Users/dev/synthetic-copilot/src/file-1.ts"
         }
       }
     },

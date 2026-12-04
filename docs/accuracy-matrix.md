@@ -70,7 +70,7 @@ GitHub Copilot CLI (preview): no real Copilot CLI record has been read yet. Its 
 | Cursor (hook) | ✅ Working | ❌ gap (want NeedsAttention) | ✅ WaitingForInput | ✅ hidden | ✅ hidden | ✅ Working |
 | Pi | ✅ Working | ➖ n/a | ✅ WaitingForInput | ✅ hidden | ✅ hidden | ➖ n/a |
 | OpenCode | ✅ Working (note) | ❌ gap (want NeedsAttention) | ✅ WaitingForInput | ✅ hidden | ⚠️ hidden (heuristic) | ✅ Working |
-| GitHub Copilot CLI (synthetic records) | ✅ Working | ✅ NeedsAttention | ✅ WaitingForInput | ❌ gap (want hidden) | ❌ gap (want hidden) | ➖ n/a |
+| GitHub Copilot CLI (synthetic records) | ✅ Working (note) | ⚠️ NeedsAttention (heuristic) | ✅ WaitingForInput | ❌ gap (want hidden) | ❌ gap (want hidden) | ➖ n/a |
 
 Gaps (each is an `#[ignore = "route1-B: …"]` test):
 
@@ -84,10 +84,12 @@ Heuristic cells (the test passes; known errors):
 
 - Codex × waiting: an escalated tool call with no later record for 35 s (`CODEX_ESCALATION_APPROVAL_DELAY_MS`) counts as waiting for approval. Known errors: (a) after the user approves, approval delay + the command's 30 s yield can pass 35 s and show NeedsAttention for a short time; (b) approvals without a marker (`apply_patch` outside the writable roots, untrusted-mode prompts) stay Working. `request_user_input` is exact. See docs/research/codex-approval-signal-2026-10.md
 - OpenCode × pid reuse: OpenCode writes no pid. A turn in flight (the `time_suspended` claim) counts only while an `opencode` process runs that started before the session's last write (10 s grace). Known errors: (a) an OpenCode that dies mid-turn while another keeps running (the shared `opencode serve` the TUI starts, or a TUI that outlives its server) leaves its claim: Working until nothing was written to the session or its child sessions for 10 minutes, then uncertain; (b) a turn that a new OpenCode resumes at start is hidden until its first write
+- GitHub Copilot CLI (synthetic records) × waiting: a `permission.requested` with no `permission.completed` counts as waiting for the user once it has been open for 35 s (`PERMISSION_GRACE_MS`, the same guess as Codex's); one with `resolvedByHook` never does, and `abort`, `session.error`, a main-agent `assistant.turn_end` or a new `user.message` ends it. Known errors: (a) a request that a permission rule or the allow-all mode approves is written too and cannot be told apart on disk, so one whose approval takes over 35 s shows NeedsAttention until its `permission.completed`; (b) a real prompt shows Working for its first 35 s. A pending `ask_user` tool is a question and counts at once. A wait with no write for 10 minutes shows as uncertain. Read from the 1.0.121 schema only (no real record)
 
 Notes (the test passes; a limit to know):
 
 - OpenCode × working: OpenCode writes nothing while a tool runs or a permission request waits. A turn in flight with no write to the session or its child sessions for 10 minutes (`STALE_CLAIM_MS`) shows as uncertain, not Working: a tool run or a permission wait longer than that shows uncertain until OpenCode writes again (the shell tool's own timeout is 2 minutes by default)
+- GitHub Copilot CLI (synthetic records) × working: a turn in flight with no write to `events.jsonl` for 10 minutes (`STALE_SECS`) shows as uncertain, not Working, since a Copilot CLI that is gone looks the same (no process evidence). A tool run that writes nothing for longer shows uncertain until the next record; an ended turn (Idle) stays certain
 
 Not applicable (no test):
 

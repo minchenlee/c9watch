@@ -24,8 +24,14 @@
 //! - `assistant.turn_end` after a message with no tool request, `abort`,
 //!   `session.task_complete` or `session.error`: the turn ended (idle;
 //!   `session.error` also marks the turn as ended with an error);
+//! - a pending `ask_user` tool: needs the user;
 //! - a `permission.requested` with no `permission.completed` for its
-//!   `requestId`, or a pending `ask_user` tool: needs the user;
+//!   `requestId`: needs the user once it has been open for 35 s, working
+//!   before (a heuristic: a request that a permission rule or the allow-all
+//!   mode approves is written too, and the two look the same on disk). One
+//!   with `resolvedByHook: true` asks nothing. `abort`, `session.error`, a
+//!   main-agent `assistant.turn_end` or a new `user.message` ends every
+//!   request still open;
 //! - `session.shutdown`: the session ended, no row;
 //! - `session.start`, `session.resume`: idle, nothing pending.
 //!
@@ -33,7 +39,9 @@
 //! do not move the main agent's turn; their permission requests do (the
 //! user still has to answer). A record of a status type whose fields are
 //! not what the schema says makes the status uncertain (roadmap M2 case
-//! (b)) until a record that is understood follows.
+//! (b)) until a record that is understood follows. So does a turn in
+//! flight (working or waiting) with no write for 10 minutes; an idle
+//! session stays certain. A log with no complete record is not listed.
 //!
 //! Liveness: no process evidence. Whether the CLI keeps `events.jsonl`
 //! open, and the name of its per-session in-use lock, are not confirmed, so
@@ -41,6 +49,14 @@
 //! (idle) or 4 hours (working or waiting), and not after `session.shutdown`.
 //! A killed Copilot CLI therefore stays listed until that window ends (an
 //! accuracy-matrix gap).
+//!
+//! Each poll reads a log from where the last read stopped; a log that is
+//! shorter, or whose first 4 KiB changed, is read again whole. A line over
+//! 16 MiB is counted as unreadable without being held.
+//!
+//! `knownRecordTypes` in the harness registry is the set of persisted
+//! event types of the bundled schema (89; ephemeral ones such as
+//! `external_tool.completed` are left out, since they never reach the log).
 
 use super::{Capabilities, DataSource, Detection, ProviderAdapter};
 use crate::session::conversation::{Conversation, ConversationMessage};
@@ -66,8 +82,19 @@ const IDLE_WINDOW_SECS: u64 = 30 * 60;
 const ACTIVE_WINDOW_SECS: u64 = 4 * 60 * 60;
 /// The tool Copilot asks the user a question with.
 const ASK_USER_TOOL: &str = "ask_user";
-/// Summaries kept between polls, by log path.
+/// Logs kept between polls, by path.
 const MAX_CACHED: usize = 128;
+/// A permission request open this long counts as waiting for the user
+/// (the same guess as Codex's `CODEX_ESCALATION_APPROVAL_DELAY_MS`).
+pub(crate) const PERMISSION_GRACE_MS: i64 = 35_000;
+/// A working or waiting session with no write for longer is uncertain.
+pub(crate) const STALE_SECS: u64 = 10 * 60;
+/// Why such a session is uncertain (roadmap M2 case (b)).
+const STALE_REASON: &str = "Copilot CLI has written nothing for this turn in over 10 minutes";
+/// The longest line held in memory; a longer one is unreadable.
+const MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
+/// The bytes compared to tell an appended log from a new one.
+const HEAD_BYTES: usize = 4096;
 
 pub(crate) struct CopilotAdapter;
 
@@ -131,6 +158,57 @@ impl ProviderAdapter for CopilotAdapter {
         Ok(ids)
     }
 
+    /// A recent session whose `events.jsonl` is there but cannot be read
+    /// (not a file, no permission): its session is left out of the list,
+    /// so `unreadableSources` names it.
+    fn readable_root_problem(&self, root: &Path, shown_root: &str) -> Option<String> {
+        let entries = std::fs::read_dir(root).ok()?;
+        let now = SystemTime::now();
+        let mut unreadable: Vec<String> = entries
+            .flatten()
+            .filter_map(|entry| {
+                let id = entry.file_name().to_str()?.to_string();
+                let log = entry.path().join("events.jsonl");
+                let meta = std::fs::metadata(&log).ok()?;
+                let recent = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| now.duration_since(t).ok())
+                    .is_none_or(|d| d.as_secs() < ACTIVE_WINDOW_SECS);
+                let readable = meta.is_file() && std::fs::File::open(&log).is_ok();
+                (recent && !readable).then_some(id)
+            })
+            .collect();
+        unreadable.sort();
+        match unreadable.as_slice() {
+            [] => None,
+            [id] => Some(format!("{shown_root}/{id}/events.jsonl could not be read.")),
+            many => Some(format!(
+                "{} session logs under {shown_root} could not be read.",
+                many.len()
+            )),
+        }
+    }
+
+    /// `COPILOT_HOME` moves Copilot CLI's whole folder; c9watch reads only
+    /// the default one, and says so.
+    fn doctor_checks(&self, check: &mut crate::harness::doctor::DoctorChecks<'_>) {
+        if check
+            .env
+            .copilot_home
+            .as_ref()
+            .is_some_and(|v| !v.is_empty())
+        {
+            check.reasons.push(crate::harness::doctor::Reason {
+                code: "copilotHomeNotFollowed",
+                message: format!(
+                    "COPILOT_HOME is set, and c9watch does not follow it: it reads only {}.",
+                    check.shown_root
+                ),
+            });
+        }
+    }
+
     /// The session's `events.jsonl` (`path`): gone when it or its session
     /// folder is missing, unknown when either cannot be read (a file where
     /// the folder should be, no permission). Copilot sessions are not in
@@ -166,8 +244,13 @@ impl ProviderAdapter for CopilotAdapter {
             Phase::Working => SessionStatus::Working,
             Phase::Idle | Phase::Ended => SessionStatus::WaitingForInput,
         };
+        let uncertain = summary
+            .health
+            .uncertain
+            .clone()
+            .or_else(|| summary.stale.then(|| STALE_REASON.to_string()));
         Some(with_certainty(
-            summary.health.uncertain.clone(),
+            uncertain,
             Session {
                 session_name: nickname_or_project(&detected),
                 first_prompt: summary
@@ -246,8 +329,9 @@ pub(crate) fn detect_under(home: &Path) -> Result<Vec<DetectedSession>, String> 
 }
 
 fn detect_at(home: &Path, now: SystemTime) -> Result<Vec<DetectedSession>, String> {
-    static CACHE: LazyLock<Mutex<HashMap<PathBuf, (FileStamp, CopilotSummary)>>> =
+    static CACHE: LazyLock<Mutex<HashMap<PathBuf, CachedLog>>> =
         LazyLock::new(|| Mutex::new(HashMap::new()));
+    let now_ms = system_ms(now);
     let mut sessions = Vec::new();
     let mut seen = Vec::new();
     for (id, log) in session_logs(&sessions_root(home))? {
@@ -262,29 +346,26 @@ fn detect_at(home: &Path, now: SystemTime) -> Result<Vec<DetectedSession>, Strin
         if age >= ACTIVE_WINDOW_SECS {
             continue;
         }
-        let stamp = FileStamp::of(&meta);
-        let cached = CACHE.lock().ok().and_then(|c| {
-            c.get(&log)
-                .filter(|(s, _)| *s == stamp)
-                .map(|(_, v)| v.clone())
-        });
-        let summary = match cached {
-            Some(summary) => summary,
-            None => {
-                let Ok(text) = std::fs::read(&log) else {
-                    continue;
-                };
-                let summary = summarize(&String::from_utf8_lossy(&text));
-                if let Ok(mut cache) = CACHE.lock() {
-                    if cache.len() >= MAX_CACHED {
-                        cache.clear();
-                    }
-                    cache.insert(log.clone(), (stamp, summary.clone()));
-                }
-                summary
-            }
+        let cached = CACHE.lock().ok().and_then(|mut c| c.remove(&log));
+        // A log that cannot be read is left out here and named by
+        // `readable_root_problem`.
+        let Ok(read) = read_log(&log, &meta, cached) else {
+            continue;
         };
+        let written_ms = meta.modified().ok().map_or(now_ms, system_ms);
+        let mut summary = read.state.view(now_ms, written_ms);
+        let empty = read.state.summary.health.records == 0;
+        if let Ok(mut cache) = CACHE.lock() {
+            if cache.len() >= MAX_CACHED {
+                cache.clear();
+            }
+            cache.insert(log.clone(), read);
+        }
         seen.push(log);
+        // No complete record yet: nothing to show (decision record, M9).
+        if empty {
+            continue;
+        }
         let window = match summary.phase {
             Phase::Ended => continue,
             Phase::Idle => IDLE_WINDOW_SECS,
@@ -293,6 +374,9 @@ fn detect_at(home: &Path, now: SystemTime) -> Result<Vec<DetectedSession>, Strin
         if age >= window {
             continue;
         }
+        // A turn in flight with no write for this long may belong to a
+        // Copilot CLI that is gone: uncertain, not Working or waiting.
+        summary.stale = summary.phase != Phase::Idle && age > STALE_SECS;
         let cwd = summary.cwd.clone().unwrap_or_default();
         let project_name = crate::session::project_name_from_path(&cwd);
         let base = DetectedSession::read_only(
@@ -315,7 +399,12 @@ fn detect_at(home: &Path, now: SystemTime) -> Result<Vec<DetectedSession>, Strin
     Ok(sessions)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+fn system_ms(t: SystemTime) -> i64 {
+    t.duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 struct FileStamp {
     len: u64,
     modified: Option<SystemTime>,
@@ -328,6 +417,96 @@ impl FileStamp {
             modified: meta.modified().ok(),
         }
     }
+}
+
+/// One log as last read: what its complete lines said, and where they end.
+#[derive(Debug, Clone, Default)]
+struct CachedLog {
+    stamp: FileStamp,
+    /// Bytes of complete lines read; the next read starts here.
+    offset: u64,
+    /// The first bytes of the log (at most [`HEAD_BYTES`]), to tell an
+    /// appended log from a rewritten one.
+    head: Vec<u8>,
+    state: LogState,
+}
+
+/// Reads `log` from where `cached` stopped, or whole when there is no
+/// cache, the log is shorter than what was read, or its first bytes
+/// changed (a new log under the same name). A line longer than
+/// [`MAX_LINE_BYTES`] is counted as unreadable without being held whole.
+fn read_log(
+    log: &Path,
+    meta: &std::fs::Metadata,
+    cached: Option<CachedLog>,
+) -> std::io::Result<CachedLog> {
+    use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+    let stamp = FileStamp::of(meta);
+    let mut file = std::fs::File::open(log)?;
+    let mut entry = match cached {
+        Some(c) if c.stamp == stamp => return Ok(c),
+        Some(c)
+            if c.offset > 0
+                && meta.len() >= c.offset
+                && head_of(&mut file, c.head.len())? == c.head =>
+        {
+            c
+        }
+        _ => CachedLog::default(),
+    };
+    file.seek(SeekFrom::Start(entry.offset))?;
+    let mut reader = BufReader::new(file);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let n = (&mut reader)
+            .take(MAX_LINE_BYTES as u64 + 1)
+            .read_until(b'\n', &mut line)?;
+        if line.last() == Some(&b'\n') {
+            entry.offset += n as u64;
+            line.pop();
+            entry.state.read_line(&String::from_utf8_lossy(&line));
+        } else if n > MAX_LINE_BYTES {
+            // Too long to hold: skip to its end, and count it as one
+            // unreadable record ("{" is not JSON) once it is complete.
+            let mut skipped = n as u64;
+            let complete = loop {
+                line.clear();
+                let m = (&mut reader).take(64 * 1024).read_until(b'\n', &mut line)?;
+                skipped += m as u64;
+                if m == 0 {
+                    break false;
+                }
+                if line.last() == Some(&b'\n') {
+                    break true;
+                }
+            };
+            if !complete {
+                break;
+            }
+            entry.offset += skipped;
+            entry.state.read_line("{");
+        } else {
+            // The end of the log, or a last line still being written.
+            break;
+        }
+    }
+    if entry.head.len() < HEAD_BYTES {
+        let mut file = reader.into_inner();
+        let want = usize::try_from(entry.offset).map_or(HEAD_BYTES, |o| o.min(HEAD_BYTES));
+        entry.head = head_of(&mut file, want)?;
+    }
+    entry.stamp = stamp;
+    Ok(entry)
+}
+
+/// The first `len` bytes of `file` (fewer if it is shorter).
+fn head_of(file: &mut std::fs::File, len: usize) -> std::io::Result<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    file.seek(SeekFrom::Start(0))?;
+    let mut head = Vec::with_capacity(len);
+    file.take(len as u64).read_to_end(&mut head)?;
+    Ok(head)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -357,18 +536,36 @@ pub(crate) struct CopilotSummary {
     pending_tool_name: Option<String>,
     ended_with_error: bool,
     health: RecordHealth,
+    /// Working or waiting with no write for over [`STALE_SECS`].
+    stale: bool,
 }
 
 /// The state of the main agent's turn while the log is read.
-#[derive(Default)]
+#[derive(Debug, Clone, Default)]
 struct Turn {
     phase: Phase,
     /// Main-agent tools started and not completed: call id → tool name.
     tools: BTreeMap<String, String>,
-    /// Permission requests not completed: request id → what is asked.
-    permissions: BTreeMap<String, String>,
+    /// Permission requests not completed: request id → the request.
+    permissions: BTreeMap<String, Permission>,
     /// The last main-agent message asked for tools.
     wants_tools: bool,
+}
+
+/// A permission request with no `permission.completed` yet.
+#[derive(Debug, Clone)]
+struct Permission {
+    /// What is asked (`permissionRequest.kind`).
+    asked: String,
+    /// When it was asked (the record's `timestamp`), in ms.
+    at_ms: Option<i64>,
+}
+
+/// What the complete lines of one log said so far.
+#[derive(Debug, Clone, Default)]
+struct LogState {
+    summary: CopilotSummary,
+    turn: Turn,
 }
 
 fn data_str<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
@@ -440,47 +637,76 @@ fn content(value: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Reads a whole log. A last line without its newline is still being
-/// written and is left out.
-fn summarize(text: &str) -> CopilotSummary {
+impl LogState {
+    /// One complete line, without its newline.
+    fn read_line(&mut self, line: &str) {
+        if line.trim().is_empty() {
+            return;
+        }
+        self.summary.health.observe_line_with(&CopilotAdapter, line);
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            return;
+        };
+        if let Some(ts) = value.get("timestamp").and_then(Value::as_str) {
+            self.summary.last_timestamp = ts.to_string();
+        }
+        if status_record_problem(&value).is_some() {
+            return;
+        }
+        apply(&mut self.summary, &mut self.turn, &value);
+    }
+
+    /// The card at `now_ms`, for a log last written at `written_ms`. A
+    /// permission request counts as waiting for the user only once it has
+    /// been open for [`PERMISSION_GRACE_MS`]: one that a rule or the
+    /// allow-all mode approves is written too, and nothing on disk tells
+    /// the two apart until its `permission.completed` follows.
+    fn view(&self, now_ms: i64, written_ms: i64) -> CopilotSummary {
+        let turn = &self.turn;
+        let mut summary = self.summary.clone();
+        summary.phase = turn.phase;
+        summary.pending_tool_name = None;
+        if turn.phase == Phase::Ended {
+            return summary;
+        }
+        let due = turn
+            .permissions
+            .values()
+            .filter(|p| now_ms.saturating_sub(p.at_ms.unwrap_or(written_ms)) >= PERMISSION_GRACE_MS)
+            .next_back();
+        if let Some(permission) = due {
+            summary.phase = Phase::Waiting;
+            summary.pending_tool_name = Some(permission.asked.clone());
+        } else if turn.tools.values().any(|t| t == ASK_USER_TOOL) {
+            summary.phase = Phase::Waiting;
+            // The name `away::waiting_for` reads as a question.
+            summary.pending_tool_name = Some("Question".to_string());
+        } else if !turn.tools.is_empty() || !turn.permissions.is_empty() {
+            summary.phase = Phase::Working;
+        }
+        summary
+    }
+}
+
+/// Reads a whole log as at `now_ms`, written then. A last line without its
+/// newline is still being written and is left out.
+#[cfg(test)]
+fn summarize_at(text: &str, now_ms: i64) -> CopilotSummary {
     let complete = match text.rfind('\n') {
         Some(i) => &text[..i],
         None => "",
     };
-    let mut summary = CopilotSummary::default();
-    let mut turn = Turn::default();
+    let mut state = LogState::default();
     for line in complete.split('\n') {
-        if line.trim().is_empty() {
-            continue;
-        }
-        summary.health.observe_line_with(&CopilotAdapter, line);
-        let Ok(value) = serde_json::from_str::<Value>(line) else {
-            continue;
-        };
-        if let Some(ts) = value.get("timestamp").and_then(Value::as_str) {
-            summary.last_timestamp = ts.to_string();
-        }
-        if status_record_problem(&value).is_some() {
-            continue;
-        }
-        apply(&mut summary, &mut turn, &value);
+        state.read_line(line);
     }
-    summary.phase = turn.phase;
-    summary.pending_tool_name = None;
-    if turn.phase == Phase::Ended {
-        return summary;
-    }
-    if let Some(asked) = turn.permissions.values().next_back() {
-        summary.phase = Phase::Waiting;
-        summary.pending_tool_name = Some(asked.clone());
-    } else if turn.tools.values().any(|t| t == ASK_USER_TOOL) {
-        summary.phase = Phase::Waiting;
-        // The name `away::waiting_for` reads as a question.
-        summary.pending_tool_name = Some("Question".to_string());
-    } else if !turn.tools.is_empty() {
-        summary.phase = Phase::Working;
-    }
-    summary
+    state.view(now_ms, now_ms)
+}
+
+/// [`summarize_at`] now.
+#[cfg(test)]
+fn summarize(text: &str) -> CopilotSummary {
+    summarize_at(text, system_ms(SystemTime::now()))
 }
 
 fn apply(summary: &mut CopilotSummary, turn: &mut Turn, value: &Value) {
@@ -503,6 +729,13 @@ fn apply(summary: &mut CopilotSummary, turn: &mut Turn, value: &Value) {
             *turn = Turn::default();
         }
         "session.shutdown" => turn.phase = Phase::Ended,
+        // Already answered by a `permissionRequest` hook: nothing for the
+        // user to do (schema: "requires no client action").
+        "permission.requested"
+            if value
+                .pointer("/data/resolvedByHook")
+                .and_then(Value::as_bool)
+                == Some(true) => {}
         "permission.requested" => {
             let id = data_str(value, "requestId").unwrap_or_default().to_string();
             let asked = value
@@ -510,7 +743,12 @@ fn apply(summary: &mut CopilotSummary, turn: &mut Turn, value: &Value) {
                 .and_then(Value::as_str)
                 .unwrap_or("permission")
                 .to_string();
-            turn.permissions.insert(id, asked);
+            let at_ms = value
+                .get("timestamp")
+                .and_then(Value::as_str)
+                .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+                .map(|t| t.timestamp_millis());
+            turn.permissions.insert(id, Permission { asked, at_ms });
         }
         "permission.completed" => {
             if let Some(id) = data_str(value, "requestId") {
@@ -525,6 +763,8 @@ fn apply(summary: &mut CopilotSummary, turn: &mut Turn, value: &Value) {
             }
             summary.message_count += 1;
             summary.ended_with_error = false;
+            // The user typed again: no prompt of theirs is still open.
+            turn.permissions.clear();
             turn.phase = Phase::Working;
         }
         "assistant.turn_start" => turn.phase = Phase::Working,
@@ -560,13 +800,17 @@ fn apply(summary: &mut CopilotSummary, turn: &mut Turn, value: &Value) {
             if !turn.wants_tools && turn.tools.is_empty() {
                 turn.phase = Phase::Idle;
             }
+            // A turn of the main agent ended: no request of it is open.
+            turn.permissions.clear();
         }
         "abort" | "session.task_complete" => {
             turn.tools.clear();
+            turn.permissions.clear();
             turn.phase = Phase::Idle;
         }
         "session.error" => {
             turn.tools.clear();
+            turn.permissions.clear();
             turn.phase = Phase::Idle;
             summary.ended_with_error = true;
         }
@@ -1005,6 +1249,341 @@ mod tests {
             .collect();
         assert_eq!(ids, ["working-old"]);
         assert_eq!(detect_under(&tmp.path().join("none")).unwrap().len(), 0);
+    }
+
+    fn start() -> Value {
+        event(
+            "session.start",
+            json!({"sessionId": "s", "version": 1, "producer": "p", "copilotVersion": "1.0.121", "startTime": "2026-01-01T00:00:00Z", "context": {"cwd": "/tmp/p"}}),
+        )
+    }
+
+    fn asked() -> Value {
+        event(
+            "permission.requested",
+            json!({"requestId": "r1", "permissionRequest": {"kind": "shell"}}),
+        )
+    }
+
+    /// The ms of the test events' `timestamp`.
+    fn event_ms() -> i64 {
+        chrono::DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z")
+            .unwrap()
+            .timestamp_millis()
+    }
+
+    /// M9 review (HIGH): a permission request that a later record shows is
+    /// over does not stay pending.
+    #[test]
+    fn a_permission_request_ends_with_its_turn() {
+        let prompt = event("user.message", json!({"content": "x"}));
+        let tool = event(
+            "tool.execution_start",
+            json!({"toolCallId": "c1", "toolName": "bash"}),
+        );
+        let head = [start(), prompt.clone(), tool, asked()];
+        let with = |tail: &[Value]| {
+            let mut records = head.to_vec();
+            records.extend_from_slice(tail);
+            summarize(&lines(&records))
+        };
+        let s = with(&[]);
+        assert_eq!(s.phase, Phase::Waiting);
+        let abort = event("abort", json!({"reason": "user_initiated"}));
+        let s = with(&[abort]);
+        assert_eq!((s.phase, s.pending_tool_name), (Phase::Idle, None));
+        let error = event(
+            "session.error",
+            json!({"errorType": "model", "message": "m"}),
+        );
+        let s = with(&[error]);
+        assert_eq!((s.phase, s.pending_tool_name), (Phase::Idle, None));
+        assert!(s.ended_with_error);
+        let reply = event(
+            "assistant.message",
+            json!({"messageId": "m2", "content": "done"}),
+        );
+        let end = event("assistant.turn_end", json!({"turnId": "0"}));
+        // The request is over; the tool it was for has no completion, so
+        // the turn still reads as working (uncertain after 10 minutes).
+        let s = with(&[reply.clone(), end.clone()]);
+        assert_eq!((s.phase, s.pending_tool_name), (Phase::Working, None));
+        let done = event(
+            "tool.execution_complete",
+            json!({"toolCallId": "c1", "success": false}),
+        );
+        let s = with(&[done, reply, end]);
+        assert_eq!((s.phase, s.pending_tool_name), (Phase::Idle, None));
+        // The user typed again.
+        assert_eq!(with(&[prompt]).phase, Phase::Working);
+        // A request a hook already answered asks nothing of the user.
+        let mut hooked = asked();
+        hooked["data"]["resolvedByHook"] = json!(true);
+        let mut records = head[..3].to_vec();
+        records.push(hooked);
+        assert_eq!(summarize(&lines(&records)).phase, Phase::Working);
+    }
+
+    /// M9 review (HIGH): a request a rule approves is written too, so one
+    /// counts as waiting only after 35 s.
+    #[test]
+    fn a_permission_request_waits_only_after_the_grace_period() {
+        let text = lines(&[start(), asked()]);
+        let at = event_ms();
+        let soon = summarize_at(&text, at + PERMISSION_GRACE_MS - 1);
+        assert_eq!((soon.phase, soon.pending_tool_name), (Phase::Working, None));
+        let later = summarize_at(&text, at + PERMISSION_GRACE_MS);
+        assert_eq!(
+            (later.phase, later.pending_tool_name),
+            (Phase::Waiting, Some("shell".into()))
+        );
+        // With no readable time, the log's last write counts.
+        let mut untimed = asked();
+        untimed.as_object_mut().unwrap().remove("timestamp");
+        let mut state = LogState::default();
+        for line in lines(&[start(), untimed]).lines() {
+            state.read_line(line);
+        }
+        assert_eq!(state.view(at, at - 1000).phase, Phase::Working);
+        assert_eq!(
+            state.view(at, at - PERMISSION_GRACE_MS).phase,
+            Phase::Waiting
+        );
+    }
+
+    fn listed(home: &Path) -> Vec<Session> {
+        enrich_detected_sessions(detect_under(home).unwrap(), DetectionDiagnostics::default())
+            .unwrap()
+            .0
+    }
+
+    /// M9 review (MEDIUM 1): a turn in flight with no write for over 10
+    /// minutes is uncertain; an ended turn stays idle and certain.
+    #[test]
+    fn a_long_silent_turn_is_uncertain_and_an_idle_one_is_not() {
+        let tmp = tempfile::tempdir().unwrap();
+        let prompt = event("user.message", json!({"content": "x"}));
+        let reply = event(
+            "assistant.message",
+            json!({"messageId": "m2", "content": "done"}),
+        );
+        let end = event("assistant.turn_end", json!({"turnId": "0"}));
+        let old = Duration::from_secs(STALE_SECS + 5);
+        write_log(tmp.path(), "a-working", &[start(), prompt.clone()], old);
+        write_log(
+            tmp.path(),
+            "b-waiting",
+            &[start(), prompt.clone(), asked()],
+            old,
+        );
+        write_log(
+            tmp.path(),
+            "c-idle",
+            &[start(), prompt.clone(), reply, end],
+            old,
+        );
+        write_log(
+            tmp.path(),
+            "d-recent",
+            &[start(), prompt],
+            Duration::from_secs(STALE_SECS - 5),
+        );
+        let sessions = listed(tmp.path());
+        let by_id = |id: &str| sessions.iter().find(|s| s.id == id).unwrap();
+        for id in ["a-working", "b-waiting"] {
+            let s = by_id(id);
+            assert_eq!(s.status, SessionStatus::Connecting, "{id}");
+            assert!(s.is_uncertain(), "{id}");
+            assert_eq!(s.status_certainty_reason.as_deref(), Some(STALE_REASON));
+            assert_eq!(s.pending_tool_name, None);
+        }
+        let idle = by_id("c-idle");
+        assert_eq!(idle.status, SessionStatus::WaitingForInput);
+        assert!(!idle.is_uncertain());
+        let recent = by_id("d-recent");
+        assert_eq!(recent.status, SessionStatus::Working);
+        assert!(!recent.is_uncertain());
+    }
+
+    fn read_whole(log: &Path) -> CachedLog {
+        read_log(log, &std::fs::metadata(log).unwrap(), None).unwrap()
+    }
+
+    fn set_age(log: &Path, age: Duration) {
+        std::fs::File::options()
+            .write(true)
+            .open(log)
+            .unwrap()
+            .set_modified(SystemTime::now() - age)
+            .unwrap();
+    }
+
+    /// M9 review (MEDIUM 3): an appended log is read from where the last
+    /// read stopped; a shorter or rewritten one is read again whole.
+    #[test]
+    fn the_cache_follows_appends_and_rewrites() {
+        use std::io::Write;
+        let tmp = tempfile::tempdir().unwrap();
+        let prompt = event("user.message", json!({"content": "x"}));
+        let log = write_log(
+            tmp.path(),
+            "s-1",
+            &[start(), prompt.clone()],
+            Duration::from_secs(30),
+        );
+        let first = read_whole(&log);
+        assert_eq!(first.state.summary.health.records, 2);
+        assert_eq!(first.offset, std::fs::metadata(&log).unwrap().len());
+        assert_eq!(listed(tmp.path())[0].status, SessionStatus::Working);
+
+        // Appended, with a last line still being written.
+        let reply = event(
+            "assistant.message",
+            json!({"messageId": "m2", "content": "done"}),
+        );
+        let end = event("assistant.turn_end", json!({"turnId": "0"}));
+        let mut file = std::fs::File::options().append(true).open(&log).unwrap();
+        file.write_all(lines(&[reply, end]).as_bytes()).unwrap();
+        file.write_all(b"{\"type\":\"user.mes").unwrap();
+        drop(file);
+        set_age(&log, Duration::from_secs(20));
+        let meta = std::fs::metadata(&log).unwrap();
+        let next = read_log(&log, &meta, Some(first.clone())).unwrap();
+        assert_eq!(next.state.summary.health.records, 4);
+        assert_eq!(next.offset + 17, meta.len());
+        assert_eq!(listed(tmp.path())[0].status, SessionStatus::WaitingForInput);
+
+        // A rewritten log with the same first bytes' length but other
+        // content, longer than what was read: read whole.
+        let other = event("user.message", json!({"content": "y"}));
+        let mut other_start = start();
+        other_start["id"] = json!("f");
+        write_log(
+            tmp.path(),
+            "s-1",
+            &[other_start, other.clone(), other.clone(), other],
+            Duration::from_secs(10),
+        );
+        let meta = std::fs::metadata(&log).unwrap();
+        let rewritten = read_log(&log, &meta, Some(next.clone())).unwrap();
+        assert_eq!(rewritten.state.summary.health.records, 4);
+        assert_eq!(rewritten.state.summary.message_count, 3);
+        assert_eq!(listed(tmp.path())[0].status, SessionStatus::Working);
+
+        // A shorter log: read whole.
+        write_log(tmp.path(), "s-1", &[start()], Duration::from_secs(5));
+        let meta = std::fs::metadata(&log).unwrap();
+        let shorter = read_log(&log, &meta, Some(rewritten)).unwrap();
+        assert_eq!(shorter.state.summary.health.records, 1);
+        assert_eq!(listed(tmp.path())[0].status, SessionStatus::WaitingForInput);
+    }
+
+    /// A line too long to hold counts as one unreadable record.
+    #[test]
+    fn an_overlong_line_is_unreadable_and_skipped() {
+        use std::io::Write;
+        let tmp = tempfile::tempdir().unwrap();
+        let log = write_log(tmp.path(), "s-1", &[start()], Duration::ZERO);
+        let mut file = std::fs::File::options().append(true).open(&log).unwrap();
+        file.write_all(&vec![b'x'; MAX_LINE_BYTES + 10]).unwrap();
+        file.write_all(b"\n").unwrap();
+        file.write_all(lines(&[event("user.message", json!({"content": "x"}))]).as_bytes())
+            .unwrap();
+        drop(file);
+        let read = read_whole(&log);
+        assert_eq!(read.state.summary.health.records, 3);
+        assert_eq!(read.state.summary.health.unreadable_records, 1);
+        assert_eq!(read.state.summary.message_count, 1);
+        assert_eq!(read.offset, std::fs::metadata(&log).unwrap().len());
+    }
+
+    /// M9 review (LOW): a log with no complete record is not listed.
+    #[test]
+    fn an_empty_log_is_left_out() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_log(tmp.path(), "empty", &[], Duration::ZERO);
+        let log = write_log(tmp.path(), "partial", &[], Duration::ZERO);
+        std::fs::write(&log, b"{\"type\":\"session.st").unwrap();
+        assert!(detect_under(tmp.path()).unwrap().is_empty());
+    }
+
+    /// M9 review (LOW): a session whose `events.jsonl` cannot be read is
+    /// named as an unreadable source.
+    #[test]
+    fn an_unreadable_log_is_an_unreadable_source() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = sessions_root(tmp.path());
+        write_log(tmp.path(), "fine", &[start()], Duration::ZERO);
+        assert_eq!(CopilotAdapter.readable_root_problem(&root, "~/r"), None);
+        std::fs::create_dir_all(root.join("odd").join("events.jsonl")).unwrap();
+        assert_eq!(
+            CopilotAdapter
+                .readable_root_problem(&root, "~/r")
+                .as_deref(),
+            Some("~/r/odd/events.jsonl could not be read.")
+        );
+        std::fs::create_dir_all(root.join("odd2").join("events.jsonl")).unwrap();
+        assert_eq!(
+            CopilotAdapter
+                .readable_root_problem(&root, "~/r")
+                .as_deref(),
+            Some("2 session logs under ~/r could not be read.")
+        );
+        // As `list` reports it.
+        let unreadable = crate::harness::unreadable_sources_with(
+            crate::session::adapters::registry(),
+            crate::session::ProviderFilter::ALL,
+            Some(tmp.path()),
+            Vec::new(),
+        );
+        let copilot: Vec<_> = unreadable
+            .iter()
+            .filter(|u| u.provider == SessionProvider::Copilot)
+            .map(|u| u.reason.as_str())
+            .collect();
+        assert_eq!(
+            copilot,
+            ["2 session logs under ~/.copilot/session-state could not be read."]
+        );
+        // The sessions that can be read are still listed.
+        assert_eq!(detect_under(tmp.path()).unwrap().len(), 1);
+    }
+
+    /// M9 review (LOW): `doctor` says when `COPILOT_HOME` is set.
+    #[test]
+    fn doctor_says_copilot_home_is_not_followed() {
+        use crate::harness::doctor::{report, DoctorEnv};
+        let tmp = tempfile::tempdir().unwrap();
+        let env = |copilot_home: Option<&str>| DoctorEnv {
+            home: tmp.path().to_path_buf(),
+            xdg_data_home: None,
+            path_var: None,
+            install_dirs: Vec::new(),
+            probe_timeout: Duration::from_secs(2),
+            opencode_server: None,
+            copilot_home: copilot_home.map(Into::into),
+        };
+        let reasons = |copilot_home| {
+            report(&env(copilot_home))
+                .providers
+                .into_iter()
+                .find(|p| p.provider == SessionProvider::Copilot)
+                .unwrap()
+                .reasons
+        };
+        assert!(reasons(None)
+            .iter()
+            .all(|r| r.code != "copilotHomeNotFollowed"));
+        let set = reasons(Some("/elsewhere"));
+        let reason = set
+            .iter()
+            .find(|r| r.code == "copilotHomeNotFollowed")
+            .unwrap();
+        assert_eq!(
+            reason.message,
+            "COPILOT_HOME is set, and c9watch does not follow it: it reads only \
+             ~/.copilot/session-state."
+        );
     }
 
     /// A bare id that is a Copilot session's makes a bare rename ask for a
