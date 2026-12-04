@@ -5,7 +5,8 @@
 //! session the scenario is about: listed with a [`SessionStatus`], or not
 //! listed. Process tables (`claude agents --json` output, pid liveness, start
 //! times, Pi's process probe) are injected; nothing reads the real
-//! `~/.claude`, `~/.codex`, `~/.cursor` or `~/.pi` session data. Timestamps
+//! `~/.claude`, `~/.codex`, `~/.cursor` or `~/.pi` session data, nor the
+//! real OpenCode database. Timestamps
 //! are written relative to the real clock, since the status heuristics read
 //! `Utc::now()` themselves.
 //!
@@ -59,10 +60,11 @@ enum Source {
     /// Cursor with the user's hook running `c9watch report --from cursor`.
     CursorHook,
     Pi,
+    Opencode,
     Copilot,
 }
 
-const SOURCES: [Source; 8] = [
+const SOURCES: [Source; 9] = [
     Source::ClaudeCli,
     Source::ClaudeLegacy,
     Source::Codex,
@@ -70,6 +72,7 @@ const SOURCES: [Source; 8] = [
     Source::Cursor,
     Source::CursorHook,
     Source::Pi,
+    Source::Opencode,
     Source::Copilot,
 ];
 
@@ -83,6 +86,7 @@ impl Source {
             Source::Cursor => "Cursor",
             Source::CursorHook => "Cursor (hook)",
             Source::Pi => "Pi",
+            Source::Opencode => "OpenCode",
             // No real record yet: the cells run on records made from the
             // 1.0.121 schema, and the label says so.
             Source::Copilot => "GitHub Copilot CLI (synthetic records)",
@@ -150,6 +154,9 @@ struct Cell {
     /// The cell passes, but the detection is a heuristic with these known
     /// errors.
     heuristic: Option<&'static str>,
+    /// The cell passes; a limit of the expected status the reader should
+    /// know about.
+    note: Option<&'static str>,
 }
 
 const fn cell(source: Source, scenario: Scenario, expect: Expect) -> Cell {
@@ -159,6 +166,7 @@ const fn cell(source: Source, scenario: Scenario, expect: Expect) -> Cell {
         expect,
         gap: None,
         heuristic: None,
+        note: None,
     }
 }
 
@@ -169,6 +177,7 @@ const fn gap(source: Source, scenario: Scenario, expect: Expect, why: &'static s
         expect,
         gap: Some(why),
         heuristic: None,
+        note: None,
     }
 }
 
@@ -184,6 +193,18 @@ const fn heuristic(
         expect,
         gap: None,
         heuristic: Some(errors),
+        note: None,
+    }
+}
+
+const fn noted(source: Source, scenario: Scenario, expect: Expect, note: &'static str) -> Cell {
+    Cell {
+        source,
+        scenario,
+        expect,
+        gap: None,
+        heuristic: None,
+        note: Some(note),
     }
 }
 
@@ -194,6 +215,7 @@ const fn not_applicable(source: Source, scenario: Scenario, why: &'static str) -
         expect: Expect::NotApplicable(why),
         gap: None,
         heuristic: None,
+        note: None,
     }
 }
 
@@ -208,6 +230,20 @@ the user approves, approval delay + the command's 30 s yield can pass 35 s and s
 NeedsAttention for a short time; (b) approvals without a marker (`apply_patch` outside the \
 writable roots, untrusted-mode prompts) stay Working. `request_user_input` is exact. See \
 docs/research/codex-approval-signal-2026-10.md";
+
+const OPENCODE_PID_REUSE_HEURISTIC: &str = "OpenCode writes no pid. A turn in flight (the \
+`time_suspended` claim) counts only while an `opencode` process runs that started before the \
+session's last write (10 s grace). Known errors: (a) an OpenCode that dies mid-turn while another \
+keeps running (the shared `opencode serve` the TUI starts, or a TUI that outlives its server) \
+leaves its claim: Working until nothing was written to the session or its child sessions for 10 \
+minutes, then uncertain; (b) a turn that a new OpenCode resumes at start is hidden until its \
+first write";
+
+const OPENCODE_LONG_TURN_NOTE: &str = "OpenCode writes nothing while a tool runs or a \
+permission request waits. A turn in flight with no write to the session or its child sessions for \
+10 minutes (`STALE_CLAIM_MS`) shows as uncertain, not Working: a tool run or a permission wait \
+longer than that shows uncertain until OpenCode writes again (the shell tool's own timeout is 2 \
+minutes by default)";
 
 const COPILOT_NO_PROCESS: &str = "c9watch reads no process evidence for Copilot CLI (whether it \
 keeps `events.jsonl` open, and the name of its per-session in-use lock, are not confirmed), so a \
@@ -289,6 +325,29 @@ user, assistant and toolResult messages (pi.rs:8-10). Only an extension can ask 
         "Pi 0.87.1 has no built-in subagents (none in its docs); every Pi session is a root \
 (pi.rs:317)",
     ),
+    noted(
+        So::Opencode,
+        Sc::Working,
+        Listed(Working),
+        OPENCODE_LONG_TURN_NOTE,
+    ),
+    gap(
+        So::Opencode,
+        Sc::Waiting,
+        Listed(NeedsAttention),
+        "OpenCode 2.0.15 keeps a pending permission request in memory only (`permission.asked` is \
+an ephemeral event, packages/schema/src/permission.ts); the database shows the turn as in flight, \
+so it reads as Working",
+    ),
+    cell(So::Opencode, Sc::Idle, Listed(WaitingForInput)),
+    cell(So::Opencode, Sc::Killed, Hidden),
+    heuristic(
+        So::Opencode,
+        Sc::PidReuse,
+        Hidden,
+        OPENCODE_PID_REUSE_HEURISTIC,
+    ),
+    cell(So::Opencode, Sc::Subagent, Listed(Working)),
     cell(So::Copilot, Sc::Working, Listed(Working)),
     cell(So::Copilot, Sc::Waiting, Listed(NeedsAttention)),
     cell(So::Copilot, Sc::Idle, Listed(WaitingForInput)),
@@ -348,6 +407,7 @@ fn observe(source: Source, scenario: Scenario) -> Expect {
             cursor(tmp.path(), scenario)
         }
         So::Pi => pi(tmp.path(), scenario),
+        So::Opencode => opencode(tmp.path(), scenario),
         So::Copilot => copilot(tmp.path(), scenario),
     };
     let reports = ReportSnapshot::load(&reports_dir, chrono::Utc::now().timestamp_millis());
@@ -935,6 +995,72 @@ fn pi(tmp: &Path, scenario: Scenario) -> Fixture {
     }
 }
 
+// ── OpenCode ────────────────────────────────────────────────────────
+
+const OPENCODE_ROOT: &str = "ses_0accuracymatrixroot00000000";
+const OPENCODE_CHILD: &str = "ses_0accuracymatrixchild0000000";
+
+/// An OpenCode 2 database with the corpus sample's DDL (OpenCode 2.0.15)
+/// and made-up rows, read by the real database reader.
+fn opencode(tmp: &Path, scenario: Scenario) -> Fixture {
+    use super::opencode_db::test_support::{corpus_ddl, FixedProcesses};
+    use super::opencode_db::{OpencodeDbSource, OpencodeProcesses};
+    if scenario == Sc::Waiting {
+        panic!("route1-B: no OpenCode approval signal is in the database");
+    }
+    let now = chrono::Utc::now().timestamp_millis();
+    let db = tmp.join("opencode.db");
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute_batch(&corpus_ddl()).unwrap();
+    conn.execute(
+        "INSERT INTO project (id, worktree, time_created, time_updated, sandboxes) \
+         VALUES ('prj_matrix', '/tmp/accuracy-matrix-opencode', ?1, ?1, '[]')",
+        [now - 600_000],
+    )
+    .unwrap();
+    let session = |id: &str, parent: Option<&str>, claimed: bool| {
+        // The last write was a minute ago. A turn in flight holds the claim
+        // (set when it started); a finished one has its idle outcome.
+        conn.execute(
+            "INSERT INTO session_v2 (id, project_id, parent_id, slug, directory, title, version, \
+             time_created, time_updated, time_suspended, time_idle, idle_outcome) \
+             VALUES (?1, 'prj_matrix', ?2, 's', '/tmp/accuracy-matrix-opencode', 'fix it', \
+             '2.0.15', ?3, ?4, ?5, ?6, ?7)",
+            rusqlite::params![
+                id,
+                parent,
+                now - 600_000,
+                now - 60_000,
+                claimed.then_some(now - 90_000),
+                (!claimed).then_some(now - 60_000),
+                (!claimed).then_some("succeeded"),
+            ],
+        )
+        .unwrap();
+    };
+    let claimed = scenario != Sc::Idle;
+    session(OPENCODE_ROOT, None, claimed);
+    if scenario == Sc::Subagent {
+        session(OPENCODE_CHILD, Some(OPENCODE_ROOT), true);
+    }
+    drop(conn);
+    let processes = match scenario {
+        // No `opencode` process any more.
+        Sc::Killed => OpencodeProcesses::Live(vec![]),
+        // A new OpenCode (possibly on the old pid), started after the
+        // session's last write.
+        Sc::PidReuse => OpencodeProcesses::Live(vec![Some(now - 5_000)]),
+        _ => OpencodeProcesses::Live(vec![Some(now - 3_600_000)]),
+    };
+    let mut source = OpencodeDbSource::at(
+        db,
+        "opencode.db".into(),
+        Box::new(FixedProcesses(processes)),
+    );
+    let detected = source.detect().unwrap();
+    subject_fixture(detected, scenario, OPENCODE_ROOT, OPENCODE_CHILD)
+}
+
 // ── GitHub Copilot CLI ──────────────────────────────────────────────
 
 const COPILOT_ID: &str = "c0b1107c-0000-4000-8000-0000000000c1";
@@ -1031,10 +1157,11 @@ fn render_cell(cell: &Cell) -> String {
         Hidden => "hidden".to_string(),
         Expect::NotApplicable(_) => return "➖ n/a".to_string(),
     };
-    match (cell.gap, cell.heuristic) {
-        (Some(_), _) => format!("❌ gap (want {expect})"),
-        (None, Some(_)) => format!("⚠️ {expect} (heuristic)"),
-        (None, None) => format!("✅ {expect}"),
+    match (cell.gap, cell.heuristic, cell.note) {
+        (Some(_), _, _) => format!("❌ gap (want {expect})"),
+        (None, Some(_), _) => format!("⚠️ {expect} (heuristic)"),
+        (None, None, Some(_)) => format!("✅ {expect} (note)"),
+        (None, None, None) => format!("✅ {expect}"),
     }
 }
 
@@ -1078,6 +1205,9 @@ fn render_table() -> String {
         "Heuristic cells (the test passes; known errors):",
         |c| c.heuristic,
     );
+    section(&mut out, "Notes (the test passes; a limit to know):", |c| {
+        c.note
+    });
     section(&mut out, "Not applicable (no test):", |c| match c.expect {
         Expect::NotApplicable(why) => Some(why),
         _ => None,
@@ -1100,6 +1230,14 @@ fn matrix_has_one_cell_per_source_and_scenario() {
             assert_eq!(count, 1, "{source:?} × {scenario:?}");
         }
     }
+}
+
+/// The OpenCode Working note names the stale-claim limit; keep it true.
+#[test]
+fn opencode_long_turn_note_matches_the_stale_claim_limit() {
+    assert_eq!(super::opencode_db::STALE_CLAIM_MS, 10 * 60 * 1000);
+    assert!(OPENCODE_LONG_TURN_NOTE.contains("10 minutes"));
+    assert!(OPENCODE_LONG_TURN_NOTE.contains("uncertain"));
 }
 
 #[test]
@@ -1193,6 +1331,18 @@ scenario_tests! { Pi;
     pi_idle => Idle,
     pi_killed => Killed,
     pi_pid_reuse => PidReuse,
+}
+
+scenario_tests! { Opencode;
+    opencode_working => Working,
+    #[ignore = "route1-B: OpenCode 2.0.15 keeps a pending permission request in memory only (`permission.asked` is \
+an ephemeral event, packages/schema/src/permission.ts); the database shows the turn as in flight, \
+so it reads as Working"]
+    opencode_waiting => Waiting,
+    opencode_idle => Idle,
+    opencode_killed => Killed,
+    opencode_pid_reuse => PidReuse,
+    opencode_subagent => Subagent,
 }
 
 scenario_tests! { Copilot;

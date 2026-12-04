@@ -243,7 +243,8 @@ pub trait ProviderAdapter: Sync {
 
     /// Why the last [`ProviderAdapter::detect_polled`] could not read the
     /// source, for a provider that always answers. The default is none.
-    fn polled_error(&self) -> Option<String> {
+    fn polled_error(&self, owners: &ProviderSourceOwners) -> Option<String> {
+        let _ = owners;
         None
     }
 
@@ -325,6 +326,13 @@ pub trait ProviderAdapter: Sync {
         Vec::new()
     }
 
+    /// [`ProviderAdapter::reference_ids`], or why the provider's source
+    /// could not be read (c9watch's own wording, shown when no session
+    /// matches). The default never fails.
+    fn reference_ids_checked(&self, home: &Path, prefix: &str) -> Result<Vec<String>, String> {
+        Ok(self.reference_ids(home, prefix))
+    }
+
     /// Whether `id` is a whole session id of this provider even when no
     /// listing has it, so a provider-scoped reference resolves to it as is.
     /// The default is no.
@@ -373,6 +381,20 @@ pub trait ProviderAdapter: Sync {
     fn readable_root_problem(&self, root: &Path, shown_root: &str) -> Option<String> {
         let _ = (root, shown_root);
         None
+    }
+
+    /// Whether the source a session was indexed from (`path`, with the
+    /// session's id) still exists, for the local index's gone sweep and its
+    /// read path (M14). The default is the file at `path`: present,
+    /// missing (NotFound) or unknown. A provider whose sources are rows of
+    /// one database file answers for the row (OpenCode, M8).
+    fn source_state(
+        &self,
+        path: &Path,
+        session_id: &str,
+    ) -> crate::session::local_index::SourceState {
+        let _ = session_id;
+        crate::session::local_index::source_state(path)
     }
 
     /// This harness's own `doctor` checks, after the generic ones: reasons,
@@ -796,7 +818,7 @@ mod tests {
             ),
             (
                 SessionProvider::Opencode,
-                &[Server],
+                &[Database, Server],
                 &["detection", "conversation", "subagents"],
             ),
             (

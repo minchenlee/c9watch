@@ -9,7 +9,7 @@ One sample for each provider. Each provider folder has a `manifest.json` that sa
 | Codex | `codex/home/.codex/sessions/...` | 0.171.0 | idle | status replay |
 | Pi | `pi/home/.pi/agent/sessions/...` | 1.3.0 (inferred from the install time) | idle | status replay |
 | Cursor | `cursor/home/.cursor/projects/...` | not recorded | idle | status replay |
-| OpenCode | `opencode/opencode.sql` | 2.0.15 | idle | rows only, no status replay (waits for M8) |
+| OpenCode | `opencode/opencode.sql` | 2.0.15 | idle | status replay (database reader, M8) |
 | GitHub Copilot CLI | none yet (see "Capturing a Copilot CLI record" below) | — | — | none: `list-copilot.json` comes from a synthetic fixture outside this folder |
 
 ## Layout
@@ -46,10 +46,15 @@ when the record has none, that `harnessVersionSource` says how it was inferred).
 Claude Code has a second test for the CLI backend (`claude agents --json`). There the status
 word comes from the injected CLI row, so it only shows that the record is matched and listed.
 
-The OpenCode test is not a status replay. It loads `opencode.sql` into an in-memory SQLite
-database and checks the row counts, the session id, the version column and the last message
-row against the manifest. It fails if the manifest sets `expectedStatus`, so a status cannot be
-claimed before a replay exists.
+The OpenCode test (roadmap M8) loads `opencode.sql` into a database at
+`<temp home>/.local/share/opencode/opencode.db`, checks the row counts and the version column
+against the manifest, and runs the real database reader (no server configured): with an injected
+`opencode` process it compares the row with `sessionId`, `expectedStatus` and `cwd`, without one
+it expects no row, and it reads the conversation with the function behind `c9watch view`. The
+records are SQL rows, not a file with an mtime, so the clock is injected instead: the reader runs
+one minute after the session's last write, read from the rows. A second test,
+`opencode_record_is_the_same_session_in_list_and_the_monitor`, checks that the commands'
+detection and the app's poll list the same session with the same status.
 
 ## Activity tests
 
@@ -88,9 +93,9 @@ made-up record is added to this corpus.
 The Claude Code, Codex, Cursor and Pi replay tests also print the replayed row the way
 `c9watch list` does (`cli::list_output`, full form) and compare it with
 `tests/fixtures/cli-golden/list-<provider>.json` (roadmap M4). Replaced before the comparison:
-`modified` (the copy's mtime) and, for Cursor, the project path and name, which depend on the
-machine (see Limits). The CLI build runs them (`--features cli`). OpenCode has no `list`
-golden: there is no replay of its sample.
+`modified` (the copy's mtime; for OpenCode, the last write in the rows) and, for Cursor, the
+project path and name, which depend on the machine (see Limits). The CLI build runs them
+(`--features cli`). OpenCode's golden is `list-opencode.json` (M8).
 
 `src-tauri/tests/cli_golden.rs` merges the four `home` trees into one, sets every file's mtime to
 2026-01-01T00:00:00Z, and runs `history`, `search`, `view`, `cost` and `stop` on it; their goldens
@@ -163,9 +168,11 @@ The sanitizer is closed-world: it copies a field only when the field is on an ex
 - The Pi and Cursor records do not say which harness version wrote them. For Pi the owner
   inferred 1.3.0 from the install time (`harnessVersionSource` says so), so the daily check
   compares it; Cursor stays "not recorded" and the daily check cannot say whether it is behind.
-- The OpenCode sample has no status replay: c9watch reads OpenCode over HTTP today, and the HTTP
-  status comes from the running server, not from these tables. It waits for the database
-  reader (roadmap M8).
+- The OpenCode sample is an idle session. The columns read for a turn in flight
+  (`time_suspended`) and for subagents (`parent_id`) are covered only by synthetic rows in
+  `src/session/opencode_db.rs` and `src/session/accuracy_matrix.rs`, whose layout is the
+  sample's DDL and whose values are made up. No captured OpenCode database has a turn in
+  flight yet.
 - The Cursor transcript has no cwd. Without Cursor's `state.vscdb`, c9watch decodes the folder
   name against the local file system, so the project path it shows for this sample depends on
   the machine. The replay test does not check it.

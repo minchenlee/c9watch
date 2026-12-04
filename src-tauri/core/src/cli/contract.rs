@@ -439,8 +439,14 @@ pub(super) mod tests {
             })
             .filter(|g| dir.join(format!("{g}.json")).is_file())
             .collect();
-        // The four corpus replays M4 started from are among them.
-        for corpus in ["list-claude-code", "list-codex", "list-cursor", "list-pi"] {
+        // The corpus replays are among them.
+        for corpus in [
+            "list-claude-code",
+            "list-codex",
+            "list-cursor",
+            "list-pi",
+            "list-opencode",
+        ] {
             assert!(goldens.iter().any(|g| g == corpus), "{corpus} is missing");
         }
         let mut checked = 0;

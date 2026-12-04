@@ -147,7 +147,7 @@ impl DetectorState {
                     Some(found) => others.push(found),
                     None => self.failed.push(provider),
                 }
-                if let Some(error) = adapter.polled_error() {
+                if let Some(error) = adapter.polled_error(&self.provider_sources) {
                     errors.push(crate::harness::detection_failure(provider, &error));
                 }
             }
@@ -258,6 +258,13 @@ impl DetectorState {
         self.last_backend_check = now();
         self.now = now;
         self.probe_cli = probe_cli;
+        self
+    }
+
+    /// Test-only: the provider sources the poll reads.
+    #[cfg(test)]
+    pub(crate) fn with_provider_sources(mut self, owners: ProviderSourceOwners) -> Self {
+        self.provider_sources = owners;
         self
     }
 

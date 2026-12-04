@@ -24,6 +24,7 @@ pub mod hidden_sessions;
 mod hook_replay;
 mod open_files;
 pub mod opencode;
+pub(crate) mod opencode_db;
 pub mod parser;
 pub mod permissions;
 pub mod pi;

@@ -27,7 +27,7 @@ Scenarios:
 
 Status names: `Working`, `NeedsAttention` (needs you), `WaitingForInput` (idle), `hidden` (no row).
 
-Marks: ✅ proven by a test; ⚠️ proven by a test, but the detection is a heuristic with known errors; ❌ gap (ignored test); ➖ the situation does not exist for that source (no test).
+Marks: ✅ proven by a test; ⚠️ proven by a test, but the detection is a heuristic with known errors; "(note)" proven by a test, with a limit listed under Notes; ❌ gap (ignored test); ➖ the situation does not exist for that source (no test).
 
 The `(hook)` rows are the same situations with the opt-in hook the user adds
 to the harness, running `c9watch report` (see [report.md](report.md)). The
@@ -69,18 +69,25 @@ GitHub Copilot CLI (preview): no real Copilot CLI record has been read yet. Its 
 | Cursor | ✅ Working | ❌ gap (want NeedsAttention) | ✅ WaitingForInput | ✅ hidden | ✅ hidden | ✅ Working |
 | Cursor (hook) | ✅ Working | ❌ gap (want NeedsAttention) | ✅ WaitingForInput | ✅ hidden | ✅ hidden | ✅ Working |
 | Pi | ✅ Working | ➖ n/a | ✅ WaitingForInput | ✅ hidden | ✅ hidden | ➖ n/a |
+| OpenCode | ✅ Working (note) | ❌ gap (want NeedsAttention) | ✅ WaitingForInput | ✅ hidden | ⚠️ hidden (heuristic) | ✅ Working |
 | GitHub Copilot CLI (synthetic records) | ✅ Working | ✅ NeedsAttention | ✅ WaitingForInput | ❌ gap (want hidden) | ❌ gap (want hidden) | ➖ n/a |
 
 Gaps (each is an `#[ignore = "route1-B: …"]` test):
 
 - Cursor × waiting: no approval signal is known in the Cursor transcript (records are role messages and `turn_ended`); not yet checked whether a pending `tool_use` is written before the prompt
 - Cursor (hook) × waiting: no documented Cursor hook event marks a wait for approval (cursor.com/docs/hooks, read 2026-12-04). `beforeShellExecution` and `beforeMCPExecution` run before every command, approved or not, and are permission hooks that `report` must not be
+- OpenCode × waiting: OpenCode 2.0.15 keeps a pending permission request in memory only (`permission.asked` is an ephemeral event, packages/schema/src/permission.ts); the database shows the turn as in flight, so it reads as Working
 - GitHub Copilot CLI (synthetic records) × killed: c9watch reads no process evidence for Copilot CLI (whether it keeps `events.jsonl` open, and the name of its per-session in-use lock, are not confirmed), so a session whose process is gone stays listed until its log is 30 min (idle) or 4 h (working or waiting) old, or until `session.shutdown`
 - GitHub Copilot CLI (synthetic records) × pid reuse: c9watch reads no process evidence for Copilot CLI (whether it keeps `events.jsonl` open, and the name of its per-session in-use lock, are not confirmed), so a session whose process is gone stays listed until its log is 30 min (idle) or 4 h (working or waiting) old, or until `session.shutdown`
 
 Heuristic cells (the test passes; known errors):
 
 - Codex × waiting: an escalated tool call with no later record for 35 s (`CODEX_ESCALATION_APPROVAL_DELAY_MS`) counts as waiting for approval. Known errors: (a) after the user approves, approval delay + the command's 30 s yield can pass 35 s and show NeedsAttention for a short time; (b) approvals without a marker (`apply_patch` outside the writable roots, untrusted-mode prompts) stay Working. `request_user_input` is exact. See docs/research/codex-approval-signal-2026-10.md
+- OpenCode × pid reuse: OpenCode writes no pid. A turn in flight (the `time_suspended` claim) counts only while an `opencode` process runs that started before the session's last write (10 s grace). Known errors: (a) an OpenCode that dies mid-turn while another keeps running (the shared `opencode serve` the TUI starts, or a TUI that outlives its server) leaves its claim: Working until nothing was written to the session or its child sessions for 10 minutes, then uncertain; (b) a turn that a new OpenCode resumes at start is hidden until its first write
+
+Notes (the test passes; a limit to know):
+
+- OpenCode × working: OpenCode writes nothing while a tool runs or a permission request waits. A turn in flight with no write to the session or its child sessions for 10 minutes (`STALE_CLAIM_MS`) shows as uncertain, not Working: a tool run or a permission wait longer than that shows uncertain until OpenCode writes again (the shell tool's own timeout is 2 minutes by default)
 
 Not applicable (no test):
 

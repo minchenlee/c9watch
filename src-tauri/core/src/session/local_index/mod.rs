@@ -194,7 +194,7 @@ impl SourceRef {
 /// Whether a recorded source file exists, as both the importer's gone sweep
 /// and the read path see it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SourceState {
+pub enum SourceState {
     Present,
     /// NotFound. A symlink is followed: a link whose target was deleted is
     /// missing, like the file it stood for.

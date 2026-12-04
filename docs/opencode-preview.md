@@ -1,5 +1,10 @@
 # OpenCode monitoring preview
 
+> **Since roadmap M8** c9watch reads OpenCode 2 from its own database with
+> no setup (see [cli.md](cli.md#opencode)). This page describes the older
+> server path, which still applies when you set a server: c9watch then
+> reads that server instead of the database.
+
 This preview connects to one explicitly configured OpenCode HTTP server. It
 adds session cards, the OpenCode filter/badge, parent/child grouping, and
 on-demand text/tool-result conversation reads. It does not discover running
