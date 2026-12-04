@@ -376,7 +376,9 @@ they were read.
 A Codex shell tool call (`exec_command`, `shell`, ...) and the execution record
 with its call ID are one event, the record. A tool call with no record (the
 command is still running, was killed, or the rollout has no records) is an
-event of its own, without a status until its output is read.
+event of its own, without a status until its output is read. A record that is
+left out (`user_shell`, `unified_exec_interaction`, or one without a timestamp)
+pairs with no call.
 
 A Claude Code command, from `activity-claude-code.json`:
 
@@ -422,10 +424,11 @@ Without `--compact`, command text and subagent descriptions are printed, as
   not shown until its record is written.
 - A script is read, never run; a command has text only when its `cmd` is one
   plain string literal. Every `/` that can be a division or the start of a
-  regular expression is read both ways (up to 32 readings in all). When the
-  readings do not all find the same calls, only the commands that every
-  reading finds at the same place are kept, without text, and questions and
-  patches of that script are dropped: a call is missed rather than guessed.
+  regular expression is read both ways (up to 32 readings in all). A script
+  that needs more readings gives no call at all. When the readings do not all
+  find the same calls, only the commands that every reading finds at the same
+  place are kept, without text, and questions and patches of that script are
+  dropped: a call is missed rather than guessed.
 - Codex file edits come from `apply_patch` patches. Text that looks like a
   patch is never printed as a command.
 - `cost` is `null` when a model has no price in c9watch. The tokens are still
@@ -436,10 +439,14 @@ Without `--compact`, command text and subagent descriptions are printed, as
   parent's first record to the day after its last are searched. Their events
   have no description, end or status.
 - Claude Code: an interrupted turn is detected from a user line whose whole
-  text is `[Request interrupted by user]` or `[Request interrupted by user for tool use]`
+  text, with system tags such as `<system-reminder>` removed and trimmed, is
+  `[Request interrupted by user]` or `[Request interrupted by user for tool use]`
   (not `isMeta`, not a compaction summary, and not right after a turn end with
   nothing since). Only the first form is in a record we have (Claude Code
-  2.1.336). Stop hooks that keep a turn going are not handled.
+  2.1.336). A prompt the user types that is exactly one of these forms cannot
+  be told from the marker: during a turn it ends the turn as aborted, and
+  right after a finished turn it is neither a prompt nor a turn end. Stop
+  hooks that keep a turn going are not handled.
 - Cursor, Pi and OpenCode have no timeline.
 
 ### `stop` — Stop a Session

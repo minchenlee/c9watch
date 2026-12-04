@@ -538,9 +538,10 @@ export interface ActivityTurnEndEvent extends ActivityEventBase {
   /** Cost of this turn. */
   cost?: ActivityCost;
   /**
-   * The user stopped the turn (Claude Code: a user line that is exactly
-   * "[Request interrupted by user]" or "[Request interrupted by user for tool
-   * use]"; Codex: `turn_aborted`). Left out when false.
+   * The user stopped the turn (Claude Code: a user line whose text, system
+   * tags removed, is exactly "[Request interrupted by user]" or "[Request
+   * interrupted by user for tool use]"; Codex: `turn_aborted`). Left out when
+   * false.
    */
   aborted?: boolean;
 }
