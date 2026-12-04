@@ -1,0 +1,28 @@
+{
+  "exit": 0,
+  "stderr": [],
+  "stdout": [
+    {
+      "messages": [
+        {
+          "content": "[exec] call_00010016 - await tools.exec_command({cmd:\"redacted-command-17\"});",
+          "messageType": "ToolUse",
+          "timestamp": "2026-01-01T00:02:46.874Z"
+        },
+        {
+          "content": "[Result] call_00010016: redacted output",
+          "messageType": "ToolResult",
+          "timestamp": "2026-01-01T00:02:47.074Z"
+        },
+        {
+          "content": "redacted text 14",
+          "messageType": "Assistant",
+          "timestamp": "2026-01-01T00:02:53.373Z"
+        }
+      ],
+      "provider": "codex",
+      "schema": 1,
+      "sessionId": "00000000-0000-7000-8000-000000010001"
+    }
+  ]
+}
