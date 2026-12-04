@@ -940,7 +940,7 @@ pub fn overlay(
         return (base, base_pending);
     };
     let wait = report.open_waits().first().filter(|wait| {
-        !turn_ended_at_ms.is_some_and(|ended| ended > wait.since_ms + TURN_END_GRACE_MS)
+        turn_ended_at_ms.is_none_or(|ended| ended <= wait.since_ms + TURN_END_GRACE_MS)
     });
     if let Some(wait) = wait {
         return (
