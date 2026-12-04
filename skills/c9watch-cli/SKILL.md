@@ -23,7 +23,8 @@ Every session carries a `provider` (<!-- harness:keys -->`claudeCode`, `codex`, 
 <!-- harness:coverage:start -->
 | Command | Claude Code | Codex | Cursor Agent | Pi | OpenCode |
 |---|---|---|---|---|---|
-| `list`, `status`, `watch`, `wait`, `tree`, `wait --children` | yes | yes | yes | yes | yes |
+| `list`, `status`, `watch`, `wait` | yes | yes | yes | yes | yes |
+| `tree`, `wait --children` | yes (subagents, teammates) | yes (threads) | yes (subagent chats) | yes (no links) | yes (child sessions) |
 | `view` | yes | yes | yes | yes | yes |
 | `history`, `search` | yes | yes | yes | yes | no |
 | `cost` | yes | yes | no | yes | no |
@@ -75,7 +76,7 @@ Status values (the same four as `docs/cli.md`; no other value is ever printed):
 | `WaitingForInput` | The agent finished its turn and waits for the next prompt (idle). |
 | `Connecting` | The session is starting, or has had no activity yet. |
 
-`NeedsAttention` is not reported by every provider (for Codex, the approval of an escalated command shows after about 35 seconds). Do not read its absence as "nothing is waiting" for a provider whose accuracy matrix row (`docs/accuracy-matrix.md` in the c9watch repository) has no needs-attention cell.
+`NeedsAttention` is not reported by every provider: <!-- harness:needs-attention -->Claude Code and Codex sessions can show it; Cursor Agent, Pi and OpenCode sessions never do<!-- /harness:needs-attention -->. For Codex, the approval of an escalated command shows after about 35 seconds. Do not read its absence as "nothing is waiting" for a provider that never shows it.
 
 Compact output keeps identity and state and drops the conversation text. Main fields: `id`, `pid`, `status`, `projectPath`, `sessionName`, `sessionKey`, `provider`, `canOpen`, `canStop`, `canRename`, `sourceHealth`, `pendingToolName`, plus parent/subagent and title fields when set (full list in `docs/cli.md`).
 

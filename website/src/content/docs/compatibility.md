@@ -53,7 +53,8 @@ The `c9watch` CLI reads the same agents: <!-- harness:agents -->Claude Code, Cod
 <!-- harness:coverage:start -->
 | Command | Claude Code | Codex | Cursor Agent | Pi | OpenCode |
 |---|---|---|---|---|---|
-| `list`, `status`, `watch`, `wait`, `tree`, `wait --children` | yes | yes | yes | yes | yes |
+| `list`, `status`, `watch`, `wait` | yes | yes | yes | yes | yes |
+| `tree`, `wait --children` | yes (subagents, teammates) | yes (threads) | yes (subagent chats) | yes (no links) | yes (child sessions) |
 | `view` | yes | yes | yes | yes | yes |
 | `history`, `search` | yes | yes | yes | yes | no |
 | `cost` | yes | yes | no | yes | no |
