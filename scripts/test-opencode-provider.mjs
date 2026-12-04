@@ -43,7 +43,9 @@ test('directory-qualified OpenCode roots and children cannot collide', () => {
 });
 
 test('provider registry keeps labels, order and known-provider checks stable', () => {
-  assert.deepEqual(provider.PROVIDERS.map(p => p.id), ['claudeCode', 'codex', 'cursor', 'pi', 'opencode']);
+  // The first five keep their order; a new provider is appended
+  // (scripts/test-provider-registry.mjs checks the whole list).
+  assert.deepEqual(provider.PROVIDERS.slice(0, 5).map(p => p.id), ['claudeCode', 'codex', 'cursor', 'pi', 'opencode']);
   const badge = { claudeCode: 'CLAUDE CODE', codex: 'CODEX', cursor: 'CURSOR', pi: 'PI', opencode: 'OPENCODE' };
   const filter = { claudeCode: 'Claude Code', codex: 'Codex', cursor: 'Cursor', pi: 'Pi', opencode: 'OpenCode' };
   for (const id of Object.keys(badge)) {

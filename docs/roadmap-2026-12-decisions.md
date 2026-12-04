@@ -998,7 +998,10 @@ import), for JSON only.
   skip it, and the daily version check (`scripts/harness-drift.mjs`)
   writes "Not checked (no real record in the corpus yet): <label>." under
   its table instead of failing on a missing manifest. The five providers
-  keep their folders, so the check's output is unchanged for them.
+  keep their folders, so the check's output is unchanged for them. Its
+  tests pass the list to `renderSummary` (empty where they pin the whole
+  text), and `test-opencode-provider.mjs` pins the order of the first
+  five providers only, so a sixth entry needs no test edit there.
 - **The app badge's base colour is muted.** Claude Code's amber moved
   from `.provider-badge` to `.provider-badge.claudeCode`; the five
   providers look the same (every session maps to one of them), and a

@@ -285,7 +285,11 @@ const command = (text) => String(text).replaceAll('%', '%25').replaceAll('\r', '
 const failedLookup = (row) =>
   row.broken ? `source changed (${row.error})` : `unknown (${row.error}, will retry tomorrow)`;
 
-export function renderSummary(rows, date) {
+/**
+ * The job summary. `withoutCorpus`: labels of the harnesses with no
+ * corpus record (the registry's, unless a test passes its own).
+ */
+export function renderSummary(rows, date, withoutCorpus = WITHOUT_CORPUS) {
   const behind = rows.filter((row) => row.state === 'behind');
   const broken = rows.filter((row) => row.latest === null && row.broken);
   const transient = rows.filter((row) => row.latest === null && !row.broken);
@@ -315,8 +319,8 @@ export function renderSummary(rows, date) {
       ? 'No harness is known to be behind.'
       : `Behind: ${behind.map((row) => cell(`${row.label} (${row.verified} → ${row.latest})`)).join(', ')}.`
   );
-  if (WITHOUT_CORPUS.length > 0) {
-    lines.push(`Not checked (no real record in the corpus yet): ${WITHOUT_CORPUS.map(cell).join(', ')}.`);
+  if (withoutCorpus.length > 0) {
+    lines.push(`Not checked (no real record in the corpus yet): ${withoutCorpus.map(cell).join(', ')}.`);
   }
   if (transient.length > 0) {
     lines.push(
