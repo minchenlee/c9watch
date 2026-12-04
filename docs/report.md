@@ -180,9 +180,11 @@ c9watch report --source my-agent --session "$SESSION_ID" --state ended
   `0-9`, `_`, `.`, `:`, `-`.
 - `--project`: an absolute path; default the current folder.
 
-A bad argument exits 1 with a JSON error on stderr and writes nothing.
+A bad argument (or `--tool` without `waiting`) is a usage error: exit 2,
+the argument parser's text on stderr, nothing written. A state that cannot
+be written exits 1 with a JSON error on stderr.
 
-`c9watch list` (also `status`, `watch`, `wait`) then shows the session with
+`c9watch list` (also `status`, `watch`, `wait`, `tree`) then shows the session with
 `provider: "reported"`, `id: "<source>/<session>"`, `reportedSource`, the
 status, `pendingToolName` and `waitingFor`. It is not shown with
 `--provider`. It disappears when it reports `ended`, or 1 hour after its last

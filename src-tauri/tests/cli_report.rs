@@ -154,9 +154,30 @@ fn a_reported_source_is_listed_updated_and_removed() {
     assert_eq!(mode(&env.state_file("my-agent.run-1.")) & 0o077, 0);
 }
 
+/// An invalid value is a usage error (exit 2, contract v1): parser text on
+/// stderr, nothing written.
 #[test]
-fn a_bad_flag_report_fails_and_writes_nothing() {
+fn a_bad_flag_report_is_a_usage_error_and_writes_nothing() {
     let env = Env::new();
+    for args in [
+        &["--source", "Bad", "--session", "s", "--state", "idle"][..],
+        &[
+            "--source",
+            "a",
+            "--session",
+            "s",
+            "--state",
+            "idle",
+            "--tool",
+            "shell",
+        ],
+        &["--dry-run"],
+    ] {
+        let out = env.run(&[&["report"][..], args].concat());
+        assert_eq!(out.status.code(), Some(2), "{args:?} {out:?}");
+        assert!(out.stdout.is_empty(), "{args:?}");
+        assert!(!out.stderr.is_empty(), "{args:?}");
+    }
     let out = env.run(&[
         "report",
         "--source",
@@ -166,11 +187,48 @@ fn a_bad_flag_report_fails_and_writes_nothing() {
         "--state",
         "idle",
     ]);
-    assert_eq!(out.status.code(), Some(1));
-    assert!(out.stdout.is_empty());
-    let err: Value = serde_json::from_slice(&out.stderr).unwrap();
-    assert!(err["error"].as_str().unwrap().contains("invalid source"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("invalid source"));
+    let out = env.run(&["report", "--dry-run"]);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--install"));
     assert!(!env.reports_dir().exists());
+}
+
+/// `tree` lists a reported session as a root without children.
+#[test]
+fn tree_shows_a_reported_session_as_a_root() {
+    let env = Env::new();
+    silent_success(&env.run(&[
+        "report",
+        "--source",
+        "my-agent",
+        "--session",
+        "run-1",
+        "--state",
+        "working",
+    ]));
+    for compact in [false, true] {
+        let args: &[&str] = if compact {
+            &["tree", "--compact"]
+        } else {
+            &["tree"]
+        };
+        let out = env.run(args);
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        let tree: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(tree["schema"], 1);
+        let roots: Vec<&Value> = tree["roots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|n| n["provider"] == "reported")
+            .collect();
+        assert_eq!(roots.len(), 1, "{tree}");
+        assert_eq!(roots[0]["key"], "reported:my-agent/run-1", "{tree}");
+        assert!(
+            roots[0]["children"].as_array().is_none_or(|c| c.is_empty()),
+            "{tree}"
+        );
+    }
 }
 
 #[test]
@@ -219,10 +277,6 @@ fn view_and_activity_say_a_reported_session_has_no_conversation() {
             );
         }
     }
-    let out = env.run(&["report", "--dry-run"]);
-    assert_eq!(out.status.code(), Some(1));
-    let err: Value = serde_json::from_slice(&out.stderr).unwrap();
-    assert_eq!(err["error"], "--dry-run goes with --install or --uninstall");
 }
 
 fn out_is_empty_stderr(out: &Output) -> bool {
@@ -299,5 +353,5 @@ fn the_codex_installer_runs_only_on_its_command_and_is_removable() {
         "--state",
         "idle",
     ]);
-    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(out.status.code(), Some(2));
 }

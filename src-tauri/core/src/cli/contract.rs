@@ -151,7 +151,7 @@ pub(super) fn cmd_schema(name: &str) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     #[test]
@@ -218,7 +218,7 @@ mod tests {
     use serde_json::Value;
     use std::path::Path;
 
-    fn schema_value(name: &str) -> Value {
+    pub(in crate::cli) fn schema_value(name: &str) -> Value {
         serde_json::from_str(schema_text(name).unwrap()).unwrap()
     }
 
@@ -226,7 +226,7 @@ mod tests {
     /// that lists `properties` and says nothing about other properties. The
     /// published files stay open (new fields are not breaking); a golden
     /// that passes the closed copy has no field the schema does not name.
-    fn closed(schema: Value) -> Value {
+    pub(in crate::cli) fn closed(schema: Value) -> Value {
         match schema {
             Value::Object(mut map) => {
                 if map.contains_key("properties") && !map.contains_key("additionalProperties") {
@@ -267,11 +267,19 @@ mod tests {
         }
     }
 
-    fn assert_valid(schema_name: &str, instance: &Value, golden: &str) {
-        for (label, schema) in [
-            ("published", schema_value(schema_name)),
-            ("closed", closed(schema_value(schema_name))),
-        ] {
+    pub(in crate::cli) fn assert_valid(schema_name: &str, instance: &Value, golden: &str) {
+        assert_valid_against(schema_value(schema_name), schema_name, instance, golden);
+    }
+
+    /// [`assert_valid`] with the schema given: the published copy and the
+    /// closed one.
+    pub(in crate::cli) fn assert_valid_against(
+        schema: Value,
+        schema_name: &str,
+        instance: &Value,
+        golden: &str,
+    ) {
+        for (label, schema) in [("published", schema.clone()), ("closed", closed(schema))] {
             let validator = jsonschema::validator_for(&schema)
                 .unwrap_or_else(|e| panic!("{schema_name}.schema.json: {e}"));
             let errors: Vec<String> = validator

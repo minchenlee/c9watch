@@ -33,6 +33,7 @@ pub enum InstallTarget {
 }
 
 #[derive(clap::Args, Debug, Clone)]
+#[command(group = clap::ArgGroup::new("install_target").args(["install", "uninstall"]))]
 pub struct ReportArgs {
     /// Read one hook event on stdin, as this harness sends it (codex, cursor).
     /// Prints nothing and exits 0 whatever happens, so the hook never decides
@@ -52,15 +53,15 @@ pub struct ReportArgs {
     pub uninstall: Option<InstallTarget>,
 
     /// With --install or --uninstall: print what would change and write nothing
-    #[arg(long)]
+    #[arg(long, requires = "install_target")]
     pub dry_run: bool,
 
     /// Source name for a harness c9watch has no adapter for: 1-32 of a-z, 0-9, '-'
-    #[arg(long, required_unless_present_any = ["from", "install", "uninstall", "dry_run"])]
+    #[arg(long, value_parser = parse_source, required_unless_present_any = ["from", "install", "uninstall", "dry_run"])]
     pub source: Option<String>,
 
     /// Session id within the source: 1-128 of A-Z, a-z, 0-9, '_', '.', '-'
-    #[arg(long, required_unless_present_any = ["from", "install", "uninstall", "dry_run"])]
+    #[arg(long, value_parser = parse_session, required_unless_present_any = ["from", "install", "uninstall", "dry_run"])]
     pub session: Option<String>,
 
     /// The session's state now
@@ -68,12 +69,38 @@ pub struct ReportArgs {
     pub state: Option<StateArg>,
 
     /// With `--state waiting`: the tool that waits for approval (a name only)
-    #[arg(long)]
+    #[arg(long, value_parser = parse_tool)]
     pub tool: Option<String>,
 
     /// Absolute project path (default: the current directory)
-    #[arg(long)]
+    #[arg(long, value_parser = parse_project)]
     pub project: Option<String>,
+}
+
+// An invalid value is a usage error (exit 2, contract v1), reported by the
+// argument parser before anything is read or written.
+
+fn parse_source(value: &str) -> Result<String, String> {
+    if value != Harness::Codex.source() && value != Harness::Cursor.source() {
+        check_source(value)?;
+    }
+    Ok(value.to_string())
+}
+
+fn parse_session(value: &str) -> Result<String, String> {
+    clean_id(value).ok_or_else(|| {
+        format!("invalid session '{value}': use 1-128 of A-Z, a-z, 0-9, '_', '.', '-'")
+    })
+}
+
+fn parse_tool(value: &str) -> Result<String, String> {
+    clean_tool_name(value).ok_or_else(|| {
+        "invalid tool name: use at most 64 of A-Z, a-z, 0-9, '_', '.', ':', '-'".into()
+    })
+}
+
+fn parse_project(value: &str) -> Result<String, String> {
+    clean_project_path(value).ok_or_else(|| "--project must be an absolute path".into())
 }
 
 /// What `view` and `activity` say for a reported session.
@@ -99,8 +126,13 @@ pub(super) fn cmd_report(args: ReportArgs) -> Result<(), String> {
         println!("{text}");
         return Ok(());
     }
-    if args.dry_run {
-        return Err("--dry-run goes with --install or --uninstall".into());
+    if args.tool.is_some() && args.state.is_some_and(|state| state != StateArg::Waiting) {
+        // A usage error, like the parser's own (exit 2).
+        clap::Error::raw(
+            clap::error::ErrorKind::ArgumentConflict,
+            "--tool goes with --state waiting\n",
+        )
+        .exit();
     }
     let now_ms = chrono::Utc::now().timestamp_millis();
     let dir = report::default_report_dir();
@@ -207,6 +239,73 @@ mod tests {
         (compact, full)
     }
 
+    /// The rows of reported sessions match the contract v1 schema files
+    /// (`list` compact and full, `self`, `tree`), also the closed copies:
+    /// `provider: "reported"` and `reportedSource` are named there. In the
+    /// tree a reported session is a root with no children.
+    #[test]
+    fn reported_rows_match_the_schema_files() {
+        use super::super::contract::{tests as contract, versioned};
+        use crate::session::tree::{tree_json, SubagentsByParent, TreeSession};
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("reports");
+        let t0 = 1_800_000_000_000;
+        for (session, state, tool) in [
+            ("run-1", StateArg::Waiting, Some("shell")),
+            ("run-2", StateArg::Idle, None),
+        ] {
+            report_state(
+                &args("my-agent", session, state, tool),
+                &dir,
+                Some(Path::new("/work/demo")),
+                t0,
+            )
+            .unwrap();
+        }
+        let (compact, full) = listed(&dir, t0);
+        assert_eq!(compact.len(), 2);
+        let diagnostics = crate::session::source::DetectionDiagnostics::default();
+        for (label, sessions) in [("compact", &compact), ("full", &full)] {
+            let list =
+                serde_json::json!({"schema": 1, "sessions": sessions, "diagnostics": diagnostics});
+            contract::assert_valid("list", &list, label);
+        }
+        for session in &full {
+            let own = serde_json::to_value(versioned(session)).unwrap();
+            contract::assert_valid("self", &own, "reported full session");
+        }
+
+        let rows = ReportSnapshot::load(&dir, t0).unregistered_sessions();
+        let nodes: Vec<TreeSession> = rows.iter().map(TreeSession::from_session).collect();
+        for (compact_form, payloads) in [(true, &compact), (false, &full)] {
+            let tree = tree_json(
+                &nodes,
+                payloads,
+                &SubagentsByParent::new(),
+                &diagnostics,
+                compact_form,
+            );
+            let tree = serde_json::to_value(versioned(&tree)).unwrap();
+            contract::assert_valid("tree", &tree, "reported tree");
+            let roots = tree["roots"].as_array().unwrap();
+            assert_eq!(roots.len(), 2, "{tree}");
+            for root in roots {
+                assert!(
+                    root["children"].as_array().is_none_or(|c| c.is_empty()),
+                    "{root}"
+                );
+            }
+        }
+        // `provider: "reported"` is named in every shared provider
+        // definition (the schemas keep it an open string).
+        assert!(
+            contract::schema_value("list")["$defs"]["provider"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("reported")
+        );
+    }
+
     /// A source with no adapter appears through `report` alone: it has an
     /// identity, its status follows the reports, and it disappears when it
     /// ends or stops reporting.
@@ -287,6 +386,84 @@ mod tests {
         .unwrap();
         assert_eq!(listed(&dir, t0 + 5_000 + UNREGISTERED_TTL_MS).0.len(), 1);
         assert!(listed(&dir, t0 + 5_001 + UNREGISTERED_TTL_MS).0.is_empty());
+    }
+
+    /// Invalid values and `--dry-run` without a target are usage errors
+    /// (exit 2, contract v1), refused by the parser; valid forms parse.
+    #[test]
+    fn invalid_report_arguments_are_usage_errors() {
+        use clap::Parser;
+        let parse = |rest: &[&str]| {
+            let mut argv = vec!["c9watch", "report"];
+            argv.extend_from_slice(rest);
+            super::super::Cli::try_parse_from(argv)
+        };
+        for bad in [
+            &["--source", "Bad Name", "--session", "s", "--state", "idle"][..],
+            &["--source", "pi", "--session", "s", "--state", "idle"],
+            &["--source", "x", "--session", "../s", "--state", "idle"],
+            &[
+                "--source",
+                "x",
+                "--session",
+                "s",
+                "--state",
+                "waiting",
+                "--tool",
+                "rm -rf",
+            ],
+            &[
+                "--source",
+                "x",
+                "--session",
+                "s",
+                "--state",
+                "idle",
+                "--project",
+                "rel",
+            ],
+            &["--source", "x", "--session", "s", "--state", "nope"],
+            &["--dry-run"],
+            &[
+                "--dry-run",
+                "--source",
+                "x",
+                "--session",
+                "s",
+                "--state",
+                "idle",
+            ],
+        ] {
+            let error = parse(bad).err().unwrap_or_else(|| panic!("{bad:?} parsed"));
+            assert_eq!(error.exit_code(), 2, "{bad:?}");
+        }
+        for good in [
+            &[
+                "--source",
+                "x",
+                "--session",
+                "s",
+                "--state",
+                "waiting",
+                "--tool",
+                "shell",
+            ][..],
+            &[
+                "--source",
+                "codex",
+                "--session",
+                "S-1",
+                "--state",
+                "idle",
+                "--project",
+                "/w",
+            ],
+            &["--install", "codex", "--dry-run"],
+            &["--uninstall", "codex", "--dry-run"],
+            &["--from", "codex"],
+        ] {
+            assert!(parse(good).is_ok(), "{good:?}");
+        }
     }
 
     #[test]

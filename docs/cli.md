@@ -679,8 +679,12 @@ up the file, refuses a file it cannot parse and is undone by
 `--uninstall codex`. Codex then asks you to review the hooks once in
 `/hooks`.
 Sessions of a `--source` with no adapter are listed by `list`, `status`,
-`watch` and `wait` (not with `--provider`) as `provider: "reported"`, with
-`reportedSource`. See [report.md](report.md).
+`watch`, `wait` and `tree` (as roots; not with `--provider`) as
+`provider: "reported"`, with `reportedSource`. A bad value or `--dry-run`
+without `--install`/`--uninstall` is a usage error (exit 2) and writes
+nothing; the flag form prints nothing and exits 0, or 1 with a JSON error
+when the state cannot be written. See [report.md](report.md) and
+[cli-contract.md](cli-contract.md).
 
 ### `index` — Local Index
 

@@ -65,7 +65,7 @@
     },
     "provider": {
       "type": "string",
-      "description": "Provider key. Known values: claudeCode, codex, cursor, pi, opencode. New providers can be added without a new schema number."
+      "description": "Provider key. Known values: claudeCode, codex, cursor, pi, opencode, reported (a session only `c9watch report` knows, of a source with no adapter). New providers can be added without a new schema number."
     },
     "teammate": {
       "type": "object",
@@ -154,7 +154,7 @@
         "pid": {
           "type": "integer",
           "minimum": 0,
-          "description": "Process ID. 0 when there is no local process (OpenCode)."
+          "description": "Process ID. 0 when there is no local process (OpenCode, reported)."
         },
         "status": {
           "$ref": "#/$defs/status"
@@ -248,6 +248,10 @@
         "pendingToolName": {
           "type": "string",
           "description": "Tool that waits for approval."
+        },
+        "reportedSource": {
+          "type": "string",
+          "description": "With provider reported: the source name the hook gave (1-32 of a-z, 0-9, '-'). Absent for other providers."
         },
         "firstPrompt": {
           "type": "string",
