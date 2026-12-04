@@ -419,6 +419,7 @@ fn golden_opencode_session_card() {
         status: SessionStatus::Working,
         diagnostic: "opencode diagnostic".to_string(),
         uncertain: None,
+        stale: false,
     });
     let (value, preview) = golden_enrich(detected);
     assert_eq!(

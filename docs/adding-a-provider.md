@@ -174,7 +174,7 @@ are for `<p>`, the provider's key (for example `copilot`).
   Code id on rename. An adapter that keeps its source in a static in its
   own file, or reads without state, does not.
 - `src-tauri/core/src/harness/mod.rs`: only if the new entry leaves
-  `monitorHint` on. `cursor_is_left_out_of_the_hint_and_not_verified`
+  `monitorHint` on. `cursor_and_opencode_are_left_out_of_the_hint`
   lists the hinted providers (an owner decision).
 - `src-tauri/core/src/harness/doctor.rs`: only for a check that needs
   something from the environment that `DoctorEnv` does not hold yet (as

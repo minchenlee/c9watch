@@ -222,7 +222,8 @@ pub trait ProviderAdapter: Sync {
 
     /// Why the last [`ProviderAdapter::detect_polled`] could not read the
     /// source, for a provider that always answers. The default is none.
-    fn polled_error(&self) -> Option<String> {
+    fn polled_error(&self, owners: &ProviderSourceOwners) -> Option<String> {
+        let _ = owners;
         None
     }
 
@@ -302,6 +303,13 @@ pub trait ProviderAdapter: Sync {
     fn reference_ids(&self, home: &Path, prefix: &str) -> Vec<String> {
         let _ = (home, prefix);
         Vec::new()
+    }
+
+    /// [`ProviderAdapter::reference_ids`], or why the provider's source
+    /// could not be read (c9watch's own wording, shown when no session
+    /// matches). The default never fails.
+    fn reference_ids_checked(&self, home: &Path, prefix: &str) -> Result<Vec<String>, String> {
+        Ok(self.reference_ids(home, prefix))
     }
 
     /// Whether `id` is a whole session id of this provider even when no

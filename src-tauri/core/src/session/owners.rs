@@ -116,6 +116,18 @@ impl ProviderSourceOwners {
         .unwrap_or_else(|| Ok(Vec::new()))
     }
 
+    /// One pass of the database reader for the app's poll: a pass that
+    /// cannot read the database keeps the last sessions, marked stale
+    /// ([`OpencodeDbSource::poll`]).
+    pub(crate) fn poll_opencode_db(&self) -> Vec<DetectedSession> {
+        self.with_source(
+            &self.opencode_db,
+            OpencodeDbSource::new,
+            OpencodeDbSource::poll,
+        )
+        .unwrap_or_default()
+    }
+
     /// Why the database reader's last pass could not read the database.
     pub(crate) fn opencode_db_error(&self) -> Option<String> {
         let source = self

@@ -37,22 +37,22 @@ impl ProviderAdapter for OpencodeAdapter {
         owners.detect_opencode_db().map(Detection::sessions_only)
     }
 
-    /// OpenCode always answers the poll; a failed read is
+    /// OpenCode always answers the poll: a failed read keeps the last
+    /// cards, stale and then uncertain (the server's and the database's
+    /// readers alike), and the reason is
     /// [`ProviderAdapter::polled_error`].
     fn detect_polled(&self, owners: &ProviderSourceOwners) -> Option<Detection> {
         if crate::session::opencode::server_configured() {
             return Some(Detection::sessions_only(owners.detect_opencode()));
         }
-        Some(Detection::sessions_only(
-            owners.detect_opencode_db().unwrap_or_default(),
-        ))
+        Some(Detection::sessions_only(owners.poll_opencode_db()))
     }
 
-    fn polled_error(&self) -> Option<String> {
+    fn polled_error(&self, owners: &ProviderSourceOwners) -> Option<String> {
         if crate::session::opencode::server_configured() {
             return crate::session::opencode::cached_error();
         }
-        crate::session::owners::global_provider_source_owners().opencode_db_error()
+        owners.opencode_db_error()
     }
 
     /// OpenCode has no record files.
@@ -60,20 +60,30 @@ impl ProviderAdapter for OpencodeAdapter {
         false
     }
 
+    fn reference_ids(&self, home: &Path, prefix: &str) -> Vec<String> {
+        self.reference_ids_checked(home, prefix).unwrap_or_default()
+    }
+
     /// The sessions the server lists now, or with no server the sessions in
     /// the database under `home` (no freshness window applies to a
-    /// reference).
-    fn reference_ids(&self, home: &Path, prefix: &str) -> Vec<String> {
+    /// reference). The database is read only while OpenCode runs; the
+    /// error says why it was not read.
+    fn reference_ids_checked(&self, home: &Path, prefix: &str) -> Result<Vec<String>, String> {
         if !crate::session::opencode::server_configured() {
-            let (db, _) = crate::session::opencode_db::database_path(home);
-            return crate::session::opencode_db::session_ids_with_prefix(&db, prefix);
+            let (db, shown) = crate::session::opencode_db::database_path(home);
+            return crate::session::opencode_db::session_ids_with_prefix(
+                &db,
+                &shown,
+                prefix,
+                &crate::session::opencode_db::current_processes(),
+            );
         }
-        crate::session::opencode::detect_once()
+        Ok(crate::session::opencode::detect_once()
             .unwrap_or_default()
             .into_iter()
             .filter_map(|s| s.session_id)
             .filter(|id| id.starts_with(prefix))
-            .collect()
+            .collect())
     }
 
     fn is_full_session_reference(&self, id: &str) -> bool {
@@ -89,33 +99,32 @@ impl ProviderAdapter for OpencodeAdapter {
         Some(crate::harness::doctor::opencode_server_reason(error).message)
     }
 
-    /// With no server, a database that is locked or has a layout c9watch
-    /// does not know (roadmap M2 case (c)). Detection reports the same
-    /// problem; this names it when detection was not asked.
-    fn readable_root_problem(&self, root: &Path, shown_root: &str) -> Option<String> {
-        if crate::session::opencode::server_configured() {
-            return None;
-        }
-        crate::session::opencode_db::inspect(root)
-            .err()
-            .map(|problem| problem.reason(shown_root))
-    }
+    // No `readable_root_problem`: a database that is locked or has a
+    // layout c9watch does not know (roadmap M2 case (c)) is reported by
+    // detection, which every caller of the root check runs for OpenCode;
+    // checking again would open the database twice per poll.
 
     /// A session's source is a row of the database, not the file: the
     /// session is gone when its row is (the local index's gone sweep, M7's
-    /// open item).
+    /// open item). Read only while OpenCode runs; otherwise `Unknown`.
     fn source_state(&self, path: &Path, session_id: &str) -> SourceState {
-        crate::session::opencode_db::session_presence(path, session_id)
+        crate::session::opencode_db::session_presence(
+            path,
+            session_id,
+            &crate::session::opencode_db::current_processes(),
+        )
     }
 
     /// The configured server's health, or with none the database's layout
-    /// and the OpenCode version of its newest session.
+    /// and the OpenCode version of its newest session. The verified
+    /// version applies to the database: a server is never compared with
+    /// it.
     fn doctor_checks(&self, check: &mut crate::harness::doctor::DoctorChecks<'_>) {
         use crate::harness::doctor::{
             no_server_reason, opencode_server_reason, Reason, VersionSource,
         };
         use crate::harness::RootState;
-        use crate::session::opencode_db::{inspect, Layout};
+        use crate::session::opencode_db::{inspect, not_now_reason, Inspected, Layout};
         match &check.env.opencode_server {
             Some(Err(error)) => {
                 *check.unreadable = true;
@@ -126,9 +135,10 @@ impl ProviderAdapter for OpencodeAdapter {
                     *check.installed =
                         crate::harness::parse_version(version).map(|v| (v, VersionSource::Server));
                 }
+                *check.not_verified = Some(server_not_verified_message());
             }
             None if check.root_state == RootState::Readable => match inspect(check.root) {
-                Ok(Some((Layout::V2, version))) => {
+                Ok(Inspected::Read(Layout::V2, version)) => {
                     if check.installed.is_none() {
                         *check.installed = version
                             .as_deref()
@@ -136,7 +146,15 @@ impl ProviderAdapter for OpencodeAdapter {
                             .map(|v| (v, VersionSource::Record));
                     }
                 }
-                Ok(Some((Layout::Other, _))) | Ok(None) => check.reasons.push(no_server_reason()),
+                // OpenCode is not running and opening its WAL database
+                // would create files next to it: not read now.
+                Ok(Inspected::NotNow) => check.reasons.push(Reason {
+                    code: "openCodeDatabaseNotChecked",
+                    message: not_now_reason(check.shown_root),
+                }),
+                Ok(Inspected::Read(Layout::Other, _)) | Ok(Inspected::Missing) => {
+                    check.reasons.push(no_server_reason())
+                }
                 Err(problem) => {
                     *check.unreadable = true;
                     check.reasons.push(Reason {
@@ -172,10 +190,15 @@ impl ProviderAdapter for OpencodeAdapter {
                 // transcript; the snapshot is fresh when its last write is
                 // recent, partial when it has no time. The window matches
                 // the detectors' freshness bound.
-                source_health: Some(health_from_last_timestamp(
-                    &summary.modified,
-                    (crate::session::opencode::IDLE_FRESHNESS_MS / 1000) as u64,
-                )),
+                // A card the poll kept over a failed read is stale.
+                source_health: Some(if summary.stale {
+                    crate::session::source::SourceHealth::Stale
+                } else {
+                    health_from_last_timestamp(
+                        &summary.modified,
+                        (crate::session::opencode::IDLE_FRESHNESS_MS / 1000) as u64,
+                    )
+                }),
                 latest_message: summary.diagnostic.clone(),
                 ..base_session(detected, identity)
             },
@@ -192,7 +215,23 @@ impl ProviderAdapter for OpencodeAdapter {
         if crate::session::opencode::server_configured() {
             return crate::session::opencode::conversation(session_id, include_tools);
         }
-        let (db, _) = crate::session::opencode_db::database_path(home);
-        crate::session::opencode_db::conversation(&db, session_id, include_tools)
+        let (db, shown) = crate::session::opencode_db::database_path(home);
+        crate::session::opencode_db::conversation(
+            &db,
+            &shown,
+            session_id,
+            include_tools,
+            &crate::session::opencode_db::current_processes(),
+        )
     }
+}
+
+/// Why an OpenCode server is not compared with the verified version: that
+/// version was checked against OpenCode's database, not its server.
+fn server_not_verified_message() -> String {
+    let entry = crate::harness::entry(SessionProvider::Opencode);
+    format!(
+        "c9watch is verified with OpenCode {} read from its database; the OpenCode server you set is not verified.",
+        crate::harness::doctor::verified_range(entry)
+    )
 }

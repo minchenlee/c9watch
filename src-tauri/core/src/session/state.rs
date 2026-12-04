@@ -147,7 +147,7 @@ impl DetectorState {
                     Some(found) => others.push(found),
                     None => self.failed.push(provider),
                 }
-                if let Some(error) = adapter.polled_error() {
+                if let Some(error) = adapter.polled_error(&self.provider_sources) {
                     errors.push(crate::harness::detection_failure(provider, &error));
                 }
             }

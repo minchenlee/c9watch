@@ -192,9 +192,11 @@ docs/research/codex-approval-signal-2026-10.md";
 
 const OPENCODE_PID_REUSE_HEURISTIC: &str = "OpenCode writes no pid. A turn in flight (the \
 `time_suspended` claim) counts only while an `opencode` process runs that started before the \
-session's last write (10 s grace). Known errors: (a) a TUI that outlives its crashed server keeps \
-the dead turn Working; (b) a turn that a new OpenCode resumes at start is hidden until its first \
-write";
+session's last write (10 s grace). Known errors: (a) an OpenCode that dies mid-turn while another \
+keeps running (the shared `opencode serve` the TUI starts, or a TUI that outlives its server) \
+leaves its claim: Working until nothing was written to the session or its child sessions for 10 \
+minutes, then uncertain; (b) a turn that a new OpenCode resumes at start is hidden until its \
+first write";
 
 const MATRIX: &[Cell] = &[
     cell(So::ClaudeCli, Sc::Working, Listed(Working)),

@@ -1244,6 +1244,20 @@ fn a_database_source_is_gone_when_its_row_is_gone() {
     });
     index.upsert_session(&meta, NOW).unwrap();
 
+    // With no OpenCode running the database is not read: nothing is
+    // decided (review of M8, finding 1).
+    {
+        use crate::session::opencode_db::{test_support::set_processes, OpencodeProcesses};
+        let _none = set_processes(OpencodeProcesses::Live(Vec::new()));
+        writer
+            .execute_batch("DELETE FROM session_v2 WHERE id = 'no-such-row';")
+            .unwrap();
+        assert_eq!(fx.import(&mut index, NOW).marked_gone, 0);
+        assert!(!read::source_is_missing(&session(&index, &opencode)));
+    }
+    use crate::session::opencode_db::{test_support::set_processes, OpencodeProcesses};
+    let _running = set_processes(OpencodeProcesses::Live(vec![Some(0)]));
+
     // The row is there: present.
     assert_eq!(fx.import(&mut index, NOW).marked_gone, 0);
     assert!(!session(&index, &opencode).source_gone());

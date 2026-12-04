@@ -898,7 +898,8 @@ nothing over the network except to a configured OpenCode server, and writes
 nothing. The same report is in the app under Settings › About & updates.
 
 `monitorHint` is `false` for an agent the app's Monitor hint leaves out
-(Cursor); Settings and `doctor` still show its state.
+(Cursor, and OpenCode until the owner decides); Settings and `doctor` still
+show its state.
 
 In the app, the checks run once when the Monitor loads, off the UI thread (the
 Monitor never waits for them), again when Settings › About & updates opens or
@@ -983,14 +984,23 @@ If the prefix is ambiguous (matches multiple sessions), an error is returned. Pr
 
 ### OpenCode
 
-No setup. c9watch reads OpenCode 2's own database, `$XDG_DATA_HOME/opencode/opencode.db` (by default `~/.local/share/opencode/opencode.db`), read-only. It writes nothing there and keeps no conversation text. Verified with OpenCode 2.0.15 (`c9watch doctor` compares your version).
+No setup. c9watch reads OpenCode 2's own database, `$XDG_DATA_HOME/opencode/opencode.db` (by default `~/.local/share/opencode/opencode.db`), read-only, and keeps no conversation text. Verified with OpenCode 2.0.15 from an idle sample (`c9watch doctor` compares your version).
+
+What c9watch touches there:
+
+- `list`, `status`, `watch`, `wait`, `view`, references and the app open the database only while an `opencode` process runs. With none, the database is not opened at all.
+- The database is never opened when that would create a file. OpenCode keeps it in WAL mode; when OpenCode has it open, its `opencode.db-wal` and `opencode.db-shm` files exist, and c9watch reads through them as any SQLite reader does (it writes its read marks into the `-shm` shared-memory file). If either file is missing, c9watch does not open the database, because SQLite would create both and a read-only reader cannot remove them. `doctor` follows the same rule whether or not OpenCode runs, and says `c9watch reads <path> only while OpenCode is running.` when it did not open it.
+- c9watch never writes to `opencode.db` or `opencode.db-wal`.
+
+Status:
 
 - A session is listed while an `opencode` process runs: a turn in flight is `Working`, a finished turn is `WaitingForInput` for 30 minutes after its last write. A child session is a subagent (`parentThreadId`). With no `opencode` process, no OpenCode session is listed.
+- A turn in flight with no write to its session or its child sessions for 10 minutes shows `Connecting` with `statusCertainty: "uncertain"` (OpenCode writes nothing while a tool runs, and an OpenCode that died next to another one leaves its turn marked in flight).
 - A permission wait shows `Working`: OpenCode does not write pending permission requests to its database. An idle outcome c9watch does not know shows `Connecting` with `statusCertainty: "uncertain"`.
-- A database that another program keeps locked, or whose layout c9watch does not know, is named in `list`'s `unreadableSources` and shown as `unreadable` by `doctor`; no OpenCode status is shown then.
+- A database that another program keeps locked, or whose layout c9watch does not know (a missing column, or a value of another type), is named in `list`'s `unreadableSources` and shown as `unreadable` by `doctor`; no OpenCode status is shown then. `view` and a session reference that matches nothing name it too. In the app, the last cards stay, marked stale, and their status is uncertain after three failed reads.
 - Sessions have `pid` 0 and `canOpen`, `canStop`, `canRename` all `false`.
 - `view opencode:<session-id>` reads the conversation from the database (text, reasoning, tool calls and results). There is no history, search, cost or tasks.
-- A server you set still wins: with `C9WATCH_OPENCODE_URL` set (and `C9WATCH_OPENCODE_USERNAME` / `C9WATCH_OPENCODE_PASSWORD` if the server asks for Basic authentication), c9watch reads that OpenCode 1 server instead of the database, as before. Details of the server path: [opencode-preview.md](opencode-preview.md).
+- A server you set still wins: with `C9WATCH_OPENCODE_URL` set (and `C9WATCH_OPENCODE_USERNAME` / `C9WATCH_OPENCODE_PASSWORD` if the server asks for Basic authentication), c9watch reads that OpenCode 1 server instead of the database, as before. The verified version applies to the database: `doctor` does not compare a server with it. Details of the server path: [opencode-preview.md](opencode-preview.md).
 
 ## Agent Workflow Examples
 

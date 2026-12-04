@@ -91,7 +91,7 @@
       "provider": "opencode",
       "label": "OpenCode",
       "support": "supported",
-      "monitorHint": true,
+      "monitorHint": false,
       "state": "verified",
       "installedVersion": "2.0.15",
       "installedVersionSource": "record",

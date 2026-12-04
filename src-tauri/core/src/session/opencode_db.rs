@@ -2,9 +2,19 @@
 //!
 //! No configuration: the database is `opencode/opencode.db` under
 //! `$XDG_DATA_HOME` (else `~/.local/share`), the harness registry's
-//! `dataRoot`. It is opened read-only (`SQLITE_OPEN_READ_ONLY`, a short
-//! busy timeout) and nothing is written to it. Conversation text is read on
-//! request only and never stored.
+//! `dataRoot`. Conversation text is read on request only and never stored.
+//!
+//! What is touched: the database is opened read-only
+//! (`SQLITE_OPEN_READ_ONLY`, a short busy timeout), and only while an
+//! `opencode` process runs ([`open_while_running`]); `doctor` reads it
+//! whether or not OpenCode runs. It is never opened when that would create
+//! a file: OpenCode keeps its database in WAL mode, and SQLite opening a
+//! WAL database whose `-wal` and `-shm` files are missing creates both and,
+//! read-only, cannot remove them. Such a database is "not read now"
+//! ([`Opened::NotNow`]). With the side files present (OpenCode has the
+//! database open), SQLite uses the `-shm` file as it does for every reader
+//! (read marks), and no file is created; the database and `-wal` files are
+//! not written.
 //!
 //! What the tables say (OpenCode 2.0.15, `packages/core/src/session/sql.ts`,
 //! `store.ts`, `execution.ts` and `projector.ts` at tag `v2.0.15`):
@@ -20,10 +30,17 @@
 //! - Permission prompts are not in the database (`permission.asked` is an
 //!   ephemeral event), so a session waiting for an approval reads as
 //!   working: the accuracy matrix lists it as a gap.
+//! - Nothing is written to a session while a tool runs: a running tool's
+//!   progress is kept in memory (`session/runner/publish-llm-event.ts`),
+//!   and its message is written when the tool is called and when it ends.
 //!
 //! Liveness: a claim counts only while an `opencode` process runs that
 //! already ran when the session was last written (the same start-time rule
-//! as Pi, `pi_liveness`). No `opencode` process: no session is listed.
+//! as Pi, `pi_liveness`). No `opencode` process: no session is listed. A
+//! claim with no write to the session or its child sessions for
+//! [`STALE_CLAIM_MS`] is uncertain (roadmap M2 case (b)): a dead OpenCode
+//! next to a live one (the shared `opencode serve` the TUI starts) leaves
+//! its claim behind.
 
 use super::conversation::{Conversation, ConversationMessage};
 use super::opencode::OpenCodeSummary;
@@ -32,19 +49,40 @@ use super::SessionSurface;
 use super::{AgentKind, DetectedSession, MessageType, SessionProvider, SessionStatus};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde_json::Value;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// An idle session is listed while it was active this recently (the same
 /// window as the HTTP reader).
 pub(crate) const IDLE_FRESHNESS_MS: i64 = super::opencode::IDLE_FRESHNESS_MS;
+/// A turn in flight with no write to its session, or to a child session,
+/// for this long is uncertain, not Working. OpenCode writes nothing while a
+/// tool runs; its shell tool stops a foreground command after 2 minutes
+/// unless the model sets a longer timeout (or none), and a permission wait
+/// writes nothing. Ten minutes is five default shell timeouts.
+pub(crate) const STALE_CLAIM_MS: i64 = 10 * 60 * 1000;
+pub(crate) const STALE_CLAIM_REASON: &str =
+    "OpenCode has written nothing for this turn in over 10 minutes";
+/// The app's poll keeps the last cards while the database cannot be read;
+/// after this many failed polls in a row their status is uncertain.
+const UNCERTAIN_AFTER_FAILED_POLLS: u32 = 3;
+pub(crate) const UNREADABLE_POLLS_REASON: &str =
+    "the OpenCode database could not be read for several polls";
 /// Sessions read in one pass, newest first.
 const MAX_SESSIONS: usize = 512;
 const MAX_CONVERSATION_MESSAGES: usize = 10_000;
 const MAX_LATEST_CHARS: usize = 200;
+/// Messages looked at for a card's latest text; SQLite extracts the text,
+/// and stops at the first message that has some.
+const LATEST_TEXT_MESSAGES: i64 = 8;
 const MAX_TOOL_CHARS: usize = 2_000;
 /// How long a read waits for a writer before the database counts as locked.
 const BUSY_TIMEOUT: Duration = Duration::from_millis(200);
+/// How long a process scan for `view`, references and the index sweep is
+/// reused.
+#[cfg(not(test))]
+const PROCESS_SCAN_TTL: Duration = Duration::from_secs(2);
 
 /// Marks an error string from this reader, so the adapter shows it as is
 /// (it is already c9watch's own wording, with the shown root only).
@@ -77,13 +115,26 @@ const MESSAGE_COLUMNS: [&str; 6] = [
     "time_updated",
     "data",
 ];
+/// A `session_v2` row whose value is not of the type this reader reads is
+/// a layout c9watch does not know too (finds one, or none).
+const SESSION_TYPE_CHECK: &str = "SELECT 1 FROM session_v2 WHERE \
+     typeof(id) <> 'text' OR typeof(directory) <> 'text' \
+     OR typeof(time_created) <> 'integer' OR typeof(time_updated) <> 'integer' \
+     OR typeof(parent_id) NOT IN ('text', 'null') OR typeof(title) NOT IN ('text', 'null') \
+     OR typeof(version) NOT IN ('text', 'null') \
+     OR typeof(time_idle) NOT IN ('integer', 'null') \
+     OR typeof(idle_outcome) NOT IN ('text', 'null') \
+     OR typeof(time_archived) NOT IN ('integer', 'null') \
+     OR typeof(time_suspended) NOT IN ('integer', 'null') \
+     LIMIT 1";
 
 /// Why the database cannot be read (roadmap M2 case (c)).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DbProblem {
     /// A writer holds the lock longer than [`BUSY_TIMEOUT`].
     Locked,
-    /// OpenCode 2 tables without a column this reader needs.
+    /// OpenCode 2 tables without a column this reader needs, or with a
+    /// value of another type.
     UnknownLayout,
     /// Not a database, or it cannot be opened.
     CannotOpen,
@@ -116,7 +167,21 @@ impl DbProblem {
     }
 }
 
+/// Why the database was not read now: OpenCode is not running (or has not
+/// opened it). `view`, references and `doctor` say so.
+pub(crate) fn not_now_reason(shown_root: &str) -> String {
+    format!("c9watch reads {shown_root} only while OpenCode is running.")
+}
+
 fn problem(error: rusqlite::Error) -> DbProblem {
+    if matches!(
+        error,
+        rusqlite::Error::InvalidColumnType(..)
+            | rusqlite::Error::FromSqlConversionFailure(..)
+            | rusqlite::Error::IntegralValueOutOfRange(..)
+    ) {
+        return DbProblem::UnknownLayout;
+    }
     match error.sqlite_error_code() {
         Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) => {
             DbProblem::Locked
@@ -134,13 +199,51 @@ pub(crate) enum Layout {
     Other,
 }
 
-/// The database opened read-only. `Ok(None)` when it does not exist.
-pub(crate) fn open(path: &Path) -> Result<Option<Connection>, DbProblem> {
+/// The database, opened or why not.
+pub(crate) enum Opened {
+    /// There is no database.
+    Missing,
+    /// Not read now: no `opencode` process runs, or opening it would create
+    /// its WAL side files (OpenCode does not have it open).
+    NotNow,
+    Open(Connection),
+}
+
+fn side_file(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
+/// Whether opening `path` would create files next to it: a WAL-mode
+/// database (header bytes 18 and 19 are 2) whose `-wal` or `-shm` file is
+/// missing. Reads the 100-byte header only.
+fn opening_would_create_files(path: &Path) -> Result<bool, DbProblem> {
+    let mut header = Vec::with_capacity(20);
+    std::fs::File::open(path)
+        .and_then(|file| file.take(20).read_to_end(&mut header))
+        .map_err(|_| DbProblem::CannotOpen)?;
+    if header.len() < 20 || &header[..16] != b"SQLite format 3\0" {
+        // Empty (SQLite reads it as an empty database) or not SQLite: no
+        // side file is made; a file that is not a database fails to open.
+        return Ok(false);
+    }
+    let wal = header[18] == 2 || header[19] == 2;
+    Ok(wal && !(side_file(path, "-wal").is_file() && side_file(path, "-shm").is_file()))
+}
+
+/// The database opened read-only, unless that would create a file.
+/// Whether OpenCode runs is not asked (`doctor`); everything else uses
+/// [`open_while_running`].
+pub(crate) fn open(path: &Path) -> Result<Opened, DbProblem> {
     match std::fs::metadata(path) {
         Ok(meta) if meta.is_file() => {}
         Ok(_) => return Err(DbProblem::CannotOpen),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Opened::Missing),
         Err(_) => return Err(DbProblem::CannotOpen),
+    }
+    if opening_would_create_files(path)? {
+        return Ok(Opened::NotNow);
     }
     let conn = Connection::open_with_flags(
         path,
@@ -148,7 +251,31 @@ pub(crate) fn open(path: &Path) -> Result<Option<Connection>, DbProblem> {
     )
     .map_err(problem)?;
     conn.busy_timeout(BUSY_TIMEOUT).map_err(problem)?;
-    Ok(Some(conn))
+    Ok(Opened::Open(conn))
+}
+
+/// Whether the database may be opened: an `opencode` process runs, or the
+/// process table could not be read.
+fn opencode_may_be_running(processes: &OpencodeProcesses) -> bool {
+    match processes {
+        OpencodeProcesses::Unavailable => true,
+        OpencodeProcesses::Live(starts) => !starts.is_empty(),
+    }
+}
+
+/// [`open`], only while an `opencode` process runs. With none, the
+/// database is not opened at all.
+pub(crate) fn open_while_running(
+    path: &Path,
+    processes: &OpencodeProcesses,
+) -> Result<Opened, DbProblem> {
+    if !opencode_may_be_running(processes) {
+        return Ok(match std::fs::symlink_metadata(path) {
+            Ok(_) => Opened::NotNow,
+            Err(_) => Opened::Missing,
+        });
+    }
+    open(path)
 }
 
 fn columns(conn: &Connection, table: &str) -> Result<Vec<String>, DbProblem> {
@@ -171,18 +298,38 @@ pub(crate) fn layout(conn: &Connection) -> Result<Layout, DbProblem> {
     }
     let messages = columns(conn, "session_message")?;
     let has_all = |have: &[String], need: &[&str]| need.iter().all(|c| have.iter().any(|h| h == c));
-    if has_all(&sessions, &SESSION_COLUMNS) && has_all(&messages, &MESSAGE_COLUMNS) {
-        Ok(Layout::V2)
-    } else {
-        Err(DbProblem::UnknownLayout)
+    if !(has_all(&sessions, &SESSION_COLUMNS) && has_all(&messages, &MESSAGE_COLUMNS)) {
+        return Err(DbProblem::UnknownLayout);
     }
+    let mistyped = conn
+        .query_row(SESSION_TYPE_CHECK, [], |_| Ok(()))
+        .optional()
+        .map_err(problem)?;
+    if mistyped.is_some() {
+        return Err(DbProblem::UnknownLayout);
+    }
+    Ok(Layout::V2)
+}
+
+/// What `doctor` read from the database.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Inspected {
+    Missing,
+    /// Not read: opening it would create its WAL side files (OpenCode is
+    /// not running).
+    NotNow,
+    /// The layout, and the OpenCode version of the newest session.
+    Read(Layout, Option<String>),
 }
 
 /// What `doctor` reads: the layout, and the OpenCode version of the newest
-/// session. `Ok(None)` when there is no database.
-pub(crate) fn inspect(path: &Path) -> Result<Option<(Layout, Option<String>)>, DbProblem> {
-    let Some(conn) = open(path)? else {
-        return Ok(None);
+/// session. Read whether or not OpenCode runs, but never when opening the
+/// database would create a file.
+pub(crate) fn inspect(path: &Path) -> Result<Inspected, DbProblem> {
+    let conn = match open(path)? {
+        Opened::Missing => return Ok(Inspected::Missing),
+        Opened::NotNow => return Ok(Inspected::NotNow),
+        Opened::Open(conn) => conn,
     };
     let layout = layout(&conn)?;
     let version = match layout {
@@ -190,13 +337,14 @@ pub(crate) fn inspect(path: &Path) -> Result<Option<(Layout, Option<String>)>, D
             .query_row(
                 "SELECT version FROM session_v2 ORDER BY time_updated DESC, id DESC LIMIT 1",
                 [],
-                |row| row.get::<_, String>(0),
+                |row| row.get::<_, Option<String>>(0),
             )
             .optional()
-            .map_err(problem)?,
+            .map_err(problem)?
+            .flatten(),
         Layout::Other => None,
     };
-    Ok(Some((layout, version)))
+    Ok(Inspected::Read(layout, version))
 }
 
 /// Live `opencode` processes: their start times (ms; `None` when unknown),
@@ -257,6 +405,24 @@ fn processes_from_evidence(evidence: PiProcessEvidence) -> OpencodeProcesses {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_PROCESSES: std::cell::RefCell<Option<OpencodeProcesses>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Tests: the process evidence set on this thread by
+/// [`test_support::with_processes`].
+#[cfg(test)]
+fn test_processes() -> Option<OpencodeProcesses> {
+    TEST_PROCESSES.with(|t| t.borrow().clone())
+}
+
+#[cfg(not(test))]
+fn test_processes() -> Option<OpencodeProcesses> {
+    None
+}
+
 /// sysinfo-backed probe (the Pi probe's scan with OpenCode's names).
 pub(crate) struct SysinfoOpencodeProbe {
     system: sysinfo::System,
@@ -272,12 +438,48 @@ impl SysinfoOpencodeProbe {
 
 impl OpencodeProcessProbe for SysinfoOpencodeProbe {
     fn scan(&mut self) -> OpencodeProcesses {
+        if let Some(processes) = test_processes() {
+            return processes;
+        }
         processes_from_evidence(super::pi_liveness::scan_processes(
             &mut self.system,
             is_opencode_candidate_name,
             classify_opencode_process,
         ))
     }
+}
+
+/// The `opencode` processes now, for the readers outside the poll (`view`,
+/// references, the index sweep). One scan is reused for a moment, so a
+/// sweep over many sessions scans once.
+pub(crate) fn current_processes() -> OpencodeProcesses {
+    if let Some(processes) = test_processes() {
+        return processes;
+    }
+    scan_now()
+}
+
+#[cfg(not(test))]
+fn scan_now() -> OpencodeProcesses {
+    use std::sync::Mutex;
+    use std::time::Instant;
+    static LAST: Mutex<Option<(Instant, OpencodeProcesses)>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, processes)) = last.as_ref() {
+        if at.elapsed() < PROCESS_SCAN_TTL {
+            return processes.clone();
+        }
+    }
+    let processes = SysinfoOpencodeProbe::new().scan();
+    *last = Some((Instant::now(), processes.clone()));
+    processes
+}
+
+/// Tests read no real process table: no `opencode` runs unless a test says
+/// so.
+#[cfg(test)]
+fn scan_now() -> OpencodeProcesses {
+    OpencodeProcesses::Live(Vec::new())
 }
 
 /// Whether a claim (a turn in flight) still has an OpenCode to run it: a
@@ -356,45 +558,51 @@ fn read_rows(conn: &Connection, since_ms: i64) -> Result<Vec<Row>, DbProblem> {
     Ok(rows)
 }
 
-/// The text of the newest user or assistant message, cut short. Shown on
-/// the card only; never stored.
+/// The last write to the child sessions of `id` (one level), or `None`.
+/// A parent waiting for a subagent is not written while the child works.
+fn children_last_write(conn: &Connection, id: &str) -> Result<Option<i64>, DbProblem> {
+    conn.query_row(
+        "SELECT max(t) FROM ( \
+           SELECT max(c.time_updated, coalesce(c.time_idle, 0), coalesce(c.time_suspended, 0)) AS t \
+             FROM session_v2 c WHERE c.parent_id = ?1 \
+           UNION ALL \
+           SELECT max(m.time_updated) FROM session_message m \
+             WHERE m.session_id IN (SELECT c.id FROM session_v2 c WHERE c.parent_id = ?1))",
+        [id],
+        |row| row.get::<_, Option<i64>>(0),
+    )
+    .map_err(problem)
+}
+
+/// The text of the newest user or assistant message that has some, cut
+/// short. Shown on the card only; never stored. SQLite extracts the text
+/// from each message's JSON, newest first, and stops at the first that has
+/// some: no message body is copied out of SQLite.
 fn latest_text(conn: &Connection, id: &str) -> Result<String, DbProblem> {
-    let mut stmt = conn
-        .prepare(
-            "SELECT type, data FROM session_message \
-             WHERE session_id = ?1 AND type IN ('user', 'assistant') \
-             ORDER BY seq DESC LIMIT 8",
+    let text = conn
+        .query_row(
+            "SELECT t FROM ( \
+               SELECT CASE WHEN NOT json_valid(m.data) THEN NULL \
+                 WHEN m.type = 'user' THEN substr(trim(json_extract(m.data, '$.text')), 1, ?2) \
+                 ELSE (SELECT substr(trim(json_extract(p.value, '$.text')), 1, ?2) \
+                         FROM json_each(m.data, '$.content') p \
+                        WHERE json_extract(p.value, '$.type') = 'text' \
+                          AND trim(coalesce(json_extract(p.value, '$.text'), '')) <> '' \
+                        ORDER BY p.key DESC LIMIT 1) \
+                 END AS t \
+               FROM session_message m \
+               WHERE m.session_id = ?1 AND m.type IN ('user', 'assistant') \
+               ORDER BY m.seq DESC LIMIT ?3) \
+             WHERE t IS NOT NULL AND t <> '' LIMIT 1",
+            rusqlite::params![id, (MAX_LATEST_CHARS * 4) as i64, LATEST_TEXT_MESSAGES],
+            |row| row.get::<_, Option<String>>(0),
         )
-        .map_err(problem)?;
-    let rows = stmt
-        .query_map([id], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })
+        .optional()
         .map_err(problem)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(problem)?;
-    for (kind, data) in rows {
-        let Ok(data) = serde_json::from_str::<Value>(&data) else {
-            continue;
-        };
-        let text = match kind.as_str() {
-            "user" => data["text"].as_str().map(str::to_string),
-            _ => data["content"].as_array().and_then(|parts| {
-                parts
-                    .iter()
-                    .rev()
-                    .filter(|part| part["type"] == "text")
-                    .find_map(|part| part["text"].as_str().map(str::to_string))
-            }),
-        };
-        if let Some(text) = text.filter(|t| !t.trim().is_empty()) {
-            return Ok(super::sanitize::truncate_chars(
-                text.trim(),
-                MAX_LATEST_CHARS,
-            ));
-        }
-    }
-    Ok(String::new())
+        .flatten();
+    Ok(text
+        .map(|t| super::sanitize::truncate_chars(t.trim(), MAX_LATEST_CHARS))
+        .unwrap_or_default())
 }
 
 fn timestamp(ms: i64) -> String {
@@ -404,32 +612,42 @@ fn timestamp(ms: i64) -> String {
 }
 
 /// One detection pass over the database at `db`, at `now_ms`, with
-/// `processes` as the process evidence. No database, or an OpenCode 1
-/// database: no sessions. With no `opencode` process: no sessions, after
-/// the layout is checked (an unknown layout is reported either way).
+/// `processes` as the process evidence. With no `opencode` process the
+/// database is not opened and no session is listed. No database, a
+/// database OpenCode does not have open (WAL side files missing), or an
+/// OpenCode 1 database: no sessions.
 pub(crate) fn detect_in(
     db: &Path,
     processes: &OpencodeProcesses,
     now_ms: i64,
 ) -> Result<Vec<DetectedSession>, DbProblem> {
-    let Some(conn) = open(db)? else {
-        return Ok(Vec::new());
+    let conn = match open_while_running(db, processes)? {
+        Opened::Missing | Opened::NotNow => return Ok(Vec::new()),
+        Opened::Open(conn) => conn,
     };
     if layout(&conn)? == Layout::Other {
-        return Ok(Vec::new());
-    }
-    if matches!(processes, OpencodeProcesses::Live(starts) if starts.is_empty()) {
         return Ok(Vec::new());
     }
     let since = now_ms.saturating_sub(IDLE_FRESHNESS_MS);
     let mut sessions = Vec::new();
     for row in read_rows(&conn, since)? {
-        let last_write = row.last_write_ms();
+        let mut last_write = row.last_write_ms();
         let (status, uncertain) = match (&row.time_suspended, row.idle_outcome.as_deref()) {
-            (Some(_), _) if claim_is_live(last_write, processes) => (SessionStatus::Working, None),
-            // A turn whose OpenCode is gone: not listed (killed, or a new
-            // OpenCode that has not resumed it yet).
-            (Some(_), _) => continue,
+            (Some(_), _) => {
+                if let Some(child) = children_last_write(&conn, &row.id)? {
+                    last_write = last_write.max(child);
+                }
+                if !claim_is_live(last_write, processes) {
+                    // A turn whose OpenCode is gone: not listed (killed, or
+                    // a new OpenCode that has not resumed it yet).
+                    continue;
+                }
+                if now_ms.saturating_sub(last_write) > STALE_CLAIM_MS {
+                    (SessionStatus::Working, Some(STALE_CLAIM_REASON.to_string()))
+                } else {
+                    (SessionStatus::Working, None)
+                }
+            }
             (None, _) if last_write < since => continue,
             (None, None) => (SessionStatus::WaitingForInput, None),
             (None, Some(outcome)) if KNOWN_OUTCOMES.contains(&outcome) => {
@@ -461,6 +679,7 @@ pub(crate) fn detect_in(
             status,
             diagnostic: latest_text(&conn, &row.id)?,
             uncertain,
+            stale: false,
         });
         sessions.push(detected);
     }
@@ -485,6 +704,10 @@ pub(crate) struct OpencodeDbSource {
     shown_root: String,
     probe: Box<dyn OpencodeProcessProbe>,
     last_error: Option<String>,
+    /// The app's poll: the sessions of the last pass that read the
+    /// database, and the failed passes since.
+    last_good: Vec<DetectedSession>,
+    failed_polls: u32,
     /// Tests: the clock of every pass.
     now_ms: Option<i64>,
 }
@@ -509,6 +732,8 @@ impl OpencodeDbSource {
             shown_root,
             probe,
             last_error: None,
+            last_good: Vec::new(),
+            failed_polls: 0,
             now_ms: None,
         }
     }
@@ -520,11 +745,15 @@ impl OpencodeDbSource {
         self
     }
 
-    /// One pass now. The error is the reason, marked with [`ERROR_MARKER`].
+    fn now(&self) -> i64 {
+        self.now_ms
+            .unwrap_or_else(|| chrono::Utc::now().timestamp_millis())
+    }
+
+    /// One pass now (`list`, `status`, `watch`). The error is the reason,
+    /// marked with [`ERROR_MARKER`]: no session is shown with a status.
     pub(crate) fn detect(&mut self) -> Result<Vec<DetectedSession>, String> {
-        let now = self
-            .now_ms
-            .unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
+        let now = self.now();
         self.detect_at(now)
     }
 
@@ -535,6 +764,39 @@ impl OpencodeDbSource {
         result
     }
 
+    /// One pass of the app's poll. A pass that cannot read the database
+    /// keeps the last cards, marked stale, as a failed read (the error is
+    /// [`Self::last_error`]); after [`UNCERTAIN_AFTER_FAILED_POLLS`] such
+    /// passes their status is uncertain (roadmap M2), so a card never
+    /// vanishes or keeps a confident status over a lock.
+    pub(crate) fn poll(&mut self) -> Vec<DetectedSession> {
+        let now = self.now();
+        match self.detect_at(now) {
+            Ok(sessions) => {
+                self.failed_polls = 0;
+                self.last_good = sessions.clone();
+                sessions
+            }
+            Err(_) => {
+                self.failed_polls = self.failed_polls.saturating_add(1);
+                let uncertain = self.failed_polls >= UNCERTAIN_AFTER_FAILED_POLLS;
+                self.last_good
+                    .iter()
+                    .cloned()
+                    .map(|mut session| {
+                        if let Some(summary) = &mut session.opencode_summary {
+                            summary.stale = true;
+                            if uncertain {
+                                summary.uncertain = Some(UNREADABLE_POLLS_REASON.to_string());
+                            }
+                        }
+                        session
+                    })
+                    .collect()
+            }
+        }
+    }
+
     /// Why the last pass could not read the database.
     pub(crate) fn last_error(&self) -> Option<String> {
         self.last_error.clone()
@@ -542,13 +804,18 @@ impl OpencodeDbSource {
 }
 
 /// Whether the session `id` is in the database at `db` (the local index's
-/// gone sweep). Anything that cannot be read is `Unknown`.
-pub(crate) fn session_presence(db: &Path, id: &str) -> crate::session::local_index::SourceState {
+/// gone sweep). Anything that cannot be read, or a database not read now
+/// (no `opencode` process), is `Unknown`.
+pub(crate) fn session_presence(
+    db: &Path,
+    id: &str,
+    processes: &OpencodeProcesses,
+) -> crate::session::local_index::SourceState {
     use crate::session::local_index::SourceState;
-    let conn = match open(db) {
-        Ok(Some(conn)) => conn,
-        Ok(None) => return SourceState::Missing,
-        Err(_) => return SourceState::Unknown,
+    let conn = match open_while_running(db, processes) {
+        Ok(Opened::Open(conn)) => conn,
+        Ok(Opened::Missing) => return SourceState::Missing,
+        Ok(Opened::NotNow) | Err(_) => return SourceState::Unknown,
     };
     if layout(&conn) != Ok(Layout::V2) {
         return SourceState::Unknown;
@@ -564,46 +831,60 @@ pub(crate) fn session_presence(db: &Path, id: &str) -> crate::session::local_ind
 }
 
 /// Session ids in the database that start with `prefix` (resolving a
-/// session reference). Archived sessions are left out.
-pub(crate) fn session_ids_with_prefix(db: &Path, prefix: &str) -> Vec<String> {
-    let Ok(Some(conn)) = open(db) else {
-        return Vec::new();
+/// session reference). Archived sessions are left out. The error is why
+/// the database was not read (the reason, unmarked).
+pub(crate) fn session_ids_with_prefix(
+    db: &Path,
+    shown_root: &str,
+    prefix: &str,
+    processes: &OpencodeProcesses,
+) -> Result<Vec<String>, String> {
+    let conn = match open_while_running(db, processes).map_err(|p| p.reason(shown_root))? {
+        Opened::Missing => return Ok(Vec::new()),
+        Opened::NotNow => return Err(not_now_reason(shown_root)),
+        Opened::Open(conn) => conn,
     };
-    if layout(&conn) != Ok(Layout::V2) {
-        return Vec::new();
+    if layout(&conn).map_err(|p| p.reason(shown_root))? != Layout::V2 {
+        return Ok(Vec::new());
     }
-    let Ok(mut stmt) = conn.prepare(
-        "SELECT id FROM session_v2 WHERE time_archived IS NULL AND substr(id, 1, ?2) = ?1 \
-         ORDER BY id LIMIT 64",
-    ) else {
-        return Vec::new();
-    };
-    stmt.query_map(
-        rusqlite::params![prefix, prefix.chars().count() as i64],
-        |row| row.get::<_, String>(0),
-    )
-    .map(|rows| rows.filter_map(Result::ok).collect())
-    .unwrap_or_default()
+    let mut stmt = conn
+        .prepare(
+            "SELECT id FROM session_v2 WHERE time_archived IS NULL AND substr(id, 1, ?2) = ?1 \
+             ORDER BY id LIMIT 64",
+        )
+        .map_err(|e| problem(e).reason(shown_root))?;
+    let ids = stmt
+        .query_map(
+            rusqlite::params![prefix, prefix.chars().count() as i64],
+            |row| row.get::<_, String>(0),
+        )
+        .map_err(|e| problem(e).reason(shown_root))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| problem(e).reason(shown_root))?;
+    Ok(ids)
 }
 
 /// The conversation of `id`: user text, assistant text and reasoning, and
 /// with `include_tools` each tool call and its result.
 pub(crate) fn conversation(
     db: &Path,
+    shown: &str,
     id: &str,
     include_tools: bool,
+    processes: &OpencodeProcesses,
 ) -> Result<Conversation, String> {
-    let shown = db.display().to_string();
-    let conn = open(db)
-        .map_err(|p| p.reason(&shown))?
-        .ok_or_else(|| "OpenCode has no database to read".to_string())?;
-    if layout(&conn).map_err(|p| p.reason(&shown))? != Layout::V2 {
+    let conn = match open_while_running(db, processes).map_err(|p| p.reason(shown))? {
+        Opened::Missing => return Err("OpenCode has no database to read".to_string()),
+        Opened::NotNow => return Err(not_now_reason(shown)),
+        Opened::Open(conn) => conn,
+    };
+    if layout(&conn).map_err(|p| p.reason(shown))? != Layout::V2 {
         return Err("The OpenCode database holds no OpenCode 2 sessions".into());
     }
     let exists = conn
         .query_row("SELECT 1 FROM session_v2 WHERE id = ?1", [id], |_| Ok(()))
         .optional()
-        .map_err(|e| problem(e).reason(&shown))?;
+        .map_err(|e| problem(e).reason(shown))?;
     if exists.is_none() {
         return Err(format!("OpenCode session {id} not found"));
     }
@@ -612,7 +893,7 @@ pub(crate) fn conversation(
             "SELECT type, time_created, data FROM session_message WHERE session_id = ?1 \
              ORDER BY seq LIMIT ?2",
         )
-        .map_err(|e| problem(e).reason(&shown))?;
+        .map_err(|e| problem(e).reason(shown))?;
     let rows = stmt
         .query_map(
             rusqlite::params![id, (MAX_CONVERSATION_MESSAGES + 1) as i64],
@@ -624,9 +905,9 @@ pub(crate) fn conversation(
                 ))
             },
         )
-        .map_err(|e| problem(e).reason(&shown))?
+        .map_err(|e| problem(e).reason(shown))?
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| problem(e).reason(&shown))?;
+        .map_err(|e| problem(e).reason(shown))?;
     if rows.len() > MAX_CONVERSATION_MESSAGES {
         return Err("OpenCode conversation exceeds 10000 messages".into());
     }
@@ -722,6 +1003,28 @@ pub(crate) mod test_support {
         }
     }
 
+    /// Run `f` with `processes` as the process evidence of this thread's
+    /// readers that do not take a probe (`view`, references, the index
+    /// sweep, and the shared owners' sysinfo probe).
+    pub(crate) fn with_processes<R>(processes: OpencodeProcesses, f: impl FnOnce() -> R) -> R {
+        let _set = set_processes(processes);
+        f()
+    }
+
+    /// Sets this thread's process evidence until the guard is dropped.
+    pub(crate) fn set_processes(processes: OpencodeProcesses) -> ProcessesSet {
+        TEST_PROCESSES.with(|t| *t.borrow_mut() = Some(processes));
+        ProcessesSet
+    }
+
+    pub(crate) struct ProcessesSet;
+
+    impl Drop for ProcessesSet {
+        fn drop(&mut self) {
+            TEST_PROCESSES.with(|t| *t.borrow_mut() = None);
+        }
+    }
+
     /// The OpenCode 2.0.15 DDL of `session_v2` and `session_message`, taken
     /// from the corpus sample (`tests/corpus/opencode/opencode.sql`), with no
     /// rows. Synthetic tests insert their own rows, which are made up.
@@ -744,6 +1047,7 @@ mod tests {
     use crate::session::local_index::SourceState;
 
     const NOW: i64 = 1_800_000_000_000;
+    const SHOWN: &str = "~/.local/share/opencode/opencode.db";
 
     /// A database with the corpus DDL and made-up rows (synthetic).
     fn synthetic_db(dir: &Path, rows: &str) -> PathBuf {
@@ -773,20 +1077,39 @@ mod tests {
         )
     }
 
+    /// A synthetic message row of session `session` (made-up text).
+    fn message_row(id: &str, session: &str, seq: i64, kind: &str, at: i64, data: &str) -> String {
+        format!(
+            "INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data) \
+             VALUES ('{id}', '{session}', '{kind}', {seq}, {at}, {at}, '{data}');"
+        )
+    }
+
     fn live(start: i64) -> OpencodeProcesses {
         OpencodeProcesses::Live(vec![Some(start)])
     }
 
-    fn statuses(db: &Path, processes: &OpencodeProcesses) -> Vec<(String, SessionStatus)> {
-        detect_in(db, processes, NOW)
+    fn found(
+        db: &Path,
+        processes: &OpencodeProcesses,
+        now: i64,
+    ) -> Vec<(String, SessionStatus, Option<String>)> {
+        let mut got: Vec<_> = detect_in(db, processes, now)
             .unwrap()
             .into_iter()
             .map(|s| {
-                (
-                    s.session_id.clone().unwrap(),
-                    s.opencode_summary.unwrap().status,
-                )
+                let summary = s.opencode_summary.unwrap();
+                (s.session_id.unwrap(), summary.status, summary.uncertain)
             })
+            .collect();
+        got.sort_by(|a, b| a.0.cmp(&b.0));
+        got
+    }
+
+    fn statuses(db: &Path, processes: &OpencodeProcesses) -> Vec<(String, SessionStatus)> {
+        found(db, processes, NOW)
+            .into_iter()
+            .map(|(id, status, _)| (id, status))
             .collect()
     }
 
@@ -812,10 +1135,8 @@ mod tests {
             ]
             .concat(),
         );
-        let mut got = statuses(&db, &live(NOW - 3_600_000));
-        got.sort_by(|a, b| a.0.cmp(&b.0));
         assert_eq!(
-            got,
+            statuses(&db, &live(NOW - 3_600_000)),
             [
                 ("ses_busy".to_string(), SessionStatus::Working),
                 ("ses_idle".to_string(), SessionStatus::WaitingForInput),
@@ -824,11 +1145,106 @@ mod tests {
         // No OpenCode process: nothing is listed.
         assert!(statuses(&db, &OpencodeProcesses::Live(vec![])).is_empty());
         // A process that started after the last write cannot hold the claim.
-        let later = statuses(&db, &live(NOW - 1_000));
         assert_eq!(
-            later,
+            statuses(&db, &live(NOW - 1_000)),
             [("ses_idle".to_string(), SessionStatus::WaitingForInput)]
         );
+    }
+
+    /// An archived session is never listed, not even with a claim.
+    #[test]
+    fn an_archived_session_is_not_listed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = synthetic_db(
+            tmp.path(),
+            &[
+                session_row("ses_kept", None, NOW - 60_000, "idle_outcome='succeeded'"),
+                session_row("ses_archived", None, NOW - 60_000, "time_archived=1799999950000"),
+                session_row(
+                    "ses_archived_busy",
+                    None,
+                    NOW - 60_000,
+                    "time_suspended=1799999950000",
+                ),
+                "UPDATE session_v2 SET time_archived = 1799999950000 WHERE id = 'ses_archived_busy';"
+                    .to_string(),
+            ]
+            .concat(),
+        );
+        assert_eq!(
+            statuses(&db, &live(NOW - 3_600_000)),
+            [("ses_kept".to_string(), SessionStatus::WaitingForInput)]
+        );
+        assert_eq!(
+            session_ids_with_prefix(&db, SHOWN, "ses_", &live(NOW - 3_600_000)).unwrap(),
+            ["ses_kept"]
+        );
+    }
+
+    /// Finding 2 of the M8 review: a claim with no write for longer than
+    /// [`STALE_CLAIM_MS`] is uncertain, not a confident Working; a write to
+    /// a child session (a subagent at work) counts for its parent.
+    #[test]
+    fn a_claim_with_no_write_for_too_long_is_uncertain() {
+        let tmp = tempfile::tempdir().unwrap();
+        let claimed_at = NOW - 60 * 60 * 1000;
+        let db = synthetic_db(
+            tmp.path(),
+            &[
+                session_row(
+                    "ses_quiet",
+                    None,
+                    claimed_at,
+                    &format!("time_suspended={claimed_at}"),
+                ),
+                session_row(
+                    "ses_parent",
+                    None,
+                    claimed_at,
+                    &format!("time_suspended={claimed_at}"),
+                ),
+                session_row(
+                    "ses_child",
+                    Some("ses_parent"),
+                    claimed_at,
+                    &format!("time_suspended={claimed_at}"),
+                ),
+                message_row(
+                    "msg_child",
+                    "ses_child",
+                    1,
+                    "assistant",
+                    NOW - 60_000,
+                    r#"{"content":[{"type":"text","text":"synthetic"}]}"#,
+                ),
+            ]
+            .concat(),
+        );
+        let process = live(claimed_at - 1_000);
+        // Just inside the bound: Working.
+        let inside = found(&db, &process, claimed_at + STALE_CLAIM_MS);
+        assert!(
+            inside
+                .iter()
+                .all(|(_, status, uncertain)| *status == SessionStatus::Working
+                    && uncertain.is_none())
+        );
+        // Just past it: uncertain, except the parent whose child wrote.
+        let past = found(&db, &process, NOW);
+        assert_eq!(
+            past,
+            [
+                ("ses_child".to_string(), SessionStatus::Working, None),
+                ("ses_parent".to_string(), SessionStatus::Working, None),
+                (
+                    "ses_quiet".to_string(),
+                    SessionStatus::Working,
+                    Some(STALE_CLAIM_REASON.to_string())
+                ),
+            ]
+        );
+        let edge = found(&db, &process, claimed_at + STALE_CLAIM_MS + 1);
+        assert_eq!(edge[2].2.as_deref(), Some(STALE_CLAIM_REASON));
     }
 
     #[test]
@@ -850,7 +1266,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_layout_is_reported_even_with_no_process() {
+    fn an_unknown_layout_is_reported_while_opencode_runs() {
         let tmp = tempfile::tempdir().unwrap();
         let db = tmp.path().join("opencode.db");
         Connection::open(&db)
@@ -858,7 +1274,27 @@ mod tests {
             .execute_batch("CREATE TABLE session_v2 (id TEXT, directory TEXT); CREATE TABLE session_message (id TEXT);")
             .unwrap();
         assert_eq!(
-            detect_in(&db, &OpencodeProcesses::Live(vec![]), NOW).unwrap_err(),
+            detect_in(&db, &live(0), NOW).unwrap_err(),
+            DbProblem::UnknownLayout
+        );
+        // With no OpenCode running the database is not opened at all.
+        assert!(detect_in(&db, &OpencodeProcesses::Live(vec![]), NOW)
+            .unwrap()
+            .is_empty());
+        assert_eq!(inspect(&db).unwrap_err(), DbProblem::UnknownLayout);
+    }
+
+    /// Finding 5 of the M8 review: a value of another type is an unknown
+    /// layout for `list` and `doctor` alike, not "could not be opened".
+    #[test]
+    fn a_column_of_another_type_is_an_unknown_layout() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = synthetic_db(
+            tmp.path(),
+            &session_row("ses_odd", None, NOW - 1_000, "time_suspended='yes'"),
+        );
+        assert_eq!(
+            detect_in(&db, &live(0), NOW).unwrap_err(),
             DbProblem::UnknownLayout
         );
         assert_eq!(inspect(&db).unwrap_err(), DbProblem::UnknownLayout);
@@ -876,7 +1312,7 @@ mod tests {
             .execute_batch("CREATE TABLE session (id TEXT PRIMARY KEY);")
             .unwrap();
         assert!(detect_in(&db, &live(0), NOW).unwrap().is_empty());
-        assert_eq!(inspect(&db).unwrap(), Some((Layout::Other, None)));
+        assert_eq!(inspect(&db).unwrap(), Inspected::Read(Layout::Other, None));
     }
 
     #[test]
@@ -901,7 +1337,7 @@ mod tests {
         );
         let mut source = OpencodeDbSource::at(
             db.clone(),
-            "~/.local/share/opencode/opencode.db".into(),
+            SHOWN.into(),
             Box::new(FixedProcesses(live(NOW - 3_600_000))),
         );
         let error = source.detect_at(NOW).unwrap_err();
@@ -910,34 +1346,278 @@ mod tests {
             "opencode-db: ~/.local/share/opencode/opencode.db is locked by another program; \
              c9watch reads it again on the next check."
         );
+        // `view` and references name the lock too (finding 4).
+        let processes = live(NOW - 3_600_000);
+        let lock = DbProblem::Locked.reason(SHOWN);
+        assert_eq!(
+            session_ids_with_prefix(&db, SHOWN, "ses_", &processes).unwrap_err(),
+            lock
+        );
+        assert_eq!(
+            conversation(&db, SHOWN, "ses_busy", true, &processes).unwrap_err(),
+            lock
+        );
+        assert_eq!(
+            session_presence(&db, "ses_busy", &processes),
+            SourceState::Unknown
+        );
         drop(writer);
-        assert_eq!(statuses(&db, &live(NOW - 3_600_000)).len(), 1);
+        assert_eq!(statuses(&db, &processes).len(), 1);
     }
 
+    /// Finding 3 of the M8 review: the app's poll keeps the last cards
+    /// over a lock, stale, then uncertain; they never vanish.
     #[test]
-    fn reading_writes_nothing() {
+    fn the_poll_keeps_the_last_cards_while_the_database_is_locked() {
         let tmp = tempfile::tempdir().unwrap();
         let db = synthetic_db(
             tmp.path(),
-            &session_row("ses_idle", None, NOW - 60_000, "idle_outcome='succeeded'"),
+            &session_row(
+                "ses_busy",
+                None,
+                NOW - 5_000,
+                "time_suspended=1799999990000",
+            ),
         );
-        let before = std::fs::read(&db).unwrap();
-        let names = || {
-            let mut n: Vec<_> = std::fs::read_dir(tmp.path())
+        let mut source = OpencodeDbSource::at(
+            db.clone(),
+            SHOWN.into(),
+            Box::new(FixedProcesses(live(NOW - 3_600_000))),
+        )
+        .with_clock(NOW);
+        let first = source.poll();
+        assert_eq!(first.len(), 1);
+        assert!(!first[0].opencode_summary.as_ref().unwrap().stale);
+        let writer = Connection::open(&db).unwrap();
+        writer
+            .execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;")
+            .unwrap();
+        for poll in 1..=UNCERTAIN_AFTER_FAILED_POLLS {
+            let kept = source.poll();
+            assert_eq!(kept.len(), 1, "poll {poll}");
+            let summary = kept[0].opencode_summary.as_ref().unwrap();
+            assert!(summary.stale);
+            assert_eq!(summary.status, SessionStatus::Working);
+            assert_eq!(
+                summary.uncertain.as_deref(),
+                (poll >= UNCERTAIN_AFTER_FAILED_POLLS).then_some(UNREADABLE_POLLS_REASON)
+            );
+            assert!(source.last_error().is_some());
+        }
+        drop(writer);
+        let back = source.poll();
+        assert!(!back[0].opencode_summary.as_ref().unwrap().stale);
+        assert!(back[0]
+            .opencode_summary
+            .as_ref()
+            .unwrap()
+            .uncertain
+            .is_none());
+        assert!(source.last_error().is_none());
+    }
+
+    /// Names, sizes, modification times and bytes of every file in `dir`.
+    fn snapshot(dir: &Path) -> Vec<(std::ffi::OsString, u64, std::time::SystemTime, Vec<u8>)> {
+        let mut files: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| {
+                let e = e.unwrap();
+                let meta = e.metadata().unwrap();
+                (
+                    e.file_name(),
+                    meta.len(),
+                    meta.modified().unwrap(),
+                    std::fs::read(e.path()).unwrap(),
+                )
+            })
+            .collect();
+        files.sort();
+        files
+    }
+
+    /// A WAL-mode database, as OpenCode keeps it, closed (its side files
+    /// removed by the last connection).
+    fn wal_db(dir: &Path) -> PathBuf {
+        let db = synthetic_db(
+            dir,
+            &[
+                session_row("ses_idle", None, NOW - 60_000, "idle_outcome='succeeded'"),
+                message_row(
+                    "msg_1",
+                    "ses_idle",
+                    1,
+                    "user",
+                    NOW - 60_000,
+                    r#"{"text":"synthetic"}"#,
+                ),
+            ]
+            .concat(),
+        );
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch("PRAGMA journal_mode = WAL;").unwrap();
+        drop(conn);
+        assert!(!side_file(&db, "-wal").exists());
+        assert!(!side_file(&db, "-shm").exists());
+        db
+    }
+
+    /// Every reader of the database, with `processes`.
+    fn read_everything(db: &Path, processes: &OpencodeProcesses) {
+        let _ = detect_in(db, processes, NOW);
+        let _ = conversation(db, SHOWN, "ses_idle", true, processes);
+        let _ = session_ids_with_prefix(db, SHOWN, "ses_", processes);
+        let _ = session_presence(db, "ses_idle", processes);
+        let _ = inspect(db);
+    }
+
+    /// Finding 1 of the M8 review: with no OpenCode running, a WAL
+    /// database is not touched: no file is created and nothing changes.
+    #[test]
+    fn with_no_opencode_running_a_wal_database_is_left_byte_for_byte() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = wal_db(tmp.path());
+        let before = snapshot(tmp.path());
+        std::thread::sleep(Duration::from_millis(20));
+        read_everything(&db, &OpencodeProcesses::Live(vec![]));
+        // A process that is not OpenCode's writer (side files missing): the
+        // database is not opened either.
+        read_everything(&db, &live(0));
+        read_everything(&db, &OpencodeProcesses::Unavailable);
+        assert_eq!(snapshot(tmp.path()), before);
+        assert_eq!(inspect(&db).unwrap(), Inspected::NotNow);
+        assert_eq!(
+            conversation(
+                &db,
+                SHOWN,
+                "ses_idle",
+                true,
+                &OpencodeProcesses::Live(vec![])
+            )
+            .unwrap_err(),
+            not_now_reason(SHOWN)
+        );
+        assert_eq!(
+            session_presence(&db, "ses_idle", &OpencodeProcesses::Live(vec![])),
+            SourceState::Unknown
+        );
+    }
+
+    /// Finding 1: while OpenCode has the WAL database open (its side files
+    /// exist), reading creates no file and leaves the database and its
+    /// `-wal` file unchanged.
+    #[test]
+    fn with_opencode_running_a_wal_database_gets_no_new_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = wal_db(tmp.path());
+        // OpenCode's connection: it keeps the side files while open.
+        let opencode = Connection::open(&db).unwrap();
+        opencode
+            .execute_batch(&message_row(
+                "msg_2",
+                "ses_idle",
+                2,
+                "assistant",
+                NOW - 30_000,
+                r#"{"content":[{"type":"text","text":"synthetic reply"}]}"#,
+            ))
+            .unwrap();
+        let names = |dir: &Path| {
+            let mut n: Vec<_> = std::fs::read_dir(dir)
                 .unwrap()
                 .map(|e| e.unwrap().file_name())
                 .collect();
             n.sort();
             n
         };
-        let listed = names();
-        assert_eq!(statuses(&db, &live(NOW - 3_600_000)).len(), 1);
-        conversation(&db, "ses_idle", true).unwrap();
-        assert_eq!(session_ids_with_prefix(&db, "ses_i"), ["ses_idle"]);
-        assert_eq!(std::fs::read(&db).unwrap(), before);
-        assert_eq!(names(), listed);
+        let listed = names(tmp.path());
+        let main = std::fs::read(&db).unwrap();
+        let wal = std::fs::read(side_file(&db, "-wal")).unwrap();
+        let processes = live(NOW - 3_600_000);
+        assert_eq!(statuses(&db, &processes).len(), 1);
+        let latest = detect_in(&db, &processes, NOW).unwrap()[0]
+            .opencode_summary
+            .clone()
+            .unwrap()
+            .diagnostic;
+        assert_eq!(latest, "synthetic reply");
+        conversation(&db, SHOWN, "ses_idle", true, &processes).unwrap();
+        assert_eq!(
+            session_ids_with_prefix(&db, SHOWN, "ses_i", &processes).unwrap(),
+            ["ses_idle"]
+        );
+        assert_eq!(
+            session_presence(&db, "ses_idle", &processes),
+            SourceState::Present
+        );
+        assert!(matches!(
+            inspect(&db).unwrap(),
+            Inspected::Read(Layout::V2, _)
+        ));
+        assert_eq!(names(tmp.path()), listed);
+        assert_eq!(std::fs::read(&db).unwrap(), main);
+        assert_eq!(std::fs::read(side_file(&db, "-wal")).unwrap(), wal);
+        drop(opencode);
     }
 
+    #[test]
+    fn reading_a_rollback_journal_database_writes_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = synthetic_db(
+            tmp.path(),
+            &session_row("ses_idle", None, NOW - 60_000, "idle_outcome='succeeded'"),
+        );
+        let before = snapshot(tmp.path());
+        let processes = live(NOW - 3_600_000);
+        assert_eq!(statuses(&db, &processes).len(), 1);
+        conversation(&db, SHOWN, "ses_idle", true, &processes).unwrap();
+        assert_eq!(
+            session_ids_with_prefix(&db, SHOWN, "ses_i", &processes).unwrap(),
+            ["ses_idle"]
+        );
+        inspect(&db).unwrap();
+        assert_eq!(snapshot(tmp.path()), before);
+    }
+
+    /// The card's latest text: the newest message with text, user or
+    /// assistant; messages without text are passed over.
+    #[test]
+    fn the_latest_text_is_the_newest_message_with_text() {
+        let tmp = tempfile::tempdir().unwrap();
+        let big = "x".repeat(1_000_000);
+        let db = synthetic_db(
+            tmp.path(),
+            &[
+                session_row("ses_idle", None, NOW - 60_000, "idle_outcome='succeeded'"),
+                message_row("m1", "ses_idle", 1, "user", NOW - 60_000, r#"{"text":"first ask"}"#),
+                message_row(
+                    "m2",
+                    "ses_idle",
+                    2,
+                    "assistant",
+                    NOW - 50_000,
+                    &format!(
+                        r#"{{"content":[{{"type":"text","text":"older reply"}},{{"type":"tool","state":{{"content":[{{"type":"text","text":"{big}"}}]}}}},{{"type":"text","text":"  newest reply  "}}]}}"#
+                    ),
+                ),
+                message_row(
+                    "m3",
+                    "ses_idle",
+                    3,
+                    "assistant",
+                    NOW - 40_000,
+                    r#"{"content":[{"type":"reasoning","text":"thinking"}]}"#,
+                ),
+                message_row("m4", "ses_idle", 4, "assistant", NOW - 30_000, "not json"),
+            ]
+            .concat(),
+        );
+        let conn = Connection::open(&db).unwrap();
+        assert_eq!(latest_text(&conn, "ses_idle").unwrap(), "newest reply");
+        assert_eq!(latest_text(&conn, "ses_none").unwrap(), "");
+    }
+
+    /// Finding 6 of the M8 review: the index sweep decides nothing when the
+    /// database cannot be opened, or is not read now.
     #[test]
     fn presence_of_a_session_in_the_database() {
         let tmp = tempfile::tempdir().unwrap();
@@ -945,15 +1625,32 @@ mod tests {
             tmp.path(),
             &session_row("ses_here", None, NOW, "idle_outcome='succeeded'"),
         );
-        assert_eq!(session_presence(&db, "ses_here"), SourceState::Present);
-        assert_eq!(session_presence(&db, "ses_gone"), SourceState::Missing);
+        let running = live(0);
         assert_eq!(
-            session_presence(&tmp.path().join("missing.db"), "ses_here"),
+            session_presence(&db, "ses_here", &running),
+            SourceState::Present
+        );
+        assert_eq!(
+            session_presence(&db, "ses_gone", &running),
+            SourceState::Missing
+        );
+        assert_eq!(
+            session_presence(&tmp.path().join("missing.db"), "ses_here", &running),
             SourceState::Missing
         );
         std::fs::write(tmp.path().join("garbage.db"), b"not a database at all").unwrap();
         assert_eq!(
-            session_presence(&tmp.path().join("garbage.db"), "ses_here"),
+            session_presence(&tmp.path().join("garbage.db"), "ses_here", &running),
+            SourceState::Unknown
+        );
+        let folder = tmp.path().join("folder.db");
+        std::fs::create_dir(&folder).unwrap();
+        assert_eq!(
+            session_presence(&folder, "ses_here", &running),
+            SourceState::Unknown
+        );
+        assert_eq!(
+            session_presence(&db, "ses_here", &OpencodeProcesses::Live(vec![])),
             SourceState::Unknown
         );
     }

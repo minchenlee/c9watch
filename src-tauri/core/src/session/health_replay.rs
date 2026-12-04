@@ -474,8 +474,37 @@ fn unreadable_claude_source_is_not_shown_as_a_status() {
     );
 }
 
+/// OpenCode's real detection (the adapter, with no server configured) on
+/// the database at `.0`, with an `opencode` process running.
+struct OpencodeAt(super::owners::ProviderSourceOwners);
+
+impl OpencodeAt {
+    fn new(db: PathBuf) -> Self {
+        use super::opencode_db::{
+            test_support::FixedProcesses, OpencodeDbSource, OpencodeProcesses,
+        };
+        Self(
+            super::owners::ProviderSourceOwners::from_test_sources(None, None, None)
+                .with_opencode_db(OpencodeDbSource::at(
+                    db,
+                    "~/.local/share/opencode/opencode.db".into(),
+                    Box::new(FixedProcesses(OpencodeProcesses::Live(vec![Some(0)]))),
+                )),
+        )
+    }
+}
+
+impl ProviderDetectors for OpencodeAt {
+    fn detect(&mut self, provider: SessionProvider) -> Result<Detection, String> {
+        if provider != SessionProvider::Opencode {
+            return Ok(Detection::default());
+        }
+        super::adapters::adapter(provider).detect_checked(&self.0)
+    }
+}
+
 /// The OpenCode unreadable sources of `list` for a home whose OpenCode
-/// database is built by `make` (no server configured).
+/// database is built by `make` (no server configured, OpenCode running).
 fn opencode_unreadable_sources(make: impl FnOnce(&rusqlite::Connection)) -> Vec<String> {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");
@@ -485,12 +514,8 @@ fn opencode_unreadable_sources(make: impl FnOnce(&rusqlite::Connection)) -> Vec<
     make(&conn);
     assert!(!super::opencode::server_configured());
     let filter = ProviderFilter::only([SessionProvider::Opencode]);
-    let (_, diagnostics) = detect_providers_in(
-        filter,
-        &mut ClaudeAt(home.clone(), String::new()),
-        Some(&home),
-    )
-    .unwrap();
+    let (_, diagnostics) =
+        detect_providers_in(filter, &mut OpencodeAt::new(db.clone()), Some(&home)).unwrap();
     drop(conn);
     diagnostics
         .unreadable_sources

@@ -692,7 +692,14 @@ fn opencode_record_replays_to_the_expected_status() {
     corpus.check_list_golden(live, tmp.path());
     corpus.assert_hidden(&detect(OpencodeProcesses::Live(vec![])));
 
-    let messages = super::opencode_db::conversation(&db, id, true).unwrap();
+    let messages = super::opencode_db::conversation(
+        &db,
+        &shown,
+        id,
+        true,
+        &OpencodeProcesses::Live(vec![Some(0)]),
+    )
+    .unwrap();
     let types: Vec<_> = messages
         .messages
         .into_iter()
@@ -732,8 +739,8 @@ fn opencode_record_is_the_same_session_in_list_and_the_monitor() {
     let now = last_write + TRANSCRIPT_AGE.as_millis() as i64;
     let owners = ProviderSourceOwners::from_test_sources(None, None, None).with_opencode_db(
         OpencodeDbSource::at(
-            db,
-            shown,
+            db.clone(),
+            shown.clone(),
             Box::new(FixedProcesses(OpencodeProcesses::Live(vec![Some(
                 now - PROCESS_UPTIME_SECS * 1000,
             )]))),
@@ -774,6 +781,44 @@ fn opencode_record_is_the_same_session_in_list_and_the_monitor() {
             .collect::<Vec<_>>()
     };
     assert_eq!(key(&listed), key(&polled));
+
+    // Finding 3 of the M8 review: while a writer keeps the database
+    // locked, the poll keeps the card (stale, never gone) and names the
+    // database in its unreadable sources, from the owners it polls.
+    let writer = rusqlite::Connection::open(&db).unwrap();
+    writer
+        .execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;")
+        .unwrap();
+    let (kept, diagnostics) = monitor.detect().unwrap();
+    let kept = enrich(kept);
+    assert_eq!(key(&kept), key(&polled));
+    assert_eq!(
+        kept[0].source_health,
+        Some(super::source::SourceHealth::Stale)
+    );
+    // (The test owners have no Codex, Cursor or Pi source: those count as
+    // failed here.)
+    let opencode_unreadable = |diagnostics: &DetectionDiagnostics| {
+        diagnostics
+            .unreadable_sources
+            .iter()
+            .filter(|u| u.provider == SessionProvider::Opencode)
+            .map(|u| u.reason.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        opencode_unreadable(&diagnostics),
+        [format!(
+            "{shown} is locked by another program; c9watch reads it again on the next check."
+        )]
+    );
+    assert!(!monitor
+        .failed_providers()
+        .contains(&SessionProvider::Opencode));
+    drop(writer);
+    let (back, diagnostics) = monitor.detect().unwrap();
+    assert_eq!(key(&enrich(back)), key(&polled));
+    assert!(opencode_unreadable(&diagnostics).is_empty());
 }
 
 // ── The corpus as a whole ───────────────────────────────────────────

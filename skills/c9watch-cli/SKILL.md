@@ -30,7 +30,8 @@ Every session carries a `provider` (`claudeCode`, `codex`, `cursor`, `pi`, `open
 **OpenCode needs no setup.** c9watch reads OpenCode 2's own database (`~/.local/share/opencode/opencode.db`, or under `$XDG_DATA_HOME`) read-only, while an `opencode` process runs. If `C9WATCH_OPENCODE_URL` is set, c9watch reads that OpenCode 1 server instead.
 
 - OpenCode sessions show `Working`, `WaitingForInput` or `Connecting`. They never show `NeedsAttention`: a permission wait looks like `Working`, because OpenCode does not write it to its database.
-- A finished session is listed for 30 minutes after its last write. A child session is a subagent of its parent.
+- A finished session is listed for 30 minutes after its last write. A child session is a subagent of its parent. A turn with nothing written for 10 minutes shows `Connecting` with `statusCertainty: "uncertain"`.
+- c9watch opens the database only while OpenCode runs, and never when that would create a file next to it.
 - If the database is locked or has a layout c9watch does not know, it is named in `diagnostics.unreadableSources` and no OpenCode status is shown: an empty result then does not mean no OpenCode session is running.
 - `view opencode:<session-id>` reads the conversation. `history`, `search`, `cost` and `tasks` have no OpenCode data.
 - They cannot be opened, stopped or renamed (`pid` is 0).

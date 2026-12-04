@@ -44,21 +44,42 @@ pub(super) fn resolve_session_reference_lightweight_under(
         }
     }
 
-    // Each provider in the reference's scope lists its matching ids.
+    // Each provider in the reference's scope lists its matching ids; one
+    // whose source could not be read says why.
     let mut matches: Vec<session::SessionIdentity> = Vec::new();
+    let mut scope = Vec::new();
+    let mut unread = Vec::new();
     for adapter in registry.adapters() {
         if provider_filter.is_some_and(|p| p != adapter.provider()) {
             continue;
         }
-        matches.extend(
-            adapter
-                .reference_ids(home_dir, prefix)
-                .into_iter()
-                .map(|id| session::SessionIdentity::new(adapter.provider(), id)),
-        );
+        scope.push(adapter.provider().label());
+        match adapter.reference_ids_checked(home_dir, prefix) {
+            Ok(ids) => matches.extend(
+                ids.into_iter()
+                    .map(|id| session::SessionIdentity::new(adapter.provider(), id)),
+            ),
+            Err(reason) => unread.push(reason),
+        }
     }
 
-    resolve_session_reference_matches(reference, prefix, provider_filter, matches)
+    resolve_session_reference_matches(
+        reference,
+        prefix,
+        provider_filter,
+        matches,
+        &scope_text(&scope),
+        &unread,
+    )
+}
+
+/// `Claude Code, Codex and Pi`.
+fn scope_text(labels: &[&str]) -> String {
+    match labels {
+        [] => String::new(),
+        [one] => (*one).to_string(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
 }
 
 /// Parse the canonical provider-scoped key emitted by `list`/`watch`.
@@ -76,6 +97,8 @@ fn resolve_session_reference_matches(
     raw_prefix: &str,
     provider_filter: Option<session::SessionProvider>,
     mut matches: Vec<session::SessionIdentity>,
+    scope: &str,
+    unread: &[String],
 ) -> Result<(String, Option<session::SessionProvider>), String> {
     matches.sort_by_key(|identity| identity.key());
     matches.dedup();
@@ -87,10 +110,13 @@ fn resolve_session_reference_matches(
             if raw_prefix.len() >= 32 {
                 Ok((raw_prefix.to_string(), provider_filter))
             } else {
-                Err(format!(
-                    "No session found matching prefix '{}' across Claude Code, Codex, and Cursor",
-                    reference
-                ))
+                let mut message =
+                    format!("No session found matching prefix '{reference}' across {scope}");
+                for reason in unread {
+                    message.push_str("; ");
+                    message.push_str(reason.trim_end_matches('.'));
+                }
+                Err(message)
             }
         }
         1 => {
@@ -98,8 +124,7 @@ fn resolve_session_reference_matches(
             Ok((identity.session_id, Some(identity.provider)))
         }
         n => Err(format!(
-            "Ambiguous session ID prefix '{}' matches {} sessions across Claude Code, Codex, and Cursor",
-            reference, n
+            "Ambiguous session ID prefix '{reference}' matches {n} sessions across {scope}"
         )),
     }
 }
@@ -174,7 +199,7 @@ mod tests {
 
         assert!(error.contains("Ambiguous session ID prefix 'shared'"));
         assert!(error.contains("matches 2 sessions"));
-        assert!(error.contains("Claude Code, Codex, and Cursor"));
+        assert!(error.contains(&format!("across {}", all_providers())));
     }
 
     #[test]
@@ -212,7 +237,69 @@ mod tests {
 
         assert_eq!(
             error,
-            "No session found matching prefix 'missing' across Claude Code, Codex, and Cursor"
+            format!(
+                "No session found matching prefix 'missing' across {}",
+                all_providers()
+            )
         );
+        assert!(!error.contains(';'));
+    }
+
+    /// Every provider of the registry, as the message names them.
+    fn all_providers() -> String {
+        let labels: Vec<&str> = crate::session::adapters::registry()
+            .adapters()
+            .map(|a| a.provider().label())
+            .collect();
+        scope_text(&labels)
+    }
+
+    #[test]
+    fn the_scope_names_every_provider_searched() {
+        assert_eq!(scope_text(&["Codex"]), "Codex");
+        assert_eq!(
+            scope_text(&["Claude Code", "Codex"]),
+            "Claude Code and Codex"
+        );
+        assert_eq!(
+            scope_text(&["Claude Code", "Codex", "Pi"]),
+            "Claude Code, Codex and Pi"
+        );
+    }
+
+    /// Finding 4 of the M8 review: a prefix that matches nothing while the
+    /// OpenCode database is locked says the database could not be read.
+    #[test]
+    fn a_locked_opencode_database_is_named_when_no_session_matches() {
+        use crate::session::opencode_db::{test_support::with_processes, OpencodeProcesses};
+        let home = tempfile::tempdir().unwrap();
+        let db = home.path().join(".local/share/opencode/opencode.db");
+        std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+        let sql = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/corpus/opencode/opencode.sql"),
+        )
+        .unwrap();
+        let writer = rusqlite::Connection::open(&db).unwrap();
+        writer.execute_batch(&sql).unwrap();
+        writer
+            .execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;")
+            .unwrap();
+        let error = with_processes(OpencodeProcesses::Live(vec![Some(0)]), || {
+            resolve_session_id_lightweight_under("opencode:ses_0004", home.path())
+        })
+        .unwrap_err();
+        assert_eq!(
+            error,
+            "No session found matching prefix 'opencode:ses_0004' across OpenCode; \
+             ~/.local/share/opencode/opencode.db is locked by another program; \
+             c9watch reads it again on the next check"
+        );
+        drop(writer);
+        let found = with_processes(OpencodeProcesses::Live(vec![Some(0)]), || {
+            resolve_session_id_lightweight_under("opencode:ses_0004", home.path())
+        })
+        .unwrap();
+        assert!(found.starts_with("ses_0004"));
     }
 }

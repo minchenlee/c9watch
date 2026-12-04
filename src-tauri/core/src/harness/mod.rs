@@ -740,9 +740,10 @@ mod tests {
     use crate::session::SessionProvider;
 
     /// Owner, 2026-12-04: the Monitor hint never names Cursor (until Grok
-    /// Build). OpenCode is verified and in the hint since M8.
+    /// Build). OpenCode is verified since M8 but stays out of the hint until
+    /// the owner decides (M8 review).
     #[test]
-    fn cursor_is_left_out_of_the_hint_and_not_verified() {
+    fn cursor_and_opencode_are_left_out_of_the_hint() {
         let hinted: Vec<SessionProvider> = registry()
             .providers
             .iter()
@@ -755,7 +756,6 @@ mod tests {
                 SessionProvider::ClaudeCode,
                 SessionProvider::Codex,
                 SessionProvider::Pi,
-                SessionProvider::Opencode
             ]
         );
         assert_eq!(entry(SessionProvider::Opencode).verified_version, "2.0.15");
