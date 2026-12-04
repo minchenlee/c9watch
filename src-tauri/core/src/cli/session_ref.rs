@@ -32,73 +32,30 @@ pub(super) fn resolve_session_reference_lightweight_under(
         .map_or((None, reference), |(provider, raw_prefix)| {
             (Some(provider), raw_prefix)
         });
-    // Explicit full OpenCode IDs do not depend on the monitor's freshness window.
-    if provider_filter == Some(session::SessionProvider::Opencode)
-        && session::opencode::is_full_session_reference(prefix)
-    {
-        return Ok((prefix.to_string(), provider_filter));
-    }
-    let projects_dir = home_dir.join(".claude").join("projects");
-
-    let mut matches: Vec<session::SessionIdentity> = Vec::new();
-
-    if let Ok(project_entries) = std::fs::read_dir(&projects_dir) {
-        for project_entry in project_entries.flatten() {
-            let project_path = project_entry.path();
-            if !project_path.is_dir() {
-                continue;
-            }
-            if let Ok(files) = std::fs::read_dir(&project_path) {
-                for file_entry in files.flatten() {
-                    let file_path = file_entry.path();
-                    if file_path.extension().and_then(|e| e.to_str()) == Some("jsonl") {
-                        if let Some(stem) = file_path.file_stem().and_then(|s| s.to_str()) {
-                            if stem.starts_with(prefix) && !stem.starts_with("agent-") {
-                                let id = stem.to_string();
-                                let identity = session::SessionIdentity::new(
-                                    session::SessionProvider::ClaudeCode,
-                                    id,
-                                );
-                                if !matches.contains(&identity) {
-                                    matches.push(identity);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+    let registry = session::adapters::registry();
+    // A provider-scoped full id the provider recognises (OpenCode's) does
+    // not depend on a listing (the monitor's freshness window).
+    if let Some(provider) = provider_filter {
+        if registry
+            .find(provider)
+            .is_some_and(|a| a.is_full_session_reference(prefix))
+        {
+            return Ok((prefix.to_string(), provider_filter));
         }
     }
 
-    matches.extend(
-        session::codex_session_ids(home_dir, prefix)
-            .into_iter()
-            .map(|id| session::SessionIdentity::new(session::SessionProvider::Codex, id)),
-    );
-    matches.extend(
-        session::cursor_session_ids(home_dir, prefix)
-            .into_iter()
-            .map(|id| session::SessionIdentity::new(session::SessionProvider::Cursor, id)),
-    );
-
-    matches.extend(
-        session::pi_session_ids(home_dir, prefix)
-            .into_iter()
-            .map(|id| session::SessionIdentity::new(session::SessionProvider::Pi, id)),
-    );
-
-    if provider_filter.is_none() || provider_filter == Some(session::SessionProvider::Opencode) {
+    // Each provider in the reference's scope lists its matching ids.
+    let mut matches: Vec<session::SessionIdentity> = Vec::new();
+    for adapter in registry.adapters() {
+        if provider_filter.is_some_and(|p| p != adapter.provider()) {
+            continue;
+        }
         matches.extend(
-            session::opencode::detect_once()
-                .unwrap_or_default()
+            adapter
+                .reference_ids(home_dir, prefix)
                 .into_iter()
-                .filter_map(|s| s.identity())
-                .filter(|s| s.session_id.starts_with(prefix)),
+                .map(|id| session::SessionIdentity::new(adapter.provider(), id)),
         );
-    }
-
-    if let Some(provider) = provider_filter {
-        matches.retain(|identity| identity.provider == provider);
     }
 
     resolve_session_reference_matches(reference, prefix, provider_filter, matches)

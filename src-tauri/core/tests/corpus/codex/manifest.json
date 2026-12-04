@@ -33,7 +33,7 @@
         "apply_patch": 1
       },
       "activity": {
-        "basis": "Counted in the record with jq and grep, not taken from c9watch output. Read by session::codex_activity::tests::corpus_record_gives_the_expected_timeline.",
+        "basis": "Counted in the record with jq and grep, not taken from c9watch output. Read by session::adapters::codex::activity::tests::corpus_record_gives_the_expected_timeline.",
         "prompts": 1,
         "promptTimestamps": [
           "2026-01-01T00:00:02.258Z"

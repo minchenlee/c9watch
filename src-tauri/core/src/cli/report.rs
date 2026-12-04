@@ -103,9 +103,9 @@ fn parse_project(value: &str) -> Result<String, String> {
     clean_project_path(value).ok_or_else(|| "--project must be an absolute path".into())
 }
 
-/// What `view` and `activity` say for a reported session.
-pub(super) const NO_CONVERSATION: &str =
-    "a reported session has no conversation: c9watch keeps only its status";
+/// What `view` and `activity` say for a reported session (the adapter's own
+/// answer).
+pub(super) use crate::session::adapters::reported::NO_CONVERSATION;
 
 /// Whether `reference` names a reported session: its key
 /// (`reported:<source>/<session>`) or its id (`<source>/<session>`, which no

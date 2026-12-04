@@ -55,8 +55,9 @@ claimed before a replay exists.
 The activity timeline (`c9watch activity <key>`, `src/session/activity.rs`) is replayed on the
 Claude Code and Codex samples. The other providers have no activity extractor.
 
-- `session::claude_activity::tests::corpus_record_gives_the_expected_timeline` and
-  `session::codex_activity::tests::corpus_record_gives_the_expected_timeline` run the extractor
+- `session::adapters::claude_code::activity::tests::corpus_record_gives_the_expected_timeline`
+  and `session::adapters::codex::activity::tests::corpus_record_gives_the_expected_timeline`
+  run the extractor
   on a copy of `<provider>/home` and compare the result with the `activity` block of the
   sample in `manifest.json`. That block was counted in the record with jq, not taken from
   c9watch output. Asserted: start and end time, number of prompts (and for Codex their
@@ -76,8 +77,9 @@ Claude Code and Codex samples. The other providers have no activity extractor.
 Each sample is one turn with no subagent, no question and no closed wait, so the replay asserts
 zero subagents, zero waits and one turn end. Subagents, questions, closed waits, second turns,
 interrupted turns and execution records next to script call sites are covered only by
-synthetic inline tests in `src/session/activity.rs`, `claude_activity.rs` and
-`codex_activity.rs` (most are named `synthetic_*`), whose records are made up and say so. No
+synthetic inline tests in `src/session/activity.rs`, `src/session/adapters/claude_code/activity.rs`
+and `src/session/adapters/codex/activity.rs` (most are named `synthetic_*`), whose records are
+made up and say so. No
 made-up record is added to this corpus.
 
 ## `list` goldens

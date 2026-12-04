@@ -920,7 +920,8 @@ fn parse_stop_target(target: &str) -> Result<StopTarget, String> {
         ));
     };
     let provider = session::SessionProvider::parse_key(provider)?;
-    if provider != session::SessionProvider::ClaudeCode {
+    // The wording names the one provider with stop today.
+    if !session::adapters::capabilities(provider).stop {
         return Err(format!(
             "only a Claude Code session can be stopped; '{target}' is a {} session",
             provider.label()
@@ -1170,19 +1171,25 @@ fn wait_loop<L>(
 fn cmd_tasks(session_id: &str, pretty: bool) -> Result<(), String> {
     let (resolved_id, provider) = resolve_session_reference_lightweight(session_id)?;
     if let Some(provider) = provider {
-        if provider != session::SessionProvider::ClaudeCode {
+        // The wording names the one provider with tasks today.
+        if !session::adapters::capabilities(provider).tasks {
             return Err(format!(
                 "tasks are only available for Claude Code; '{}' belongs to {:?}",
                 resolved_id, provider
             ));
         }
     }
-    let tasks = read_session_tasks(&resolved_id)?;
+    // A reference no provider lists is the primary provider's (legacy ids).
+    let adapter = provider.map_or_else(
+        || session::adapters::registry().primary(),
+        session::adapters::adapter,
+    );
+    let tasks = adapter.tasks(&resolved_id)?;
 
     let output = serde_json::json!({
         "schema": contract::OUTPUT_SCHEMA,
         "sessionId": resolved_id,
-        "provider": provider.unwrap_or(session::SessionProvider::ClaudeCode),
+        "provider": adapter.provider(),
         "tasks": tasks,
         "total": tasks.len(),
         "completed": tasks.iter().filter(|t| t.get("status").and_then(|s| s.as_str()) == Some("completed")).count(),
@@ -1194,8 +1201,6 @@ fn cmd_tasks(session_id: &str, pretty: bool) -> Result<(), String> {
     });
     print_json(&output, pretty)
 }
-
-pub(crate) use crate::session::tasks::read_session_tasks;
 
 #[cfg(test)]
 mod dispatch_tests {

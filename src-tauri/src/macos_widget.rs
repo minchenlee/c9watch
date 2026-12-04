@@ -64,7 +64,7 @@ pub(crate) struct WidgetSession<'a> {
 impl<'a> WidgetSession<'a> {
     fn from_session(session: &'a Session) -> Self {
         Self {
-            provider_label: provider_label(session.provider),
+            provider_label: crate::session::adapters::badge_label(session.provider),
             title: display_title(session),
             status: &session.status,
             uncertain: session.is_uncertain(),
@@ -77,23 +77,9 @@ impl<'a> WidgetSession<'a> {
     }
 }
 
-/// Uppercase badge text, as `PROVIDERS[].label` in `src/lib/provider.ts`.
-fn provider_label(provider: crate::session::SessionProvider) -> &'static str {
-    use crate::session::SessionProvider as P;
-    match provider {
-        P::ClaudeCode => "CLAUDE CODE",
-        P::Codex => "CODEX",
-        P::Cursor => "CURSOR",
-        P::Pi => "PI",
-        P::Opencode => "OPENCODE",
-        // No source name here: the badge's fallback text, like a web client
-        // below the metadata level sees it.
-        P::Reported => "REPORTED",
-    }
-}
-
-/// `sessionDisplayTitle` in `src/lib/session-utils.ts`; a reported session
-/// has none, so its `<source>/<session>` id names it, as on its card.
+/// `sessionDisplayTitle` in `src/lib/session-utils.ts`. A session that is
+/// only reported to c9watch (`c9watch report`) has no title: its
+/// `<source>/<session>` id names it, as on its card.
 fn display_title(session: &Session) -> &str {
     let title = pick_title(
         [
@@ -106,7 +92,7 @@ fn display_title(session: &Session) -> &str {
         ],
         &session.first_prompt,
     );
-    if title.is_empty() && session.provider == crate::session::SessionProvider::Reported {
+    if title.is_empty() && crate::session::adapters::capabilities(session.provider).reports_only() {
         return &session.id;
     }
     title
@@ -387,32 +373,6 @@ mod tests {
         let mut newer = session(&working, "2026-11-30T10:00:00.500+00:00");
         newer.title = "newer";
         assert_eq!(build_snapshot(&[older, newer]).title, "newer");
-    }
-
-    #[test]
-    fn every_provider_has_the_badge_label() {
-        use crate::session::SessionProvider as P;
-        let labels: Vec<_> = [
-            P::ClaudeCode,
-            P::Codex,
-            P::Cursor,
-            P::Pi,
-            P::Opencode,
-            P::Reported,
-        ]
-        .map(provider_label)
-        .to_vec();
-        assert_eq!(
-            labels,
-            [
-                "CLAUDE CODE",
-                "CODEX",
-                "CURSOR",
-                "PI",
-                "OPENCODE",
-                "REPORTED"
-            ]
-        );
     }
 
     #[test]

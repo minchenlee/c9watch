@@ -80,14 +80,14 @@
 //! with the most `totalTokens` (input + output), the first one read on a
 //! tie. Cache writes are counted in `cacheWriteTokens`.
 
-use super::activity::{
+use crate::session::activity::{
     primary_model, ActivityCost, ActivityStatus, FileOp, RawActivity, RawEvent, RawKind,
 };
-use super::away::{COMMAND_TOOLS, EDIT_TOOLS, SUBAGENT_TOOLS};
-use super::cost::{calculate_cost, get_pricing};
-use super::parser::is_system_content;
-use super::sanitize::strip_system_tags;
-use super::subagents::extract_tag;
+use crate::session::away::{COMMAND_TOOLS, EDIT_TOOLS, SUBAGENT_TOOLS};
+use crate::session::cost::{calculate_cost, get_pricing};
+use crate::session::parser::is_system_content;
+use crate::session::sanitize::strip_system_tags;
+use crate::session::subagents::extract_tag;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader};
@@ -111,9 +111,9 @@ const INTERRUPT_MARKERS: [&str; 2] = [
 ///
 /// A session without a transcript is an error, not an empty timeline.
 pub(crate) fn extract(home: &Path, session_id: &str) -> Result<RawActivity, String> {
-    let path = super::claude_files::find_claude_session_file_under(home, session_id)
+    let path = crate::session::claude_files::find_claude_session_file_under(home, session_id)
         .ok_or_else(|| format!("No Claude Code transcript found for session {session_id}"))?;
-    let file = super::cache::open_regular(&path)
+    let file = crate::session::cache::open_regular(&path)
         .map_err(|e| format!("Failed to open {}: {e}", path.display()))?;
     let mut reader = BufReader::new(file);
     let mut extractor = Extractor::default();

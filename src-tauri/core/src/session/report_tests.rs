@@ -1041,6 +1041,34 @@ fn unregistered_sources_expire_and_end() {
         .is_empty());
 }
 
+/// A reported row reaches the list through the `Reported` adapter
+/// (`supplied_sessions`, then `enrich`) unchanged: the same JSON as the
+/// report's own row, with the away fields every card gets.
+#[test]
+fn reported_rows_pass_through_the_adapter_unchanged() {
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let dir = tmp.path().join("reports");
+    flag(&dir, "aider", "s1", ReportState::Waiting, Some("Bash"), T0);
+    flag(&dir, "goose", "s2", ReportState::Working, None, T0 + 5);
+    let snapshot = ReportSnapshot::load(&dir, T0 + 10);
+    let rows = snapshot.unregistered_sessions();
+    assert_eq!(rows.len(), 2);
+    let detected = crate::session::adapters::reported::supplied(rows.clone());
+    assert!(detected.iter().all(|d| d.pid == 0 && !d.can_stop));
+    let (cards, _) = crate::session::enrichment::enrich_detected_sessions_with_reports(
+        detected,
+        crate::session::DetectionDiagnostics::default(),
+        &snapshot,
+    )
+    .unwrap();
+    let json = |s: &[Session]| serde_json::to_value(s).unwrap();
+    assert_eq!(json(&cards), json(&rows));
+    assert_eq!(
+        cards.iter().map(|c| c.last_message_ms).collect::<Vec<_>>(),
+        rows.iter().map(|r| r.last_message_ms).collect::<Vec<_>>()
+    );
+}
+
 #[test]
 fn adapter_reports_go_stale_after_a_day() {
     let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
