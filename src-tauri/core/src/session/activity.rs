@@ -319,8 +319,9 @@ pub enum ActivityDetail {
         /// Cost of this turn.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cost: Option<ActivityCost>,
-        /// The user stopped the turn (Claude Code: the "[Request
-        /// interrupted by user" line; Codex: `turn_aborted`). Left out when
+        /// The user stopped the turn (Claude Code: a user line that is
+        /// exactly "[Request interrupted by user]" or "[Request interrupted
+        /// by user for tool use]"; Codex: `turn_aborted`). Left out when
         /// false.
         #[serde(default, skip_serializing_if = "is_false")]
         aborted: bool,
@@ -607,8 +608,10 @@ fn millis_between(start: &str, end: &str) -> Option<u64> {
 /// The wait that is open at one point of the timeline.
 enum Waiting {
     No,
-    /// A turn ended at this time and no prompt has followed.
-    Input(String),
+    /// A turn ended at this time and no prompt has followed. The index in
+    /// the events right after that turn end, where the wait goes once it is
+    /// closed: a later turn end must come after it.
+    Input(String, usize),
     /// A question was asked at this time and has no answer.
     Question(String),
 }
@@ -661,14 +664,20 @@ pub(crate) fn assemble(
         } = event;
         match kind {
             RawKind::Prompt => {
-                if let Waiting::Input(since) = &waiting {
+                if let Waiting::Input(since, slot) = &waiting {
                     if let Some(duration_ms) = millis_between(since, &timestamp) {
                         let detail = ActivityDetail::Wait {
                             reason: WaitReason::Input,
                             duration_ms,
                             ended_at: timestamp.clone(),
                         };
-                        push(&mut events, since.clone(), None, detail);
+                        let wait = ActivityEvent {
+                            seq: 0,
+                            timestamp: since.clone(),
+                            detail,
+                            call_id: None,
+                        };
+                        events.insert(*slot, wait);
                     }
                 }
                 waiting = Waiting::No;
@@ -763,9 +772,9 @@ pub(crate) fn assemble(
                 aborted,
             } => {
                 // Two turn ends with nothing between them: the wait began
-                // at the first.
-                if !matches!(waiting, Waiting::Input(_)) {
-                    waiting = Waiting::Input(timestamp.clone());
+                // at the first, and is placed right after it.
+                if !matches!(waiting, Waiting::Input(..)) {
+                    waiting = Waiting::Input(timestamp.clone(), events.len() + 1);
                 }
                 let detail = ActivityDetail::TurnEnd {
                     duration_ms,
@@ -790,7 +799,7 @@ pub(crate) fn assemble(
             .or_else(|| events.last().map(|event| event.timestamp.clone())),
         waiting_since: match waiting {
             Waiting::No => None,
-            Waiting::Input(since) | Waiting::Question(since) => Some(since),
+            Waiting::Input(since, _) | Waiting::Question(since) => Some(since),
         },
         cost: raw.cost.map(ActivityCost::normalized),
         ..ActivitySummary::default()
@@ -1245,6 +1254,32 @@ mod tests {
         assert_eq!(waits.len(), 1);
         assert_eq!(waits[0].timestamp, at(10));
         assert_eq!(activity.summary.wait_ms, 30_000);
+        // `seq` order is time order: the wait comes right after the turn end
+        // it starts at, before the second one. Before: after the second.
+        let order: Vec<(String, String)> = activity
+            .events
+            .iter()
+            .map(|event| {
+                let kind = serde_json::to_value(event).unwrap()["kind"].clone();
+                (kind.as_str().unwrap().to_string(), event.timestamp.clone())
+            })
+            .collect();
+        let expected = [
+            ("prompt", at(1)),
+            ("turnEnd", at(10)),
+            ("wait", at(10)),
+            ("turnEnd", at(12)),
+            ("prompt", at(40)),
+        ]
+        .map(|(kind, time)| (kind.to_string(), time));
+        assert_eq!(order, expected);
+        for (seq, event) in activity.events.iter().enumerate() {
+            assert_eq!(event.seq as usize, seq);
+        }
+        assert!(activity
+            .events
+            .windows(2)
+            .all(|pair| parse_millis(&pair[0].timestamp) <= parse_millis(&pair[1].timestamp)));
     }
 
     #[test]

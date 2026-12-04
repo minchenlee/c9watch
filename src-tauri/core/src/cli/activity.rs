@@ -49,7 +49,24 @@ fn activity_output(
 ///   in both is ambiguous: the key says which one.
 /// - An id that equals one session's id is that session, even when longer
 ///   ids start with it.
+/// - An empty reference, or a provider key with no id (`codex:`), is an
+///   error.
 fn resolve(home: &Path, reference: &str) -> Result<(String, SessionProvider), String> {
+    if reference.trim().is_empty() {
+        return Err(
+            "Empty session reference; pass a session key such as claudeCode:<id> or codex:<id>"
+                .to_string(),
+        );
+    }
+    if let Some(provider) = reference
+        .strip_suffix(':')
+        .and_then(SessionProvider::from_key)
+    {
+        return Err(format!(
+            "No session id after '{reference}'; pass a session key such as {}:<id>",
+            provider.as_key()
+        ));
+    }
     let (providers, prefix): (Vec<SessionProvider>, &str) = match split_provider_scoped(reference) {
         Some((provider, prefix)) if ACTIVITY_PROVIDERS.contains(&provider) => {
             (vec![provider], prefix)
@@ -128,6 +145,57 @@ mod tests {
                 error,
                 format!("No session found matching prefix '{reference}' {scope}")
             );
+        }
+    }
+
+    /// Before: `""` was a prefix of every session ("Ambiguous ... matches
+    /// 9 sessions"), and `claudeCode:` was searched as a literal prefix
+    /// across both providers.
+    #[test]
+    fn an_empty_reference_or_a_key_without_an_id_is_an_error() {
+        let (_tmp, home) = staged_corpus_home(SessionProvider::ClaudeCode);
+        for reference in ["", "  "] {
+            assert_eq!(
+                activity_output(&home, reference, false).unwrap_err(),
+                "Empty session reference; pass a session key such as claudeCode:<id> or codex:<id>"
+            );
+        }
+        for (reference, key) in [
+            ("claudeCode:", "claudeCode"),
+            ("codex:", "codex"),
+            ("cursor:", "cursor"),
+        ] {
+            assert_eq!(
+                activity_output(&home, reference, false).unwrap_err(),
+                format!("No session id after '{reference}'; pass a session key such as {key}:<id>")
+            );
+        }
+    }
+
+    /// Codex ids are listed in lower case and found in any case, also from
+    /// a file named in upper case. Before: the lower-case id was listed,
+    /// then "not found"; an upper-case prefix matched nothing.
+    #[test]
+    fn a_codex_id_in_any_case_resolves() {
+        let home = tempfile::tempdir().unwrap();
+        let id = "0199aaaa-0000-7000-8000-00000000000a";
+        let upper = id.to_ascii_uppercase();
+        let day = home.path().join(".codex/sessions/2026/03/01");
+        std::fs::create_dir_all(&day).unwrap();
+        std::fs::write(
+            day.join(format!("rollout-2026-03-01T10-00-00-{upper}.jsonl")),
+            r#"{"timestamp":"2026-03-01T10:00:00.000Z","type":"session_meta","payload":{"id":"synthetic"}}"#,
+        )
+        .unwrap();
+        for reference in [
+            id.to_string(),
+            upper.clone(),
+            upper[..8].to_string(),
+            format!("codex:{upper}"),
+            format!("codex:{}", &id[..8]),
+        ] {
+            let activity = activity_output(home.path(), &reference, false).unwrap();
+            assert_eq!(activity.session_key, format!("codex:{id}"), "{reference}");
         }
     }
 
