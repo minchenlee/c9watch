@@ -727,6 +727,7 @@ Dated 2026-12-04. Alert rules. Design and provider table in
 - The on-screen strings above.
 - Show in the app when cost reads keep failing: today only the log says
   that the cost rule is not being checked.
+
 ## M12
 
 Dated 2026-12-04.
