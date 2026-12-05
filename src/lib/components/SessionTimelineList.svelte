@@ -5,11 +5,11 @@
 	// overview strip on top where waits take a fixed small width. The model
 	// is `buildTimelineList` (`$lib/timeline-list`); the inspector stays in
 	// the side column (`onInspect`).
-	import { tick } from 'svelte';
+	import { tick, untrack } from 'svelte';
 	import { SvelteSet } from 'svelte/reactivity';
 	import { formatActivityDuration } from '$lib/activity-utils';
 	import { countLabel, formatTimelineTime, type TimelineCategory, type TimelineEvent } from '$lib/timeline';
-	import { buildTimelineList, rowBar, type TimelineListRow, type TimelineTurnBlock } from '$lib/timeline-list';
+	import { buildTimelineList, rowBar, turnRows, type TimelineListRow, type TimelineTurnBlock } from '$lib/timeline-list';
 
 	interface Props {
 		events: TimelineEvent[];
@@ -111,6 +111,15 @@
 		await tick();
 		listElement?.querySelector(`[data-block="${block.id}"]`)?.scrollIntoView({ block: 'start', behavior: 'smooth' });
 	}
+
+	// The inspector shows the selected call as the latest activity has it:
+	// a running call that ends shows its result without a new click.
+	$effect(() => {
+		const id = selectedId;
+		if (id === null) return;
+		const current = events.find((event) => event.id === id) ?? null;
+		untrack(() => onInspect?.(current));
+	});
 
 	function select(row: TimelineListRow) {
 		if (row.events.length > 1 && !openRuns.has(row.id)) {
@@ -252,7 +261,7 @@
 							{@const bar = rowBar(row, block)}
 							{#if row.events.length > 1 && openRuns.has(row.id)}
 								{#each row.events as event (event.id)}
-									{@const single = { ...row, id: event.id, events: [event], label: event.title, more: '', status: event.status, durationMs: event.durationMs }}
+									{@const single = turnRows([event], false)[0]}
 									<button type="button" class={`row status-${event.status}`} class:selected={selectedId === event.id} onclick={() => selectEvent(event)}>
 										<span class="time">{formatTimelineTime(event.timestamp)}</span>
 										<span class={`tag ${row.tone}`}>{row.tag}</span>
