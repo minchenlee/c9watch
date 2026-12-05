@@ -202,6 +202,10 @@
 					<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></svg>
 				{/if}
 			</span>
+			<!-- Harness at the top-right, apart from the status badges below. -->
+			<span class="card-provider">
+				<ProviderBadge provider={session.provider} surface={session.surface} reportedSource={session.reportedSource} {compact} />
+			</span>
 		</div>
 
 		{#if tooltipText}
@@ -213,7 +217,6 @@
 		<!-- Project & Stats Row -->
 			<div class="stats-row">
 				<div class="badge-group">
-					<ProviderBadge provider={session.provider} surface={session.surface} reportedSource={session.reportedSource} {compact} />
 					{#if sourceHealthMeta}
 						<span class="source-health-badge {sourceHealthMeta.modifier}" title={sourceHealthMeta.title}>{sourceHealthMeta.label}</span>
 					{/if}
@@ -394,6 +397,20 @@
 		display: flex;
 		align-items: center;
 		gap: var(--space-sm);
+	}
+
+	.card-main-title {
+		flex: 1 1 auto;
+		min-width: 0;
+	}
+
+	/* Top-right, level with the title's first line. */
+	.card-provider {
+		display: inline-flex;
+		align-self: flex-start;
+		flex-shrink: 0;
+		margin-left: auto;
+		padding-top: 1px;
 	}
 
 	.card-main-title {
@@ -849,10 +866,6 @@
 		.stats-row {
 			flex-wrap: wrap;
 			gap: var(--space-xs);
-		}
-
-		.session-name-badge {
-			max-width: 60%;
 		}
 
 		.branch-name {
