@@ -7,9 +7,14 @@ import { test } from 'node:test';
 const require = createRequire(import.meta.url);
 function load(file, dependencies = {}, extras = {}) {
     const exports = {};
-    const source = readFileSync(new URL(file, import.meta.url), 'utf8');
-    vm.runInNewContext(ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText, {
-        exports, require: name => name in dependencies ? dependencies[name] : require(name),
+    const fileUrl = new URL(file, import.meta.url);
+    const source = readFileSync(fileUrl, 'utf8');
+    // A relative JSON import (the harness registry) is read relative to the module, as data.
+    const requireFrom = name => name in dependencies ? dependencies[name]
+        : name.startsWith('.') && name.endsWith('.json') ? JSON.parse(readFileSync(new URL(name, fileUrl), 'utf8'))
+        : require(name);
+    vm.runInNewContext(ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, esModuleInterop: true } }).outputText, {
+        exports, require: requireFrom,
         console, setTimeout, clearTimeout, Date, Map, Set, ...extras
     });
     return exports;

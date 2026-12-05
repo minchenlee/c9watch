@@ -534,7 +534,7 @@ Dated 2026-12-04. CLI contract v1. The inventory and the rules are in
 - **Forms:** a PID (as before), or an exact key `claudeCode:<session-id>`
   (`provider` as `--provider` takes it). No prefix: stopping is not undoable.
 - **A key of another provider is refused before detection runs**
-  (`only Claude Code sessions can be stopped; '<key>' is a <Provider> session`).
+  (`only a Claude Code session can be stopped; '<key>' is a <Provider> session`).
   A key with an unknown provider is the `--provider` error; `claudeCode:` with
   no id is an error.
 - **The key form uses `actions::stop_session_by_key`** (the one the app
@@ -761,6 +761,1985 @@ the installers or the Homebrew tap.
 ## M6
 
 - **Skipped for now (owner, 2026-12-04).** The macOS widget release work and the two old PRs (#154, #152) are not started; the owner said to pass over M6. It stays unticked and is not a blocker for the other milestones.
+
+## M7
+
+Dated 2026-12-04. The provider adapter contract. How to add a provider,
+with the files it touches: `docs/adding-a-provider.md`.
+
+### Design
+
+- **`SessionProvider` stays a closed enum.** The adapters are keyed by
+  it, and its wire keys, labels and filter bits stay where they were
+  (`session/source.rs`). A provider registered at run time, or a string
+  key, would change every JSON output and the `--provider` parsing.
+  Since M7 the enum's own `as_key` and `label` are the only exhaustive
+  matches on it in the core crate (checked by adding a sixth variant in
+  a scratch copy, and by the test-only `Fake` variant, which needs arms
+  only there). The first pass claimed this for the whole code, wrongly:
+  the GUI crate's macOS-only `macos_widget::provider_label` was a third
+  exhaustive match, which a Linux build does not compile. It now reads
+  `adapters::badge_label`, the harness label in capitals (the same five
+  strings, tested). The widget's Swift `Theme.providerColor` switches on
+  that label with a default colour, so it needs no edit; a node test
+  checks that it colours only real badge labels. The other
+  `#[cfg(target_os = "macos")]` blocks hold no per-provider list.
+- **The adapters live in `src-tauri/core/src/session/adapters/`**: one
+  file per provider, or a folder for the larger ones (`claude_code/`,
+  `codex/`). `mod.rs` holds the trait (`ProviderAdapter`), the
+  capabilities (`Capabilities`, `DataSource`) and the registry. The
+  registry is a static list in display order, not a plugin mechanism.
+- **Harness data stays in `harness/registry.json` (M2).** It holds the
+  label, binaries, version probe, data root, record files, known record
+  types and corpus folder. An adapter reads it through `harness()`.
+  Tests pin the adapter list to the registry and to
+  `SessionProvider::ALL`, in the same order
+  (`adapters_follow_the_harness_registry`). They also pin `Files` in
+  `data_sources` to `recordFiles` being set
+  (`data_sources_match_the_harness_registry`). The local index's source
+  folder and the daily version check's provider list and labels now
+  come from the registry too.
+- **Every capability is optional.** The defaults are "not supported", so
+  a provider with only supplied rows and a card works, such as the
+  `Reported` pseudo-provider from PR #281 (no transcript, no
+  conversation, Open/Stop/Rename off). `open`, `subagents`,
+  `waiting_signal` and `hooks` are declared, but no code reads them yet.
+  Every capability of every provider is written out in
+  `every_capability_is_pinned`. A session's own `canOpen`, `canStop`
+  and `canRename` still decide its buttons.
+- **One provider is `primary`: Claude Code.** It is the poll's swappable
+  backend (CLI or legacy). On success its diagnostics are the list's;
+  on failure the others become the fallback, and in the app the last
+  Claude Code cards are kept and later marked stale. Stop, rename, open,
+  hooks and c9watch's own names and titles belong to it alone (tested).
+  `polling.rs` asks the registry for the primary provider instead of
+  naming Claude Code. The uncertain reason is built from its label, so
+  the text is unchanged.
+- **Detection has two methods.** `detect_checked` serves a command (CLI,
+  web): an `Err` names an unreadable source (M2 case c).
+  `detect_polled` serves the app's poll: `None` is a provider that did
+  not answer. They match the two paths that existed before:
+  `*_checked` versus the plain `detect_*` of `ProviderSourceOwners`.
+  Folding them into one would change what the poll reports for a source
+  that cannot start. `polled_error` carries OpenCode's cached read
+  error.
+- **The merge rules did not change.** `state::merge_detections` merges
+  any number of providers:
+  - On primary success, the sessions come in display order.
+  - On primary failure, the sessions of detectors without diagnostics
+    come first (OpenCode's did). The first diagnostics win, and a later
+    one applies while `claude_processes_found` is 0.
+  - `merge_provider_results` stays, test-only, as a wrapper, so the
+    state tests did not change.
+- **A detected session whose provider summary is missing is still read
+  as a Claude Code transcript**, as before M7. The Codex, Cursor, Pi
+  and OpenCode adapters fall back to `enrich_claude_transcript`.
+- **c9watch's own names and titles are read lazily.** `EnrichContext`
+  loads them once per pass, only when an adapter with `c9watch_titles`
+  asks. Before M7 they were read whenever a Claude Code session was
+  present, and only Claude Code used them, so the output is the same.
+- **The M13 activity extraction moved into the adapters.**
+  `claude_activity.rs` and `codex_activity.rs` became
+  `adapters/claude_code/activity.rs` and `adapters/codex/activity.rs`.
+  `c9watch activity` lists `activity_providers()`, the providers with
+  the `activity` capability, and the "not supported" text joins their
+  labels: the same text as before.
+- **The M2 record rules moved into the adapters.** Each adapter now
+  supplies `record_type_name`, `observe_status_record` and
+  `unreadable_record_is_uncertain`. The rules moved verbatim.
+- **The alert rules and `stop` read the capabilities.** The alert rules
+  use `record_times`, `cost` and `error_marker`; `stop` uses the `stop`
+  capability. They give the same answer for every provider (tested
+  before the change).
+- **The three files the M7 check counts were kept, not renamed**:
+  `enrichment.rs`, `conversation.rs` and `polling.rs`. The check's paths
+  are unchanged. Counts of `SessionProvider::` (occurrences, `git grep -o`
+  over `*.rs`; the first pass's figures were miscounted and are replaced
+  here):
+  - The three files: 0 (from 83 at the start of the work; the roadmap
+    counted 71 when it was written).
+  - The whole repo: 395 at the end of the review fixes; 455 on
+    `origin/main` (af5d940) and 392 after the first pass (13d3504). The
+    rise since the first pass is test code: the fake provider and the
+    capability tables.
+  - The adapter folder: 94.
+  - Outside the adapter folder, in code that is not a test: 25. Of
+    these, 11 are `from_key`, `parse_key` or `label` used as functions
+    (no provider named); 10 are in the providers' own readers
+    (`detector_cli.rs`, `codex.rs`, `cursor.rs`, `pi.rs`,
+    `opencode.rs`); 2 are the Memory tab (`memory.rs`: Claude Code and
+    Codex memory files); 1 is `c9watch self` (it finds the calling
+    Claude Code process); 1 is the legacy default provider of
+    `DetectedSession::with_legacy_defaults`. `docs/adding-a-provider.md`
+    ("Where generic code still names one product") lists them.
+  No alias, glob import or macro hides the enum. Tests that compared
+  providers moved with the code they test:
+  - The Claude Code card tests went to `adapters/claude_code/enrich.rs`.
+  - The cross-provider card tests went to `adapters/card_tests.rs`.
+  - The provider-filter tests went to `adapters/detection_tests.rs`.
+  - The synthetic Cursor enrichment test went to `adapters/cursor.rs`.
+- **The fake provider test** (`adapters/fake_provider_tests.rs`)
+  registers Claude Code plus `SessionProvider::Fake`, a variant that
+  exists only under `#[cfg(test)]` (not in `ALL`, `ProviderFilter::ALL`
+  or the live registries; `from_key` knows it in tests). The first pass
+  borrowed the `Pi` slot; the review asked for a real variant. The fake
+  has its own synthetic harness entry (two data roots) and is reached
+  through the registry in use for detection and supplied rows, the
+  payload slot, cards, the conversation, History, deep search, cost,
+  the local index and its gone sweep across both roots, the badge
+  label, the alert rules, record health, stop and unreadable sources. A
+  Reports-only variant gets cards without detection; with History and
+  Cost off, the generic code does not ask it.
+
+### Review fixes (second pass)
+
+The review found no behaviour difference but parts of the contract that
+a new provider would still have had to edit generic code for. Fixed on
+the same branch, after merging `origin/main` (#282):
+
+- **History, deep search, cost and the local index** go through adapter
+  methods (`history`, `search`, `cost_records`, `index_sessions`,
+  `stored_id`, `old_stored_cost_lacks_cache_writes`). The generic code
+  loops over the adapters with the `history` or `cost` capability; one
+  that says no is not asked. The per-provider bodies moved unchanged:
+  the index collectors into the adapters; the History, search and cost
+  readers stayed where their tests are and are called from the
+  adapters. `cost --session <p>:<id>` scopes providers with record files
+  (the same set: all but OpenCode).
+- **A payload slot**: `DetectedSession::payload` holds a provider's own
+  detection data (`ProviderPayload`, `Arc<dyn Any>`, read back by type,
+  never serialised). The four existing `*_summary` fields stay: moving
+  them is churn with no behaviour change. `owners.rs` keeps its typed
+  slots: a generic slot map would be cheap to add but only matters for
+  a provider whose source keeps state shared between the poll and the
+  commands, so the guide lists the file as conditional instead.
+- **Supplied sessions**: `supplied_sessions` gives rows with no process
+  and no detection pass. `detect_providers_with` and
+  `DetectorState::detect` ask every registered provider in the filter,
+  detected or not, and the rows are enriched like detected ones. Every
+  shipped adapter supplies none.
+- **More than one data root**: `dataRoot` and `recordFiles` take one
+  string or a list (`harness::OneOrMany`). One value writes back as a
+  string, so `registry.json` is unchanged, and the doctor and
+  compatibility outputs for one root are byte-identical (the `doctor`
+  golden and the compatibility page test pass unchanged). With several
+  roots: every pattern is looked for under every root, a root that
+  cannot be read wins in the root check, and the shown root and the
+  compatibility page join the roots with ", ". `Capabilities::data_source`
+  became `data_sources`, a list.
+- **Remaining provider names**, each moved behind a capability or an
+  adapter method: the stop refusal and rename (`stop`, `rename`),
+  `tasks` and `taskProgress` (a new `tasks` capability and method),
+  `--full` first prompts (`full_first_prompt`), `tree` and `wait
+  --children` (a new `subagent_calls` capability and method: the
+  existing `subagents` capability is also on for Codex, Cursor and
+  OpenCode, whose children are sessions, so it could not decide where
+  Agent calls hang without changing the shared tree cases), session
+  references (`reference_ids`, `is_full_session_reference`), and
+  OpenCode's detection reason, OpenCode 2 root check and doctor checks
+  (`detection_failure_reason`, `readable_root_problem`,
+  `doctor_checks`). The refusal texts are unchanged and still name
+  Claude Code, the one provider with `stop` and `tasks`.
+- **The registry in use** reaches the shared reads that went to the
+  live registry: `EnrichContext` (c9watch titles), `AlertRule::supports_in`,
+  `actions::is_stoppable_in`, record health with an adapter (its harness
+  entry's known record types), `harness::unreadable_sources_with`, and
+  `DetectorState` (`with_registry` in tests). The live entry points
+  pass the live registry.
+- **Capabilities pinned**: `every_capability_is_pinned` writes out every
+  flag of every provider (a new field does not compile until listed);
+  `descriptive_capabilities_have_their_reasons` pins the ones no code
+  reads yet with why. Flipping Pi's `history`, `subagents` or
+  `waiting_signal` now fails (checked).
+- **Test double**: the provider-filter tests' `Recording` returns
+  OpenCode's sessions without diagnostics, as the real adapter does.
+- **Stale paths**: the corpus README, `activity.replayTest` in
+  `claude-code/manifest.json` (line 37) and `activity.basis` in
+  `codex/manifest.json` (line 36) named the activity replay tests'
+  modules from before the move. Only those strings changed.
+- **Frontend lists pinned**: `scripts/test-provider-registry.mjs` (in
+  CI's node line) checks `provider.ts`, `types.ts`, `session-tree.ts`,
+  `session-utils.ts` and the widget's `Theme.providerColor` against
+  `registry.json`, order and membership. The four frontend copies stay:
+  the modules are loaded alone as data URLs by other node tests and
+  keep no runtime imports.
+- **Tests made to read the registry** instead of listing five
+  providers, so a sixth needs no edit there: the doctor corpus test's
+  provider count, the failed-detection test's answering providers,
+  `provider_all_lists_every_serde_variant` (which allows the test-only
+  variant after `ALL`), and the shared tree check now asks the
+  `subagent_calls` capability.
+
+### Tests changed (first pass; assertions unchanged)
+
+- `ProviderDetectors` is now one method, `detect(provider)`, instead of
+  one method per provider. Its test doubles were rewritten to match:
+  `Recording`, `Empty` and `Failing` in the provider-filter tests, and
+  `CodexAt` and `ClaudeAt` in `health_replay.rs`. Their assertions did
+  not change.
+- In `polling.rs`, the retention tests build their cards with `kept()`
+  (the primary provider) and `other()` (the first provider that is not
+  primary, Codex). The `stale_providers` JSON test uses the primary
+  provider. The session keys and JSON they assert (`claudeCode:a`,
+  `codex:b`, `["claudeCode"]`) did not change.
+- No golden, corpus file or schema file changed.
+
+### The M9 file count
+
+`docs/adding-a-provider.md` lists **16 files** for a new file-based
+provider (re-counted after the review fixes by adding a sixth provider
+to a scratch copy; the tests that failed are listed in the guide):
+- 5 Rust: `source.rs`, `registry.json`, the adapter, `adapters/mod.rs`,
+  and the `--help` about line.
+- 4 fixed data: the corpus manifest and record, `list-<p>.json`,
+  `doctor.json`.
+- 3 docs: the accuracy matrix doc and its Rust table, the compatibility
+  page.
+- 4 frontend: `types.ts`, `provider.ts`, `session-tree.ts`,
+  `session-utils.ts`.
+
+The first 12 meet the M9 target. The frontend keeps its own provider
+lists, and two of those modules are loaded alone by node tests, so they
+cannot import one list. M7 changes no frontend code.
+
+### Open for the owner
+
+- **The M9 target of 12 files.** It is reachable only if the frontend
+  stops keeping its own provider lists. Two ways:
+  - The backend sends each provider's labels.
+  - The node test loader resolves imports between `src/lib` modules.
+
+  The alternative is to count the M9 PR without generated docs and
+  goldens. Doing nothing (the choice that changes least) leaves M9 at
+  16.
+- **Declared-only capabilities.** `open`, `subagents`,
+  `waiting_signal` and `hooks` are not read by code yet. The UI could
+  hide a provider's Open button from `open` once a provider like
+  `Reported` arrives. M7 left the buttons on the per-session flags.
+- **Refusal wording.** The `stop` and `tasks` refusals read the
+  capabilities but still say "Claude Code" (the `stop-not-claude-code`
+  golden pins one). A second provider with `stop` or `tasks` needs new
+  wording, which changes that golden.
+- **Output fields named for one provider.** `codexTitle` and
+  `cursorTitle` (History and session JSON) are contract fields. A new
+  provider's harness title uses `customTitle` or `aiTitle`, or needs a
+  new field.
+- **M8's sweep of a database source.** The local index marks a source
+  gone only when its provider's data roots can be listed; a root that
+  is a file (OpenCode's database) cannot. M8 needs an adapter method
+  for "is this source gone", or a rule for file roots. (Resolved in M8:
+  the adapter method `source_state`; see M8.)
+- **`DoctorEnv.opencode_server`** is the one provider-named field of the
+  doctor's environment. A second provider with a server check adds a
+  field there (`harness/doctor.rs`), or the field becomes a map.
+
+## M8
+
+Dated 2026-12-04. OpenCode with no configuration, read from its own
+database, and formally supported (owner decision 6).
+
+### What OpenCode 2 writes (read from its source)
+
+Read from OpenCode's public source at tag `v2.0.15`
+(`github.com/anomalyco/opencode`, commit `6f3639d`), the version that
+wrote the corpus sample. Not observed on a running OpenCode.
+
+- `session_v2.time_suspended` is OpenCode's execution claim (the column
+  name is historical; `packages/core/src/session/store.ts` `claim` and
+  `release`). It is written in the same transaction as the "execution
+  started" event and cleared by the turn's terminal event
+  (`session/execution.ts`). A claim with no live process is a turn
+  whose process died; OpenCode resumes it at its next start
+  (`session/execution/restart.ts`).
+- `time_idle` and `idle_outcome` (`succeeded`, `failed`,
+  `interrupted`) are written by the terminal event
+  (`session/projector.ts` `projectIdle`).
+- `parent_id` links a child session to its parent (`session/sql.ts`).
+- Nothing is written to a session while a tool runs: a running tool's
+  progress is kept in memory (`session/runner/publish-llm-event.ts`
+  `progress`), and the message is written when the tool is called and
+  when it ends (`session/message-updater.ts`). The shell tool stops a
+  foreground command after 2 minutes unless the model sets another
+  timeout, or none (`tool/plugin/shell.ts`, `DEFAULT_TIMEOUT_MS`).
+  `session_v2.time_updated` is not bumped by message writes; message
+  rows have their own `time_updated`.
+- A pending permission request is kept in memory only:
+  `permission.asked` is an ephemeral event
+  (`packages/schema/src/permission.ts`), and `permission.ts` keeps a
+  `Map` of pending requests. The database has no waiting signal.
+
+### Design
+
+- **Reader:** `src-tauri/core/src/session/opencode_db.rs`. The database
+  is the registry's `dataRoot` (`$XDG_DATA_HOME/opencode/opencode.db`,
+  else `~/.local/share/...`). Opened with `SQLITE_OPEN_READ_ONLY` and a
+  200 ms busy timeout. Conversation text is read when asked (`view`, the
+  expanded card) and never stored. The card's latest message is
+  extracted by SQLite (`json_extract`), newest message first, stopping
+  at the first with text, and kept for the card only.
+- **What is touched (corrected after review):** OpenCode keeps its
+  database in WAL mode. SQLite opening a WAL database whose `-wal` and
+  `-shm` files are missing creates both, and a read-only connection
+  cannot remove them. So (1) every reader except `doctor` (detection,
+  the poll, `view`, references, the index sweep's `source_state`) opens
+  the database only while an `opencode` process runs (or the process
+  table cannot be read); with none it is not opened at all; (2) no
+  reader opens it when that would create a file: the 100-byte header
+  says WAL mode (bytes 18 and 19 are 2) and either side file is
+  missing. `doctor` follows (2) whether or not OpenCode runs and then
+  says `c9watch reads <path> only while OpenCode is running.` (code
+  `openCodeDatabaseNotChecked`). With the side files present, SQLite
+  writes its read marks into the `-shm` shared-memory file, as for any
+  reader; no file is created, and `opencode.db` and `-wal` are not
+  written. `immutable=1` is not used. Tests:
+  `with_no_opencode_running_a_wal_database_is_left_byte_for_byte`,
+  `with_opencode_running_a_wal_database_gets_no_new_file`,
+  `reading_a_rollback_journal_database_writes_nothing`,
+  `doctor_does_not_open_a_closed_wal_database`. Known edge: if OpenCode
+  closes the database while c9watch reads it, OpenCode (not the last
+  connection) leaves its side files in place; c9watch does not delete
+  them.
+- **Status:** a claim (`time_suspended` set) is `Working`; no claim is
+  `WaitingForInput`. An `idle_outcome` other than the three known
+  values is M2 case (b): `Connecting` with `statusCertainty:
+  "uncertain"` and the existing reason "a status OpenCode reported that
+  c9watch does not know". A child session is a subagent with
+  `parentThreadId` set to its parent.
+- **Liveness:** a process probe for `opencode` (process name `opencode`
+  or `opencode-*`, or `node`/`bun` with an `opencode` argv; the Pi
+  probe's scan reused). No `opencode` process: no OpenCode session is
+  listed. A claim counts only while an `opencode` process runs that
+  started before the session's last write (10 s grace, the Pi rule).
+  When the process table cannot be read, claims are trusted and idle
+  sessions are listed by freshness, as Pi does.
+- **A claim with no write for 10 minutes is uncertain (after review):**
+  OpenCode's TUI starts a shared `opencode serve` that outlives it, and
+  a standalone OpenCode that dies mid-turn leaves its claim; the start
+  time rule cannot tell it from a live turn while any `opencode` runs.
+  So a claim with no write to the session (its row, its messages) or to
+  its child sessions (one level: their rows and messages; a parent is
+  not written while its subagent works) for more than 10 minutes
+  (`STALE_CLAIM_MS`) is M2 case (b): `Connecting`, `statusCertainty:
+  "uncertain"`, reason "OpenCode has written nothing for this turn in
+  over 10 minutes". Why 10 minutes: nothing is written while a tool
+  runs, and the shell tool's default timeout is 2 minutes; 10 minutes
+  is five default timeouts. A command the model gives a longer timeout,
+  or a permission wait, turns uncertain after 10 minutes (not a wrong
+  confident status). Test
+  `a_claim_with_no_write_for_too_long_is_uncertain` (both sides of the
+  bound, and a parent kept Working by its child's write).
+- **Freshness:** a finished session is listed for 30 minutes after its
+  last write (the HTTP reader's window). The last write is the latest of
+  the session's `time_updated`, `time_idle`, `time_suspended` and its
+  messages' `time_updated`. At most 512 sessions per pass, newest first.
+- **The server path stays.** When the user has set a server (Settings ›
+  Integration or `C9WATCH_OPENCODE_URL`), that server is read instead,
+  exactly as before M8: detection, `view`, references and `doctor`.
+  With none set, the database is read. The two are not merged.
+- **Shared source:** the reader and its probe live in
+  `ProviderSourceOwners` (`opencode_db`), like Codex, Cursor and Pi, so
+  the app's poll and the commands use one probe.
+  `ProviderAdapter::polled_error` now takes the owners the poll uses
+  (it read the global owners before the review).
+- **A failed read in the app's poll (after review):** the poll keeps
+  the last cards, marked stale (source health `stale`), names the
+  database in `unreadableSources`, and after 3 failed polls in a row
+  shows their status as uncertain ("the OpenCode database could not be
+  read for several polls"), as the server path does when its server
+  stops answering. Before, a lock made the cards vanish for that poll.
+  The kept status is never notified on; a Working → idle change across
+  a lock still notifies once the database reads again (the transition
+  map keeps the last status). `list` and the other commands still show
+  no OpenCode status on a failed read. Tests
+  `the_poll_keeps_the_last_cards_while_the_database_is_locked`, and the
+  poll path in
+  `opencode_record_is_the_same_session_in_list_and_the_monitor`.
+- **One open per poll (after review):** OpenCode no longer implements
+  `readable_root_problem`; detection reports the database's problems,
+  and every caller of the root check runs OpenCode's detection. The
+  card's latest text is extracted inside SQLite and the search stops at
+  the newest message with text (it copied up to 8 whole messages per
+  session into Rust and parsed them). Measured once (release build, 20
+  sessions of 8 assistant messages, each with 1.5 MB of tool output and
+  a short reply): before, 118 ms and 240 MB of message bodies copied
+  into Rust per pass; after, 71 ms and at most 800 characters per
+  session (SQLite still parses the newest message). Test
+  `the_latest_text_is_the_newest_message_with_text`.
+- **Capabilities:** `data_sources` is `[Database, Server]`. Everything
+  else is unchanged: `detection`, `conversation`, `subagents`.
+  `record_times`, `error_marker` and `cost` stay off, so no alert rule
+  applies to OpenCode yet (see Open for the owner).
+- **Card fields:** `surface` is `unknown` (the database does not say
+  which OpenCode client ran the session). `sessionName` and
+  `firstPrompt` are the session title, as on the server path.
+- **Case (c):** a database a writer keeps locked past the busy timeout,
+  a `session_v2` or `session_message` table without a column the reader
+  needs, a value of another type in a `session_v2` row a pass reads
+  (checked with `typeof` on those rows only, after review pass 2), or a
+  file that does not open, is an unreadable source in `list`, the app's
+  poll and `doctor`, with a reason; no OpenCode status is shown. With no
+  `opencode` running only `doctor` checks it. `view` names the problem,
+  and a session reference that matches nothing names a read failure (not
+  OpenCode not running, after review pass 2) after the "No
+  session found" text, which now lists the providers searched from the
+  registry ("across Claude Code, Codex, Cursor, Pi and OpenCode"; it
+  said "across Claude Code, Codex, and Cursor"). An
+  OpenCode 1 database (no `session_v2`) with no server: no sessions, and
+  `doctor` keeps "c9watch reads OpenCode through its server, and none
+  is configured." Tests:
+  `opencode_database_with_an_unknown_layout_is_an_unreadable_source`,
+  `a_locked_opencode_database_is_an_unreadable_source`,
+  `an_opencode_database_that_cannot_be_read_is_unreadable`,
+  `a_locked_database_is_locked_not_empty`.
+- **M2 owner decision 8 is replaced:** an OpenCode 2 database with no
+  server set is read, not unreadable. The reason code
+  `openCode2WithoutServer` and its sentence are no longer printed
+  (`doctor.schema.json`'s description says so). New codes:
+  `openCodeDatabaseLocked`, `openCodeDatabaseUnknown`.
+- **`doctor`:** the installed version comes from `opencode --version`,
+  else from the `version` column of the newest session
+  (`installedVersionSource: "record"`). With a server set, the server's
+  version is not compared with the verified version (that was checked
+  against the database): OpenCode is `unverified` with "c9watch is
+  verified with OpenCode 2.0.x read from its database; the OpenCode
+  server you set is not verified." (`DoctorChecks::not_verified`).
+- **Registry:** OpenCode is `support: "supported"`, `verifiedVersion:
+  "2.0.15"` (the corpus manifest's `harnessVersion`, as for the other
+  providers; the real sample replays to its status; the reason text says
+  the sample is idle only), `verifiedLine: "minor"` (OpenCode runs
+  database migrations; a minor release can change the layout), and
+  `monitorHint` off, as before M8, until the owner decides (see Open for
+  the owner).
+- **M7's open item (gone sweep of a file root)** is resolved with an
+  adapter method, `ProviderAdapter::source_state(path, session_id)`.
+  The default checks the file, as before. OpenCode answers for the
+  session's row: missing database or missing row is gone; a database
+  that cannot be read (locked, unknown layout) is unknown and decides
+  nothing. The sweep and the read path (`read::source_is_missing`) both
+  ask the adapter. Test
+  `a_database_source_is_gone_when_its_row_is_gone`. OpenCode itself
+  has no `history` or `index_sessions` yet, so no OpenCode row is
+  indexed today; the method is ready for it.
+- **Accuracy matrix:** an OpenCode row. Working, idle, killed and
+  subagent are ✅. Waiting is a gap (❌, ignored test): no signal in the
+  database. Pid reuse is ⚠️ (heuristic): (a) a terminal window that
+  outlives its crashed server keeps the dead turn Working; (b) a turn a
+  new OpenCode resumes at start is hidden until its first write. The
+  cells use synthetic rows on the sample's DDL.
+- **Monitor path:** `opencode_record_is_the_same_session_in_list_and_the_monitor`
+  runs the corpus database through the commands' detection and through
+  `DetectorState::detect` (the app's poll) with the same owners, and
+  compares id, status and project.
+
+### Review pass 2
+
+- **A message of any shape costs only the card's text (finding 1):**
+  `latest_text` reaches every JSON function through a `CASE` that has
+  checked the value's type first (SQLite evaluates a `CASE` in order,
+  not the terms of an `AND`): a user message's `text` must be a string,
+  an assistant message's `content` an array, and only its object parts
+  with a string `type` of `text` and a string `text` count. Any other
+  error there gives the card no text and never fails the read; a lock
+  still fails it. Test `a_message_of_any_shape_never_fails_the_read`
+  (string, object, array of strings, mixed array, null, number, deeply
+  nested, missing `content`, a top-level array and string, a user
+  message whose `text` is an object; each as its own session and as the
+  newest message over a good one).
+- **Symbolic links (finding 2):** the database path is resolved once
+  (`std::fs::canonicalize`) and the side-file check and the open both
+  use the real file, where SQLite keeps `-wal` and `-shm`. Before, a
+  link to the database was never read when OpenCode ran, and stray side
+  files next to a link (none at the real file) let it be opened and
+  create files. A dangling link is no database. With no `opencode`
+  running the check follows links. Test
+  `a_symlinked_database_is_checked_at_its_real_file` (link to the file,
+  link to a parent folder, stray side files next to the link, dangling
+  link).
+- **Type check on the rows read (finding 6):** the layout check no
+  longer scans every `session_v2` row; the rows a pass reads are
+  checked (`read_rows`), and `doctor` runs that read too. An odd value
+  in an archived or old row no longer hides the other sessions. Test
+  `an_odd_row_that_is_not_read_costs_nothing`.
+- **Not running is not a read failure (finding 7):** a reference that
+  matches nothing while no `opencode` runs gets the plain "No session
+  found" text, with no OpenCode reason. Test
+  `a_reference_while_opencode_is_not_running_is_no_error`.
+- **Matrix note (finding 8):** the OpenCode Working cell is "✅ Working
+  (note)": a tool run or permission wait with no write for over 10
+  minutes shows uncertain. The matrix gained a `note` kind of cell and a
+  Notes section. Test
+  `opencode_long_turn_note_matches_the_stale_claim_limit` keeps the note
+  in step with `STALE_CLAIM_MS`.
+- **Known, not changed:** (finding 4) while the database stays
+  unreadable the poll keeps its last cards with no expiry: they show
+  stale, then after 3 failed polls uncertain ("the OpenCode database
+  could not be read for several polls"), until a read succeeds; a
+  session that ended meanwhile then drops. (Finding 5) only one level of
+  child sessions counts toward a parent's last write: a grandchild's
+  work alone turns the root uncertain after 10 minutes; that is the
+  conservative side (uncertain, not a wrong Working or idle).
+- **`watch`/`wait` during a lock (finding 3):** not fixed; see Open for
+  the owner.
+
+### Corpus, goldens and fixtures
+
+- `opencode.sql` is unchanged. `opencode/manifest.json` changed:
+  `expectedStatus` `WaitingForInput` (with its basis), `statusReplay`
+  removed, `replayTests` names the new replay test
+  (`opencode_record_replays_to_the_expected_status`, which replaces
+  `opencode_sample_loads_and_matches_its_manifest` and keeps its row
+  checks), and `conversationMessages` (36) and `toolCalls` (`shell`:
+  12), counted in the rows with sqlite3 and a JSON parser.
+- The replay injects the clock (one minute after the last write in the
+  rows) instead of an mtime, and an `opencode` process through the
+  probe.
+- **Synthetic data:** no fixture folder was added. Tests that need a
+  turn in flight, a child session, an unknown outcome, an unknown layout
+  or a lock build rows inline (`opencode_db.rs`, `accuracy_matrix.rs`,
+  `health_replay.rs`, `harness/doctor.rs`), on the corpus sample's DDL
+  (OpenCode 2.0.15), with made-up values; the helpers say so. Nothing
+  was added under `tests/corpus/`.
+- **Goldens:** `list-opencode.json` is new (the M8 check's file).
+  `doctor.json` changed in the OpenCode entry only: `support`,
+  `state` (`unreadable` → `verified`),
+  `installedVersion` and its source (`2.0.15`, `record`),
+  `verifiedVersion` and `reasons` (the OpenCode 2 reason is gone). Every
+  other golden is byte-identical. `real_sessions_match_the_self_schema`
+  now checks five `list` goldens.
+
+### Docs and CLI text changed
+
+- `--help` about line: "… Pi and OpenCode" (was "OpenCode (preview)").
+- `docs/cli.md` (OpenCode section, coverage table, `doctor`),
+  `docs/cli-contract.md`, `docs/opencode-preview.md` (a note that it
+  describes the server path), `docs/adding-a-provider.md`,
+  `docs/alerts.md` (footnotes 1, 2, 7), `docs/schema/doctor.schema.json`
+  (description only), the corpus README, `skills/c9watch-cli/SKILL.md`,
+  `SKILLS.md`, `README.md` (two lines; the first sentence is
+  unchanged, owner decision 19), and the website's compatibility and
+  how-it-works pages. The compatibility table's OpenCode row is
+  generated from the registry.
+
+### New on-screen strings (awaiting owner approval)
+
+Reasons from the backend (Settings › About & updates, the Monitor,
+`unreadableSources`, `statusCertaintyReason`, CLI errors):
+- "{root} is locked by another program; c9watch reads it again on the
+  next check."
+- "{root} has an OpenCode database layout c9watch does not know."
+- "c9watch reads {root} only while OpenCode is running." (`doctor`,
+  `view`)
+- "OpenCode has written nothing for this turn in over 10 minutes"
+  (uncertain status)
+- "the OpenCode database could not be read for several polls"
+  (uncertain status of a kept card)
+- "c9watch is verified with OpenCode 2.0.x read from its database; the
+  OpenCode server you set is not verified." (`doctor`, server set)
+- "The OpenCode server answered in a form c9watch cannot read. With no
+  server set, c9watch reads OpenCode 2 from its database." (replaces
+  "… OpenCode 2 is not supported yet.", which became false)
+- Removed: "{root} holds OpenCode 2 data, which c9watch cannot read
+  yet."
+
+CLI only: "No session found matching prefix '…' across Claude Code,
+Codex, Cursor, Pi and OpenCode" (the provider list was "Claude Code,
+Codex, and Cursor"), followed by "; {reason}" for a source that could
+not be read; "Ambiguous session ID prefix '…' matches n sessions across
+…" with the same list. `--help` about line: "… Pi and OpenCode" (was
+"OpenCode (preview)").
+
+Data-driven, existing wording: Settings no longer shows " (preview)"
+after OpenCode.
+
+Not changed (needs the owner): Settings › Integration's OpenCode panel
+still says "OpenCode PREVIEW" and "Connect to the server used by your
+OpenCode session. …". With M8 that reads as if a server were needed.
+Proposed: heading "OpenCode server (optional)", first line "c9watch
+reads OpenCode from its database with no setup. Connect a server only
+to read an OpenCode 1 server instead."
+
+### Open for the owner
+
+- **Monitor hint for OpenCode** (the M2 question, kept open after
+  review): `monitorHint` stays off. Turned on, with 2.0.15 verified
+  from an idle sample and 2.4.x current, the hint would name almost
+  every installed OpenCode. Turn it on with `monitorHint: true` once a
+  newer, fuller sample is verified.
+- **The 10-minute bound on a claim** (`STALE_CLAIM_MS`): shorter shows a
+  dead turn as uncertain sooner but also a long command or a permission
+  wait; longer keeps a dead turn Working longer. Only one level of
+  child sessions counts (review pass 2, finding 5: known, conservative).
+- **`watch` and `wait` print `stopped` during a lock (review pass 2,
+  finding 3):** the commands read through the one-shot detection, which
+  drops a provider whose source fails that read (and names it). So
+  while another program holds the OpenCode database locked past the
+  200 ms busy timeout, `watch` prints `stopped` for each OpenCode
+  session and, when the lock clears, a new event for each as it comes
+  back; `wait --until done|ended` ends early with exit 0 on that false
+  `stopped`. The same holds for any provider whose source fails one
+  read. The fix is in the shared command polling (`poll_sessions` and
+  `diff_sessions`: keep the last snapshot of a provider named
+  unreadable in that read), not in the OpenCode adapter or the owners,
+  and it changes `watch` output for every provider; not done in M8.
+- **Kept cards over a failed poll:** 3 failed polls (about 10 s) before
+  the kept status turns uncertain, as Claude Code's retention does.
+- **A configured OpenCode 2 server** still wins over the database and
+  is reported unreadable. Falling back to the database in that case is
+  a small change; not done, to keep the server path as it was.
+- **Alert rules for OpenCode** (`stalled`, `waiting`, `error`): the
+  database has what they need (`modified` is the last write; a failed
+  turn is `idle_outcome: failed`), but the capabilities stay off.
+- **`verifiedVersion` 2.0.15** rests on a real idle sample. The claim
+  and child-session columns are read from the source, not from a
+  captured database.
+- **Process names** come from the source and the npm package layout,
+  not from a Mac's process table.
+
+### What the owner should capture or check on a Mac
+
+1. With OpenCode 2.x running a long turn (a slow shell command): a copy
+   of `~/.local/share/opencode/opencode.db` (plus `-wal`), sanitized
+   like the sample, where the session row has `time_suspended` set.
+   Then the same after the turn ends. That gives a real working sample.
+2. A session that spawned a subagent (a child row with `parent_id`).
+3. While OpenCode waits for a permission: whether anything in the
+   database changes (expected: nothing; the matrix keeps the gap).
+4. `ps -axo pid,lstart,comm,args | grep -i opencode` with the TUI open:
+   the process names, and whether the server is a separate process.
+5. On screen: OpenCode sessions appear in the Monitor with no setting;
+   the Settings › About & updates row shows OpenCode verified (or not)
+   and without " (preview)".
+6. With OpenCode closed: `ls -la ~/.local/share/opencode/` before and
+   after `c9watch list` and `c9watch doctor` shows no new file and no
+   changed time. With OpenCode open: no new file next to the database.
+7. During a shell command longer than 10 minutes (`sleep 700` with a
+   long timeout): whether OpenCode writes anything to the session
+   (expected: nothing, so the card turns uncertain at 10 minutes).
+
+## M9
+
+Dated 2026-12-04. GitHub Copilot CLI as the sixth harness, on the
+adapter contract (M7).
+
+### Preparation: the provider lists come from the registry
+
+Branch `feature/provider-lists-from-registry`, before the provider. No
+behaviour change: no CLI golden, schema, `--help` text, label or badge
+changed for the five providers; the frontend builds and type-checks.
+It answers M7's "Open for the owner" item on the 12-file target with the
+second of the two ways named there (the node test loader resolves an
+import), for JSON only.
+
+- **The frontend reads `src-tauri/core/src/harness/registry.json`.**
+  `provider.ts` builds `PROVIDERS` (id, badge label = label in
+  capitals, filter label = label, short label) from it; `session-tree.ts`
+  takes its provider keys and `session-utils.ts` its stale-notice names
+  from it; `types.ts` types `SessionProvider` from it. Vite bundles the
+  JSON (about 9 KB). Revert: put the four lists back.
+- **`SessionProvider` is now `string` to the type checker.** A JSON
+  import types its strings as `string`, so a typo like `'codx'` is no
+  longer a type error. The runtime behaviour is the same (unknown keys
+  still fall back to Claude Code). Kept because the alternative, a
+  hand-written union, is one more file per provider. Revert: the union
+  in `types.ts`.
+- **The node test loader inlines relative `.json` imports**
+  (`scripts/typescript-fixture.mjs`, `jsonModuleUrl`): the file is read
+  and served as a data URL whose default export is the parsed value,
+  never run as code. Three tests that transpiled `provider.ts` by hand
+  (`test-attention-return`, `test-preview-loader`, `test-data-client`)
+  now use the same loader or resolve the JSON next to the module.
+- **New registry fields.** `shortLabel` (required: CC, CDX, CUR, PI, OC,
+  the values `providerShortLabel` had) and `helpLabel` (optional: only
+  Cursor has one, "Cursor Agent"). A test checks the short labels are
+  distinct capitals of 2 or 3 letters.
+- **The `--help` about line is built from the registry**
+  (`harness::cli_about`): `helpLabel` or label, "(preview)" for a
+  preview harness, joined with commas and "and". A test pins the first
+  five entries to the text M1 wrote, byte for byte, so a sixth entry
+  appends to it and the test needs no edit. The `--provider` flag help of
+  the detection commands (`harness::provider_flag_help`) lists the
+  registry keys the same way; its first five are pinned to the old text,
+  and `list`, `self`, `status`, `wait` and `watch --help` print the same
+  bytes as before.
+- **`corpusDir` may be `null`**: a harness with no real record yet. Then
+  the registry entry must be a preview with an empty `verifiedVersion`
+  (tested), so `doctor` can only show it unverified. The corpus tests
+  skip it, and the daily version check (`scripts/harness-drift.mjs`)
+  writes "Not checked (no real record in the corpus yet): <label>." under
+  its table instead of failing on a missing manifest. The five providers
+  keep their folders, so the check's output is unchanged for them. Its
+  tests pass the list to `renderSummary` (empty where they pin the whole
+  text), and `test-opencode-provider.mjs` pins the order of the first
+  five providers only, so a sixth entry needs no test edit there.
+- **The app badge's base colour is muted.** Claude Code's amber moved
+  from `.provider-badge` to `.provider-badge.claudeCode`; the five
+  providers look the same (every session maps to one of them), and a
+  provider with no colour of its own is muted, as in the macOS widget
+  (`Theme.providerColor` falls back to `textMuted`). Before, it would
+  have been amber, Claude Code's colour.
+- **Docs that named the five providers by hand** (review of M9: a count
+  of 12 reached by leaving them stale was not acceptable). Each is now
+  rendered, read from the capabilities, or worded without a list:
+  - Rendered between `<!-- harness:… -->` markers and checked by
+    `harness::doc_lists` (`UPDATE_DOCS=1` rewrites them): the agent list,
+    the key list and the command × provider coverage table in
+    `docs/cli.md`, `skills/c9watch-cli/SKILL.md` and the compatibility
+    page (whose CLI table was hand-written); the agent list of
+    how-it-works; the rule × provider table of `docs/alerts.md`, from
+    `AlertRule::supports`. The coverage table says "yes"/"no"; the
+    details its cells had (OpenCode needs `C9WATCH_OPENCODE_URL`, what
+    `tree` links) are sentences under it. The alert table's per-cell
+    details moved to a "Per provider" list under it.
+  - Worded without a list: sentences in `docs/cli.md` and the skill that
+    said which providers have History, `activity`, `NeedsAttention`, a
+    Monitor hint or can be opened now point at the coverage table or the
+    accuracy matrix; `SKILLS.md`, the README's key list and agent
+    summary, how-it-works' "cannot be opened" line, the compatibility
+    page's "not verified" line and "five agents".
+  - `docs/schema/*.json`: `provider` is described as an open set ("such
+    as claudeCode or codex … `c9watch list --help` names the providers
+    this build reads"), and `pid` as "0 when c9watch has no local process
+    for the session (for example OpenCode)". This changes what
+    `c9watch schema <name>` prints (description text only; no field,
+    type or schema number); no golden changes.
+  - `docs/cli-contract.md`: the "4 of 5 providers" notes no longer count.
+  - `cli/contract.rs`: the `self`-schema check reads every
+    `list-<provider>.json` of every registry provider that has one instead
+    of four named ones (renamed
+    `list_golden_sessions_match_the_self_schema`, since a golden may come
+    from a synthetic fixture).
+  - `cli/mod.rs`: the `history`, `search` and `cost` help lines are built
+    from the capabilities (`harness::help_with_providers`). Every
+    command's `--help` prints the same bytes as 71501b0 (compared command
+    by command).
+  - `session/owners.rs`: the rename guard (`has_non_claude_session`)
+    also asks each provider without a source slot, through its adapter's
+    `reference_ids`, whether it has the exact id. The four providers with
+    a slot keep their own answer, so nothing changes for them.
+  - Left as they are: the headlines of `README.md`, `index.mdx` and
+    `features.md` name the supported agents only (OpenCode, a preview,
+    was already left out), so a preview provider is not missing there.
+- **New count: 15 files for a provider, 16 with this decisions record**
+  (`docs/adding-a-provider.md`, "The count"). The corpus manifest and
+  record (or the synthetic fixture), the two goldens, the accuracy matrix
+  doc and its table, and five docs whose renderings change: the
+  compatibility page, `docs/cli.md`, the skill, `docs/alerts.md` and
+  how-it-works (which also needs the provider's own row and status
+  rule).
+- **Room for a reports-only provider (M10).** The doc renderings, the
+  frontend lists and the help lines iterate `registry.json` entries, so
+  a provider that is in the adapter registry but not in `registry.json`
+  is in none of them; the frontend can append it after the registry's
+  providers where it belongs (`types.ts`, the stale notice).
+- **Merged with M10.** `reported` is a reports-only provider, outside
+  `registry.json`. Its rows, help, `doctor`, `--provider`, `PROVIDERS` and
+  every rendered list and table leave it out, as they iterate the
+  registry. The lists of every provider a card can have are the
+  registry's then the reports-only ones: `SessionProvider` (`types.ts`),
+  `STALE_PROVIDER_NAMES` and `providerShortLabel` (`REP`) name
+  `reported` after the registry's; `scripts/test-provider-registry.mjs`
+  keeps M10's `REPORTS_ONLY` checks, now on the derived lists. The
+  generated alert table is `AlertRule::supports` for registry providers
+  only; reported sessions keep their own line and note 8 in
+  `docs/alerts.md`. The rename guard (`owners.rs`) skips reports-only
+  providers. The schemas name `reported` next to the open provider set.
+- **Merged with M8.** OpenCode is supported in `registry.json`, so the
+  rendered agent lists and coverage headers name it "OpenCode", not
+  "OpenCode (preview)", and `c9watch --help` matches M8's hand-written
+  line byte for byte (the tests that pin the first five providers now
+  expect that text). Text that changed with it: the agent lists of
+  `docs/cli.md`, the CLI skill, `compatibility.md` and how-it-works; the
+  coverage headers of `docs/cli.md`, the skill and `compatibility.md`; the
+  sentences "OpenCode's "yes" needs `C9WATCH_OPENCODE_URL`" (cli.md,
+  compatibility) and "holds only when it is configured" (skill) are gone,
+  being no longer true. The headline rule (headlines list supported
+  agents only) now lets OpenCode in: `README.md` takes M8's sentence, and
+  the compatibility TL;DR keeps "reads these agents" with M8's OpenCode
+  wording. M8's per-provider `tree` row in `docs/cli.md` is folded into
+  the generated detection row; what `tree` links for each provider stays
+  in the `tree` section. The self-schema check requires `list-opencode`
+  among the corpus goldens.
+- **Review fixes (prep).** The coverage tables have M8's `tree`,
+  `wait --children` row back, rendered: "yes (<treeLinks>)" from a
+  registry field `treeLinks` (docs only; "no links" exactly when the
+  adapter has no `subagents`, tested). The providers that can or never
+  show `NeedsAttention` are rendered from `waiting_signal` in `docs/cli.md`
+  and the CLI skill (which no longer points at a file an installed skill
+  does not have). `docs/cli-contract.md` names the `list` goldens replayed
+  from real records today (rendered: registry entries with a `corpusDir`
+  whose golden exists, so a synthetic one does not change it) and says a
+  new provider need not have one. The self-schema check asserts at least
+  one session per golden. `session_ref`'s scope test pins the first five
+  providers' wording, like the other pinned tests. The schemas' `provider`
+  description already points at `c9watch list --help`; unchanged.
+
+### The provider: GitHub Copilot CLI (preview, not verified)
+
+Branch `feature/copilot-provider`, on main with the preparation
+(merged as 9a14339). 23 files against main (the 12-file target is not
+met; see "The file count" below).
+
+**What the sources say (read 2026-12-04).**
+
+- GitHub's docs: the configuration directory is `~/.copilot`
+  (`COPILOT_HOME` replaces it); `session-state/` holds one folder per
+  session with its event log `events.jsonl`; `session-store.db` is a
+  SQLite index; hooks are agentStop, errorOccurred, notification,
+  permissionRequest, postToolUse, postToolUseFailure, preCompact,
+  preToolUse, sessionEnd, sessionStart, subagentStart, subagentStop,
+  userPromptSubmitted and userPromptTransformed
+  (docs.github.com: `cli-config-dir-reference`, `cli-hooks-reference`,
+  `copilot-cli/chronicle`).
+- The npm package `@github/copilot` 1.0.121, read without running it (no
+  login, no account): its `schemas/session-events.schema.json` and
+  `copilot-sdk/generated/session-events.d.ts` give the line shape
+  (`{type, data, id, timestamp, parentId, agentId?, ephemeral?}`) and
+  mark some events `ephemeral`, "not persisted to the session event log
+  on disk" (among them `session.idle`, `assistant.idle`,
+  `user_input.requested`, `elicitation.requested`). The schema's
+  `SessionEvent` union has 89 persisted event types; they are the
+  registry's `knownRecordTypes` (the first pass listed 73 and included
+  the ephemeral `external_tool.completed`; fixed in the review).
+- Not confirmed anywhere: whether a real `events.jsonl` matches the
+  schema line for line, whether Copilot CLI keeps it open, and the name of
+  the per-session in-use lock (the binary registers one with the pid; its
+  file name starts with `inuse.`). No real record has been read.
+
+Nothing there contradicts the roadmap: the records are local files, as
+planned. Hooks were not used (c9watch does not install them).
+
+**Choices (each revertible).**
+
+- **No corpus, a synthetic fixture.** `corpusDir: null`,
+  `verifiedVersion: ""`, `support: preview`, so `doctor` shows Copilot
+  unverified (its golden row: `notInstalled` on the test machine). The
+  `list` golden (`list-copilot.json`) comes from
+  `src-tauri/core/tests/fixtures/copilot-synthetic.json`: ten records made
+  by hand from the 1.0.121 schema (each checked against it), with
+  `"origin": "synthetic"`, `"realRecord": false` and what it was built
+  from; every text in it says "not from a real session". A test checks
+  those labels and that the registry entry stays unverified. The
+  accuracy-matrix row is labelled "GitHub Copilot CLI (synthetic
+  records)" and the page says what a ✅ there means.
+- **Status from the persisted events only.** `user.message`,
+  `assistant.turn_start`, a started tool or a message that asks for tools:
+  working. A running `ask_user` tool: needs you (a question). A
+  `permission.requested` with no `permission.completed` for its
+  `requestId`: needs you (approval of the permission's `kind`) once it has
+  been open 35 s, working before; see "Review fixes" below for why and
+  for what ends a request. `assistant.turn_end` after a
+  message that asks for no tool, `abort`, `session.task_complete`,
+  `session.error`: idle (`session.error` also sets the error marker the
+  `error` alert reads). `session.shutdown`: no row. `session.start` and
+  `session.resume` clear what was pending. Events with `agentId` (a
+  subagent) do not move the main turn, but their permission prompts do.
+- **"Not understood" over a guess.** A status record whose fields are not
+  the schema's (no `toolCallId`, `requestId`, `shutdownType`, …) makes
+  the status uncertain (M2 case (b)): the card shows it as unknown and no
+  notification goes out, until a record that is understood follows. A
+  line that is not JSON counts as unreadable; an unknown type is counted
+  for `doctor`. Not done: marking every Copilot status uncertain until a
+  real record is read (open below).
+- **Liveness from the log's age, no process evidence.** Listed while
+  `events.jsonl` was written in the last 30 min (idle) or 4 h (working,
+  needs you). A killed
+  Copilot CLI stays listed until then: two ❌ gaps in the accuracy matrix
+  (killed, pid reuse) with ignored tests.
+- **Subagents: not applicable in the matrix, not shown.** A Copilot
+  subagent has no session of its own; its events go into the parent's
+  log. `subagents` stays off.
+- **Capabilities:** detection, conversation, waiting signal, error marker,
+  record times, and (since the second review) `silence_uncertain`. No
+  history, search, cost, activity, open, stop or rename. The `waiting`
+  and `error` alert rules follow from them (`AlertRule::supports`);
+  `stalled` does not (see "Review pass 2").
+- **`versionProbe: false`.** `copilot --version` runs the npm loader,
+  which can unpack or update its native package; the version is read from
+  `session.start`'s `copilotVersion` in the records instead.
+- **`monitorHint: true`** (changed in the review; the first pass had it
+  off, as Cursor and OpenCode): while no version is verified, the hint
+  names an installed Copilot CLI and says a status may be wrong (open
+  below).
+- **`COPILOT_HOME` is not followed**: only `~/.copilot/session-state`.
+  `doctor` says so when the variable is set (reason
+  `copilotHomeNotFollowed`).
+- **Each log is read from where the last read stopped** (review fix; the
+  first pass re-read the whole file on every change): the cache keeps
+  the offset after the last complete line, the first 4 KiB, and the turn
+  state, so an appended log costs only the new lines. A log that is
+  shorter than the offset, or whose first 4 KiB changed, is read again
+  whole. A line over 16 MiB counts as one unreadable record and is
+  skipped without being held in memory.
+- **Badge colour: none of its own** (muted, as the preparation made the
+  default), so no Svelte or Swift file changes.
+- **Capture guide** for a real record: `src-tauri/core/tests/corpus/README.md`,
+  "Capturing a Copilot CLI record".
+
+**Golden, schema and doc changes.** `doctor.json`: one row for Copilot
+(adding a registry entry adds a row; `monitorHint: true` since the
+review). `list-copilot.json`: new. No other golden changed; of the schema
+files only the description of `doctor.schema.json`'s reason `code` (its
+list of known values) changed. The provider key is an open set
+(`docs/cli-contract.md`, "Adding is not breaking"), so no schema number
+changes. `compatibility.md`: the registry table, the agent and key
+lists and the CLI coverage table (rendered), and the Copilot rows of the
+TL;DR and the agents table. `docs/cli.md` and the CLI skill: their
+rendered agent and key lists and coverage tables gain Copilot.
+`docs/alerts.md`: the rendered rule table gains a Copilot column
+(`waiting` and `error` yes; `stalled` and `cost` not applicable), and a
+Copilot line and notes 9 and 10 under it. How-it-works: the rendered agent list,
+a row in "Providers" and Copilot's status rule. `accuracy-matrix.md`: the
+row and a note on its origin. `c9watch --help` and the `--provider` help
+gain Copilot (rendered); the `history`, `search` and `cost` lines do not
+(no capability).
+
+**The file count.** 23 files (`git diff --name-only origin/main...HEAD`
+after the second review). The second review adds three:
+`session/alerts.rs` (`stalled` reads the new `silence_uncertain`
+capability; its support table test gains the Copilot column),
+`adapters/claude_code/mod.rs` (its capability list is written out field
+by field, so the new field is set to false there), and
+`docs/cli-events.md` (its `provider` row listed five keys; it now points
+to `c9watch list`'s values instead, so it needs no edit per provider).
+Before that, 20 after the first review: 16 before M8, 17 after it, 16 again once the
+preparation stopped pinning the whole scope list in
+`cli/session_ref.rs`; the review fixes add four: `harness/mod.rs` (its
+test of which harnesses the Monitor hint names gains Copilot; pinning
+only the first five there, as `session_ref.rs` does, would save it),
+`harness/doctor.rs` and `session/health_replay.rs` (`DoctorEnv` gains
+`copilot_home`, so tests set it rather than read the process), and
+`docs/schema/doctor.schema.json` (the reason code
+`copilotHomeNotFollowed` in its list of known values). The 16 are the 12
+of the first pass and `docs/cli.md`,
+`skills/c9watch-cli/SKILL.md`, `docs/alerts.md` and how-it-works, which
+the first pass left stale. The preparation now renders their provider
+lists, so they change as outputs of the registry entry and cannot go
+stale, but they still change. `owners.rs` is not among them: Copilot
+keeps no shared state (its cache is a static in `copilot.rs`), and the
+rename guard now asks it through `reference_ids`
+(`the_rename_guard_sees_copilot_sessions`).
+
+**Merged with M10.** `SessionProvider::Copilot` comes before `Reported`
+(a harness, then the reports-only provider), so `Reported`'s filter bit
+moves up one and `ProviderFilter::ALL` gains a bit (`0b111_1111`); the
+adapter registry lists Copilot before Reported, whose rows come last.
+Copilot sets `wait_start: false` on purpose: its `waiting` alert counts
+from the time of its last event (`record_times`), as for the other
+readers, and no report gives a wait's start (pinned in
+`every_capability_is_pinned` and `descriptive_capabilities_have_their_reasons`).
+Copilot's alert notes are 9 and 10, after M10's note 8 on reported
+sessions.
+
+**Merged with M8.** Copilot comes after OpenCode in the accuracy matrix
+(`Source`, nine rows) and keeps its plain cells, gaps and `n/a` cell next
+to OpenCode's `note` cell kind. Of M8's new adapter methods Copilot
+overrides two: `reference_ids_checked` names a session folder it cannot
+list (a missing one holds no session), and `source_state` is the
+session's `events.jsonl`: gone when it or its folder is missing, unknown
+when either cannot be read (tests
+`reference_ids_checked_names_an_unreadable_folder`,
+`source_state_follows_the_session_folder`; Copilot is not in the local
+index yet, so nothing asks it today). `polled_error` is inherited
+(Copilot's poll answers nothing when its folder cannot be read);
+`doctor_checks` is Copilot's own since the review (`COPILOT_HOME`). M8's
+scope text ("No session found matching prefix … across …", built from
+the registry) now ends "OpenCode and Copilot"; the preparation's review
+fix pins only the first five there, so `cli/session_ref.rs` no longer
+changes here.
+
+**Review fixes (M9 review, step 2).**
+
+- **A permission request is not a confident wait on its own.** A request
+  that a permission rule or the allow-all mode approves is written to the
+  log too, and nothing on disk tells it from one the user must answer
+  until its `permission.completed`. So a request counts as needs-you only
+  after 35 s open (`PERMISSION_GRACE_MS`, the same guess as Codex's
+  `CODEX_ESCALATION_APPROVAL_DELAY_MS`), timed from the record's
+  `timestamp` (the log's last write when it has none). The matrix's
+  waiting cell is a ⚠️ heuristic with its known errors, not ✅. A
+  request with `resolvedByHook: true` ("requires no client action") is
+  ignored. `abort`, `session.error`, `session.task_complete`, a
+  main-agent `assistant.turn_end` and a new `user.message` end every
+  open request (tests `a_permission_request_ends_with_its_turn`,
+  `a_permission_request_waits_only_after_the_grace_period`). In the
+  sequence prompt, tool, request, reply, `turn_end` the tool still has no
+  completion, so the session reads as working (not waiting) and turns
+  uncertain after 10 minutes.
+- **A long silent turn is uncertain.** Working or waiting with no write
+  to `events.jsonl` for over 10 minutes (`STALE_SECS`) shows as
+  `Connecting` with `statusCertainty: "uncertain"` (M2's path, no
+  notification), since a Copilot CLI that is gone looks the same. Idle
+  after `turn_end` stays certain (test
+  `a_long_silent_turn_is_uncertain_and_an_idle_one_is_not`). The matrix's
+  working cell carries this as a `note`.
+- **Incremental reads**, above (tests
+  `the_cache_follows_appends_and_rewrites`,
+  `an_overlong_line_is_unreadable_and_skipped`).
+- **An unreadable `events.jsonl`** (not a file, no permission) of a
+  session written in the last 4 hours is named in `list`'s
+  `unreadableSources`; its session is left out of the list (test
+  `an_unreadable_log_is_an_unreadable_source`).
+- **An empty `events.jsonl`** (no complete record): left out of the
+  list, not shown as uncertain. Copilot writes `session.start` first, so
+  a log with no complete line is one being created; showing it uncertain
+  would flash an unknown card for every new session. Revertible: list it
+  uncertain instead (test `an_empty_log_is_left_out`).
+- **`list-copilot.json`** shows its synthetic origin in its content: the
+  project path is `/Users/dev/synthetic-copilot` (session name
+  `synthetic-copilot`), next to the "(not from a real session)" texts.
+- **Passing the M9 command is not M9 done.** The first-layer check of M9
+  in the roadmap passes on this branch, but the acceptance item
+  "有版本標記的語料進 M3 的資料夾" stays NOT MET: no real Copilot CLI
+  record is in the corpus, and every test of the reader runs on records
+  made by hand from the schema.
+
+**Review pass 2 (2026-12-04).**
+
+- **`stalled` is not supported for Copilot; `waiting` is capped at 10
+  minutes.** A Copilot turn with nothing written for 10 minutes turns
+  uncertain (`Connecting`), and `Connecting` never alerts, so a `stalled`
+  alert (default 15 minutes) and a `waiting` alert at 10 minutes or more
+  (default 30) could never fire, while `docs/alerts.md` said both were
+  supported. Coordinator's decision, revertible (open below): a new
+  capability `silence_uncertain` ("a silent session cannot be told from
+  a dead one"), on for Copilot only, and `AlertRule::Stalled` needs
+  `record_times` and not `silence_uncertain` (`session/alerts.rs`). It is
+  pinned in `every_capability_is_pinned` and
+  `descriptive_capabilities_have_their_reasons`; no other provider
+  changes. The generated alert table now shows `stalled` "not applicable"
+  for Copilot, as for any provider a rule does not cover, and an enabled
+  `stalled` rule never checks a Copilot session. `waiting` stays: note 9
+  of `docs/alerts.md` and the accuracy-matrix notes say a Copilot wait is
+  shown for at most 10 minutes without a write, so a threshold of 10
+  minutes or more never fires for it (the first "needs you" notification
+  at 35 s still does). Test
+  `a_waiting_alert_fires_only_before_the_wait_turns_uncertain` pins 9
+  minutes (fires at a 9-minute threshold) and 11 minutes (`Connecting`,
+  fires at no threshold).
+- **Permission request times are clamped**: not before the latest record
+  time read before the request (a far-past time would skip the grace),
+  not after the log's last write (a time ahead would never reach
+  needs-you). Test `a_permission_request_time_is_clamped`.
+- **A rewritten log is told from an appended one** by three checks, all
+  cheap: the first 4 KiB, the 256 bytes before the saved offset, and on
+  Unix the file's device and inode (a log replaced by a rename is a new
+  file). Any mismatch reads the log again whole. A rewrite in place that
+  keeps all three is still not seen (accepted). Test
+  `a_rewrite_with_the_same_head_is_read_again` (same size, larger, and
+  replaced by a rename).
+- **The cache evicts the least recently used log** past 1024 entries,
+  instead of clearing all of them past 128 (which made every poll re-read
+  every log once more than 128 sessions were listed). Test
+  `many_unchanged_logs_are_not_read_again` (140 logs, the second poll
+  reads none).
+- **`readable_root_problem` checks only logs inside the 4-hour window**,
+  by their metadata, before opening any. Test
+  `an_old_unreadable_log_is_not_reported`.
+- **`docs/cli-events.md`**: its `provider` row listed five keys (on main
+  already); it now says the values are those of `provider` in `c9watch
+  list`, so no provider needs to edit it.
+
+**New on-screen strings (awaiting the owner's approval).** Label and
+filter name "Copilot"; badge "COPILOT" (muted); short badge "CPL";
+`c9watch --help`: "GitHub Copilot CLI (preview)"; `--provider` help:
+"copilot" added to the keys; approval text "Approval: shell" (and the
+other permission kinds: `write`, `read`, `mcp`, `url`, …) for a pending
+permission; the daily check's "Not checked (no real record in the corpus
+yet): Copilot."; the compatibility page's Copilot rows and sentences.
+From the review: the uncertain reason "Copilot CLI has written nothing
+for this turn in over 10 minutes"; the `unreadableSources` reasons
+"~/.copilot/session-state/<id>/events.jsonl could not be read." and
+"<n> session logs under ~/.copilot/session-state could not be read.";
+`doctor`'s "COPILOT_HOME is set, and c9watch does not follow it: it
+reads only ~/.copilot/session-state."; and, with `monitorHint` on, the
+existing Monitor notice now printed for Copilot: "c9watch is not
+verified with Copilot[ <version>]: a status may be wrong. See Settings ›
+About & updates." (or, when a Copilot source cannot be read, its
+`unreadableSources` reason followed by "See Settings › About &
+updates.").
+
+### Open for the owner (M9)
+
+- The strings above, and whether "Copilot" or "GitHub Copilot" is the
+  label (the help line says "GitHub Copilot CLI").
+- Until a real record is read, should every Copilot status show as
+  uncertain ("unknown") instead of the schema-based status?
+- `monitorHint` is on for Copilot while it is unverified (review
+  decision), so an installed Copilot CLI makes the Monitor print "c9watch
+  is not verified with Copilot[ <version>]: a status may be wrong. See
+  Settings › About & updates." Keep it, or turn it off as for Cursor and
+  OpenCode?
+- The 35 s grace for a permission request, and 10 minutes before a
+  silent turn turns uncertain: keep these numbers?
+- Alerts for Copilot (coordinator's decision, revertible): `stalled` not
+  supported (`silence_uncertain`), `waiting` supported but never firing
+  at 10 minutes or more. The alternative is a longer silence limit for
+  Copilot, which keeps a dead Copilot CLI shown as working or waiting
+  for longer.
+- Follow `COPILOT_HOME`? Read sessions the GitHub Copilot app writes
+  into the same folder (they would show as CLI sessions)?
+- Liveness: once a real capture shows the in-use lock's name and whether
+  it goes away when the process dies, use it to close the killed and pid
+  reuse gaps.
+- The acceptance item "有版本標記的語料進 M3 的資料夾" is not met: it needs
+  a real record captured on a Mac (guide in the corpus README).
+
+## M10
+
+Dated 2026-12-04. Built in a Linux container with neither Codex nor Cursor
+installed: no real hook event was captured in the first rounds. The owner
+later captured Codex events on a Mac; what they showed and what changed is
+under "Captured Codex events" below, which supersedes the earlier
+assumptions it names.
+
+### What the harness docs say (read 2026-12-04)
+
+- **Codex** — <https://developers.openai.com/codex/hooks> redirects (308) to
+  <https://learn.chatgpt.com/docs/hooks>. Config: `hooks.json` in
+  `~/.codex/` (or `/etc/codex/`, a trusted project's `.codex/`), or `[hooks]`
+  in `config.toml`; event → matcher group → handlers (`type: "command"`,
+  `command`, `timeout`, `async`). Hooks are on by default (`[features] hooks
+  = false` turns them off; `codex_hooks` is a deprecated alias); non-managed
+  hooks must be trusted in `/hooks`. 14 events: `SessionStart`,
+  `SessionEnd`, `SubagentStart`, `SubagentStop`, `PreToolUse`,
+  `PermissionRequest`, `PostToolUse`, `PreModelRequest`,
+  `PostModelRequest`, `PreCompact`, `PostCompact`, `UserPromptSubmit`,
+  `Stop`, `Interrupt`. Common stdin fields: `session_id`, `transcript_path`,
+  `cwd`, `hook_event_name`, `model`. `PermissionRequest` adds `turn_id`,
+  `tool_name`, `tool_input` (with `description`), `permission_mode` — **no
+  `tool_use_id`**; it "runs when Codex is about to ask for approval, such as
+  a shell escalation or managed-network approval" and not for commands that
+  need none; its matcher names `Bash`, `apply_patch` (also `Edit`/`Write`)
+  and MCP tools. `PostToolUse` adds `tool_use_id` and `tool_response`.
+  `PreModelRequest`/`PostModelRequest` add `agent_id`/`agent_type` when
+  available. `session_id` is "Current Codex session id. Subagent hooks use
+  the parent session id"; the page's example value is `thr_123`. No event
+  says "the user approved". The page warns that "some specialized tool paths
+  can opt out of the default hook path". `SessionEnd` and `Interrupt`
+  default to a 1 s timeout (max 3); `async: true` runs a hook in the
+  background (up to eight). `notify` is not on that page; secondary sources
+  say the external `notify` program gets only `agent-turn-complete`, so it
+  was not used.
+- **Cursor** — <https://cursor.com/docs/hooks> (and `/docs/agent/hooks`,
+  `/docs/hooks.md`) redirect (308) to
+  <https://docs.grok.com/build/agents-window/hooks>, a page titled for
+  "Grok Build's Agents Window" that still uses `~/.cursor/hooks.json`,
+  `CURSOR_*` and `cursor_version`. Config `{"version": 1, "hooks": {<event>:
+  [{"command": …}]}}`. Common fields: `conversation_id`, `generation_id`,
+  `model`, `model_id`, `model_params`, `hook_event_name`, `cursor_version`,
+  `workspace_roots`, `user_email`, `transcript_path`. Events: `preToolUse`,
+  `postToolUse`, `postToolUseFailure`, `subagentStart`, `subagentStop`,
+  `beforeShellExecution`, `afterShellExecution`, `beforeMCPExecution`,
+  `afterMCPExecution`, `beforeReadFile`, `afterFileEdit`,
+  `beforeSubmitPrompt`, `afterAgentResponse`, `afterAgentThought`, `stop`
+  (`status`: `completed`/`aborted`/`error`), `sessionStart` (`session_id`,
+  …), `sessionEnd` (`reason`: `completed`/`aborted`/`error`/`window_close`/
+  `user_close`), `preCompact`, tab and `workspaceOpen` events. **No event
+  marks a wait for approval.** `beforeShellExecution`/`beforeMCPExecution`
+  run "before any shell command or MCP tool is executed" and return a
+  permission (`allow`/`deny`/`ask`); `afterShellExecution.duration`
+  "excludes approval wait time", so the before-hook fires before the
+  prompt, but for every command. Permission hooks "block on invalid JSON or
+  a schema mismatch". The page's Terminal UI section links to
+  <https://docs.grok.com/build/features/hooks> (PascalCase events,
+  `~/.grok/hooks/*.json`, fields `hookEventName`/`sessionId`/`cwd`/…, has a
+  `Notification` event but no approval event). The Cursor forum thread
+  <https://forum.cursor.com/t/cursor-cli-hooks/148511> (January 2026, users,
+  no staff answer) reports that the Cursor CLI fires only the shell, MCP and
+  file-edit hooks, not `stop`.
+
+### Where the docs disagree with the roadmap
+
+- **Cursor: the roadmap assumes a hook can report "waiting for approval".
+  The docs have no such event.** So `Cursor (hook) × waiting` stays a gap
+  (an ignored test), and the M10 first-layer check, which greps
+  `^\| Cursor \(hook\) .*✅ NeedsAttention`, cannot pass honestly. Not
+  closed with a guess ("a `beforeShellExecution` with no
+  `afterShellExecution` for N s"): that is the same kind of heuristic the
+  hook was meant to replace, it would show every long command as waiting,
+  and `beforeShellExecution` is a permission hook that `report` must not
+  be. For the owner.
+- **Cursor's docs now live under a Grok product name** (redirect above).
+  Whether the Cursor app and Cursor CLI still follow that page was not
+  checked.
+- **Codex: "unmarked approvals such as `apply_patch` outside writable
+  roots"** are covered only if `PermissionRequest` fires for them; the docs
+  list `apply_patch` as a matcher value but do not say it for that case.
+  The synthetic set assumed it does. **Confirmed** by the captures:
+  `PermissionRequest` fired for an `apply_patch` outside the writable roots
+  (`captured-2026-12-04/codex/apply-patch-approval.jsonl`).
+- **Codex: leaving a wait has no event.** The hook knows a wait ended only
+  at the tool's `PostToolUse`, the next `PreModelRequest`, or a turn end.
+
+### Design
+
+- **Opt-in by documentation, no installer.** `docs/report.md` lists the
+  lines the user adds to `~/.codex/hooks.json` and `~/.cursor/hooks.json`.
+  No install button or command, no settings change by c9watch, so no new
+  on-screen string. (The Claude Code bridge has `hooks --install`; an
+  installer for these could come later, behind the owner's approval.)
+- **`c9watch report --from codex|cursor`** reads one payload on stdin,
+  prints nothing, exits 0 even on error (errors go to the debug log), so it
+  never makes a decision. Hooks are documented without `async`, so Codex
+  orders them; the lock budget is 250 ms (the Claude bridge's).
+- **`c9watch report --source S --session ID --state working|waiting|idle|ended [--tool T] [--project P]`**
+  for a harness without an adapter. Bad arguments exit 1 with the usual
+  JSON error and write nothing.
+- **Storage:** `dirs::data_dir()/com.minchenlee.c9watch/reports/<source>.<session>.json`,
+  next to the local index. The IO helpers of `claude_hooks.rs`
+  (`safe_directory`, `safe_file`, `lock`, `lock_writer`, `bounded_read`) were
+  made `pub(crate)` and reused: no symbolic link in any path component,
+  regular single-link files, folder 0700, files 0600, `flock`, 16 KiB per
+  file, at most 512 files read. Files untouched 7 days are deleted at the
+  next write (by the real clock; the first version used the injected clock
+  and deleted fresh files in tests).
+- **Accepted fields.** `HarnessPayload` names only `hook_event_name`,
+  `session_id`, `conversation_id`, `transcript_path`, `tool_name`,
+  `agent_id`; serde skips the rest. `transcript_path` is read only for the
+  rollout id and not stored. Stored: source, session id, base state, state
+  and update times, last "progress" time, open waits (tool name, agent id,
+  time), and for an unregistered source the project path. Tool names
+  outside `[A-Za-z0-9_.:-]{1,64}` are dropped (the wait still counts). A
+  payload larger than 64 MiB fails to parse and is ignored.
+- **Identity.** Codex: the UUID in the `transcript_path` rollout file name
+  when it has the rollout shape, else `session_id`; lower-cased, as the
+  Codex adapter keys threads. Cursor: `conversation_id`, else `session_id`.
+  Unregistered: `id = "<source>/<session>"`, `sessionKey =
+  "reported:<source>/<session>"`.
+- **Event mapping.** Codex: `PermissionRequest` opens a wait;
+  `PostToolUse` closes the first wait with the same tool name (no call id
+  exists on the request); `PreModelRequest` closes the waits of the same
+  `agent_id` (none = main thread); `UserPromptSubmit`, `Stop`, `Interrupt`
+  close all; `SessionEnd` ends. (Changed after the captures: see "Captured
+  Codex events" below.) `PreToolUse`, `PostModelRequest`,
+  subagent and compact events only mark the session busy. Cursor:
+  `sessionStart`, the `after*`/`post*` events, `stop`, `sessionEnd`;
+  permission hooks (`preToolUse`, `beforeShellExecution`,
+  `beforeMCPExecution`, `beforeReadFile`) are ignored, and
+  `beforeSubmitPrompt` is not used either (its output may be read as a
+  decision). After `ended`, only a start or a prompt revives a record.
+- **Combining with install-free detection** (Codex and Cursor only):
+  reports apply only to sessions the adapter lists (liveness, killed and
+  pid reuse stay the adapter's) and only for 24 h after the last report. An
+  open wait → `NeedsAttention` with the wait's tool name, unless the
+  transcript says the turn ended more than 2 s after the wait began. The
+  Codex 35 s guess gives way when the report's last progress (tool result,
+  model request, prompt, turn end) is after the escalated call; with no
+  such event the guess stands, so approval paths that skip hooks still
+  show. `request_user_input`/`request_permissions` are unchanged. `ended`
+  on an adapter session changes nothing. Known imprecision: with parallel
+  tool calls, another tool's result after the escalated call also counts as
+  progress, and a `PostToolUse` closes the first wait with the same tool
+  name, not necessarily the call it belongs to (Codex gives the request no
+  call id).
+- **Unregistered sources** are a new `SessionProvider::Reported`
+  (`"reported"`), deliberately not in `SessionProvider::ALL`: `--provider
+  reported` is not accepted, and these rows are added only by the CLI's
+  pass without `--provider` (`detect_and_enrich_sessions_for`). The app's
+  pass (`detect_and_enrich_sessions`, `enrich_detected_sessions`) applies
+  Codex/Cursor reports but adds no such rows, so the frontend sees no new
+  provider value. Expiry: `ended`, or 6 h without a report. Rows: pid 0,
+  surface `unknown`, cannot open/stop/rename, empty prompt, `modified` =
+  last report time, `sessionName` = project folder name or the source.
+  `view`/`activity` refuse them.
+- **New output field:** `reportedSource` on sessions (compact and full),
+  omitted when unset. No existing golden changed.
+- **Tests never read the real data folder:** `live_snapshot()` returns no
+  reports under `cfg(test)`; tests use temp folders through
+  `enrich_detected_sessions_with_reports`. The binary test
+  `src-tauri/tests/cli_report.rs` sets `HOME` and `XDG_DATA_HOME`.
+- **The GUI crate's own tests** (not `cfg(test)` for the core) still read
+  the real report folder when they enrich; they only read it.
+
+### Tests
+
+- Matrix: rows `Codex (hook)` (all ✅, waiting fixture with a 1 s old call
+  so only the hook can show it; `codex_hook_waiting_is_the_hooks_doing`
+  checks it is Working without the hook) and `Cursor (hook)` (waiting ❌,
+  ignored with the reason above). The install-free Codex ⚠️ and Cursor ❌
+  cells are unchanged. `codex_escalation_guess_yields_to_hook_progress`.
+- Replay: `session/hook_replay.rs` reads every
+  `tests/fixtures/hook-events/<set>/manifest.json`, feeds each line through
+  `report::ingest` and checks the status after each line. The only set is
+  `synthetic-from-docs/` (4 Codex cases, 1 Cursor case), labelled
+  synthetic in its folder name, manifest and README;
+  `synthetic_sets_are_labelled` checks the label. (Later: the Codex cases
+  were replaced by the captured set; see "Captured Codex events".)
+- End to end: `unregistered_source_reports_end_to_end` (core, flag form →
+  `list` JSON, status updates, `ended`, expiry with an injected clock) and
+  `src-tauri/tests/cli_report.rs` (the real binary: report, list, ended;
+  modes; a harness payload stays out of the file).
+
+### Strings
+
+- No new on-screen (app) string. New CLI text only: the `report` help
+  lines and its error messages (`invalid source …`, `source '…' cannot
+  report here …`, `invalid session …`, `--tool goes with --state waiting`,
+  `invalid tool name …`, `--project must be an absolute path`, `cannot
+  locate the app data folder`), and `a reported session has no
+  conversation: c9watch keeps only its status` from `view`.
+
+### Open for the owner (first round)
+
+- Cursor waiting: accept the gap, or approve a heuristic on
+  `beforeShellExecution` (which needs `report` to answer a permission hook
+  with "no decision" JSON), or wait for a Cursor approval event.
+- Whether the desktop app should list `reported` sessions (needs a
+  provider badge, a new on-screen label).
+- Whether to offer an installer for the Codex/Cursor hook lines (it would
+  edit the harness config on an explicit user action, like `hooks
+  --install`).
+- The numbers: 24 h for adapter reports, 6 h for unregistered sources, 2 s
+  grace, 7-day pruning.
+
+### Owner answers, 2026-12-04, and what changed
+
+**Cursor is dropped; the second harness is Grok Build, pending.** Cursor is
+being replaced by Grok Build as a provider. Grok Build is not implemented in
+this round: no real Grok Build records or hook events exist yet. From its
+docs (read only, not run): its terminal UI reads hooks from
+`~/.grok/hooks/*.json` in the Codex/Claude Code shape with Claude Code-style
+event names, and no event is documented for "waiting for approval"; whether
+`Notification` fires during an approval is unverified.
+
+- `report --from cursor` is kept: it is harmless and tested. Its tool and
+  stop events never open a wait (`cursor_events_never_wait_and_permission_hooks_are_ignored`,
+  replay case `cursor-tools-and-stop`), and it ignores Cursor's permission
+  hooks. It gets no installer.
+- Roadmap M10 check changed (rule 7, recorded here). Old:
+  `… grep … '^\| Cursor \(hook\) .*✅ NeedsAttention' …`. New: the Codex
+  (hook) grep and the end-to-end test as before, plus
+  `fn the_codex_installer_runs_only_on_its_command_and_is_removable` in
+  `src-tauri/tests` and a hook-event set with `"origin": "captured"`. The
+  last part fails until real captures are committed, so the check cannot
+  pass on synthetic events. The scope and acceptance text now say the
+  second harness is Grok Build, added (row, check) once the owner's Mac has
+  captured its events.
+- Accuracy matrix: the `Cursor (hook)` row stays with its waiting cell a
+  gap (❌), so no all-✅ Cursor (hook) row is claimed; a paragraph says
+  Cursor is no longer a target. No Grok Build row yet.
+- `hook_event_files_replay_to_the_expected_status` now requires a Codex
+  case only (it required Codex and Cursor), so a captured set without
+  Cursor can replace the synthetic one.
+
+**Opt-in installer for Codex.** Naming: `c9watch report --install codex`,
+`--uninstall codex`, each with `--dry-run`. It sits on `report` because the
+hooks it writes run `report`; `install`/`uninstall` match `hooks --install`
+/ `--uninstall`, and the value names the harness so another can be added.
+The dry run is the status form (it says "already installed" or lists what
+it would add or remove). Code: `src-tauri/core/src/codex_hooks_install.rs`.
+
+- Modelled on `c9watch hooks --install` (`claude_hooks.rs` +
+  `claude_usage::update_settings`): backup to
+  `hooks.c9watch-backup-<uuid>.json` next to the file, atomic write,
+  idempotent, refuses a symlinked file, removes only entries it recognises
+  as its own (quoted absolute path of an executable named `c9watch`, then
+  ` report --from codex`, and exactly the shape it writes), drops groups and
+  events left empty by that, replaces its entries for another c9watch path.
+- Differences from `hooks --install`: it prints the file path and every
+  group added or removed as JSON; it also refuses a `hooks` value that is
+  not an object, an event value that is not a list, a file over 1 MiB or a
+  file that is not a regular file, and a file that changed between reading
+  and writing; it does not create `~/.codex`; it counts hand-written
+  entries that run `report --from codex` and leaves them alone.
+- File: `$CODEX_HOME/hooks.json`, else `~/.codex/hooks.json` (Codex's own
+  rule; the rest of c9watch reads `~/.codex`).
+- It never runs implicitly: only the explicit command reaches it, not the
+  app, not startup, not `report --from` or the flag form. No app button in
+  this round.
+- The output and docs say Codex runs new or changed hooks only after the
+  user reviews them in `/hooks`.
+- The file is rewritten as indented JSON; key order can change (serde_json
+  without `preserve_order`; turning that on would change other outputs).
+  The backup keeps the original bytes.
+- Tests (temp folders, never the real home):
+  `codex_hooks_install::tests` (12: fresh file, existing file with other
+  hooks and backup, installed twice, another c9watch path, malformed files
+  ×5 for install and uninstall, uninstall leaves other and hand-written
+  entries, a shared group keeps the user's entry, uninstall with no file,
+  no `.codex` folder, symlinked file, dry-run uninstall, file changed after
+  planning) and, through the real binary with a temp `HOME`,
+  `the_codex_installer_runs_only_on_its_command_and_is_removable`.
+
+New CLI strings (no on-screen app strings): the `--install`,
+`--uninstall`, `--dry-run` help lines; `Codex hooks file: <path>`;
+`c9watch's Codex hooks are already installed. Nothing written.`;
+`No c9watch Codex hooks in this file. Nothing written.`;
+`The file does not exist. Nothing written.`;
+`Removes c9watch entries for another c9watch path:`;
+`Removes these entries (other entries stay as they are):`;
+`Adds one group to each of these events under "hooks" (other entries stay as they are):`;
+`Dry run: nothing written.`; `Written. The previous file is saved as <path>`;
+`Written. There was no file before.`;
+`Note: <n> other hook(s) in this file already run `report --from codex`; c9watch did not write them and leaves them as they are.`;
+`Codex runs new or changed hooks only after you review them: open Codex and run /hooks once.`;
+`To remove them: c9watch report --uninstall codex`; errors `<path> is a
+symlink; c9watch leaves it untouched. Add the hooks by hand
+(docs/report.md)`, `<path> is not a regular file`, `<path> is over 1 MiB;
+c9watch leaves it untouched`, `<path> is not valid JSON; …`, `… is not a
+JSON object; …`, `… has a `hooks` value that is not an object; …`, `… has a
+`hooks.<event>` value that is not a list; …`, `<dir> does not exist; is
+Codex installed? Nothing written`, `<path> changed while c9watch was
+reading it; nothing written. Try again`, `Cannot locate the c9watch
+executable`, `--dry-run goes with --install or --uninstall`.
+
+### Owner answers, 2026-12-04 (later): reported sessions in the app, 1 hour
+
+**The desktop app lists `reported` sessions** (sources without an
+adapter) in the Monitor, like the CLI.
+
+- Backend: `enrich_detected_sessions` (the app's poll, `get_sessions`, the
+  web gateway's `getSessions`) now appends
+  `ReportSnapshot::unregistered_sessions()`, as the CLI's pass without
+  `--provider` already did. No new Tauri command, so no registration
+  changed. A reported row now also carries `waitingFor` (approval with the
+  tool, attention or input), derived like every enriched card's, so the
+  card shows `APPROVAL: <TOOL>`.
+- Frontend: `reported` is a known provider (`provider.ts`) but not in the
+  `PROVIDERS` registry, so the provider filter has no entry for it: the
+  cards show under "All providers" only. Before this, an unknown provider
+  was read as Claude Code, so a reported row must not reach the app without
+  this change. `canSessionAction` answers false for open, stop and rename
+  for a reported session whatever the payload says, and true for
+  `conversation`, so the card can be opened.
+- Card: an ordinary `SessionCard` with the existing status wording. The
+  badge (`ProviderBadge`, new prop `reportedSource`) shows the source name
+  as given, in the existing badge shape with neutral colours and an
+  ellipsis past 24 characters; a source that does not match `report`'s own
+  rule (1-32 of `a-z`, `0-9`, `-`, `reportedSourceOf`) falls back to
+  `REPORTED`. The card title falls back to the id `<source>/<session>`
+  (a reported session has no prompt or title). Dense rows show `REP` with
+  the source as tooltip. The popover shows the same badge and title; its
+  row cannot be opened (no Open).
+- Opening the card: `ReportedSessionOverlay.svelte`, the pattern of
+  `HistoryGoneOverlay`: header with the badge and session name, one note,
+  rows Project, Status, Tool, Last active, Session. No conversation is
+  requested (`get_conversation` is not called; the test checks it).
+- Notifications: unchanged rules (`notification_transitions`, cooldown).
+  The macOS notification body names the provider label `Reported`; the
+  non-macOS title is empty-or-first-prompt as for any card without a
+  title (a reported session has none).
+- Remote web client: sees the same cards. `gateway/session_fields.json`
+  gains `reported` in `SessionProvider` (before, a reported row's provider
+  would have been projected to null) and `reportedSource` classed
+  `metadata` (a name the user's hook chose, like `pendingToolName`), so a
+  client at the `public` ceiling sees the card without the source name
+  (badge `REPORTED`), and one at `metadata` or above sees it. Below
+  `metadata` the card's `id` and `sessionKey` are also replaced by an
+  opaque stable value (`reported-<16 hex of a hash>`, see the review round
+  below), since the id is `<source>/<session>`.
+- Tests: `gateway::redaction` ›
+  `a_reported_card_keeps_its_provider_and_shows_its_source_from_metadata_up`
+  (gui feature), `scripts/test-opencode-provider.mjs` (provider rules, capability
+  override, source sanitizing), Classic visual `monitor.spec.ts` ›
+  `reported session` (two tests: card with badge and no actions; overlay
+  with the kept rows and no conversation read). Both use
+  `snapOrSkipWithoutBaseline`: `monitor-reported.png` and
+  `monitor-reported-overlay.png` need the macOS "Visual baseline" workflow.
+  Harness option `reportedSession`, fixture `reportedSession`.
+
+New on-screen strings, **awaiting the owner's approval**:
+- badge: the source name as given; fallback `REPORTED`; dense row `REP`;
+  macOS notification provider `Reported` (label of `SessionProvider::Reported`).
+- overlay note: `This session is reported by a hook (c9watch report).
+  c9watch keeps only its status, never the conversation.`
+- overlay row labels `Status`, `Tool`, `Session` (new) and `Project`,
+  `Last active` (existing, from the History "Transcript removed" overlay);
+  values reuse the existing status labels (`Approval Required` …) and the
+  card's time format.
+- card title: the id `<source>/<session>` (data, not wording).
+
+**Time limit:** a session of a source without an adapter disappears 1 hour
+after its last report (was 6 h): `UNREGISTERED_TTL_MS`. The 24 h limit
+for reports on Codex/Cursor sessions and the 7-day file pruning stay.
+Tests use the constant, so they follow it; `docs/report.md` says 1 hour.
+
+### Review round, 2026-12-04
+
+An independent review of `63e42aa` found one High, two Medium and ten Low
+items. Each behaviour fix has a test that fails without it.
+
+- **H1** The macOS widget's `provider_label` had no arm for `Reported`, so
+  the macOS build would fail. It now answers `REPORTED`, the widget's title
+  falls back to the id `<source>/<session>` (as the app's card does), and
+  Swift `Theme.providerColor` gives `REPORTED` the secondary text colour.
+  No other `cfg`-gated match on the provider exists in the app crate or
+  the widget. The module is gated to macOS; here it was compiled and its 8
+  tests run on Linux by lifting that gate in a local, uncommitted copy of
+  `lib.rs` (`every_provider_has_the_badge_label` covers the new arm). The
+  Swift change is not compiled here.
+- **M1** Reading scans the whole folder, drops stale files, then keeps at
+  most 512 records: sessions with an open wait first, then the newest. The
+  write path prunes the whole folder too, and reads prune as well. Test:
+  `a_waiting_session_is_never_crowded_out_by_name_order`,
+  `stale_files_are_pruned_on_read_too`. Caps stated in `docs/report.md`.
+- **M2** (superseded by the captures, see "Captured Codex events") This
+  round assumed that Codex `PermissionRequest` carries no agent id, and so
+  made any `PreModelRequest` end every wait without an agent id. The
+  captures showed the premise false (a subagent's `PermissionRequest` has
+  `agent_id`); the rule was removed.
+- **L1** `report --install codex` refuses when the running executable is
+  not named `c9watch` / `c9watch.exe` (it recognises its entries by name).
+- **L2** Installer: one backup `hooks.c9watch-backup.json` (the output says
+  it replaces an earlier one); the file keeps its permission bits; a file
+  with other hard links is refused; a number that would not be written back
+  exactly is refused; uninstall removes the file when install created it
+  and only `{}` is left (no c9watch backup next to it); a group with a
+  `matcher` is never treated as c9watch's; write errors name "the Codex
+  hooks file" / "the Codex hooks backup" instead of the usage snapshot.
+- **L3** Below the `metadata` ceiling a reported card's `id` / `sessionKey`
+  are opaque (`reported-<hash>` / `reported:reported-<hash>`), stable
+  across polls. Test:
+  `below_metadata_a_reported_card_has_an_opaque_stable_id`.
+- **L4** Not changed: a waiting reported session also disappears 1 hour
+  after its last report. Listed below for the owner.
+- **L5** A report dated up to 5 minutes ahead counts as age 0; one further
+  ahead is not used and its file is removed at the next read.
+- **L6** State file names are `<source>.<session lower case>.<8 hex of a
+  hash of the exact id>.json`, so ids that differ only in case never share
+  a file on a case-insensitive file system.
+- **L7** `SessionStart` clears open waits.
+- **L8** A payload past the 64 MiB limit is read to the end (the harness
+  never sees a broken pipe) and ignored.
+- **L9** Left as documented.
+- **L10** Comments in `report.rs` / `source.rs` say the app lists reported
+  sessions; `docs/cli.md` "Write path" names the Codex installer (explicit
+  command only) and "Prints nothing" is qualified; `view` / `activity` on a
+  reported key or id answer "a reported session has no conversation";
+  `report --dry-run` alone reaches its own error; the capture guide tells
+  the owner to delete `~/c9watch-hook-capture` afterwards.
+
+New CLI strings in this round, **awaiting the owner's approval**:
+- `a reported session has no conversation: c9watch keeps only its status`
+- `This executable is named '<name>', not c9watch, … Nothing written.`
+- `<file> has other hard links; c9watch leaves it untouched…`
+- `<file> has a number c9watch could not write back exactly (<number>)…`
+- `Written. The previous file is saved as <path> (replacing an earlier
+  c9watch backup, if any).`
+- `Removed the file: install had created it and nothing else is in it.`
+- error labels `the Codex hooks file`, `the Codex hooks backup` (in
+  `Cannot create <label>` and similar).
+- macOS widget badge `REPORTED`.
+
+### Merged with M4 (CLI contract v1) and M12 (tree)
+
+- `report` prints no JSON: the hook and flag forms print nothing, and
+  `--install` / `--uninstall` print text for a person, like `hooks` and
+  `usage-bridge`. So there is no `report` schema file; `docs/cli-contract.md`
+  lists the three forms with what is promised (empty stdout, exit codes).
+- Exit codes follow the contract table. An invalid `--source`, `--session`,
+  `--tool`, `--project` or `--state` value, `--tool` without
+  `--state waiting`, and `--dry-run` without `--install`/`--uninstall` are
+  usage errors (exit 2, parser text), checked before anything is read or
+  written; they were JSON errors with exit 1 before. A state that cannot be
+  written stays exit 1. `report --from` still always exits 0. `report` looks
+  nothing up, so exit 4 does not apply. Tests:
+  `cli::report::tests::invalid_report_arguments_are_usage_errors`,
+  `cli_report` › `a_bad_flag_report_is_a_usage_error_and_writes_nothing`.
+- Schema files (additive in v1): the shared `provider` definition names
+  `reported` in every file that has it, the shared session definition
+  gains `reportedSource` (`list`, `self`, `tree`, `wait`, `watch`), and
+  `pid` says 0 also for reported sessions. Test:
+  `cli::report::tests::reported_rows_match_the_schema_files` (list compact
+  and full, self, tree; published and closed copies).
+- `tree` shows a reported session as a root without children (it has no
+  parent fields). Test: `cli_report` › `tree_shows_a_reported_session_as_a_root`.
+
+### Merged with M2 (doctor, uncertain status) and M11 (alert rules)
+
+- `Reported` is not a harness: it has no entry in `harness/registry.json`
+  on purpose (the registry lists `SessionProvider::ALL`, which leaves it
+  out). So `doctor`, `unreadableSources` and the Monitor hint never name
+  it; `harness::entry` says so. The record-health reader treats it as
+  having no records. Test:
+  `harness::doctor::tests::reported_sessions_are_not_a_harness`.
+  `doctor.schema.json`'s shared `provider` definition names `reported` like
+  the others (the files must agree) and says `doctor` never lists it.
+- A reported status is what the hook stated: `statusCertainty` is never
+  set, so a reported card is never in the Unknown group and the widget
+  never shows it as "Unknown". Reported rows are appended after
+  `push_with_certainty`, which applies to adapter rows only; the Cursor
+  row keeps both the report overlay and the certainty wrapper.
+- Alert rules, by the data that exists (`AlertRule::supports`,
+  `docs/alerts.md` note 8): `waiting` applies, counted from the start of
+  the oldest open wait, or from the last change of state for
+  `WaitingForInput` (a reported row's `last_message_ms`), so a later report
+  that changes nothing does not restart it. `stalled` does not apply (a
+  hook reports changes of state, not activity: a long `working` would be a
+  false stall), nor `cost` and `error` (no data). Test:
+  `session::report::tests::reported_sessions_alert_only_for_waiting_from_the_waits_start`
+  (all rules on, a cost of $100 given for each key: one `waiting` alert
+  only, at the right time), and the provider table test has a Reported
+  column. Since a reported session disappears 1 hour after its last
+  report, a `waiting` threshold over 60 minutes never fires for it.
+
+### Captured Codex events, 2026-12-04
+
+The owner captured real hook payloads from **Codex CLI 0.174.0 on macOS**
+(launched with `-a on-request -s workspace-write`, `approvals_reviewer =
+"user"`, `memories.enabled = false`), sanitized with a closed allowlist
+(ids replaced by counters, paths and text replaced; event names, tool
+names, `agent_id`, `permission_mode`, numbers kept). Folder:
+`src-tauri/core/tests/fixtures/hook-events/captured-2026-12-04/`. `capture-notes.json` there has the timelines (arrival
+offset per line) and the findings; the `.jsonl` files and the notes are
+the records and are not edited. (The notes' `status` field still says
+there is no manifest; it predates `manifest.json`.)
+
+What the captures showed, against what c9watch assumed:
+
+- **Confirmed.** `PermissionRequest` fires for every approval prompt,
+  `Bash` (escalated command) and `apply_patch` (file outside the writable
+  roots). The hook `session_id` of the main thread is the id in the
+  rollout file name. Approved: no event arrives between `PermissionRequest`
+  and the tool's `PostToolUse`. `PermissionRequest` has no `tool_use_id`
+  (`PreToolUse`/`PostToolUse` have one).
+- **Wrong: "PermissionRequest has no agent_id".** A subagent's
+  `PermissionRequest` carries `agent_id` and `agent_type`, like all its
+  events. Its `session_id` is the parent's, and its `transcript_path` is
+  the **subagent's** rollout (so `report` keys it to the subagent's
+  thread, which the Codex adapter lists as a child of the parent).
+  `SubagentStop` is keyed to the parent and names the subagent's rollout
+  in `agent_transcript_path`.
+- **Denied on the main thread** (Esc at the prompt): Codex interrupts the
+  turn; the only event is `Interrupt` (no `PostToolUse`, no
+  `PreModelRequest`, no `Stop`). `approval-denied.jsonl` line 7.
+- **Denied inside a subagent**: no event at all. The subagent's next
+  `PreModelRequest` (same `agent_id`) came about 13-23 s after the denial,
+  when the parent sent it a follow-up (`subagent-denied-then-approved.jsonl`
+  lines 14 → 24).
+- **The parent's turn can end before a subagent's approval**: `Stop` at
+  line 46, the subagent's approval at about line 47, its `PostToolUse` at
+  48, `SubagentStop` at 52.
+
+What changed in the adapter (`session/report.rs`, `enrichment.rs`). The
+first version (d647204) copied a subagent's waits onto the parent's
+record; an independent review found that a main-thread `PostToolUse`
+ended the copy, that the parent's prompt, interrupt or start cleared the
+copy but not the subagent's record (the rows disagreed), that the copy
+never aged out while the parent kept working, that a failed second write
+could leave a wait on one side, and that one prompt notified twice. The
+rules below are the version kept after the later reviews: a subagent's
+wait is the subagent's row's only (8 says what was tried and removed).
+
+1. **Round-3 rule removed.** "Any `PreModelRequest` ends every wait with no
+   agent id" rested on the false premise. Its cost was real: a subagent's
+   model request would end a real main-thread wait (test
+   `a_main_thread_wait_survives_a_subagents_model_request`, recombined from
+   captured lines, fails under the old rule). Now a `PreModelRequest`
+   ends only the waits of the same agent (none = main thread). That is
+   how a subagent's silent denial ends (captured lines 14 → 24).
+2. **`PostToolUse` ends a wait of the same agent only** (none matches only
+   none), for the same tool name. Before, it took the first wait with that
+   tool name, whoever's it was. Tests (recombined):
+   `recombined_a_tool_result_ends_only_a_wait_of_the_same_agent` (one
+   record holding both waits),
+   `recombined_a_main_thread_tool_result_leaves_a_subagents_wait`,
+   `recombined_a_main_thread_tool_result_ends_only_its_own_wait`,
+   `recombined_a_subagents_tool_result_ends_its_wait`.
+3. **One record per event.** A subagent's events key to its own thread's
+   record (their `transcript_path` is the subagent's rollout), and nothing
+   is copied to the parent's record. `SubagentStop`, keyed to the parent,
+   writes only the subagent's record (named by `agent_transcript_path`). So
+   no failed second write can leave a wait on one side (test
+   `a_subagents_wait_is_written_to_its_own_record_only`).
+4. **A wait shows on the row whose record holds it, only**
+   (`report::codex_wait`). A subagent's wait is on the subagent's record, so
+   it shows on the subagent's row; the parent's row is not changed by it.
+   The detection pass's `parent_thread_id` is used only to find the
+   thread's ancestors for rule 6.
+5. **How a wait ends**, every way:
+   - main thread: its `PostToolUse` (same tool) or `PreModelRequest`, its
+     `Stop`, `Interrupt` (captured: the only event of a main-thread
+     denial), a prompt, a start, the session's end; its turn ending in the
+     rollout more than 2 s after the wait began;
+   - subagent: its own `PostToolUse` (same tool) or `PreModelRequest`
+     (captured, lines 47 and 24), its `SubagentStop` (recombined: not
+     captured while a wait was open); its thread no longer listed, or its
+     own turn ending in its rollout after the wait began (not captured);
+     **the parent's (or any ancestor's) prompt, `Interrupt`, start or end**
+     (not captured; see 6); after **1 hour** (see 7);
+   - not: the parent's `Stop` (captured: line 46 comes before the
+     subagent's approval), the parent's own model requests or tool results.
+6. **An ancestor's prompt, interrupt, start or end ends its subagents'
+   waits** (`subagent_waits_cleared_ms` on the ancestor's record). What
+   Codex does to a waiting subagent then is not captured. A wait is ended
+   only when it began more than `CLEAR_SKEW_MS` (250 ms) before that event:
+   the two come from different hook processes, so a tie or a small skew
+   never hides a new prompt (test
+   `a_parent_prompt_hides_a_subagent_wait_only_when_clearly_before_it`,
+   with the literal values: the tie, 250 ms and 251 ms). This rule cannot
+   leave a false "waiting"; it can hide a prompt that is in fact still up,
+   until the subagent asks again (a new `PermissionRequest` shows at once)
+   or, for an escalated command, the install-free 35 s guess on the
+   subagent's row shows it. Keeping the wait instead could leave a false
+   "waiting" for up to an hour. Tests:
+   `recombined_the_parents_prompt_interrupt_start_or_end_ends_a_subagents_wait`
+   (also checks that `Stop` does not, so treating `Interrupt` as `Stop`
+   fails it), and two levels up:
+   `a_grandchilds_wait_shows_on_its_own_row_and_any_ancestors_prompt_ends_it`.
+   The ancestors are worked out once per poll, only when a report was read;
+   the walk stops at 32 levels and at a cycle in `parent_thread_id`
+   (`a_parent_cycle_is_cut`, `many_threads_are_read_fast`).
+7. **A subagent's wait shows for at most 1 hour from when it began**
+   (`SUBAGENT_WAIT_MAX_MS`), counted from the wait itself, not from the
+   last report: a subagent denied that never continues sends nothing more,
+   and its thread can stay listed. **Open for the owner** (the number).
+   When the cap hides the wait, the row shows what c9watch shows with no
+   hook, never a hook-based `Working` (`CodexWaits::own_capped`, test
+   `a_capped_own_wait_is_flagged`); a `waiting` alert threshold over 60
+   minutes cannot fire for a subagent's prompt (docs/alerts.md). Test:
+   `a_subagents_wait_has_a_bounded_life`. A main-thread wait keeps the
+   existing 24 h limit of a Codex report.
+8. **The app's notifications, alerts and counts are unchanged.** The
+   subagent's row is presented, notified and counted exactly as on main
+   when the install-free 35 s guess shows a child thread's prompt; M10
+   only makes that row's status exact and immediate. No special case in
+   `transitions.rs`, `alerts.rs`, the stores, `status-utils.ts`, the widget
+   or the CLI. One exception, in the Codex overlay: a row's reported wait
+   sets `last_message_ms` to the wait's start, so the `waiting` alert
+   counts from the wait, not from the rollout's last line (test
+   `hook_replay::a_reported_wait_alerts_from_its_own_start`). Tests
+   (pipeline: detection, reports, the unchanged notification and alert
+   code): `a_captured_subagent_prompt_notifies_and_alerts_on_its_own_row`
+   (the captured file: notifications at lines 14 and 30, on the subagent;
+   the parent never shows NeedsAttention),
+   `a_subagent_prompt_notifies_once_and_leaves_the_parent_row` (parent
+   working, idle, waiting for its own prompt),
+   `a_second_subagent_and_the_parents_own_prompt_each_notify_once`,
+   `a_grandchild_or_an_orphan_subagent_notifies_once` (depth 2; the parent
+   not listed); through the binary, `cli_report` ›
+   `a_grandchilds_prompt_shows_on_its_own_row_only`.
+   - **Tried and removed.** Three rounds showed a subagent's wait on its
+     parent's row too (Codex shows the prompt in the parent's TUI, and the
+     app nests the subagent in the parent's card), first with the parent
+     notifying, then with the subagent notifying and the parent marked
+     `attentionFrom`. Each round fixed one counting or notification gap
+     and opened another (no notification when the parent was idle or
+     already waiting, the parent's own prompt not notifying while it
+     showed a subagent's, nested rows missing from the Monitor and popover
+     counts). It is removed; see "Open for the owner".
+   - A subagent event with no `transcript_path` is keyed to its
+     `session_id` (the parent's thread): its wait shows on the parent as
+     the parent's own, and ends with that subagent's next event keyed the
+     same way (test
+     `a_subagent_request_without_a_rollout_path_shows_on_the_parent_as_its_own`).
+9. **The parent's turn end does not hide a subagent's wait** (captured:
+   Stop before the approval). Test
+   `a_subagents_wait_outlives_the_parents_turn_end` (captured lines 1-46;
+   the listing and turn-end values are set by the test).
+
+Replay (`session/hook_replay.rs`,
+`hook_event_files_replay_to_the_expected_status`, and through the real
+binary `cli_report` › `captured_codex_hook_files_run_end_to_end`): all five
+captured files, with `captured-2026-12-04/manifest.json` (`"origin":
+"captured"`, `harnessVersion` `0.174.0`). Expected statuses come from the
+timelines in the notes, not from what the adapter printed. The replay
+fixture is a mid-turn rollout, so after `Stop`, `Interrupt` or `SessionEnd`
+only "not waiting for approval" is asserted.
+
+- **Known mismatch** (manifest `knownMismatch`, checked by the replay:
+  c9watch must still show `NeedsAttention` there, so the entry fails when
+  it goes stale either way): `subagent-denied-then-approved.jsonl` lines
+  15-23, the subagent. The notes settle them: the request was
+  denied with Esc about 10 s after the prompt, so nothing waited
+  (`notWaitingForApproval`). No event marks that denial; c9watch shows
+  `NeedsAttention` until line 24 (40678 ms), about 13-23 s late.
+- **Not asserted** (manifest `notAsserted`): the same file, lines 1-7 for
+  the subagent (it did not exist yet).
+- The parent's row is "not waiting for approval" throughout: the parent
+  never asks for approval in that capture (the prompts at lines 14 and 30
+  are the subagent's).
+
+Cases covered by real data: approved (`approval-approved`), denied on the
+main thread (`approval-denied`), `apply_patch` (`apply-patch-approval`),
+tools with no approval (`tools-without-approval`), subagent denied then
+approved, with the parent's `Stop` before the approval
+(`subagent-denied-then-approved`). Rules tested only on recombined captured
+lines (named `recombined_…`): `SubagentStop` ending a wait, a subagent's
+`PostToolUse` alone, a main-thread tool run while a subagent waits, the
+parent's prompt / interrupt / start / end while a subagent waits. The
+overlay's turn-end and listing rules use captured lines with set values.
+`docs/hook-capture-guide.md` lists the captures that would test these
+directly. Not captured either: an interrupt with no prompt open, a subagent
+run with no approval.
+
+The synthetic Codex cases (`synthetic-from-docs/codex/`) were removed: the
+captures cover the same four scenarios. The Cursor case stays there,
+labelled synthetic (Cursor was never captured).
+
+Accuracy matrix: the `Codex (hook)` cells now feed captured 0.174.0
+events (ids replaced by the fixture's): working and idle from
+`tools-without-approval` (lines 1-6, 1-9), waiting, killed and pid reuse
+from `approval-approved` (lines 1-6), subagent from
+`subagent-denied-then-approved` (lines 1-13). The `Cursor (hook)` cells
+stay on payloads written from Cursor's docs.
+
+**Background memory sessions.** The notes say a project-level hook also
+fired for a background session Codex started by itself (cwd
+`~/.codex/memories`, `permission_mode` `bypassPermissions`) while memories
+were enabled, and that those events were left out of the files. Decision:
+**no filter.**
+
+- The mark is not reliable in the captures. No memory-session event is in
+  them, so neither field can be checked. Within the captured files,
+  `permission_mode` is missing on 44 of 92 lines (every `PreModelRequest`,
+  `PostModelRequest` and `SessionEnd`), so a filter on it could not
+  recognise those events. `cwd` is on every line, but a path under
+  `~/.codex/memories` is a guess about where Codex puts that session, not
+  a documented mark.
+- What happens today, with no filter: a Codex report never makes a card by
+  itself; it only changes the status of a session the Codex adapter
+  already lists (test
+  `a_report_for_a_session_the_adapter_does_not_list_makes_no_card`, with
+  captured lines). A session in `bypassPermissions` mode is never asked for
+  approval, so no `PermissionRequest` comes and no wait opens; it cannot
+  show a false "waiting". The cost: `report` writes a small state file for
+  it (source, id, state, times; no content), deleted after 7 days
+  untouched.
+- The option the owner leaned to (drop identified memory sessions, keep
+  nothing on disk) can be added once a capture with memories enabled shows
+  a field that marks every one of their events.
+
+Version: the captures are from Codex 0.174.0; `harness/registry.json`
+verifies Codex record files at 0.171.0 (minor line). The registry is not
+changed: it is about rollout records, which these captures do not test.
+
+**Grok Build was not captured** (not installed on the capture machine, per
+the notes' `notCaptured`). M10 stays ⏸ for it: the roadmap's M10 line
+asks for real hook-event replays from Grok Build as well ("Grok Build 等錄
+到事件後"), and for its hook row in the accuracy matrix and in the check.
+None of that exists.
+
+### Ported onto the adapter contract (M7), 2026-12-04
+
+M7 merged into main (adapter contract, `docs/adding-a-provider.md`). The
+merge took main's generic code (`activity.rs`, `alerts.rs`,
+`conversation.rs`, `local_index/import.rs`, `record_health.rs`,
+`enrichment.rs`, the macOS widget's badge) and moved M10's provider
+branches into adapters:
+
+- `Reported` is an adapter (`session/adapters/reported.rs`):
+  `data_sources: &[Reports]`, `detection: false`, `waiting_signal` and
+  `wait_start` on, everything else off (no conversation, activity,
+  history, cost, index or search; no open, stop or rename). Pinned in
+  `every_capability_is_pinned`. Its rows come through
+  `supplied_sessions` (the report's own row in the payload) and its
+  `enrich` returns that row as it is (test
+  `reported_rows_pass_through_the_adapter_unchanged`). Its conversation
+  is the error `view` and `activity` already gave. Badge `REPORTED`
+  (`badge_label`), which the widget shows as before; the widget's title
+  falls back to the id for a reports-only provider, as before for
+  `Reported`. It is registered after every harness, so its rows still
+  come last, sorted by key.
+- The Codex report overlay is in the Codex adapter's `enrich`, the
+  Cursor one in Cursor's, with the same code: the wait on the owner's
+  row only, no relay, the PostToolUse, Stop, Interrupt, SubagentStop,
+  ancestor-clear and 1 h cap rules, and the alert clock
+  (`last_message_ms`) from the row's own wait. `enrichment.rs` names no
+  provider.
+
+What the contract could not express, and the minimal extensions (each
+tested):
+
+1. **A provider that is not a harness.** The contract asked every
+   adapter for its `registry.json` entry (`harness()`), and tests pinned
+   the adapters to that registry. `Reported` is not a harness and must
+   not show in `doctor`. Added `Capabilities::reports_only()`
+   (`data_sources == [Reports]`): such a provider has no entry, generic
+   code that reads entries skips it (`unreadable_sources_with`; the
+   others are gated on capabilities it lacks), and
+   `adapters_follow_the_harness_registry` compares the other adapters
+   with the registry and pins the reports-only list to `[Reported]`,
+   last. Test: `no_harness_entry_is_asked_of_a_reports_only_provider`
+   (and doctor's `reported_sessions_are_not_a_harness`).
+   `SessionProvider::ALL` still leaves it out (no `--provider` value);
+   `ProviderFilter::ALL` now includes it, and any filter of named
+   providers leaves it out, which replaces the branch's
+   `ProviderFilter::is_all` (test
+   `only_the_unfiltered_pass_includes_reported_sessions`).
+2. **The `waiting` alert without record times.** The alert rules read
+   `record_times` for both `stalled` and `waiting`; `Reported` supports
+   `waiting` (from the wait's own start) but not `stalled`. Added the
+   capability `wait_start`; `waiting` needs `record_times` or
+   `wait_start` (`alert_rules_follow_the_capabilities`,
+   `provider_support_matches_the_documented_table`).
+3. **A card that depends on other sessions of the pass, and the
+   reports.** The Codex overlay needs the reports and the tree of listed
+   Codex threads. Added `EnrichContext::reports()` (read once per enrichment;
+   none in unit tests) and `ProviderAdapter::enrich_pass`, which builds a
+   provider's state for the pass from every detected session, read back
+   with `EnrichContext::pass_state`. Codex builds its thread tree there,
+   only when a report was read, as before. Tested by the pipeline tests
+   in `hook_replay.rs`, `accuracy_matrix.rs` and `report_tests.rs`,
+   unchanged.
+
+The frontend's provider lists (`scripts/test-provider-registry.mjs`):
+`Reported` is not in `PROVIDERS` (no filter entry) but is a provider a
+card can have. The test now has a `REPORTS_ONLY` list (`reported`,
+label `Reported`) that the full lists (`types.ts` `SessionProvider`,
+`STALE_PROVIDER_NAMES`, the widget's colours) add after the registry's,
+and checks that `provider.ts` knows it with its badge. No harness entry
+was added.
+
+One change in the app that comes with the contract: the poll now gets
+reported rows from detection, so when only the primary provider's
+detection fails and reported rows exist, the poll no longer freezes
+the whole list. It lists the reported rows and the other providers'
+cards, and still keeps the last Claude Code cards: they lose the live
+mark from the first failed poll, become uncertain after the usual
+number of failed polls, and `staleProviders` names `claudeCode` in
+place of the whole-list stale mark. Reported waits that start during
+the outage notify. A notice that came from the last Claude Code
+diagnostics (Full Disk Access, hidden sessions) is not shown during the
+outage. This is the path main already takes whenever another provider
+has a session; with no reports the poll is unchanged. In that failure
+case the CLI's `list` and `tree` put reported rows before Codex, Cursor
+and Pi rows.
+
+The report folder is read twice in a pass: once by the Reported
+adapter's `supplied_sessions` and once for `EnrichContext::reports()`.
+A report written between the two reads shows in one and not the other
+for that pass; no status is wrong because of it. Open: read it once.
+
+### Still unmet
+
+The roadmap's M10 line carries the same list after its ⏸.
+
+- The second harness (Grok Build): not captured (not installed on the
+  capture machine), so no adapter, hook row, replay or check. This is what
+  keeps M10 ⏸.
+- Not blocking the ⏸, but not done: baselines for the two new visual
+  tests (macOS workflow); the Swift widget change is not compiled here
+  (macOS CI); the new on-screen strings await the owner's approval.
+
+### Open for the owner
+
+- Approval of the new on-screen strings above (both lists).
+- A waiting reported session disappears 1 hour after its last report, like
+  any other reported session (review L4). Keep, or keep waiting sessions
+  longer?
+- A subagent's silent denial shows as waiting for about 13-23 s in the
+  capture (until its next model request). Accept, or capture more to find
+  another end signal?
+- The 1-hour limit on a subagent's wait (item 7 above), and the rule that
+  the parent's prompt, interrupt, start or end ends its subagents' waits
+  (item 6; not captured).
+- Showing a subagent's prompt on its parent's card and in the top-level
+  counts was tried and removed (item 8): every way of counting it once
+  left a case with no notification or a wrong count. Doing it needs the
+  extra captures in `docs/hook-capture-guide.md` (two prompts at once, a
+  subagent of a subagent, an interrupt or a prompt while a subagent
+  waits) and an owner decision on which row notifies and counts.
+- Pre-existing on main, unchanged here: the Monitor's summary and the
+  popover count top-level rows only (`visibleTopLevelSessionIds` in
+  `+page.svelte`'s `filteredSessions` and the popover's `sessions`), so a
+  nested Codex child's prompt, by the hook or by the 35 s guess, is not in
+  those numbers. The attention inbox and count (`attentionCount`,
+  `attentionInbox`) and the macOS widget count every row.
+- Memory sessions: capture once with memories enabled (hooks on) if a
+  filter is wanted; see above.
+- Optional: an app button for the Codex installer (needs new on-screen
+  strings).
 
 ## M11
 

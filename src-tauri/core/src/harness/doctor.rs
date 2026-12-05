@@ -4,8 +4,9 @@
 //! is asked for its health, as `list` does), and nothing is written.
 
 use super::{
-    check_data_root, data_root, display_root, find_on_path, probe_version, record_files, registry,
-    version_is_verified, HarnessEntry, RootState, Support, VerifiedLine,
+    check_data_root, data_root, data_roots, display_root, find_on_path, probe_version,
+    record_files_under, registry, version_is_verified, HarnessEntry, RootState, Support,
+    VerifiedLine,
 };
 use crate::session::record_health::{self, RecordHealth};
 use crate::session::SessionProvider;
@@ -101,6 +102,8 @@ pub struct DoctorEnv {
     /// The configured OpenCode server: `None` when none is configured,
     /// else its version or why it could not be read.
     pub opencode_server: Option<Result<String, String>>,
+    /// `COPILOT_HOME`, which c9watch does not follow (M9).
+    pub copilot_home: Option<OsString>,
 }
 
 impl DoctorEnv {
@@ -114,6 +117,7 @@ impl DoctorEnv {
             install_dirs: Vec::new(),
             probe_timeout: PROBE_TIMEOUT,
             opencode_server: crate::session::opencode::server_check(),
+            copilot_home: std::env::var_os("COPILOT_HOME"),
         })
     }
 }
@@ -208,7 +212,8 @@ fn provider_health(entry: &HarnessEntry, env: &DoctorEnv) -> ProviderHealth {
     let mut uncertain_sessions = 0u64;
     let mut record_version = None;
     if root_state == RootState::Readable {
-        for file in record_files(entry, &root, RECORD_FILES_PER_PROVIDER) {
+        let roots = data_roots(entry, &env.home, xdg);
+        for file in record_files_under(entry, &roots, RECORD_FILES_PER_PROVIDER) {
             let Some((file_health, version)) = scan_record_file(entry, &file) else {
                 continue;
             };
@@ -234,46 +239,29 @@ fn provider_health(entry: &HarnessEntry, env: &DoctorEnv) -> ProviderHealth {
             .map(|v| (v, VersionSource::Binary));
     }
 
-    if entry.provider == SessionProvider::Opencode {
-        match &env.opencode_server {
-            Some(Err(error)) => {
-                unreadable = true;
-                reasons.push(opencode_server_reason(error));
-            }
-            Some(Ok(version)) => {
-                if installed.is_none() {
-                    installed = super::parse_version(version).map(|v| (v, VersionSource::Server));
-                }
-            }
-            None if root_state == RootState::Readable => match opencode_db_is_v2(&root) {
-                Ok(true) => {
-                    unreadable = true;
-                    reasons.push(Reason {
-                        code: "openCode2WithoutServer",
-                        message: opencode2_message(&shown_root),
-                    });
-                }
-                Ok(false) => reasons.push(no_server_reason()),
-                Err(()) => {
-                    unreadable = true;
-                    reasons.push(Reason {
-                        code: "dataRootUnreadable",
-                        message: format!("{shown_root} could not be opened."),
-                    });
-                }
-            },
-            None if binary_found => reasons.push(no_server_reason()),
-            None => {}
-        }
+    let mut not_verified: Option<String> = None;
+    if let Some(adapter) = crate::session::adapters::registry().find(entry.provider) {
+        adapter.doctor_checks(&mut DoctorChecks {
+            env,
+            root: &root,
+            shown_root: &shown_root,
+            root_state: root_state.clone(),
+            binary_found,
+            unreadable: &mut unreadable,
+            reasons: &mut reasons,
+            installed: &mut installed,
+            not_verified: &mut not_verified,
+        });
     }
     if installed.is_none() {
         installed = record_version.map(|v| (v, VersionSource::Record));
     }
 
     let present = root_state != RootState::Missing || binary_found || installed.is_some();
-    let verified = installed
-        .as_ref()
-        .is_some_and(|(v, _)| version_is_verified(v, &entry.verified_version, entry.verified_line));
+    let verified = not_verified.is_none()
+        && installed.as_ref().is_some_and(|(v, _)| {
+            version_is_verified(v, &entry.verified_version, entry.verified_line)
+        });
     let state = if unreadable {
         HarnessState::Unreadable
     } else if !present {
@@ -286,7 +274,9 @@ fn provider_health(entry: &HarnessEntry, env: &DoctorEnv) -> ProviderHealth {
     if state == HarnessState::Unverified {
         reasons.push(Reason {
             code: "notVerified",
-            message: not_verified_message(entry, installed.as_ref().map(|(v, _)| v.as_str())),
+            message: not_verified.unwrap_or_else(|| {
+                not_verified_message(entry, installed.as_ref().map(|(v, _)| v.as_str()))
+            }),
         });
     }
     if !health.unknown_types.is_empty() {
@@ -341,6 +331,26 @@ fn provider_health(entry: &HarnessEntry, env: &DoctorEnv) -> ProviderHealth {
     }
 }
 
+/// What one harness's own doctor checks see and may change
+/// (`ProviderAdapter::doctor_checks`).
+pub struct DoctorChecks<'a> {
+    pub env: &'a DoctorEnv,
+    /// The data root, and as shown to the user.
+    pub root: &'a Path,
+    pub shown_root: &'a str,
+    pub root_state: RootState,
+    /// One of the harness's binaries is on the search path.
+    pub binary_found: bool,
+    /// Set to make the harness unreadable (case (c)).
+    pub unreadable: &'a mut bool,
+    pub reasons: &'a mut Vec<Reason>,
+    /// The installed version and where it was read, if known yet.
+    pub installed: &'a mut Option<(String, VersionSource)>,
+    /// Set when the installed version is not compared with the verified
+    /// one, with the reason shown instead (an OpenCode server, M8).
+    pub not_verified: &'a mut Option<String>,
+}
+
 fn plural<'a>(n: u64, one: &'a str, many: &'a str) -> &'a str {
     if n == 1 {
         one
@@ -349,7 +359,7 @@ fn plural<'a>(n: u64, one: &'a str, many: &'a str) -> &'a str {
     }
 }
 
-fn no_server_reason() -> Reason {
+pub(crate) fn no_server_reason() -> Reason {
     Reason {
         code: "openCodeNoServer",
         message: "c9watch reads OpenCode through its server, and none is configured.".into(),
@@ -360,7 +370,7 @@ pub(crate) fn opencode_server_reason(error: &str) -> Reason {
     if error == crate::session::opencode::MALFORMED_RESPONSE {
         Reason {
             code: "openCodeServerUnreadable",
-            message: "The OpenCode server answered in a form c9watch cannot read. OpenCode 2 is not supported yet.".into(),
+            message: "The OpenCode server answered in a form c9watch cannot read. With no server set, c9watch reads OpenCode 2 from its database.".into(),
         }
     } else {
         Reason {
@@ -443,30 +453,6 @@ fn head_lines(file: std::fs::File) -> std::io::Result<Vec<String>> {
     Ok(complete.split('\n').map(str::to_string).collect())
 }
 
-/// Whether the OpenCode database has OpenCode 2's tables. Opened read-only;
-/// `Err` when it cannot be opened or read.
-/// Case (c) for OpenCode with no server: the database is OpenCode 2's.
-pub(crate) fn opencode2_message(shown_root: &str) -> String {
-    format!("{shown_root} holds OpenCode 2 data, which c9watch cannot read yet.")
-}
-
-pub(crate) fn opencode_db_is_v2(path: &Path) -> Result<bool, ()> {
-    use rusqlite::{Connection, OpenFlags};
-    let conn = Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(|_| ())?;
-    let _ = conn.busy_timeout(Duration::from_millis(200));
-    conn.query_row(
-        "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'session_v2'",
-        [],
-        |row| row.get::<_, i64>(0),
-    )
-    .map(|n| n > 0)
-    .map_err(|_| ())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -500,6 +486,7 @@ mod tests {
             install_dirs: Vec::new(),
             probe_timeout: Duration::from_secs(5),
             opencode_server: None,
+            copilot_home: None,
         }
     }
 
@@ -551,11 +538,37 @@ mod tests {
         report.providers.iter().find(|h| h.provider == p).unwrap()
     }
 
+    /// `Reported` is not a harness: no registry entry, so neither `doctor`
+    /// nor the unreadable-source check (and with them the Monitor hint)
+    /// ever names it.
+    #[test]
+    fn reported_sessions_are_not_a_harness() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = corpus_home(tmp.path());
+        assert!(crate::harness::registry()
+            .providers
+            .iter()
+            .all(|e| e.provider != SessionProvider::Reported));
+        let report = super::report(&env(home.clone()));
+        assert!(report
+            .providers
+            .iter()
+            .all(|h| h.provider != SessionProvider::Reported));
+        let unreadable = crate::harness::unreadable_sources(
+            crate::session::ProviderFilter::ALL,
+            Some(&home),
+            Vec::new(),
+        );
+        assert!(unreadable
+            .iter()
+            .all(|u| u.provider != SessionProvider::Reported));
+    }
+
     #[test]
     fn the_corpus_reads_with_record_versions_only() {
         let tmp = tempfile::tempdir().unwrap();
         let report = super::report(&env(corpus_home(tmp.path())));
-        assert_eq!(report.providers.len(), 5);
+        assert_eq!(report.providers.len(), registry().providers.len());
         let claude = by_provider(&report, SessionProvider::ClaudeCode);
         assert_eq!(claude.state, HarnessState::Verified);
         assert_eq!(claude.installed_version.as_deref(), Some("2.1.329"));
@@ -569,9 +582,16 @@ mod tests {
             assert_eq!(h.state, HarnessState::Unverified, "{p:?}");
             assert_eq!(h.installed_version, None);
         }
+        // M8: the OpenCode 2 database is read; its newest session names the
+        // version that wrote it.
         let opencode = by_provider(&report, SessionProvider::Opencode);
-        assert_eq!(opencode.state, HarnessState::Unreadable);
-        assert_eq!(opencode.reasons[0].code, "openCode2WithoutServer");
+        assert_eq!(opencode.state, HarnessState::Verified);
+        assert_eq!(opencode.installed_version.as_deref(), Some("2.0.15"));
+        assert_eq!(
+            opencode.installed_version_source,
+            Some(VersionSource::Record)
+        );
+        assert!(opencode.reasons.is_empty(), "{:?}", opencode.reasons);
         for h in &report.providers {
             assert!(h.unknown_record_types.is_empty(), "{:?}", h.provider);
             assert_eq!(h.uncertain_sessions, 0);
@@ -602,6 +622,98 @@ mod tests {
         let h = by_provider(&report, SessionProvider::Opencode);
         assert_eq!(h.state, HarnessState::Unverified);
         assert_eq!(h.installed_version_source, Some(VersionSource::Server));
+        // M8 review, finding 8: the verified version applies to the
+        // database; a server is never compared with it, even on its line.
+        let server_reason = "c9watch is verified with OpenCode 2.0.x read from its database; \
+                             the OpenCode server you set is not verified.";
+        assert_eq!(h.reasons[0].code, "notVerified");
+        assert_eq!(h.reasons[0].message, server_reason);
+        e.opencode_server = Some(Ok("2.0.15".into()));
+        let report = super::report(&e);
+        let h = by_provider(&report, SessionProvider::Opencode);
+        assert_eq!(h.state, HarnessState::Unverified);
+        assert_eq!(h.reasons[0].message, server_reason);
+    }
+
+    /// M8 review, finding 1: with OpenCode not running, its WAL database
+    /// (side files gone) is not opened by `doctor`; it says so, and the
+    /// folder is left as it was.
+    #[test]
+    fn doctor_does_not_open_a_closed_wal_database() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = corpus_home(tmp.path());
+        let db = home.join(".local/share/opencode/opencode.db");
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .execute_batch("PRAGMA journal_mode = WAL;")
+            .unwrap();
+        let listing = || {
+            let mut n: Vec<_> = std::fs::read_dir(db.parent().unwrap())
+                .unwrap()
+                .map(|e| {
+                    let e = e.unwrap();
+                    let meta = e.metadata().unwrap();
+                    (e.file_name(), meta.len(), meta.modified().unwrap())
+                })
+                .collect();
+            n.sort();
+            n
+        };
+        let before = listing();
+        let report = super::report(&env(home.clone()));
+        let h = by_provider(&report, SessionProvider::Opencode);
+        assert_eq!(listing(), before);
+        assert_eq!(h.state, HarnessState::Unverified);
+        assert_eq!(h.installed_version, None);
+        assert_eq!(
+            h.reasons.iter().map(|r| r.code).collect::<Vec<_>>(),
+            ["openCodeDatabaseNotChecked", "notVerified"]
+        );
+        assert_eq!(
+            h.reasons[0].message,
+            "c9watch reads ~/.local/share/opencode/opencode.db only while OpenCode is running."
+        );
+    }
+
+    /// M8: an OpenCode database c9watch cannot read (an unknown layout, or
+    /// locked by a writer) is unreadable, with the reason; an OpenCode 1
+    /// database still needs a server.
+    #[test]
+    fn an_opencode_database_that_cannot_be_read_is_unreadable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().to_path_buf();
+        let db = home.join(".local/share/opencode/opencode.db");
+        std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE session_v2 (id TEXT); CREATE TABLE session_message (id TEXT);",
+        )
+        .unwrap();
+        let report = super::report(&env(home.clone()));
+        let h = by_provider(&report, SessionProvider::Opencode);
+        assert_eq!(h.state, HarnessState::Unreadable);
+        assert_eq!(h.reasons[0].code, "openCodeDatabaseUnknown");
+        assert_eq!(
+            h.reasons[0].message,
+            "~/.local/share/opencode/opencode.db has an OpenCode database layout c9watch does not know."
+        );
+
+        conn.execute_batch(
+            "DROP TABLE session_v2; DROP TABLE session_message; CREATE TABLE session (id TEXT);",
+        )
+        .unwrap();
+        let report = super::report(&env(home.clone()));
+        let h = by_provider(&report, SessionProvider::Opencode);
+        assert_eq!(h.reasons[0].code, "openCodeNoServer");
+
+        let sql = std::fs::read_to_string(corpus().join("opencode/opencode.sql")).unwrap();
+        conn.execute_batch(&sql).unwrap();
+        conn.execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;")
+            .unwrap();
+        let report = super::report(&env(home));
+        let h = by_provider(&report, SessionProvider::Opencode);
+        assert_eq!(h.state, HarnessState::Unreadable);
+        assert_eq!(h.reasons[0].code, "openCodeDatabaseLocked");
     }
 
     #[test]

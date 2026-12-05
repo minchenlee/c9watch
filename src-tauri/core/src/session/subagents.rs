@@ -50,7 +50,7 @@ pub struct SubagentInfo {
     pub status: SubagentStatus,
     /// The parent transcript shows a turn boundary after this call (a
     /// prompt, an interrupt line, an `end_turn` or a `turn_duration` line:
-    /// `claude_activity::is_turn_boundary`), so the parent went on. Only
+    /// `adapters::claude_code::activity::is_turn_boundary`), so the parent went on. Only
     /// meaningful while `status` is `Running`: such a call never got its
     /// result. `status` stays as it is for the rest of the app; only
     /// `c9watch tree` and `wait --children` read this. Not sent to the app
@@ -161,7 +161,7 @@ fn scan_raw_lines(lines: &[String]) -> RawScan {
         let Ok(value) = serde_json::from_str::<Value>(line) else {
             continue;
         };
-        if super::claude_activity::is_turn_boundary(&value) {
+        if super::adapters::claude_code::activity::is_turn_boundary(&value) {
             scan.any_boundary = true;
             scan.passed_calls.extend(calls_since_boundary.drain(..));
         }

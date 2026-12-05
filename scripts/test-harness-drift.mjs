@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   PROVIDERS,
+  WITHOUT_CORPUS,
   annotations,
   buildRows,
   cell,
@@ -244,7 +245,7 @@ test('the summary table lists every harness and how far behind it is', () => {
     found('1.8.0'),
     transient('HTTP 503')
   ]);
-  const summary = renderSummary(rows, '2026-12-04');
+  const summary = renderSummary(rows, '2026-12-04', []);
   assert.equal(
     summary,
     [
@@ -287,7 +288,7 @@ test('behind and passing failures stay green; a changed source is red', () => {
   assert.equal(annotations(allDown).length, 5);
   assert.ok(annotations(allDown).every((line) => line.startsWith('::warning::')));
   assert.match(
-    renderSummary(allDown, '2026-12-04'),
+    renderSummary(allDown, '2026-12-04', []),
     /No harness is known to be behind\.\n⚠️ Lookup failed, not compared today: Claude Code \(ENOTFOUND\), /
   );
 
@@ -297,6 +298,18 @@ test('behind and passing failures stay green; a changed source is red', () => {
   assert.deepEqual(annotations(oneGone), [
     '::error::Claude Code: the version source no longer works (HTTP 404): https://registry.npmjs.org/@anthropic-ai%252fclaude-code/latest'
   ]);
+});
+
+test('a harness with no corpus record is named as not checked, not looked up', () => {
+  const rows = buildRows(entries.slice(0, 1), [found('2.1.329')]);
+  const summary = renderSummary(rows, '2026-12-04', ['Sixth Harness', 'A|B']);
+  assert.match(
+    summary,
+    /\nNo harness is known to be behind\.\nNot checked \(no real record in the corpus yet\): Sixth Harness, A\\\|B\.\n/
+  );
+  assert.doesNotMatch(renderSummary(rows, '2026-12-04', []), /Not checked/);
+  // The default is the registry's list: every entry with `corpusDir: null`.
+  assert.equal(renderSummary(rows, '2026-12-04'), renderSummary(rows, '2026-12-04', WITHOUT_CORPUS));
 });
 
 test('main prints the table and the annotations, and returns the exit code', async () => {

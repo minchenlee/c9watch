@@ -16,13 +16,16 @@
 
 use super::session_ref::split_provider_scoped;
 use crate::session::activity::{
-    compact, session_activity_with_index, session_ids_in, SessionActivity, ACTIVITY_PROVIDERS,
+    activity_providers, compact, session_activity_with_index, session_ids_in, SessionActivity,
 };
 use crate::session::local_index::read::gone_activity;
 use crate::session::{SessionIdentity, SessionProvider};
 use std::path::Path;
 
 pub(super) fn cmd_activity(reference: &str, compact: bool, pretty: bool) -> Result<(), String> {
+    if super::report::is_reported_reference(reference) {
+        return Err(super::report::NO_CONVERSATION.into());
+    }
     let home = dirs::home_dir().ok_or("Failed to get home directory")?;
     let index_path = crate::session::local_index::default_index_path();
     let activity = activity_output_with_index(&home, index_path.as_deref(), reference, compact)?;
@@ -71,7 +74,7 @@ fn gone_by_full_id(index_path: Option<&Path>, reference: &str) -> Option<Session
         return None;
     }
     // `gone_activity` takes a Codex id in any case, as the live path does.
-    let mut found: Vec<SessionActivity> = ACTIVITY_PROVIDERS
+    let mut found: Vec<SessionActivity> = activity_providers()
         .iter()
         .filter_map(|provider| gone_activity(index_path, *provider, reference))
         .collect();
@@ -109,11 +112,11 @@ fn resolve(home: &Path, reference: &str) -> Result<(String, SessionProvider), St
         ));
     }
     let (providers, prefix): (Vec<SessionProvider>, &str) = match split_provider_scoped(reference) {
-        Some((provider, prefix)) if ACTIVITY_PROVIDERS.contains(&provider) => {
+        Some((provider, prefix)) if activity_providers().contains(&provider) => {
             (vec![provider], prefix)
         }
         Some((provider, prefix)) => return Ok((prefix.to_string(), provider)),
-        None => (ACTIVITY_PROVIDERS.to_vec(), reference),
+        None => (activity_providers(), reference),
     };
     let scoped = providers.len() == 1;
     let mut matches: Vec<SessionIdentity> = Vec::new();
@@ -269,7 +272,7 @@ mod tests {
     /// extractor; a full id with no record gets the extractor's error.
     #[test]
     fn a_session_key_selects_the_provider() {
-        for provider in ACTIVITY_PROVIDERS {
+        for provider in activity_providers() {
             let (_tmp, home) = staged_corpus_home(provider);
             let id = corpus_session_id(provider);
             let key = format!("{}:{id}", provider.as_key());

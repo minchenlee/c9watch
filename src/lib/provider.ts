@@ -1,22 +1,34 @@
 import type { Session, SessionProvider, SessionSurface } from './types';
+import harnessRegistry from '../../src-tauri/core/src/harness/registry.json';
 
 export type ProviderFilter = 'all' | SessionProvider;
 export type SessionAction = 'open' | 'stop' | 'rename' | 'conversation';
 type ProviderRecord = { provider?: SessionProvider | null };
 
 /**
- * The single provider registry, in display order. `label` is the uppercase
- * badge text; `filterLabel` is the title-case name used by the provider filter.
+ * The providers, in display order, from the harness registry (roadmap M9: a
+ * new provider is one entry there, not an edit here). `label` is the
+ * uppercase badge text (`ProviderAdapter::badge_label`, as the macOS widget
+ * shows it); `filterLabel` is the harness label used by the provider filter;
+ * `shortLabel` is the tag of dense rows.
  */
-export const PROVIDERS = [
-	{ id: 'claudeCode', label: 'CLAUDE CODE', filterLabel: 'Claude Code' },
-	{ id: 'codex', label: 'CODEX', filterLabel: 'Codex' },
-	{ id: 'cursor', label: 'CURSOR', filterLabel: 'Cursor' },
-	{ id: 'pi', label: 'PI', filterLabel: 'Pi' },
-	{ id: 'opencode', label: 'OPENCODE', filterLabel: 'OpenCode' }
-] as const satisfies ReadonlyArray<{ id: SessionProvider; label: string; filterLabel: string }>;
+export const PROVIDERS: ReadonlyArray<{ id: SessionProvider; label: string; filterLabel: string; shortLabel: string }> =
+	harnessRegistry.providers.map((entry) => ({
+		id: entry.provider,
+		label: entry.label.toUpperCase(),
+		filterLabel: entry.label,
+		shortLabel: entry.shortLabel
+	}));
 
-const KNOWN_PROVIDERS: readonly string[] = PROVIDERS.map((p) => p.id);
+/**
+ * `reported`: sessions of a source with no adapter, known only from
+ * `c9watch report`. Not in `PROVIDERS`, so it has no filter entry: those
+ * cards show under "All providers" only.
+ */
+const REPORTED = 'reported' as const;
+const KNOWN_PROVIDERS: readonly string[] = [...PROVIDERS.map((p) => p.id), REPORTED];
+/** Badge text when a reported card has no usable source name. */
+const REPORTED_LABEL = 'REPORTED';
 export const ALL_PROVIDERS_LABEL = 'All providers';
 
 export function isKnownProvider(value: unknown): value is SessionProvider {
@@ -45,16 +57,24 @@ export function sessionKeyOf(session: Pick<Session, 'id' | 'provider' | 'session
 }
 
 export function providerLabel(provider: SessionProvider): string {
+	if (provider === REPORTED) return REPORTED_LABEL;
 	return (providerEntry(provider) ?? PROVIDERS[0]).label;
+}
+
+/**
+ * The source name of a `reported` session, as the hook gave it, when it is
+ * one `c9watch report` accepts (1-32 of a-z, 0-9, '-'); otherwise null.
+ */
+export function reportedSourceOf(record: { provider?: SessionProvider | null; reportedSource?: string | null }): string | null {
+	if (record.provider !== REPORTED) return null;
+	const source = record.reportedSource;
+	return typeof source === 'string' && /^[a-z0-9-]{1,32}$/.test(source) ? source : null;
 }
 
 /** Short tag for dense rows; the full name goes in the tooltip. */
 export function providerShortLabel(provider: SessionProvider): string {
-	if (provider === 'codex') return 'CDX';
-	if (provider === 'cursor') return 'CUR';
-	if (provider === 'pi') return 'PI';
-	if (provider === 'opencode') return 'OC';
-	return 'CC';
+	if (provider === REPORTED) return 'REP';
+	return (providerEntry(provider) ?? PROVIDERS[0]).shortLabel;
 }
 
 export function surfaceLabel(surface?: SessionSurface): string | null {
@@ -149,6 +169,8 @@ export function canSessionAction(session: Session, action: SessionAction): boole
 		rename: session.canRename,
 		conversation: undefined
 	}[action];
+	// A reported session has no conversation; its card opens the kept status.
+	if (providerOf(session) === REPORTED) return action === 'conversation';
 	if (typeof directCapability === 'boolean') return directCapability;
 
 	if (providerOf(session) === 'claudeCode') return true;

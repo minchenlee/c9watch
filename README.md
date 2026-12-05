@@ -12,7 +12,7 @@
 
 You see which agent needs permission, which one is working, and which one is idle. Your agents can do the same — querying session status, searching past work, and coordinating with each other — all through the same tool.
 
-Claude Code and Codex are fully monitored. Cursor Agent is monitor-only. Pi is read-only. OpenCode is a preview that needs a manual server connection. See [Compatibility](https://c9watch.mclee.dev/compatibility/) for what each one supports.
+Claude Code and Codex are fully monitored. Cursor Agent is monitor-only. Pi is read-only. OpenCode is read-only, read from its own database with no setup. See [Compatibility](https://c9watch.mclee.dev/compatibility/) for what each one supports.
 
 From the same author: [rmdv](https://rmdv.mclee.dev)
 
@@ -133,7 +133,7 @@ The same `c9watch` binary doubles as a CLI for scriptable session management. Al
 # List active sessions
 c9watch list
 c9watch list --project myapp --status Working --compact
-# Read only some providers (claudeCode, codex, cursor, pi, opencode); also on status, self, watch, wait
+# Read only some providers (keys: c9watch list --help); also on status, self, watch, wait
 c9watch list --provider codex
 
 # Aggregate status summary
@@ -186,7 +186,7 @@ See [SKILLS.md](SKILLS.md) for more install options.
 ## Features
 
 - **Zero-integration setup** -- Works with any terminal or IDE, no plugins or extensions required
-- **Auto-discovery** -- Detects running Claude Code, Codex, Cursor Agent, and Pi sessions automatically. OpenCode (preview) connects to one server you start yourself
+- **Auto-discovery** -- Detects running Claude Code, Codex, Cursor Agent, Pi and OpenCode sessions automatically. OpenCode is read from its own database, read-only
 - **Provider filter** -- Switch between All and each agent in Monitor, History, Cost, and Memory
 - **Attention inbox** -- One list of the sessions that wait for you, with a health badge so a stale session does not look live
 - **While you were away** -- Each waiting card shows what it waits for (approval of a named tool, a question, or your next prompt), the last thing the agent said, and what it did since you last looked (files edited, commands run, subagents done). Counted from the transcript on your machine, no AI summary. Activity counts are Claude Code only; other agents show "—"

@@ -21,6 +21,7 @@ mod activity;
 pub mod contract;
 mod cost;
 mod index;
+mod report;
 pub(crate) mod session_json;
 mod session_ref;
 mod tree;
@@ -59,6 +60,7 @@ pub const CLI_COMMANDS: &[&str] = &[
     "doctor",
     "usage-bridge",
     "hooks",
+    "report",
     "help",
 ];
 
@@ -138,7 +140,7 @@ where
 #[derive(Parser)]
 #[command(
     name = "c9watch",
-    about = "Monitor coding-agent sessions: Claude Code, Codex, Cursor Agent, Pi and OpenCode (preview)",
+    about = crate::harness::cli_about(),
     version
 )]
 pub struct Cli {
@@ -154,9 +156,9 @@ pub struct Cli {
 /// finds sessions.
 #[derive(clap::Args, Debug, Clone, Default)]
 pub struct DetectArgs {
-    /// Read only these providers: claudeCode, codex, cursor, pi, opencode.
-    /// Repeat the flag or separate names with commas. Default: every provider
+    // The help lists every key of the harness registry.
     #[arg(
+        help = crate::harness::provider_flag_help(),
         long = "provider",
         value_name = "PROVIDER",
         value_delimiter = ',',
@@ -194,6 +196,14 @@ pub enum Commands {
         #[arg(long)]
         uninstall: bool,
     },
+    /// Report a session's status from a harness hook you add yourself (opt-in)
+    ///
+    /// `--from codex|cursor` reads one hook event on stdin. The flag form
+    /// (`--source --session --state`) is for harnesses c9watch has no
+    /// adapter for; `list` shows those sessions. Prints nothing; never
+    /// answers a permission. `--install codex` / `--uninstall codex` add or
+    /// remove the Codex hook lines, only when you run them. See docs/report.md.
+    Report(report::ReportArgs),
     /// List all active sessions of every provider
     List {
         /// Filter by project path (substring match)
@@ -234,7 +244,11 @@ pub enum Commands {
         last: Option<usize>,
     },
 
-    /// List past sessions from history (Claude Code, Codex, Cursor Agent, Pi)
+    // The help names the providers with History (their adapters say).
+    #[command(about = crate::harness::help_with_providers(
+        "List past sessions from history",
+        |c| c.history
+    ))]
     History {
         /// Maximum number of entries to show
         #[arg(short = 'n', long)]
@@ -245,7 +259,10 @@ pub enum Commands {
         envelope: bool,
     },
 
-    /// Search past sessions by query string (Claude Code, Codex, Cursor Agent, Pi)
+    #[command(about = crate::harness::help_with_providers(
+        "Search past sessions by query string",
+        |c| c.history
+    ))]
     Search {
         /// Search query
         query: String,
@@ -375,10 +392,9 @@ pub enum Commands {
         compact: bool,
     },
 
-    /// Query session cost data (Claude Code, Codex, Pi)
     #[command(
         name = "cost",
-        about = "Query session cost data (Claude Code, Codex, Pi)"
+        about = crate::harness::help_with_providers("Query session cost data", |c| c.cost)
     )]
     Cost {
         /// Aggregate by day
@@ -450,6 +466,7 @@ pub fn run(cli: Cli) {
             passthrough,
         } => crate::claude_usage::run(install, passthrough),
         Commands::Hooks { install, uninstall } => crate::claude_hooks::run(install, uninstall),
+        Commands::Report(args) => report::cmd_report(args),
         Commands::List {
             project,
             status,
@@ -691,6 +708,9 @@ fn status_json(filtered: &[&session::Session]) -> serde_json::Value {
 }
 
 fn cmd_view(session_id: &str, last: Option<usize>, pretty: bool) -> Result<(), String> {
+    if report::is_reported_reference(session_id) {
+        return Err(report::NO_CONVERSATION.into());
+    }
     let (resolved_id, provider) = resolve_session_reference_lightweight(session_id)?;
     let mut conversation =
         session::conversation::get_conversation_data_for_provider(&resolved_id, provider)?;
@@ -873,7 +893,7 @@ enum StopTarget {
 const STOP_TARGET_HELP: &str = "a PID or a session key such as claudeCode:<session-id>";
 
 /// Reads the target of `stop`. A key of another provider is refused here,
-/// before any process is read: only Claude Code sessions can be stopped.
+/// before any process is read: only a Claude Code session can be stopped.
 /// The four status values `list --status` takes (contract v1).
 const STATUS_VALUES: [&str; 4] = ["Working", "NeedsAttention", "WaitingForInput", "Connecting"];
 
@@ -906,9 +926,10 @@ fn parse_stop_target(target: &str) -> Result<StopTarget, String> {
         ));
     };
     let provider = session::SessionProvider::parse_key(provider)?;
-    if provider != session::SessionProvider::ClaudeCode {
+    // The wording names the one provider with stop today.
+    if !session::adapters::capabilities(provider).stop {
         return Err(format!(
-            "only Claude Code sessions can be stopped; '{target}' is a {} session",
+            "only a Claude Code session can be stopped; '{target}' is a {} session",
             provider.label()
         ));
     }
@@ -1156,19 +1177,25 @@ fn wait_loop<L>(
 fn cmd_tasks(session_id: &str, pretty: bool) -> Result<(), String> {
     let (resolved_id, provider) = resolve_session_reference_lightweight(session_id)?;
     if let Some(provider) = provider {
-        if provider != session::SessionProvider::ClaudeCode {
+        // The wording names the one provider with tasks today.
+        if !session::adapters::capabilities(provider).tasks {
             return Err(format!(
                 "tasks are only available for Claude Code; '{}' belongs to {:?}",
                 resolved_id, provider
             ));
         }
     }
-    let tasks = read_session_tasks(&resolved_id)?;
+    // A reference no provider lists is the primary provider's (legacy ids).
+    let adapter = provider.map_or_else(
+        || session::adapters::registry().primary(),
+        session::adapters::adapter,
+    );
+    let tasks = adapter.tasks(&resolved_id)?;
 
     let output = serde_json::json!({
         "schema": contract::OUTPUT_SCHEMA,
         "sessionId": resolved_id,
-        "provider": provider.unwrap_or(session::SessionProvider::ClaudeCode),
+        "provider": adapter.provider(),
         "tasks": tasks,
         "total": tasks.len(),
         "completed": tasks.iter().filter(|t| t.get("status").and_then(|s| s.as_str()) == Some("completed")).count(),
@@ -1180,8 +1207,6 @@ fn cmd_tasks(session_id: &str, pretty: bool) -> Result<(), String> {
     });
     print_json(&output, pretty)
 }
-
-pub(crate) use crate::session::tasks::read_session_tasks;
 
 #[cfg(test)]
 mod dispatch_tests {
@@ -1579,7 +1604,7 @@ mod dispatch_tests {
             );
             let error = result.unwrap_err();
             assert!(
-                error.starts_with("only Claude Code sessions can be stopped"),
+                error.starts_with("only a Claude Code session can be stopped"),
                 "{error}"
             );
             assert!(signalled.is_empty() && !resolved, "{provider}");

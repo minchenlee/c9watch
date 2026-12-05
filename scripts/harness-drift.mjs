@@ -26,18 +26,24 @@ import { appendFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const PROVIDERS = ['claude-code', 'codex', 'cursor', 'pi', 'opencode'];
-
-const LABELS = {
-  'claude-code': 'Claude Code',
-  codex: 'Codex',
-  cursor: 'Cursor',
-  pi: 'Pi',
-  opencode: 'OpenCode'
-};
-
 const root = fileURLToPath(new URL('..', import.meta.url));
 export const CORPUS_DIR = join(root, 'src-tauri/core/tests/corpus');
+
+// The providers and their names come from the harness registry (roadmap
+// M7), in its order: a provider added there is checked here too. A
+// provider with `corpusDir: null` has no real record yet, so no verified
+// version to compare; it is listed as not checked.
+const HARNESS_REGISTRY = JSON.parse(
+  readFileSync(join(root, 'src-tauri/core/src/harness/registry.json'), 'utf8')
+);
+const WITH_CORPUS = HARNESS_REGISTRY.providers.filter((entry) => entry.corpusDir !== null);
+export const PROVIDERS = WITH_CORPUS.map((entry) => entry.corpusDir);
+/** Labels of the providers with no corpus yet, in registry order. */
+export const WITHOUT_CORPUS = HARNESS_REGISTRY.providers
+  .filter((entry) => entry.corpusDir === null)
+  .map((entry) => entry.label);
+
+const LABELS = Object.fromEntries(WITH_CORPUS.map((entry) => [entry.corpusDir, entry.label]));
 
 /** A version string this script will compare and print. */
 const VERSION = /^\d[0-9A-Za-z.+-]*$/;
@@ -279,7 +285,11 @@ const command = (text) => String(text).replaceAll('%', '%25').replaceAll('\r', '
 const failedLookup = (row) =>
   row.broken ? `source changed (${row.error})` : `unknown (${row.error}, will retry tomorrow)`;
 
-export function renderSummary(rows, date) {
+/**
+ * The job summary. `withoutCorpus`: labels of the harnesses with no
+ * corpus record (the registry's, unless a test passes its own).
+ */
+export function renderSummary(rows, date, withoutCorpus = WITHOUT_CORPUS) {
   const behind = rows.filter((row) => row.state === 'behind');
   const broken = rows.filter((row) => row.latest === null && row.broken);
   const transient = rows.filter((row) => row.latest === null && !row.broken);
@@ -309,6 +319,9 @@ export function renderSummary(rows, date) {
       ? 'No harness is known to be behind.'
       : `Behind: ${behind.map((row) => cell(`${row.label} (${row.verified} → ${row.latest})`)).join(', ')}.`
   );
+  if (withoutCorpus.length > 0) {
+    lines.push(`Not checked (no real record in the corpus yet): ${withoutCorpus.map(cell).join(', ')}.`);
+  }
   if (transient.length > 0) {
     lines.push(
       `⚠️ Lookup failed, not compared today: ${transient.map((row) => cell(`${row.label} (${row.error})`)).join(', ')}.`

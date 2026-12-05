@@ -9,7 +9,8 @@ One sample for each provider. Each provider folder has a `manifest.json` that sa
 | Codex | `codex/home/.codex/sessions/...` | 0.171.0 | idle | status replay |
 | Pi | `pi/home/.pi/agent/sessions/...` | 1.3.0 (inferred from the install time) | idle | status replay |
 | Cursor | `cursor/home/.cursor/projects/...` | not recorded | idle | status replay |
-| OpenCode | `opencode/opencode.sql` | 2.0.15 | idle | rows only, no status replay (waits for M8) |
+| OpenCode | `opencode/opencode.sql` | 2.0.15 | idle | status replay (database reader, M8) |
+| GitHub Copilot CLI | none yet (see "Capturing a Copilot CLI record" below) | — | — | none: `list-copilot.json` comes from a synthetic fixture outside this folder |
 
 ## Layout
 
@@ -45,18 +46,24 @@ when the record has none, that `harnessVersionSource` says how it was inferred).
 Claude Code has a second test for the CLI backend (`claude agents --json`). There the status
 word comes from the injected CLI row, so it only shows that the record is matched and listed.
 
-The OpenCode test is not a status replay. It loads `opencode.sql` into an in-memory SQLite
-database and checks the row counts, the session id, the version column and the last message
-row against the manifest. It fails if the manifest sets `expectedStatus`, so a status cannot be
-claimed before a replay exists.
+The OpenCode test (roadmap M8) loads `opencode.sql` into a database at
+`<temp home>/.local/share/opencode/opencode.db`, checks the row counts and the version column
+against the manifest, and runs the real database reader (no server configured): with an injected
+`opencode` process it compares the row with `sessionId`, `expectedStatus` and `cwd`, without one
+it expects no row, and it reads the conversation with the function behind `c9watch view`. The
+records are SQL rows, not a file with an mtime, so the clock is injected instead: the reader runs
+one minute after the session's last write, read from the rows. A second test,
+`opencode_record_is_the_same_session_in_list_and_the_monitor`, checks that the commands'
+detection and the app's poll list the same session with the same status.
 
 ## Activity tests
 
 The activity timeline (`c9watch activity <key>`, `src/session/activity.rs`) is replayed on the
 Claude Code and Codex samples. The other providers have no activity extractor.
 
-- `session::claude_activity::tests::corpus_record_gives_the_expected_timeline` and
-  `session::codex_activity::tests::corpus_record_gives_the_expected_timeline` run the extractor
+- `session::adapters::claude_code::activity::tests::corpus_record_gives_the_expected_timeline`
+  and `session::adapters::codex::activity::tests::corpus_record_gives_the_expected_timeline`
+  run the extractor
   on a copy of `<provider>/home` and compare the result with the `activity` block of the
   sample in `manifest.json`. That block was counted in the record with jq, not taken from
   c9watch output. Asserted: start and end time, number of prompts (and for Codex their
@@ -76,8 +83,9 @@ Claude Code and Codex samples. The other providers have no activity extractor.
 Each sample is one turn with no subagent, no question and no closed wait, so the replay asserts
 zero subagents, zero waits and one turn end. Subagents, questions, closed waits, second turns,
 interrupted turns and execution records next to script call sites are covered only by
-synthetic inline tests in `src/session/activity.rs`, `claude_activity.rs` and
-`codex_activity.rs` (most are named `synthetic_*`), whose records are made up and say so. No
+synthetic inline tests in `src/session/activity.rs`, `src/session/adapters/claude_code/activity.rs`
+and `src/session/adapters/codex/activity.rs` (most are named `synthetic_*`), whose records are
+made up and say so. No
 made-up record is added to this corpus.
 
 ## `list` goldens
@@ -85,9 +93,9 @@ made-up record is added to this corpus.
 The Claude Code, Codex, Cursor and Pi replay tests also print the replayed row the way
 `c9watch list` does (`cli::list_output`, full form) and compare it with
 `tests/fixtures/cli-golden/list-<provider>.json` (roadmap M4). Replaced before the comparison:
-`modified` (the copy's mtime) and, for Cursor, the project path and name, which depend on the
-machine (see Limits). The CLI build runs them (`--features cli`). OpenCode has no `list`
-golden: there is no replay of its sample.
+`modified` (the copy's mtime; for OpenCode, the last write in the rows) and, for Cursor, the
+project path and name, which depend on the machine (see Limits). The CLI build runs them
+(`--features cli`). OpenCode's golden is `list-opencode.json` (M8).
 
 `src-tauri/tests/cli_golden.rs` merges the four `home` trees into one, sets every file's mtime to
 2026-01-01T00:00:00Z, and runs `history`, `search`, `view`, `cost` and `stop` on it; their goldens
@@ -160,9 +168,11 @@ The sanitizer is closed-world: it copies a field only when the field is on an ex
 - The Pi and Cursor records do not say which harness version wrote them. For Pi the owner
   inferred 1.3.0 from the install time (`harnessVersionSource` says so), so the daily check
   compares it; Cursor stays "not recorded" and the daily check cannot say whether it is behind.
-- The OpenCode sample has no status replay: c9watch reads OpenCode over HTTP today, and the HTTP
-  status comes from the running server, not from these tables. It waits for the database
-  reader (roadmap M8).
+- The OpenCode sample is an idle session. The columns read for a turn in flight
+  (`time_suspended`) and for subagents (`parent_id`) are covered only by synthetic rows in
+  `src/session/opencode_db.rs` and `src/session/accuracy_matrix.rs`, whose layout is the
+  sample's DDL and whose values are made up. No captured OpenCode database has a turn in
+  flight yet.
 - The Cursor transcript has no cwd. Without Cursor's `state.vscdb`, c9watch decodes the folder
   name against the local file system, so the project path it shows for this sample depends on
   the machine. The replay test does not check it.
@@ -170,3 +180,38 @@ The sanitizer is closed-world: it copies a field only when the field is on an ex
   record does not say whether it came from the Agent CLI or from the IDE.
 - To add or refresh a sample, sanitize a new record with the same rules and run the same checks.
   Do not commit a raw record.
+
+## Capturing a Copilot CLI record
+
+GitHub Copilot CLI has no sample yet (`corpusDir: null` in `src-tauri/core/src/harness/registry.json`),
+so c9watch reads it from its published event schema only and reports it as not verified. A sample
+needs a Mac (or any machine) with Copilot CLI signed in to a GitHub account that has Copilot. Do
+not use a work repository.
+
+1. `copilot --version`. Write the version down; it goes into the manifest as `harnessVersion`.
+2. Make an empty folder (`mkdir ~/c9-copilot-capture && cd ~/c9-copilot-capture && git init`)
+   and run `copilot` there. In one session:
+   - ask something it answers with text only (an idle turn);
+   - ask it to run a shell command, and leave the permission prompt open for a moment;
+   - ask it to ask you a question before it goes on (the `ask_user` tool), and answer it;
+   - end with `/exit`.
+3. While the permission prompt is open, from a second terminal (`<id>` is the newest folder:
+   `ls -t ~/.copilot/session-state | head -1`):
+   - `cp ~/.copilot/session-state/<id>/events.jsonl /tmp/copilot-waiting.jsonl` (the waiting case);
+   - `ls -la ~/.copilot/session-state/<id>/` (the file names show the in-use lock, `inuse.…`);
+   - `lsof -c copilot | grep session-state` (whether Copilot keeps `events.jsonl` open).
+4. After `/exit`: `ls -la` the folder again and copy `events.jsonl` (the idle and ended case).
+   Optional: start a second session, `kill -9` its process, and `ls -la` its folder (whether the
+   lock stays behind after a crash).
+5. Sanitize each copy with the rules in "What sanitized means" before it leaves the machine.
+   For Copilot that means: keep `type`, the id shapes, `parentId` links, `agentId`, `ephemeral`,
+   `copilotVersion`, `producer`, `version`, model ids, tool names (`toolName`, `name` in
+   `toolRequests`), the permission `kind`, `success`, `shutdownType`, `errorType`, `reason` and the
+   numbers; replace `content`, `arguments`, `result`, `error.message`, `fullCommandText`, every
+   path (`context.cwd`, `gitRoot`) and `branch`, `repository` and every title; shift the
+   timestamps so the record starts at 2026-01-01T00:00:00Z; drop every other field.
+   `workspace.yaml` and `session-store.db` are not needed and must not be committed.
+6. Put the sanitized file under `copilot/home/.copilot/session-state/<id>/events.jsonl`, write
+   `copilot/manifest.json` like the others (with the `ls` and `lsof` findings in `notes`), set
+   `corpusDir` to `"copilot"` in the registry, and add the replay test. Only then can
+   `verifiedVersion` be set.

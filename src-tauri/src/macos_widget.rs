@@ -64,7 +64,7 @@ pub(crate) struct WidgetSession<'a> {
 impl<'a> WidgetSession<'a> {
     fn from_session(session: &'a Session) -> Self {
         Self {
-            provider_label: provider_label(session.provider),
+            provider_label: crate::session::adapters::badge_label(session.provider),
             title: display_title(session),
             status: &session.status,
             uncertain: session.is_uncertain(),
@@ -77,21 +77,11 @@ impl<'a> WidgetSession<'a> {
     }
 }
 
-/// Uppercase badge text, as `PROVIDERS[].label` in `src/lib/provider.ts`.
-fn provider_label(provider: crate::session::SessionProvider) -> &'static str {
-    use crate::session::SessionProvider as P;
-    match provider {
-        P::ClaudeCode => "CLAUDE CODE",
-        P::Codex => "CODEX",
-        P::Cursor => "CURSOR",
-        P::Pi => "PI",
-        P::Opencode => "OPENCODE",
-    }
-}
-
-/// `sessionDisplayTitle` in `src/lib/session-utils.ts`.
+/// `sessionDisplayTitle` in `src/lib/session-utils.ts`. A session that is
+/// only reported to c9watch (`c9watch report`) has no title: its
+/// `<source>/<session>` id names it, as on its card.
 fn display_title(session: &Session) -> &str {
-    pick_title(
+    let title = pick_title(
         [
             session.custom_title.as_deref(),
             session.official_name.as_deref(),
@@ -101,7 +91,11 @@ fn display_title(session: &Session) -> &str {
             session.summary.as_deref(),
         ],
         &session.first_prompt,
-    )
+    );
+    if title.is_empty() && crate::session::adapters::capabilities(session.provider).reports_only() {
+        return &session.id;
+    }
+    title
 }
 
 /// The first non-empty field, else `first_prompt`, like the `||` chain in

@@ -33,6 +33,8 @@ export interface VisualOptions {
 	retentionRace?: boolean;
 	/** When set, `stop_session` rejects with this message. */
 	stopError?: string | null;
+	/** Add one session of a source with no adapter (`c9watch report`). */
+	reportedSession?: boolean;
 	/** `attention`: two unverified harnesses, and one Claude Code session
 	 * whose status c9watch cannot tell (roadmap M2). */
 	harness?: 'attention';
@@ -51,7 +53,11 @@ declare global {
 }
 
 const options: VisualOptions = window.__C9_VISUAL__ ?? {};
-const live = options.sessions === 'empty' ? [] : [...fx.sessions, ...(options.tree ? treeSessions : [])].map((session) =>
+const live = options.sessions === 'empty' ? [] : [
+	...fx.sessions,
+	...(options.reportedSession ? [fx.reportedSession] : []),
+	...(options.tree ? treeSessions : []),
+].map((session) =>
 	options.monitorMetadata && session.id === 'codex-thread-0007' ? {
 		...session,
 		model: 'gpt-6.1-sol',

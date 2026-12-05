@@ -1,6 +1,5 @@
 //! JSON shapes the CLI prints for sessions, history entries and search hits.
 
-use super::read_session_tasks;
 use crate::session;
 use crate::session::sanitize::strip_system_tags;
 
@@ -35,6 +34,7 @@ pub(crate) fn compact_session(s: &session::enrichment::Session) -> serde_json::V
         "cursorTitle": s.cursor_title,
         "aiTitle": s.ai_title,
         "pendingToolName": s.pending_tool_name,
+        "reportedSource": s.reported_source,
         "statusCertainty": s.status_certainty,
         "statusCertaintyReason": s.status_certainty_reason,
     });
@@ -47,9 +47,9 @@ pub(crate) fn compact_session(s: &session::enrichment::Session) -> serde_json::V
 /// Full session: all fields, sanitized, with null fields omitted.
 pub(super) fn full_session(s: session::enrichment::Session) -> serde_json::Value {
     // Re-read full first prompt so we can sanitize BEFORE truncation.
-    let first_prompt = (s.provider == session::SessionProvider::ClaudeCode)
-        .then(|| find_first_prompt_raw_for_session(&s.id))
-        .flatten()
+    let adapter = session::adapters::adapter(s.provider);
+    let first_prompt = adapter
+        .full_first_prompt(&s.id)
         // A prompt that was entirely a system tag yields "", not the fallback.
         .map(|full| clean_first_prompt(&full).unwrap_or_default())
         .unwrap_or_else(|| {
@@ -84,8 +84,8 @@ pub(super) fn full_session(s: session::enrichment::Session) -> serde_json::Value
     if let Some(input) = s.pending_tool_input {
         obj.insert("pendingToolInput".to_string(), input);
     }
-    if s.provider == session::SessionProvider::ClaudeCode {
-        if let Some(summary) = get_task_summary(&s.id) {
+    if adapter.capabilities().tasks {
+        if let Some(summary) = get_task_summary(adapter, &s.id) {
             obj.insert("taskProgress".to_string(), summary);
         }
     }
@@ -99,11 +99,10 @@ pub(super) fn enrich_history_entry(entry: session::HistoryEntry) -> serde_json::
     // Only Claude Code owns ~/.claude/projects/*.jsonl. Looking up a Codex or
     // Cursor ID in that namespace can return an unrelated transcript when the
     // opaque IDs happen to collide.
-    let first_prompt = entry
-        .provider
-        .eq_ignore_ascii_case("claudeCode")
-        .then(|| find_first_prompt_raw_for_session(&entry.session_id))
-        .flatten()
+    let first_prompt = session::adapters::registry()
+        .adapters()
+        .find(|a| a.provider().as_key().eq_ignore_ascii_case(&entry.provider))
+        .and_then(|a| a.full_first_prompt(&entry.session_id))
         .and_then(|full| clean_first_prompt(&full))
         .unwrap_or_else(|| strip_system_tags(&entry.display));
 
@@ -239,11 +238,6 @@ fn decode_project_path(encoded: &str) -> String {
     encoded.to_string()
 }
 
-fn find_first_prompt_raw_for_session(session_id: &str) -> Option<String> {
-    let session_file = session::find_claude_session_file(session_id)?;
-    session::enrichment::get_first_prompt_from_jsonl_raw(&session_file)
-}
-
 /// Strip system tags from a raw first prompt, trim it and truncate it to 100
 /// characters. Returns `None` when nothing is left.
 fn clean_first_prompt(raw: &str) -> Option<String> {
@@ -273,8 +267,11 @@ fn find_session_metadata(session_id: &str) -> (Option<String>, Option<String>) {
     (project_path, modified)
 }
 
-fn get_task_summary(session_id: &str) -> Option<serde_json::Value> {
-    let tasks = read_session_tasks(session_id).ok()?;
+fn get_task_summary(
+    adapter: &dyn session::adapters::ProviderAdapter,
+    session_id: &str,
+) -> Option<serde_json::Value> {
+    let tasks = adapter.tasks(session_id).ok()?;
     if tasks.is_empty() {
         return None;
     }

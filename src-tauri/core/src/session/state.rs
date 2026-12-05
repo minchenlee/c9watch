@@ -1,4 +1,5 @@
 // src-tauri/core/src/session/state.rs
+use super::adapters::{self, Detection};
 use super::owners::{global_provider_source_owners, ProviderSourceOwners};
 use super::source::{
     DetectedSession, DetectionDiagnostics, SessionDetectorError, SessionProvider, SessionSource,
@@ -27,15 +28,12 @@ fn backend_source(supports_cli: bool) -> Box<dyn SessionSource> {
     }
 }
 
+#[cfg(test)]
 type ProviderResult = Option<(Vec<DetectedSession>, DetectionDiagnostics)>;
 
-/// Merge one detection pass of every provider into one result.
-///
-/// On Claude success the sessions are ordered claude, codex, cursor, pi,
-/// opencode and the Claude diagnostics win. On Claude failure the other
-/// providers become the fallback: codex diagnostics win, then cursor and pi
-/// apply only while `claude_processes_found` is still 0. An empty fallback
-/// returns the Claude error.
+/// [`merge_detections`] of the five providers before M7, for the tests
+/// written against it.
+#[cfg(test)]
 pub(crate) fn merge_provider_results<E>(
     claude_result: Result<(Vec<DetectedSession>, DetectionDiagnostics), E>,
     codex_result: ProviderResult,
@@ -43,37 +41,48 @@ pub(crate) fn merge_provider_results<E>(
     pi_result: ProviderResult,
     opencode_sessions: Vec<DetectedSession>,
 ) -> Result<(Vec<DetectedSession>, DetectionDiagnostics), E> {
-    match claude_result {
+    let mut others: Vec<Detection> = [codex_result, cursor_result, pi_result]
+        .into_iter()
+        .flatten()
+        .map(Detection::from)
+        .collect();
+    others.push(Detection::sessions_only(opencode_sessions));
+    merge_detections(claude_result, others)
+}
+
+/// Merge one detection pass of every provider into one result: the
+/// primary provider's (Claude Code) and the `others` that answered, in
+/// display order.
+///
+/// On primary success the sessions are ordered primary, then the others,
+/// and the primary diagnostics win. On primary failure the others become
+/// the fallback: the sessions of detectors without diagnostics first (as
+/// OpenCode's were), then the others; the first diagnostics win, a later
+/// one applies only while `claude_processes_found` is still 0. An empty
+/// fallback returns the primary error.
+pub(crate) fn merge_detections<E>(
+    primary_result: Result<(Vec<DetectedSession>, DetectionDiagnostics), E>,
+    others: Vec<Detection>,
+) -> Result<(Vec<DetectedSession>, DetectionDiagnostics), E> {
+    match primary_result {
         Ok((mut sessions, diagnostics)) => {
-            if let Some((mut extra, _)) = codex_result {
-                sessions.append(&mut extra);
+            for found in others {
+                sessions.extend(found.sessions);
             }
-            if let Some((mut extra, _)) = cursor_result {
-                sessions.append(&mut extra);
-            }
-            if let Some((mut extra, _)) = pi_result {
-                sessions.append(&mut extra);
-            }
-            sessions.extend(opencode_sessions);
             Ok((sessions, diagnostics))
         }
         Err(e) => {
-            let mut fallback = opencode_sessions;
+            let (with, without): (Vec<_>, Vec<_>) =
+                others.into_iter().partition(|f| f.diagnostics.is_some());
+            let mut fallback: Vec<DetectedSession> =
+                without.into_iter().flat_map(|f| f.sessions).collect();
             let mut diagnostics = DetectionDiagnostics::default();
-            if let Some((sessions, extra)) = codex_result {
-                fallback.extend(sessions);
-                diagnostics = extra;
-            }
-            if let Some((sessions, extra)) = cursor_result {
-                fallback.extend(sessions);
+            for found in with {
+                fallback.extend(found.sessions);
                 if diagnostics.claude_processes_found == 0 {
-                    diagnostics = extra;
-                }
-            }
-            if let Some((sessions, extra)) = pi_result {
-                fallback.extend(sessions);
-                if diagnostics.claude_processes_found == 0 {
-                    diagnostics = extra;
+                    if let Some(extra) = found.diagnostics {
+                        diagnostics = extra;
+                    }
                 }
             }
             if !fallback.is_empty() {
@@ -96,6 +105,8 @@ pub struct DetectorState {
     make_source: SourceFactory,
     /// Providers that did not answer the last `detect`.
     failed: Vec<SessionProvider>,
+    /// The providers polled: the live registry outside tests.
+    registry: &'static adapters::Registry,
 }
 
 impl DetectorState {
@@ -110,6 +121,7 @@ impl DetectorState {
             probe_cli: Box::new(super::probe_claude_supports_agents_json),
             make_source: Box::new(backend_source),
             failed: Vec::new(),
+            registry: adapters::registry(),
         }
     }
 
@@ -119,20 +131,30 @@ impl DetectorState {
         if self.legacy_recheck_due() {
             self.recheck_and_maybe_swap();
         }
+        let registry = self.registry;
+        let primary = registry.primary().provider();
         let claude_result = self.source.detect();
-        let codex_result = self.provider_sources.detect_codex();
-        let cursor_result = self.provider_sources.detect_cursor();
-        let pi_result = self.provider_sources.detect_pi();
-        let opencode_sessions = self.provider_sources.detect_opencode();
         self.failed.clear();
-        for (provider, answered) in [
-            (SessionProvider::ClaudeCode, claude_result.is_ok()),
-            (SessionProvider::Codex, codex_result.is_some()),
-            (SessionProvider::Cursor, cursor_result.is_some()),
-            (SessionProvider::Pi, pi_result.is_some()),
-        ] {
-            if !answered {
-                self.failed.push(provider);
+        if claude_result.is_err() {
+            self.failed.push(primary);
+        }
+        let mut others = Vec::new();
+        let mut errors = Vec::new();
+        for adapter in registry.adapters() {
+            let provider = adapter.provider();
+            if provider != primary && adapter.capabilities().detection {
+                match adapter.detect_polled(&self.provider_sources) {
+                    Some(found) => others.push(found),
+                    None => self.failed.push(provider),
+                }
+                if let Some(error) = adapter.polled_error(&self.provider_sources) {
+                    errors.push(crate::harness::detection_failure(provider, &error));
+                }
+            }
+            // Rows the provider supplies without a process (`Reports`).
+            let supplied = adapter.supplied_sessions();
+            if !supplied.is_empty() {
+                others.push(adapters::Detection::sessions_only(supplied));
             }
         }
         match &claude_result {
@@ -149,22 +171,11 @@ impl DetectorState {
             .iter()
             .map(|p| crate::harness::detection_failure(*p, ""))
             .collect();
-        if let Some(error) = super::opencode::cached_error() {
-            failures.push(crate::harness::detection_failure(
-                SessionProvider::Opencode,
-                &error,
-            ));
-        }
-        merge_provider_results(
-            claude_result,
-            codex_result,
-            cursor_result,
-            pi_result,
-            opencode_sessions,
-        )
-        .map(|(sessions, mut diagnostics)| {
+        failures.extend(errors);
+        merge_detections(claude_result, others).map(|(sessions, mut diagnostics)| {
             // Roadmap M2 case (c): name the sources that could not be read.
-            diagnostics.unreadable_sources = crate::harness::unreadable_sources(
+            diagnostics.unreadable_sources = crate::harness::unreadable_sources_with(
+                registry,
                 super::ProviderFilter::ALL,
                 dirs::home_dir().as_deref(),
                 failures,
@@ -233,6 +244,7 @@ impl DetectorState {
             now: Box::new(Instant::now),
             probe_cli: Box::new(|| false),
             failed: Vec::new(),
+            registry: adapters::registry(),
             make_source: Box::new(|cli| {
                 Box::new(TestSource {
                     name: if cli { "cli" } else { "legacy" },
@@ -246,6 +258,19 @@ impl DetectorState {
         self.last_backend_check = now();
         self.now = now;
         self.probe_cli = probe_cli;
+        self
+    }
+
+    /// Test-only: the provider sources the poll reads.
+    #[cfg(test)]
+    pub(crate) fn with_provider_sources(mut self, owners: ProviderSourceOwners) -> Self {
+        self.provider_sources = owners;
+        self
+    }
+
+    /// Test-only: poll the providers of `registry` instead of the live ones.
+    pub fn with_registry(mut self, registry: &'static adapters::Registry) -> Self {
+        self.registry = registry;
         self
     }
 

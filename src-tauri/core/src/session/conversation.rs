@@ -1,6 +1,4 @@
-use crate::session::parser::parse_all_entries_with_progress;
-use crate::session::{extract_messages, ImageBlock, MessageType};
-use crate::session::{find_claude_session_file_under, SessionProvider};
+use crate::session::{ImageBlock, MessageType, SessionProvider};
 use serde::Serialize;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -39,113 +37,15 @@ pub struct ConversationMessage {
     pub images: Vec<ImageBlock>,
 }
 
-fn claude_conversation(
-    home_dir: &Path,
-    session_id: &str,
-    include_tools: bool,
-    on_progress: &mut dyn FnMut(u64, u64),
-) -> Result<Conversation, String> {
-    let Some(session_file) = find_claude_session_file_under(home_dir, session_id) else {
-        return Err(format!(
-            "Claude Code session {} not found in any project directory",
-            session_id
-        ));
-    };
-
-    let entries = parse_all_entries_with_progress(&session_file, on_progress)
-        .map_err(|e| format!("Failed to parse session file: {}", e))?;
-    let messages = extract_messages(&entries);
-    let conversation_messages = messages
-        .into_iter()
-        .filter(|(_, msg_type, _, _)| {
-            include_tools || !matches!(msg_type, MessageType::ToolUse | MessageType::ToolResult)
-        })
-        .map(
-            |(timestamp, msg_type, content, images)| ConversationMessage {
-                timestamp,
-                message_type: msg_type,
-                content,
-                images,
-            },
-        )
-        .collect();
-
-    Ok(Conversation {
-        session_id: session_id.to_string(),
-        provider: SessionProvider::ClaudeCode,
-        messages: conversation_messages,
-    })
-}
-
 impl ConversationMessage {
-    fn text(timestamp: String, message_type: MessageType, content: String) -> Self {
+    /// A text message with no images.
+    pub(crate) fn text(timestamp: String, message_type: MessageType, content: String) -> Self {
         Self {
             timestamp,
             message_type,
             content,
             images: Vec::new(),
         }
-    }
-}
-
-fn load_for_provider(
-    home_dir: &Path,
-    session_id: &str,
-    provider: SessionProvider,
-    include_tools: bool,
-    on_progress: &mut dyn FnMut(u64, u64),
-) -> Result<Conversation, String> {
-    let messages = match provider {
-        SessionProvider::ClaudeCode => {
-            return claude_conversation(home_dir, session_id, include_tools, on_progress)
-        }
-        SessionProvider::Opencode => {
-            return super::opencode::conversation(session_id, include_tools)
-        }
-        SessionProvider::Codex => super::codex::find_codex_conversation_with_progress(
-            session_id,
-            include_tools,
-            on_progress,
-        )?
-        .into_iter()
-        .map(|m| ConversationMessage::text(m.timestamp, m.message_type, m.content))
-        .collect(),
-        SessionProvider::Cursor => super::cursor::find_cursor_conversation_with_progress(
-            session_id,
-            include_tools,
-            on_progress,
-        )?
-        .into_iter()
-        .map(|m| ConversationMessage::text(m.timestamp, m.message_type, m.content))
-        .collect(),
-        SessionProvider::Pi => {
-            // Pi reads in one pass and reports completion only after a successful read.
-            on_progress(0, 1);
-            let rows = super::pi::read_pi_conversation_with_tools(session_id, include_tools)?;
-            on_progress(1, 1);
-            rows.into_iter()
-                .map(|m| ConversationMessage::text(m.timestamp, m.message_type, m.content))
-                .collect()
-        }
-    };
-    Ok(Conversation {
-        session_id: session_id.into(),
-        provider,
-        messages,
-    })
-}
-
-fn select_provider_conversation(
-    session_id: &str,
-    mut matches: Vec<(SessionProvider, Conversation)>,
-) -> Result<Conversation, String> {
-    match matches.len() {
-        0 => Err(format!("Session {} not found in any provider", session_id)),
-        1 => Ok(matches.pop().unwrap().1),
-        _ => Err(format!(
-            "Session {} is ambiguous across providers; pass provider explicitly",
-            session_id
-        )),
     }
 }
 
@@ -191,32 +91,13 @@ pub fn get_conversation_data_in(
         }
     };
 
-    if let Some(provider) = provider {
-        return load_for_provider(home_dir, session_id, provider, include_tools, &mut report);
-    }
-
-    probe_providerless_conversation(session_id, |provider| {
-        load_for_provider(home_dir, session_id, provider, include_tools, &mut report)
-    })
-}
-
-fn probe_providerless_conversation(
-    session_id: &str,
-    mut load: impl FnMut(SessionProvider) -> Result<Conversation, String>,
-) -> Result<Conversation, String> {
-    let mut matches = Vec::new();
-    for provider in [
-        SessionProvider::ClaudeCode,
-        SessionProvider::Codex,
-        SessionProvider::Cursor,
-        SessionProvider::Pi,
-        SessionProvider::Opencode,
-    ] {
-        if let Ok(conversation) = load(provider) {
-            matches.push((provider, conversation));
-        }
-    }
-    select_provider_conversation(session_id, matches)
+    super::adapters::registry().conversation(
+        home_dir,
+        session_id,
+        provider,
+        include_tools,
+        &mut report,
+    )
 }
 
 /// Get conversation data with progress reporting and optional tool records.
@@ -240,72 +121,4 @@ pub fn get_conversation_data_for_provider(
 /// Backward-compatible ID-only lookup for CLI callers and old clients.
 pub fn get_conversation_data(session_id: &str) -> Result<Conversation, String> {
     get_conversation_data_for_provider(session_id, None)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn conversation(session_id: &str) -> Conversation {
-        Conversation {
-            session_id: session_id.to_string(),
-            provider: SessionProvider::ClaudeCode,
-            messages: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn providerless_probe_finds_opencode_and_still_rejects_collisions() {
-        let load = |provider| {
-            if provider == SessionProvider::Opencode {
-                Ok(Conversation {
-                    provider,
-                    ..conversation("remote-id")
-                })
-            } else {
-                Err("not found".into())
-            }
-        };
-        let result = probe_providerless_conversation("remote-id", load).unwrap();
-        assert_eq!(result.provider, SessionProvider::Opencode);
-        let error = probe_providerless_conversation("remote-id", |provider| {
-            if provider == SessionProvider::Pi {
-                Ok(Conversation {
-                    provider,
-                    ..conversation("remote-id")
-                })
-            } else {
-                load(provider)
-            }
-        })
-        .unwrap_err();
-        assert!(error.contains("ambiguous across providers"));
-    }
-
-    #[test]
-    fn providerless_conversation_lookup_rejects_cross_provider_collision() {
-        let error = select_provider_conversation(
-            "same-id",
-            vec![
-                (SessionProvider::ClaudeCode, conversation("same-id")),
-                (SessionProvider::Codex, conversation("same-id")),
-                (SessionProvider::Pi, conversation("same-id")),
-            ],
-        )
-        .unwrap_err();
-
-        assert!(error.contains("ambiguous across providers"));
-        assert!(error.contains("pass provider explicitly"));
-    }
-
-    #[test]
-    fn providerless_conversation_lookup_accepts_one_provider() {
-        let result = select_provider_conversation(
-            "only-id",
-            vec![(SessionProvider::Cursor, conversation("only-id"))],
-        )
-        .unwrap();
-
-        assert_eq!(result.session_id, "only-id");
-    }
 }

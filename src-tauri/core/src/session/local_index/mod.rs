@@ -194,7 +194,7 @@ impl SourceRef {
 /// Whether a recorded source file exists, as both the importer's gone sweep
 /// and the read path see it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SourceState {
+pub enum SourceState {
     Present,
     /// NotFound. A symlink is followed: a link whose target was deleted is
     /// missing, like the file it stood for.
@@ -376,7 +376,11 @@ impl IndexedActivity {
             if old {
                 cost.remove("model");
             }
-            if old && provider == SessionProvider::ClaudeCode {
+            if old
+                && crate::session::adapters::registry()
+                    .find(provider)
+                    .is_some_and(|a| a.old_stored_cost_lacks_cache_writes())
+            {
                 cost.insert(
                     "cacheWriteTokensUnknown".to_string(),
                     serde_json::Value::Bool(true),

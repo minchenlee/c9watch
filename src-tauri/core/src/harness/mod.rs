@@ -8,7 +8,13 @@
 //! (`versionProbe` turns that off for one provider), where the records
 //! live, and the record types c9watch knows. `c9watch doctor`, Settings ›
 //! About and the compatibility page all read it.
+//!
+//! `dataRoot` and `recordFiles` are one string or a list ([`OneOrMany`]):
+//! a harness that keeps its records in more than one folder lists them
+//! all, and every `recordFiles` pattern is looked for under every root.
 
+#[cfg(test)]
+mod doc_lists;
 pub mod doctor;
 
 use crate::session::SessionProvider;
@@ -57,12 +63,77 @@ pub enum DataRootBase {
     XdgData,
 }
 
+/// One string, or a list of them (never empty). Written back the way it
+/// was read: one value as a plain string.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OneOrMany(Vec<String>);
+
+impl OneOrMany {
+    /// The one value, or the list in the order given. Panics on an empty
+    /// list (the registry never has one: a parse error).
+    pub fn new(values: Vec<String>) -> Self {
+        assert!(!values.is_empty(), "a OneOrMany is never empty");
+        Self(values)
+    }
+
+    /// The first value (the only one in the single form).
+    pub fn first(&self) -> &str {
+        &self.0[0]
+    }
+
+    /// Every value, in order.
+    pub fn all(&self) -> &[String] {
+        &self.0
+    }
+}
+
+impl Serialize for OneOrMany {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self.0.as_slice() {
+            [one] => one.serialize(serializer),
+            many => many.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for OneOrMany {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Form {
+            One(String),
+            Many(Vec<String>),
+        }
+        match Form::deserialize(deserializer)? {
+            Form::One(one) => Ok(Self(vec![one])),
+            Form::Many(many) if !many.is_empty() => Ok(Self(many)),
+            Form::Many(_) => Err(serde::de::Error::custom("an empty list")),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct HarnessEntry {
     pub provider: SessionProvider,
     pub label: String,
-    pub corpus_dir: String,
+    /// The short badge of dense rows (`providerShortLabel` in
+    /// `src/lib/provider.ts`, which reads it from here).
+    pub short_label: String,
+    /// The name `c9watch --help` uses when it is not the label ("Cursor
+    /// Agent"). See [`cli_about`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub help_label: Option<String>,
+    /// What `c9watch tree` links for this harness, as the docs' coverage
+    /// table says it ("subagents, teammates"; "no links" without the
+    /// `subagents` capability, tested). Docs only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tree_links: Option<String>,
+    /// The provider's folder under `tests/corpus` (roadmap M3). `null`: no
+    /// real record exists yet, so nothing can be verified: the entry must
+    /// then be a preview with an empty `verifiedVersion` (tested), and the
+    /// daily version check and the corpus tests skip it.
+    pub corpus_dir: Option<String>,
     pub support: Support,
     /// `harnessVersion` of the corpus manifest; empty when none is known.
     pub verified_version: String,
@@ -80,12 +151,15 @@ pub struct HarnessEntry {
     pub monitor_hint_reason: Option<String>,
     /// Dotted JSON path of the harness version inside a record, if any.
     pub record_version: Option<String>,
-    pub data_root: String,
+    /// The folder (or, for OpenCode, the database file) the data is in, or
+    /// several folders.
+    pub data_root: OneOrMany,
     #[serde(default)]
     pub data_root_base: DataRootBase,
-    /// `/`-separated pattern of record files under `dataRoot`; `*` matches
-    /// within one path segment. `None`: the data is not record files.
-    pub record_files: Option<String>,
+    /// `/`-separated patterns of record files under each `dataRoot`; `*`
+    /// matches within one path segment. `None`: the data is not record
+    /// files.
+    pub record_files: Option<OneOrMany>,
     pub known_record_types: Vec<String>,
 }
 
@@ -151,20 +225,100 @@ pub fn registry() -> &'static Registry {
     &REGISTRY
 }
 
-/// The registry entry of `provider`. Every provider has one (tested).
+/// The top-level `about` line of `c9watch --help`: every harness of the
+/// registry in order, by its `helpLabel` or label, a preview marked
+/// "(preview)".
+pub fn cli_about() -> String {
+    about_line(&registry().providers)
+}
+
+/// The help of the detection commands' `--provider` flag: every
+/// registry key, in order.
+pub fn provider_flag_help() -> String {
+    provider_flag_line(&registry().providers)
+}
+
+fn provider_flag_line(entries: &[HarnessEntry]) -> String {
+    let keys: Vec<&str> = entries.iter().map(|e| e.provider.as_key()).collect();
+    format!(
+        "Read only these providers: {}. Repeat the flag or separate names with commas. Default: every provider",
+        keys.join(", ")
+    )
+}
+
+/// A help line that names the providers whose adapter declares `has`:
+/// "`text` (Claude Code, Codex, Pi)", by `helpLabel` or label, in registry
+/// order.
+pub fn help_with_providers(
+    text: &str,
+    has: fn(&crate::session::adapters::Capabilities) -> bool,
+) -> String {
+    let names: Vec<&str> = registry()
+        .providers
+        .iter()
+        .filter(|e| has(&crate::session::adapters::capabilities(e.provider)))
+        .map(|e| e.help_label.as_deref().unwrap_or(&e.label))
+        .collect();
+    format!("{text} ({})", names.join(", "))
+}
+
+/// The name the help and the docs use: `helpLabel` or label, "(preview)"
+/// for a preview harness.
+fn help_name(e: &HarnessEntry) -> String {
+    let name = e.help_label.as_deref().unwrap_or(&e.label);
+    match e.support {
+        Support::Supported => name.to_string(),
+        Support::Preview => format!("{name} (preview)"),
+    }
+}
+
+/// "Claude Code, Codex and Pi": every entry's [`help_name`], in order.
+fn agent_list(entries: &[HarnessEntry]) -> String {
+    let names: Vec<String> = entries.iter().map(help_name).collect();
+    and_list(&names)
+}
+
+/// "a, b and c".
+fn and_list(names: &[String]) -> String {
+    match names.split_last() {
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        None => String::new(),
+    }
+}
+
+/// The `list` golden of a harness, `list-<key in kebab case>`
+/// (`list-claude-code`), whether or not it exists.
+#[cfg(test)]
+pub(crate) fn list_golden_name(e: &HarnessEntry) -> String {
+    let mut name = String::from("list-");
+    for c in e.provider.as_key().chars() {
+        if c.is_ascii_uppercase() {
+            name.push('-');
+            name.push(c.to_ascii_lowercase());
+        } else {
+            name.push(c);
+        }
+    }
+    name
+}
+
+fn about_line(entries: &[HarnessEntry]) -> String {
+    format!("Monitor coding-agent sessions: {}", agent_list(entries))
+}
+
+/// The registry entry of `provider`. Every provider of
+/// [`SessionProvider::ALL`] has one (tested). `Reported` has none, on
+/// purpose: it is not a harness c9watch reads (a hook states the status
+/// through `c9watch report`), so it has no version, data root or record
+/// types, and `doctor`, `unreadableSources` and the Monitor hint never name
+/// it. Nothing calls this with `Reported`.
 pub fn entry(provider: SessionProvider) -> &'static HarnessEntry {
     registry()
         .providers
         .iter()
         .find(|e| e.provider == provider)
         .expect("every provider is in the harness registry")
-}
-
-pub(crate) fn is_known_record_type(provider: SessionProvider, name: &str) -> bool {
-    entry(provider)
-        .known_record_types
-        .iter()
-        .any(|known| known == name)
 }
 
 // ── Versions ────────────────────────────────────────────────────────
@@ -329,25 +483,62 @@ fn kill_group(child: &mut std::process::Child) {
 
 // ── Sources ─────────────────────────────────────────────────────────
 
-/// `dataRoot` of `entry` for this home.
+/// The first `dataRoot` of `entry` for this home (the only one of every
+/// harness so far).
 pub fn data_root(entry: &HarnessEntry, home: &Path, xdg_data_home: Option<&Path>) -> PathBuf {
+    root_under(entry, entry.data_root.first(), home, xdg_data_home)
+}
+
+/// Every `dataRoot` of `entry` for this home, in order.
+pub fn data_roots(entry: &HarnessEntry, home: &Path, xdg_data_home: Option<&Path>) -> Vec<PathBuf> {
+    entry
+        .data_root
+        .all()
+        .iter()
+        .map(|root| root_under(entry, root, home, xdg_data_home))
+        .collect()
+}
+
+fn root_under(
+    entry: &HarnessEntry,
+    root: &str,
+    home: &Path,
+    xdg_data_home: Option<&Path>,
+) -> PathBuf {
     match entry.data_root_base {
-        DataRootBase::Home => home.join(&entry.data_root),
+        DataRootBase::Home => home.join(root),
         DataRootBase::XdgData => xdg_data_home
             .filter(|p| p.is_absolute())
             .map(Path::to_path_buf)
             .unwrap_or_else(|| home.join(".local").join("share"))
-            .join(&entry.data_root),
+            .join(root),
     }
 }
 
-/// `dataRoot` as shown to the user: `~/…` under the home directory.
-pub fn display_root(entry: &HarnessEntry, home: &Path, xdg_data_home: Option<&Path>) -> String {
-    let root = data_root(entry, home, xdg_data_home);
-    match root.strip_prefix(home) {
-        Ok(rest) => format!("~/{}", rest.display()),
-        Err(_) => root.display().to_string(),
+/// The data roots of `entry` that hold record files, for this home. Empty
+/// for a harness whose data is not record files (OpenCode).
+pub fn record_roots(
+    entry: &HarnessEntry,
+    home: &Path,
+    xdg_data_home: Option<&Path>,
+) -> Vec<PathBuf> {
+    if entry.record_files.is_none() {
+        return Vec::new();
     }
+    data_roots(entry, home, xdg_data_home)
+}
+
+/// `dataRoot` as shown to the user: `~/…` under the home directory; several
+/// roots joined by ", ".
+pub fn display_root(entry: &HarnessEntry, home: &Path, xdg_data_home: Option<&Path>) -> String {
+    data_roots(entry, home, xdg_data_home)
+        .iter()
+        .map(|root| match root.strip_prefix(home) {
+            Ok(rest) => format!("~/{}", rest.display()),
+            Err(_) => root.display().to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -361,13 +552,33 @@ pub enum RootState {
 /// Whether the data of `entry` can be read: a folder that lists, or for
 /// OpenCode a file that opens. A missing root is `Missing`, not an error.
 /// The reason, when unreadable, is a short sentence without OS error text.
+/// With several roots: the first unreadable one, else readable when one
+/// is, else missing.
 pub fn check_data_root(
     entry: &HarnessEntry,
     home: &Path,
     xdg_data_home: Option<&Path>,
 ) -> (RootState, Option<String>) {
-    let root = data_root(entry, home, xdg_data_home);
-    let shown = display_root(entry, home, xdg_data_home);
+    let mut state = (RootState::Missing, None);
+    for root in data_roots(entry, home, xdg_data_home) {
+        let shown = match root.strip_prefix(home) {
+            Ok(rest) => format!("~/{}", rest.display()),
+            Err(_) => root.display().to_string(),
+        };
+        match check_one_root(entry, root, shown) {
+            unreadable @ (RootState::Unreadable, _) => return unreadable,
+            readable @ (RootState::Readable, _) => state = readable,
+            (RootState::Missing, _) => {}
+        }
+    }
+    state
+}
+
+fn check_one_root(
+    entry: &HarnessEntry,
+    root: PathBuf,
+    shown: String,
+) -> (RootState, Option<String>) {
     let meta = match std::fs::metadata(&root) {
         Ok(meta) => meta,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (RootState::Missing, None),
@@ -413,14 +624,13 @@ pub struct UnreadableSource {
 }
 
 /// The unreadable source for a detection error. The error text is not
-/// repeated (it can hold paths and OS wording), except OpenCode's, which
-/// c9watch writes itself.
+/// repeated (it can hold paths and OS wording), except where the provider
+/// writes its own (`ProviderAdapter::detection_failure_reason`: OpenCode).
 pub fn detection_failure(provider: SessionProvider, error: &str) -> UnreadableSource {
-    let reason = if provider == SessionProvider::Opencode {
-        doctor::opencode_server_reason(error).message
-    } else {
-        format!("{} could not be read.", provider.label())
-    };
+    let reason = crate::session::adapters::registry()
+        .find(provider)
+        .and_then(|adapter| adapter.detection_failure_reason(error))
+        .unwrap_or_else(|| format!("{} could not be read.", provider.label()));
     UnreadableSource { provider, reason }
 }
 
@@ -432,10 +642,26 @@ pub fn unreadable_sources(
     home: Option<&Path>,
     failures: Vec<UnreadableSource>,
 ) -> Vec<UnreadableSource> {
+    unreadable_sources_with(crate::session::adapters::registry(), filter, home, failures)
+}
+
+/// [`unreadable_sources`] for the providers of `registry`, each with its
+/// adapter's harness entry, in the registry's order.
+pub fn unreadable_sources_with(
+    adapters: &crate::session::adapters::Registry,
+    filter: crate::session::ProviderFilter,
+    home: Option<&Path>,
+    failures: Vec<UnreadableSource>,
+) -> Vec<UnreadableSource> {
     let mut out = failures;
     let xdg = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
     if let Some(home) = home {
-        for entry in &registry().providers {
+        // A reports-only provider has no entry and no data root.
+        for adapter in adapters
+            .adapters()
+            .filter(|a| !a.capabilities().reports_only())
+        {
+            let entry = adapter.harness();
             if !filter.includes(entry.provider) || out.iter().any(|u| u.provider == entry.provider)
             {
                 continue;
@@ -445,44 +671,48 @@ pub fn unreadable_sources(
                     provider: entry.provider,
                     reason,
                 }),
-                // Owner decision 8: an OpenCode 2 database with no server
-                // configured is unreadable, in `list` as in `doctor`.
-                (RootState::Readable, _)
-                    if entry.provider == crate::session::SessionProvider::Opencode
-                        && !crate::session::opencode::server_configured()
-                        && doctor::opencode_db_is_v2(&data_root(entry, home, xdg.as_deref()))
-                            == Ok(true) =>
-                {
-                    out.push(UnreadableSource {
-                        provider: entry.provider,
-                        reason: doctor::opencode2_message(&display_root(
-                            entry,
-                            home,
-                            xdg.as_deref(),
-                        )),
-                    })
+                // A root that opens can still be unreadable to its
+                // adapter (OpenCode 2 without a server: owner decision 8).
+                (RootState::Readable, _) => {
+                    let problem = adapter.readable_root_problem(
+                        &data_root(entry, home, xdg.as_deref()),
+                        &display_root(entry, home, xdg.as_deref()),
+                    );
+                    if let Some(reason) = problem {
+                        out.push(UnreadableSource {
+                            provider: entry.provider,
+                            reason,
+                        })
+                    }
                 }
                 _ => {}
             }
         }
     }
-    out.sort_by_key(|u| {
-        crate::session::SessionProvider::ALL
-            .iter()
-            .position(|p| *p == u.provider)
-    });
+    out.sort_by_key(|u| adapters.adapters().position(|a| a.provider() == u.provider));
     out
 }
 
 /// Record files of `entry` under `root`, newest first (by modification
 /// time, then path), at most `limit`.
 pub fn record_files(entry: &HarnessEntry, root: &Path, limit: usize) -> Vec<PathBuf> {
-    let Some(pattern) = entry.record_files.as_deref() else {
+    record_files_under(entry, std::slice::from_ref(&root.to_path_buf()), limit)
+}
+
+/// [`record_files`] under every one of `roots`, as one list.
+pub fn record_files_under(entry: &HarnessEntry, roots: &[PathBuf], limit: usize) -> Vec<PathBuf> {
+    let Some(patterns) = entry.record_files.as_ref() else {
         return Vec::new();
     };
-    let segments: Vec<&str> = pattern.split('/').collect();
     let mut found = Vec::new();
-    walk(root, &segments, &mut found);
+    for root in roots {
+        for pattern in patterns.all() {
+            let segments: Vec<&str> = pattern.split('/').collect();
+            walk(root, &segments, &mut found);
+        }
+    }
+    found.sort();
+    found.dedup();
     let mut stamped: Vec<(std::time::SystemTime, PathBuf)> = found
         .into_iter()
         .filter_map(|p| {
@@ -561,13 +791,43 @@ pub fn compatibility_table() -> String {
             (e.verified_version.clone(), range)
         };
         let root = match (e.record_files.as_ref(), e.data_root_base) {
-            // No record files: c9watch reads the harness's server only
-            // (OpenCode). Its data root is checked, never read for status.
-            (None, _) => format!("The {} server you connect", e.label),
-            (Some(_), DataRootBase::Home) => format!("`~/{}`", e.data_root),
-            (Some(_), DataRootBase::XdgData) => format!(
-                "`~/.local/share/{}` (or under `$XDG_DATA_HOME`)",
+            // No record files: a database, read-only, or the harness's
+            // server when the user sets one (OpenCode, M8).
+            (None, DataRootBase::XdgData) => format!(
+                "{} (or under `$XDG_DATA_HOME`), read-only; or the {} server you set",
                 e.data_root
+                    .all()
+                    .iter()
+                    .map(|root| format!("`~/.local/share/{root}`"))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                e.label
+            ),
+            (None, DataRootBase::Home) => format!(
+                "{}, read-only; or the {} server you set",
+                e.data_root
+                    .all()
+                    .iter()
+                    .map(|root| format!("`~/{root}`"))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                e.label
+            ),
+            (Some(_), DataRootBase::Home) => e
+                .data_root
+                .all()
+                .iter()
+                .map(|root| format!("`~/{root}`"))
+                .collect::<Vec<_>>()
+                .join(", "),
+            (Some(_), DataRootBase::XdgData) => format!(
+                "{} (or under `$XDG_DATA_HOME`)",
+                e.data_root
+                    .all()
+                    .iter()
+                    .map(|root| format!("`~/.local/share/{root}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ),
         };
         out.push_str(&format!(
@@ -589,9 +849,10 @@ mod tests {
     use crate::session::SessionProvider;
 
     /// Owner, 2026-12-04: the Monitor hint never names Cursor (until Grok
-    /// Build), and OpenCode has no verified version until M8.
+    /// Build). OpenCode is verified since M8 but stays out of the hint until
+    /// the owner decides (M8 review).
     #[test]
-    fn cursor_and_opencode_are_left_out_of_the_hint_and_not_verified() {
+    fn cursor_and_opencode_are_left_out_of_the_hint() {
         let hinted: Vec<SessionProvider> = registry()
             .providers
             .iter()
@@ -603,10 +864,13 @@ mod tests {
             [
                 SessionProvider::ClaudeCode,
                 SessionProvider::Codex,
-                SessionProvider::Pi
+                SessionProvider::Pi,
+                // M9 review: hinted while unverified, so the hint says a
+                // status may be wrong (owner to confirm).
+                SessionProvider::Copilot,
             ]
         );
-        assert_eq!(entry(SessionProvider::Opencode).verified_version, "");
+        assert_eq!(entry(SessionProvider::Opencode).verified_version, "2.0.15");
         assert_eq!(entry(SessionProvider::Cursor).verified_version, "");
     }
 
@@ -631,9 +895,11 @@ mod tests {
         let start = doc.find(COMPAT_START).expect("start marker") + COMPAT_START.len();
         let end = doc.find(COMPAT_END).expect("end marker");
         let expected = compatibility_table();
-        // Review of M2: OpenCode is read through its server, not the file.
-        assert!(expected.contains("| The OpenCode server you connect |\n"));
-        assert!(!expected.contains("opencode.db"));
+        // M8: OpenCode is read from its database, or from a server the user
+        // sets.
+        assert!(expected.contains(
+            "| `~/.local/share/opencode/opencode.db` (or under `$XDG_DATA_HOME`), read-only; or the OpenCode server you set |\n"
+        ));
         assert!(
             doc[start..end] == expected,
             "compatibility.md is out of date; replace the text between the markers with:\n\n{expected}"
@@ -653,22 +919,73 @@ mod tests {
         }
     }
 
+    /// The short badges are distinct, upper case and short: the frontend
+    /// shows them in dense rows (`providerShortLabel`).
+    #[test]
+    fn short_labels_are_distinct_short_capitals() {
+        let mut seen = std::collections::HashSet::new();
+        for e in &registry().providers {
+            let s = &e.short_label;
+            assert!(
+                (2..=3).contains(&s.len()) && s.chars().all(|c| c.is_ascii_uppercase()),
+                "{:?}: {s:?}",
+                e.provider
+            );
+            assert!(seen.insert(s.clone()), "{s} is used twice");
+        }
+    }
+
+    /// The `--help` line is built from the registry. The first five entries
+    /// give the hand-written text, byte for byte (M1's, and M8's with
+    /// OpenCode supported); a provider added after them is appended.
+    #[test]
+    fn the_help_about_line_is_built_from_the_registry() {
+        assert_eq!(
+            about_line(&registry().providers[..5]),
+            "Monitor coding-agent sessions: Claude Code, Codex, Cursor Agent, Pi and OpenCode"
+        );
+        assert_eq!(cli_about(), about_line(&registry().providers));
+        assert_eq!(
+            about_line(&registry().providers[..1]),
+            "Monitor coding-agent sessions: Claude Code"
+        );
+        assert_eq!(
+            provider_flag_line(&registry().providers[..5]),
+            "Read only these providers: claudeCode, codex, cursor, pi, opencode. Repeat the flag or separate names with commas. Default: every provider"
+        );
+        assert_eq!(
+            provider_flag_help(),
+            provider_flag_line(&registry().providers)
+        );
+        // The `history`, `search` and `cost` lines M4 wrote by hand.
+        assert!(help_with_providers("x", |c| c.history)
+            .starts_with("x (Claude Code, Codex, Cursor Agent, Pi"));
+        assert!(help_with_providers("x", |c| c.cost).starts_with("x (Claude Code, Codex, Pi"));
+    }
+
     /// `verifiedVersion` is the corpus manifest's `harnessVersion` (M3's
     /// "last verified version"), or empty when the manifest has none.
     #[test]
     fn verified_versions_match_the_corpus_manifests() {
         for e in &registry().providers {
-            let path = corpus_root().join(&e.corpus_dir).join("manifest.json");
+            assert!(!e.verified_line_reason.is_empty());
+            let Some(corpus_dir) = &e.corpus_dir else {
+                // No real record yet: nothing can be verified, and the
+                // harness is a preview until a record lands in the corpus.
+                assert_eq!(e.verified_version, "", "{:?}", e.provider);
+                assert_eq!(e.support, Support::Preview, "{:?}", e.provider);
+                continue;
+            };
+            let path = corpus_root().join(corpus_dir).join("manifest.json");
             let manifest: serde_json::Value =
                 serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-            assert_eq!(manifest["provider"], e.corpus_dir.as_str(), "{path:?}");
+            assert_eq!(manifest["provider"], corpus_dir.as_str(), "{path:?}");
             let want = manifest["harnessVersion"].as_str().unwrap_or("");
-            // Empty: nothing verified on purpose (OpenCode until M8). Never a
-            // version the corpus does not hold.
+            // Empty: nothing verified on purpose (Cursor). Never a version
+            // the corpus does not hold.
             if !e.verified_version.is_empty() {
                 assert_eq!(e.verified_version, want, "{:?}", e.provider);
             }
-            assert!(!e.verified_line_reason.is_empty());
             assert_eq!(
                 e.monitor_hint,
                 e.monitor_hint_reason.is_none(),
@@ -720,7 +1037,10 @@ mod tests {
             .iter()
             .filter(|e| e.record_files.is_some())
         {
-            let root = data_root(e, &corpus_root().join(&e.corpus_dir).join("home"), None);
+            let Some(corpus_dir) = &e.corpus_dir else {
+                continue;
+            };
+            let root = data_root(e, &corpus_root().join(corpus_dir).join("home"), None);
             let files = record_files(e, &root, 100);
             assert!(
                 !files.is_empty(),
@@ -883,5 +1203,69 @@ mod tests {
             None
         );
         assert_eq!(find_on_path("../fakeharness", Some(&path)), None);
+    }
+
+    /// Every `dataRoot` and `recordFiles` writes back in the form it was
+    /// written in (one string stays a string); the entries there are today
+    /// all have one root.
+    #[test]
+    fn the_registry_keeps_the_form_of_its_data_roots() {
+        let raw: serde_json::Value = serde_json::from_str(REGISTRY_JSON).unwrap();
+        for (e, raw) in registry()
+            .providers
+            .iter()
+            .zip(raw["providers"].as_array().unwrap())
+        {
+            assert_eq!(serde_json::to_value(&e.data_root).unwrap(), raw["dataRoot"]);
+            assert_eq!(
+                serde_json::to_value(&e.record_files).unwrap(),
+                raw["recordFiles"]
+            );
+        }
+    }
+
+    /// A synthetic entry with two roots and two patterns: both forms read,
+    /// the list writes back as a list, an empty list is an error.
+    #[test]
+    fn data_roots_and_record_files_may_be_lists() {
+        let mut raw: serde_json::Value = serde_json::to_value(entry(SessionProvider::Pi)).unwrap();
+        raw["dataRoot"] = serde_json::json!([".fake/a", ".fake/b"]);
+        raw["recordFiles"] = serde_json::json!(["*.jsonl", "s/*.jsonl"]);
+        let e: HarnessEntry = serde_json::from_value(raw.clone()).unwrap();
+        assert_eq!(e.data_root.all(), [".fake/a", ".fake/b"]);
+        assert_eq!(e.data_root.first(), ".fake/a");
+        assert_eq!(
+            serde_json::to_value(&e).unwrap()["dataRoot"],
+            raw["dataRoot"]
+        );
+        raw["dataRoot"] = serde_json::json!([]);
+        assert!(serde_json::from_value::<HarnessEntry>(raw).is_err());
+
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        assert_eq!(check_data_root(&e, home, None), (RootState::Missing, None));
+        assert_eq!(display_root(&e, home, None), "~/.fake/a, ~/.fake/b");
+        assert_eq!(
+            data_roots(&e, home, None),
+            [home.join(".fake/a"), home.join(".fake/b")]
+        );
+        std::fs::create_dir_all(home.join(".fake/b/s")).unwrap();
+        std::fs::write(home.join(".fake/b/s/one.jsonl"), "{}\n").unwrap();
+        std::fs::write(home.join(".fake/b/two.jsonl"), "{}\n").unwrap();
+        assert_eq!(check_data_root(&e, home, None), (RootState::Readable, None));
+        let mut files = record_files_under(&e, &data_roots(&e, home, None), 10);
+        files.sort();
+        assert_eq!(
+            files,
+            [
+                home.join(".fake/b/s/one.jsonl"),
+                home.join(".fake/b/two.jsonl")
+            ]
+        );
+        assert_eq!(record_roots(&e, home, None).len(), 2);
+        // A root that is a file, not a folder, is unreadable, whichever.
+        std::fs::create_dir_all(home.join(".fake")).unwrap();
+        std::fs::write(home.join(".fake/a"), "").unwrap();
+        assert_eq!(check_data_root(&e, home, None).0, RootState::Unreadable);
     }
 }

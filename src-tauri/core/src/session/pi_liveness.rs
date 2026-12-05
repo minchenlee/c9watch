@@ -273,7 +273,7 @@ impl PiProcessProbe for SysinfoPiProcessProbe {
 /// for rows whose name passes `is_candidate_name`, and fold the classified
 /// rows into evidence. `system` persists across polls so sysinfo only creates
 /// rows for new pids.
-fn scan_processes(
+pub(crate) fn scan_processes(
     system: &mut sysinfo::System,
     is_candidate_name: fn(&str) -> bool,
     classify: fn(&PiProcessRow<'_>) -> PiProcessClass,

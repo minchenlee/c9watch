@@ -17,12 +17,16 @@
       "sessionId": "ses_00040002",
       "cwd": "/Users/dev/project",
       "scenario": "idle",
-      "expectedStatus": null,
-      "expectedStatusBasis": "none yet. c9watch reads OpenCode over HTTP today, and the HTTP status comes from the running server, not from these tables. The sample cannot be replayed for status until a database reader exists (roadmap M8). The last message row has type idle with outcome succeeded. The test only loads the SQL and checks the rows.",
-      "statusReplay": "blocked: waits for the OpenCode database reader (roadmap M8)",
+      "expectedStatus": "WaitingForInput",
+      "expectedStatusBasis": "the idle row of docs/accuracy-matrix.md. The session row has no execution claim (time_suspended is null) and idle_outcome succeeded; the last message row has type idle with outcome succeeded. Replayed through the OpenCode database reader (roadmap M8).",
       "replayTests": [
-        "session::corpus_replay::opencode_sample_loads_and_matches_its_manifest"
+        "session::corpus_replay::opencode_record_replays_to_the_expected_status"
       ],
+      "conversationMessages": 36,
+      "conversationMessagesBasis": "counted in the rows with sqlite3 and a JSON parser, not taken from c9watch output: 2 user messages, 2 assistant text parts, 8 reasoning parts, and 12 tool parts, each shown as one tool call and one tool result",
+      "toolCalls": {
+        "shell": 12
+      },
       "rows": {
         "project": 1,
         "session_v2": 1,

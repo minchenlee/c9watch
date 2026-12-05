@@ -1,14 +1,13 @@
 #[cfg(test)]
 mod accuracy_matrix;
 pub mod activity;
+pub mod adapters;
 mod agent_liveness;
 pub mod alerts;
 mod cache;
-mod claude_activity;
 pub mod claude_files;
 pub use claude_files::{find_claude_session_file, find_claude_session_file_under};
 pub mod codex;
-mod codex_activity;
 #[cfg(test)]
 mod corpus_replay;
 /// Corpus staging and golden comparison, shared with `src-tauri/tests/`.
@@ -21,8 +20,11 @@ pub mod detector;
 #[cfg(test)]
 mod health_replay;
 pub mod hidden_sessions;
+#[cfg(test)]
+mod hook_replay;
 mod open_files;
 pub mod opencode;
+pub(crate) mod opencode_db;
 pub mod parser;
 pub mod permissions;
 pub mod pi;
@@ -42,6 +44,7 @@ pub mod detector_cli;
 pub use detector_cli::CliSessionSource;
 pub mod notification;
 pub mod rename;
+pub mod report;
 pub mod state;
 pub mod tasks;
 pub mod transitions;
@@ -67,8 +70,9 @@ pub use source::{
 /// `validate_rename_request` adds the collision guard before any write.
 pub fn validate_rename_provider(provider: Option<SessionProvider>) -> Result<(), String> {
     match provider {
-        Some(SessionProvider::ClaudeCode) => Ok(()),
         None => Ok(()),
+        Some(provider) if adapters::capabilities(provider).rename => Ok(()),
+        // The wording names the one provider with rename today.
         Some(provider) => Err(format!(
             "renaming is only supported for Claude Code sessions; got {provider:?}"
         )),

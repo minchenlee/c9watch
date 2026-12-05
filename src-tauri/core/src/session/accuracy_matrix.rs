@@ -5,7 +5,8 @@
 //! session the scenario is about: listed with a [`SessionStatus`], or not
 //! listed. Process tables (`claude agents --json` output, pid liveness, start
 //! times, Pi's process probe) are injected; nothing reads the real
-//! `~/.claude`, `~/.codex`, `~/.cursor` or `~/.pi` session data. Timestamps
+//! `~/.claude`, `~/.codex`, `~/.cursor` or `~/.pi` session data, nor the
+//! real OpenCode database. Timestamps
 //! are written relative to the real clock, since the status heuristics read
 //! `Utc::now()` themselves.
 //!
@@ -27,11 +28,21 @@
 //! A new source or scenario is a new enum variant plus one cell per
 //! scenario or source; `matrix_has_one_cell_per_source_and_scenario` checks
 //! the grid is complete.
+//!
+//! The `(hook)` rows are the same fixtures with the user's opt-in hook
+//! running `c9watch report` (roadmap M10): hook events are folded into a
+//! temp report folder, read as a [`ReportSnapshot`] and passed to
+//! `enrich_detected_sessions_with_reports`. The install-free rows above them
+//! are unchanged: a hook does not remove their gaps.
+//! The Codex (hook) cells feed real events captured from Codex CLI 0.174.0
+//! (`captured-2026-12-04`); the Cursor (hook) cells feed payloads written
+//! from Cursor's documentation (never captured).
 
 use super::agent_liveness::{OpenFileEvidence, OpenFileProbe};
 use super::detector::encode_path_for_matching;
-use super::enrichment::enrich_detected_sessions;
+use super::enrichment::enrich_detected_sessions_with_reports;
 use super::pi_liveness::{PiProcessEvidence, PiProcessProbe};
+use super::report::{Harness, ReportSnapshot};
 use super::source::{AgentKind, DetectedSession, DetectionDiagnostics, SessionSource};
 use super::SessionStatus;
 use std::collections::{HashMap, HashSet};
@@ -43,16 +54,26 @@ enum Source {
     ClaudeCli,
     ClaudeLegacy,
     Codex,
+    /// Codex with the user's hook running `c9watch report --from codex`.
+    CodexHook,
     Cursor,
+    /// Cursor with the user's hook running `c9watch report --from cursor`.
+    CursorHook,
     Pi,
+    Opencode,
+    Copilot,
 }
 
-const SOURCES: [Source; 5] = [
+const SOURCES: [Source; 9] = [
     Source::ClaudeCli,
     Source::ClaudeLegacy,
     Source::Codex,
+    Source::CodexHook,
     Source::Cursor,
+    Source::CursorHook,
     Source::Pi,
+    Source::Opencode,
+    Source::Copilot,
 ];
 
 impl Source {
@@ -61,8 +82,14 @@ impl Source {
             Source::ClaudeCli => "Claude Code (CLI backend)",
             Source::ClaudeLegacy => "Claude Code (legacy backend)",
             Source::Codex => "Codex",
+            Source::CodexHook => "Codex (hook)",
             Source::Cursor => "Cursor",
+            Source::CursorHook => "Cursor (hook)",
             Source::Pi => "Pi",
+            Source::Opencode => "OpenCode",
+            // No real record yet: the cells run on records made from the
+            // 1.0.121 schema, and the label says so.
+            Source::Copilot => "GitHub Copilot CLI (synthetic records)",
         }
     }
 }
@@ -127,6 +154,9 @@ struct Cell {
     /// The cell passes, but the detection is a heuristic with these known
     /// errors.
     heuristic: Option<&'static str>,
+    /// The cell passes; a limit of the expected status the reader should
+    /// know about.
+    note: Option<&'static str>,
 }
 
 const fn cell(source: Source, scenario: Scenario, expect: Expect) -> Cell {
@@ -136,6 +166,7 @@ const fn cell(source: Source, scenario: Scenario, expect: Expect) -> Cell {
         expect,
         gap: None,
         heuristic: None,
+        note: None,
     }
 }
 
@@ -146,6 +177,7 @@ const fn gap(source: Source, scenario: Scenario, expect: Expect, why: &'static s
         expect,
         gap: Some(why),
         heuristic: None,
+        note: None,
     }
 }
 
@@ -161,6 +193,18 @@ const fn heuristic(
         expect,
         gap: None,
         heuristic: Some(errors),
+        note: None,
+    }
+}
+
+const fn noted(source: Source, scenario: Scenario, expect: Expect, note: &'static str) -> Cell {
+    Cell {
+        source,
+        scenario,
+        expect,
+        gap: None,
+        heuristic: None,
+        note: Some(note),
     }
 }
 
@@ -171,6 +215,7 @@ const fn not_applicable(source: Source, scenario: Scenario, why: &'static str) -
         expect: Expect::NotApplicable(why),
         gap: None,
         heuristic: None,
+        note: None,
     }
 }
 
@@ -185,6 +230,46 @@ the user approves, approval delay + the command's 30 s yield can pass 35 s and s
 NeedsAttention for a short time; (b) approvals without a marker (`apply_patch` outside the \
 writable roots, untrusted-mode prompts) stay Working. `request_user_input` is exact. See \
 docs/research/codex-approval-signal-2026-10.md";
+
+const OPENCODE_PID_REUSE_HEURISTIC: &str = "OpenCode writes no pid. A turn in flight (the \
+`time_suspended` claim) counts only while an `opencode` process runs that started before the \
+session's last write (10 s grace). Known errors: (a) an OpenCode that dies mid-turn while another \
+keeps running (the shared `opencode serve` the TUI starts, or a TUI that outlives its server) \
+leaves its claim: Working until nothing was written to the session or its child sessions for 10 \
+minutes, then uncertain; (b) a turn that a new OpenCode resumes at start is hidden until its \
+first write";
+
+const OPENCODE_LONG_TURN_NOTE: &str = "OpenCode writes nothing while a tool runs or a \
+permission request waits. A turn in flight with no write to the session or its child sessions for \
+10 minutes (`STALE_CLAIM_MS`) shows as uncertain, not Working: a tool run or a permission wait \
+longer than that shows uncertain until OpenCode writes again (the shell tool's own timeout is 2 \
+minutes by default)";
+
+const COPILOT_NO_PROCESS: &str = "c9watch reads no process evidence for Copilot CLI (whether it \
+keeps `events.jsonl` open, and the name of its per-session in-use lock, are not confirmed), so a \
+session whose process is gone stays listed until its log is 30 min (idle) or 4 h (working or \
+waiting) old, or until `session.shutdown`";
+
+const COPILOT_PERMISSION_HEURISTIC: &str = "a `permission.requested` with no \
+`permission.completed` counts as waiting for the user once it has been open for 35 s \
+(`PERMISSION_GRACE_MS`, the same guess as Codex's); one with `resolvedByHook` never does, and \
+`abort`, `session.error`, a main-agent `assistant.turn_end` or a new `user.message` ends it. Known \
+errors: (a) a request that a permission rule or the allow-all mode approves is written too and \
+cannot be told apart on disk, so one whose approval takes over 35 s shows NeedsAttention until \
+its `permission.completed`; (b) a real prompt shows Working for its first 35 s. A pending \
+`ask_user` tool is a question and counts at once. A wait with no write for 10 minutes shows as \
+uncertain, so a `waiting` alert of 10 minutes or more never fires for Copilot (docs/alerts.md, \
+note 9). Read from the 1.0.121 schema only (no real record)";
+
+const COPILOT_LONG_TURN_NOTE: &str = "a turn in flight with no write to `events.jsonl` for 10 \
+minutes (`STALE_SECS`) shows as uncertain, not Working, since a Copilot CLI that is gone looks \
+the same (no process evidence). A tool run that writes nothing for longer shows uncertain until \
+the next record; an ended turn (Idle) stays certain. Hence no `stalled` alert for Copilot \
+(docs/alerts.md, note 9)";
+
+const CURSOR_HOOK_GAP: &str = "no documented Cursor hook event marks a wait for approval \
+(cursor.com/docs/hooks, read 2026-12-04). `beforeShellExecution` and `beforeMCPExecution` run \
+before every command, approved or not, and are permission hooks that `report` must not be";
 
 const MATRIX: &[Cell] = &[
     cell(So::ClaudeCli, Sc::Working, Listed(Working)),
@@ -210,6 +295,12 @@ const MATRIX: &[Cell] = &[
     cell(So::Codex, Sc::Killed, Hidden),
     cell(So::Codex, Sc::PidReuse, Hidden),
     cell(So::Codex, Sc::Subagent, Listed(Working)),
+    cell(So::CodexHook, Sc::Working, Listed(Working)),
+    cell(So::CodexHook, Sc::Waiting, Listed(NeedsAttention)),
+    cell(So::CodexHook, Sc::Idle, Listed(WaitingForInput)),
+    cell(So::CodexHook, Sc::Killed, Hidden),
+    cell(So::CodexHook, Sc::PidReuse, Hidden),
+    cell(So::CodexHook, Sc::Subagent, Listed(Working)),
     cell(So::Cursor, Sc::Working, Listed(Working)),
     gap(
         So::Cursor,
@@ -222,6 +313,17 @@ const MATRIX: &[Cell] = &[
     cell(So::Cursor, Sc::Killed, Hidden),
     cell(So::Cursor, Sc::PidReuse, Hidden),
     cell(So::Cursor, Sc::Subagent, Listed(Working)),
+    cell(So::CursorHook, Sc::Working, Listed(Working)),
+    gap(
+        So::CursorHook,
+        Sc::Waiting,
+        Listed(NeedsAttention),
+        CURSOR_HOOK_GAP,
+    ),
+    cell(So::CursorHook, Sc::Idle, Listed(WaitingForInput)),
+    cell(So::CursorHook, Sc::Killed, Hidden),
+    cell(So::CursorHook, Sc::PidReuse, Hidden),
+    cell(So::CursorHook, Sc::Subagent, Listed(Working)),
     cell(So::Pi, Sc::Working, Listed(Working)),
     not_applicable(
         So::Pi,
@@ -239,6 +341,51 @@ user, assistant and toolResult messages (pi.rs:8-10). Only an extension can ask 
         Sc::Subagent,
         "Pi 0.87.1 has no built-in subagents (none in its docs); every Pi session is a root \
 (pi.rs:317)",
+    ),
+    noted(
+        So::Opencode,
+        Sc::Working,
+        Listed(Working),
+        OPENCODE_LONG_TURN_NOTE,
+    ),
+    gap(
+        So::Opencode,
+        Sc::Waiting,
+        Listed(NeedsAttention),
+        "OpenCode 2.0.15 keeps a pending permission request in memory only (`permission.asked` is \
+an ephemeral event, packages/schema/src/permission.ts); the database shows the turn as in flight, \
+so it reads as Working",
+    ),
+    cell(So::Opencode, Sc::Idle, Listed(WaitingForInput)),
+    cell(So::Opencode, Sc::Killed, Hidden),
+    heuristic(
+        So::Opencode,
+        Sc::PidReuse,
+        Hidden,
+        OPENCODE_PID_REUSE_HEURISTIC,
+    ),
+    cell(So::Opencode, Sc::Subagent, Listed(Working)),
+    noted(
+        So::Copilot,
+        Sc::Working,
+        Listed(Working),
+        COPILOT_LONG_TURN_NOTE,
+    ),
+    heuristic(
+        So::Copilot,
+        Sc::Waiting,
+        Listed(NeedsAttention),
+        COPILOT_PERMISSION_HEURISTIC,
+    ),
+    cell(So::Copilot, Sc::Idle, Listed(WaitingForInput)),
+    gap(So::Copilot, Sc::Killed, Hidden, COPILOT_NO_PROCESS),
+    gap(So::Copilot, Sc::PidReuse, Hidden, COPILOT_NO_PROCESS),
+    not_applicable(
+        So::Copilot,
+        Sc::Subagent,
+        "a Copilot CLI subagent has no session of its own: its events go into the parent's \
+`events.jsonl` with an `agentId` (session event schema of @github/copilot 1.0.121), and they do \
+not move the parent's status (copilot.rs)",
     ),
 ];
 
@@ -269,16 +416,34 @@ fn check(source: Source, scenario: Scenario) {
 
 /// What the dashboard shows for the scenario's session.
 fn observe(source: Source, scenario: Scenario) -> Expect {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let reports_dir = tmp.path().join("c9watch-reports");
     let fixture = match source {
         So::ClaudeCli => claude_cli(tmp.path(), scenario),
         So::ClaudeLegacy => claude_legacy(tmp.path(), scenario),
-        So::Codex => codex(tmp.path(), scenario),
+        So::Codex => codex(tmp.path(), scenario, 60),
+        So::CodexHook => {
+            hook_events(&reports_dir, Harness::Codex, &codex_hook_events(scenario));
+            // The escalated call was written a second ago: far inside the
+            // 35 s guess, so only the hook can show the wait.
+            codex(tmp.path(), scenario, 1)
+        }
         So::Cursor => cursor(tmp.path(), scenario),
+        So::CursorHook => {
+            hook_events(&reports_dir, Harness::Cursor, &cursor_hook_events(scenario));
+            cursor(tmp.path(), scenario)
+        }
         So::Pi => pi(tmp.path(), scenario),
+        So::Opencode => opencode(tmp.path(), scenario),
+        So::Copilot => copilot(tmp.path(), scenario),
     };
-    let (sessions, _) =
-        enrich_detected_sessions(fixture.detected, DetectionDiagnostics::default()).unwrap();
+    let reports = ReportSnapshot::load(&reports_dir, chrono::Utc::now().timestamp_millis());
+    let (sessions, _) = enrich_detected_sessions_with_reports(
+        fixture.detected,
+        DetectionDiagnostics::default(),
+        &reports,
+    )
+    .unwrap();
     if let Some(root) = &fixture.root_id {
         assert!(
             sessions.iter().any(|s| &s.id == root),
@@ -545,7 +710,8 @@ fn codex_rollout_name(id: &str) -> String {
     format!("rollout-2026-10-14T00-00-00-{id}.jsonl")
 }
 
-fn codex(tmp: &Path, scenario: Scenario) -> Fixture {
+/// `call_age_secs`: how long ago the escalated call of `Waiting` was written.
+fn codex(tmp: &Path, scenario: Scenario, call_age_secs: i64) -> Fixture {
     let day = tmp.join(chrono::Local::now().format("%Y/%m/%d").to_string());
     let root_meta = serde_json::json!({
         "id": CODEX_ROOT, "cwd": "/tmp/accuracy-matrix-codex", "source": "cli",
@@ -559,8 +725,8 @@ fn codex(tmp: &Path, scenario: Scenario) -> Fixture {
     codex_rollout(&day, CODEX_ROOT, root_meta, events);
     let root_path = day.join(codex_rollout_name(CODEX_ROOT));
     if scenario == Sc::Waiting {
-        // An escalated command, written 60 s ago, with no output yet: the
-        // approval dialog is open.
+        // An escalated command, written `call_age_secs` ago, with no output
+        // yet: the approval dialog is open.
         let mut file = std::fs::OpenOptions::new()
             .append(true)
             .open(&root_path)
@@ -572,7 +738,7 @@ fn codex(tmp: &Path, scenario: Scenario) -> Fixture {
             "arguments": r#"{"cmd":"touch probe.txt","sandbox_permissions":"require_escalated"}"#});
         let call = format!(
             r#"{{"timestamp":"{}","type":"response_item","payload":{payload}}}"#,
-            now_rfc3339(60)
+            now_rfc3339(call_age_secs)
         );
         std::io::Write::write_all(&mut file, format!("{call}\n").as_bytes()).unwrap();
     }
@@ -623,6 +789,116 @@ fn subject_fixture(
         subject_id,
         root_id,
     }
+}
+
+// ── Hooks (`c9watch report`) ────────────────────────────────────────
+
+/// Folds hook payloads, as the harness would send them on stdin, into the
+/// report folder through the same entry `c9watch report --from` uses.
+fn hook_events(dir: &Path, harness: Harness, payloads: &[serde_json::Value]) {
+    for payload in payloads {
+        super::report::ingest(
+            harness,
+            payload.to_string().as_bytes(),
+            dir,
+            chrono::Utc::now().timestamp_millis(),
+        )
+        .unwrap();
+    }
+}
+
+fn with_fields(mut base: serde_json::Value, extra: serde_json::Value) -> serde_json::Value {
+    base.as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    base
+}
+
+/// Codex hook payloads: real events captured from Codex CLI 0.174.0
+/// (`tests/fixtures/hook-events/captured-2026-12-04`), with the captured
+/// session and subagent ids replaced by this fixture's, in the payload and
+/// in the rollout file name of `transcript_path`.
+fn codex_hook_events(scenario: Scenario) -> Vec<serde_json::Value> {
+    let (file, lines, ids): (&str, std::ops::RangeInclusive<usize>, &[(&str, &str)]) =
+        match scenario {
+            // A command that ran without a prompt, mid-turn.
+            Sc::Working => ("tools-without-approval.jsonl", 1..=6, &[CAPTURED_TOOLS]),
+            // The approval prompt is up (PermissionRequest, line 6); for
+            // killed / pid reuse the process died there.
+            Sc::Waiting | Sc::Killed | Sc::PidReuse => {
+                ("approval-approved.jsonl", 1..=6, &[CAPTURED_APPROVAL])
+            }
+            // The turn ended (Stop, line 9).
+            Sc::Idle => ("tools-without-approval.jsonl", 1..=9, &[CAPTURED_TOOLS]),
+            // The subagent started and is mid-turn (before its prompt).
+            Sc::Subagent => (
+                "subagent-denied-then-approved.jsonl",
+                1..=13,
+                &[CAPTURED_PARENT, CAPTURED_CHILD],
+            ),
+        };
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/hook-events/captured-2026-12-04/codex")
+        .join(file);
+    let text = std::fs::read_to_string(&path).unwrap();
+    text.lines()
+        .skip(lines.start() - 1)
+        .take(lines.end() - lines.start() + 1)
+        .map(|line| {
+            let line = ids
+                .iter()
+                .fold(line.to_string(), |line, (from, to)| line.replace(from, to));
+            serde_json::from_str(&line).unwrap()
+        })
+        .collect()
+}
+
+/// Captured ids and the fixture ids they stand for.
+const CAPTURED_TOOLS: (&str, &str) = ("00000000-0000-7000-8000-000000000020", CODEX_ROOT);
+const CAPTURED_APPROVAL: (&str, &str) = ("00000000-0000-7000-8000-000000000001", CODEX_ROOT);
+const CAPTURED_PARENT: (&str, &str) = ("00000000-0000-7000-8000-000000000027", CODEX_ROOT);
+const CAPTURED_CHILD: (&str, &str) = ("00000000-0000-7000-8000-000000000034", CODEX_CHILD);
+
+/// Cursor hook payloads (fields from cursor.com/docs/hooks, read
+/// 2026-12-04). Only events that are not permission hooks.
+fn cursor_hook_events(scenario: Scenario) -> Vec<serde_json::Value> {
+    let event = |name: &str, extra: serde_json::Value| {
+        with_fields(
+            serde_json::json!({"conversation_id": CURSOR_ROOT, "generation_id": "g1",
+                "model": "m", "hook_event_name": name, "cursor_version": "1.0.0",
+                "workspace_roots": ["/tmp/accuracy-matrix-cursor"]}),
+            extra,
+        )
+    };
+    let mut events = vec![event(
+        "sessionStart",
+        serde_json::json!({"session_id": CURSOR_ROOT, "is_background_agent": false,
+            "composer_mode": "agent"}),
+    )];
+    match scenario {
+        Sc::Working | Sc::Killed | Sc::PidReuse => {
+            events.push(event(
+                "afterAgentResponse",
+                serde_json::json!({"text": "on it"}),
+            ));
+            events.push(event(
+                "afterShellExecution",
+                serde_json::json!({"command": "ls", "output": "", "duration": 12,
+                    "sandbox": false}),
+            ));
+        }
+        Sc::Waiting => panic!("route1-B: {CURSOR_HOOK_GAP}"),
+        Sc::Idle => events.push(event(
+            "stop",
+            serde_json::json!({"status": "completed", "loop_count": 0}),
+        )),
+        Sc::Subagent => events.push(event(
+            "subagentStart",
+            serde_json::json!({"subagent_id": CURSOR_CHILD, "subagent_type": "explore",
+                "task": "explore", "parent_conversation_id": CURSOR_ROOT}),
+        )),
+    }
+    events
 }
 
 // ── Cursor ──────────────────────────────────────────────────────────
@@ -746,6 +1022,160 @@ fn pi(tmp: &Path, scenario: Scenario) -> Fixture {
     }
 }
 
+// ── OpenCode ────────────────────────────────────────────────────────
+
+const OPENCODE_ROOT: &str = "ses_0accuracymatrixroot00000000";
+const OPENCODE_CHILD: &str = "ses_0accuracymatrixchild0000000";
+
+/// An OpenCode 2 database with the corpus sample's DDL (OpenCode 2.0.15)
+/// and made-up rows, read by the real database reader.
+fn opencode(tmp: &Path, scenario: Scenario) -> Fixture {
+    use super::opencode_db::test_support::{corpus_ddl, FixedProcesses};
+    use super::opencode_db::{OpencodeDbSource, OpencodeProcesses};
+    if scenario == Sc::Waiting {
+        panic!("route1-B: no OpenCode approval signal is in the database");
+    }
+    let now = chrono::Utc::now().timestamp_millis();
+    let db = tmp.join("opencode.db");
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute_batch(&corpus_ddl()).unwrap();
+    conn.execute(
+        "INSERT INTO project (id, worktree, time_created, time_updated, sandboxes) \
+         VALUES ('prj_matrix', '/tmp/accuracy-matrix-opencode', ?1, ?1, '[]')",
+        [now - 600_000],
+    )
+    .unwrap();
+    let session = |id: &str, parent: Option<&str>, claimed: bool| {
+        // The last write was a minute ago. A turn in flight holds the claim
+        // (set when it started); a finished one has its idle outcome.
+        conn.execute(
+            "INSERT INTO session_v2 (id, project_id, parent_id, slug, directory, title, version, \
+             time_created, time_updated, time_suspended, time_idle, idle_outcome) \
+             VALUES (?1, 'prj_matrix', ?2, 's', '/tmp/accuracy-matrix-opencode', 'fix it', \
+             '2.0.15', ?3, ?4, ?5, ?6, ?7)",
+            rusqlite::params![
+                id,
+                parent,
+                now - 600_000,
+                now - 60_000,
+                claimed.then_some(now - 90_000),
+                (!claimed).then_some(now - 60_000),
+                (!claimed).then_some("succeeded"),
+            ],
+        )
+        .unwrap();
+    };
+    let claimed = scenario != Sc::Idle;
+    session(OPENCODE_ROOT, None, claimed);
+    if scenario == Sc::Subagent {
+        session(OPENCODE_CHILD, Some(OPENCODE_ROOT), true);
+    }
+    drop(conn);
+    let processes = match scenario {
+        // No `opencode` process any more.
+        Sc::Killed => OpencodeProcesses::Live(vec![]),
+        // A new OpenCode (possibly on the old pid), started after the
+        // session's last write.
+        Sc::PidReuse => OpencodeProcesses::Live(vec![Some(now - 5_000)]),
+        _ => OpencodeProcesses::Live(vec![Some(now - 3_600_000)]),
+    };
+    let mut source = OpencodeDbSource::at(
+        db,
+        "opencode.db".into(),
+        Box::new(FixedProcesses(processes)),
+    );
+    let detected = source.detect().unwrap();
+    subject_fixture(detected, scenario, OPENCODE_ROOT, OPENCODE_CHILD)
+}
+
+// ── GitHub Copilot CLI ──────────────────────────────────────────────
+
+const COPILOT_ID: &str = "c0b1107c-0000-4000-8000-0000000000c1";
+
+/// One `events.jsonl` line, in the shape of the 1.0.121 session event
+/// schema. Made up for the test, like every Copilot record here.
+fn copilot_event(kind: &str, ago: i64, data: serde_json::Value) -> String {
+    serde_json::json!({"type": kind, "id": format!("{kind}-{ago}"), "parentId": null,
+        "timestamp": now_rfc3339(ago), "data": data})
+    .to_string()
+}
+
+fn copilot(tmp: &Path, scenario: Scenario) -> Fixture {
+    let mut lines = vec![
+        copilot_event(
+            "session.start",
+            600,
+            serde_json::json!({"sessionId": COPILOT_ID, "version": 1,
+                "producer": "copilot-agent", "copilotVersion": "1.0.121",
+                "startTime": now_rfc3339(600),
+                "context": {"cwd": "/tmp/accuracy-matrix-copilot"}}),
+        ),
+        copilot_event(
+            "user.message",
+            590,
+            serde_json::json!({"content": "fix it"}),
+        ),
+        copilot_event(
+            "assistant.turn_start",
+            589,
+            serde_json::json!({"turnId": "0"}),
+        ),
+    ];
+    match scenario {
+        Sc::Idle => lines.extend([
+            copilot_event(
+                "assistant.message",
+                580,
+                serde_json::json!({"messageId": "m1", "content": "Done."}),
+            ),
+            copilot_event(
+                "assistant.turn_end",
+                579,
+                serde_json::json!({"turnId": "0"}),
+            ),
+        ]),
+        Sc::Subagent => unreachable!("not applicable to Copilot"),
+        // Mid-tool; for `Waiting` the shell command waits for permission.
+        _ => {
+            lines.extend([
+                copilot_event(
+                    "assistant.message",
+                    70,
+                    serde_json::json!({"messageId": "m1", "content": "",
+                        "toolRequests": [{"toolCallId": "c1", "name": "bash"}]}),
+                ),
+                copilot_event(
+                    "tool.execution_start",
+                    69,
+                    serde_json::json!({"toolCallId": "c1", "toolName": "bash"}),
+                ),
+            ]);
+            if scenario == Sc::Waiting {
+                lines.push(copilot_event(
+                    "permission.requested",
+                    68,
+                    serde_json::json!({"requestId": "r1",
+                        "permissionRequest": {"kind": "shell", "toolCallId": "c1"}}),
+                ));
+            }
+        }
+    }
+    let home = tmp.join("home");
+    let log = super::adapters::copilot::sessions_root(&home)
+        .join(COPILOT_ID)
+        .join("events.jsonl");
+    write_lines(&log, &lines);
+    // The log was last written a minute ago (Killed and PidReuse: the
+    // process that wrote it is gone; nothing tells c9watch so).
+    set_age(&log, Duration::from_secs(60));
+    let detected = super::adapters::copilot::detect_under(&home).unwrap();
+    Fixture {
+        detected,
+        subject_id: COPILOT_ID.into(),
+        root_id: None,
+    }
+}
+
 // ── Table rendering ─────────────────────────────────────────────────
 
 fn render_cell(cell: &Cell) -> String {
@@ -754,10 +1184,11 @@ fn render_cell(cell: &Cell) -> String {
         Hidden => "hidden".to_string(),
         Expect::NotApplicable(_) => return "➖ n/a".to_string(),
     };
-    match (cell.gap, cell.heuristic) {
-        (Some(_), _) => format!("❌ gap (want {expect})"),
-        (None, Some(_)) => format!("⚠️ {expect} (heuristic)"),
-        (None, None) => format!("✅ {expect}"),
+    match (cell.gap, cell.heuristic, cell.note) {
+        (Some(_), _, _) => format!("❌ gap (want {expect})"),
+        (None, Some(_), _) => format!("⚠️ {expect} (heuristic)"),
+        (None, None, Some(_)) => format!("✅ {expect} (note)"),
+        (None, None, None) => format!("✅ {expect}"),
     }
 }
 
@@ -801,6 +1232,9 @@ fn render_table() -> String {
         "Heuristic cells (the test passes; known errors):",
         |c| c.heuristic,
     );
+    section(&mut out, "Notes (the test passes; a limit to know):", |c| {
+        c.note
+    });
     section(&mut out, "Not applicable (no test):", |c| match c.expect {
         Expect::NotApplicable(why) => Some(why),
         _ => None,
@@ -823,6 +1257,26 @@ fn matrix_has_one_cell_per_source_and_scenario() {
             assert_eq!(count, 1, "{source:?} × {scenario:?}");
         }
     }
+}
+
+/// The OpenCode Working note names the stale-claim limit; keep it true.
+#[test]
+fn opencode_long_turn_note_matches_the_stale_claim_limit() {
+    assert_eq!(super::opencode_db::STALE_CLAIM_MS, 10 * 60 * 1000);
+    assert!(OPENCODE_LONG_TURN_NOTE.contains("10 minutes"));
+    assert!(OPENCODE_LONG_TURN_NOTE.contains("uncertain"));
+}
+
+/// The Copilot notes name the grace period and the stale limit; keep them
+/// true.
+#[test]
+fn copilot_notes_match_the_reader() {
+    use super::adapters::copilot::{PERMISSION_GRACE_MS, STALE_SECS};
+    assert_eq!(PERMISSION_GRACE_MS, 35_000);
+    assert!(COPILOT_PERMISSION_HEURISTIC.contains("35 s"));
+    assert_eq!(STALE_SECS, 10 * 60);
+    assert!(COPILOT_LONG_TURN_NOTE.contains("10 minutes"));
+    assert!(COPILOT_PERMISSION_HEURISTIC.contains("10 minutes"));
 }
 
 #[test]
@@ -879,6 +1333,27 @@ scenario_tests! { Codex;
     codex_subagent => Subagent,
 }
 
+scenario_tests! { CodexHook;
+    codex_hook_working => Working,
+    codex_hook_waiting => Waiting,
+    codex_hook_idle => Idle,
+    codex_hook_killed => Killed,
+    codex_hook_pid_reuse => PidReuse,
+    codex_hook_subagent => Subagent,
+}
+
+scenario_tests! { CursorHook;
+    cursor_hook_working => Working,
+    #[ignore = "route1-B: no documented Cursor hook event marks a wait for approval \
+(cursor.com/docs/hooks, read 2026-12-04). `beforeShellExecution` and `beforeMCPExecution` run \
+before every command, approved or not, and are permission hooks that `report` must not be"]
+    cursor_hook_waiting => Waiting,
+    cursor_hook_idle => Idle,
+    cursor_hook_killed => Killed,
+    cursor_hook_pid_reuse => PidReuse,
+    cursor_hook_subagent => Subagent,
+}
+
 scenario_tests! { Cursor;
     cursor_working => Working,
     #[ignore = "route1-B: no approval signal is known in the Cursor transcript (records are role messages and \
@@ -895,4 +1370,80 @@ scenario_tests! { Pi;
     pi_idle => Idle,
     pi_killed => Killed,
     pi_pid_reuse => PidReuse,
+}
+
+scenario_tests! { Opencode;
+    opencode_working => Working,
+    #[ignore = "route1-B: OpenCode 2.0.15 keeps a pending permission request in memory only (`permission.asked` is \
+an ephemeral event, packages/schema/src/permission.ts); the database shows the turn as in flight, \
+so it reads as Working"]
+    opencode_waiting => Waiting,
+    opencode_idle => Idle,
+    opencode_killed => Killed,
+    opencode_pid_reuse => PidReuse,
+    opencode_subagent => Subagent,
+}
+
+scenario_tests! { Copilot;
+    copilot_working => Working,
+    copilot_waiting => Waiting,
+    copilot_idle => Idle,
+    #[ignore = "route1-B: c9watch reads no process evidence for Copilot CLI (whether it \
+keeps `events.jsonl` open, and the name of its per-session in-use lock, are not confirmed), so a \
+session whose process is gone stays listed until its log is 30 min (idle) or 4 h (working or \
+waiting) old, or until `session.shutdown`"]
+    copilot_killed => Killed,
+    #[ignore = "route1-B: c9watch reads no process evidence for Copilot CLI (whether it \
+keeps `events.jsonl` open, and the name of its per-session in-use lock, are not confirmed), so a \
+session whose process is gone stays listed until its log is 30 min (idle) or 4 h (working or \
+waiting) old, or until `session.shutdown`"]
+    copilot_pid_reuse => PidReuse,
+}
+
+// ── Hook rows: what the hook adds ───────────────────────────────────
+
+fn codex_status_with(
+    scenario: Scenario,
+    call_age_secs: i64,
+    events: &[serde_json::Value],
+) -> Expect {
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let reports_dir = tmp.path().join("c9watch-reports");
+    hook_events(&reports_dir, Harness::Codex, events);
+    let fixture = codex(tmp.path(), scenario, call_age_secs);
+    let reports = ReportSnapshot::load(&reports_dir, chrono::Utc::now().timestamp_millis());
+    let (sessions, _) = enrich_detected_sessions_with_reports(
+        fixture.detected,
+        DetectionDiagnostics::default(),
+        &reports,
+    )
+    .unwrap();
+    match sessions.iter().find(|s| s.id == fixture.subject_id) {
+        Some(s) => Listed(s.status.clone()),
+        None => Hidden,
+    }
+}
+
+/// Without the hook, the `Codex (hook) × waiting` fixture shows Working:
+/// the cell is the hook's doing, not the 35 s guess.
+#[test]
+fn codex_hook_waiting_is_the_hooks_doing() {
+    assert_eq!(codex_status_with(Sc::Waiting, 1, &[]), Listed(Working));
+}
+
+/// With the hook reporting, the escalation guess yields once the hook saw
+/// the session move on after the call; with no hook event after the call
+/// the guess stands (an approval path that runs no hook still shows).
+#[test]
+fn codex_escalation_guess_yields_to_hook_progress() {
+    let mut events = codex_hook_events(Sc::Working);
+    // The hook saw the tool result (stamped now) after the call written
+    // 60 s ago.
+    assert_eq!(codex_status_with(Sc::Waiting, 60, &events), Listed(Working));
+    // Only `SessionStart`: the hook is installed but saw no progress.
+    events.truncate(1);
+    assert_eq!(
+        codex_status_with(Sc::Waiting, 60, &events),
+        Listed(NeedsAttention)
+    );
 }

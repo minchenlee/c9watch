@@ -155,7 +155,7 @@ pub(super) fn cmd_schema(name: &str) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     #[test]
@@ -222,7 +222,7 @@ mod tests {
     use serde_json::Value;
     use std::path::Path;
 
-    fn schema_value(name: &str) -> Value {
+    pub(in crate::cli) fn schema_value(name: &str) -> Value {
         serde_json::from_str(schema_text(name).unwrap()).unwrap()
     }
 
@@ -230,7 +230,7 @@ mod tests {
     /// that lists `properties` and says nothing about other properties. The
     /// published files stay open (new fields are not breaking); a golden
     /// that passes the closed copy has no field the schema does not name.
-    fn closed(schema: Value) -> Value {
+    pub(in crate::cli) fn closed(schema: Value) -> Value {
         match schema {
             Value::Object(mut map) => {
                 if map.contains_key("properties") && !map.contains_key("additionalProperties") {
@@ -271,11 +271,19 @@ mod tests {
         }
     }
 
-    fn assert_valid(schema_name: &str, instance: &Value, golden: &str) {
-        for (label, schema) in [
-            ("published", schema_value(schema_name)),
-            ("closed", closed(schema_value(schema_name))),
-        ] {
+    pub(in crate::cli) fn assert_valid(schema_name: &str, instance: &Value, golden: &str) {
+        assert_valid_against(schema_value(schema_name), schema_name, instance, golden);
+    }
+
+    /// [`assert_valid`] with the schema given: the published copy and the
+    /// closed one.
+    pub(in crate::cli) fn assert_valid_against(
+        schema: Value,
+        schema_name: &str,
+        instance: &Value,
+        golden: &str,
+    ) {
+        for (label, schema) in [("published", schema.clone()), ("closed", closed(schema))] {
             let validator = jsonschema::validator_for(&schema)
                 .unwrap_or_else(|e| panic!("{schema_name}.schema.json: {e}"));
             let errors: Vec<String> = validator
@@ -401,16 +409,36 @@ mod tests {
 
     /// `self` prints `versioned(full_session(..))`, the full form of a
     /// `list` session with `schema`. No golden runs `self` (it needs a
-    /// Claude Code parent process), so the sessions of the per-provider
-    /// `list` goldens, built from the corpus, are checked as `self` objects
-    /// against the published and the closed copy; an unnamed field fails.
+    /// Claude Code parent process), so the sessions of every per-provider
+    /// `list` golden (`list-<provider>.json`, built from the corpus or, for a
+    /// provider with no real record yet, from a fixture labelled synthetic)
+    /// are checked as `self` objects against the published and the closed
+    /// copy; an unnamed field fails.
     #[test]
-    fn real_sessions_match_the_self_schema() {
-        let mut checked = 0;
-        for golden in ["list-claude-code", "list-codex", "list-cursor", "list-pi"] {
-            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("tests/fixtures/cli-golden")
-                .join(format!("{golden}.json"));
+    fn list_golden_sessions_match_the_self_schema() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cli-golden");
+        // `list-<provider>.json`, the key in kebab case (`list-claude-code`),
+        // for every provider of the registry that has one.
+        let goldens: Vec<String> = crate::harness::registry()
+            .providers
+            .iter()
+            .map(crate::harness::list_golden_name)
+            .filter(|g| dir.join(format!("{g}.json")).is_file())
+            .collect();
+        // The corpus replays are among them.
+        for corpus in [
+            "list-claude-code",
+            "list-codex",
+            "list-cursor",
+            "list-pi",
+            "list-opencode",
+        ] {
+            assert!(goldens.iter().any(|g| g == corpus), "{corpus} is missing");
+        }
+        for golden in &goldens {
+            let golden = golden.as_str();
+            let mut checked = 0;
+            let path = dir.join(format!("{golden}.json"));
             let list: Value =
                 denormalize(serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap());
             for session in list["sessions"].as_array().unwrap() {
@@ -424,8 +452,9 @@ mod tests {
                     .is_valid(&extra));
                 checked += 1;
             }
+            // Every golden is checked on at least one session.
+            assert!(checked >= 1, "{golden} has no session");
         }
-        assert_eq!(checked, 4);
     }
 
     /// Roadmap M2's additive fields are named in the schema files: a

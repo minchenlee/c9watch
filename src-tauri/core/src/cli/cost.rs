@@ -83,9 +83,15 @@ fn resolve_cost_session_identity(
 
 fn parse_provider_scoped_cost_reference(reference: &str) -> (Option<&str>, &str) {
     match split_provider_scoped(reference) {
-        // Cost data has no OpenCode records; `opencode:` stays a raw needle
-        // so `--session` length checks and messages are unchanged.
-        Some((provider, raw_id)) if provider != session::SessionProvider::Opencode => {
+        // Cost data comes from record files. A provider without them
+        // (OpenCode) has no cost records: its prefix stays a raw needle so
+        // `--session` length checks and messages are unchanged.
+        Some((provider, raw_id))
+            if session::adapters::adapter(provider)
+                .harness()
+                .record_files
+                .is_some() =>
+        {
             (Some(provider.as_key()), raw_id)
         }
         _ => (None, reference),

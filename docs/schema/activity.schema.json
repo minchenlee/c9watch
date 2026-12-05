@@ -417,7 +417,7 @@
   "$defs": {
     "provider": {
       "type": "string",
-      "description": "Provider key. Known values: claudeCode, codex, cursor, pi, opencode. New providers can be added without a new schema number."
+      "description": "Provider key, such as claudeCode or codex. The set is open: `c9watch list --help` names the providers this build reads, and `reported` marks a session only `c9watch report` knows, of a source with no adapter. New providers can be added without a new schema number."
     },
     "cost": {
       "type": "object",

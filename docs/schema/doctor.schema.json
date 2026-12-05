@@ -15,7 +15,7 @@
     },
     "providers": {
       "type": "array",
-      "description": "One entry per provider c9watch knows, in a fixed order; each provider appears once.",
+      "description": "One entry per provider c9watch knows, in a fixed order; each provider appears once. reported is never listed: it is not a harness c9watch reads.",
       "items": {
         "$ref": "#/$defs/providerHealth"
       }
@@ -24,7 +24,7 @@
   "$defs": {
     "provider": {
       "type": "string",
-      "description": "Provider key. Known values: claudeCode, codex, cursor, pi, opencode. New providers can be added without a new schema number."
+      "description": "Provider key, such as claudeCode or codex. The set is open: `c9watch list --help` names the providers this build reads, and `reported` marks a session only `c9watch report` knows, of a source with no adapter. New providers can be added without a new schema number."
     },
     "providerHealth": {
       "type": "object",
@@ -143,7 +143,7 @@
             "properties": {
               "code": {
                 "type": "string",
-                "description": "Stable code. Known values: notVerified, dataRootUnreadable, openCode2WithoutServer, openCodeNoServer, openCodeServerFailed, openCodeServerUnreadable, unknownRecordTypes, unreadableRecords, uncertainSessions."
+                "description": "Stable code. Known values: notVerified, dataRootUnreadable, copilotHomeNotFollowed, openCodeDatabaseLocked, openCodeDatabaseNotChecked, openCodeDatabaseUnknown, openCodeNoServer, openCodeServerFailed, openCodeServerUnreadable, unknownRecordTypes, unreadableRecords, uncertainSessions. openCode2WithoutServer is no longer printed (since c9watch reads the OpenCode 2 database)."
               },
               "message": {
                 "type": "string",

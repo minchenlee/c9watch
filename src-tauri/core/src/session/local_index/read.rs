@@ -54,8 +54,15 @@ pub(crate) fn source_is_missing(session: &IndexedSession) -> bool {
     let Some(source) = session.source.as_ref() else {
         return false;
     };
-    !source.path.is_empty()
-        && super::source_state(Path::new(&source.path)) == super::SourceState::Missing
+    if source.path.is_empty() {
+        return false;
+    }
+    let path = Path::new(&source.path);
+    let state = match crate::session::adapters::registry().find(session.identity.provider) {
+        Some(adapter) => adapter.source_state(path, &session.identity.session_id),
+        None => super::source_state(path),
+    };
+    state == super::SourceState::Missing
 }
 
 /// The gone sessions of `index` that may be added to a live result whose
@@ -243,13 +250,12 @@ pub enum GoneActivity {
     Unreadable { reason: String },
 }
 
-/// The id as the index stores it: Codex thread ids are in lower case (the
-/// rollout file names give them so, and the live path matches them in any
-/// case); other ids are kept as they are.
+/// The id as the index stores it: `ProviderAdapter::stored_id` (Codex
+/// thread ids are in lower case; other ids are kept as they are).
 pub(crate) fn stored_id(provider: SessionProvider, session_id: &str) -> String {
-    match provider {
-        SessionProvider::Codex => session_id.to_ascii_lowercase(),
-        _ => session_id.to_string(),
+    match crate::session::adapters::registry().find(provider) {
+        Some(adapter) => adapter.stored_id(session_id),
+        None => session_id.to_string(),
     }
 }
 

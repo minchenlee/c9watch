@@ -92,7 +92,8 @@
 	function tipLeave() { tooltipText = ''; }
 	function tipMove(e: MouseEvent) { tooltipX = e.clientX + 12; tooltipY = e.clientY + 12; }
 
-	let cardTitle = $derived(sessionDisplayTitle(session));
+	// A reported session has no prompt or title: its `<source>/<session>` id names it.
+	let cardTitle = $derived(sessionDisplayTitle(session) || (session.provider === 'reported' ? session.id : ''));
 	let startedAtIso = $derived(
 		session.startedAtMs != null
 			? new Date(session.startedAtMs).toISOString()
@@ -212,7 +213,7 @@
 		<!-- Project & Stats Row -->
 			<div class="stats-row">
 				<div class="badge-group">
-					<ProviderBadge provider={session.provider} surface={session.surface} {compact} />
+					<ProviderBadge provider={session.provider} surface={session.surface} reportedSource={session.reportedSource} {compact} />
 					{#if sourceHealthMeta}
 						<span class="source-health-badge {sourceHealthMeta.modifier}" title={sourceHealthMeta.title}>{sourceHealthMeta.label}</span>
 					{/if}

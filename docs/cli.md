@@ -1,6 +1,6 @@
 # c9watch CLI
 
-A JSON-based CLI for monitoring and querying coding-agent sessions: Claude Code, Codex, Cursor Agent, Pi and OpenCode (preview). Designed for agent-to-agent workflows — all output is structured JSON on stdout, with no stderr noise.
+A JSON-based CLI for monitoring and querying coding-agent sessions: <!-- harness:agents -->Claude Code, Codex, Cursor Agent, Pi, OpenCode and GitHub Copilot CLI (preview)<!-- /harness:agents -->. Designed for agent-to-agent workflows — all output is structured JSON on stdout, with no stderr noise.
 
 Not every command covers every provider. See [Provider coverage](#provider-coverage).
 
@@ -100,7 +100,7 @@ The output is one object: `schema` (`1`), `sessions` (the sessions below) and
 
 Null/empty optional fields are omitted to save tokens.
 
-Every session also has `provider` (`claudeCode`, `codex`, `cursor`, `pi`, `opencode`) and `sessionKey` (`provider:id`).
+Every session also has `provider` (<!-- harness:keys -->`claudeCode`, `codex`, `cursor`, `pi`, `opencode`, `copilot`<!-- /harness:keys -->) and `sessionKey` (`provider:id`).
 
 #### Status values
 
@@ -156,11 +156,11 @@ c9watch search "refactor parser" --project c9watch
 }
 ```
 
-Search covers Claude Code, Codex, Cursor Agent, and Pi history; it does not cover OpenCode. Each hit includes `provider`, `surface`, and `agentKind` so consumers can distinguish the source and session type.
+Search covers the providers with `history`, `search` in [Provider coverage](#provider-coverage). Each hit includes `provider`, `surface`, and `agentKind` so consumers can distinguish the source and session type.
 
 ### `history` — Past Sessions
 
-Lists past sessions of Claude Code (`~/.claude/history.jsonl`), Codex, Cursor Agent and Pi, sorted newest first. OpenCode sessions are not in history.
+Lists past sessions, sorted newest first, of the providers with `history`, `search` in [Provider coverage](#provider-coverage) (for Claude Code, `~/.claude/history.jsonl`).
 
 ```bash
 c9watch history              # All history
@@ -311,7 +311,8 @@ names, times or folders.
 | OpenCode child session (`agentKind: subagent`) | `parentThreadId` | `opencode:<id>` |
 
 A child hangs under the first parent it records that is live. With none live
-it is a root with `missingParent`. Not linked: Pi sessions; Claude Code
+it is a root with `missingParent`. Not linked: sessions of a provider that
+records no parent (not in the table above, such as Pi); Claude Code
 sessions started by another program (Agent SDK, `claude -p`), which record no
 parent; Codex threads started from Claude Code (`surface: integration`), which
 do not name the Claude Code session; anything across providers. Codex
@@ -359,11 +360,11 @@ c9watch activity 019a --compact                # Bare prefix, no command text
 ```
 
 **Providers.** Claude Code (the transcript under `~/.claude/projects/`) and
-Codex (every rollout file of the thread under `~/.codex/sessions/`). Cursor,
-Pi and OpenCode are not supported: the command exits 1 with
-`activity is not supported for Cursor sessions (supported: Claude Code, Codex)`
-(`Pi`, `OpenCode` likewise). An OpenCode key is not resolved at all, so no
-server is contacted.
+Codex (every rollout file of the thread under `~/.codex/sessions/`): the
+providers with `activity` in [Provider coverage](#provider-coverage). For any
+other provider the command exits 1 with, for example,
+`activity is not supported for Cursor sessions (supported: Claude Code, Codex)`.
+An OpenCode key is not resolved at all, so no server is contacted.
 
 **Session reference.** A session key (`claudeCode:<id>`, `codex:<id>`), a bare
 ID, or a unique prefix of either.
@@ -617,7 +618,7 @@ Without `--compact`, command text and subagent descriptions are printed, as
   be told from the marker: during a turn it ends the turn as aborted, and
   right after a finished turn it is neither a prompt nor a turn end. Stop
   hooks that keep a turn going are not handled.
-- Cursor, Pi and OpenCode have no timeline.
+- Providers without `activity` in [Provider coverage](#provider-coverage) have no timeline.
 
 ### `stop` — Stop a Session
 
@@ -636,7 +637,7 @@ c9watch stop claudeCode:<session-id>     # session key from `list` / `watch`
 `sessionKey` is printed only for the key form. The key must be a whole Claude
 Code key (no prefix). A key of another provider is refused without reading any
 process:
-`only Claude Code sessions can be stopped; 'codex:<id>' is a Codex session`.
+`only a Claude Code session can be stopped; 'codex:<id>' is a Codex session`.
 In both forms c9watch sends SIGTERM only to a session its own detection reports
 as a stoppable Claude Code session (`canStop` in `list`), and only while the
 process has the start time detection saw: a PID that now belongs to another
@@ -669,6 +670,31 @@ c9watch hooks --uninstall   # remove them
 
 With no flags, reads one Claude Code hook event from stdin; Claude Code runs it.
 See [Claude Code hooks](claude-hooks.md).
+
+### `report` — Report Status From a Hook (opt-in)
+
+```bash
+c9watch report --from codex     # in a Codex hook: reads the hook event on stdin
+c9watch report --from cursor    # in a Cursor hook
+c9watch report --source my-agent --session run-1 --state waiting --tool shell
+c9watch report --install codex [--dry-run]    # add the Codex hooks to ~/.codex/hooks.json
+c9watch report --uninstall codex [--dry-run]  # remove them
+```
+
+The hook forms print nothing; `--install` / `--uninstall` print what they
+change. With `--from` it always exits 0, so the hook never decides
+anything. c9watch never edits a harness config on its own: you add the hook
+yourself, or run `--install codex`, which prints every entry it adds, backs
+up the file, refuses a file it cannot parse and is undone by
+`--uninstall codex`. Codex then asks you to review the hooks once in
+`/hooks`.
+Sessions of a `--source` with no adapter are listed by `list`, `status`,
+`watch`, `wait` and `tree` (as roots; not with `--provider`) as
+`provider: "reported"`, with `reportedSource`. A bad value or `--dry-run`
+without `--install`/`--uninstall` is a usage error (exit 2) and writes
+nothing; the flag form prints nothing and exits 0, or 1 with a JSON error
+when the state cannot be written. See [report.md](report.md) and
+[cli-contract.md](cli-contract.md).
 
 ### `index` — Local Index
 
@@ -883,21 +909,22 @@ c9watch doctor
 |---|---|
 | `verified` | The installed version is on the verified line. |
 | `unverified` | Installed, but the version is newer or older than the verified line, or not known. |
-| `unreadable` | The data is there but c9watch cannot read it (for example an OpenCode 2 database with no server connected). |
+| `unreadable` | The data is there but c9watch cannot read it (for example an OpenCode database that another program keeps locked, or whose layout c9watch does not know). |
 | `notInstalled` | No binary on `PATH` and no data. |
 
 `verifiedLine` says how far the verified version reaches: `exact`, `minor`
 (same `major.minor`) or `major`. The installed version comes from
 `<harness> --version` (no other argument, no shell, 2 s limit), the OpenCode
-server, or the newest record. `doctor` reads up to 20 of the newest record
+server, or the newest record (for OpenCode: the `version` of the newest
+session in its database). `doctor` reads up to 20 of the newest record
 files per agent and counts record types c9watch does not know
 (`unknownRecordTypes`), lines it cannot parse (`unreadableRecords`), and files
 whose last status record it cannot understand (`uncertainSessions`). It sends
 nothing over the network except to a configured OpenCode server, and writes
 nothing. The same report is in the app under Settings › About & updates.
 
-`monitorHint` is `false` for an agent the app's Monitor hint leaves out
-(Cursor, and OpenCode until c9watch reads OpenCode 2); Settings and `doctor`
+`monitorHint` is `false` for an agent the app's Monitor hint leaves out (for
+example Cursor; `doctor` prints the value for each agent); Settings and `doctor`
 still show its state.
 
 In the app, the checks run once when the Monitor loads, off the UI thread (the
@@ -923,7 +950,7 @@ status for it.
 
 `list`, `status`, `self`, `watch`, `wait` and `tree` take `--provider <name>` to read
 only some providers. Names are the `provider` keys of the JSON output:
-`claudeCode`, `codex`, `cursor`, `pi`, `opencode`. Repeat the flag or separate
+<!-- harness:keys -->`claudeCode`, `codex`, `cursor`, `pi`, `opencode`, `copilot`<!-- /harness:keys -->. Repeat the flag or separate
 names with commas.
 
 ```bash
@@ -956,8 +983,9 @@ c9watch tasks 5c54          # Matches 5c5426de-08b0-484a-b1ae-1df59ac84a39
 ```
 
 `view`, `tasks`, and `cost --session` also accept the provider-scoped keys
-emitted by `list` and `watch`: `claudeCode:<id>`, `codex:<id>`,
-`cursor:<id>`, `pi:<id>`, or `opencode:<id>` (`cost` has no OpenCode data).
+emitted by `list` and `watch`: `<provider>:<id>`, such as `claudeCode:<id>` or
+`codex:<id>` (`cost` only for the providers with `cost` in
+[Provider coverage](#provider-coverage)).
 This is the explicit form to use when the same raw ID exists
 under more than one provider.
 
@@ -965,32 +993,46 @@ under more than one provider.
 prefix) but resolves them on its own, without writing anything; see
 [`activity`](#activity--what-a-session-did).
 
-If the prefix is ambiguous (matches multiple sessions), an error is returned. Prefix resolution scans transcript filenames directly — no process detection needed. OpenCode ids come from the configured server instead.
+If the prefix is ambiguous (matches multiple sessions), an error is returned. Prefix resolution scans transcript filenames directly — no process detection needed. OpenCode ids come from its database (or, when one is set, from the configured server) instead.
 
 ## Provider coverage
 
-| Command | Claude Code | Codex | Cursor Agent | Pi | OpenCode (preview) |
-|---|---|---|---|---|---|
-| `list`, `status`, `watch`, `wait` | yes | yes | yes | yes | yes, when `C9WATCH_OPENCODE_URL` is set |
-| `tree`, `wait --children` | yes (subagents, teammates) | yes (threads) | yes (subagent chats) | yes (no links) | yes (child sessions), when `C9WATCH_OPENCODE_URL` is set |
-| `view` | yes | yes | yes | yes | yes, when `C9WATCH_OPENCODE_URL` is set |
-| `history`, `search` | yes | yes | yes | yes | no |
-| `cost` | yes | yes | no | yes | no |
-| `activity` | yes | yes | no | no | no |
-| `tasks`, `stop`, `self` | yes | no | no | no | no |
+<!-- harness:coverage:start -->
+| Command | Claude Code | Codex | Cursor Agent | Pi | OpenCode | GitHub Copilot CLI (preview) |
+|---|---|---|---|---|---|---|
+| `list`, `status`, `watch`, `wait` | yes | yes | yes | yes | yes | yes |
+| `tree`, `wait --children` | yes (subagents, teammates) | yes (threads) | yes (subagent chats) | yes (no links) | yes (child sessions) | yes (no links) |
+| `view` | yes | yes | yes | yes | yes | yes |
+| `history`, `search` | yes | yes | yes | yes | no | no |
+| `cost` | yes | yes | no | yes | no | no |
+| `activity` | yes | yes | no | no | no | no |
+| `tasks`, `stop`, `self` | yes | no | no | no | no | no |
+<!-- harness:coverage:end -->
 
-`NeedsAttention` is not reported for every provider: Cursor Agent, Pi and OpenCode sessions never show it, and for Codex an approval of an escalated command is a 35-second heuristic. See [accuracy-matrix.md](accuracy-matrix.md).
+The table is generated from each provider's adapter (a test compares it).
+What `tree` links for each provider is in [`tree`](#tree--who-started-whom).
 
-### OpenCode (preview)
+`NeedsAttention` is not reported for every provider: <!-- harness:needs-attention -->Claude Code, Codex and GitHub Copilot CLI sessions can show it; Cursor Agent, Pi and OpenCode sessions never do<!-- /harness:needs-attention -->. For Codex an approval of an escalated command is a 35-second heuristic, and so is a GitHub Copilot CLI permission request. [accuracy-matrix.md](accuracy-matrix.md) says, for each provider, whether a test proves it. With the opt-in Codex hook ([report.md](report.md)) a Codex approval shows at once.
 
-c9watch does not discover OpenCode. It reads one OpenCode HTTP server that you name: set `C9WATCH_OPENCODE_URL` (and `C9WATCH_OPENCODE_USERNAME` / `C9WATCH_OPENCODE_PASSWORD` if the server asks for Basic authentication) in the environment that runs `c9watch`. Without it, no OpenCode session is listed.
+### OpenCode
 
-- Status comes from the server: `busy` is `Working`, `idle` is `WaitingForInput`, `retry`, an unknown status or an offline server is `Connecting` (an unknown status and an offline server also set `statusCertainty`). A permission wait can still show `Working`.
+No setup. c9watch reads OpenCode 2's own database, `$XDG_DATA_HOME/opencode/opencode.db` (by default `~/.local/share/opencode/opencode.db`), read-only, and keeps no conversation text. Verified with OpenCode 2.0.15 from an idle sample (`c9watch doctor` compares your version).
+
+What c9watch touches there:
+
+- `list`, `status`, `watch`, `wait`, `view`, references and the app open the database only while an `opencode` process runs. With none, the database is not opened at all.
+- The database is never opened when that would create a file. OpenCode keeps it in WAL mode; when OpenCode has it open, its `opencode.db-wal` and `opencode.db-shm` files exist, and c9watch reads through them as any SQLite reader does (it writes its read marks into the `-shm` shared-memory file). If either file is missing, c9watch does not open the database, because SQLite would create both and a read-only reader cannot remove them. A symbolic link to the database or a folder above it is followed first, and the check is made next to the real file. `doctor` follows the same rule whether or not OpenCode runs, and says `c9watch reads <path> only while OpenCode is running.` when it did not open it.
+- c9watch never writes to `opencode.db` or `opencode.db-wal`.
+
+Status:
+
+- A session is listed while an `opencode` process runs: a turn in flight is `Working`, a finished turn is `WaitingForInput` for 30 minutes after its last write. A child session is a subagent (`parentThreadId`). With no `opencode` process, no OpenCode session is listed.
+- A turn in flight with no write to its session or its child sessions (one level) for 10 minutes shows `Connecting` with `statusCertainty: "uncertain"` (OpenCode writes nothing while a tool runs, and an OpenCode that died next to another one leaves its turn marked in flight).
+- A permission wait shows `Working`: OpenCode does not write pending permission requests to its database. A tool run or a permission wait longer than 10 minutes shows uncertain, by the rule above. An idle outcome c9watch does not know shows `Connecting` with `statusCertainty: "uncertain"`.
+- A database that another program keeps locked, or whose layout c9watch does not know (a missing column, or a value of another type in a session it reads), is named in `list`'s `unreadableSources` and shown as `unreadable` by `doctor`; no OpenCode status is shown then. `view` and a session reference that matches nothing name it too (OpenCode not running is not such a problem: the reference just finds nothing). In the app, the last cards stay, marked stale, and their status is uncertain after three failed reads, for as long as the database cannot be read. During such a read, `watch` prints `stopped` for each OpenCode session and the session again when the read works, and `wait` can end on that `stopped`.
 - Sessions have `pid` 0 and `canOpen`, `canStop`, `canRename` all `false`.
-- `view opencode:<session-id>` reads the conversation (text and tool results). There is no history, search, cost or tasks.
-- OpenCode 2 is not read yet. Pointed at an OpenCode 2 server (checked with 2.0.15), `list` returns no OpenCode sessions and names no error; `doctor` shows OpenCode as not verified. With no server set, an OpenCode 2 database (`$XDG_DATA_HOME/opencode/opencode.db`, by default `~/.local/share/opencode/opencode.db`) is named in `list`'s `unreadableSources` and shown as unreadable by `doctor`.
-
-Details and limits: [opencode-preview.md](opencode-preview.md).
+- `view opencode:<session-id>` reads the conversation from the database (text, reasoning, tool calls and results). There is no history, search, cost or tasks.
+- A server you set still wins: with `C9WATCH_OPENCODE_URL` set (and `C9WATCH_OPENCODE_USERNAME` / `C9WATCH_OPENCODE_PASSWORD` if the server asks for Basic authentication), c9watch reads that OpenCode 1 server instead of the database, as before. The verified version applies to the database: `doctor` does not compare a server with it. Details of the server path: [opencode-preview.md](opencode-preview.md).
 
 ## Agent Workflow Examples
 
@@ -1030,4 +1072,4 @@ c9watch search "database migration" --project myapp
 - **An unknown command never opens the app.** In the desktop app's binary, any first argument that does not start with `-` is a CLI command. The app opens with no argument, or with a first argument that starts with `-` and is not a CLI flag (macOS passes `-psn_…` when it starts the app), so an unknown flag in first position opens the app instead of printing a usage error.
 - **No stderr noise** — debug warnings are suppressed in CLI mode.
 - **System XML tags** (e.g., `<local-command-caveat>`, `<system-reminder>`) are stripped from all text fields.
-- **Write path** — `stop` signals a Claude Code process, and `hooks` / `usage-bridge` with `--install` (or `hooks --uninstall`) edit `~/.claude/settings.json` after a backup. No other command changes an agent's sessions or settings. c9watch does write its own caches and state: for example `history`, `search` and `cost` update `~/.codex/c9watch-archive-cache.json`, `hooks` (run by Claude Code) records prompt state, and `usage-bridge` records a usage snapshot. c9watch does not start sessions or send input to them.
+- **Write path** — `stop` signals a Claude Code process, and `hooks` / `usage-bridge` with `--install` (or `hooks --uninstall`) edit `~/.claude/settings.json` after a backup. `report --install codex` / `--uninstall codex` edit `~/.codex/hooks.json` (or `$CODEX_HOME/hooks.json`) after a backup, only when you run them. No other command changes an agent's sessions or settings; `report` itself writes only c9watch's own state files. c9watch does write its own caches and state: for example `history`, `search` and `cost` update `~/.codex/c9watch-archive-cache.json`, `hooks` (run by Claude Code) records prompt state, and `usage-bridge` records a usage snapshot. c9watch does not start sessions or send input to them.

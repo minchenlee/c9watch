@@ -1,0 +1,31 @@
+{
+  "diagnostics": {
+    "claudeProcessesFound": 0,
+    "fdaLikelyNeeded": false,
+    "hiddenClaudeSessions": [],
+    "processesWithCwd": 0
+  },
+  "schema": 1,
+  "sessions": [
+    {
+      "agentKind": "root",
+      "canOpen": false,
+      "canRename": false,
+      "canStop": false,
+      "firstPrompt": "redacted title",
+      "id": "ses_00040002",
+      "kind": "interactive",
+      "latestMessage": "redacted text 4",
+      "messageCount": 0,
+      "modified": "<TIME>",
+      "pid": 0,
+      "projectPath": "/Users/dev/project",
+      "provider": "opencode",
+      "sessionKey": "opencode:ses_00040002",
+      "sessionName": "redacted title",
+      "sourceHealth": "stale",
+      "status": "WaitingForInput",
+      "surface": "unknown"
+    }
+  ]
+}

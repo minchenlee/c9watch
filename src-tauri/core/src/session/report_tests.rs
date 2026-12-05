@@ -1,0 +1,1486 @@
+use super::*;
+
+const T0: i64 = 1_800_000_000_000;
+const CODEX_ID: &str = "019f0000-0000-7000-8000-00000000aaaa";
+
+fn codex(dir: &Path, payload: serde_json::Value, now_ms: i64) {
+    ingest(Harness::Codex, payload.to_string().as_bytes(), dir, now_ms).unwrap();
+}
+
+fn codex_event(name: &str, extra: serde_json::Value) -> serde_json::Value {
+    let mut v = serde_json::json!({
+        "session_id": CODEX_ID,
+        "transcript_path": format!("/home/u/.codex/sessions/2026/12/04/rollout-2026-12-04T10-00-00-{CODEX_ID}.jsonl"),
+        "cwd": "/home/u/project",
+        "hook_event_name": name,
+        "model": "m",
+    });
+    v.as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    v
+}
+
+fn load_one(dir: &Path, now_ms: i64) -> ReportRecord {
+    let snapshot = ReportSnapshot::load(dir, now_ms);
+    assert_eq!(snapshot.records.len(), 1, "{:?}", snapshot.records);
+    snapshot.records[0].clone()
+}
+
+#[test]
+fn codex_approval_enters_and_leaves_waiting() {
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let dir = tmp.path().join("reports");
+    codex(
+        &dir,
+        codex_event("SessionStart", serde_json::json!({"source": "startup"})),
+        T0,
+    );
+    codex(
+        &dir,
+        codex_event(
+            "UserPromptSubmit",
+            serde_json::json!({"prompt": "secret prompt"}),
+        ),
+        T0 + 1,
+    );
+    codex(
+        &dir,
+        codex_event(
+            "PreToolUse",
+            serde_json::json!({"tool_name": "Bash",
+        "tool_use_id": "call_1", "tool_input": {"command": "secret command"}}),
+        ),
+        T0 + 2,
+    );
+    let r = load_one(&dir, T0 + 2);
+    assert!(r.waits.is_empty(), "an ordinary tool event is not a wait");
+    assert_eq!(r.status(), Some(SessionStatus::Working));
+
+    codex(
+        &dir,
+        codex_event(
+            "PermissionRequest",
+            serde_json::json!({"tool_name": "Bash",
+        "tool_input": {"command": "secret command", "description": null}}),
+        ),
+        T0 + 3,
+    );
+    let r = load_one(&dir, T0 + 3);
+    assert_eq!(r.status(), Some(SessionStatus::NeedsAttention));
+    assert_eq!(r.waits[0].tool_name.as_deref(), Some("Bash"));
+
+    // Another tool's result does not answer the Bash approval.
+    codex(
+        &dir,
+        codex_event(
+            "PostToolUse",
+            serde_json::json!({"tool_name": "apply_patch",
+        "tool_use_id": "call_0", "tool_response": "secret output"}),
+        ),
+        T0 + 4,
+    );
+    assert_eq!(
+        load_one(&dir, T0 + 4).status(),
+        Some(SessionStatus::NeedsAttention)
+    );
+
+    codex(
+        &dir,
+        codex_event(
+            "PostToolUse",
+            serde_json::json!({"tool_name": "Bash",
+        "tool_use_id": "call_1", "tool_response": "secret output"}),
+        ),
+        T0 + 5,
+    );
+    let r = load_one(&dir, T0 + 5);
+    assert_eq!(r.status(), Some(SessionStatus::Working));
+    assert_eq!(r.progress_ms, Some(T0 + 5));
+
+    codex(
+        &dir,
+        codex_event(
+            "Stop",
+            serde_json::json!({"last_assistant_message": "secret reply",
+        "stop_hook_active": false}),
+        ),
+        T0 + 6,
+    );
+    assert_eq!(
+        load_one(&dir, T0 + 6).status(),
+        Some(SessionStatus::WaitingForInput)
+    );
+
+    // Nothing from the payloads but state was stored.
+    let bytes = std::fs::read(dir.join(file_name("codex", CODEX_ID))).unwrap();
+    let text = String::from_utf8(bytes).unwrap();
+    for secret in ["secret", "/home/u", "\"m\""] {
+        assert!(!text.contains(secret), "{secret} leaked into {text}");
+    }
+}
+
+/// Lines of a captured Codex 0.174.0 file (tests/fixtures/hook-events/
+/// captured-2026-12-04), 1-based.
+fn captured(file: &str, lines: &[usize]) -> Vec<serde_json::Value> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/hook-events/captured-2026-12-04/codex")
+        .join(file);
+    let text = std::fs::read_to_string(path).unwrap();
+    let all: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    lines
+        .iter()
+        .map(|n| serde_json::from_str(all[n - 1]).unwrap())
+        .collect()
+}
+
+/// A main-thread wait ends at the main thread's next model request (the
+/// captured approved case: PostToolUse, then PreModelRequest, both without
+/// `agent_id`), and a subagent's model request does not end it.
+///
+/// Recombined from captured payloads (not a captured sequence):
+/// approval-approved.jsonl lines 1-6 (the
+/// main thread's PermissionRequest, no `agent_id`), then the subagent's
+/// PreModelRequest from subagent-denied-then-approved.jsonl line 24 moved
+/// onto that session (its `session_id` and `transcript_path` set to the
+/// main session, as a payload without a rollout path would be keyed). Codex
+/// can run a subagent while the main thread waits; that was not captured
+/// on its own. Round 3 let any model request end waits without an agent
+/// id, which would have dropped this real wait; the captures show every
+/// subagent PermissionRequest carries its `agent_id`, so that rule went.
+#[test]
+fn a_main_thread_wait_survives_a_subagents_model_request() {
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let dir = tmp.path().join("reports");
+    let main = captured("approval-approved.jsonl", &[1, 2, 3, 4, 5, 6, 8]);
+    for (i, payload) in main[..6].iter().enumerate() {
+        codex(&dir, payload.clone(), T0 + i as i64);
+    }
+    let one = |now| ReportSnapshot::load(&dir, now).records[0].clone();
+    assert_eq!(one(T0 + 5).status(), Some(SessionStatus::NeedsAttention));
+
+    let mut sub = captured("subagent-denied-then-approved.jsonl", &[24]).remove(0);
+    assert!(
+        sub["agent_id"].is_string(),
+        "the captured line is a subagent's"
+    );
+    sub["session_id"] = main[0]["session_id"].clone();
+    sub["transcript_path"] = main[0]["transcript_path"].clone();
+    codex(&dir, sub, T0 + 10);
+    let r = one(T0 + 10);
+    assert_eq!(r.status(), Some(SessionStatus::NeedsAttention), "{r:?}");
+
+    // The main thread's own next model request (line 8) ends it.
+    codex(&dir, main[6].clone(), T0 + 11);
+    assert_eq!(one(T0 + 11).status(), Some(SessionStatus::Working));
+}
+
+const CAPTURED_PARENT: &str = "00000000-0000-7000-8000-000000000027";
+const CAPTURED_CHILD: &str = "00000000-0000-7000-8000-000000000034";
+
+/// The captured parent and subagent as a detection pass lists them: both
+/// live and mid-turn, the subagent spawned by the parent.
+fn captured_threads() -> HashMap<String, CodexThread> {
+    HashMap::from([
+        (CAPTURED_PARENT.to_string(), CodexThread::default()),
+        (
+            CAPTURED_CHILD.to_string(),
+            CodexThread {
+                parent: Some(CAPTURED_PARENT.to_string()),
+                turn_ended_at_ms: None,
+            },
+        ),
+    ])
+}
+
+/// The wait the row of `id` shows, for a test's thread map.
+fn wait_of<'a>(
+    reports: &'a ReportSnapshot,
+    threads: &HashMap<String, CodexThread>,
+    id: &str,
+) -> Option<&'a ReportWait> {
+    codex_wait(reports, &CodexThreads::new(threads.clone()), id).wait
+}
+
+/// Whether the row of `session` shows a reported wait.
+fn row_waits(
+    dir: &Path,
+    now_ms: i64,
+    threads: &HashMap<String, CodexThread>,
+    session: &str,
+) -> bool {
+    wait_of(&ReportSnapshot::load(dir, now_ms), threads, session).is_some()
+}
+
+/// Feeds `payloads` (line `n` at `T0 + n`) and returns, per row, whether it
+/// shows a wait after the last one: (parent, subagent).
+fn rows_after(payloads: &[(usize, serde_json::Value)]) -> (bool, bool) {
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let dir = tmp.path().join("reports");
+    let mut now = T0;
+    for (n, payload) in payloads {
+        // A second apart, past `CLEAR_SKEW_MS`.
+        now = T0 + *n as i64 * 1000;
+        codex(&dir, payload.clone(), now);
+    }
+    let threads = captured_threads();
+    (
+        row_waits(&dir, now, &threads, CAPTURED_PARENT),
+        row_waits(&dir, now, &threads, CAPTURED_CHILD),
+    )
+}
+
+/// Lines (1-based) of subagent-denied-then-approved.jsonl after which the
+/// row of `session` shows a wait, feeding `lines` in order.
+fn waits_after_each(lines: &[usize], session: &str) -> Vec<usize> {
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let dir = tmp.path().join("reports");
+    let threads = captured_threads();
+    let all = captured("subagent-denied-then-approved.jsonl", lines);
+    let mut out = Vec::new();
+    for (payload, n) in all.into_iter().zip(lines) {
+        codex(&dir, payload, T0 + *n as i64);
+        if row_waits(&dir, T0 + *n as i64, &threads, session) {
+            out.push(*n);
+        }
+    }
+    out
+}
+
+/// The subagent lines before its first prompt is answered (1-14), as
+/// `(line, payload)` for [`rows_after`].
+fn subagent_waiting() -> Vec<(usize, serde_json::Value)> {
+    let lines: Vec<usize> = (1..=14).collect();
+    lines
+        .iter()
+        .copied()
+        .zip(captured("subagent-denied-then-approved.jsonl", &lines))
+        .collect()
+}
+
+/// A main-thread payload of another captured file, moved onto the captured
+/// parent (its `session_id` and `transcript_path`), as line `n`.
+fn on_parent(file: &str, line: usize, n: usize) -> (usize, serde_json::Value) {
+    let parent = captured("subagent-denied-then-approved.jsonl", &[1]).remove(0);
+    let mut payload = captured(file, &[line]).remove(0);
+    assert!(payload.get("agent_id").is_none(), "a main-thread line");
+    payload["session_id"] = parent["session_id"].clone();
+    payload["transcript_path"] = parent["transcript_path"].clone();
+    (n, payload)
+}
+
+/// The subagent case as captured (Codex 0.174.0), every line in order: its
+/// PermissionRequest carries `agent_id` and names its own rollout, so the
+/// wait is on the subagent's record and shows on the subagent's row only;
+/// the parent's row never shows it. The parent's own model requests and its
+/// Stop (line 46, before the approval) leave it; only the subagent's next
+/// PreModelRequest ends it (line 24 after the silent denial, line 47 after
+/// the approval).
+#[test]
+fn a_captured_subagent_wait_ends_only_at_its_own_model_request() {
+    let every: Vec<usize> = (1..=52).collect();
+    let mut want: Vec<usize> = (14..=23).collect();
+    want.extend(30..=46);
+    assert_eq!(waits_after_each(&every, CAPTURED_CHILD), want);
+    assert!(waits_after_each(&every, CAPTURED_PARENT).is_empty());
+}
+
+/// Each event writes one record: the subagent's wait is on its own record
+/// only, never copied to the parent's file, so no failed second write can
+/// leave it on one side.
+#[test]
+fn a_subagents_wait_is_written_to_its_own_record_only() {
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let dir = tmp.path().join("reports");
+    for (n, payload) in subagent_waiting() {
+        codex(&dir, payload, T0 + n as i64);
+    }
+    let snapshot = ReportSnapshot::load(&dir, T0 + 14);
+    let waits = |id: &str| {
+        snapshot
+            .records
+            .iter()
+            .find(|r| r.session_id == id)
+            .map(|r| r.waits.len())
+    };
+    assert_eq!(waits(CAPTURED_CHILD), Some(1));
+    assert_eq!(waits(CAPTURED_PARENT), Some(0));
+}
+
+/// Recombined from captured lines (not a captured sequence): a subagent
+/// that stops (SubagentStop, keyed to the parent, naming the subagent's
+/// rollout in `agent_transcript_path`) ends its wait. The
+/// subagent file up to its first PermissionRequest (line 14), then its
+/// SubagentStop (line 52), as when a subagent is closed after a silent
+/// denial and never continues.
+#[test]
+fn recombined_a_subagents_stop_ends_its_wait() {
+    let mut lines: Vec<usize> = (1..=14).collect();
+    lines.push(52);
+    assert!(waits_after_each(&lines, CAPTURED_PARENT).is_empty());
+    assert_eq!(waits_after_each(&lines, CAPTURED_CHILD), [14]);
+}
+
+/// Recombined from captured lines: the subagent's own PostToolUse (line 48)
+/// right after its PermissionRequest (line 14) ends its wait, without a
+/// model request in between.
+#[test]
+fn recombined_a_subagents_tool_result_ends_its_wait() {
+    let mut payloads = subagent_waiting();
+    payloads.push((
+        48,
+        captured("subagent-denied-then-approved.jsonl", &[48]).remove(0),
+    ));
+    assert_eq!(rows_after(&payloads), (false, false));
+}
+
+/// Recombined from captured lines: while the subagent waits (lines 1-14),
+/// the main thread runs a Bash command of its own with no prompt
+/// (approval-approved.jsonl lines 5 and 7, PreToolUse and PostToolUse, moved
+/// onto the parent). The main thread's PostToolUse has no `agent_id` and
+/// must not end the subagent's Bash wait.
+#[test]
+fn recombined_a_main_thread_tool_result_leaves_a_subagents_wait() {
+    let mut payloads = subagent_waiting();
+    payloads.push(on_parent("approval-approved.jsonl", 5, 15));
+    payloads.push(on_parent("approval-approved.jsonl", 7, 16));
+    assert_eq!(rows_after(&payloads), (false, true));
+}
+
+/// Recombined from captured lines: one record holding a main-thread wait
+/// and a subagent's (a subagent payload with no rollout path is keyed to its
+/// `session_id`, the parent's). The main thread's PostToolUse for the same
+/// tool ends only the main thread's wait; the subagent's own ends its own.
+#[test]
+fn recombined_a_tool_result_ends_only_a_wait_of_the_same_agent() {
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let dir = tmp.path().join("reports");
+    let (_, main_ask) = on_parent("approval-approved.jsonl", 6, 1);
+    let (_, main_done) = on_parent("approval-approved.jsonl", 7, 3);
+    let mut sub = captured("subagent-denied-then-approved.jsonl", &[14, 48]);
+    for payload in &mut sub {
+        payload.as_object_mut().unwrap().remove("transcript_path");
+    }
+    let parent_waits = |now| {
+        ReportSnapshot::load(&dir, now)
+            .for_session(SessionProvider::Codex, CAPTURED_PARENT)
+            .unwrap()
+            .waits
+            .clone()
+    };
+    // The subagent asks first, so its wait is the first with that tool name.
+    codex(&dir, sub[0].clone(), T0 + 1);
+    codex(&dir, main_ask, T0 + 2);
+    assert_eq!(parent_waits(T0 + 2).len(), 2);
+    codex(&dir, main_done, T0 + 3);
+    let left = parent_waits(T0 + 3);
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].agent_id.as_deref(), Some(CAPTURED_CHILD));
+    codex(&dir, sub[1].clone(), T0 + 4);
+    assert!(parent_waits(T0 + 4).is_empty());
+}
+
+/// Recombined from captured lines: the main thread and the subagent both
+/// wait on Bash (approval-approved.jsonl line 6 moved onto the parent);
+/// the main thread's PostToolUse (line 7) ends only the main thread's wait.
+#[test]
+fn recombined_a_main_thread_tool_result_ends_only_its_own_wait() {
+    let mut payloads = subagent_waiting();
+    payloads.push(on_parent("approval-approved.jsonl", 6, 15));
+    payloads.push(on_parent("approval-approved.jsonl", 7, 16));
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let dir = tmp.path().join("reports");
+    for (n, payload) in &payloads {
+        codex(&dir, payload.clone(), T0 + *n as i64);
+    }
+    let snapshot = ReportSnapshot::load(&dir, T0 + 16);
+    let threads = captured_threads();
+    assert!(wait_of(&snapshot, &threads, CAPTURED_PARENT).is_none());
+    let child = wait_of(&snapshot, &threads, CAPTURED_CHILD).unwrap();
+    assert_eq!(child.agent_id.as_deref(), Some(CAPTURED_CHILD));
+    let parent_record = snapshot
+        .for_session(SessionProvider::Codex, CAPTURED_PARENT)
+        .unwrap();
+    assert!(parent_record.waits.is_empty());
+}
+
+/// Recombined from captured lines, for what Codex does to a waiting
+/// subagent when the parent gets a prompt, is interrupted, starts again or
+/// ends: not captured. Rule: each ends the subagent's wait (a wait the user
+/// can no longer see is never shown); Stop does not (the
+/// captured parent's Stop came before the subagent's approval). A real
+/// prompt hidden this way falls back to install-free detection on the
+/// subagent's row (the 35 s escalation guess).
+#[test]
+fn recombined_the_parents_prompt_interrupt_start_or_end_ends_a_subagents_wait() {
+    let enders = [
+        (
+            "UserPromptSubmit",
+            on_parent("approval-approved.jsonl", 2, 15),
+        ),
+        ("Interrupt", on_parent("approval-denied.jsonl", 7, 15)),
+        ("SessionStart", on_parent("approval-approved.jsonl", 1, 15)),
+        ("SessionEnd", on_parent("approval-approved.jsonl", 11, 15)),
+    ];
+    for (name, ender) in enders {
+        assert_eq!(ender.1["hook_event_name"], name);
+        let mut payloads = subagent_waiting();
+        payloads.push(ender);
+        assert_eq!(rows_after(&payloads), (false, false), "{name}");
+    }
+    // Stop (captured parent line 46) leaves it.
+    let mut payloads = subagent_waiting();
+    payloads.push((
+        46,
+        captured("subagent-denied-then-approved.jsonl", &[46]).remove(0),
+    ));
+    assert_eq!(rows_after(&payloads), (false, true));
+    // A subagent prompt that comes after the parent's interrupt shows again.
+    let mut payloads = subagent_waiting();
+    payloads.push(on_parent("approval-denied.jsonl", 7, 15));
+    payloads.push((
+        30,
+        captured("subagent-denied-then-approved.jsonl", &[30]).remove(0),
+    ));
+    assert_eq!(rows_after(&payloads), (false, true));
+}
+
+/// A subagent's wait shows for at most [`SUBAGENT_WAIT_MAX_MS`] from when it
+/// began, whatever else the parent does meanwhile (a denial inside a
+/// subagent sends no event). Captured lines 1-14, then the parent keeps
+/// working (its line 16, PreModelRequest, much later).
+#[test]
+fn a_subagents_wait_has_a_bounded_life() {
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let dir = tmp.path().join("reports");
+    for (n, payload) in subagent_waiting() {
+        codex(&dir, payload, T0 + n as i64);
+    }
+    let threads = captured_threads();
+    let since = T0 + 14;
+    let parent_line = captured("subagent-denied-then-approved.jsonl", &[16]).remove(0);
+    codex(&dir, parent_line.clone(), since + SUBAGENT_WAIT_MAX_MS);
+    assert!(row_waits(
+        &dir,
+        since + SUBAGENT_WAIT_MAX_MS,
+        &threads,
+        CAPTURED_CHILD
+    ));
+    codex(&dir, parent_line, since + SUBAGENT_WAIT_MAX_MS + 1);
+    for row in [CAPTURED_PARENT, CAPTURED_CHILD] {
+        assert!(!row_waits(
+            &dir,
+            since + SUBAGENT_WAIT_MAX_MS + 1,
+            &threads,
+            row
+        ));
+    }
+}
+
+/// The subagent's row while it waits, from the captured lines 1-46: the
+/// parent's own turn has ended (Stop, line 46, before the approval), and
+/// the subagent's wait still shows while its thread is listed and
+/// mid-turn; the parent's row shows nothing. The listing and turn-end
+/// values below are set by the test, not captured: the wait is dropped
+/// when the subagent's thread is no longer listed, or when its own turn
+/// ended after the wait began (if Codex records that after a silent
+/// denial: not captured).
+#[test]
+fn a_subagents_wait_outlives_the_parents_turn_end() {
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let dir = tmp.path().join("reports");
+    for (i, payload) in captured(
+        "subagent-denied-then-approved.jsonl",
+        &(1..=46).collect::<Vec<_>>(),
+    )
+    .into_iter()
+    .enumerate()
+    {
+        codex(&dir, payload, T0 + i as i64);
+    }
+    let now = T0 + 60_000;
+    let snapshot = ReportSnapshot::load(&dir, now);
+    let mut threads = captured_threads();
+    threads.get_mut(CAPTURED_PARENT).unwrap().turn_ended_at_ms = Some(now);
+    assert!(wait_of(&snapshot, &threads, CAPTURED_PARENT).is_none());
+    let wait = wait_of(&snapshot, &threads, CAPTURED_CHILD).unwrap();
+    assert_eq!(
+        overlay_wait(SessionStatus::Working, None, None, Some(wait), None).0,
+        SessionStatus::NeedsAttention
+    );
+    let since = wait.since_ms;
+
+    let mut child_ended = threads.clone();
+    child_ended
+        .get_mut(CAPTURED_CHILD)
+        .unwrap()
+        .turn_ended_at_ms = Some(since + TURN_END_GRACE_MS + 1);
+    let mut child_gone = threads.clone();
+    child_gone.remove(CAPTURED_CHILD);
+    for threads in [&child_ended, &child_gone] {
+        assert!(wait_of(&snapshot, threads, CAPTURED_CHILD).is_none());
+    }
+}
+
+/// A captured subagent line with the subagent's id replaced by `to`.
+fn as_subagent(line: usize, to: &str) -> serde_json::Value {
+    let text = captured("subagent-denied-then-approved.jsonl", &[line])
+        .remove(0)
+        .to_string()
+        .replace(CAPTURED_CHILD, to);
+    serde_json::from_str(&text).unwrap()
+}
+
+/// The parent's prompt hides a subagent's wait only when the wait began
+/// more than 250 ms before it: a tie, or a wait stamped up to 250 ms
+/// earlier (another hook process), still shows. Recombined from captured
+/// lines.
+#[test]
+fn a_parent_prompt_hides_a_subagent_wait_only_when_clearly_before_it() {
+    assert_eq!(CLEAR_SKEW_MS, 250);
+    let prompt_at = T0 + 10_000;
+    for (since, shown) in [
+        (prompt_at, true),
+        (prompt_at + 1, true),
+        (prompt_at - 250, true),
+        (prompt_at - 251, false),
+        (prompt_at - 5_000, false),
+    ] {
+        let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let dir = tmp.path().join("reports");
+        for (n, payload) in subagent_waiting() {
+            if n < 14 {
+                codex(&dir, payload, T0 + n as i64);
+            }
+        }
+        let ask = captured("subagent-denied-then-approved.jsonl", &[14]).remove(0);
+        codex(&dir, ask, since);
+        codex(
+            &dir,
+            on_parent("approval-approved.jsonl", 2, 0).1,
+            prompt_at,
+        );
+        let now = prompt_at + 1;
+        let threads = captured_threads();
+        assert_eq!(
+            row_waits(&dir, now, &threads, CAPTURED_CHILD),
+            shown,
+            "{}",
+            since - prompt_at
+        );
+        assert!(!row_waits(&dir, now, &threads, CAPTURED_PARENT));
+    }
+}
+
+/// A wait two levels down shows on the grandchild's row only, and the
+/// root's prompt (an ancestor two levels up) ends it. Recombined: the
+/// captured subagent's lines 8-14 moved onto a grandchild.
+#[test]
+fn a_grandchilds_wait_shows_on_its_own_row_and_any_ancestors_prompt_ends_it() {
+    const GRAND: &str = "00000000-0000-7000-8000-0000000000aa";
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let dir = tmp.path().join("reports");
+    for n in 8..=14 {
+        codex(&dir, as_subagent(n, GRAND), T0 + n as i64);
+    }
+    let mut threads = captured_threads();
+    threads.insert(
+        GRAND.to_string(),
+        CodexThread {
+            parent: Some(CAPTURED_CHILD.to_string()),
+            turn_ended_at_ms: None,
+        },
+    );
+    let snapshot = ReportSnapshot::load(&dir, T0 + 14);
+    assert!(wait_of(&snapshot, &threads, GRAND).is_some());
+    assert!(wait_of(&snapshot, &threads, CAPTURED_CHILD).is_none());
+    assert!(wait_of(&snapshot, &threads, CAPTURED_PARENT).is_none());
+    codex(
+        &dir,
+        on_parent("approval-approved.jsonl", 2, 0).1,
+        T0 + 5_000,
+    );
+    let snapshot = ReportSnapshot::load(&dir, T0 + 5_000);
+    assert!(wait_of(&snapshot, &threads, GRAND).is_none());
+}
+
+/// A cycle in `parent_thread_id` does not loop; the wait shows on the
+/// thread that asked only.
+#[test]
+fn a_parent_cycle_is_cut() {
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let dir = tmp.path().join("reports");
+    for (n, payload) in subagent_waiting() {
+        codex(&dir, payload, T0 + n as i64);
+    }
+    let mut threads = captured_threads();
+    threads.get_mut(CAPTURED_PARENT).unwrap().parent = Some(CAPTURED_CHILD.to_string());
+    let snapshot = ReportSnapshot::load(&dir, T0 + 14);
+    assert!(wait_of(&snapshot, &threads, CAPTURED_CHILD).is_some());
+    assert!(wait_of(&snapshot, &threads, CAPTURED_PARENT).is_none());
+}
+
+/// A few thousand listed threads (100 roots, each with a chain of 29
+/// subagents) and a few waiting: every row is read fast.
+#[test]
+fn many_threads_are_read_fast() {
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let dir = tmp.path().join("reports");
+    let mut threads = HashMap::new();
+    let id = |root: usize, depth: usize| format!("00000000-0000-7000-8000-{root:06}{depth:06}");
+    for root in 0..100 {
+        for depth in 0..30 {
+            threads.insert(
+                id(root, depth),
+                CodexThread {
+                    parent: (depth > 0).then(|| id(root, depth - 1)),
+                    turn_ended_at_ms: None,
+                },
+            );
+        }
+    }
+    for root in 0..5 {
+        codex(&dir, as_subagent(14, &id(root, 29)), T0);
+    }
+    let snapshot = ReportSnapshot::load(&dir, T0 + 1);
+    let started = std::time::Instant::now();
+    let threads = CodexThreads::new(threads);
+    let shown = (0..100)
+        .flat_map(|root| (0..30).map(move |depth| (root, depth)))
+        .filter(|(root, depth)| {
+            codex_wait(&snapshot, &threads, &id(*root, *depth))
+                .wait
+                .is_some()
+        })
+        .count();
+    assert_eq!(shown, 5);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+    // No report read: nothing to do.
+    let empty = ReportSnapshot::from_records(Vec::new(), T0);
+    assert_eq!(
+        codex_wait(&empty, &threads, &id(0, 29)),
+        CodexWaits::default()
+    );
+}
+
+/// A subagent's PermissionRequest with no rollout path is keyed to its
+/// `session_id` (the parent's): the parent's row shows it as its own, and
+/// that subagent's next model request (also keyed there) ends it.
+/// Recombined from captured lines.
+#[test]
+fn a_subagent_request_without_a_rollout_path_shows_on_the_parent_as_its_own() {
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let dir = tmp.path().join("reports");
+    let mut lines = captured("subagent-denied-then-approved.jsonl", &[1, 14, 24]);
+    for payload in &mut lines[1..] {
+        payload.as_object_mut().unwrap().remove("transcript_path");
+    }
+    codex(&dir, lines[0].clone(), T0);
+    codex(&dir, lines[1].clone(), T0 + 1);
+    let threads = captured_threads();
+    let snapshot = ReportSnapshot::load(&dir, T0 + 1);
+    assert!(wait_of(&snapshot, &threads, CAPTURED_PARENT).is_some());
+    assert!(wait_of(&snapshot, &threads, CAPTURED_CHILD).is_none());
+    codex(&dir, lines[2].clone(), T0 + 2);
+    assert!(!row_waits(&dir, T0 + 2, &threads, CAPTURED_PARENT));
+}
+
+/// A row whose own wait is past the subagent cap says so (`own_capped`),
+/// so it shows what c9watch shows with no hook rather than `Working`.
+#[test]
+fn a_capped_own_wait_is_flagged() {
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let dir = tmp.path().join("reports");
+    for (n, payload) in subagent_waiting() {
+        codex(&dir, payload, T0 + n as i64);
+    }
+    let threads = CodexThreads::new(captured_threads());
+    let late = T0 + 14 + SUBAGENT_WAIT_MAX_MS + 1;
+    // Keep the records fresh: the parent keeps working.
+    codex(
+        &dir,
+        captured("subagent-denied-then-approved.jsonl", &[16]).remove(0),
+        late,
+    );
+    let snapshot = ReportSnapshot::load(&dir, late);
+    let child = codex_wait(&snapshot, &threads, CAPTURED_CHILD);
+    assert!(child.wait.is_none() && child.own_capped);
+    let parent = codex_wait(&snapshot, &threads, CAPTURED_PARENT);
+    assert!(parent.wait.is_none() && !parent.own_capped);
+}
+
+/// A report never makes a card: the captured approval case, fed for a
+/// Codex session the adapter does not list (a background session Codex
+/// started itself, say), shows nothing, waiting or not.
+#[test]
+fn a_report_for_a_session_the_adapter_does_not_list_makes_no_card() {
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let dir = tmp.path().join("reports");
+    for (i, payload) in captured("approval-approved.jsonl", &[1, 2, 3, 4, 5, 6])
+        .into_iter()
+        .enumerate()
+    {
+        codex(&dir, payload, T0 + i as i64);
+    }
+    let snapshot = ReportSnapshot::load(&dir, T0 + 10);
+    assert_eq!(
+        snapshot.records[0].status(),
+        Some(SessionStatus::NeedsAttention)
+    );
+    assert!(snapshot.unregistered_sessions().is_empty());
+    let (sessions, _) = crate::session::enrichment::enrich_detected_sessions_with_reports(
+        Vec::new(),
+        crate::session::source::DetectionDiagnostics::default(),
+        &snapshot,
+    )
+    .unwrap();
+    assert!(sessions.is_empty());
+}
+
+#[test]
+fn a_wait_with_an_agent_id_ends_only_at_that_agents_model_request() {
+    let ctx = Ctx {
+        source: "codex".into(),
+        session_id: CODEX_ID.into(),
+        project_path: None,
+    };
+    let ask = Event::AskApproval {
+        tool_name: Some("Bash".into()),
+        agent_id: Some("sub-1".into()),
+    };
+    let r = apply(None, &ask, &ctx, T0).unwrap();
+    let other = Event::ModelRequest {
+        agent_id: Some("sub-2".into()),
+    };
+    let r = apply(Some(r), &other, &ctx, T0 + 1).unwrap();
+    assert_eq!(r.waits.len(), 1);
+    let own = Event::ModelRequest {
+        agent_id: Some("sub-1".into()),
+    };
+    assert!(apply(Some(r), &own, &ctx, T0 + 2).unwrap().waits.is_empty());
+}
+
+#[test]
+fn a_session_start_clears_waits() {
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let dir = tmp.path().join("reports");
+    codex(
+        &dir,
+        codex_event(
+            "PermissionRequest",
+            serde_json::json!({"tool_name": "Bash"}),
+        ),
+        T0,
+    );
+    codex(
+        &dir,
+        codex_event("SessionStart", serde_json::json!({"source": "resume"})),
+        T0 + 1,
+    );
+    assert!(load_one(&dir, T0 + 1).waits.is_empty());
+}
+
+/// Interrupt, Stop and a prompt end a main-thread wait; only Interrupt and
+/// a prompt (not Stop) also end the subagents' waits
+/// (`recombined_the_parents_prompt_interrupt_start_or_end_ends_a_subagents_wait`).
+#[test]
+fn interrupt_and_prompt_end_waits() {
+    for ender in ["Interrupt", "Stop", "UserPromptSubmit"] {
+        let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let dir = tmp.path().join("reports");
+        codex(
+            &dir,
+            codex_event(
+                "PermissionRequest",
+                serde_json::json!({"tool_name": "Bash"}),
+            ),
+            T0,
+        );
+        codex(&dir, codex_event(ender, serde_json::json!({})), T0 + 1);
+        assert!(load_one(&dir, T0 + 1).waits.is_empty(), "{ender}");
+    }
+}
+
+#[test]
+fn session_end_hides_and_only_a_new_start_revives() {
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let dir = tmp.path().join("reports");
+    codex(
+        &dir,
+        codex_event(
+            "PermissionRequest",
+            serde_json::json!({"tool_name": "Bash"}),
+        ),
+        T0,
+    );
+    codex(
+        &dir,
+        codex_event("SessionEnd", serde_json::json!({"reason": "other"})),
+        T0 + 1,
+    );
+    let r = load_one(&dir, T0 + 1);
+    assert_eq!(r.status(), None);
+    assert!(ReportSnapshot::load(&dir, T0 + 1)
+        .for_session(SessionProvider::Codex, CODEX_ID)
+        .is_none());
+    // A late tool event does not bring it back.
+    codex(
+        &dir,
+        codex_event("PostToolUse", serde_json::json!({"tool_name": "Bash"})),
+        T0 + 2,
+    );
+    assert_eq!(load_one(&dir, T0 + 2).state, BaseState::Ended);
+    codex(
+        &dir,
+        codex_event("SessionStart", serde_json::json!({"source": "resume"})),
+        T0 + 3,
+    );
+    assert_eq!(
+        load_one(&dir, T0 + 3).status(),
+        Some(SessionStatus::WaitingForInput)
+    );
+}
+
+#[test]
+fn codex_session_id_comes_from_the_rollout_name_then_session_id() {
+    let p = |v: serde_json::Value| serde_json::from_value::<HarnessPayload>(v).unwrap();
+    let upper = CODEX_ID.to_ascii_uppercase();
+    assert_eq!(
+        harness_session_id(
+            Harness::Codex,
+            &p(serde_json::json!({"session_id": "thr_other",
+            "transcript_path": format!("/x/rollout-2026-12-04T10-00-00-{upper}.jsonl")}))
+        ),
+        Some(CODEX_ID.to_string())
+    );
+    assert_eq!(
+        harness_session_id(
+            Harness::Codex,
+            &p(serde_json::json!({"session_id": upper,
+            "transcript_path": "/x/not-a-rollout.jsonl"}))
+        ),
+        Some(CODEX_ID.to_string())
+    );
+    assert_eq!(
+        harness_session_id(
+            Harness::Codex,
+            &p(serde_json::json!({"session_id": "../etc"}))
+        ),
+        None
+    );
+    assert_eq!(
+        harness_session_id(
+            Harness::Cursor,
+            &p(serde_json::json!({"conversation_id": "c1",
+            "session_id": "s1"}))
+        ),
+        Some("c1".into())
+    );
+    assert_eq!(
+        harness_session_id(Harness::Cursor, &p(serde_json::json!({"session_id": "s1"}))),
+        Some("s1".into())
+    );
+}
+
+#[test]
+fn cursor_events_never_wait_and_permission_hooks_are_ignored() {
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let dir = tmp.path().join("reports");
+    let send = |name: &str, now: i64| {
+        let payload = serde_json::json!({"conversation_id": "conv-1", "generation_id": "g",
+            "hook_event_name": name, "command": "secret command", "tool_name": "Shell",
+            "workspace_roots": ["/secret/root"], "user_email": "secret@example.com"});
+        ingest(Harness::Cursor, payload.to_string().as_bytes(), &dir, now).unwrap();
+    };
+    send("beforeShellExecution", T0);
+    assert!(
+        ReportSnapshot::load(&dir, T0).is_empty(),
+        "permission hooks write nothing"
+    );
+    send("sessionStart", T0 + 1);
+    send("afterShellExecution", T0 + 2);
+    send("postToolUse", T0 + 3);
+    let r = load_one(&dir, T0 + 3);
+    assert_eq!(r.status(), Some(SessionStatus::Working));
+    send("stop", T0 + 4);
+    assert_eq!(
+        load_one(&dir, T0 + 4).status(),
+        Some(SessionStatus::WaitingForInput)
+    );
+    send("sessionEnd", T0 + 5);
+    assert_eq!(load_one(&dir, T0 + 5).status(), None);
+    let text = std::fs::read_to_string(dir.join(file_name("cursor", "conv-1"))).unwrap();
+    assert!(!text.contains("secret"), "{text}");
+}
+
+#[test]
+fn bad_payloads_record_nothing() {
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let dir = tmp.path().join("reports");
+    assert!(ingest(Harness::Codex, &b"not json"[..], &dir, T0).is_err());
+    assert!(ingest(
+        Harness::Codex,
+        serde_json::json!({"hook_event_name": "Stop"})
+            .to_string()
+            .as_bytes(),
+        &dir,
+        T0
+    )
+    .is_err());
+    // An event that means nothing does not even need a session id.
+    assert!(ingest(
+        Harness::Codex,
+        serde_json::json!({"hook_event_name": "Unknown"})
+            .to_string()
+            .as_bytes(),
+        &dir,
+        T0
+    )
+    .is_ok());
+    assert!(ReportSnapshot::load(&dir, T0).is_empty());
+}
+
+#[test]
+fn tool_names_are_kept_only_when_plain() {
+    assert_eq!(
+        clean_tool_name("mcp__server__tool"),
+        Some("mcp__server__tool".into())
+    );
+    assert_eq!(clean_tool_name("Bash"), Some("Bash".into()));
+    assert_eq!(clean_tool_name("rm -rf /"), None);
+    assert_eq!(clean_tool_name(&"x".repeat(65)), None);
+}
+
+#[test]
+fn sources_are_checked() {
+    assert!(check_source("aider").is_ok());
+    assert!(check_source("my-agent-2").is_ok());
+    for bad in ["", "Aider", "a/b", "-x", "a.b", &"x".repeat(33)] {
+        assert!(check_source(bad).is_err(), "{bad}");
+    }
+    for reserved in ["claude-code", "pi", "opencode", "reported"] {
+        assert!(check_source(reserved).is_err(), "{reserved}");
+    }
+    assert!(clean_id("abc-1.2_3").is_some());
+    for bad in ["", ".hidden", "a/b", "a b", &"x".repeat(129)] {
+        assert!(clean_id(bad).is_none(), "{bad}");
+    }
+    assert!(clean_project_path("/work/p").is_some());
+    assert!(clean_project_path("relative").is_none());
+    assert!(clean_project_path("/a\nb").is_none());
+}
+
+fn flag(dir: &Path, source: &str, session: &str, state: ReportState, tool: Option<&str>, now: i64) {
+    let ctx = Ctx {
+        source: source.into(),
+        session_id: session.into(),
+        project_path: Some("/work/agent-project".into()),
+    };
+    update(dir, &ctx, |current| {
+        Some(apply_state(
+            current,
+            state,
+            tool.map(str::to_string),
+            &ctx,
+            now,
+        ))
+    })
+    .unwrap();
+}
+
+#[test]
+fn unregistered_sources_expire_and_end() {
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let dir = tmp.path().join("reports");
+    flag(&dir, "aider", "s1", ReportState::Waiting, Some("Bash"), T0);
+    flag(
+        &dir,
+        "aider",
+        "s1",
+        ReportState::Waiting,
+        Some("Bash"),
+        T0 + 10,
+    );
+    let r = load_one(&dir, T0 + 10);
+    assert_eq!(r.waits[0].since_ms, T0, "a repeated state keeps its start");
+
+    let sessions = ReportSnapshot::load(&dir, T0 + 10).unregistered_sessions();
+    assert_eq!(sessions.len(), 1);
+    let s = &sessions[0];
+    assert_eq!(s.session_key, "reported:aider/s1");
+    assert_eq!(s.status, SessionStatus::NeedsAttention);
+    assert_eq!(s.pending_tool_name.as_deref(), Some("Bash"));
+    assert_eq!(s.project_path, "/work/agent-project");
+    assert_eq!(s.session_name, "agent-project");
+    assert_eq!(s.reported_source.as_deref(), Some("aider"));
+
+    // Just inside, then just past the time limit.
+    let last = T0 + 10;
+    assert_eq!(
+        ReportSnapshot::load(&dir, last + UNREGISTERED_TTL_MS)
+            .unregistered_sessions()
+            .len(),
+        1
+    );
+    assert!(ReportSnapshot::load(&dir, last + UNREGISTERED_TTL_MS + 1)
+        .unregistered_sessions()
+        .is_empty());
+
+    flag(&dir, "aider", "s1", ReportState::Ended, None, T0 + 20);
+    assert!(ReportSnapshot::load(&dir, T0 + 20)
+        .unregistered_sessions()
+        .is_empty());
+    // Adapter sources never become rows of their own.
+    flag(&dir, "codex", CODEX_ID, ReportState::Waiting, None, T0 + 30);
+    assert!(ReportSnapshot::load(&dir, T0 + 30)
+        .unregistered_sessions()
+        .is_empty());
+}
+
+/// A reported row reaches the list through the `Reported` adapter
+/// (`supplied_sessions`, then `enrich`) unchanged: the same JSON as the
+/// report's own row, with the away fields every card gets.
+#[test]
+fn reported_rows_pass_through_the_adapter_unchanged() {
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let dir = tmp.path().join("reports");
+    flag(&dir, "aider", "s1", ReportState::Waiting, Some("Bash"), T0);
+    flag(&dir, "goose", "s2", ReportState::Working, None, T0 + 5);
+    let snapshot = ReportSnapshot::load(&dir, T0 + 10);
+    let rows = snapshot.unregistered_sessions();
+    assert_eq!(rows.len(), 2);
+    let detected = crate::session::adapters::reported::supplied(rows.clone());
+    assert!(detected.iter().all(|d| d.pid == 0 && !d.can_stop));
+    let (cards, _) = crate::session::enrichment::enrich_detected_sessions_with_reports(
+        detected,
+        crate::session::DetectionDiagnostics::default(),
+        &snapshot,
+    )
+    .unwrap();
+    let json = |s: &[Session]| serde_json::to_value(s).unwrap();
+    assert_eq!(json(&cards), json(&rows));
+    assert_eq!(
+        cards.iter().map(|c| c.last_message_ms).collect::<Vec<_>>(),
+        rows.iter().map(|r| r.last_message_ms).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn adapter_reports_go_stale_after_a_day() {
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let dir = tmp.path().join("reports");
+    codex(
+        &dir,
+        codex_event(
+            "PermissionRequest",
+            serde_json::json!({"tool_name": "Bash"}),
+        ),
+        T0,
+    );
+    let at = |now| ReportSnapshot::load(&dir, now);
+    assert!(at(T0 + ADAPTER_TTL_MS)
+        .for_session(SessionProvider::Codex, CODEX_ID)
+        .is_some());
+    assert!(at(T0 + ADAPTER_TTL_MS + 1)
+        .for_session(SessionProvider::Codex, CODEX_ID)
+        .is_none());
+    assert!(at(T0)
+        .for_session(SessionProvider::Codex, &CODEX_ID.to_ascii_uppercase())
+        .is_some());
+    assert!(at(T0)
+        .for_session(SessionProvider::Cursor, CODEX_ID)
+        .is_none());
+}
+
+#[test]
+fn overlay_combines_with_install_free_detection() {
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let dir = tmp.path().join("reports");
+    codex(
+        &dir,
+        codex_event(
+            "PermissionRequest",
+            serde_json::json!({"tool_name": "Bash"}),
+        ),
+        T0,
+    );
+    let waiting = load_one(&dir, T0);
+    let w = SessionStatus::Working;
+    // A wait shows at once.
+    assert_eq!(
+        overlay(w.clone(), None, Some(&waiting), None, None),
+        (SessionStatus::NeedsAttention, Some("Bash".into()))
+    );
+    // The transcript says the turn ended after the wait began: the wait is over.
+    assert_eq!(
+        overlay(
+            SessionStatus::WaitingForInput,
+            None,
+            Some(&waiting),
+            Some(T0 + 5_000),
+            None
+        )
+        .0,
+        SessionStatus::WaitingForInput
+    );
+    // ...but not within the grace time.
+    assert_eq!(
+        overlay(
+            SessionStatus::WaitingForInput,
+            None,
+            Some(&waiting),
+            Some(T0 + 1_000),
+            None
+        )
+        .0,
+        SessionStatus::NeedsAttention
+    );
+    // No report: unchanged.
+    assert_eq!(
+        overlay(
+            SessionStatus::NeedsAttention,
+            Some("exec_command".into()),
+            None,
+            None,
+            Some(T0)
+        ),
+        (SessionStatus::NeedsAttention, Some("exec_command".into()))
+    );
+    codex(
+        &dir,
+        codex_event("PostToolUse", serde_json::json!({"tool_name": "Bash"})),
+        T0 + 40_000,
+    );
+    let moved_on = load_one(&dir, T0 + 40_000);
+    // The escalation guess for a call before the last progress yields.
+    assert_eq!(
+        overlay(
+            SessionStatus::NeedsAttention,
+            Some("exec_command".into()),
+            Some(&moved_on),
+            None,
+            Some(T0)
+        ),
+        (SessionStatus::Working, None)
+    );
+    // A guess for a call after the last progress stands.
+    assert_eq!(
+        overlay(
+            SessionStatus::NeedsAttention,
+            Some("exec_command".into()),
+            Some(&moved_on),
+            None,
+            Some(T0 + 50_000)
+        ),
+        (SessionStatus::NeedsAttention, Some("exec_command".into()))
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn store_is_private_and_refuses_links() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let dir = tmp.path().join("data").join("reports");
+    flag(&dir, "aider", "s1", ReportState::Working, None, T0);
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&dir) & 0o077, 0, "folder is 0700");
+    assert_eq!(
+        mode(&dir.join(file_name("aider", "s1"))) & 0o077,
+        0,
+        "file is 0600"
+    );
+
+    // A linked folder is refused for writes and reads nothing.
+    let linked = tmp.path().join("linked");
+    std::os::unix::fs::symlink(&dir, &linked).unwrap();
+    let ctx = Ctx {
+        source: "aider".into(),
+        session_id: "s2".into(),
+        project_path: None,
+    };
+    assert!(update(&linked, &ctx, |_| Some(ReportRecord::new(
+        "aider", "s2", T0
+    )))
+    .is_err());
+    assert!(ReportSnapshot::load(&linked, T0).is_empty());
+
+    // A linked state file is not read.
+    std::fs::write(tmp.path().join("other.json"), b"{}").unwrap();
+    std::os::unix::fs::symlink(
+        tmp.path().join("other.json"),
+        dir.join(file_name("aider", "s3")),
+    )
+    .unwrap();
+    assert_eq!(ReportSnapshot::load(&dir, T0).records.len(), 1);
+}
+
+#[test]
+fn files_with_another_schema_or_name_are_ignored() {
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let dir = tmp.path().join("reports");
+    flag(&dir, "aider", "s1", ReportState::Working, None, T0);
+    let good = std::fs::read_to_string(dir.join(file_name("aider", "s1"))).unwrap();
+    std::fs::write(dir.join(file_name("aider", "s2")), &good).unwrap();
+    std::fs::write(
+        dir.join(file_name("aider", "s3")),
+        good.replace("\"schema\":1", "\"schema\":2")
+            .replace("s1", "s3"),
+    )
+    .unwrap();
+    let records = ReportSnapshot::load(&dir, T0).records;
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].session_id, "s1");
+}
+
+#[cfg(unix)]
+#[test]
+fn stale_files_are_pruned_on_write() {
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let dir = tmp.path().join("reports");
+    flag(&dir, "aider", "old", ReportState::Working, None, T0);
+    let old = dir.join(file_name("aider", "old"));
+    std::fs::File::options()
+        .write(true)
+        .open(&old)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 24 * 3600))
+        .unwrap();
+    let now = chrono::Utc::now().timestamp_millis();
+    flag(&dir, "aider", "new", ReportState::Working, None, now);
+    assert!(!old.exists());
+    assert!(dir.join(file_name("aider", "new")).exists());
+}
+
+#[test]
+fn stale_files_are_pruned_on_read_too() {
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let dir = tmp.path().join("reports");
+    flag(&dir, "aider", "old", ReportState::Working, None, T0);
+    let old = dir.join(file_name("aider", "old"));
+    std::fs::File::options()
+        .write(true)
+        .open(&old)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 24 * 3600))
+        .unwrap();
+    assert!(ReportSnapshot::load(&dir, T0).is_empty());
+    assert!(!old.exists());
+}
+
+#[test]
+fn a_waiting_session_is_never_crowded_out_by_name_order() {
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let dir = tmp.path().join("reports");
+    // Sorts last by name, and is older than every other report.
+    flag(
+        &dir,
+        "zzz",
+        "victim",
+        ReportState::Waiting,
+        Some("shell"),
+        T0,
+    );
+    for i in 0..(MAX_FILES_READ + 40) {
+        flag(
+            &dir,
+            "aaa",
+            &format!("s{i}"),
+            ReportState::Working,
+            None,
+            T0 + 1 + i as i64,
+        );
+    }
+    let now = T0 + 10_000;
+    let snapshot = ReportSnapshot::load(&dir, now);
+    assert_eq!(snapshot.records.len(), MAX_FILES_READ);
+    let listed = snapshot.unregistered_sessions();
+    let victim = listed
+        .iter()
+        .find(|s| s.id == "zzz/victim")
+        .expect("waiting session listed");
+    assert_eq!(victim.status, SessionStatus::NeedsAttention);
+    // After the waits, the newest reports are kept: the oldest quiet ones go.
+    assert!(listed
+        .iter()
+        .any(|s| s.id == format!("aaa/s{}", MAX_FILES_READ + 39)));
+    assert!(!listed.iter().any(|s| s.id == "aaa/s0"));
+}
+
+#[test]
+fn a_report_far_in_the_future_is_dropped_and_removed() {
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let dir = tmp.path().join("reports");
+    flag(
+        &dir,
+        "aider",
+        "skew",
+        ReportState::Working,
+        None,
+        T0 + FUTURE_SKEW_MS,
+    );
+    flag(
+        &dir,
+        "aider",
+        "far",
+        ReportState::Working,
+        None,
+        T0 + FUTURE_SKEW_MS + 1,
+    );
+    let snapshot = ReportSnapshot::load(&dir, T0);
+    let ids: Vec<_> = snapshot
+        .unregistered_sessions()
+        .into_iter()
+        .map(|s| s.id)
+        .collect();
+    assert_eq!(ids, ["aider/skew"], "a small skew counts as now");
+    assert!(dir.join(file_name("aider", "skew")).exists());
+    assert!(!dir.join(file_name("aider", "far")).exists());
+    // Records given directly (no file) follow the same rule.
+    let far = ReportRecord::new("aider", "x", T0 + FUTURE_SKEW_MS + 1);
+    assert!(ReportSnapshot::from_records(vec![far], T0)
+        .unregistered_sessions()
+        .is_empty());
+}
+
+#[test]
+fn ids_that_differ_only_in_case_get_their_own_files() {
+    assert_ne!(file_name("aider", "ABC"), file_name("aider", "abc"));
+    assert_eq!(
+        file_name("aider", "ABC").to_ascii_lowercase(),
+        file_name("aider", "ABC"),
+        "names are lower case, so a case-insensitive file system cannot merge them"
+    );
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let dir = tmp.path().join("reports");
+    flag(
+        &dir,
+        "aider",
+        "ABC",
+        ReportState::Waiting,
+        Some("shell"),
+        T0,
+    );
+    flag(&dir, "aider", "abc", ReportState::Idle, None, T0 + 1);
+    let mut ids: Vec<_> = ReportSnapshot::load(&dir, T0 + 2)
+        .unregistered_sessions()
+        .into_iter()
+        .map(|s| (s.id, s.status))
+        .collect();
+    ids.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(
+        ids,
+        [
+            ("aider/ABC".to_string(), SessionStatus::NeedsAttention),
+            ("aider/abc".to_string(), SessionStatus::WaitingForInput)
+        ]
+    );
+}
+
+#[test]
+fn an_oversized_payload_is_read_to_the_end_and_ignored() {
+    struct Counting<'a>(&'a [u8], usize);
+    impl std::io::Read for Counting<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = std::io::Read::read(&mut self.0, buf)?;
+            self.1 += n;
+            Ok(n)
+        }
+    }
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let dir = tmp.path().join("reports");
+    let mut payload = codex_event(
+        "PermissionRequest",
+        serde_json::json!({"tool_name": "Bash"}),
+    );
+    payload["tool_input"] = serde_json::json!("x".repeat(10_000));
+    let bytes = payload.to_string().into_bytes();
+    let mut reader = Counting(&bytes, 0);
+    assert!(ingest_limited(Harness::Codex, &mut reader, &dir, T0, 1_000).is_err());
+    assert_eq!(reader.1, bytes.len(), "the whole input was read");
+    assert!(ReportSnapshot::load(&dir, T0).is_empty());
+}
+
+#[test]
+fn live_snapshot_is_empty_in_unit_tests() {
+    assert!(live_snapshot().is_empty());
+}
+
+/// Alert rules on reported sessions (sources without an adapter): only
+/// `waiting` applies, counted from the wait's own start, so a later report
+/// that changes nothing does not restart it. A long `working` with no
+/// report is not a stall, and no cost or error alert is ever sent.
+#[test]
+fn reported_sessions_alert_only_for_waiting_from_the_waits_start() {
+    use crate::session::alerts::{AlertInput, AlertRule, AlertRules, AlertState};
+    const MIN: i64 = 60_000;
+    let record = |id: &str, state: BaseState, waits: Vec<ReportWait>, updated: i64| ReportRecord {
+        schema: REPORT_SCHEMA,
+        source: "my-agent".into(),
+        session_id: id.into(),
+        state,
+        state_since_ms: T0,
+        updated_ms: updated,
+        progress_ms: None,
+        waits,
+        subagent_waits_cleared_ms: None,
+        project_path: Some("/work/demo".into()),
+    };
+    let wait = ReportWait {
+        tool_name: Some("shell".into()),
+        agent_id: None,
+        since_ms: T0 + 2 * MIN,
+    };
+    let rules = AlertRules {
+        stalled: true,
+        stalled_minutes: 15,
+        waiting: true,
+        waiting_minutes: 30,
+        cost: true,
+        cost_usd: 0.01,
+        error: true,
+    };
+    let mut state = AlertState::default();
+    let mut fired = Vec::new();
+    for minute in [3, 20, 31, 33, 45, 55] {
+        let now = T0 + minute * MIN;
+        // The waiting session gets a report at minute 20 that changes nothing.
+        let updated = if minute >= 20 {
+            T0 + 20 * MIN
+        } else {
+            T0 + 2 * MIN
+        };
+        let records = vec![
+            record("busy", BaseState::Working, Vec::new(), T0),
+            record("asks", BaseState::Working, vec![wait.clone()], updated),
+        ];
+        let sessions = ReportSnapshot::from_records(records, now).unregistered_sessions();
+        assert_eq!(sessions.len(), 2, "minute {minute}");
+        let inputs: Vec<AlertInput> = sessions.iter().map(AlertInput::from_session).collect();
+        let costs: std::collections::HashMap<String, f64> = sessions
+            .iter()
+            .map(|s| (s.session_key.clone(), 100.0))
+            .collect();
+        for alert in state.evaluate(&rules, &inputs, Some(&costs), now) {
+            fired.push((
+                minute,
+                alert.rule,
+                alert.session_key.clone(),
+                alert.since_ms,
+            ));
+        }
+    }
+    assert_eq!(
+        fired,
+        [(
+            33,
+            AlertRule::Waiting,
+            "reported:my-agent/asks".to_string(),
+            Some(T0 + 2 * MIN)
+        )]
+    );
+}

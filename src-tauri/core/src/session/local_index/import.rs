@@ -25,10 +25,11 @@
 
 use super::STORED_SUMMARY_VERSION;
 use super::{
-    source_state, title_source_is_storable, CostDayInput, IndexError, IndexTitle, IndexedSession,
-    LocalIndex, SessionMetaInput, SourceRef, SourceState, TitleSource,
+    source_state, CostDayInput, IndexError, IndexedSession, LocalIndex, SessionMetaInput,
+    SourceRef, SourceState,
 };
 use crate::session::activity::session_activity_in;
+use crate::session::adapters::Registry;
 use crate::session::source::{SessionIdentity, SessionProvider};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
@@ -144,6 +145,23 @@ pub fn import_metadata(
     index: &mut LocalIndex,
     now_ms: i64,
 ) -> Result<ImportReport, IndexError> {
+    import_metadata_with(
+        crate::session::adapters::registry(),
+        home,
+        cost_cache_path,
+        index,
+        now_ms,
+    )
+}
+
+/// [`import_metadata`] for the providers of `registry`.
+pub(crate) fn import_metadata_with(
+    registry: &Registry,
+    home: &Path,
+    cost_cache_path: &Path,
+    index: &mut LocalIndex,
+    now_ms: i64,
+) -> Result<ImportReport, IndexError> {
     let mut report = ImportReport::default();
     let clock = index.advance_prune_clock(now_ms)?;
     // The time rows are written with (first-indexed time, gone time).
@@ -159,7 +177,7 @@ pub fn import_metadata(
         .into_iter()
         .map(|session| (session.identity.clone(), session))
         .collect();
-    let found = collect_sessions(home, cost_cache_path, &stored);
+    let found = collect_sessions(registry, home, cost_cache_path, &stored);
     report.sessions_seen = found.len() as u64;
 
     let cutoff = match clock.prune_at {
@@ -192,8 +210,8 @@ pub fn import_metadata(
         }
     }
 
-    sweep_sources(home, index, write_ms, &mut report, &|provider| {
-        provider_root_listable(home, provider)
+    sweep_sources_with(registry, home, index, write_ms, &mut report, &|provider| {
+        provider_root_listable_with(registry, home, provider)
     })?;
     match clock.prune_at {
         Some(prune_at) => report.pruned = index.prune(prune_at)? as u64,
@@ -205,11 +223,11 @@ pub fn import_metadata(
 }
 
 /// One session found under `home`, ready to write.
-struct FoundSession {
-    meta: SessionMetaInput,
+pub(crate) struct FoundSession {
+    pub(crate) meta: SessionMetaInput,
     cost_days: Vec<CostDayInput>,
     /// `meta.source` is where the transcript would be, not a file found.
-    expected_source: bool,
+    pub(crate) expected_source: bool,
 }
 
 impl FoundSession {
@@ -237,7 +255,7 @@ impl FoundSession {
     }
 
     /// Merge `other` into the pending input with the store's own rule.
-    fn merge(&mut self, other: SessionMetaInput) {
+    pub(crate) fn merge(&mut self, other: SessionMetaInput) {
         let meta = &mut self.meta;
         fn set(slot: &mut Option<String>, value: Option<String>) {
             if let Some(value) = value.filter(|v| !v.is_empty()) {
@@ -260,9 +278,18 @@ impl FoundSession {
     }
 }
 
-type FoundMap = BTreeMap<(&'static str, String), FoundSession>;
+pub(crate) type FoundMap = BTreeMap<(&'static str, String), FoundSession>;
 
-fn entry(found: &mut FoundMap, identity: SessionIdentity) -> &mut FoundSession {
+/// One import pass as an adapter sees it
+/// (`ProviderAdapter::index_sessions`): the sessions found so far, keyed
+/// by provider key and id (the cost sessions come first), and the index as
+/// it was, to skip work on unchanged sources.
+pub struct IndexPass<'a> {
+    pub(crate) found: &'a mut FoundMap,
+    pub(crate) stored: &'a HashMap<SessionIdentity, IndexedSession>,
+}
+
+pub(crate) fn entry(found: &mut FoundMap, identity: SessionIdentity) -> &mut FoundSession {
     found
         .entry((identity.provider.as_key(), identity.session_id.clone()))
         .or_insert_with(|| FoundSession::new(identity))
@@ -271,6 +298,7 @@ fn entry(found: &mut FoundMap, identity: SessionIdentity) -> &mut FoundSession {
 /// Every session History and Cost show for `home`, keyed by provider and id.
 /// `stored` is the index as it is, to skip work on unchanged sources.
 fn collect_sessions(
+    registry: &Registry,
     home: &Path,
     cost_cache_path: &Path,
     stored: &HashMap<SessionIdentity, IndexedSession>,
@@ -279,13 +307,18 @@ fn collect_sessions(
 
     // Cost first: it also refreshes the Codex archive the listing reuses.
     // An error here (a poisoned lock) leaves the cost rows as stored.
-    let records =
-        crate::session::cost::session_records_in(home, cost_cache_path).unwrap_or_default();
+    let records = crate::session::cost::session_records_with(registry, home, cost_cache_path)
+        .unwrap_or_default();
     for record in &records {
         let Some(mut meta) = SessionMetaInput::from_cost_record(record) else {
             continue;
         };
-        if meta.identity.provider == SessionProvider::Opencode {
+        // Only providers with History or Cost are indexed (not OpenCode).
+        let indexed = registry.find(meta.identity.provider).is_some_and(|a| {
+            let caps = a.capabilities();
+            caps.history || caps.cost
+        });
+        if !indexed {
             continue;
         }
         let time = parse_iso_ms(&record.timestamp);
@@ -296,206 +329,14 @@ fn collect_sessions(
         session.cost_days.push(CostDayInput::from_record(record));
     }
 
-    collect_claude_code(home, &mut found, stored);
-    collect_codex(home, &mut found);
-    collect_cursor(home, &mut found);
-    collect_pi(home, &mut found);
-    found
-}
-
-/// Claude Code: the sessions of `~/.claude/history.jsonl` whose transcript
-/// exists (as History filters them), plus the cost sessions found above.
-/// Each gets its transcript as source; `display` is never read into the
-/// index. Its `custom-title` is read only when the title policy stores
-/// `TitleSource::Custom`, which today it does not.
-///
-/// A cost session whose transcript is in no project folder (the cost cache
-/// keeps records of deleted transcripts) gets the path the transcript would
-/// have, `projects/<encoded cwd>/<id>.jsonl`, so the sweep marks it gone and
-/// the read path shows it once the cache loses it. Rule for the rare record
-/// without a cwd: no source, so it is never marked gone and lives only as
-/// long as live cost data has it.
-///
-/// When the policy stores titles, the title is read again only when the
-/// transcript's size or mtime differ from the stored ones: reading it
-/// parses the whole file.
-fn collect_claude_code(
-    home: &Path,
-    found: &mut FoundMap,
-    stored: &HashMap<SessionIdentity, IndexedSession>,
-) {
-    let projects_dir = home.join(".claude").join("projects");
-    let transcripts = claude_transcript_paths(&projects_dir);
-
-    let history_path = home.join(".claude").join("history.jsonl");
-    if let Ok(content) = std::fs::read_to_string(&history_path) {
-        for history in crate::session::history::parse_history_jsonl(&content) {
-            let encoded = crate::session::detector::encode_path_for_matching(&history.project);
-            let expected = projects_dir
-                .join(encoded)
-                .join(format!("{}.jsonl", history.session_id));
-            let path = if expected.is_file() {
-                Some(expected)
-            } else {
-                transcripts.get(&history.session_id).cloned()
-            };
-            // History drops a row without a transcript; so does the index.
-            let Some(path) = path else { continue };
-            let Some(meta) = SessionMetaInput::from_history_entry(&history) else {
-                continue;
-            };
-            let session = entry(found, meta.identity.clone());
-            session.merge(meta);
-            session.meta.source = SourceRef::stat(&path);
-        }
-    }
-
-    for ((provider, session_id), session) in found.iter_mut() {
-        if *provider != SessionProvider::ClaudeCode.as_key() {
-            continue;
-        }
-        if session.meta.source.is_none() {
-            if let Some(path) = transcripts.get(session_id) {
-                session.meta.source = SourceRef::stat(path);
-            }
-        }
-        if session.meta.source.is_none() {
-            if let Some(project) = session.meta.project.as_deref().filter(|p| !p.is_empty()) {
-                let encoded = crate::session::detector::encode_path_for_matching(project);
-                let path = projects_dir
-                    .join(encoded)
-                    .join(format!("{session_id}.jsonl"));
-                session.meta.source = Some(SourceRef {
-                    path: path.to_string_lossy().into_owned(),
-                    size: None,
-                    mtime_ns: None,
-                });
-                session.expected_source = true;
-                continue;
-            }
-        }
-        // The title policy stores no title today, so the transcript is not
-        // read for one at all (see `title_source_is_storable`).
-        if !title_source_is_storable(TitleSource::Custom) {
-            continue;
-        }
-        let unchanged = stored
-            .get(&session.meta.identity)
-            .and_then(|row| row.source.as_ref())
-            .is_some_and(|row| Some(row) == session.meta.source.as_ref());
-        if let Some(source) = session.meta.source.as_ref().filter(|_| !unchanged) {
-            let titles =
-                crate::session::enrichment::get_cached_native_titles(Path::new(&source.path));
-            if let Some(title) = titles
-                .custom
-                .and_then(|text| IndexTitle::new(text, TitleSource::Custom))
-            {
-                session.meta.title = Some(title);
-            }
-        }
-    }
-}
-
-/// `<projects_dir>/<project>/<session id>.jsonl` by session id, the files
-/// `cost` scans. When two project folders hold the same id, the newer file
-/// wins (then the greater path, so the choice is stable).
-fn claude_transcript_paths(projects_dir: &Path) -> HashMap<String, PathBuf> {
-    let mut paths: HashMap<String, (i64, PathBuf)> = HashMap::new();
-    let Ok(projects) = std::fs::read_dir(projects_dir) else {
-        return HashMap::new();
+    let mut pass = IndexPass {
+        found: &mut found,
+        stored,
     };
-    for project in projects.flatten() {
-        let Ok(files) = std::fs::read_dir(project.path()) else {
-            continue;
-        };
-        for file in files.flatten() {
-            let path = file.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
-                continue;
-            }
-            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
-                continue;
-            };
-            if stem.starts_with("agent-") || !path.is_file() {
-                continue;
-            }
-            let mtime = SourceRef::stat(&path).and_then(|s| s.mtime_ns).unwrap_or(0);
-            match paths.get(stem) {
-                Some((kept, kept_path)) if (*kept, kept_path) >= (mtime, &path) => {}
-                _ => {
-                    paths.insert(stem.to_string(), (mtime, path));
-                }
-            }
-        }
+    for adapter in registry.adapters().filter(|a| a.capabilities().history) {
+        adapter.index_sessions(home, &mut pass);
     }
-    paths
-        .into_iter()
-        .map(|(id, (_, path))| (id, path))
-        .collect()
-}
-
-/// Codex: the threads History lists (internal ones excluded), from the same
-/// archive listing History and Cost read. Source: the newest rollout file.
-fn collect_codex(home: &Path, found: &mut FoundMap) {
-    for snapshot in crate::session::codex_archive::load_default_listing(home) {
-        if snapshot.is_internal() || snapshot.thread_id.is_empty() {
-            continue;
-        }
-        let positive = |ms: u64| i64::try_from(ms).ok().filter(|ms| *ms > 0);
-        let meta = SessionMetaInput {
-            project: (!snapshot.cwd.is_empty()).then(|| snapshot.cwd.clone()),
-            project_name: Some(crate::session::project_name_from_path(&snapshot.cwd))
-                .filter(|name| !name.is_empty()),
-            surface: Some(snapshot.surface.as_str().to_string()),
-            agent_kind: Some(snapshot.agent_kind.as_str().to_string()),
-            parent_session_id: snapshot.parent_thread_id.clone(),
-            started_ms: positive(snapshot.created_at_ms),
-            last_activity_ms: positive(snapshot.updated_at_ms.max(snapshot.created_at_ms)),
-            source: SourceRef::stat(&snapshot.path),
-            ..SessionMetaInput::new(SessionIdentity::new(
-                SessionProvider::Codex,
-                snapshot.thread_id.clone(),
-            ))
-        };
-        entry(found, meta.identity.clone()).merge(meta);
-    }
-}
-
-/// Cursor: the root chats History lists. Source: the newest transcript copy,
-/// the one History reads. Cursor has no cost data.
-fn collect_cursor(home: &Path, found: &mut FoundMap) {
-    let paths = crate::session::cursor::cursor_root_transcript_paths(home);
-    for history in crate::session::cursor::cursor_history_entries(home) {
-        let Some(mut meta) = SessionMetaInput::from_history_entry(&history) else {
-            continue;
-        };
-        meta.source = paths
-            .get(&history.session_id)
-            .and_then(|p| SourceRef::stat(p));
-        entry(found, meta.identity.clone()).merge(meta);
-    }
-}
-
-/// Pi: the sessions History lists, plus the cost sessions found above.
-/// Source: the transcript whose file name carries the id.
-fn collect_pi(home: &Path, found: &mut FoundMap) {
-    for history in crate::session::pi::pi_history_entries(home) {
-        let Some(mut meta) = SessionMetaInput::from_history_entry(&history) else {
-            continue;
-        };
-        // Pi's History timestamp is the session start.
-        meta.started_ms = meta.last_activity_ms;
-        entry(found, meta.identity.clone()).merge(meta);
-    }
-    let mut paths: HashMap<String, PathBuf> = HashMap::new();
-    for (id, path) in crate::session::pi::pi_transcript_paths(home) {
-        paths.entry(id).or_insert(path);
-    }
-    for ((provider, session_id), session) in found.iter_mut() {
-        if *provider == SessionProvider::Pi.as_key() && session.meta.source.is_none() {
-            session.meta.source = paths.get(session_id).and_then(|p| SourceRef::stat(p));
-        }
-    }
+    found
 }
 
 /// Mark gone every indexed session whose source path is NotFound, and
@@ -505,7 +346,27 @@ fn collect_pi(home: &Path, found: &mut FoundMap) {
 ///
 /// `root_listable` is [`provider_root_listable`] outside tests: the guard
 /// is injectable because tests run as root, where no folder is unreadable.
+#[cfg(test)]
 fn sweep_sources(
+    home: &Path,
+    index: &mut LocalIndex,
+    now_ms: i64,
+    report: &mut ImportReport,
+    root_listable: &dyn Fn(SessionProvider) -> bool,
+) -> Result<(), IndexError> {
+    sweep_sources_with(
+        crate::session::adapters::registry(),
+        home,
+        index,
+        now_ms,
+        report,
+        root_listable,
+    )
+}
+
+/// [`sweep_sources`] with the provider roots of `registry`.
+fn sweep_sources_with(
+    registry: &Registry,
     home: &Path,
     index: &mut LocalIndex,
     now_ms: i64,
@@ -518,7 +379,13 @@ fn sweep_sources(
             continue;
         };
         let path = Path::new(&source.path);
-        match source_state(path) {
+        // The adapter answers for its own sources: a file, or a row of a
+        // database file (OpenCode, M8).
+        let state = match registry.find(session.identity.provider) {
+            Some(adapter) => adapter.source_state(path, &session.identity.session_id),
+            None => source_state(path),
+        };
+        match state {
             SourceState::Present => {
                 if session.source_gone() && index.mark_source_present(&session.identity, now_ms)? {
                     report.marked_present += 1;
@@ -532,8 +399,9 @@ fn sweep_sources(
                 let listable = *listable_by_provider
                     .entry(provider)
                     .or_insert_with(|| root_listable(provider));
-                let under_root =
-                    provider_root(home, provider).is_some_and(|root| path.starts_with(root));
+                let under_root = provider_roots(registry, home, provider)
+                    .iter()
+                    .any(|root| path.starts_with(root));
                 if under_root && !listable {
                     continue;
                 }
@@ -547,28 +415,35 @@ fn sweep_sources(
     Ok(())
 }
 
-/// The folder under `home` that holds a provider's sources.
-fn provider_root(home: &Path, provider: SessionProvider) -> Option<PathBuf> {
-    match provider {
-        SessionProvider::ClaudeCode => Some(home.join(".claude").join("projects")),
-        SessionProvider::Codex => Some(crate::session::codex_archive::default_sessions_root(home)),
-        SessionProvider::Cursor => Some(home.join(".cursor").join("projects")),
-        SessionProvider::Pi => Some(crate::session::pi::pi_sessions_root(home)),
-        SessionProvider::Opencode => None,
-    }
+/// The folders under `home` that hold a provider's sources: the data roots
+/// with record files in its harness entry (`ProviderAdapter::harness`).
+/// None for a provider `registry` does not have.
+fn provider_roots(registry: &Registry, home: &Path, provider: SessionProvider) -> Vec<PathBuf> {
+    let Some(adapter) = registry.find(provider) else {
+        return Vec::new();
+    };
+    crate::harness::record_roots(adapter.harness(), home, None)
 }
 
-/// False when the provider root exists but cannot be listed: its sources
+/// False when a provider root exists but cannot be listed: its sources
 /// may be fine, so none of them is marked gone. A root that is NotFound is
 /// listable in this sense: its sources really are gone.
+#[cfg(test)]
 fn provider_root_listable(home: &Path, provider: SessionProvider) -> bool {
-    let Some(root) = provider_root(home, provider) else {
-        return true;
-    };
-    match std::fs::read_dir(&root) {
-        Ok(_) => true,
-        Err(error) => error.kind() == ErrorKind::NotFound,
-    }
+    provider_root_listable_with(crate::session::adapters::registry(), home, provider)
+}
+
+fn provider_root_listable_with(
+    registry: &Registry,
+    home: &Path,
+    provider: SessionProvider,
+) -> bool {
+    provider_roots(registry, home, provider)
+        .iter()
+        .all(|root| match std::fs::read_dir(root) {
+            Ok(_) => true,
+            Err(error) => error.kind() == ErrorKind::NotFound,
+        })
 }
 
 /// Cost days in a fixed order, so the store's summing of equal (date, model)
@@ -609,10 +484,7 @@ fn max_some(a: Option<i64>, b: Option<i64>) -> Option<i64> {
 
 /// Whether the activity pass reads this provider's sessions.
 fn has_activity(provider: SessionProvider) -> bool {
-    matches!(
-        provider,
-        SessionProvider::ClaudeCode | SessionProvider::Codex
-    )
+    crate::session::adapters::capabilities(provider).activity
 }
 
 /// The activity fingerprint of a source: its path, size and mtime, and the
