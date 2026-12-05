@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { expectNoUnhandledCommands, openClassic, openTab, settle, snap, snapOrSkipWithoutBaseline } from '../harness/classic';
+import { chooseOption, expectNoUnhandledCommands, openClassic, openTab, settle, snap, snapOrSkipWithoutBaseline } from '../harness/classic';
 
 const card = (page: Page, title: string) => page.locator('.session-card', { hasText: title });
 
@@ -16,8 +16,8 @@ test.describe('monitor tab', () => {
 		await expect(page.locator('.session-tree')).toHaveCount(0);
 		const sort = page.getByRole('combobox', { name: 'Sort sessions' });
 		// A list sort chosen before the tree comes back when the tree is left.
-		await sort.selectOption('project');
-		await sort.selectOption('tree');
+		await chooseOption(sort, 'Project (A–Z)');
+		await chooseOption(sort, 'Tree');
 		await settle(page);
 		const tree = page.getByRole('list', { name: 'Session tree' });
 		const rows = tree.locator('.tree-row');
@@ -52,8 +52,8 @@ test.describe('monitor tab', () => {
 		// A view button leaves the tree view, back to the sort chosen before.
 		await page.getByTitle('Group by Project').click();
 		await expect(page.locator('.session-tree')).toHaveCount(0);
-		await expect(sort).toHaveValue('project');
-		await sort.selectOption('tree');
+		await expect(sort).toHaveAttribute('data-value', 'project');
+		await chooseOption(sort, 'Tree');
 		await expect(tree).toBeVisible();
 		await expectNoUnhandledCommands(page);
 		await snapOrSkipWithoutBaseline(page, testInfo, 'monitor-tree');
@@ -65,7 +65,7 @@ test.describe('monitor tab', () => {
 		const tree = page.getByRole('list', { name: 'Session tree' });
 		await expect(tree).toBeVisible();
 		const sort = page.getByRole('combobox', { name: 'Sort sessions' });
-		await expect(sort).toHaveValue('tree');
+		await expect(sort).toHaveAttribute('data-value', 'tree');
 		// A row with an action is a native button in the tab order; it shows
 		// the dense board's focus mark and opens with Enter. (On the Monitor,
 		// Tab itself is the app's existing shortcut that opens the first
@@ -87,11 +87,11 @@ test.describe('monitor tab', () => {
 	test('tree view: leaving a tree saved by an earlier version', async ({ page }) => {
 		await openClassic(page, { tree: true, storage: { monitorSort: 'tree' } });
 		const sort = page.getByRole('combobox', { name: 'Sort sessions' });
-		await expect(sort).toHaveValue('tree');
+		await expect(sort).toHaveAttribute('data-value', 'tree');
 		// No sort was saved before the tree: back to the default one.
 		await page.getByTitle('Show All').click();
 		await expect(page.locator('.session-tree')).toHaveCount(0);
-		await expect(sort).toHaveValue('attention');
+		await expect(sort).toHaveAttribute('data-value', 'attention');
 	});
 
 	test('updates the active turn timer and hides card fields independently', async ({ page }) => {
@@ -131,9 +131,9 @@ test.describe('monitor tab', () => {
 		const projects = page.locator('.project-section .project-name');
 
 		await expect(projects).toHaveText(['api-server', 'web-app', 'cli-tools']);
-		await sort.selectOption('project');
+		await chooseOption(sort, 'Project (A–Z)');
 		await expect(projects).toHaveText(['api-server', 'cli-tools', 'web-app']);
-		await sort.selectOption('last-active');
+		await chooseOption(sort, 'Last active');
 		await expect(projects).toHaveText(['cli-tools', 'web-app', 'api-server']);
 		await expect.poll(() => page.evaluate(() => localStorage.getItem('monitorSort')))
 			.toBe('last-active');
@@ -146,12 +146,12 @@ test.describe('monitor tab', () => {
 			.filter({ has: page.locator('.status-header.attention') })
 			.locator('.session-card');
 
-		await expect(sort).toHaveValue('last-active');
+		await expect(sort).toHaveAttribute('data-value', 'last-active');
 		await expect(attention).toHaveText([
 			/OAuth2 login with Google and GitHub/,
 			/Rate limiter cache backend/
 		]);
-		await sort.selectOption('project');
+		await chooseOption(sort, 'Project (A–Z)');
 		await expect(attention).toHaveText([
 			/Rate limiter cache backend/,
 			/OAuth2 login with Google and GitHub/

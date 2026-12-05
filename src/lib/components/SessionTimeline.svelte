@@ -4,6 +4,7 @@
 	// come from the activity contract (`timelineFromActivity`), handed in by
 	// the overlay; the inspector lives in the overlay's side column.
 	import { onDestroy, tick, untrack } from 'svelte';
+	import Select from '$lib/components/ui/Select.svelte';
 	import type { Session } from '$lib/types';
 	import { SessionStatus } from '$lib/types';
 	import {
@@ -83,6 +84,10 @@
 		for (const event of events) map.set(event.actorId, event.actorLabel);
 		return Array.from(map, ([id, label]) => ({ id, label }));
 	});
+	let actorOptions = $derived([
+		{ value: 'all', label: 'All actors' },
+		...actors.map((actor) => ({ value: actor.id, label: actor.label }))
+	]);
 
 	let filteredEvents = $derived.by(() => {
 		const query = searchQuery.trim().toLowerCase();
@@ -464,15 +469,15 @@
 				<input bind:value={searchQuery} type="search" placeholder="SEARCH EVENTS…" />
 			</label>
 			{#if showActorFilter}
-			<label class="actor-filter">
-				<span class="sr-only">Filter by actor</span>
-				<select bind:value={actorFilter} aria-label="Filter timeline by actor">
-					<option value="all">All actors</option>
-					{#each actors as actor}
-						<option value={actor.id}>{actor.label}</option>
-					{/each}
-				</select>
-			</label>
+			<Select
+				options={actorOptions}
+				value={actorFilter}
+				ariaLabel="Filter timeline by actor"
+				align="end"
+				fill
+				maxWidth="180px"
+				onchange={(next) => (actorFilter = next)}
+			/>
 			{/if}
 		</div>
 	</div>
@@ -722,38 +727,6 @@
 		letter-spacing: 0.05em;
 		opacity: 1;
 	}
-
-	.actor-filter {
-		position: relative;
-		display: flex;
-		align-items: stretch;
-	}
-
-	.actor-filter::after {
-		content: '▾';
-		position: absolute;
-		right: 8px;
-		top: 50%;
-		transform: translateY(-50%);
-		font-size: 10px;
-		color: var(--text-muted);
-		pointer-events: none;
-	}
-
-	.actor-filter select {
-		appearance: none;
-		height: 100%;
-		max-width: 160px;
-		padding: 0 28px 0 var(--space-md);
-		border: 1px solid var(--border-default);
-		outline: 0;
-		font-family: var(--font-mono);
-		font-size: 13px;
-		background: var(--bg-elevated);
-		color: var(--text-primary);
-	}
-
-	.actor-filter select:focus-visible { border-color: var(--border-focus); }
 
 	.timeline-workspace {
 		display: grid;
