@@ -448,7 +448,7 @@
 									{#if entryTitle(entry)}<span class="row-title">{@html highlight(entryTitle(entry), query)}</span>{/if}
 									<span class="row-display">{@html highlight((snippet ?? entry.display) || (isSourceGone(entry) ? PROMPT_NOT_KEPT : '(no prompt)'), query)}</span>
 								</span>
-								<span class="row-badge-slot"><ProviderBadge provider={entry.provider} surface={entry.surface} compact />{#if isSourceGone(entry)}<span class="gone-badge">{SOURCE_GONE_BADGE}</span>{/if}{#if activeSessionIds.has(entryKey(entry))}<span class="active-badge">ACTIVE</span>{/if}</span>
+								<span class="row-badge-slot">{#if activeSessionIds.has(entryKey(entry))}<span class="active-badge">ACTIVE</span>{/if}{#if isSourceGone(entry)}<span class="gone-badge">{SOURCE_GONE_BADGE}</span>{/if}<ProviderBadge provider={entry.provider} surface={entry.surface} compact /></span>
 								<span class="row-time">{relativeTime(entry.timestamp)}</span>
 							</button>
 						{/each}
@@ -468,7 +468,7 @@
 					<div class="row-content">
 						<div class="row-top-grid">
 							<span class="row-project">{entry.projectName}</span>
-								<span class="row-badge-slot"><ProviderBadge provider={entry.provider} surface={entry.surface} compact />{#if isSourceGone(entry)}<span class="gone-badge">{SOURCE_GONE_BADGE}</span>{/if}{#if activeSessionIds.has(entryKey(entry))}<span class="active-badge">ACTIVE</span>{/if}</span>
+								<span class="row-badge-slot">{#if activeSessionIds.has(entryKey(entry))}<span class="active-badge">ACTIVE</span>{/if}{#if isSourceGone(entry)}<span class="gone-badge">{SOURCE_GONE_BADGE}</span>{/if}<ProviderBadge provider={entry.provider} surface={entry.surface} compact /></span>
 							<span class="row-time">{relativeTime(entry.timestamp)}</span>
 						</div>
 						<span class="row-prompt">
@@ -674,9 +674,13 @@
 		text-align: right;
 	}
 
+	/* The harness badge stays rightmost, in one place on every row; status
+	   badges (ACTIVE, TRANSCRIPT REMOVED) grow leftward from it. */
 	.row-badge-slot {
 		display: flex;
+		align-items: center;
 		justify-content: flex-end;
+		gap: 4px;
 		min-width: 55px;
 	}
 
