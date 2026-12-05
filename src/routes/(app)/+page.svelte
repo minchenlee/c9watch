@@ -9,6 +9,7 @@
 		expandedSessionId,
 		currentConversation,
 		visibleTopLevelSessionIds,
+		sessionsLoaded,
 		showInAppNotification
 	} from '$lib/stores/sessions';
 	import { getConversation, stopSession, openSession, getDetectionDiagnostics, CapabilityDisabledError } from '$lib/api';
@@ -17,6 +18,7 @@
 	import { isDemoMode, toggleDemoMode } from '$lib/demo';
 	import { isTauri, wsClient } from '$lib/ws';
 	import StatusBar from '$lib/components/StatusBar.svelte';
+	import ScanningState from '$lib/components/ScanningState.svelte';
 	import SessionCard from '$lib/components/SessionCard.svelte';
 	import DenseBoard from '$lib/components/DenseBoard.svelte';
 	import SessionTree from '$lib/components/SessionTree.svelte';
@@ -56,7 +58,7 @@
 	import type { HiddenClaudeSession, SessionProvider, UnreadableSource } from '$lib/types';
 	import ProviderFilter from '$lib/components/ProviderFilter.svelte';
 	import { providerFilter } from '$lib/stores/provider-filter';
-	import { isHiddenInternalSession, matchesProvider, providerFilterLabel, providerSessionKey, providerOf, sessionKeyOf } from '$lib/provider';
+	import { PROVIDERS, isHiddenInternalSession, matchesProvider, providerFilterLabel, providerSessionKey, providerOf, sessionKeyOf } from '$lib/provider';
 
 	// Keep observing when the Monitor tab or duration fields are hidden.
 	onMount(() => observedWorkingSince.subscribe(() => {}));
@@ -814,7 +816,9 @@
 				<HiddenSessionsNotice hidden={hiddenClaudeSessions} />
 			</section>
 
-			{#if filteredSessions.length === 0}
+			{#if filteredSessions.length === 0 && !$sessionsLoaded && !sessionsStale}
+				<ScanningState providers={$providerFilter === 'all' ? PROVIDERS : PROVIDERS.filter((p) => p.id === $providerFilter)} />
+			{:else if filteredSessions.length === 0}
 				<div class="empty-state">
 					<div class="empty-visual">
 						<div class="empty-orb">
@@ -825,7 +829,7 @@
 						</div>
 					</div>
 					<div class="empty-content">
-						<h2>No {providerFilterLabel($providerFilter)} Sessions</h2>
+						<h2>{$providerFilter === 'all' ? 'No sessions' : `No ${providerFilterLabel($providerFilter)} sessions`}</h2>
 						<p>{ $providerFilter === 'all' ? 'Start a Claude Code, Codex, or Cursor Agent session' : `Start a ${providerFilterLabel($providerFilter)} session` }</p>
 						<div class="empty-hint">
 							<span class="hint-icon">

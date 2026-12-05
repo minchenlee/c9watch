@@ -7,7 +7,7 @@
 		migrateLegacyWsUrl,
 		type WsAuth
 	} from '$lib/ws';
-	import { initializeSessionListeners, sessions } from '$lib/stores/sessions';
+	import { initializeSessionListeners, applySessions } from '$lib/stores/sessions';
 	import { getSessions } from '$lib/api';
 
 	let { onconnected }: { onconnected: () => void } = $props();
@@ -72,7 +72,7 @@
 		}
 		try {
 			await initializeSessionListeners();
-			sessions.set(await getSessions());
+			applySessions(await getSessions());
 		} catch {
 			return 'load';
 		}

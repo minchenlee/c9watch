@@ -25,10 +25,17 @@
 		font-size: 0.9em;
 		color: var(--text-secondary);
 		white-space: nowrap;
+		overflow: hidden;
 	}
 
+	/* When squeezed, the model name ends in an ellipsis; the effort stays. */
 	.model {
+		min-width: 1ch;
 		overflow: hidden;
 		text-overflow: ellipsis;
+	}
+
+	.model-label > :not(.model) {
+		flex-shrink: 0;
 	}
 </style>
