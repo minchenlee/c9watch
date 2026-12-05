@@ -70,12 +70,12 @@ To add the baseline:
 2. Download that artifact and look at each image.
 3. Commit the approved PNGs to `classic/__screenshots__/` in a PR.
 
-The same holds for `tabs.spec.ts` › `history tab` › `transcript removed`
-(`history-gone.png`, a History row kept only by the local index) and
-`transcript removed overlay` (`history-gone-overlay.png`, the summary shown
-for it). Both use the harness option `historyGone` and `snapOrSkipWithoutBaseline`
-(before, they wrote their PNG only with `--update-snapshots=all`, so the
-workflow's `missing` run never made them).
+The Timeline screens (`timeline.spec.ts`: `overlay-timeline.png`,
+`overlay-timeline-inspect.png`, `overlay-timeline-rich.png`) and
+`tabs.spec.ts` › `history tab` › `transcript removed` (`history-gone.png`,
+`history-gone-overlay.png`) used to be in this list too. Their baselines were
+committed from Visual baseline run `47504252480` at `c004a2c`, so they are
+compared now.
 
 ## Make the job blocking
 
