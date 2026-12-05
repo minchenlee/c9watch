@@ -44,7 +44,8 @@ Copy from here to the end of the file.
 ### c9watch
 
 `c9watch` is a CLI that shows the coding-agent sessions running on this
-machine: Claude Code, Codex, Cursor Agent, Pi and OpenCode (preview).
+machine: Claude Code, Codex, Cursor Agent, Pi, and (preview) OpenCode,
+GitHub Copilot CLI and Grok Build.
 Commands print JSON on stdout (`watch` prints one JSON object per line;
 `--version` and `--help` print text); errors are `{"error": "..."}` on
 stderr with a non-zero exit code. Use it to see what sibling sessions are
@@ -52,7 +53,8 @@ doing, to wait for one of them, and to find past work. It does not start
 sessions or send input to them.
 
 **Session key.** Each session has a `provider` (`claudeCode`, `codex`,
-`cursor`, `pi`, `opencode`) and a `sessionKey` of the form `provider:id`,
+`cursor`, `pi`, `opencode`, `copilot`, `grokBuild`) and a `sessionKey` of
+the form `provider:id`,
 for example `codex:019a…`. Pass the `sessionKey` to `view`, `wait` and
 `cost --session`. `view` and `wait` also take a unique id prefix;
 `cost --session` takes a prefix of 8 or more characters

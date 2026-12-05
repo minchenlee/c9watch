@@ -682,10 +682,9 @@ Dated 2026-12-04. CLI contract v1. The inventory and the rules are in
 2026-12-04. Docs and one manual-dispatch workflow. No change to the CLI,
 the installers or the Homebrew tap.
 
-- **Merge order: M5 goes in after M1 (PR 270) or together with it.** This
-  branch is stacked on M1's branch, and the Claude Code guide's `curl`
-  fetches `skills/c9watch-cli/SKILL.md` from `main`, which is the pre-M1
-  skill until M1 is merged.
+- **Merge order: M5 goes in after M1 (PR 270).** M1 is merged, so the
+  Claude Code guide's `curl` of `skills/c9watch-cli/SKILL.md` from `main`
+  gets the post-M1 skill.
 - **One guide per harness in `docs/agent-guides/`, with one structure:**
   install the CLI, how the user adds the guide to the harness, then a
   block of instructions for the agent. The block is the same text in all
