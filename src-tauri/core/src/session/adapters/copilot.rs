@@ -1672,6 +1672,7 @@ mod tests {
             probe_timeout: Duration::from_secs(2),
             opencode_server: None,
             copilot_home: copilot_home.map(Into::into),
+            opencode_running: false,
         };
         let reasons = |copilot_home| {
             report(&env(copilot_home))

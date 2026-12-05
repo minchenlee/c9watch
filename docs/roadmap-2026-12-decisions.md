@@ -1001,12 +1001,20 @@ wrote the corpus sample. Not observed on a running OpenCode.
   table cannot be read); with none it is not opened at all; (2) no
   reader opens it when that would create a file: the 100-byte header
   says WAL mode (bytes 18 and 19 are 2) and either side file is
-  missing. `doctor` follows (2) whether or not OpenCode runs and then
-  says `c9watch reads <path> only while OpenCode is running.` (code
-  `openCodeDatabaseNotChecked`). With the side files present, SQLite
-  writes its read marks into the `-shm` shared-memory file, as for any
-  reader; no file is created, and `opencode.db` and `-wal` are not
-  written. `immutable=1` is not used. Tests:
+  missing. `doctor` follows (2), and since the Mac acceptance of
+  2026-12-05 also (1) for a WAL-mode database: with OpenCode closed but
+  its side files left behind, SQLite's first connection rebuilt the
+  `-shm` index and changed its mtime (seen on the owner's Mac; test
+  `doctor_leaves_leftover_side_files_alone_while_opencode_is_closed`).
+  A database in another journal mode is read either way (reading it
+  writes nothing). When not read, `doctor` says
+  `c9watch reads <path> only while OpenCode is running.` (code
+  `openCodeDatabaseNotChecked`). With OpenCode running, SQLite uses the
+  `-shm` shared-memory file as for any reader; no file is created, and
+  `opencode.db` and `-wal` are not written. Also since then, the version
+  in the database wins over the first `opencode` on `PATH` (another
+  install, such as Homebrew's OpenCode 1 next to `~/.opencode/bin`'s 2),
+  and `doctor` names both (code `openCodeBinaryDiffers`). `immutable=1` is not used. Tests:
   `with_no_opencode_running_a_wal_database_is_left_byte_for_byte`,
   `with_opencode_running_a_wal_database_gets_no_new_file`,
   `reading_a_rollback_journal_database_writes_nothing`,

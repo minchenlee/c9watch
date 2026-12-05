@@ -1,17 +1,5 @@
-import { existsSync } from 'node:fs';
-import { expect, test, type TestInfo } from '@playwright/test';
-import { expectNoUnhandledCommands, openClassic, openTab, settle, snap } from '../harness/classic';
-
-/**
- * The baseline can only come from macOS CI. Until it is committed, a
- * comparing run stops before the screenshot (Playwright fails a test whose
- * snapshot is missing); a run with --update-snapshots=all writes it.
- */
-function hasBaseline(testInfo: TestInfo, name: string): boolean {
-	if (existsSync(testInfo.snapshotPath(`${name}.png`)) || testInfo.config.updateSnapshots === 'all') return true;
-	testInfo.annotations.push({ type: 'no baseline', description: `${name}.png is not compared yet` });
-	return false;
-}
+import { expect, test } from '@playwright/test';
+import { expectNoUnhandledCommands, openClassic, openTab, settle, snap, snapOrSkipWithoutBaseline } from '../harness/classic';
 
 test.describe('history tab', () => {
 	test('flat list', async ({ page }) => {
@@ -54,7 +42,7 @@ test.describe('history tab', () => {
 		// The row is below the fold of the fixture list: bring it into view.
 		await row.evaluate((el) => el.scrollIntoView({ block: 'center' }));
 		await expectNoUnhandledCommands(page);
-		if (hasBaseline(testInfo, 'history-gone')) await snap(page, 'history-gone');
+		await snapOrSkipWithoutBaseline(page, testInfo, 'history-gone');
 	});
 
 	test('transcript removed overlay', async ({ page }, testInfo) => {
@@ -67,7 +55,7 @@ test.describe('history tab', () => {
 		await expect(dialog).toContainText('3 files changed · 14 commands · 1 subagent · waited 1m 35s · $1.84');
 		await expect(dialog.locator('.gone-files li')).toHaveCount(3);
 		await expectNoUnhandledCommands(page);
-		if (hasBaseline(testInfo, 'history-gone-overlay')) await snap(page, 'history-gone-overlay');
+		await snapOrSkipWithoutBaseline(page, testInfo, 'history-gone-overlay');
 	});
 });
 

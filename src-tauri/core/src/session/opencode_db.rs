@@ -6,8 +6,10 @@
 //!
 //! What is touched: the database is opened read-only
 //! (`SQLITE_OPEN_READ_ONLY`, a short busy timeout), and only while an
-//! `opencode` process runs ([`open_while_running`]); `doctor` reads it
-//! whether or not OpenCode runs. It is never opened when that would create
+//! `opencode` process runs ([`open_while_running`]); `doctor` reads a
+//! WAL-mode database (OpenCode's own) under the same rule and any other
+//! database whether or not OpenCode runs ([`inspect`]). It is never opened
+//! when that would create
 //! a file: OpenCode keeps its database in WAL mode, and SQLite opening a
 //! WAL database whose `-wal` and `-shm` files are missing creates both and,
 //! read-only, cannot remove them. Such a database is "not read now"
@@ -207,6 +209,13 @@ fn side_file(path: &Path, suffix: &str) -> PathBuf {
 /// missing. Reads the 100-byte header only. `path` is resolved (no
 /// symbolic link): SQLite keeps the side files next to the real file.
 fn opening_would_create_files(path: &Path) -> Result<bool, DbProblem> {
+    Ok(is_wal_database(path)?
+        && !(side_file(path, "-wal").is_file() && side_file(path, "-shm").is_file()))
+}
+
+/// Whether `path` is a WAL-mode database (header bytes 18 and 19 are 2).
+/// Reads the 20-byte start of the header only.
+fn is_wal_database(path: &Path) -> Result<bool, DbProblem> {
     let mut header = Vec::with_capacity(20);
     std::fs::File::open(path)
         .and_then(|file| file.take(20).read_to_end(&mut header))
@@ -216,13 +225,12 @@ fn opening_would_create_files(path: &Path) -> Result<bool, DbProblem> {
         // side file is made; a file that is not a database fails to open.
         return Ok(false);
     }
-    let wal = header[18] == 2 || header[19] == 2;
-    Ok(wal && !(side_file(path, "-wal").is_file() && side_file(path, "-shm").is_file()))
+    Ok(header[18] == 2 || header[19] == 2)
 }
 
 /// The database opened read-only, unless that would create a file.
-/// Whether OpenCode runs is not asked (`doctor`); everything else uses
-/// [`open_while_running`].
+/// Whether OpenCode runs is not asked here: `doctor` asks it in
+/// [`inspect`], everything else uses [`open_while_running`].
 pub(crate) fn open(path: &Path) -> Result<Opened, DbProblem> {
     // The real file: a symbolic link (to the file or a parent folder) is
     // resolved once, and the side-file check and the open use the result.
@@ -257,6 +265,12 @@ fn opencode_may_be_running(processes: &OpencodeProcesses) -> bool {
         OpencodeProcesses::Unavailable => true,
         OpencodeProcesses::Live(starts) => !starts.is_empty(),
     }
+}
+
+/// Whether an `opencode` process may be running now (see
+/// [`open_while_running`]), for `doctor`.
+pub(crate) fn may_be_running_now() -> bool {
+    opencode_may_be_running(&current_processes())
 }
 
 /// [`open`], only while an `opencode` process runs. With none, the
@@ -314,9 +328,21 @@ pub(crate) enum Inspected {
 }
 
 /// What `doctor` reads: the layout, and the OpenCode version of the newest
-/// session. Read whether or not OpenCode runs, but never when opening the
-/// database would create a file.
-pub(crate) fn inspect(path: &Path) -> Result<Inspected, DbProblem> {
+/// session. Never when opening the database would create a file, and a
+/// WAL-mode database (OpenCode's own) only while OpenCode may be running
+/// (`opencode_running`): with OpenCode closed, side files it left behind
+/// would be rewritten (SQLite's first connection rebuilds the `-shm`
+/// index), a change in OpenCode's folder. A database in another journal
+/// mode is read either way: reading it writes nothing.
+pub(crate) fn inspect(path: &Path, opencode_running: bool) -> Result<Inspected, DbProblem> {
+    if !opencode_running {
+        match std::fs::canonicalize(path) {
+            Ok(resolved) if resolved.is_file() && is_wal_database(&resolved)? => {
+                return Ok(Inspected::NotNow)
+            }
+            _ => {}
+        }
+    }
     let conn = match open(path)? {
         Opened::Missing => return Ok(Inspected::Missing),
         Opened::NotNow => return Ok(Inspected::NotNow),
@@ -1298,7 +1324,7 @@ mod tests {
         assert!(detect_in(&db, &OpencodeProcesses::Live(vec![]), NOW)
             .unwrap()
             .is_empty());
-        assert_eq!(inspect(&db).unwrap_err(), DbProblem::UnknownLayout);
+        assert_eq!(inspect(&db, true).unwrap_err(), DbProblem::UnknownLayout);
     }
 
     /// Finding 5 of the M8 review: a value of another type is an unknown
@@ -1314,7 +1340,7 @@ mod tests {
             detect_in(&db, &live(0), NOW).unwrap_err(),
             DbProblem::UnknownLayout
         );
-        assert_eq!(inspect(&db).unwrap_err(), DbProblem::UnknownLayout);
+        assert_eq!(inspect(&db, true).unwrap_err(), DbProblem::UnknownLayout);
     }
 
     #[test]
@@ -1329,7 +1355,10 @@ mod tests {
             .execute_batch("CREATE TABLE session (id TEXT PRIMARY KEY);")
             .unwrap();
         assert!(detect_in(&db, &live(0), NOW).unwrap().is_empty());
-        assert_eq!(inspect(&db).unwrap(), Inspected::Read(Layout::Other, None));
+        assert_eq!(
+            inspect(&db, true).unwrap(),
+            Inspected::Read(Layout::Other, None)
+        );
     }
 
     #[test]
@@ -1484,7 +1513,7 @@ mod tests {
         let _ = conversation(db, SHOWN, "ses_idle", true, processes);
         let _ = session_ids_with_prefix(db, SHOWN, "ses_", processes);
         let _ = session_presence(db, "ses_idle", processes);
-        let _ = inspect(db);
+        let _ = inspect(db, true);
     }
 
     /// Finding 1 of the M8 review: with no OpenCode running, a WAL
@@ -1501,7 +1530,7 @@ mod tests {
         read_everything(&db, &live(0));
         read_everything(&db, &OpencodeProcesses::Unavailable);
         assert_eq!(snapshot(tmp.path()), before);
-        assert_eq!(inspect(&db).unwrap(), Inspected::NotNow);
+        assert_eq!(inspect(&db, true).unwrap(), Inspected::NotNow);
         assert_eq!(
             conversation(
                 &db,
@@ -1567,7 +1596,7 @@ mod tests {
             SourceState::Present
         );
         assert!(matches!(
-            inspect(&db).unwrap(),
+            inspect(&db, true).unwrap(),
             Inspected::Read(Layout::V2, _)
         ));
         assert_eq!(names(tmp.path()), listed);
@@ -1591,7 +1620,7 @@ mod tests {
             session_ids_with_prefix(&db, SHOWN, "ses_i", &processes).unwrap(),
             ["ses_idle"]
         );
-        inspect(&db).unwrap();
+        inspect(&db, true).unwrap();
         assert_eq!(snapshot(tmp.path()), before);
     }
 
@@ -1789,7 +1818,7 @@ mod tests {
             [("ses_live".to_string(), SessionStatus::WaitingForInput)]
         );
         assert!(matches!(
-            inspect(&db).unwrap(),
+            inspect(&db, true).unwrap(),
             Inspected::Read(Layout::V2, _)
         ));
     }
@@ -1837,7 +1866,7 @@ mod tests {
         assert_eq!(statuses(&link, &processes).len(), 1);
         conversation(&link, SHOWN, "ses_idle", true, &processes).unwrap();
         assert!(matches!(
-            inspect(&link).unwrap(),
+            inspect(&link, true).unwrap(),
             Inspected::Read(Layout::V2, _)
         ));
         assert_eq!((snapshot(&links), snapshot(&real_dir).len()), before);
@@ -1858,14 +1887,14 @@ mod tests {
         std::fs::write(side_file(&link, "-shm"), b"").unwrap();
         let before = (snapshot(&links), snapshot(&real_dir));
         assert!(statuses(&link, &processes).is_empty());
-        assert_eq!(inspect(&link).unwrap(), Inspected::NotNow);
+        assert_eq!(inspect(&link, true).unwrap(), Inspected::NotNow);
         assert_eq!((snapshot(&links), snapshot(&real_dir)), before);
 
         // A dangling link.
         let dangling = links.join("dangling.db");
         symlink(tmp.path().join("gone.db"), &dangling).unwrap();
         assert!(statuses(&dangling, &processes).is_empty());
-        assert_eq!(inspect(&dangling).unwrap(), Inspected::Missing);
+        assert_eq!(inspect(&dangling, true).unwrap(), Inspected::Missing);
         assert_eq!(
             conversation(&dangling, SHOWN, "ses_idle", true, &processes).unwrap_err(),
             "OpenCode has no database to read"

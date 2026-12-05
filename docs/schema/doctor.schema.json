@@ -143,7 +143,7 @@
             "properties": {
               "code": {
                 "type": "string",
-                "description": "Stable code. Known values: notVerified, dataRootUnreadable, copilotHomeNotFollowed, openCodeDatabaseLocked, openCodeDatabaseNotChecked, openCodeDatabaseUnknown, openCodeNoServer, openCodeServerFailed, openCodeServerUnreadable, unknownRecordTypes, unreadableRecords, uncertainSessions. openCode2WithoutServer is no longer printed (since c9watch reads the OpenCode 2 database)."
+                "description": "Stable code. Known values: notVerified, dataRootUnreadable, copilotHomeNotFollowed, openCodeBinaryDiffers, openCodeDatabaseLocked, openCodeDatabaseNotChecked, openCodeDatabaseUnknown, openCodeNoServer, openCodeServerFailed, openCodeServerUnreadable, unknownRecordTypes, unreadableRecords, uncertainSessions. openCode2WithoutServer is no longer printed (since c9watch reads the OpenCode 2 database)."
               },
               "message": {
                 "type": "string",

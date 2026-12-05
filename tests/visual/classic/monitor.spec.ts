@@ -278,6 +278,9 @@ test.describe('expanded card overlay', () => {
 		await expect(page.locator('.message-bubble:not(.tool-use) .message-facts')).toHaveCount(0);
 		await expectNoUnhandledCommands(page);
 		await page.locator('.conversation-area').evaluate((element) => (element.scrollTop = element.scrollHeight));
+		// The header buttons fit the card: clicking Show Tools did not scroll
+		// the card sideways (it cut the left column off before).
+		await expect.poll(() => page.locator('.overlay-card').evaluate((element) => element.scrollLeft)).toBe(0);
 		await snapOrSkipWithoutBaseline(page, testInfo, 'overlay-activity-tool-rows');
 	});
 
