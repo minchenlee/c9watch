@@ -14,12 +14,12 @@
 	);
 </script>
 
-<span title={`${sinceLabel} ${new Date(startedAt).toLocaleString()}`}>
+<span class="working-duration" title={`${sinceLabel} ${new Date(startedAt).toLocaleString()}`}>
 	{compact ? elapsed : `Working ${elapsed}`}
 </span>
 
 <style>
-	span {
+	.working-duration {
 		flex-shrink: 0;
 		white-space: nowrap;
 		font: 0.9em var(--font-mono);
