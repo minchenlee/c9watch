@@ -66,6 +66,15 @@ test('pairs results by id, then in order within a run', () => {
   assert.deepEqual([...p.runStarts.keys()], [1, 6]);
   assert.deepEqual([...p.runEnds].sort(), [2, 8], 'the orphan result ends the second run');
   assert.equal(p.runStarts.get(1).calls, 2);
+  assert.equal(tc.resultFoldedIn(p, 4), true);
+  assert.equal(tc.resultFoldedIn(p, 4, 2), false, 'its call is before the first rendered row');
+  assert.equal(tc.resultFoldedIn(p, 8), false, 'an orphan');
+});
+
+test('a Pi failure (`{tool} failed: …`) marks its call failed', () => {
+  const view = describe({ content: 'write {"path":"/p/a.ts","content":"x"}' }, result('write failed: permission denied'));
+  assert.equal(view.failed, true);
+  assert.equal(view.sections.at(-1).text, 'write failed: permission denied');
 });
 
 test('a run counts failures and changed files', () => {

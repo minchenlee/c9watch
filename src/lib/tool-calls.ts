@@ -95,6 +95,8 @@ export interface ToolPairing {
 	resultFor: Map<number, number>;
 	/** Result rows shown inside their call. */
 	pairedResults: Set<number>;
+	/** The call row index per paired result row index. */
+	callFor: Map<number, number>;
 	/** The run a shown tool row starts, by that row's index. */
 	runStarts: Map<number, ToolRun>;
 	/** Shown tool rows that end their run. */
@@ -116,6 +118,7 @@ export function pairToolCalls(
 	const list = Array.isArray(messages) ? messages : [];
 	const resultFor = new Map<number, number>();
 	const pairedResults = new Set<number>();
+	const callFor = new Map<number, number>();
 	const callById = new Map<string, number>();
 	const uses: (ParsedToolUse | null)[] = list.map((m) => (m?.messageType === 'ToolUse' ? parseToolUse(m) : null));
 	const results: (ParsedToolResult | null)[] = list.map((m) => (m?.messageType === 'ToolResult' ? parseToolResult(m) : null));
@@ -145,6 +148,7 @@ export function pairToolCalls(
 		if (call !== undefined) {
 			resultFor.set(call, i);
 			pairedResults.add(i);
+			callFor.set(i, call);
 			waiting = waiting.filter((index) => index !== call);
 		}
 	}
@@ -186,7 +190,7 @@ export function pairToolCalls(
 			runEnds.add(last);
 		}
 	}
-	return { resultFor, pairedResults, runStarts, runEnds };
+	return { resultFor, pairedResults, callFor, runStarts, runEnds };
 }
 
 export function toolRunSummary(run: ToolRun): string[] {
@@ -364,6 +368,8 @@ function commandOutput(text: string): { text: string; exitCode: number | null } 
 
 function callFailed(use: ParsedToolUse, result: ParsedToolResult | null, found?: ToolCallFacts): boolean {
 	if (found?.failed || result?.isError) return true;
+	// Pi writes a failed result as `{tool} failed: {text}`.
+	if (result && use.tool && result.text.startsWith(`${use.tool} failed: `)) return true;
 	if (result && COMMAND_TOOLS.has(use.tool)) {
 		const { exitCode } = commandOutput(result.text);
 		return exitCode !== null && exitCode !== 0;
@@ -561,6 +567,15 @@ export function describeToolCall(
 	const duration = formatActivityDuration(found?.durationMs);
 	if (duration) view.facts.unshift(duration);
 	return view;
+}
+
+/**
+ * Whether a result row is shown inside its call, given the first row the
+ * conversation renders: a result whose call is cut off stays a row of its own.
+ */
+export function resultFoldedIn(pairing: ToolPairing, index: number, firstShown = 0): boolean {
+	const call = pairing.callFor.get(index);
+	return call !== undefined && call >= firstShown;
 }
 
 /** A result with no call to fold into: shown on its own line. */

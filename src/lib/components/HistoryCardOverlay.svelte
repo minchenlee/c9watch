@@ -5,7 +5,7 @@
 	import type { HistoryEntry, Conversation } from '$lib/types';
 	import MessageBubble from './MessageBubble.svelte';
 	import ToolCallRow from './ToolCallRow.svelte';
-	import { pairToolCalls } from '$lib/tool-calls';
+	import { pairToolCalls, resultFoldedIn } from '$lib/tool-calls';
 	import ConversationControls from './ConversationControls.svelte';
 	import ConversationMetadata from './ConversationMetadata.svelte';
 	import ConversationOverlay from './ConversationOverlay.svelte';
@@ -201,7 +201,7 @@
 				{/if}
 				{#each visibleMessages as message, i (sw.startIndex + i)}
 					{@const index = sw.startIndex + i}
-					{#if isMessageVisible(message, showTools, showThinking) && !toolPairing.pairedResults.has(index)}
+					{#if isMessageVisible(message, showTools, showThinking) && !resultFoldedIn(toolPairing, index, sw.startIndex)}
 						<div data-msg-index={index}>
 							{#if message.messageType === 'ToolUse' || message.messageType === 'ToolResult'}
 								{@const resultIndex = toolPairing.resultFor.get(index)}

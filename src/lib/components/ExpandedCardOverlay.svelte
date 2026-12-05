@@ -47,7 +47,7 @@
 	import { MediaQuery } from 'svelte/reactivity';
 	import { activityRefreshFor, sessionActivity, setActivityRefresh, type SessionActivityState } from '$lib/stores/activity';
 	import { hasActivity, toolCallFacts, toolUseIdOf } from '$lib/activity-utils';
-	import { pairToolCalls } from '$lib/tool-calls';
+	import { pairToolCalls, resultFoldedIn } from '$lib/tool-calls';
 	import ToolCallRow from './ToolCallRow.svelte';
 	import SessionTimelineList from './SessionTimelineList.svelte';
 	import SessionViewSwitch from './SessionViewSwitch.svelte';
@@ -613,7 +613,7 @@
 				{/if}
 				{#each visibleMessages as message, i (sw.startIndex + i)}
 					{@const index = sw.startIndex + i}
-					{#if isMessageVisible(message, showTools, showThinking) && !toolPairing.pairedResults.has(index)}
+					{#if isMessageVisible(message, showTools, showThinking) && !resultFoldedIn(toolPairing, index, sw.startIndex)}
 						<div data-msg-index={index} in:messageIn={{ index: Math.min(i, 15) }}>
 							{#if message.messageType === 'ToolUse' || message.messageType === 'ToolResult'}
 								{@const resultIndex = toolPairing.resultFor.get(index)}
