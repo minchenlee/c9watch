@@ -50,3 +50,11 @@ curl -fsSL https://raw.githubusercontent.com/minchenlee/c9watch/main/install-cli
 ## Full command reference
 
 See the skill file at [`skills/c9watch-cli/SKILL.md`](skills/c9watch-cli/SKILL.md) for the complete command reference with all flags, output fields, and usage tips.
+
+## Other harnesses
+
+Codex, Cursor and Pi have no skill from c9watch. Short guides with the same
+content, and how to add them to each harness yourself, are in
+[`docs/agent-guides/`](docs/agent-guides/): [Claude Code](docs/agent-guides/claude-code.md),
+[Codex](docs/agent-guides/codex.md), [Cursor](docs/agent-guides/cursor.md),
+[Pi](docs/agent-guides/pi.md).

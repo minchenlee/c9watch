@@ -677,6 +677,90 @@ Dated 2026-12-04. CLI contract v1. The inventory and the rules are in
   session is `Connecting`), exit 0 and an empty list, unchanged.
 - `docs/cli.md` lists `index` among the names `schema` takes.
 
+## M5
+
+2026-12-04. Docs and one manual-dispatch workflow. No change to the CLI,
+the installers or the Homebrew tap.
+
+- **Merge order: M5 goes in after M1 (PR 270).** M1 is merged, so the
+  Claude Code guide's `curl` of `skills/c9watch-cli/SKILL.md` from `main`
+  gets the post-M1 skill.
+- **One guide per harness in `docs/agent-guides/`, with one structure:**
+  install the CLI, how the user adds the guide to the harness, then a
+  block of instructions for the agent. The block is the same text in all
+  four except the provider name in examples, a table of what works for
+  that harness, and how the agent finds its own session. Claude Code keeps
+  the existing skill as its native form; its guide points at it and does
+  not replace it.
+- **How each guide is added (always by the user, never by an installer):**
+  Codex `~/.codex/AGENTS.md` (or `AGENTS.override.md`) or the project
+  `AGENTS.md`; Cursor `.cursor/rules/c9watch.mdc` or the project
+  `AGENTS.md`; Pi `~/.pi/agent/AGENTS.md`, the project `AGENTS.md`, or a
+  skill in `~/.pi/agent/skills/`. Read from the harnesses' docs on
+  2026-12-04.
+- **Cursor is now Grok Build.** On 2026-12-04, cursor.com said "Cursor is
+  now Grok Build" (announcement on grok.com dated 30 Nov 2026: the Cursor
+  app becomes the Grok Build desktop app, the Grok Build TUI `grok` its
+  terminal product, and automations calling `agent` keep working). The
+  Cursor docs URLs (`cursor.com/docs/context/rules`,
+  `cursor.com/docs/cli/using`) redirect to docs.grok.com, which documents
+  Grok Build's Agents Window and TUI, not the Cursor Agent CLI. The Cursor
+  guide takes only the `.cursor/rules/*.mdc` front matter and the root
+  `AGENTS.md` from that page, and says that whether the Cursor Agent CLI
+  reads either is not confirmed. **Unknown:** whether Grok Build or `grok`
+  still writes `~/.cursor/projects/*/agent-transcripts`, which c9watch's
+  Cursor detection reads. If it does not, c9watch stops seeing these
+  sessions; this needs checking against a current install (M8 or later).
+- **"Finding your own session" for Codex, Cursor and Pi** gives
+  `list --provider <p> --project "$PWD"` as a way to narrow the list. The
+  guides say that `--project` is a substring match (run it from the folder
+  the session started in), that one match is not proof, and not to `wait`
+  on a session that may be the agent's own. No harness-specific session id
+  variable is documented because none was verified.
+- **Linux requirements in the guides** are read from the published v0.12.0
+  tarballs with `readelf -d` / `readelf -V`: both builds need OpenSSL 3
+  (`libssl.so.3`, `libcrypto.so.3`); the aarch64 build requires
+  `GLIBC_2.39`. The x86_64 build references `GLIBC_2.39` only as a weak
+  version (its hard minimum read from the binary is 2.34, not run-tested),
+  so the guides name glibc 2.39 for arm64 only.
+- **`.github/workflows/cli-install-arm64.yml`** runs the published
+  `install-cli.sh` on `ubuntu-24.04-arm` and then `c9watch list`. It tests
+  whatever release is latest when it is dispatched. It runs only on manual
+  dispatch, needs no secrets and checks out nothing. A `workflow_dispatch`
+  workflow can be started only once the file is on the default branch.
+  Delete the file after the one run if it is not wanted.
+- **The cask change is not made.** Changing `minchenlee/homebrew-tap` is a
+  hard stop. The proposed stanza is
+  `binary "#{appdir}/c9watch.app/Contents/MacOS/c9watch"`, given to the
+  owner in the M5 report.
+- **Finding for the owner, not fixed in M5: the app binary on PATH opens
+  the GUI for anything it does not know.** `src-tauri/src/main.rs` routes
+  to the CLI only when the first argument is a known subcommand, a
+  reserved engine command, `-h`/`--help` or `-V`/`--version`. Once the cask
+  links `Contents/MacOS/c9watch`, a bare `c9watch`, a typo such as
+  `c9watch lsit`, or `c9watch --pretty list` (a global flag first; the
+  skill says `--pretty` works "on any command") opens the app instead of
+  printing an error. The CLI-only build from `install-cli.sh` does not have
+  this problem. M4 covers unknown subcommands exiting non-zero.
+- **`SKILLS.md` links the new guides.**
+- **`--provider` is marked as needing v0.13.0.** Found by the owner on a Mac
+  (2026-12-04): the guides install the latest release, v0.12.0, which
+  rejects `--provider` (exit 2); the flag is on `main` only. Each guide now
+  says so and gives the v0.12.0 form (`list --project "$PWD" --compact`,
+  then keep the entries of the wanted `provider`). Remove the note once
+  v0.13.0 is released. The guides were first checked with a CLI built from
+  the branch, not with the release; that is why this was missed.
+- **`wait` "met at once" reworded.** The owner measured about 7.5 s for the
+  first check with 24 sessions; a `--timeout` shorter than that exits 124
+  before any check. The guides now say "at the first check" and warn about
+  short timeouts.
+- **`wait` exit code after M4.** The guides now give `4` for "no single live session matches", with `2` noted for v0.12.0 (M4 gave this case its own code; owner decision, 2026-12-04).
+- **The cask line, given by the owner (2026-12-04).** `binary "#{appdir}/c9watch.app/Contents/MacOS/c9watch"`. The owner adds it to `minchenlee/homebrew-tap` with the release that carries M4 (CLI contract v1), not before: until then the installed app does not have the M4 entry rule, so a user would not get a working `c9watch` on PATH from it. M5's box is ticked after that; the guides do not depend on it.
+
+## M6
+
+- **Skipped for now (owner, 2026-12-04).** The macOS widget release work and the two old PRs (#154, #152) are not started; the owner said to pass over M6. It stays unticked and is not a blocker for the other milestones.
+
 ## M7
 
 Dated 2026-12-04. The provider adapter contract. How to add a provider,
