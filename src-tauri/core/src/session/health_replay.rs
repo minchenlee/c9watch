@@ -126,6 +126,7 @@ impl Staged {
             probe_timeout: Duration::from_secs(2),
             opencode_server: None,
             copilot_home: None,
+            opencode_running: false,
         })
     }
 }

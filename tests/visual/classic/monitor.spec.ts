@@ -324,6 +324,9 @@ test.describe('expanded card overlay', () => {
 		// Navigation names the calls the same way.
 		await expect(page.locator('.nav-desktop .nav-text', { hasText: 'Bash npm run check' })).toHaveCount(1);
 		await expectNoUnhandledCommands(page);
+		// The header buttons fit the card: clicking Show Tools did not scroll
+		// the card sideways (it cut the left column off before).
+		await expect.poll(() => page.locator('.overlay-card').evaluate((element) => element.scrollLeft)).toBe(0);
 		await snapOrSkipWithoutBaseline(page, testInfo, 'overlay-activity-tool-rows');
 	});
 

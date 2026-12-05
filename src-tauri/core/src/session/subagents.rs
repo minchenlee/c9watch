@@ -873,6 +873,155 @@ pub fn get_subagent_transcript(
     None
 }
 
+/// A subagent's `subagents/agent-<id>.meta.json`, as Claude Code writes
+/// it next to `agent-<id>.jsonl` (seen in 2.1.337). Only the fields read.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AgentMeta {
+    agent_type: Option<String>,
+    description: Option<String>,
+    /// The id the subagent was launched under: `toolu_…` for an Agent/Task
+    /// call, `repl_…` for one started inside a REPL call.
+    tool_use_id: Option<String>,
+    /// The parent transcript's tool call the launch happened in (the REPL
+    /// call), when it is not `tool_use_id` itself.
+    enclosing_tool_use_id: Option<String>,
+    finished: Option<bool>,
+}
+
+/// An unfinished nested subagent whose transcript was not written for this
+/// long is not listed: it was stopped without its meta file being updated.
+const NESTED_UNFINISHED_STALE_SECONDS: u64 = 600;
+
+/// Subagents of `parent_session_id` that no Agent/Task call in the parent
+/// transcript shows: those launched inside another tool call, such as a
+/// REPL call (Mac acceptance, 2026-12-05: the subagent files existed, but
+/// `tree` and `activity` found none). Read from `subagents_dir`'s
+/// `agent-<id>.meta.json` files; a meta file whose `toolUseId` or
+/// `enclosingToolUseId` is in `known` (the calls already found) is left
+/// out, so an ordinary Agent call is never listed twice. The start is the
+/// first record of `agent-<id>.jsonl`, the end its last record once the
+/// meta file says `finished`. `id` is the `toolUseId`.
+///
+/// `skip_finished_before`: a finished subagent whose transcript was last
+/// written before then is not read at all (the poll's retention window).
+pub(crate) fn nested_subagents(
+    subagents_dir: &Path,
+    parent_session_id: &str,
+    known: &HashSet<String>,
+    skip_finished_before: Option<std::time::SystemTime>,
+) -> Vec<SubagentInfo> {
+    let Ok(entries) = fs::read_dir(subagents_dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(agent_id) = name
+            .to_str()
+            .and_then(|n| n.strip_prefix("agent-"))
+            .and_then(|n| n.strip_suffix(".meta.json"))
+        else {
+            continue;
+        };
+        let Ok(text) = fs::read_to_string(entry.path()) else {
+            continue;
+        };
+        let Ok(meta) = serde_json::from_str::<AgentMeta>(&text) else {
+            continue;
+        };
+        let Some(id) = meta.tool_use_id.filter(|id| !id.is_empty()) else {
+            continue;
+        };
+        if known.contains(&id)
+            || meta
+                .enclosing_tool_use_id
+                .as_ref()
+                .is_some_and(|enclosing| known.contains(enclosing))
+        {
+            continue;
+        }
+        let transcript = subagents_dir.join(format!("agent-{agent_id}.jsonl"));
+        let modified = fs::metadata(&transcript).and_then(|m| m.modified()).ok();
+        let finished = meta.finished == Some(true);
+        let stale = |before: std::time::SystemTime| modified.is_none_or(|m| m < before);
+        if finished && skip_finished_before.is_some_and(stale) {
+            continue;
+        }
+        if !finished {
+            let cutoff = std::time::SystemTime::now()
+                - std::time::Duration::from_secs(NESTED_UNFINISHED_STALE_SECONDS);
+            if stale(cutoff) {
+                continue;
+            }
+        }
+        let Some(started_at) = first_timestamp(&transcript) else {
+            continue;
+        };
+        let completed_at = if finished {
+            last_timestamp(&transcript).or_else(|| Some(started_at.clone()))
+        } else {
+            None
+        };
+        out.push(SubagentInfo {
+            id,
+            agent_type: meta
+                .agent_type
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| "subagent".to_string()),
+            description: meta.description.unwrap_or_default(),
+            started_at,
+            status: if finished {
+                SubagentStatus::Completed
+            } else {
+                SubagentStatus::Running
+            },
+            completed_at,
+            parent_session_id: parent_session_id.to_string(),
+            turn_ended_after: false,
+        });
+    }
+    out.sort_by(|a, b| a.started_at.cmp(&b.started_at).then(a.id.cmp(&b.id)));
+    out
+}
+
+fn record_timestamp(line: &str) -> Option<String> {
+    serde_json::from_str::<Value>(line)
+        .ok()?
+        .get("timestamp")?
+        .as_str()
+        .filter(|t| !t.is_empty())
+        .map(str::to_string)
+}
+
+/// The timestamp of the first record of `path` that has one (the first 20
+/// lines are looked at).
+fn first_timestamp(path: &Path) -> Option<String> {
+    use std::io::{BufRead, BufReader};
+    let file = crate::session::cache::open_regular(path).ok()?;
+    BufReader::new(file)
+        .lines()
+        .take(20)
+        .map_while(Result::ok)
+        .find_map(|line| record_timestamp(&line))
+}
+
+/// The timestamp of the last record of `path` that has one, read from the
+/// file's last 64 KiB.
+fn last_timestamp(path: &Path) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    const TAIL: u64 = 64 * 1024;
+    let mut file = crate::session::cache::open_regular(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(len.saturating_sub(TAIL))).ok()?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    String::from_utf8_lossy(&bytes)
+        .lines()
+        .rev()
+        .find_map(record_timestamp)
+}
+
 /// How long a completed subagent stays relevant after finishing. Mirrors the
 /// frontend's own `COMPLETED_RETENTION_MS` (`src/lib/stores/subagents.ts`),
 /// which discards anything older on receipt anyway — filtering here means
@@ -1003,10 +1152,20 @@ pub fn all_subagents_by_session(
                 continue;
             }
 
-            let subs: Vec<SubagentInfo> = cached_active_subagents_for_path(stem, &path)
-                .into_iter()
-                .filter(|sa| is_relevant(sa, now))
-                .collect();
+            let mut subs = cached_active_subagents_for_path(stem, &path);
+            if parent_is_live {
+                let known: HashSet<String> = subs.iter().map(|sa| sa.id.clone()).collect();
+                let retention = std::time::SystemTime::now()
+                    - std::time::Duration::from_secs(COMPLETED_RETENTION_SECONDS as u64 + 5);
+                subs.extend(nested_subagents(
+                    &project_path.join(stem).join("subagents"),
+                    stem,
+                    &known,
+                    Some(retention),
+                ));
+            }
+            let subs: Vec<SubagentInfo> =
+                subs.into_iter().filter(|sa| is_relevant(sa, now)).collect();
             if !subs.is_empty() {
                 out.insert(format!("claudeCode:{stem}"), subs);
             }
@@ -1016,6 +1175,59 @@ pub fn all_subagents_by_session(
         prune_subagent_cache(&mut cache, &seen_paths, live_session_ids, now);
     }
     out
+}
+
+/// Synthetic subagent files for tests: made up, shaped as Claude Code
+/// 2.1.337 writes them (`agent-<id>.meta.json` next to `agent-<id>.jsonl`).
+#[cfg(test)]
+pub(crate) mod nested_test_support {
+    use std::path::Path;
+
+    pub(crate) fn write_agent(
+        subagents_dir: &Path,
+        agent_id: &str,
+        tool_use_id: &str,
+        enclosing: Option<&str>,
+        finished: Option<bool>,
+        timestamps: &[&str],
+    ) {
+        std::fs::create_dir_all(subagents_dir).unwrap();
+        let mut meta = serde_json::json!({
+            "agentType": "scout",
+            "isBuiltIn": false,
+            "description": "synthetic helper",
+            "toolUseId": tool_use_id,
+            "spawnDepth": 1,
+            "requestShape": "background",
+        });
+        if let Some(enclosing) = enclosing {
+            meta["enclosingToolUseId"] = enclosing.into();
+        }
+        if let Some(finished) = finished {
+            meta["finished"] = finished.into();
+        }
+        std::fs::write(
+            subagents_dir.join(format!("agent-{agent_id}.meta.json")),
+            meta.to_string(),
+        )
+        .unwrap();
+        let lines: Vec<String> = timestamps
+            .iter()
+            .map(|ts| {
+                serde_json::json!({
+                    "type": "user", "agentId": agent_id, "isSidechain": true,
+                    "parentUuid": null, "sessionId": "parent", "timestamp": ts,
+                    "message": {"role": "user", "content": "synthetic"},
+                })
+                .to_string()
+            })
+            .collect();
+        std::fs::write(
+            subagents_dir.join(format!("agent-{agent_id}.jsonl")),
+            lines.join("\n") + "\n",
+        )
+        .unwrap();
+    }
 }
 
 #[cfg(test)]
@@ -1817,5 +2029,88 @@ mod tests {
         assert!(subs.is_empty());
         let subs = active_subagents_for_path("s1", "/nonexistent/path.jsonl");
         assert!(subs.is_empty());
+    }
+
+    /// Mac acceptance (2026-12-05): a subagent launched inside a REPL call
+    /// has no Agent/Task call in the parent transcript; its meta file
+    /// names it. One that an Agent call already shows is not listed again.
+    #[test]
+    fn nested_subagents_come_from_meta_files() {
+        use super::nested_test_support::write_agent;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("parent/subagents");
+        let now = Utc::now();
+        let ts = |secs_ago: i64| (now - chrono::Duration::seconds(secs_ago)).to_rfc3339();
+        // Launched in a REPL call, finished.
+        write_agent(
+            &dir,
+            "a1",
+            "repl_1",
+            Some("toolu_repl"),
+            Some(true),
+            &[&ts(30), &ts(20), &ts(10)],
+        );
+        // An ordinary Agent call the transcript already shows.
+        write_agent(&dir, "a2", "toolu_agent", None, Some(true), &[&ts(30)]);
+        // Inside a call that is itself a known subagent call.
+        write_agent(
+            &dir,
+            "a3",
+            "repl_3",
+            Some("toolu_agent"),
+            Some(true),
+            &[&ts(30)],
+        );
+        // Still running.
+        write_agent(
+            &dir,
+            "a4",
+            "repl_4",
+            Some("toolu_repl"),
+            Some(false),
+            &[&ts(5)],
+        );
+        // No meta file: not read.
+        std::fs::write(dir.join("agent-a5.jsonl"), "{}\n").unwrap();
+        let known: HashSet<String> = ["toolu_agent".to_string()].into();
+        let found = nested_subagents(&dir, "parent", &known, None);
+        let ids: Vec<&str> = found.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, ["repl_1", "repl_4"]);
+        let done = &found[0];
+        assert_eq!(done.status, SubagentStatus::Completed);
+        assert_eq!(done.agent_type, "scout");
+        assert_eq!(done.description, "synthetic helper");
+        assert_eq!(done.parent_session_id, "parent");
+        assert_eq!(done.started_at, ts(30));
+        assert_eq!(done.completed_at.as_deref(), Some(ts(10).as_str()));
+        assert!(is_relevant(done, now));
+        let running = &found[1];
+        assert_eq!(running.status, SubagentStatus::Running);
+        assert_eq!(running.completed_at, None);
+
+        // The poll's window: a finished one whose transcript is older is
+        // not read.
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        let ids: Vec<String> = nested_subagents(&dir, "parent", &known, Some(later))
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
+        assert_eq!(ids, ["repl_4"]);
+
+        // A running one not written for over ten minutes is left out.
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        std::fs::File::options()
+            .write(true)
+            .open(dir.join("agent-a4.jsonl"))
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        let ids: Vec<String> = nested_subagents(&dir, "parent", &known, None)
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
+        assert_eq!(ids, ["repl_1"]);
+        // No folder: nothing.
+        assert!(nested_subagents(&tmp.path().join("none"), "p", &known, None).is_empty());
     }
 }

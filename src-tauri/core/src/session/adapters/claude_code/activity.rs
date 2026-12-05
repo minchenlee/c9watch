@@ -142,7 +142,49 @@ pub(crate) fn extract(home: &Path, session_id: &str) -> Result<RawActivity, Stri
         }
         extractor.ingest_bytes(&buffer);
     }
-    Ok(extractor.finish())
+    let mut activity = extractor.finish();
+    if let Some(dir) = path.parent() {
+        add_nested_subagents(
+            &mut activity,
+            &dir.join(session_id).join("subagents"),
+            session_id,
+        );
+    }
+    Ok(activity)
+}
+
+/// Subagents launched inside another tool call (a REPL call), which no
+/// Agent/Task call in the transcript shows: read from the session's
+/// `subagents/*.meta.json` ([`crate::session::subagents::nested_subagents`]).
+fn add_nested_subagents(activity: &mut RawActivity, subagents_dir: &Path, session_id: &str) {
+    let known: std::collections::HashSet<String> = activity
+        .events
+        .iter()
+        .filter(|event| matches!(event.kind, RawKind::Subagent { .. }))
+        .filter_map(|event| event.call_id.clone())
+        .collect();
+    for sub in crate::session::subagents::nested_subagents(subagents_dir, session_id, &known, None)
+    {
+        let finished = sub.completed_at.is_some();
+        activity.events.push(
+            RawEvent::new(
+                sub.started_at,
+                RawKind::Subagent {
+                    agent_type: Some(sub.agent_type),
+                    description: Some(sub.description).filter(|d| !d.is_empty()),
+                    ended_at: sub.completed_at,
+                    duration_ms: None,
+                    status: Some(if finished {
+                        ActivityStatus::Ok
+                    } else {
+                        ActivityStatus::Pending
+                    }),
+                    child_session_key: None,
+                },
+            )
+            .with_call_id(sub.id),
+        );
+    }
 }
 
 /// The ids of the Claude Code sessions under `home/.claude/projects` that
@@ -1023,6 +1065,69 @@ mod tests {
         std::fs::write(dir.join("synthetic.jsonl"), bytes).unwrap();
         let raw = extract(home.path(), "synthetic").unwrap();
         assert_eq!(raw.events.len(), 2);
+    }
+
+    /// Mac acceptance (2026-12-05): a subagent launched inside a REPL call
+    /// counts in the activity, read from its meta file; an Agent call with
+    /// a meta file of its own counts once.
+    #[test]
+    fn a_subagent_launched_inside_a_repl_call_is_counted() {
+        use crate::session::subagents::nested_test_support::write_agent;
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join(".claude/projects/-p");
+        std::fs::create_dir_all(&dir).unwrap();
+        let lines = [
+            synthetic_prompt(1, "go"),
+            synthetic_tool_use(5, "m1", "toolu_repl", "REPL", json!({ "code": "x" })),
+            synthetic_result(40, "toolu_repl", None, json!({})),
+            synthetic_tool_use(
+                45,
+                "m2",
+                "toolu_agent",
+                "Agent",
+                json!({ "subagent_type": "Explore", "description": "Find it" }),
+            ),
+            synthetic_result(50, "toolu_agent", None, json!({})),
+        ];
+        std::fs::write(dir.join("synthetic.jsonl"), lines.join("\n") + "\n").unwrap();
+        let subagents = dir.join("synthetic/subagents");
+        write_agent(
+            &subagents,
+            "a1",
+            "repl_1",
+            Some("toolu_repl"),
+            Some(true),
+            &[&at(6), &at(30)],
+        );
+        write_agent(
+            &subagents,
+            "a2",
+            "toolu_agent",
+            None,
+            Some(true),
+            &[&at(46)],
+        );
+
+        let activity =
+            session_activity_in(home.path(), "synthetic", SessionProvider::ClaudeCode).unwrap();
+        assert_eq!(activity.summary.subagents, 2);
+        // The REPL call itself, then the subagent it started, then the
+        // Agent call.
+        assert_eq!(
+            kinds(&activity),
+            ["prompt", "toolCall", "subagent", "subagent"]
+        );
+        let (ended, _, _) = subagent_end(&activity, 2);
+        assert_eq!(ended.as_deref(), Some(at(30).as_str()));
+        match &activity.events[2].detail {
+            ActivityDetail::Subagent {
+                agent_type, status, ..
+            } => {
+                assert_eq!(agent_type.as_deref(), Some("scout"));
+                assert_eq!(*status, Some(ActivityStatus::Ok));
+            }
+            other => panic!("not a subagent: {other:?}"),
+        }
     }
 
     // ── Synthetic lines ─────────────────────────────────────────────

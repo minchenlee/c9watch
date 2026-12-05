@@ -73,7 +73,9 @@ To add the baseline:
 The same holds for `tabs.spec.ts` › `history tab` › `transcript removed`
 (`history-gone.png`, a History row kept only by the local index) and
 `transcript removed overlay` (`history-gone-overlay.png`, the summary shown
-for it). Both use the harness option `historyGone`.
+for it). Both use the harness option `historyGone` and `snapOrSkipWithoutBaseline`
+(before, they wrote their PNG only with `--update-snapshots=all`, so the
+workflow's `missing` run never made them).
 
 ## Make the job blocking
 

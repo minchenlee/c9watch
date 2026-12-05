@@ -929,10 +929,14 @@
 	}
 
 	/* Header */
+	/* The buttons keep their width; the title and the meta line give way
+	   (the close button was pushed out of sight at the default 900 px
+	   window with the side panel open). */
 	.overlay-header {
 		display: flex;
 		justify-content: space-between;
 		align-items: center;
+		gap: var(--space-md);
 		padding: var(--space-lg) var(--space-xl);
 		border-bottom: 1px solid var(--border-default);
 	}
@@ -941,18 +945,31 @@
 		display: flex;
 		align-items: center;
 		gap: var(--space-md);
+		flex: 1;
+		min-width: 0;
 	}
 
 	.header-info {
 		display: flex;
 		flex-direction: column;
 		gap: 4px;
+		min-width: 0;
 	}
 
 	.header-title {
 		display: flex;
 		align-items: center;
 		gap: var(--space-sm);
+		min-width: 0;
+	}
+
+	.header-title > :global(.provider-stack) {
+		flex-shrink: 0;
+	}
+
+	/* Meta items wrap to a second line rather than break inside. */
+	.header-meta > :global(*) {
+		white-space: nowrap;
 	}
 
 	.copy-id-btn {
@@ -1226,7 +1243,9 @@
 	.header-meta {
 		display: flex;
 		align-items: center;
-		gap: var(--space-sm);
+		flex-wrap: wrap;
+		gap: 2px var(--space-sm);
+		min-width: 0;
 		font-family: var(--font-mono);
 		font-size: 12px;
 		text-transform: uppercase;
@@ -1245,6 +1264,7 @@
 		display: flex;
 		align-items: center;
 		gap: var(--space-xs);
+		flex-shrink: 0;
 	}
 
 	.header-button {
