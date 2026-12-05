@@ -16,8 +16,9 @@ import { treeSessions } from '../classic/fixtures/tree';
 export interface VisualOptions {
 	/** Tauri window label: `main` or `popover`. */
 	window?: 'main' | 'popover';
-	/** `full` answers every fixture; `empty` has no live sessions. */
-	sessions?: 'full' | 'empty';
+	/** `full` answers every fixture; `empty` has no live sessions;
+	 * `scanning` never answers the first session list (first scan running). */
+	sessions?: 'full' | 'empty' | 'scanning';
 	/** Include model, effort, and an active turn start for the working Codex fixture. */
 	monitorMetadata?: boolean;
 	/** Serve the activity timeline fixture. Default: no session has activity. */
@@ -53,7 +54,7 @@ declare global {
 }
 
 const options: VisualOptions = window.__C9_VISUAL__ ?? {};
-const live = options.sessions === 'empty' ? [] : [
+const live = options.sessions === 'empty' || options.sessions === 'scanning' ? [] : [
 	...fx.sessions,
 	...(options.reportedSession ? [fx.reportedSession] : []),
 	...(options.tree ? treeSessions : []),
@@ -94,7 +95,7 @@ function currentRetentionPreview(days: number | null) {
 function handle(cmd: string, args: Args): unknown {
 	switch (cmd) {
 		case 'get_sessions':
-			return live;
+			return options.sessions === 'scanning' ? new Promise(() => {}) : live;
 		case 'get_detection_diagnostics':
 			return fx.diagnostics;
 		case 'get_harness_doctor':

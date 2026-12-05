@@ -1,7 +1,7 @@
 <script lang="ts">
 	import SubscriptionUsage from '$lib/components/SubscriptionUsage.svelte';
 	import { onMount, untrack } from 'svelte';
-	import { sortedSessions, sessions as sessionsStore, initializeSessionListeners, visibleTopLevelSessionIds } from '$lib/stores/sessions';
+	import { sortedSessions, applySessions, sessionsLoaded, initializeSessionListeners, visibleTopLevelSessionIds } from '$lib/stores/sessions';
 	import { openSession, getSessions } from '$lib/api';
 	import { SessionStatus } from '$lib/types';
 	import { countStatusBuckets } from '$lib/status-utils';
@@ -82,7 +82,7 @@
 			if (!demoActive) {
 				try {
 					const initialSessions = await getSessions();
-					sessionsStore.set(initialSessions);
+					applySessions(initialSessions);
 				} catch (error) {
 					console.error('Failed to fetch sessions:', error);
 				}
@@ -168,8 +168,12 @@
 
 	<main class="popover-content">
 		{#if sessions.length === 0}
-			<div class="empty-state">
-				<p>No {providerFilterLabel($providerFilter)} sessions</p>
+			<div class="empty-state" role="status">
+				{#if !$sessionsLoaded}
+					<p>Scanning for sessions…</p>
+				{:else}
+					<p>{$providerFilter === 'all' ? 'No sessions' : `No ${providerFilterLabel($providerFilter)} sessions`}</p>
+				{/if}
 			</div>
 		{:else}
 			<div class="session-list">

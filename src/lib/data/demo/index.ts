@@ -3,7 +3,7 @@
  */
 
 import { get } from 'svelte/store';
-import { sessions } from '../../stores/sessions';
+import { applySessions, sessions, sessionsLoaded } from '../../stores/sessions';
 import type { Session } from '../../types';
 import type { SessionStatus } from '../../types';
 import { getDemoSessions, statusMessages, statusTransitions, withDemoAwayFields } from './data';
@@ -77,11 +77,13 @@ export function toggleDemoMode() {
 	persistDemoMode(next);
 
 	if (next) {
-		sessions.set(getDemoSessions());
+		applySessions(getDemoSessions());
 		startSimulation();
 	} else {
 		stopSimulation();
+		// Real sessions are scanned again; show progress until they arrive.
 		sessions.set([]);
+		sessionsLoaded.set(false);
 	}
 }
 
@@ -92,7 +94,7 @@ export function toggleDemoMode() {
 export function loadDemoDataIfActive(): boolean {
 	if (isPersistedDemoMode()) {
 		isDemoMode.set(true);
-		sessions.set(getDemoSessions());
+		applySessions(getDemoSessions());
 		startSimulation();
 		return true;
 	}

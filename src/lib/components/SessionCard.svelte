@@ -475,11 +475,40 @@
 		max-width: 100%;
 	}
 
+	/* One line, and nothing overlaps: the short badges (provider, LIVE, BG,
+	   team) keep their width; the model and the session name give way with
+	   an ellipsis. A squeezed badge used to spill its nowrap text over the
+	   next one. */
 	.badge-group {
 		display: inline-flex;
 		align-items: center;
 		gap: var(--space-xs);
 		min-width: 0;
+	}
+
+	.badge-group > .source-health-badge,
+	.badge-group > .kind-badge,
+	.badge-group > .team-badge {
+		flex-shrink: 0;
+		white-space: nowrap;
+	}
+
+	/* Give way in this order: session name, then model, then the timer. */
+	.badge-group > .session-name-badge {
+		min-width: 3ch;
+		flex-shrink: 8;
+	}
+
+	.badge-group > :global(.model-label) {
+		min-width: 9ch;
+		flex-shrink: 4;
+	}
+
+	.badge-group > :global(.working-duration) {
+		min-width: 4ch;
+		flex-shrink: 1;
+		overflow: hidden;
+		text-overflow: ellipsis;
 	}
 
 	/* Single-color health badges: state is carried by the text label, not hue. */
@@ -679,6 +708,7 @@
 		display: flex;
 		align-items: center;
 		gap: var(--space-md);
+		flex-shrink: 0;
 	}
 
 	.card-actions-container {

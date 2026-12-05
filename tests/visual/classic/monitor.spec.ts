@@ -188,7 +188,40 @@ test.describe('monitor tab', () => {
 
 	test('no sessions', async ({ page }) => {
 		await openClassic(page, { sessions: 'empty' });
+		await expect(page.getByRole('heading', { name: 'No sessions' })).toBeVisible();
 		await snap(page, 'monitor-empty');
+	});
+
+	test('first scan shows progress, not the empty state', async ({ page }, testInfo) => {
+		await openClassic(page, { sessions: 'scanning' });
+		const scanning = page.getByRole('status').filter({ hasText: 'Scanning for sessions' });
+		await expect(scanning).toBeVisible();
+		await expect(scanning.getByRole('list', { name: 'Providers being scanned' }).getByRole('listitem').first()).toBeVisible();
+		await expect(page.getByRole('heading', { name: 'No sessions' })).toHaveCount(0);
+		await snapOrSkipWithoutBaseline(page, testInfo, 'monitor-scanning');
+	});
+
+	test('card badges never overlap, even with model and timer shown', async ({ page }) => {
+		await openClassic(page, { monitorMetadata: true });
+		const overlaps = await page.locator('.session-card .badge-group').evaluateAll((groups) =>
+			groups.flatMap((group) => {
+				// The provider stack can shrink below its badge, so compare the badge itself.
+				const items = [...group.children].flatMap((el) => (el.classList.contains('provider-stack') ? [...el.children] : [el]));
+				// The counters on the right of the row count too.
+				const stats = group.parentElement?.querySelector(':scope > .stats-group');
+				if (stats) items.push(stats);
+				const boxes = items.map((el) => el.getBoundingClientRect());
+				const hits: string[] = [];
+				for (let i = 0; i < boxes.length; i++)
+					for (let j = i + 1; j < boxes.length; j++) {
+						const a = boxes[i], b = boxes[j];
+						if (a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5)
+							hits.push(`${items[i].textContent?.trim()} / ${items[j].textContent?.trim()}`);
+					}
+				return hits;
+			})
+		);
+		expect(overlaps).toEqual([]);
 	});
 
 	test('narrow window', async ({ page }) => {
