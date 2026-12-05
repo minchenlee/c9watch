@@ -4,6 +4,8 @@
 	export interface SelectOption<T extends string = string> {
 		value: T;
 		label: string;
+		/** Small colour square before the label in the menu. null: an empty outline. */
+		marker?: string | null;
 	}
 </script>
 
@@ -61,6 +63,7 @@
 
 	const selectedIndex = $derived(Math.max(0, options.findIndex((o) => o.value === value)));
 	const selected = $derived(options[selectedIndex]);
+	const hasMarkers = $derived(options.some((o) => o.marker !== undefined));
 	const optionId = (index: number) => `${uid}-option-${index}`;
 
 	async function show(index = selectedIndex) {
@@ -229,6 +232,14 @@
 					onclick={() => choose(index)}
 					onkeydown={onkeydown}
 				>
+					{#if hasMarkers}
+						<span
+							class="marker"
+							class:filled={!!option.marker}
+							style:--marker={option.marker ?? undefined}
+							aria-hidden="true"
+						></span>
+					{/if}
 					<span class="option-label">{option.label}</span>
 					<svg class="check" aria-hidden="true" viewBox="0 0 10 8" width="10" height="8">
 						<path d="M1 4l3 3 5-6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" />
@@ -333,7 +344,7 @@
 		align-items: center;
 		justify-content: space-between;
 		gap: var(--space-md);
-		min-height: 28px;
+		min-height: var(--select-option-height, 28px);
 		padding: 0 var(--space-sm) 0 var(--space-md);
 		color: var(--text-secondary);
 		font-family: var(--font-mono);
@@ -353,6 +364,23 @@
 
 	.option.selected {
 		color: var(--text-primary);
+	}
+
+	.option-label {
+		flex: 1;
+	}
+
+	.marker {
+		flex-shrink: 0;
+		width: 6px;
+		height: 6px;
+		margin-right: calc(var(--space-sm) - var(--space-md));
+		border: 1px solid var(--border-default);
+	}
+
+	.marker.filled {
+		border-color: var(--marker);
+		background: var(--marker);
 	}
 
 	.check {
