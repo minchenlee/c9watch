@@ -250,7 +250,8 @@
 				const flashScale = 1 + (1 - flashAlpha) * 0.3;
 				ctx.save();
 				ctx.font = `bold 16px ${FONT_PIXEL}`;
-				ctx.fillStyle = `rgba(255, 102, 0, ${flashAlpha})`;
+				ctx.fillStyle = AMBER;
+				ctx.globalAlpha = flashAlpha;
 				ctx.textAlign = 'center';
 				ctx.textBaseline = 'top';
 				ctx.translate(w / 2, 60);
