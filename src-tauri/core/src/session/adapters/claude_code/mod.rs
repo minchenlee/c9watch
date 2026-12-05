@@ -60,6 +60,7 @@ impl ProviderAdapter for ClaudeCodeAdapter {
             error_marker: true,
             record_times: true,
             wait_start: false,
+            silence_uncertain: false,
             c9watch_titles: true,
             primary: true,
         }

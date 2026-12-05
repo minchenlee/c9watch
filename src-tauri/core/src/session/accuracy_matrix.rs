@@ -279,7 +279,8 @@ named by the session's `sessionHost` key runs and started no later than the sess
 write (5 s margin; the name is not required, as the daemon is a bundled `node`). With no write \
 for 10 minutes (`STALE_RUN_MS`) it shows as uncertain, not Working: a tool run or a prompt \
 longer than that shows uncertain until Grok Build writes again (how often the agent host writes \
-during a long tool run is not known)";
+during a long tool run is not known). Hence no `stalled` alert for Grok Build, and a 2.x \
+`waiting` alert of 10 minutes or more never fires (docs/alerts.md, note 12)";
 
 const GROK_SUBAGENT_GAP: &str = "a Grok Build subagent runs as its own session that names its \
 parent (1.x: `summary.json` `parent_session_id`; 2.x: a child session of the agent host), and \
@@ -293,12 +294,14 @@ errors: (a) a request that a permission rule or the allow-all mode approves is w
 cannot be told apart on disk, so one whose approval takes over 35 s shows NeedsAttention until \
 its `permission.completed`; (b) a real prompt shows Working for its first 35 s. A pending \
 `ask_user` tool is a question and counts at once. A wait with no write for 10 minutes shows as \
-uncertain. Read from the 1.0.121 schema only (no real record)";
+uncertain, so a `waiting` alert of 10 minutes or more never fires for Copilot (docs/alerts.md, \
+note 9). Read from the 1.0.121 schema only (no real record)";
 
 const COPILOT_LONG_TURN_NOTE: &str = "a turn in flight with no write to `events.jsonl` for 10 \
 minutes (`STALE_SECS`) shows as uncertain, not Working, since a Copilot CLI that is gone looks \
 the same (no process evidence). A tool run that writes nothing for longer shows uncertain until \
-the next record; an ended turn (Idle) stays certain";
+the next record; an ended turn (Idle) stays certain. Hence no `stalled` alert for Copilot \
+(docs/alerts.md, note 9)";
 
 const CURSOR_HOOK_GAP: &str = "no documented Cursor hook event marks a wait for approval \
 (cursor.com/docs/hooks, read 2026-12-04). `beforeShellExecution` and `beforeMCPExecution` run \

@@ -30,7 +30,8 @@ used only by the rules (`AlertInput::from_session`); `list` is unchanged.
 | `error` | `WaitingForInput`, and the last turn ended with an error | the harness's own error marker on the last message |
 
 Which provider each rule supports follows from the provider's capabilities
-(`AlertRule::supports`: `stalled` needs record times, `waiting` record
+(`AlertRule::supports`: `stalled` needs record times and a session that
+stays `Working` while nothing is written, `waiting` record
 times or the start of a wait, `cost` cost data, `error` an error marker).
 The table is generated from them for the providers c9watch has a reader
 for, and a test compares it with this page:
@@ -38,7 +39,7 @@ for, and a test compares it with this page:
 <!-- harness:alerts:start -->
 | Rule | Claude Code | Codex | Cursor | Pi | OpenCode | Copilot | Grok Build |
 |---|---|---|---|---|---|---|---|
-| `stalled` | yes | yes | yes | yes | not applicable | yes | yes |
+| `stalled` | yes | yes | yes | yes | not applicable | not applicable | not applicable |
 | `waiting` | yes | yes | yes | yes | not applicable | yes | yes |
 | `cost` | yes | yes | not applicable | yes | not applicable | not applicable | not applicable |
 | `error` | yes | not applicable | not applicable | yes | not applicable | yes | yes |
@@ -54,12 +55,13 @@ Per provider (the numbers point to the notes below):
   `error` (5).
 - Pi: `stalled` reads the time of the last message; `error` (6).
 - OpenCode: no `stalled` or `waiting` (1), no `cost` (2), no `error` (7).
-- Copilot: `stalled` reads the time of the last event in `events.jsonl`;
-  no cost data; `error` (9). A preview read from the published event
+- Copilot: no `stalled`, and `waiting` only under 10 minutes (9); no
+  cost data; `error` (10). A preview read from the published event
   schema, not yet from a real record.
-- Grok Build: `stalled` reads the time of the last event (1.x) or the
-  session's last write (2.x); no cost data; `error` (10). A preview read
-  from Grok Build's source and bundle, not yet from a real record.
+- Grok Build: no `stalled`, and a 2.x `waiting` only under 10 minutes
+  (12); `waiting` reads the time of the last event (1.x) or the session's
+  last write (2.x); no cost data; `error` (11). A preview read from Grok
+  Build's source and bundle, not yet from a real record.
 - Reported sessions (8), which have no reader and are not in the table:
   `waiting` only, from when the wait (or the state) began; no `stalled`
   (no activity data), no `cost` and no `error` (no cost or error data).
@@ -109,16 +111,34 @@ Per provider (the numbers point to the notes below):
    A Codex subagent's reported wait ends after 1 hour
    ([report.md](report.md)), so a `waiting` threshold over 60 minutes
    cannot fire for it.
-9. GitHub Copilot CLI's session event schema (`@github/copilot` 1.0.121)
+9. c9watch reads no process evidence for Copilot CLI, so a turn with
+   nothing written to `events.jsonl` for 10 minutes cannot be told from
+   one whose process is gone: it shows as uncertain (`Connecting`), which
+   never alerts. So `stalled` is not supported for Copilot (it would only
+   count while the session stays `Working`), and a Copilot wait is shown
+   for at most 10 minutes without a write: a `waiting` threshold of 10
+   minutes or more never fires for it. The first "needs you"
+   notification, 35 seconds into a permission request, still goes out.
+   `waiting` counts from the time of the last event.
+10. GitHub Copilot CLI's session event schema (`@github/copilot` 1.0.121)
    has a persisted `session.error` event; c9watch marks the turn as ended
    with an error when it reads one, until the next user message. No real
    record has one yet; the tests use events made from that schema.
-10. Grok Build 1.x writes `turn_ended` with `outcome: "error"`
+11. Grok Build 1.x writes `turn_ended` with `outcome: "error"`
     (`TurnOutcomeLabel` in the open-source `xai-grok-session-events`,
     commit 2bdd1d6); c9watch marks the turn as ended with an error until
     the next `turn_started`. In 2.x a turn record with the status
     `failed` sets the same mark, and the status shows as unknown. No real
     record has either yet; the tests use records made from those sources.
+12. A running Grok Build 2.x turn with nothing written for 10 minutes
+    (`STALE_RUN_MS`) shows as uncertain (`Connecting`), which never
+    alerts, as Copilot's (9): a `stalled` threshold of 10 minutes or more
+    would never fire for 2.x. One capability covers 1.x and 2.x, so
+    `stalled` is not supported for Grok Build. The same holds for a 2.x
+    wait from `report --from grok`: the turn is still running, so with
+    nothing written for 10 minutes the session shows as uncertain and a
+    `waiting` threshold of 10 minutes or more does not fire for it. 1.x
+    waits are not affected.
 
 ## When an alert is sent
 

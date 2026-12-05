@@ -67,6 +67,12 @@ impl ProviderAdapter for GrokBuildAdapter {
             waiting_signal: true,
             error_marker: true,
             record_times: true,
+            // A running 2.x turn with no write for 10 minutes turns
+            // uncertain (`STALE_RUN_MS`), as Copilot's silent turn does, so
+            // a `stalled` alert (15 minutes by default) would never fire for
+            // 2.x. One capability covers both versions: no `stalled` for
+            // Grok Build rather than one that works for 1.x only.
+            silence_uncertain: true,
             ..Capabilities::NONE
         }
     }
