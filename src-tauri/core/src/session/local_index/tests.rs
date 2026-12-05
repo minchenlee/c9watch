@@ -63,6 +63,7 @@ fn summary(files: usize) -> ActivitySummary {
         file_edits: files as u32,
         commands: 4,
         subagents: 1,
+        tool_calls: 0,
         waits: 2,
         wait_ms: 5000,
         waiting_since: Some("2026-11-01T11:00:00Z".into()),

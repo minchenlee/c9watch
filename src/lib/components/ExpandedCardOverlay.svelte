@@ -47,7 +47,7 @@
 	import { MediaQuery } from 'svelte/reactivity';
 	import { activityRefreshFor, sessionActivity, setActivityRefresh, type SessionActivityState } from '$lib/stores/activity';
 	import { hasActivity, toolCallFacts, toolRowFacts } from '$lib/activity-utils';
-	import SessionTimeline from './SessionTimeline.svelte';
+	import SessionTimelineList from './SessionTimelineList.svelte';
 	import SessionViewSwitch from './SessionViewSwitch.svelte';
 	import TimelineEventInspector from './TimelineEventInspector.svelte';
 	import { SessionTimelineView } from '$lib/session-timeline-view.svelte';
@@ -316,6 +316,14 @@
 	let previewError = $derived(previewState.error);
 	// Conversation / Timeline switch (the horizontal timeline, from activity).
 	const timelineView = new SessionTimelineView(() => session, () => activity, () => previewedSubagent !== null);
+	// Prompt text by its time: the timeline's turn headings.
+	let promptTexts = $derived.by(() => {
+		const map = new Map<string, string>();
+		for (const message of conversation?.messages ?? []) {
+			if (message.messageType === 'User' && !map.has(message.timestamp)) map.set(message.timestamp, message.content);
+		}
+		return map;
+	});
 
 	async function openSubagentPreview(sa: SubagentInfo) {
 		if (providerOf(sa) !== 'claudeCode' && sa.sessionId) {
@@ -611,7 +619,7 @@
 	</div>
 	{#if timelineView.open}
 		<div class="timeline-pane" role="tabpanel" aria-labelledby="session-tab-timeline">
-			<SessionTimeline {session} events={timelineView.events} onInspect={(event) => timelineView.inspect(event)} />
+			<SessionTimelineList events={timelineView.events} prompts={promptTexts} onInspect={(event) => timelineView.inspect(event)} />
 		</div>
 	{/if}
 	</div>
@@ -639,7 +647,7 @@
 					<SessionViewSwitch
 						view={timelineView.view}
 						messageCount={conversation?.messages.length ?? 0}
-						eventCount={timelineView.events.length}
+						eventCount={timelineView.callCount}
 						errorCount={timelineView.errorCount}
 						onselect={(view) => timelineView.select(view)}
 					/>

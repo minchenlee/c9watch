@@ -349,6 +349,7 @@ fn activity_compact_matches_the_golden_output_and_has_no_command_text() {
         assert!(!compact.contains("\"command\":"), "{golden}: {compact}");
         assert!(!compact.contains("\"description\":"), "{golden}: {compact}");
         assert!(!compact.contains("\"truncated\":"), "{golden}: {compact}");
+        assert!(!compact.contains("\"target\":"), "{golden}: {compact}");
         // The command texts of the full output are all gone.
         let full_value: Value = serde_json::from_str(&full).unwrap();
         for event in full_value["events"].as_array().unwrap() {
@@ -363,6 +364,7 @@ fn activity_compact_matches_the_golden_output_and_has_no_command_text() {
             event.remove("command");
             event.remove("truncated");
             event.remove("description");
+            event.remove("target");
         }
         assert_eq!(
             serde_json::from_str::<Value>(&compact).unwrap(),

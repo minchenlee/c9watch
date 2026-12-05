@@ -236,6 +236,7 @@
 	}
 	.event-kind.command { color: var(--status-input); }
 	.event-kind.file { color: var(--accent-blue); }
+	.event-kind.tool { color: var(--accent-purple); }
 	.event-kind.agent { color: var(--status-working); }
 	.event-kind.conversation { color: var(--text-primary); }
 	.inspector-content dl { display: flex; flex-direction: column; gap: var(--space-md); }

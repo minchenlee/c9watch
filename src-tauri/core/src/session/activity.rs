@@ -27,6 +27,10 @@
 //!   [`CommandRecord`]); `None` is a tool call record.
 //! - [`RawKind::Subagent`] for each subagent that was started, with its end
 //!   when the records show one.
+//! - [`RawKind::ToolCall`] for each other tool call (reads, searches, web
+//!   fetches, MCP tools, skills...), with a short `target` when the tool's
+//!   arguments name one (a path, a pattern, a URL, a query). `assemble`
+//!   cleans and cuts the target like a command.
 //! - [`RawKind::Question`] for each question tool call (`AskUserQuestion`,
 //!   `request_user_input`), with `ended_at` set to the time of its result,
 //!   or `None` while it has no result.
@@ -52,8 +56,8 @@
 //!   its place after the event before it.
 //! - `seq`: 0-based, assigned after the sort and after waits are added.
 //! - `wait` events with reason `input`: from a turn end to the next prompt.
-//!   If the agent acts again before a prompt (a command, an edit, a subagent
-//!   or a question), no wait is recorded for that turn end.
+//!   If the agent acts again before a prompt (a command, an edit, a subagent,
+//!   another tool call or a question), no wait is recorded for that turn end.
 //! - `wait` events with reason `question`: from a [`RawKind::Question`] that
 //!   has an `ended_at`.
 //! - `durationMs` of commands, subagents and waits, from the two timestamps,
@@ -85,7 +89,8 @@
 //!
 //! # Privacy
 //!
-//! Command text and subagent descriptions are conversation content. The
+//! Command text, tool call targets and subagent descriptions are
+//! conversation content. The
 //! local CLI prints them like `c9watch view` does. [`compact`] removes them,
 //! and `summary` never holds them. A subagent's `agentType` is metadata, as
 //! `agentType` and `agentRole` are in `gateway/session_fields.json`: it is
@@ -145,6 +150,10 @@ pub struct ActivitySummary {
     pub commands: u32,
     /// Number of `subagent` events.
     pub subagents: u32,
+    /// Number of `toolCall` events. Left out when 0, so summaries from
+    /// before this kind read the same.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub tool_calls: u32,
     /// Number of `wait` events (closed waits only).
     pub waits: u32,
     /// Sum of the `wait` durations.
@@ -316,6 +325,19 @@ pub enum ActivityDetail {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         child_session_key: Option<String>,
     },
+    /// Any other tool call (read, search, web, MCP, skill...).
+    ToolCall {
+        tool: String,
+        /// One line, at most [`COMMAND_MAX_CHARS`] characters: the path,
+        /// pattern, URL or query the call names. Conversation content:
+        /// [`compact`] removes it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration_ms: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status: Option<ActivityStatus>,
+    },
     /// The agent waited for the user, and the wait is over.
     Wait {
         reason: WaitReason,
@@ -340,6 +362,10 @@ pub enum ActivityDetail {
 
 fn is_false(value: &bool) -> bool {
     !*value
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 /// The kind of record a `command` event comes from, when it is not a tool
@@ -481,6 +507,17 @@ pub enum RawKind {
         /// `provider:id` of the subagent's own session, when it has one.
         child_session_key: Option<String>,
     },
+    /// Any other tool call: a read, a search, a web fetch, an MCP tool...
+    ToolCall {
+        /// Tool name as recorded (`Read`, `mcp__notion__search`, ...).
+        tool: String,
+        /// What the call was about, from its arguments (a path, a pattern,
+        /// a URL, a query). [`assemble`] cleans and cuts it.
+        target: Option<String>,
+        /// Timestamp of the result record, when there is one.
+        ended_at: Option<String>,
+        status: Option<ActivityStatus>,
+    },
     /// A question tool call. With `ended_at` it becomes a `wait` event with
     /// reason `question`; without, it only sets `summary.waitingSince` when
     /// nothing follows it.
@@ -600,8 +637,8 @@ pub(crate) fn not_supported(provider: SessionProvider) -> String {
     )
 }
 
-/// `activity` without conversation content: no command text and no subagent
-/// description. Paths, tool names, agent types, times and counts stay.
+/// `activity` without conversation content: no command text, no tool call
+/// target and no subagent description. Paths, tool names, agent types, times and counts stay.
 pub fn compact(mut activity: SessionActivity) -> SessionActivity {
     for event in &mut activity.events {
         match &mut event.detail {
@@ -612,6 +649,7 @@ pub fn compact(mut activity: SessionActivity) -> SessionActivity {
                 *truncated = false;
             }
             ActivityDetail::Subagent { description, .. } => *description = None,
+            ActivityDetail::ToolCall { target, .. } => *target = None,
             ActivityDetail::Prompt
             | ActivityDetail::FileEdit { .. }
             | ActivityDetail::Wait { .. }
@@ -799,6 +837,22 @@ pub(crate) fn assemble(
                 };
                 push(&mut events, timestamp, call_id, detail);
             }
+            RawKind::ToolCall {
+                tool,
+                target,
+                ended_at,
+                status,
+            } => {
+                waiting = Waiting::No;
+                let duration_ms = ended_at.and_then(|end| millis_between(&timestamp, &end));
+                let detail = ActivityDetail::ToolCall {
+                    tool,
+                    target: free_text(target),
+                    duration_ms,
+                    status,
+                };
+                push(&mut events, timestamp, call_id, detail);
+            }
             RawKind::Question { ended_at } => {
                 let closed = ended_at.and_then(|end| {
                     millis_between(&timestamp, &end).map(|duration_ms| (end, duration_ms))
@@ -866,6 +920,7 @@ pub(crate) fn assemble(
             }
             ActivityDetail::Command { .. } => summary.commands += 1,
             ActivityDetail::Subagent { .. } => summary.subagents += 1,
+            ActivityDetail::ToolCall { .. } => summary.tool_calls += 1,
             ActivityDetail::Wait { duration_ms, .. } => {
                 summary.waits += 1;
                 summary.wait_ms += duration_ms;
