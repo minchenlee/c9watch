@@ -44,6 +44,14 @@
             "type": "string",
             "description": "Text with system tags removed."
           },
+          "toolUseId": {
+            "type": "string",
+            "description": "Tool rows: the call this row belongs to, where the transcript records it apart from the text (Claude Code). Left out otherwise."
+          },
+          "isError": {
+            "const": true,
+            "description": "Tool results the transcript marks as an error. Left out otherwise."
+          },
           "images": {
             "type": "array",
             "description": "Images in the message. Left out when there are none.",

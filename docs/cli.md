@@ -129,6 +129,8 @@ Each message includes:
 - `messageType` — `User`, `Assistant`, `Thinking`, `ToolUse`, `ToolResult`, `System`
 - `content` — Sanitized text (system XML tags stripped)
 - `images` — Base64 image blocks (if any, omitted if empty)
+- `toolUseId` — Tool rows: the call id, where the transcript records it apart from the text (Claude Code). Omitted otherwise
+- `isError` — Tool results the transcript marks as an error: `true`. Omitted otherwise
 
 ### `search` — Find Past Sessions
 
