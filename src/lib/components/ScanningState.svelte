@@ -16,6 +16,9 @@
 	let { providers = PROVIDERS }: Props = $props();
 
 	const SLOW_AFTER_S = 8;
+	const GRID = 5;
+	/** A diagonal wave: each block lights 0.1s after the one up-left of it. */
+	const cells = Array.from({ length: GRID * GRID }, (_, i) => ((i % GRID) + Math.floor(i / GRID)) * 0.1);
 	let elapsed = $state(0);
 
 	onMount(() => {
@@ -28,9 +31,11 @@
 </script>
 
 <div class="scanning-state" role="status" aria-live="polite" aria-busy="true">
-	<div class="scan-visual" aria-hidden="true">
-		<div class="scan-line"></div>
-		<div class="scan-core"></div>
+	<!-- Pixel blocks, the same square language as the status bar. -->
+	<div class="scan-grid" aria-hidden="true">
+		{#each cells as delay, i (i)}
+			<span style="animation-delay: {delay.toFixed(1)}s"></span>
+		{/each}
 	</div>
 	<div class="scan-content">
 		<h2>Scanning for sessions</h2>
@@ -64,31 +69,17 @@
 		padding: var(--space-3xl) var(--space-lg);
 	}
 
-	.scan-visual {
-		position: relative;
-		width: 80px;
-		height: 80px;
-		border: 1px solid var(--border-default);
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		overflow: hidden;
+	.scan-grid {
+		display: grid;
+		grid-template-columns: repeat(5, 10px);
+		gap: 4px;
 	}
 
-	.scan-core {
-		width: 8px;
-		height: 8px;
-		background: var(--text-secondary);
-	}
-
-	.scan-line {
-		position: absolute;
-		left: 0;
-		right: 0;
-		height: 1px;
-		background: var(--text-secondary);
-		opacity: 0.7;
-		animation: scan-sweep 1.6s ease-in-out infinite alternate;
+	.scan-grid span {
+		width: 10px;
+		height: 10px;
+		background: var(--border-default);
+		animation: scan-pixel 1.6s steps(1) infinite;
 	}
 
 	.scan-content {
@@ -158,9 +149,11 @@
 		font-variant-numeric: tabular-nums;
 	}
 
-	@keyframes scan-sweep {
-		from { top: 8%; }
-		to { top: 92%; }
+	@keyframes scan-pixel {
+		0% { background: var(--border-default); }
+		12% { background: var(--text-secondary); }
+		30% { background: var(--text-muted); }
+		48% { background: var(--border-default); }
 	}
 
 	@keyframes scan-bar {
@@ -169,9 +162,12 @@
 	}
 
 	@media (prefers-reduced-motion: reduce) {
-		.scan-line,
+		.scan-grid span,
 		.scan-bar-fill {
 			animation: none;
+		}
+		.scan-grid span {
+			background: var(--text-muted);
 		}
 		.scan-bar-fill {
 			left: 0;
