@@ -4,6 +4,8 @@
 	import { quintOut } from 'svelte/easing';
 	import type { HistoryEntry, Conversation } from '$lib/types';
 	import MessageBubble from './MessageBubble.svelte';
+	import ToolCallRow from './ToolCallRow.svelte';
+	import { pairToolCalls, resultFoldedIn } from '$lib/tool-calls';
 	import ConversationControls from './ConversationControls.svelte';
 	import ConversationMetadata from './ConversationMetadata.svelte';
 	import ConversationOverlay from './ConversationOverlay.svelte';
@@ -49,6 +51,8 @@
 		if (!conversation) return [];
 		return sw.sliceMessages(conversation.messages);
 	});
+
+	let toolPairing = $derived(pairToolCalls(conversation?.messages));
 
 	onMount(() => {
 		const navMapFrame = requestAnimationFrame(() => {
@@ -196,9 +200,21 @@
 					</div>
 				{/if}
 				{#each visibleMessages as message, i (sw.startIndex + i)}
-					{#if isMessageVisible(message, showTools, showThinking)}
-						<div data-msg-index={sw.startIndex + i}>
-							<MessageBubble {message} />
+					{@const index = sw.startIndex + i}
+					{#if isMessageVisible(message, showTools, showThinking) && !resultFoldedIn(toolPairing, index, sw.startIndex)}
+						<div data-msg-index={index}>
+							{#if message.messageType === 'ToolUse' || message.messageType === 'ToolResult'}
+								{@const resultIndex = toolPairing.resultFor.get(index)}
+								<ToolCallRow
+									{message}
+									result={resultIndex !== undefined ? conversation.messages[resultIndex] : null}
+									projectPath={entry.project}
+									run={toolPairing.runStarts.get(index) ?? null}
+									last={toolPairing.runEnds.has(index)}
+								/>
+							{:else}
+								<MessageBubble {message} />
+							{/if}
 						</div>
 					{/if}
 				{/each}
@@ -210,14 +226,14 @@
 		<!-- Desktop: sidebar nav -->
 		<div class="nav-map-side nav-desktop" in:scale={{ start: 0.95, duration: 300, easing: quintOut }}>
 			{#if navMapReady}
-				<MessageNavMap {conversation} scrollContainer={messagesContainer} bind:showTools bind:showThinking {onExpandToIndex} embedded />
+				<MessageNavMap {conversation} projectPath={entry.project} scrollContainer={messagesContainer} bind:showTools bind:showThinking {onExpandToIndex} embedded />
 			{/if}
 		</div>
 	{/snippet}
 
 	{#snippet mobileNav()}
 		{#if navMapReady}
-			<MessageNavMap {conversation} scrollContainer={messagesContainer} bind:showTools bind:showThinking {onExpandToIndex} />
+			<MessageNavMap {conversation} projectPath={entry.project} scrollContainer={messagesContainer} bind:showTools bind:showThinking {onExpandToIndex} />
 		{/if}
 	{/snippet}
 </ConversationOverlay>

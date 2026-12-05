@@ -200,6 +200,12 @@ export interface Message {
 
   /** Images attached to this message (screenshots pasted by the user) */
   images?: MessageImage[];
+
+  /** Tool rows: the call this row belongs to, where the core records it apart from the text. */
+  toolUseId?: string;
+
+  /** Tool results: the transcript marks this result as an error. */
+  isError?: boolean;
 }
 
 /**
@@ -480,6 +486,8 @@ export interface ActivitySummary {
   fileEdits: number;
   commands: number;
   subagents: number;
+  /** Number of `toolCall` events. Left out when 0. */
+  toolCalls?: number;
   /** Number of `wait` events (closed waits only). */
   waits: number;
   /** Sum of the `wait` durations. */
@@ -598,6 +606,16 @@ export interface ActivitySubagentEvent extends ActivityEventBase {
   childSessionKey?: string;
 }
 
+/** Any other tool call: a read, a search, a web fetch, an MCP tool... */
+export interface ActivityToolCallEvent extends ActivityEventBase {
+  kind: 'toolCall';
+  tool: string;
+  /** The path, pattern, URL or query the call names. Left out by `--compact`. */
+  target?: string;
+  durationMs?: number;
+  status?: ActivityStatus;
+}
+
 /** The agent waited for the user, and the wait is over. */
 export interface ActivityWaitEvent extends ActivityEventBase {
   kind: 'wait';
@@ -625,5 +643,6 @@ export type ActivityEvent =
   | ActivityFileEditEvent
   | ActivityCommandEvent
   | ActivitySubagentEvent
+  | ActivityToolCallEvent
   | ActivityWaitEvent
   | ActivityTurnEndEvent;

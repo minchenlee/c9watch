@@ -35,6 +35,17 @@ pub struct ConversationMessage {
     /// Images attached to this message (screenshots pasted by the user)
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<ImageBlock>,
+    /// The tool call a tool use or tool result row belongs to, where the
+    /// transcript records it apart from the text.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_use_id: Option<String>,
+    /// A tool result the transcript marks as an error.
+    #[serde(skip_serializing_if = "is_false")]
+    pub is_error: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl ConversationMessage {
@@ -45,6 +56,8 @@ impl ConversationMessage {
             message_type,
             content,
             images: Vec::new(),
+            tool_use_id: None,
+            is_error: false,
         }
     }
 }

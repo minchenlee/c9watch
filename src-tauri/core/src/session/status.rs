@@ -461,6 +461,7 @@ mod tests {
                 is_tool_result: false,
                 images: vec![],
                 tool_result_ids: vec![],
+                tool_results: vec![],
             },
         }];
         assert_eq!(determine_status(&entries), SessionStatus::Working);
@@ -697,6 +698,7 @@ mod tests {
                     is_tool_result: false,
                     images: vec![],
                     tool_result_ids: vec![],
+                    tool_results: vec![],
                 },
             },
             SessionEntry::Unknown,
@@ -753,6 +755,7 @@ mod tests {
                 is_tool_result: false,
                 images: vec![],
                 tool_result_ids: vec![],
+                tool_results: vec![],
             },
         }];
         assert_eq!(determine_status(&entries), SessionStatus::WaitingForInput);
@@ -862,6 +865,7 @@ mod tests {
                 is_tool_result: false,
                 images: vec![],
                 tool_result_ids: vec![],
+                tool_results: vec![],
             },
         }];
         assert_eq!(get_pending_tool_name(&entries), None);

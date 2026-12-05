@@ -46,8 +46,10 @@
 	import ActivityPanel from './ActivityPanel.svelte';
 	import { MediaQuery } from 'svelte/reactivity';
 	import { activityRefreshFor, sessionActivity, setActivityRefresh, type SessionActivityState } from '$lib/stores/activity';
-	import { hasActivity, toolCallFacts, toolRowFacts } from '$lib/activity-utils';
-	import SessionTimeline from './SessionTimeline.svelte';
+	import { hasActivity, toolCallFacts, toolUseIdOf } from '$lib/activity-utils';
+	import { pairToolCalls, resultFoldedIn } from '$lib/tool-calls';
+	import ToolCallRow from './ToolCallRow.svelte';
+	import SessionTimelineList from './SessionTimelineList.svelte';
 	import SessionViewSwitch from './SessionViewSwitch.svelte';
 	import TimelineEventInspector from './TimelineEventInspector.svelte';
 	import { SessionTimelineView } from '$lib/session-timeline-view.svelte';
@@ -109,6 +111,8 @@
 	// The store holds one session; never use another session's activity.
 	let activity = $derived(activityState?.sessionKey === sessionKeyOf(session) ? activityState.activity : null);
 	let callFacts = $derived(toolCallFacts(activity?.events));
+	let toolPairing = $derived(pairToolCalls(conversation?.messages, callFacts));
+	let projectPath = $derived(activity?.projectPath ?? session.projectPath);
 	let activityShown = $derived(hasActivity(activity));
 	let activityCollapsed = $state(false);
 
@@ -316,6 +320,14 @@
 	let previewError = $derived(previewState.error);
 	// Conversation / Timeline switch (the horizontal timeline, from activity).
 	const timelineView = new SessionTimelineView(() => session, () => activity, () => previewedSubagent !== null);
+	// Prompt text by its time: the timeline's turn headings.
+	let promptTexts = $derived.by(() => {
+		const map = new Map<string, string>();
+		for (const message of conversation?.messages ?? []) {
+			if (message.messageType === 'User' && !map.has(message.timestamp)) map.set(message.timestamp, message.content);
+		}
+		return map;
+	});
 
 	async function openSubagentPreview(sa: SubagentInfo) {
 		if (providerOf(sa) !== 'claudeCode' && sa.sessionId) {
@@ -600,9 +612,23 @@
 					</div>
 				{/if}
 				{#each visibleMessages as message, i (sw.startIndex + i)}
-					{#if isMessageVisible(message, showTools, showThinking)}
-						<div data-msg-index={sw.startIndex + i} in:messageIn={{ index: Math.min(i, 15) }}>
-							<MessageBubble {message} toolFacts={toolRowFacts(message, callFacts, activity?.projectPath)} />
+					{@const index = sw.startIndex + i}
+					{#if isMessageVisible(message, showTools, showThinking) && !resultFoldedIn(toolPairing, index, sw.startIndex)}
+						<div data-msg-index={index} in:messageIn={{ index: Math.min(i, 15) }}>
+							{#if message.messageType === 'ToolUse' || message.messageType === 'ToolResult'}
+								{@const resultIndex = toolPairing.resultFor.get(index)}
+								{@const callId = message.messageType === 'ToolUse' ? toolUseIdOf(message) : null}
+								<ToolCallRow
+									{message}
+									result={resultIndex !== undefined ? conversation.messages[resultIndex] : null}
+									facts={callId ? callFacts.get(callId) : null}
+									{projectPath}
+									run={toolPairing.runStarts.get(index) ?? null}
+									last={toolPairing.runEnds.has(index)}
+								/>
+							{:else}
+								<MessageBubble {message} />
+							{/if}
 						</div>
 					{/if}
 				{/each}
@@ -611,7 +637,7 @@
 	</div>
 	{#if timelineView.open}
 		<div class="timeline-pane" role="tabpanel" aria-labelledby="session-tab-timeline">
-			<SessionTimeline {session} events={timelineView.events} onInspect={(event) => timelineView.inspect(event)} />
+			<SessionTimelineList events={timelineView.events} prompts={promptTexts} onInspect={(event) => timelineView.inspect(event)} />
 		</div>
 	{/if}
 	</div>
@@ -639,7 +665,7 @@
 					<SessionViewSwitch
 						view={timelineView.view}
 						messageCount={conversation?.messages.length ?? 0}
-						eventCount={timelineView.events.length}
+						eventCount={timelineView.callCount}
 						errorCount={timelineView.errorCount}
 						onselect={(view) => timelineView.select(view)}
 					/>
@@ -665,7 +691,7 @@
 				</button>
 				{#if !navCollapsed}
 					<div class="panel-body">
-						<MessageNavMap {conversation} scrollContainer={messagesContainer} bind:showTools bind:showThinking {onExpandToIndex} hideHeader />
+						<MessageNavMap {conversation} {projectPath} scrollContainer={messagesContainer} bind:showTools bind:showThinking {onExpandToIndex} hideHeader />
 					</div>
 				{/if}
 			</div>
@@ -736,7 +762,7 @@
 	{/snippet}
 
 	{#snippet mobileNav()}
-		<MessageNavMap {conversation} scrollContainer={messagesContainer} bind:showTools bind:showThinking {onExpandToIndex} />
+		<MessageNavMap {conversation} {projectPath} scrollContainer={messagesContainer} bind:showTools bind:showThinking {onExpandToIndex} />
 	{/snippet}
 </ConversationOverlay>
 

@@ -29,6 +29,7 @@
 		shownMonitorSort,
 		type MonitorSortState
 	} from '$lib/monitor-sort';
+	import Select from '$lib/components/ui/Select.svelte';
 	import ExpandedCardOverlay from '$lib/components/ExpandedCardOverlay.svelte';
 	import ReportedSessionOverlay from '$lib/components/ReportedSessionOverlay.svelte';
 	import ToastNotifications from '$lib/components/ToastNotifications.svelte';
@@ -718,16 +719,13 @@
 						</button>
 					{/if}
 					<div class="header-spacer"></div>
-					<select
+					<Select
 						class="monitor-sort"
-						aria-label="Sort sessions"
+						options={sortOptions}
 						value={sortMode}
-						onchange={(e) => (sortState = chooseMonitorSort(sortState, e.currentTarget.value))}
-					>
-						{#each sortOptions as option (option.value)}
-							<option value={option.value}>{option.label}</option>
-						{/each}
-					</select>
+						ariaLabel="Sort sessions"
+						onchange={(next) => (sortState = chooseMonitorSort(sortState, next))}
+					/>
 					<div class="view-toggle">
 						<button
 							class="toggle-btn"
@@ -1354,37 +1352,6 @@
 
 	/* Same box as .view-toggle: square, 34px high, muted mono label. The
 	   native look is off, so the arrow is drawn here. */
-	.monitor-sort {
-		appearance: none;
-		-webkit-appearance: none;
-		height: 34px;
-		margin: 0;
-		padding: 0 26px 0 var(--space-sm);
-		border: 1px solid var(--border-default);
-		border-radius: 0;
-		background-color: rgba(255, 255, 255, 0.03);
-		background-image:
-			linear-gradient(45deg, transparent 50%, var(--text-muted) 50%),
-			linear-gradient(135deg, var(--text-muted) 50%, transparent 50%);
-		background-position: right 13px center, right 8px center;
-		background-size: 5px 5px;
-		background-repeat: no-repeat;
-		color: var(--text-muted);
-		font-family: var(--font-mono);
-		font-size: 11px;
-		text-transform: uppercase;
-		letter-spacing: 0.05em;
-		cursor: pointer;
-		transition: all 0.2s ease;
-	}
-
-	.monitor-sort:hover,
-	.monitor-sort:focus-visible {
-		color: var(--text-primary);
-		border-color: var(--text-muted);
-		outline: none;
-	}
-
 	.view-toggle {
 		display: flex;
 		gap: var(--space-xs);
@@ -1613,17 +1580,19 @@
 
 		/* Narrow: the arrow only, so the header stays on one line. The
 		   label is still the accessible name and the menu still has text. */
-		.monitor-sort {
-			width: 28px;
-			height: 36px;
-			padding: 0;
-			color: transparent;
-			background-position: calc(50% - 2.5px) center, calc(50% + 2.5px) center;
+		.project-header :global(.monitor-sort) {
+			grid-template-columns: 36px;
 		}
 
-		.monitor-sort:hover,
-		.monitor-sort:focus-visible {
-			color: transparent;
+		.project-header :global(.monitor-sort .trigger) {
+			width: 36px;
+			height: 36px;
+			padding: 0;
+			justify-content: center;
+		}
+
+		.project-header :global(.monitor-sort .label) {
+			display: none;
 		}
 
 		/* The short attention label makes room for the sort control. */
