@@ -61,9 +61,10 @@ enum Source {
     CursorHook,
     Pi,
     Opencode,
+    Copilot,
 }
 
-const SOURCES: [Source; 8] = [
+const SOURCES: [Source; 9] = [
     Source::ClaudeCli,
     Source::ClaudeLegacy,
     Source::Codex,
@@ -72,6 +73,7 @@ const SOURCES: [Source; 8] = [
     Source::CursorHook,
     Source::Pi,
     Source::Opencode,
+    Source::Copilot,
 ];
 
 impl Source {
@@ -85,6 +87,9 @@ impl Source {
             Source::CursorHook => "Cursor (hook)",
             Source::Pi => "Pi",
             Source::Opencode => "OpenCode",
+            // No real record yet: the cells run on records made from the
+            // 1.0.121 schema, and the label says so.
+            Source::Copilot => "GitHub Copilot CLI (synthetic records)",
         }
     }
 }
@@ -240,6 +245,28 @@ permission request waits. A turn in flight with no write to the session or its c
 longer than that shows uncertain until OpenCode writes again (the shell tool's own timeout is 2 \
 minutes by default)";
 
+const COPILOT_NO_PROCESS: &str = "c9watch reads no process evidence for Copilot CLI (whether it \
+keeps `events.jsonl` open, and the name of its per-session in-use lock, are not confirmed), so a \
+session whose process is gone stays listed until its log is 30 min (idle) or 4 h (working or \
+waiting) old, or until `session.shutdown`";
+
+const COPILOT_PERMISSION_HEURISTIC: &str = "a `permission.requested` with no \
+`permission.completed` counts as waiting for the user once it has been open for 35 s \
+(`PERMISSION_GRACE_MS`, the same guess as Codex's); one with `resolvedByHook` never does, and \
+`abort`, `session.error`, a main-agent `assistant.turn_end` or a new `user.message` ends it. Known \
+errors: (a) a request that a permission rule or the allow-all mode approves is written too and \
+cannot be told apart on disk, so one whose approval takes over 35 s shows NeedsAttention until \
+its `permission.completed`; (b) a real prompt shows Working for its first 35 s. A pending \
+`ask_user` tool is a question and counts at once. A wait with no write for 10 minutes shows as \
+uncertain, so a `waiting` alert of 10 minutes or more never fires for Copilot (docs/alerts.md, \
+note 9). Read from the 1.0.121 schema only (no real record)";
+
+const COPILOT_LONG_TURN_NOTE: &str = "a turn in flight with no write to `events.jsonl` for 10 \
+minutes (`STALE_SECS`) shows as uncertain, not Working, since a Copilot CLI that is gone looks \
+the same (no process evidence). A tool run that writes nothing for longer shows uncertain until \
+the next record; an ended turn (Idle) stays certain. Hence no `stalled` alert for Copilot \
+(docs/alerts.md, note 9)";
+
 const CURSOR_HOOK_GAP: &str = "no documented Cursor hook event marks a wait for approval \
 (cursor.com/docs/hooks, read 2026-12-04). `beforeShellExecution` and `beforeMCPExecution` run \
 before every command, approved or not, and are permission hooks that `report` must not be";
@@ -338,6 +365,28 @@ so it reads as Working",
         OPENCODE_PID_REUSE_HEURISTIC,
     ),
     cell(So::Opencode, Sc::Subagent, Listed(Working)),
+    noted(
+        So::Copilot,
+        Sc::Working,
+        Listed(Working),
+        COPILOT_LONG_TURN_NOTE,
+    ),
+    heuristic(
+        So::Copilot,
+        Sc::Waiting,
+        Listed(NeedsAttention),
+        COPILOT_PERMISSION_HEURISTIC,
+    ),
+    cell(So::Copilot, Sc::Idle, Listed(WaitingForInput)),
+    gap(So::Copilot, Sc::Killed, Hidden, COPILOT_NO_PROCESS),
+    gap(So::Copilot, Sc::PidReuse, Hidden, COPILOT_NO_PROCESS),
+    not_applicable(
+        So::Copilot,
+        Sc::Subagent,
+        "a Copilot CLI subagent has no session of its own: its events go into the parent's \
+`events.jsonl` with an `agentId` (session event schema of @github/copilot 1.0.121), and they do \
+not move the parent's status (copilot.rs)",
+    ),
 ];
 
 fn lookup(source: Source, scenario: Scenario) -> &'static Cell {
@@ -386,6 +435,7 @@ fn observe(source: Source, scenario: Scenario) -> Expect {
         }
         So::Pi => pi(tmp.path(), scenario),
         So::Opencode => opencode(tmp.path(), scenario),
+        So::Copilot => copilot(tmp.path(), scenario),
     };
     let reports = ReportSnapshot::load(&reports_dir, chrono::Utc::now().timestamp_millis());
     let (sessions, _) = enrich_detected_sessions_with_reports(
@@ -1038,6 +1088,94 @@ fn opencode(tmp: &Path, scenario: Scenario) -> Fixture {
     subject_fixture(detected, scenario, OPENCODE_ROOT, OPENCODE_CHILD)
 }
 
+// ── GitHub Copilot CLI ──────────────────────────────────────────────
+
+const COPILOT_ID: &str = "c0b1107c-0000-4000-8000-0000000000c1";
+
+/// One `events.jsonl` line, in the shape of the 1.0.121 session event
+/// schema. Made up for the test, like every Copilot record here.
+fn copilot_event(kind: &str, ago: i64, data: serde_json::Value) -> String {
+    serde_json::json!({"type": kind, "id": format!("{kind}-{ago}"), "parentId": null,
+        "timestamp": now_rfc3339(ago), "data": data})
+    .to_string()
+}
+
+fn copilot(tmp: &Path, scenario: Scenario) -> Fixture {
+    let mut lines = vec![
+        copilot_event(
+            "session.start",
+            600,
+            serde_json::json!({"sessionId": COPILOT_ID, "version": 1,
+                "producer": "copilot-agent", "copilotVersion": "1.0.121",
+                "startTime": now_rfc3339(600),
+                "context": {"cwd": "/tmp/accuracy-matrix-copilot"}}),
+        ),
+        copilot_event(
+            "user.message",
+            590,
+            serde_json::json!({"content": "fix it"}),
+        ),
+        copilot_event(
+            "assistant.turn_start",
+            589,
+            serde_json::json!({"turnId": "0"}),
+        ),
+    ];
+    match scenario {
+        Sc::Idle => lines.extend([
+            copilot_event(
+                "assistant.message",
+                580,
+                serde_json::json!({"messageId": "m1", "content": "Done."}),
+            ),
+            copilot_event(
+                "assistant.turn_end",
+                579,
+                serde_json::json!({"turnId": "0"}),
+            ),
+        ]),
+        Sc::Subagent => unreachable!("not applicable to Copilot"),
+        // Mid-tool; for `Waiting` the shell command waits for permission.
+        _ => {
+            lines.extend([
+                copilot_event(
+                    "assistant.message",
+                    70,
+                    serde_json::json!({"messageId": "m1", "content": "",
+                        "toolRequests": [{"toolCallId": "c1", "name": "bash"}]}),
+                ),
+                copilot_event(
+                    "tool.execution_start",
+                    69,
+                    serde_json::json!({"toolCallId": "c1", "toolName": "bash"}),
+                ),
+            ]);
+            if scenario == Sc::Waiting {
+                lines.push(copilot_event(
+                    "permission.requested",
+                    68,
+                    serde_json::json!({"requestId": "r1",
+                        "permissionRequest": {"kind": "shell", "toolCallId": "c1"}}),
+                ));
+            }
+        }
+    }
+    let home = tmp.join("home");
+    let log = super::adapters::copilot::sessions_root(&home)
+        .join(COPILOT_ID)
+        .join("events.jsonl");
+    write_lines(&log, &lines);
+    // The log was last written a minute ago (Killed and PidReuse: the
+    // process that wrote it is gone; nothing tells c9watch so).
+    set_age(&log, Duration::from_secs(60));
+    let detected = super::adapters::copilot::detect_under(&home).unwrap();
+    Fixture {
+        detected,
+        subject_id: COPILOT_ID.into(),
+        root_id: None,
+    }
+}
+
 // ── Table rendering ─────────────────────────────────────────────────
 
 fn render_cell(cell: &Cell) -> String {
@@ -1127,6 +1265,18 @@ fn opencode_long_turn_note_matches_the_stale_claim_limit() {
     assert_eq!(super::opencode_db::STALE_CLAIM_MS, 10 * 60 * 1000);
     assert!(OPENCODE_LONG_TURN_NOTE.contains("10 minutes"));
     assert!(OPENCODE_LONG_TURN_NOTE.contains("uncertain"));
+}
+
+/// The Copilot notes name the grace period and the stale limit; keep them
+/// true.
+#[test]
+fn copilot_notes_match_the_reader() {
+    use super::adapters::copilot::{PERMISSION_GRACE_MS, STALE_SECS};
+    assert_eq!(PERMISSION_GRACE_MS, 35_000);
+    assert!(COPILOT_PERMISSION_HEURISTIC.contains("35 s"));
+    assert_eq!(STALE_SECS, 10 * 60);
+    assert!(COPILOT_LONG_TURN_NOTE.contains("10 minutes"));
+    assert!(COPILOT_PERMISSION_HEURISTIC.contains("10 minutes"));
 }
 
 #[test]
@@ -1232,6 +1382,22 @@ so it reads as Working"]
     opencode_killed => Killed,
     opencode_pid_reuse => PidReuse,
     opencode_subagent => Subagent,
+}
+
+scenario_tests! { Copilot;
+    copilot_working => Working,
+    copilot_waiting => Waiting,
+    copilot_idle => Idle,
+    #[ignore = "route1-B: c9watch reads no process evidence for Copilot CLI (whether it \
+keeps `events.jsonl` open, and the name of its per-session in-use lock, are not confirmed), so a \
+session whose process is gone stays listed until its log is 30 min (idle) or 4 h (working or \
+waiting) old, or until `session.shutdown`"]
+    copilot_killed => Killed,
+    #[ignore = "route1-B: c9watch reads no process evidence for Copilot CLI (whether it \
+keeps `events.jsonl` open, and the name of its per-session in-use lock, are not confirmed), so a \
+session whose process is gone stays listed until its log is 30 min (idle) or 4 h (working or \
+waiting) old, or until `session.shutdown`"]
+    copilot_pid_reuse => PidReuse,
 }
 
 // ── Hook rows: what the hook adds ───────────────────────────────────

@@ -10,6 +10,7 @@ One sample for each provider. Each provider folder has a `manifest.json` that sa
 | Pi | `pi/home/.pi/agent/sessions/...` | 1.3.0 (inferred from the install time) | idle | status replay |
 | Cursor | `cursor/home/.cursor/projects/...` | not recorded | idle | status replay |
 | OpenCode | `opencode/opencode.sql` | 2.0.15 | idle | status replay (database reader, M8) |
+| GitHub Copilot CLI | none yet (see "Capturing a Copilot CLI record" below) | — | — | none: `list-copilot.json` comes from a synthetic fixture outside this folder |
 
 ## Layout
 
@@ -179,3 +180,38 @@ The sanitizer is closed-world: it copies a field only when the field is on an ex
   record does not say whether it came from the Agent CLI or from the IDE.
 - To add or refresh a sample, sanitize a new record with the same rules and run the same checks.
   Do not commit a raw record.
+
+## Capturing a Copilot CLI record
+
+GitHub Copilot CLI has no sample yet (`corpusDir: null` in `src-tauri/core/src/harness/registry.json`),
+so c9watch reads it from its published event schema only and reports it as not verified. A sample
+needs a Mac (or any machine) with Copilot CLI signed in to a GitHub account that has Copilot. Do
+not use a work repository.
+
+1. `copilot --version`. Write the version down; it goes into the manifest as `harnessVersion`.
+2. Make an empty folder (`mkdir ~/c9-copilot-capture && cd ~/c9-copilot-capture && git init`)
+   and run `copilot` there. In one session:
+   - ask something it answers with text only (an idle turn);
+   - ask it to run a shell command, and leave the permission prompt open for a moment;
+   - ask it to ask you a question before it goes on (the `ask_user` tool), and answer it;
+   - end with `/exit`.
+3. While the permission prompt is open, from a second terminal (`<id>` is the newest folder:
+   `ls -t ~/.copilot/session-state | head -1`):
+   - `cp ~/.copilot/session-state/<id>/events.jsonl /tmp/copilot-waiting.jsonl` (the waiting case);
+   - `ls -la ~/.copilot/session-state/<id>/` (the file names show the in-use lock, `inuse.…`);
+   - `lsof -c copilot | grep session-state` (whether Copilot keeps `events.jsonl` open).
+4. After `/exit`: `ls -la` the folder again and copy `events.jsonl` (the idle and ended case).
+   Optional: start a second session, `kill -9` its process, and `ls -la` its folder (whether the
+   lock stays behind after a crash).
+5. Sanitize each copy with the rules in "What sanitized means" before it leaves the machine.
+   For Copilot that means: keep `type`, the id shapes, `parentId` links, `agentId`, `ephemeral`,
+   `copilotVersion`, `producer`, `version`, model ids, tool names (`toolName`, `name` in
+   `toolRequests`), the permission `kind`, `success`, `shutdownType`, `errorType`, `reason` and the
+   numbers; replace `content`, `arguments`, `result`, `error.message`, `fullCommandText`, every
+   path (`context.cwd`, `gitRoot`) and `branch`, `repository` and every title; shift the
+   timestamps so the record starts at 2026-01-01T00:00:00Z; drop every other field.
+   `workspace.yaml` and `session-store.db` are not needed and must not be committed.
+6. Put the sanitized file under `copilot/home/.copilot/session-state/<id>/events.jsonl`, write
+   `copilot/manifest.json` like the others (with the `ls` and `lsof` findings in `notes`), set
+   `corpusDir` to `"copilot"` in the registry, and add the replay test. Only then can
+   `verifiedVersion` be set.

@@ -95,7 +95,9 @@ impl AlertRule {
             // A session's time is its last record's (not OpenCode's: a
             // preview read over HTTP, whose time field has not been
             // checked against the records).
-            Self::Stalled => caps.record_times,
+            // Not where a silent session turns uncertain (Copilot): it is
+            // no longer `Working` when the stall would count.
+            Self::Stalled => caps.record_times && !caps.silence_uncertain,
             // Or the start of the wait a report gave (`c9watch report`): a
             // reported session has no records, so a long `working` with no
             // report is not a stall, but its wait has a start.
@@ -938,13 +940,25 @@ mod tests {
     fn provider_support_matches_the_documented_table() {
         use SessionProvider::*;
         let table = [
-            (AlertRule::Stalled, [true, true, true, true, false, false]),
-            (AlertRule::Waiting, [true, true, true, true, false, true]),
-            (AlertRule::Cost, [true, true, false, true, false, false]),
-            (AlertRule::Error, [true, false, false, true, false, false]),
+            (
+                AlertRule::Stalled,
+                [true, true, true, true, false, false, false],
+            ),
+            (
+                AlertRule::Waiting,
+                [true, true, true, true, false, true, true],
+            ),
+            (
+                AlertRule::Cost,
+                [true, true, false, true, false, false, false],
+            ),
+            (
+                AlertRule::Error,
+                [true, false, false, true, false, true, false],
+            ),
         ];
         for (rule, row) in table {
-            for (provider, expected) in [ClaudeCode, Codex, Cursor, Pi, Opencode, Reported]
+            for (provider, expected) in [ClaudeCode, Codex, Cursor, Pi, Opencode, Copilot, Reported]
                 .iter()
                 .zip(row)
             {

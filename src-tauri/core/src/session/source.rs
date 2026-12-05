@@ -49,6 +49,8 @@ pub enum SessionProvider {
     Cursor,
     Pi,
     Opencode,
+    /// GitHub Copilot CLI (roadmap M9, preview).
+    Copilot,
     /// A session of a source without a harness entry, known only from
     /// `c9watch report` (`adapters::reported`). Not in
     /// [`SessionProvider::ALL`], so it has no `--provider` value; listed only
@@ -64,12 +66,13 @@ pub enum SessionProvider {
 
 impl SessionProvider {
     /// Every provider, in declaration order.
-    pub(crate) const ALL: [SessionProvider; 5] = [
+    pub(crate) const ALL: [SessionProvider; 6] = [
         Self::ClaudeCode,
         Self::Codex,
         Self::Cursor,
         Self::Pi,
         Self::Opencode,
+        Self::Copilot,
     ];
 
     /// Wire key, identical to the serde encoding (`claudeCode`, `codex`, ...).
@@ -80,6 +83,7 @@ impl SessionProvider {
             Self::Cursor => "cursor",
             Self::Pi => "pi",
             Self::Opencode => "opencode",
+            Self::Copilot => "copilot",
             Self::Reported => "reported",
             #[cfg(test)]
             Self::Fake => "fake",
@@ -108,6 +112,7 @@ impl SessionProvider {
             Self::Cursor => "Cursor",
             Self::Pi => "Pi",
             Self::Opencode => "OpenCode",
+            Self::Copilot => "Copilot",
             Self::Reported => "Reported",
             #[cfg(test)]
             Self::Fake => "Fake",
@@ -136,7 +141,7 @@ impl ProviderFilter {
     /// Every provider: the behaviour without `--provider`. The only filter
     /// that includes [`SessionProvider::Reported`], which has no
     /// `--provider` value.
-    pub const ALL: Self = Self { mask: 0b11_1111 };
+    pub const ALL: Self = Self { mask: 0b111_1111 };
 
     /// Only `providers`. An empty list means every provider.
     pub fn only(providers: impl IntoIterator<Item = SessionProvider>) -> Self {
@@ -616,7 +621,17 @@ mod tests {
     #[test]
     fn provider_labels_are_product_names() {
         let labels: Vec<_> = SessionProvider::ALL.iter().map(|p| p.label()).collect();
-        assert_eq!(labels, ["Claude Code", "Codex", "Cursor", "Pi", "OpenCode"]);
+        assert_eq!(
+            labels,
+            [
+                "Claude Code",
+                "Codex",
+                "Cursor",
+                "Pi",
+                "OpenCode",
+                "Copilot"
+            ]
+        );
     }
 
     #[test]

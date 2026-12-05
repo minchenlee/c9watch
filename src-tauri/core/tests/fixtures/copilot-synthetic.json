@@ -1,0 +1,140 @@
+{
+  "origin": "synthetic",
+  "realRecord": false,
+  "note": "Written by hand for the c9watch tests. No GitHub Copilot CLI session wrote these records, and nothing here was observed on a machine. Real records go under tests/corpus/ once they are captured (see the capture guide in tests/corpus/README.md); until then the registry has corpusDir null and no verified version.",
+  "builtFrom": {
+    "package": "@github/copilot 1.0.121 (npm, read without running it on 2026-12-04): schemas/session-events.schema.json and copilot-sdk/generated/session-events.d.ts",
+    "docs": [
+      "https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference",
+      "https://docs.github.com/en/copilot/concepts/agents/copilot-cli/chronicle"
+    ],
+    "layout": "~/.copilot/session-state/<sessionId>/events.jsonl, one event per line"
+  },
+  "sessionId": "0b7e4c2a-5f1d-4e8a-9c3b-000000000001",
+  "cwd": "/Users/dev/synthetic-copilot",
+  "expectedStatus": "WaitingForInput",
+  "conversationMessages": 3,
+  "toolCalls": 1,
+  "records": [
+    {
+      "type": "session.start",
+      "id": "00000000-0000-4000-8000-000000000001",
+      "timestamp": "2026-01-01T00:00:00.000Z",
+      "parentId": null,
+      "data": {
+        "sessionId": "0b7e4c2a-5f1d-4e8a-9c3b-000000000001",
+        "version": 1,
+        "producer": "copilot-agent",
+        "copilotVersion": "1.0.121",
+        "startTime": "2026-01-01T00:00:00.000Z",
+        "selectedModel": "synthetic-model",
+        "context": {
+          "cwd": "/Users/dev/synthetic-copilot",
+          "gitRoot": "/Users/dev/synthetic-copilot",
+          "branch": "synthetic-branch"
+        }
+      }
+    },
+    {
+      "type": "user.message",
+      "id": "00000000-0000-4000-8000-000000000002",
+      "timestamp": "2026-01-01T00:00:05.000Z",
+      "parentId": "00000000-0000-4000-8000-000000000001",
+      "data": {
+        "content": "synthetic prompt 1 (not from a real session)"
+      }
+    },
+    {
+      "type": "assistant.turn_start",
+      "id": "00000000-0000-4000-8000-000000000003",
+      "timestamp": "2026-01-01T00:00:06.000Z",
+      "parentId": "00000000-0000-4000-8000-000000000002",
+      "data": {
+        "turnId": "0"
+      }
+    },
+    {
+      "type": "assistant.message",
+      "id": "00000000-0000-4000-8000-000000000004",
+      "timestamp": "2026-01-01T00:00:08.000Z",
+      "parentId": "00000000-0000-4000-8000-000000000003",
+      "data": {
+        "messageId": "synthetic-message-1",
+        "content": "synthetic reply 1 (not from a real session)",
+        "toolRequests": [
+          {
+            "toolCallId": "synthetic-call-1",
+            "name": "view",
+            "arguments": {
+              "path": "/Users/dev/synthetic-copilot/src/file-1.ts"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "tool.execution_start",
+      "id": "00000000-0000-4000-8000-000000000005",
+      "timestamp": "2026-01-01T00:00:08.500Z",
+      "parentId": "00000000-0000-4000-8000-000000000004",
+      "data": {
+        "toolCallId": "synthetic-call-1",
+        "toolName": "view",
+        "arguments": {
+          "path": "/Users/dev/synthetic-copilot/src/file-1.ts"
+        }
+      }
+    },
+    {
+      "type": "tool.execution_complete",
+      "id": "00000000-0000-4000-8000-000000000006",
+      "timestamp": "2026-01-01T00:00:09.000Z",
+      "parentId": "00000000-0000-4000-8000-000000000005",
+      "data": {
+        "toolCallId": "synthetic-call-1",
+        "success": true,
+        "result": {
+          "content": "synthetic tool output (not from a real session)"
+        }
+      }
+    },
+    {
+      "type": "assistant.turn_end",
+      "id": "00000000-0000-4000-8000-000000000007",
+      "timestamp": "2026-01-01T00:00:09.500Z",
+      "parentId": "00000000-0000-4000-8000-000000000006",
+      "data": {
+        "turnId": "0"
+      }
+    },
+    {
+      "type": "assistant.turn_start",
+      "id": "00000000-0000-4000-8000-000000000008",
+      "timestamp": "2026-01-01T00:00:10.000Z",
+      "parentId": "00000000-0000-4000-8000-000000000007",
+      "data": {
+        "turnId": "1"
+      }
+    },
+    {
+      "type": "assistant.message",
+      "id": "00000000-0000-4000-8000-000000000009",
+      "timestamp": "2026-01-01T00:00:12.000Z",
+      "parentId": "00000000-0000-4000-8000-000000000008",
+      "data": {
+        "messageId": "synthetic-message-2",
+        "content": "synthetic reply 2 (not from a real session)",
+        "toolRequests": []
+      }
+    },
+    {
+      "type": "assistant.turn_end",
+      "id": "00000000-0000-4000-8000-000000000010",
+      "timestamp": "2026-01-01T00:00:12.500Z",
+      "parentId": "00000000-0000-4000-8000-000000000009",
+      "data": {
+        "turnId": "1"
+      }
+    }
+  ]
+}

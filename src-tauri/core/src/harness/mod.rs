@@ -865,6 +865,9 @@ mod tests {
                 SessionProvider::ClaudeCode,
                 SessionProvider::Codex,
                 SessionProvider::Pi,
+                // M9 review: hinted while unverified, so the hint says a
+                // status may be wrong (owner to confirm).
+                SessionProvider::Copilot,
             ]
         );
         assert_eq!(entry(SessionProvider::Opencode).verified_version, "2.0.15");

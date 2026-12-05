@@ -105,6 +105,25 @@
       "unreadableRecords": 0,
       "uncertainSessions": 0,
       "reasons": []
+    },
+    {
+      "provider": "copilot",
+      "label": "Copilot",
+      "support": "preview",
+      "monitorHint": true,
+      "state": "notInstalled",
+      "installedVersion": null,
+      "installedVersionSource": null,
+      "verifiedVersion": "",
+      "verifiedLine": "minor",
+      "dataRoot": "~/.copilot/session-state",
+      "dataRootState": "missing",
+      "filesScanned": 0,
+      "recordsScanned": 0,
+      "unknownRecordTypes": {},
+      "unreadableRecords": 0,
+      "uncertainSessions": 0,
+      "reasons": []
     }
   ]
 }

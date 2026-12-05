@@ -23,7 +23,7 @@ what the contract promises: [cli-contract.md](cli-contract.md).
 | `timestamp` | string | all | RFC 3339 time of the poll. |
 | `status` | string | `started`, `status_changed`, `alert` | `Working`, `NeedsAttention`, `WaitingForInput`, or `Connecting`. |
 | `previousStatus` | string | `status_changed`, `stopped` | Status in the previous poll (an uncertain `Connecting` too). |
-| `provider` | string | `started`, `status_changed`, `alert` | `claudeCode`, `codex`, `cursor`, `pi`, or `opencode`. |
+| `provider` | string | `started`, `status_changed`, `alert` | The session's provider key, the same values as `provider` in `c9watch list` ([cli.md](cli.md)). New providers add values. |
 | `session` | object | `started`, `status_changed` | The session as `c9watch list` shows it (`--compact` gives the short form; `wait` always uses the short form). |
 | `rule` | string | `alert` | `stalled`, `waiting`, `cost`, or `error`. See [Alerts](#alerts). |
 | `since` | string | `alert` (`stalled`, `waiting`, `error`) | RFC 3339 time of the session's last record: what the rule counts from. |

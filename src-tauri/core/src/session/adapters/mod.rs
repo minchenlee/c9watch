@@ -42,6 +42,7 @@ use std::path::Path;
 mod card_tests;
 pub(crate) mod claude_code;
 pub(crate) mod codex;
+pub(crate) mod copilot;
 mod cursor;
 #[cfg(test)]
 mod detection_tests;
@@ -115,6 +116,11 @@ pub struct Capabilities {
     /// says when such a session last did anything, so `stalled` does not
     /// apply).
     pub wait_start: bool,
+    /// A session with nothing written for a while cannot be told from one
+    /// whose process is gone, so its status turns uncertain (Copilot CLI,
+    /// M9 review): no `stalled` alert, which would need it to stay
+    /// `Working`.
+    pub silence_uncertain: bool,
     /// c9watch's own names and titles (rename, `~/.claude`) apply.
     pub c9watch_titles: bool,
     /// The provider whose detection is the poll's backend: its diagnostics
@@ -143,6 +149,7 @@ impl Capabilities {
         error_marker: false,
         record_times: false,
         wait_start: false,
+        silence_uncertain: false,
         c9watch_titles: false,
         primary: false,
     };
@@ -544,6 +551,7 @@ static REGISTRY: std::sync::LazyLock<Registry> = std::sync::LazyLock::new(|| {
         &cursor::CursorAdapter,
         &pi::PiAdapter,
         &opencode::OpencodeAdapter,
+        &copilot::CopilotAdapter,
         // Not a harness: after every harness, so its rows come last.
         &reported::ReportedAdapter,
     ])
@@ -717,6 +725,7 @@ mod tests {
             error_marker,
             record_times,
             wait_start,
+            silence_uncertain,
             c9watch_titles,
             primary,
         } = *caps;
@@ -737,6 +746,7 @@ mod tests {
             ("errorMarker", error_marker),
             ("recordTimes", record_times),
             ("waitStart", wait_start),
+            ("silenceUncertain", silence_uncertain),
             ("c9watchTitles", c9watch_titles),
             ("primary", primary),
         ];
@@ -753,7 +763,7 @@ mod tests {
     #[test]
     fn every_capability_is_pinned() {
         use DataSource::*;
-        let expected: [(SessionProvider, &[DataSource], &[&str]); 6] = [
+        let expected: [(SessionProvider, &[DataSource], &[&str]); 7] = [
             (
                 SessionProvider::ClaudeCode,
                 &[Files],
@@ -819,6 +829,18 @@ mod tests {
                 &[Database, Server],
                 &["detection", "conversation", "subagents"],
             ),
+            (
+                SessionProvider::Copilot,
+                &[Files],
+                &[
+                    "detection",
+                    "conversation",
+                    "waitingSignal",
+                    "errorMarker",
+                    "recordTimes",
+                    "silenceUncertain",
+                ],
+            ),
             // Rows from `c9watch report` only: no history, cost, index or
             // search; the report states the wait and its start.
             (
@@ -849,7 +871,9 @@ mod tests {
     #[test]
     fn descriptive_capabilities_have_their_reasons() {
         // Claude Code: `CliActivity::Waiting` and the prompt hooks; Codex:
-        // `request_user_input` and the escalation heuristic; Reported: the
+        // `request_user_input` and the escalation heuristic; Copilot (from
+        // its schema, not yet a real record): `permission.requested` with no
+        // `permission.completed`, and the `ask_user` tool; Reported: the
         // report's `waiting` state. Pi, Cursor and OpenCode write no record
         // that says they wait for the user.
         assert_eq!(
@@ -857,16 +881,28 @@ mod tests {
             [
                 SessionProvider::ClaudeCode,
                 SessionProvider::Codex,
+                SessionProvider::Copilot,
                 SessionProvider::Reported
             ]
         );
         // Only a report gives a wait's start without the records' times.
+        // Copilot's wait counts from its last event's time, as the other
+        // readers' do (`recordTimes`), so it has no `waitStart`.
         assert_eq!(
             registry().providers_with(|c| c.wait_start),
             [SessionProvider::Reported]
         );
+        // Copilot: no process evidence, so a turn with no write for 10
+        // minutes turns uncertain (`STALE_SECS`); every other reader keeps
+        // a silent `Working` session `Working`.
+        assert_eq!(
+            registry().providers_with(|c| c.silence_uncertain),
+            [SessionProvider::Copilot]
+        );
         // Claude Code: Agent calls and teammates; Codex, Cursor and
-        // OpenCode: child sessions that name their parent. Pi links none.
+        // OpenCode: child sessions that name their parent. Pi links none;
+        // Copilot's subagents write into the parent's own log (`agentId`),
+        // and c9watch does not show them yet.
         assert_eq!(
             registry().providers_with(|c| c.subagents),
             [
@@ -925,6 +961,7 @@ mod tests {
                 "CURSOR",
                 "PI",
                 "OPENCODE",
+                "COPILOT",
                 "REPORTED"
             ]
         );
@@ -939,7 +976,11 @@ mod tests {
             let (p, caps) = (a.provider(), a.capabilities());
             assert_eq!(AlertRule::Cost.supports(p), caps.cost, "{p:?}");
             assert_eq!(AlertRule::Error.supports(p), caps.error_marker, "{p:?}");
-            assert_eq!(AlertRule::Stalled.supports(p), caps.record_times, "{p:?}");
+            assert_eq!(
+                AlertRule::Stalled.supports(p),
+                caps.record_times && !caps.silence_uncertain,
+                "{p:?}"
+            );
             assert_eq!(
                 AlertRule::Waiting.supports(p),
                 caps.record_times || caps.wait_start,
