@@ -258,12 +258,14 @@ errors: (a) a request that a permission rule or the allow-all mode approves is w
 cannot be told apart on disk, so one whose approval takes over 35 s shows NeedsAttention until \
 its `permission.completed`; (b) a real prompt shows Working for its first 35 s. A pending \
 `ask_user` tool is a question and counts at once. A wait with no write for 10 minutes shows as \
-uncertain. Read from the 1.0.121 schema only (no real record)";
+uncertain, so a `waiting` alert of 10 minutes or more never fires for Copilot (docs/alerts.md, \
+note 9). Read from the 1.0.121 schema only (no real record)";
 
 const COPILOT_LONG_TURN_NOTE: &str = "a turn in flight with no write to `events.jsonl` for 10 \
 minutes (`STALE_SECS`) shows as uncertain, not Working, since a Copilot CLI that is gone looks \
 the same (no process evidence). A tool run that writes nothing for longer shows uncertain until \
-the next record; an ended turn (Idle) stays certain";
+the next record; an ended turn (Idle) stays certain. Hence no `stalled` alert for Copilot \
+(docs/alerts.md, note 9)";
 
 const CURSOR_HOOK_GAP: &str = "no documented Cursor hook event marks a wait for approval \
 (cursor.com/docs/hooks, read 2026-12-04). `beforeShellExecution` and `beforeMCPExecution` run \

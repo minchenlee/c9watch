@@ -51,8 +51,15 @@
 //! accuracy-matrix gap).
 //!
 //! Each poll reads a log from where the last read stopped; a log that is
-//! shorter, or whose first 4 KiB changed, is read again whole. A line over
-//! 16 MiB is counted as unreadable without being held.
+//! shorter, another file (Unix: device and inode), or whose first 4 KiB or
+//! last 256 bytes read changed, is read again whole. A line over 16 MiB is
+//! counted as unreadable without being held. The cache keeps up to 1024
+//! logs and drops the least recently used past that.
+//!
+//! Alerts: `stalled` is not supported (`silence_uncertain`: a silent turn
+//! turns uncertain after 10 minutes, and uncertain never alerts), and a
+//! `waiting` alert of 10 minutes or more never fires (docs/alerts.md,
+//! note 9).
 //!
 //! `knownRecordTypes` in the harness registry is the set of persisted
 //! event types of the bundled schema (89; ephemeral ones such as
@@ -71,7 +78,7 @@ use crate::session::source::{
 };
 use crate::session::{MessageType, SessionStatus};
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::SystemTime;
@@ -82,8 +89,13 @@ const IDLE_WINDOW_SECS: u64 = 30 * 60;
 const ACTIVE_WINDOW_SECS: u64 = 4 * 60 * 60;
 /// The tool Copilot asks the user a question with.
 const ASK_USER_TOOL: &str = "ask_user";
-/// Logs kept between polls, by path.
-const MAX_CACHED: usize = 128;
+/// Logs kept between polls, by path; past this, the least recently used
+/// goes. Well above the sessions a 4-hour window lists in practice; a
+/// cache entry is the card's fields, 4 KiB of head and the turn state.
+const MAX_CACHED: usize = 1024;
+/// The bytes before the read offset compared to tell an appended log from
+/// a rewritten one (with the head and, on Unix, the file's identity).
+const TAIL_BYTES: usize = 256;
 /// A permission request open this long counts as waiting for the user
 /// (the same guess as Codex's `CODEX_ESCALATION_APPROVAL_DELAY_MS`).
 pub(crate) const PERMISSION_GRACE_MS: i64 = 35_000;
@@ -114,6 +126,9 @@ impl ProviderAdapter for CopilotAdapter {
             // A wait counts from the time of the last event, as for the
             // other readers (`record_times`): no report gives its start.
             wait_start: false,
+            // A turn with no write for 10 minutes turns uncertain
+            // (`STALE_SECS`), so no `stalled` alert (M9 review, pass 2).
+            silence_uncertain: true,
             ..Capabilities::NONE
         }
     }
@@ -169,14 +184,19 @@ impl ProviderAdapter for CopilotAdapter {
             .filter_map(|entry| {
                 let id = entry.file_name().to_str()?.to_string();
                 let log = entry.path().join("events.jsonl");
+                // Metadata first: a log outside the listing window is not
+                // listed either way, and is not opened.
                 let meta = std::fs::metadata(&log).ok()?;
                 let recent = meta
                     .modified()
                     .ok()
                     .and_then(|t| now.duration_since(t).ok())
                     .is_none_or(|d| d.as_secs() < ACTIVE_WINDOW_SECS);
+                if !recent {
+                    return None;
+                }
                 let readable = meta.is_file() && std::fs::File::open(&log).is_ok();
-                (recent && !readable).then_some(id)
+                (!readable).then_some(id)
             })
             .collect();
         unreadable.sort();
@@ -329,11 +349,10 @@ pub(crate) fn detect_under(home: &Path) -> Result<Vec<DetectedSession>, String> 
 }
 
 fn detect_at(home: &Path, now: SystemTime) -> Result<Vec<DetectedSession>, String> {
-    static CACHE: LazyLock<Mutex<HashMap<PathBuf, CachedLog>>> =
-        LazyLock::new(|| Mutex::new(HashMap::new()));
+    static CACHE: LazyLock<Mutex<LogCache>> = LazyLock::new(|| Mutex::new(LogCache::default()));
     let now_ms = system_ms(now);
     let mut sessions = Vec::new();
-    let mut seen = Vec::new();
+    let mut seen = HashSet::new();
     for (id, log) in session_logs(&sessions_root(home))? {
         let Ok(meta) = std::fs::metadata(&log) else {
             continue;
@@ -346,7 +365,7 @@ fn detect_at(home: &Path, now: SystemTime) -> Result<Vec<DetectedSession>, Strin
         if age >= ACTIVE_WINDOW_SECS {
             continue;
         }
-        let cached = CACHE.lock().ok().and_then(|mut c| c.remove(&log));
+        let cached = CACHE.lock().ok().and_then(|mut c| c.logs.remove(&log));
         // A log that cannot be read is left out here and named by
         // `readable_root_problem`.
         let Ok(read) = read_log(&log, &meta, cached) else {
@@ -356,12 +375,9 @@ fn detect_at(home: &Path, now: SystemTime) -> Result<Vec<DetectedSession>, Strin
         let mut summary = read.state.view(now_ms, written_ms);
         let empty = read.state.summary.health.records == 0;
         if let Ok(mut cache) = CACHE.lock() {
-            if cache.len() >= MAX_CACHED {
-                cache.clear();
-            }
             cache.insert(log.clone(), read);
         }
-        seen.push(log);
+        seen.insert(log);
         // No complete record yet: nothing to show (decision record, M9).
         if empty {
             continue;
@@ -393,7 +409,10 @@ fn detect_at(home: &Path, now: SystemTime) -> Result<Vec<DetectedSession>, Strin
         });
     }
     if let Ok(mut cache) = CACHE.lock() {
-        cache.retain(|path, _| !path.starts_with(sessions_root(home)) || seen.contains(path));
+        let root = sessions_root(home);
+        cache
+            .logs
+            .retain(|path, _| !path.starts_with(&root) || seen.contains(path));
     }
     sessions.sort_by(|a, b| a.session_id.cmp(&b.session_id));
     Ok(sessions)
@@ -408,13 +427,54 @@ fn system_ms(t: SystemTime) -> i64 {
 struct FileStamp {
     len: u64,
     modified: Option<SystemTime>,
+    /// The file's identity (device, inode) where the platform gives one:
+    /// a log replaced by another file (a rename over it) is a new log.
+    id: Option<(u64, u64)>,
 }
 
 impl FileStamp {
     fn of(meta: &std::fs::Metadata) -> Self {
+        #[cfg(unix)]
+        let id = {
+            use std::os::unix::fs::MetadataExt;
+            Some((meta.dev(), meta.ino()))
+        };
+        #[cfg(not(unix))]
+        let id = None;
         Self {
             len: meta.len(),
             modified: meta.modified().ok(),
+            id,
+        }
+    }
+}
+
+/// The logs read so far, with when each was last used.
+#[derive(Default)]
+struct LogCache {
+    logs: HashMap<PathBuf, CachedLog>,
+    /// Counts uses; an entry's `used` is the count at its last use.
+    clock: u64,
+}
+
+impl LogCache {
+    /// Keeps `read` for `log`; past [`MAX_CACHED`] entries the least
+    /// recently used one goes (not all of them, so a poll over more logs
+    /// than that still finds the others unchanged).
+    fn insert(&mut self, log: PathBuf, mut read: CachedLog) {
+        self.clock += 1;
+        read.used = self.clock;
+        self.logs.insert(log, read);
+        while self.logs.len() > MAX_CACHED {
+            let Some(oldest) = self
+                .logs
+                .iter()
+                .min_by_key(|(_, c)| c.used)
+                .map(|(p, _)| p.clone())
+            else {
+                break;
+            };
+            self.logs.remove(&oldest);
         }
     }
 }
@@ -428,13 +488,46 @@ struct CachedLog {
     /// The first bytes of the log (at most [`HEAD_BYTES`]), to tell an
     /// appended log from a rewritten one.
     head: Vec<u8>,
+    /// The bytes just before `offset` (at most [`TAIL_BYTES`]), for the
+    /// same check at the other end of what was read.
+    tail: Vec<u8>,
+    /// [`LogCache::clock`] at the last use.
+    used: u64,
     state: LogState,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Reads that did not come from the cache unchanged, on this thread.
+    static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The `len` bytes of `file` that end at `end`.
+fn bytes_before(file: &mut std::fs::File, end: u64, len: usize) -> std::io::Result<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let start = end.saturating_sub(len as u64);
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::with_capacity(len);
+    file.take(end - start).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// Whether `file` (with `stamp`) still starts with what `c` read: the same
+/// file, at least as long, with the same first bytes and the same bytes
+/// before the offset. A rewrite in place that keeps all three is not seen
+/// (an accepted limit).
+fn continues(c: &CachedLog, stamp: &FileStamp, file: &mut std::fs::File) -> std::io::Result<bool> {
+    Ok(c.offset > 0
+        && stamp.len >= c.offset
+        && (c.stamp.id.is_none() || c.stamp.id == stamp.id)
+        && head_of(file, c.head.len())? == c.head
+        && bytes_before(file, c.offset, c.tail.len())? == c.tail)
+}
+
 /// Reads `log` from where `cached` stopped, or whole when there is no
-/// cache, the log is shorter than what was read, or its first bytes
-/// changed (a new log under the same name). A line longer than
-/// [`MAX_LINE_BYTES`] is counted as unreadable without being held whole.
+/// cache or the log is not the one read before ([`continues`]). A line
+/// longer than [`MAX_LINE_BYTES`] is counted as unreadable without being
+/// held whole.
 fn read_log(
     log: &Path,
     meta: &std::fs::Metadata,
@@ -442,16 +535,15 @@ fn read_log(
 ) -> std::io::Result<CachedLog> {
     use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
     let stamp = FileStamp::of(meta);
+    let cached = match cached {
+        Some(c) if c.stamp == stamp => return Ok(c),
+        other => other,
+    };
+    #[cfg(test)]
+    READS.with(|r| r.set(r.get() + 1));
     let mut file = std::fs::File::open(log)?;
     let mut entry = match cached {
-        Some(c) if c.stamp == stamp => return Ok(c),
-        Some(c)
-            if c.offset > 0
-                && meta.len() >= c.offset
-                && head_of(&mut file, c.head.len())? == c.head =>
-        {
-            c
-        }
+        Some(c) if continues(&c, &stamp, &mut file)? => c,
         _ => CachedLog::default(),
     };
     file.seek(SeekFrom::Start(entry.offset))?;
@@ -491,11 +583,12 @@ fn read_log(
             break;
         }
     }
+    let mut file = reader.into_inner();
     if entry.head.len() < HEAD_BYTES {
-        let mut file = reader.into_inner();
         let want = usize::try_from(entry.offset).map_or(HEAD_BYTES, |o| o.min(HEAD_BYTES));
         entry.head = head_of(&mut file, want)?;
     }
+    entry.tail = bytes_before(&mut file, entry.offset, TAIL_BYTES)?;
     entry.stamp = stamp;
     Ok(entry)
 }
@@ -566,6 +659,17 @@ struct Permission {
 struct LogState {
     summary: CopilotSummary,
     turn: Turn,
+    /// The latest record time read so far, in ms.
+    latest_record_ms: Option<i64>,
+}
+
+/// A record's `timestamp`, in ms.
+fn record_ms(value: &Value) -> Option<i64> {
+    value
+        .get("timestamp")
+        .and_then(Value::as_str)
+        .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+        .map(|t| t.timestamp_millis())
 }
 
 fn data_str<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
@@ -650,10 +754,14 @@ impl LogState {
         if let Some(ts) = value.get("timestamp").and_then(Value::as_str) {
             self.summary.last_timestamp = ts.to_string();
         }
+        let previous_ms = self.latest_record_ms;
+        if let Some(at) = record_ms(&value) {
+            self.latest_record_ms = Some(previous_ms.map_or(at, |p| p.max(at)));
+        }
         if status_record_problem(&value).is_some() {
             return;
         }
-        apply(&mut self.summary, &mut self.turn, &value);
+        apply(&mut self.summary, &mut self.turn, &value, previous_ms);
     }
 
     /// The card at `now_ms`, for a log last written at `written_ms`. A
@@ -669,10 +777,12 @@ impl LogState {
         if turn.phase == Phase::Ended {
             return summary;
         }
-        let due = turn
-            .permissions
-            .values()
-            .rfind(|p| now_ms.saturating_sub(p.at_ms.unwrap_or(written_ms)) >= PERMISSION_GRACE_MS);
+        let due = turn.permissions.values().rfind(|p| {
+            // A time after the log's last write (a clock ahead) counts
+            // as that write, so the grace period still ends.
+            let at = p.at_ms.map_or(written_ms, |at| at.min(written_ms));
+            now_ms.saturating_sub(at) >= PERMISSION_GRACE_MS
+        });
         if let Some(permission) = due {
             summary.phase = Phase::Waiting;
             summary.pending_tool_name = Some(permission.asked.clone());
@@ -708,7 +818,9 @@ fn summarize(text: &str) -> CopilotSummary {
     summarize_at(text, system_ms(SystemTime::now()))
 }
 
-fn apply(summary: &mut CopilotSummary, turn: &mut Turn, value: &Value) {
+/// One understood record; `previous_ms` is the latest time of the records
+/// before it.
+fn apply(summary: &mut CopilotSummary, turn: &mut Turn, value: &Value, previous_ms: Option<i64>) {
     let kind = value.get("type").and_then(Value::as_str).unwrap_or("");
     let subagent = is_subagent_event(value);
     match kind {
@@ -742,11 +854,10 @@ fn apply(summary: &mut CopilotSummary, turn: &mut Turn, value: &Value) {
                 .and_then(Value::as_str)
                 .unwrap_or("permission")
                 .to_string();
-            let at_ms = value
-                .get("timestamp")
-                .and_then(Value::as_str)
-                .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
-                .map(|t| t.timestamp_millis());
+            // Not before the record it follows: a time far in the past
+            // would skip the grace period. (Not after the log's last write
+            // either: `LogState::view` caps it there.)
+            let at_ms = record_ms(value).map(|at| previous_ms.map_or(at, |p| at.max(p)));
             turn.permissions.insert(id, Permission { asked, at_ms });
         }
         "permission.completed" => {
@@ -1583,6 +1694,238 @@ mod tests {
             "COPILOT_HOME is set, and c9watch does not follow it: it reads only \
              ~/.copilot/session-state."
         );
+    }
+
+    /// An RFC 3339 time `ago` before now.
+    fn ago_rfc3339(ago: Duration) -> String {
+        (chrono::Utc::now() - chrono::Duration::from_std(ago).unwrap())
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    }
+
+    fn at(mut record: Value, time: &str) -> Value {
+        record["timestamp"] = json!(time);
+        record
+    }
+
+    /// Pass-2 review, Medium: a Copilot wait is shown for at most 10
+    /// minutes without a write, so a `waiting` alert of 10 minutes or more
+    /// never fires for it, and `stalled` is not supported at all.
+    #[test]
+    fn a_waiting_alert_fires_only_before_the_wait_turns_uncertain() {
+        use crate::session::alerts::{AlertInput, AlertRule, AlertRules, AlertState};
+        assert!(!AlertRule::Stalled.supports(SessionProvider::Copilot));
+        assert!(AlertRule::Waiting.supports(SessionProvider::Copilot));
+        let alerts_at = |age_min: u64, threshold: u32| {
+            let tmp = tempfile::tempdir().unwrap();
+            let age = Duration::from_secs(age_min * 60);
+            let time = ago_rfc3339(age);
+            let records = [
+                at(start(), &time),
+                at(event("user.message", json!({"content": "x"})), &time),
+                at(asked(), &time),
+            ];
+            write_log(tmp.path(), "s-1", &records, age);
+            let session = listed(tmp.path()).remove(0);
+            let input = AlertInput::from_session(&session);
+            let rules = AlertRules {
+                waiting: true,
+                waiting_minutes: threshold,
+                ..AlertRules::default()
+            };
+            let mut state = AlertState::default();
+            let since = input.last_record_ms.unwrap();
+            // Seen first while the wait was young, then now.
+            assert!(state
+                .evaluate(&rules, std::slice::from_ref(&input), None, since + 1000)
+                .is_empty());
+            let now = system_ms(SystemTime::now());
+            let fired = state.evaluate(&rules, &[input], None, now);
+            (session.status, fired.len())
+        };
+        assert_eq!(alerts_at(9, 9), (SessionStatus::NeedsAttention, 1));
+        assert_eq!(alerts_at(9, 10), (SessionStatus::NeedsAttention, 0));
+        assert_eq!(alerts_at(11, 10), (SessionStatus::Connecting, 0));
+        assert_eq!(alerts_at(11, 1), (SessionStatus::Connecting, 0));
+    }
+
+    /// Pass-2 review, Low 1: a request time ahead of the log's last write
+    /// counts as that write; one before the record it follows counts as
+    /// that record's time.
+    #[test]
+    fn a_permission_request_time_is_clamped() {
+        let base = event_ms();
+        let time = |ms: i64| {
+            chrono::DateTime::from_timestamp_millis(ms)
+                .unwrap()
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+        };
+        let state_of = |records: &[Value]| {
+            let mut state = LogState::default();
+            for line in lines(records).lines() {
+                state.read_line(line);
+            }
+            state
+        };
+        // An hour ahead: waiting 35 s after the last write.
+        let ahead = state_of(&[
+            at(start(), &time(base)),
+            at(asked(), &time(base + 3_600_000)),
+        ]);
+        let written = base + 1000;
+        assert_eq!(
+            ahead.view(written + PERMISSION_GRACE_MS - 1, written).phase,
+            Phase::Working
+        );
+        assert_eq!(
+            ahead.view(written + PERMISSION_GRACE_MS, written).phase,
+            Phase::Waiting
+        );
+        // A day behind the record before it: the grace counts from that
+        // record.
+        let behind = state_of(&[
+            at(start(), &time(base)),
+            at(asked(), &time(base - 86_400_000)),
+        ]);
+        let written = base + 1000;
+        assert_eq!(
+            behind.view(base + PERMISSION_GRACE_MS - 1, written).phase,
+            Phase::Working
+        );
+        assert_eq!(
+            behind.view(base + PERMISSION_GRACE_MS, written).phase,
+            Phase::Waiting
+        );
+    }
+
+    /// A `session.start` longer than [`HEAD_BYTES`], so two logs can share
+    /// their first 4 KiB.
+    fn long_start() -> Value {
+        let mut s = start();
+        s["data"]["padding"] = json!("p".repeat(HEAD_BYTES + 100));
+        s
+    }
+
+    /// Pass-2 review, Low 2: a log rewritten at the same size or larger,
+    /// with the same first 4 KiB, is read again whole.
+    #[test]
+    fn a_rewrite_with_the_same_head_is_read_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let first = event("user.message", json!({"content": "first prompt"}));
+        let other = event("user.message", json!({"content": "other prompt"}));
+        let log = write_log(
+            tmp.path(),
+            "s-1",
+            &[long_start(), first.clone()],
+            Duration::from_secs(30),
+        );
+        let read = read_whole(&log);
+        assert_eq!(
+            read.state.summary.first_prompt.as_deref(),
+            Some("first prompt")
+        );
+        // Same size, another body.
+        write_log(
+            tmp.path(),
+            "s-1",
+            &[long_start(), other.clone()],
+            Duration::from_secs(20),
+        );
+        let meta = std::fs::metadata(&log).unwrap();
+        assert_eq!(meta.len(), read.offset);
+        let same_size = read_log(&log, &meta, Some(read.clone())).unwrap();
+        assert_eq!(
+            same_size.state.summary.first_prompt.as_deref(),
+            Some("other prompt")
+        );
+        assert_eq!(same_size.state.summary.message_count, 1);
+        // Larger, another body.
+        write_log(
+            tmp.path(),
+            "s-1",
+            &[long_start(), other.clone(), other],
+            Duration::from_secs(10),
+        );
+        let meta = std::fs::metadata(&log).unwrap();
+        let larger = read_log(&log, &meta, Some(read.clone())).unwrap();
+        assert_eq!(
+            larger.state.summary.first_prompt.as_deref(),
+            Some("other prompt")
+        );
+        assert_eq!(larger.state.summary.message_count, 2);
+        // Replaced by another file with the very same bytes up to the
+        // offset and more after: a new file (Unix), read whole.
+        #[cfg(unix)]
+        {
+            let read = read_whole(&log);
+            let replacement = log.with_extension("new");
+            let mut bytes = std::fs::read(&log).unwrap();
+            bytes.extend_from_slice(lines(&[event("abort", json!({}))]).as_bytes());
+            std::fs::write(&replacement, &bytes).unwrap();
+            std::fs::rename(&replacement, &log).unwrap();
+            let meta = std::fs::metadata(&log).unwrap();
+            let before = READS.with(|r| r.get());
+            let mut stale = read.clone();
+            // Poison the cached state: a whole read does not keep it.
+            stale.state.summary.message_count = 99;
+            let replaced = read_log(&log, &meta, Some(stale)).unwrap();
+            assert_eq!(READS.with(|r| r.get()), before + 1);
+            assert_eq!(replaced.state.summary.message_count, 2);
+            // An append to the same file keeps the cached state.
+            let mut file = std::fs::File::options().append(true).open(&log).unwrap();
+            std::io::Write::write_all(&mut file, lines(&[event("abort", json!({}))]).as_bytes())
+                .unwrap();
+            drop(file);
+            let meta = std::fs::metadata(&log).unwrap();
+            let mut kept = replaced.clone();
+            kept.state.summary.message_count = 99;
+            let appended = read_log(&log, &meta, Some(kept)).unwrap();
+            assert_eq!(appended.state.summary.message_count, 99);
+        }
+    }
+
+    /// Pass-2 review, Low 3: more logs than the cache once held are not
+    /// read again while they do not change.
+    #[test]
+    fn many_unchanged_logs_are_not_read_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let n = 140;
+        for i in 0..n {
+            write_log(
+                tmp.path(),
+                &format!("s-{i:03}"),
+                &[start()],
+                Duration::from_secs(60),
+            );
+        }
+        let reads = || READS.with(|r| r.get());
+        let before = reads();
+        assert_eq!(detect_under(tmp.path()).unwrap().len(), n);
+        assert_eq!(reads(), before + n);
+        assert_eq!(detect_under(tmp.path()).unwrap().len(), n);
+        assert_eq!(reads(), before + n);
+        // Past the cap, the least recently used entry goes, not all.
+        let mut cache = LogCache::default();
+        for i in 0..=MAX_CACHED {
+            cache.insert(PathBuf::from(format!("/l/{i}")), CachedLog::default());
+        }
+        assert_eq!(cache.logs.len(), MAX_CACHED);
+        assert!(!cache.logs.contains_key(Path::new("/l/0")));
+        assert!(cache.logs.contains_key(Path::new("/l/1")));
+    }
+
+    /// Pass-2 review, Low 4: a log outside the listing window is not
+    /// checked.
+    #[test]
+    fn an_old_unreadable_log_is_not_reported() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = sessions_root(tmp.path());
+        let odd = root.join("old").join("events.jsonl");
+        std::fs::create_dir_all(&odd).unwrap();
+        std::fs::File::open(&odd)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(ACTIVE_WINDOW_SECS + 60))
+            .unwrap();
+        assert_eq!(CopilotAdapter.readable_root_problem(&root, "~/r"), None);
     }
 
     /// A bare id that is a Copilot session's makes a bare rename ask for a

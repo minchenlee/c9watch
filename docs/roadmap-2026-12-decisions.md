@@ -1491,7 +1491,7 @@ import), for JSON only.
 ### The provider: GitHub Copilot CLI (preview, not verified)
 
 Branch `feature/copilot-provider`, on main with the preparation
-(merged as 9a14339). 20 files against main (the 12-file target is not
+(merged as 9a14339). 23 files against main (the 12-file target is not
 met; see "The file count" below).
 
 **What the sources say (read 2026-12-04).**
@@ -1564,9 +1564,10 @@ planned. Hooks were not used (c9watch does not install them).
   subagent has no session of its own; its events go into the parent's
   log. `subagents` stays off.
 - **Capabilities:** detection, conversation, waiting signal, error marker,
-  record times. No history, search, cost, activity, open, stop or rename.
-  The `stalled`, `waiting` and `error` alert rules follow from them
-  (`AlertRule::supports`).
+  record times, and (since the second review) `silence_uncertain`. No
+  history, search, cost, activity, open, stop or rename. The `waiting`
+  and `error` alert rules follow from them (`AlertRule::supports`);
+  `stalled` does not (see "Review pass 2").
 - **`versionProbe: false`.** `copilot --version` runs the npm loader,
   which can unpack or update its native package; the version is read from
   `session.start`'s `copilotVersion` in the records instead.
@@ -1600,15 +1601,22 @@ lists and the CLI coverage table (rendered), and the Copilot rows of the
 TL;DR and the agents table. `docs/cli.md` and the CLI skill: their
 rendered agent and key lists and coverage tables gain Copilot.
 `docs/alerts.md`: the rendered rule table gains a Copilot column
-(`stalled`, `waiting` and `error` yes, `cost` not applicable), and a
-Copilot line and note 9 under it. How-it-works: the rendered agent list,
+(`waiting` and `error` yes; `stalled` and `cost` not applicable), and a
+Copilot line and notes 9 and 10 under it. How-it-works: the rendered agent list,
 a row in "Providers" and Copilot's status rule. `accuracy-matrix.md`: the
 row and a note on its origin. `c9watch --help` and the `--provider` help
 gain Copilot (rendered); the `history`, `search` and `cost` lines do not
 (no capability).
 
-**The file count.** 20 files (`git diff --name-only origin/main...HEAD`
-after the review fixes). 16 before M8, 17 after it, 16 again once the
+**The file count.** 23 files (`git diff --name-only origin/main...HEAD`
+after the second review). The second review adds three:
+`session/alerts.rs` (`stalled` reads the new `silence_uncertain`
+capability; its support table test gains the Copilot column),
+`adapters/claude_code/mod.rs` (its capability list is written out field
+by field, so the new field is set to false there), and
+`docs/cli-events.md` (its `provider` row listed five keys; it now points
+to `c9watch list`'s values instead, so it needs no edit per provider).
+Before that, 20 after the first review: 16 before M8, 17 after it, 16 again once the
 preparation stopped pinning the whole scope list in
 `cli/session_ref.rs`; the review fixes add four: `harness/mod.rs` (its
 test of which harnesses the Monitor hint names gains Copilot; pinning
@@ -1634,7 +1642,8 @@ Copilot sets `wait_start: false` on purpose: its `waiting` alert counts
 from the time of its last event (`record_times`), as for the other
 readers, and no report gives a wait's start (pinned in
 `every_capability_is_pinned` and `descriptive_capabilities_have_their_reasons`).
-Copilot's alert note is note 9, after M10's note 8 on reported sessions.
+Copilot's alert notes are 9 and 10, after M10's note 8 on reported
+sessions.
 
 **Merged with M8.** Copilot comes after OpenCode in the accuracy matrix
 (`Source`, nine rows) and keeps its plain cells, gaps and `n/a` cell next
@@ -1699,6 +1708,52 @@ changes here.
   record is in the corpus, and every test of the reader runs on records
   made by hand from the schema.
 
+**Review pass 2 (2026-12-04).**
+
+- **`stalled` is not supported for Copilot; `waiting` is capped at 10
+  minutes.** A Copilot turn with nothing written for 10 minutes turns
+  uncertain (`Connecting`), and `Connecting` never alerts, so a `stalled`
+  alert (default 15 minutes) and a `waiting` alert at 10 minutes or more
+  (default 30) could never fire, while `docs/alerts.md` said both were
+  supported. Coordinator's decision, revertible (open below): a new
+  capability `silence_uncertain` ("a silent session cannot be told from
+  a dead one"), on for Copilot only, and `AlertRule::Stalled` needs
+  `record_times` and not `silence_uncertain` (`session/alerts.rs`). It is
+  pinned in `every_capability_is_pinned` and
+  `descriptive_capabilities_have_their_reasons`; no other provider
+  changes. The generated alert table now shows `stalled` "not applicable"
+  for Copilot, as for any provider a rule does not cover, and an enabled
+  `stalled` rule never checks a Copilot session. `waiting` stays: note 9
+  of `docs/alerts.md` and the accuracy-matrix notes say a Copilot wait is
+  shown for at most 10 minutes without a write, so a threshold of 10
+  minutes or more never fires for it (the first "needs you" notification
+  at 35 s still does). Test
+  `a_waiting_alert_fires_only_before_the_wait_turns_uncertain` pins 9
+  minutes (fires at a 9-minute threshold) and 11 minutes (`Connecting`,
+  fires at no threshold).
+- **Permission request times are clamped**: not before the latest record
+  time read before the request (a far-past time would skip the grace),
+  not after the log's last write (a time ahead would never reach
+  needs-you). Test `a_permission_request_time_is_clamped`.
+- **A rewritten log is told from an appended one** by three checks, all
+  cheap: the first 4 KiB, the 256 bytes before the saved offset, and on
+  Unix the file's device and inode (a log replaced by a rename is a new
+  file). Any mismatch reads the log again whole. A rewrite in place that
+  keeps all three is still not seen (accepted). Test
+  `a_rewrite_with_the_same_head_is_read_again` (same size, larger, and
+  replaced by a rename).
+- **The cache evicts the least recently used log** past 1024 entries,
+  instead of clearing all of them past 128 (which made every poll re-read
+  every log once more than 128 sessions were listed). Test
+  `many_unchanged_logs_are_not_read_again` (140 logs, the second poll
+  reads none).
+- **`readable_root_problem` checks only logs inside the 4-hour window**,
+  by their metadata, before opening any. Test
+  `an_old_unreadable_log_is_not_reported`.
+- **`docs/cli-events.md`**: its `provider` row listed five keys (on main
+  already); it now says the values are those of `provider` in `c9watch
+  list`, so no provider needs to edit it.
+
 **New on-screen strings (awaiting the owner's approval).** Label and
 filter name "Copilot"; badge "COPILOT" (muted); short badge "CPL";
 `c9watch --help`: "GitHub Copilot CLI (preview)"; `--provider` help:
@@ -1731,6 +1786,11 @@ updates.").
   OpenCode?
 - The 35 s grace for a permission request, and 10 minutes before a
   silent turn turns uncertain: keep these numbers?
+- Alerts for Copilot (coordinator's decision, revertible): `stalled` not
+  supported (`silence_uncertain`), `waiting` supported but never firing
+  at 10 minutes or more. The alternative is a longer silence limit for
+  Copilot, which keeps a dead Copilot CLI shown as working or waiting
+  for longer.
 - Follow `COPILOT_HOME`? Read sessions the GitHub Copilot app writes
   into the same folder (they would show as CLI sessions)?
 - Liveness: once a real capture shows the in-use lock's name and whether

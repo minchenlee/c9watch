@@ -116,6 +116,11 @@ pub struct Capabilities {
     /// says when such a session last did anything, so `stalled` does not
     /// apply).
     pub wait_start: bool,
+    /// A session with nothing written for a while cannot be told from one
+    /// whose process is gone, so its status turns uncertain (Copilot CLI,
+    /// M9 review): no `stalled` alert, which would need it to stay
+    /// `Working`.
+    pub silence_uncertain: bool,
     /// c9watch's own names and titles (rename, `~/.claude`) apply.
     pub c9watch_titles: bool,
     /// The provider whose detection is the poll's backend: its diagnostics
@@ -144,6 +149,7 @@ impl Capabilities {
         error_marker: false,
         record_times: false,
         wait_start: false,
+        silence_uncertain: false,
         c9watch_titles: false,
         primary: false,
     };
@@ -719,6 +725,7 @@ mod tests {
             error_marker,
             record_times,
             wait_start,
+            silence_uncertain,
             c9watch_titles,
             primary,
         } = *caps;
@@ -739,6 +746,7 @@ mod tests {
             ("errorMarker", error_marker),
             ("recordTimes", record_times),
             ("waitStart", wait_start),
+            ("silenceUncertain", silence_uncertain),
             ("c9watchTitles", c9watch_titles),
             ("primary", primary),
         ];
@@ -830,6 +838,7 @@ mod tests {
                     "waitingSignal",
                     "errorMarker",
                     "recordTimes",
+                    "silenceUncertain",
                 ],
             ),
             // Rows from `c9watch report` only: no history, cost, index or
@@ -882,6 +891,13 @@ mod tests {
         assert_eq!(
             registry().providers_with(|c| c.wait_start),
             [SessionProvider::Reported]
+        );
+        // Copilot: no process evidence, so a turn with no write for 10
+        // minutes turns uncertain (`STALE_SECS`); every other reader keeps
+        // a silent `Working` session `Working`.
+        assert_eq!(
+            registry().providers_with(|c| c.silence_uncertain),
+            [SessionProvider::Copilot]
         );
         // Claude Code: Agent calls and teammates; Codex, Cursor and
         // OpenCode: child sessions that name their parent. Pi links none;
@@ -960,7 +976,11 @@ mod tests {
             let (p, caps) = (a.provider(), a.capabilities());
             assert_eq!(AlertRule::Cost.supports(p), caps.cost, "{p:?}");
             assert_eq!(AlertRule::Error.supports(p), caps.error_marker, "{p:?}");
-            assert_eq!(AlertRule::Stalled.supports(p), caps.record_times, "{p:?}");
+            assert_eq!(
+                AlertRule::Stalled.supports(p),
+                caps.record_times && !caps.silence_uncertain,
+                "{p:?}"
+            );
             assert_eq!(
                 AlertRule::Waiting.supports(p),
                 caps.record_times || caps.wait_start,
