@@ -1016,9 +1016,7 @@ fn a_grok_prompt_after_an_answered_subagent_prompt_shows_and_notifies_once() {
 
 /// Grok Build scenario B: a subagent of another Grok Build session in the
 /// same folder goes on while the parent waits: the parent's prompt still
-/// shows and notifies once, and the other session is not touched. A
-/// subagent no parent linked, and a result whose `PreToolUse` was never
-/// seen, end nothing.
+/// shows and notifies once, and the other session is not touched.
 #[test]
 fn a_grok_subagent_of_another_session_does_not_hide_a_prompt() {
     let mut events = grok_spawn(GROK_P, GROK_C).to_vec();
@@ -1028,8 +1026,8 @@ fn a_grok_subagent_of_another_session_does_not_hide_a_prompt() {
         grok_pre(GROK_D, "b-1", true),
         grok_ask(GROK_P),
         grok_post(GROK_D, "b-1", true),
-        grok_post("01b6e4c2-0000-7000-8000-0000000000c9", "z-1", true),
-        grok_post(GROK_C, "a-9", true),
+        grok_pre(GROK_D, "b-2", true),
+        grok_post(GROK_D, "b-2", true),
         grok_post(GROK_C, "a-1", true),
     ]);
     let (notified, needing) = grok_pipeline(&[GROK_P, GROK_Q], &events);

@@ -234,22 +234,37 @@ Add a file such as `~/.grok/hooks/c9watch.json`:
 ```json
 {
   "hooks": {
-    "SessionStart":       [{ "hooks": [{ "type": "command", "command": "c9watch report --from grok" }] }],
-    "UserPromptSubmit":   [{ "hooks": [{ "type": "command", "command": "c9watch report --from grok" }] }],
-    "Notification":       [{ "hooks": [{ "type": "command", "command": "c9watch report --from grok" }] }],
-    "PreToolUse":         [{ "hooks": [{ "type": "command", "command": "c9watch report --from grok" }] }],
-    "PostToolUse":        [{ "hooks": [{ "type": "command", "command": "c9watch report --from grok" }] }],
-    "PostToolUseFailure": [{ "hooks": [{ "type": "command", "command": "c9watch report --from grok" }] }],
-    "PermissionDenied":   [{ "hooks": [{ "type": "command", "command": "c9watch report --from grok" }] }],
-    "Stop":               [{ "hooks": [{ "type": "command", "command": "c9watch report --from grok" }] }],
-    "StopFailure":        [{ "hooks": [{ "type": "command", "command": "c9watch report --from grok" }] }],
-    "StopCancelled":      [{ "hooks": [{ "type": "command", "command": "c9watch report --from grok" }] }],
-    "SubagentStart":      [{ "hooks": [{ "type": "command", "command": "c9watch report --from grok" }] }],
-    "SubagentStop":       [{ "hooks": [{ "type": "command", "command": "c9watch report --from grok" }] }],
-    "SessionEnd":         [{ "hooks": [{ "type": "command", "command": "c9watch report --from grok" }] }]
+    "SessionStart":       [{ "hooks": [{ "type": "command", "command": "c9watch report --from grok || true" }] }],
+    "UserPromptSubmit":   [{ "hooks": [{ "type": "command", "command": "c9watch report --from grok || true" }] }],
+    "Notification":       [{ "hooks": [{ "type": "command", "command": "c9watch report --from grok || true" }] }],
+    "PreToolUse":         [{ "hooks": [{ "type": "command", "command": "c9watch report --from grok || true" }] }],
+    "PostToolUse":        [{ "hooks": [{ "type": "command", "command": "c9watch report --from grok || true" }] }],
+    "PostToolUseFailure": [{ "hooks": [{ "type": "command", "command": "c9watch report --from grok || true" }] }],
+    "PermissionDenied":   [{ "hooks": [{ "type": "command", "command": "c9watch report --from grok || true" }] }],
+    "Stop":               [{ "hooks": [{ "type": "command", "command": "c9watch report --from grok || true" }] }],
+    "StopFailure":        [{ "hooks": [{ "type": "command", "command": "c9watch report --from grok || true" }] }],
+    "StopCancelled":      [{ "hooks": [{ "type": "command", "command": "c9watch report --from grok || true" }] }],
+    "SubagentStart":      [{ "hooks": [{ "type": "command", "command": "c9watch report --from grok || true" }] }],
+    "SubagentStop":       [{ "hooks": [{ "type": "command", "command": "c9watch report --from grok || true" }] }],
+    "SessionEnd":         [{ "hooks": [{ "type": "command", "command": "c9watch report --from grok || true" }] }]
   }
 }
 ```
+
+> **Keep `|| true` on every line.** Grok Build reads exit code 2 from a
+> hook as a decision: on `PreToolUse` it denies the tool, on
+> `UserPromptSubmit` it blocks your prompt, on `Stop` and `SubagentStop` it
+> blocks the stop (grok-build 2bdd1d6, `xai-grok-hooks`
+> `runner/command.rs:788-798`). `report --from grok` never exits 2, but a
+> c9watch without Grok Build support does: `--from grok` is a usage error
+> there (exit 2). Without the guard, going back to such a version, or a
+> second c9watch earlier on `PATH`, would deny every tool call and block
+> every prompt until you remove the file. Grok Build runs a command that
+> contains a space through `sh -c` (`runner/command.rs:169-170`), so
+> `|| true` turns that exit 2, and a missing `c9watch` (127), into exit 0
+> with nothing on stdout, which Grok Build takes as no decision. Checked
+> with `sh -c` for both cases (stdout stays empty; the error goes to
+> stderr). A test keeps the guard on every documented command.
 
 `PreToolUse` is how c9watch knows which tool calls a prompt can be about
 (below). Grok Build reads a `PreToolUse` hook's output as a decision, but
@@ -257,12 +272,10 @@ Add a file such as `~/.grok/hooks/c9watch.json`:
 its own permission check runs as without the hook (grok-build 2bdd1d6,
 `xai-grok-hooks` `runner/command.rs:780-787` and `dispatcher.rs:334-343`;
 `tool_calls.rs:1347`). It costs one short run of `report` before each tool
-call; Grok Build waits for it (at most 5 s by default, then goes on). Exit
-code 2 from this hook would deny the tool (`runner/command.rs:788-798`):
-`report --from grok` never exits 2, but a c9watch without Grok Build support
-does (a usage error), so remove the file before going back to such a
-version. Without `PreToolUse`, prompts end as described at the end of this
-section.
+call; Grok Build waits for it (at most 5 s by default, then goes on).
+`report` does not look for `claude` on `PATH` first, as the other commands
+do, so a slow or hung `claude` does not slow each hook run. Without
+`PreToolUse`, prompts end as described at the end of this section.
 
 Grok Build also runs the hooks in `~/.claude/settings.json` and
 `~/.cursor/hooks.json` by default (`[compat.claude]` and `[compat.cursor]`
@@ -289,9 +302,9 @@ hook is awaited before its permission check (lines 1633-1659, before
 call that had a `PreToolUse` and no result when the prompt opened. The wait
 keeps those calls (a hash of each id, at most 16 pending) and ends when
 every one of them has a result: until then any of them may be the one still
-asking. A result for a call that started after the prompt opened, or whose
-`PreToolUse` c9watch did not see, ends nothing. A turn end, new prompt or
-interrupt of the session ends its own calls.
+asking. A result for a call that started after the prompt opened ends
+nothing. A turn end, new prompt or interrupt of the session ends its own
+calls.
 
 Subagents. In the hook code (grok-build 2bdd1d6), `SubagentStart` fires on
 the parent session and its `subagentId` is the subagent's own session id;
@@ -300,19 +313,45 @@ of a subagent carries the subagent's session id (and `subagentType`, except
 `PermissionDenied`). A subagent's approval prompt arrives on the parent:
 only the session that owns the permission manager sends
 `permission_prompt`. So c9watch keeps, on the parent's record, the ids of
-the subagents it started (from `SubagentStart`, removed at `SubagentStop`,
-at most 16), and their pending calls count like the parent's own: a prompt
-that opens while subagent calls are pending waits for those too. A
-subagent's `SubagentStop`, or its cancelled turn (`StopCancelled`, also sent
-when its prompt is declined), ends its pending calls. A subagent's own
-`SubagentStart` links its subagent on the same parent. A wait that may still
-be a subagent's prompt (one of its calls is a subagent's and has no result)
+the subagents it started (from `SubagentStart`, at most 16), and their
+pending calls count like the parent's own: a prompt that opens while
+subagent calls are pending waits for those too. A subagent's
+`SubagentStop`, or its cancelled turn (`StopCancelled`, also sent when its
+prompt is declined), ends its pending calls. `SubagentStop` does not forget
+the subagent: another hook can block the stop, or the subagent can be woken
+again, and its next event links it again. A subagent's own `SubagentStart`
+links its subagent on the same parent. A wait that may still be a
+subagent's prompt (one of its calls is a subagent's and has no result)
 outlives the parent's own turn end, on the record and on the card. A
-subagent's events never make a row of their own. A subagent whose
-`SubagentStart` c9watch did not see (for example, the hook was added while
-it ran) is ignored; c9watch does not guess a parent.
+subagent's events never make a row of their own.
 
-Known errors, all of them showing a prompt too long, none hiding one:
+When c9watch cannot tell which call a prompt is about, the wait is
+*unpaired*: no tool result ends it, only the session's own turn being over
+(a turn end, a new prompt or an interrupt) while no subagent is running or
+unknown, the last running subagent's stop after the turn is over, or the
+session's start or end. That is the case:
+
+- when more than 16 calls are pending (the list is full);
+- when a prompt opens with no call pending although a `PreToolUse` has
+  been seen for that session (the prompted call's was missed);
+- when a tool result comes for a call c9watch did not see start, once a
+  `PreToolUse` has been seen for that session;
+- when a subagent's `PreToolUse` carries no call id;
+- when an event could not be recorded: a record stayed busy past 1 s (the
+  write, and the lookup of a subagent's parent, wait up to 1 s each; the
+  hook's own limit is 5 s);
+- when a subagent sends an event and c9watch has no record of its
+  `SubagentStart` (for example, the hook was added while it ran).
+
+An event that could not be recorded, and a subagent with no known parent,
+is noted in a small file next to the records (`grok-losses.state`: times
+and session ids only, kept for at most 24 hours). Every Grok Build session
+takes the note in: its waits turn unpaired, and a wait a tool result ended
+after the lost event began shows again, on the card at the next read and on
+the record at the session's next event. A prompt that could not be
+recorded opens an unpaired wait at its time.
+
+Known errors that show a prompt too long:
 
 - With several calls pending when a prompt opens (parallel subagents, or a
   background subagent while the parent asks), the prompt shows until all of
@@ -329,11 +368,33 @@ Known errors, all of them showing a prompt too long, none hiding one:
   event comes for 24 hours).
   For example a call another `PreToolUse` hook blocks: the hook code sends
   no result event for it (`acp_session/hooks.rs:189-206`).
-- Without `PreToolUse` in the config, or with more than 16 calls pending, a
-  prompt carries no calls: it ends at the session's own next tool result,
-  prompt, turn end, interrupt or end, never at a subagent's result. A
-  subagent's prompt that is answered then shows until the parent's spawn
-  call returns.
+- An unpaired wait shows until the turn is over, even after it was
+  answered. One noted loss makes every Grok Build session's waits unpaired
+  (a lost event does not say whose it was), until each session's turn is
+  over.
+- `SubagentStart` is not awaited before the subagent runs, so a subagent's
+  first `PreToolUse` can come before it: c9watch then knows no parent for
+  it and treats it as above (unsure, linked at its `SubagentStart`).
+- A subagent with no known parent keeps every Grok Build session's turn
+  end from settling its unpaired waits until that subagent stops, starts
+  again under a known parent, or an hour passes.
+
+Known errors that can still hide a prompt (not covered):
+
+- An event that leaves no trace: the hook is killed (its 5 s limit) before
+  it notes anything, or the losses file itself cannot be written (a full
+  disk, a busy file past 1 s). c9watch cannot tell that anything was
+  missed, and a tool result can end the wait of a call it never saw.
+- A `permission_prompt` notification that is lost without a trace shows no
+  wait at all; Grok Build 1.x then falls back to the 35-second file guess.
+- Without `PreToolUse` in the config, a prompt carries no calls and ends
+  at the session's own next tool result (as before), never at a
+  subagent's result. That result may be another call's, so the prompt can
+  hide while still waiting. A subagent's prompt that is answered then shows
+  until the parent's spawn call returns.
+- More than 32 losses noted before a session takes them in: only the
+  newest 32 are kept, so a wait a tool result ended after a dropped loss
+  but before the oldest kept one is not shown again.
 
 ## Other harnesses
 

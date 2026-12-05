@@ -219,6 +219,68 @@ mod tests {
     use crate::session::report::{ReportSnapshot, UNREGISTERED_TTL_MS};
     use crate::session::SessionStatus;
 
+    /// Grok Build reads exit code 2 from a hook as deny the tool, block the
+    /// prompt or block the stop, and a c9watch without `--from grok` exits 2
+    /// (a usage error). Every documented Grok Build hook command keeps the
+    /// `|| true` guard (docs/report.md, "Keep `|| true`").
+    #[test]
+    fn every_documented_grok_hook_command_keeps_its_guard() {
+        fn walk(path: &std::path::Path, files: &mut Vec<std::path::PathBuf>) {
+            let Ok(entries) = std::fs::read_dir(path) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let name = entry.file_name();
+                if name == "node_modules" || name.to_string_lossy().starts_with('.') {
+                    continue;
+                }
+                if path.is_dir() {
+                    walk(&path, files);
+                } else if path.extension().is_some_and(|e| {
+                    ["md", "mdx", "astro", "json", "toml"]
+                        .iter()
+                        .any(|x| e == *x)
+                }) {
+                    files.push(path);
+                }
+            }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut files = Vec::new();
+        for dir in ["docs", "website/src", "skills"] {
+            walk(&root.join(dir), &mut files);
+        }
+        for file in ["README.md", "SKILLS.md", "CHANGELOG.md"] {
+            files.push(root.join(file));
+        }
+        let mut commands = 0;
+        for file in &files {
+            let Ok(text) = std::fs::read_to_string(file) else {
+                continue;
+            };
+            for (n, line) in text.lines().enumerate() {
+                let mut rest = line;
+                while let Some(at) = rest.find("c9watch report --from grok") {
+                    let after = &rest[at + "c9watch report --from grok".len()..];
+                    assert!(
+                        after.starts_with(" || true"),
+                        "{}:{}: a Grok Build hook command without `|| true`",
+                        file.display(),
+                        n + 1
+                    );
+                    commands += 1;
+                    rest = after;
+                }
+            }
+        }
+        // The 13 events of the docs/report.md config and the docs/cli.md line.
+        assert!(
+            commands >= 14,
+            "found only {commands} Grok Build hook commands"
+        );
+    }
+
     fn args(source: &str, session: &str, state: StateArg, tool: Option<&str>) -> ReportArgs {
         ReportArgs {
             from: None,

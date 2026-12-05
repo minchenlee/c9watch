@@ -189,12 +189,13 @@ impl ProviderAdapter for GrokBuildAdapter {
             .cloned()?;
         // A `c9watch report --from grok` on the session: a reported wait
         // shows at once, unless the records say the turn ended after it and
-        // no wait may still be a linked subagent's prompt.
+        // no wait may outlast the turn (an unpaired wait, or one with a
+        // subagent's call pending).
         let report = ctx
             .reports()
             .for_session(SessionProvider::GrokBuild, &identity.session_id);
         let idle = card.status == SessionStatus::WaitingForInput
-            && report.is_none_or(|r| r.subagent_waits().is_empty());
+            && report.is_none_or(|r| !r.has_wait_past_turn());
         let (status, pending_tool_name) = crate::session::report::overlay(
             card.status.clone(),
             card.pending_tool_name.clone(),
@@ -752,12 +753,11 @@ mod tests {
                 agent_id: None,
                 since_ms: since,
                 calls: Vec::new(),
+                unpaired: false,
             }],
             subagent_waits_cleared_ms: None,
             project_path: None,
-            subagents: Vec::new(),
-            pending_calls: Vec::new(),
-            pending_overflow: false,
+            grok: Default::default(),
         };
         let card = |records: Vec<ReportRecord>| {
             let snapshot = ReportSnapshot::from_records(records, now);
@@ -784,14 +784,14 @@ mod tests {
         // has no result): shown.
         let mut r = record(id, now - 30_000);
         r.waits[0].calls = vec!["c0ffee000001".into()];
-        r.pending_calls = vec![crate::session::report::PendingCall {
+        r.grok.pending_calls = vec![crate::session::report::PendingCall {
             call: "c0ffee000001".into(),
             agent: Some("0badf00d".into()),
         }];
         let s = card(vec![r.clone()]);
         assert_eq!(s.status, SessionStatus::NeedsAttention);
         // The same with the parent's own call: over.
-        r.pending_calls[0].agent = None;
+        r.grok.pending_calls[0].agent = None;
         let s = card(vec![r]);
         assert_eq!(s.status, SessionStatus::WaitingForInput);
     }

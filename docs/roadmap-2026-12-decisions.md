@@ -3208,6 +3208,73 @@ removed or changed.
   `tests/fixtures/hook-events/synthetic-grok-build/` (origin
   `synthetic-from-docs`, sources and lines in its manifest); no
   `Grok Build (hook)` matrix row until a capture.
+  **Pass 4 of the review (the pass-3 claim "none hidden" was wrong).**
+  Three orders hid an open prompt: a busy parent record (the lookup read
+  without waiting, so a subagent's `PreToolUse` was dropped and the
+  parent's own result ended the wait); a `PreToolUse` that could not be
+  written (the wait's calls missed the prompted one); overflow (the
+  dropped call's result ended a wait with no calls). Also `SubagentStop`
+  unlinked a subagent whose stop another hook blocked, or that was woken
+  again, and its later calls were ignored. Rule now: when c9watch cannot be
+  sure which call a prompt is about, the record is unsure and every wait is
+  unpaired (`unsure`, `unpaired`): no tool result ends it, only the
+  session's own turn end, prompt or interrupt with no subagent running and
+  no unknown subagent, the last running subagent's stop after the turn is
+  over, or a start or end. Unsure when: more than 16 calls pending (the
+  oldest is dropped; `pendingOverflow` is gone), a result for a call not
+  seen starting once a `PreToolUse` was seen, a prompt opening with no
+  call pending after a `PreToolUse` was seen, a subagent `PreToolUse` with
+  no call id, an event that could not be recorded, a subagent with no known
+  parent. The parent lookup and every Grok Build write wait up to 1 s each
+  for a busy record (`GROK_LOCK_BUDGET`; the hook limit is 5 s; Codex and
+  Cursor writes keep 250 ms). An event that still cannot be recorded, and
+  a subagent with no known parent, is noted in `grok-losses.state` (times,
+  session ids of lost prompts and unknown subagents; 32 losses and 16 of
+  each list at most; 24 h, unknown subagents 1 h); each Grok Build record
+  takes the note in at its next write, and the reader at every read: all
+  waits turn unpaired, a wait a tool result ended after the lost event
+  began opens again (`endedWaits`, ends of the last 60 s, trimmed only
+  after new losses are taken in), and a lost prompt opens an unpaired wait.
+  `SubagentStop` moves the subagent to `stoppedSubagents`; its next event
+  or `SubagentStart` links it again. Tests: one per order, the woken
+  subagent, the subagent call before its `SubagentStart`, a parent lock held
+  from another thread (150 ms: paired; 1.5 s: noted and unpaired), a loss
+  noted late, and a session whose next event comes long after. Mutations
+  of each rule fail a test. Still not covered, listed in docs/report.md:
+  an event lost with no trace (hook killed, losses file not writable), a
+  lost `permission_prompt` (1.x falls back to the 35 s file guess), the
+  config without `PreToolUse` (a prompt ends at the session's own next
+  result, which may be another call's), and more than 32 losses before a
+  session takes them in.
+  **Exit 2 on a downgrade (pass 4).** Grok Build reads exit 2 as deny
+  (`PreToolUse`), block the prompt (`UserPromptSubmit`) and block the stop
+  (`Stop`, `SubagentStop`), and a c9watch without `--from grok` exits 2. So
+  every documented command is `c9watch report --from grok || true`
+  (commands with a space run through `sh -c`, `runner/command.rs:169-170`);
+  checked with `sh -c`: an old binary (exit 2) and a missing one (127) give
+  exit 0 with empty stdout. A warning block in docs/report.md says why the
+  guard stays, and `every_documented_grok_hook_command_keeps_its_guard`
+  pins it in every doc. The website shows no hook config. **Codex hooks
+  have the same exposure** (found by the pass-4 review; Codex's own exit-2
+  handling was not re-read here): the `--install codex` entries
+  (`UserPromptSubmit`, `PermissionRequest`, `Stop` among them) and the
+  documented Codex lines run `c9watch report --from codex` with no guard,
+  so a c9watch older than `--from codex` exits 2 in them. Not changed here
+  (main's installer and docs); for the owner.
+  **`report` skips the `claude` PATH check (pass 4).** `main` ran
+  `claude --version` before every command (341 ms with a normal `claude`,
+  2 s with a hung shim, per hook event). `report` spawns no program and
+  reads no `PATH` (`--install` writes the running executable's path), so
+  `Entry::needs_claude_path` is false for it alone; every other command and
+  the GUI still run the check first. Measured with a `claude` shim that
+  sleeps 2 s: `report --from grok` 11 ms, `--version` 2019 ms. This speeds
+  Codex and Cursor hooks too.
+  **Recorded, not changed:** `SubagentStart` is not awaited before the
+  subagent runs, so its first `PreToolUse` can come first; that event finds
+  no parent and is treated as an unknown subagent (unsure) until the
+  `SubagentStart` links it (tested). A data folder that is a symlink makes
+  `report` refuse to write (main's safe-open rule), with no message, since
+  `--from` exits 0 whatever happens.
 
 ### Changes to shared files
 

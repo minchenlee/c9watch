@@ -1556,15 +1556,14 @@ fn reported_sessions_alert_only_for_waiting_from_the_waits_start() {
         waits,
         subagent_waits_cleared_ms: None,
         project_path: Some("/work/demo".into()),
-        subagents: Vec::new(),
-        pending_calls: Vec::new(),
-        pending_overflow: false,
+        grok: Default::default(),
     };
     let wait = ReportWait {
         tool_name: Some("shell".into()),
         agent_id: None,
         since_ms: T0 + 2 * MIN,
         calls: Vec::new(),
+        unpaired: false,
     };
     let rules = AlertRules {
         stalled: true,
@@ -1701,8 +1700,8 @@ fn grok_record(dir: &Path, id: &str, now: i64) -> ReportRecord {
 }
 
 /// Grok Build, the session's own calls: a wait ends when every call pending
-/// at its opening has a result; a result for a call started after it, or
-/// whose `PreToolUse` was not seen, ends nothing.
+/// at its opening has a result; a result for a call started after it ends
+/// nothing.
 #[test]
 fn a_grok_wait_ends_when_the_calls_pending_at_its_opening_have_results() {
     let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
@@ -1718,9 +1717,6 @@ fn a_grok_wait_ends_when_the_calls_pending_at_its_opening_have_results() {
     // A call started after the prompt opened cannot be the prompted one.
     grok_pre(d, "parent-1", "call-3", false, T0 + 3);
     grok_post(d, "parent-1", "call-3", false, T0 + 4);
-    // A result whose `PreToolUse` was never seen pairs with nothing.
-    grok_post(d, "parent-1", "call-9", false, T0 + 4);
-    grok_send(d, "parent-1", "PostToolUse", serde_json::json!({}), T0 + 4);
     assert_eq!(grok_waits(d, "parent-1", T0 + 4), [T0 + 2]);
 
     // One of two candidates answered: the other may still be asking.
@@ -1737,14 +1733,14 @@ fn a_grok_wait_ends_when_the_calls_pending_at_its_opening_have_results() {
     assert!(grok_waits(d, "parent-1", T0 + 6).is_empty());
     let record = grok_record(d, "parent-1", T0 + 6);
     assert_eq!(record.status(), Some(SessionStatus::Working));
-    assert!(record.pending_calls.is_empty());
+    assert!(record.grok.pending_calls.is_empty());
 
     // Its own turn end ends its own calls and waits.
     grok_pre(d, "parent-1", "call-4", false, T0 + 7);
     grok_prompt(d, "parent-1", T0 + 8);
     grok_send(d, "parent-1", "Stop", serde_json::json!({}), T0 + 9);
     let record = grok_record(d, "parent-1", T0 + 9);
-    assert!(record.waits.is_empty() && record.pending_calls.is_empty());
+    assert!(record.waits.is_empty() && record.grok.pending_calls.is_empty());
 
     // The record keeps no tool call id and no folder.
     let text = std::fs::read_to_string(d.join(file_name("grok", "parent-1"))).unwrap();
@@ -1765,8 +1761,8 @@ fn a_grok_prompt_stays_while_a_parallel_subagent_finishes_tools() {
     grok_spawn(d, "parent-1", "child-1", T0 + 1);
     grok_spawn(d, "parent-1", "child-2", T0 + 1);
     let record = grok_record(d, "parent-1", T0 + 1);
-    assert_eq!(record.subagents, ["child-1", "child-2"]);
-    assert!(record.pending_calls.is_empty());
+    assert_eq!(record.grok.subagents, ["child-1", "child-2"]);
+    assert!(record.grok.pending_calls.is_empty());
 
     grok_pre(d, "child-1", "a-1", true, T0 + 2);
     grok_pre(d, "child-2", "b-1", true, T0 + 2);
@@ -1828,7 +1824,7 @@ fn a_grok_parent_prompt_stays_while_a_background_subagent_works() {
     let record = grok_record(d, "parent-1", T0 + 12);
     assert_eq!(record.waits.len(), 1);
     assert_eq!(record.status(), Some(SessionStatus::NeedsAttention));
-    assert_eq!(record.subagent_waits().len(), 1);
+    assert!(record.has_wait_past_turn());
     grok_post(d, "child-1", "a-3", true, T0 + 13);
     let record = grok_record(d, "parent-1", T0 + 13);
     assert_eq!(record.status(), Some(SessionStatus::WaitingForInput));
@@ -1887,11 +1883,6 @@ fn a_linked_grok_subagent_ends_only_its_own_pending_calls() {
     }
     assert_eq!(grok_waits(d, "parent-1", T0 + 13), [T0 + 12]);
 
-    // A subagent whose start was not seen: ignored, never guessed.
-    grok_pre(d, "child-9", "z-1", true, T0 + 14);
-    grok_post(d, "child-9", "z-1", true, T0 + 14);
-    assert_eq!(grok_waits(d, "parent-1", T0 + 14), [T0 + 12]);
-
     // SubagentStop (fired in the child, its own id): its turn is over, its
     // calls end, and it is unlinked.
     grok_send(
@@ -1903,8 +1894,8 @@ fn a_linked_grok_subagent_ends_only_its_own_pending_calls() {
         T0 + 15,
     );
     let record = grok_record(d, "parent-1", T0 + 15);
-    assert!(record.subagents.is_empty() && record.waits.is_empty());
-    assert!(record.pending_calls.is_empty());
+    assert!(record.grok.subagents.is_empty() && record.waits.is_empty());
+    assert!(record.grok.pending_calls.is_empty());
 
     // Only the parent has a record.
     let names: Vec<String> = std::fs::read_dir(d)
@@ -1969,7 +1960,7 @@ fn a_nested_grok_subagent_counts_on_the_top_parent() {
     );
     grok_post(d, "child-1", "spawn-2", true, T0 + 2);
     assert_eq!(
-        grok_record(d, "parent-1", T0 + 2).subagents,
+        grok_record(d, "parent-1", T0 + 2).grok.subagents,
         ["child-1", "child-2"]
     );
     grok_pre(d, "parent-1", "own-1", false, T0 + 3);
@@ -1987,9 +1978,10 @@ fn a_nested_grok_subagent_counts_on_the_top_parent() {
     assert_eq!(names, [file_name("grok", "parent-1")]);
 }
 
-/// Grok Build without `PreToolUse` hooked (or with too many calls pending):
-/// a wait carries no calls and ends as before, on the session's own tool
-/// result, never on a subagent's.
+/// Grok Build without `PreToolUse` hooked: a wait carries no calls and ends
+/// as before, on the session's own tool result, never on a subagent's. With
+/// too many calls pending (order 3 of the review), the record is unsure: the
+/// prompt carries no calls and the dropped call's result does not end it.
 #[test]
 fn a_grok_wait_without_known_calls_ends_only_on_the_sessions_own_events() {
     let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
@@ -2009,6 +2001,7 @@ fn a_grok_wait_without_known_calls_ends_only_on_the_sessions_own_events() {
     assert_eq!(grok_waits(d, "parent-1", T0 + 3), [T0 + 2]);
     grok_send(d, "parent-1", "PostToolUse", serde_json::json!({}), T0 + 4);
     assert!(grok_waits(d, "parent-1", T0 + 4).is_empty());
+    grok_subagent_stop(d, "child-1", T0 + 4);
 
     // Too many calls: the oldest is dropped and waits carry none until the
     // list is empty again.
@@ -2016,15 +2009,341 @@ fn a_grok_wait_without_known_calls_ends_only_on_the_sessions_own_events() {
         grok_pre(d, "parent-1", &format!("c-{n}"), false, T0 + 5);
     }
     let record = grok_record(d, "parent-1", T0 + 5);
-    assert!(record.pending_overflow);
-    assert_eq!(record.pending_calls.len(), MAX_PENDING_CALLS);
+    assert!(record.grok.unsure);
+    assert_eq!(record.grok.pending_calls.len(), MAX_PENDING_CALLS);
     grok_prompt(d, "parent-1", T0 + 6);
-    assert!(grok_record(d, "parent-1", T0 + 6).waits[0].calls.is_empty());
-    grok_send(d, "parent-1", "PostToolUse", serde_json::json!({}), T0 + 7);
-    assert!(grok_waits(d, "parent-1", T0 + 7).is_empty());
+    let record = grok_record(d, "parent-1", T0 + 6);
+    assert!(record.waits[0].calls.is_empty() && record.waits[0].unpaired);
+    // The dropped call's result, then every other call's.
+    for n in 0..=MAX_PENDING_CALLS {
+        grok_post(d, "parent-1", &format!("c-{n}"), false, T0 + 7);
+    }
+    assert_eq!(grok_waits(d, "parent-1", T0 + 7), [T0 + 6]);
     grok_send(d, "parent-1", "Stop", serde_json::json!({}), T0 + 8);
     let record = grok_record(d, "parent-1", T0 + 8);
-    assert!(!record.pending_overflow && record.pending_calls.is_empty());
+    assert!(!record.grok.unsure && record.grok.pending_calls.is_empty());
+    assert!(record.waits.is_empty());
+}
+
+/// Grok Build: a result whose `PreToolUse` was not seen, the session's own
+/// or a linked subagent's, means a call was missed: every open wait turns
+/// unpaired and only the turn being over ends it.
+#[test]
+fn an_unpaired_grok_result_keeps_the_prompt_until_the_turn_is_over() {
+    for child in [false, true] {
+        let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let dir = tmp.path().join("reports");
+        let d = dir.as_path();
+        grok_send(d, "parent-1", "UserPromptSubmit", serde_json::json!({}), T0);
+        grok_spawn(d, "parent-1", "child-1", T0 + 1);
+        grok_pre(d, "parent-1", "own-1", false, T0 + 2);
+        grok_prompt(d, "parent-1", T0 + 3);
+        let id = if child { "child-1" } else { "parent-1" };
+        grok_post(d, id, "never-started", child, T0 + 4);
+        let record = grok_record(d, "parent-1", T0 + 4);
+        assert!(
+            record.grok.unsure && record.waits[0].unpaired,
+            "child={child}"
+        );
+        grok_post(d, "parent-1", "own-1", false, T0 + 5);
+        assert_eq!(grok_waits(d, "parent-1", T0 + 5), [T0 + 3], "child={child}");
+        // A new prompt while unsure is unpaired too.
+        grok_pre(d, "parent-1", "own-2", false, T0 + 6);
+        grok_prompt(d, "parent-1", T0 + 7);
+        grok_post(d, "parent-1", "own-2", false, T0 + 8);
+        assert_eq!(grok_waits(d, "parent-1", T0 + 8), [T0 + 3, T0 + 7]);
+        // The turn ends with a subagent still linked: the waits stay until
+        // that subagent stops.
+        grok_send(d, "parent-1", "Stop", serde_json::json!({}), T0 + 9);
+        assert_eq!(grok_waits(d, "parent-1", T0 + 9), [T0 + 3, T0 + 7]);
+        grok_subagent_stop(d, "child-1", T0 + 10);
+        let record = grok_record(d, "parent-1", T0 + 10);
+        assert!(
+            record.waits.is_empty() && !record.grok.unsure,
+            "child={child}"
+        );
+    }
+}
+
+fn grok_subagent_stop(dir: &Path, child: &str, now: i64) {
+    grok_send(
+        dir,
+        child,
+        "SubagentStop",
+        serde_json::json!({"subagentType": "explore", "subagentId": child, "phase": "gate"}),
+        now,
+    );
+}
+
+/// Holds the exclusive lock of `id`'s Grok Build record for `ms` from
+/// another thread.
+fn hold_grok_lock(dir: &Path, id: &str, ms: u64) -> std::thread::JoinHandle<()> {
+    let file = std::fs::File::open(dir.join(file_name("grok", id))).unwrap();
+    let guard = crate::claude_hooks::lock(file, true).unwrap();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+        drop(guard);
+    })
+}
+
+/// Order 1 of the review: the parent's record is busy past the lookup's
+/// budget while a subagent's `PreToolUse` arrives. The call is not known,
+/// so the loss is noted; the prompt is unpaired and the parent's own result
+/// does not end it. A short hold is waited out and the call pairs.
+#[test]
+fn a_busy_grok_parent_during_a_subagent_call_never_hides_its_prompt() {
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let dir = tmp.path().join("reports");
+    let d = dir.as_path();
+    grok_send(d, "parent-1", "UserPromptSubmit", serde_json::json!({}), T0);
+    grok_spawn(d, "parent-1", "child-1", T0 + 1);
+    // Short: the lookup and the write wait for it.
+    let holder = hold_grok_lock(d, "parent-1", 150);
+    grok_pre(d, "child-1", "a-1", true, T0 + 2);
+    holder.join().unwrap();
+    let record = grok_record(d, "parent-1", T0 + 2);
+    assert_eq!(record.grok.pending_calls.len(), 1);
+    assert!(!record.grok.unsure);
+    assert!(!d.join(GROK_LOSSES_FILE).exists());
+
+    // Long: the lookup gives up; the loss is noted.
+    grok_pre(d, "parent-1", "own-1", false, T0 + 3);
+    let holder = hold_grok_lock(d, "parent-1", 1_500);
+    grok_pre(d, "child-1", "a-2", true, T0 + 4);
+    holder.join().unwrap();
+    assert!(d.join(GROK_LOSSES_FILE).exists());
+    grok_prompt(d, "parent-1", T0 + 5);
+    let record = grok_record(d, "parent-1", T0 + 5);
+    assert!(record.grok.unsure && record.waits[0].unpaired);
+    grok_post(d, "parent-1", "own-1", false, T0 + 6);
+    grok_post(d, "child-1", "a-1", true, T0 + 6);
+    assert_eq!(grok_waits(d, "parent-1", T0 + 6), [T0 + 5]);
+}
+
+/// A subagent's `PermissionDenied` carries no `subagentType`: with its
+/// parent busy, c9watch cannot tell whether it is a subagent's, so the loss
+/// is noted even though the event is then kept as the session's own.
+/// A linked subagent's `PreToolUse` with no call id is a call c9watch
+/// cannot pair: the parent turns unsure.
+#[test]
+fn a_grok_event_c9watch_cannot_place_makes_the_parent_unsure() {
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let dir = tmp.path().join("reports");
+    let d = dir.as_path();
+    grok_send(d, "parent-1", "UserPromptSubmit", serde_json::json!({}), T0);
+    grok_spawn(d, "parent-1", "child-1", T0 + 1);
+    grok_send(
+        d,
+        "child-1",
+        "PreToolUse",
+        serde_json::json!({"toolName": "run_terminal_command", "subagentType": "explore"}),
+        T0 + 2,
+    );
+    assert!(grok_record(d, "parent-1", T0 + 2).grok.unsure);
+    assert!(!d.join(GROK_LOSSES_FILE).exists());
+
+    let holder = hold_grok_lock(d, "parent-1", 1_500);
+    grok_send(
+        d,
+        "child-1",
+        "PermissionDenied",
+        serde_json::json!({"toolName": "run_terminal_command", "toolUseId": "a-1"}),
+        T0 + 3,
+    );
+    holder.join().unwrap();
+    assert!(d.join(GROK_LOSSES_FILE).exists());
+}
+
+/// Order 2 of the review: a `PreToolUse` that could not be written (the
+/// record busy past the write budget) is noted; the prompt opened after it
+/// takes the loss in and is unpaired, so another call's result does not end
+/// it.
+#[test]
+fn a_lost_grok_pre_tool_use_never_lets_another_result_hide_its_prompt() {
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let dir = tmp.path().join("reports");
+    let d = dir.as_path();
+    grok_send(d, "parent-1", "UserPromptSubmit", serde_json::json!({}), T0);
+    grok_pre(d, "parent-1", "call-a", false, T0 + 1);
+    let holder = hold_grok_lock(d, "parent-1", 2_300);
+    let payload = serde_json::json!({"hook_event_name": "PreToolUse", "sessionId": "parent-1",
+        "toolName": "run_terminal_command", "toolUseId": "call-b"});
+    let written = ingest(Harness::Grok, payload.to_string().as_bytes(), d, T0 + 2);
+    assert!(written.is_err());
+    holder.join().unwrap();
+    let record = grok_record(d, "parent-1", T0 + 2);
+    assert_eq!(record.grok.pending_calls.len(), 1, "call-b was lost");
+    grok_prompt(d, "parent-1", T0 + 3);
+    let record = grok_record(d, "parent-1", T0 + 3);
+    assert!(record.waits[0].unpaired && record.waits[0].calls.is_empty());
+    grok_post(d, "parent-1", "call-a", false, T0 + 4);
+    assert_eq!(grok_waits(d, "parent-1", T0 + 4), [T0 + 3]);
+    grok_send(d, "parent-1", "Stop", serde_json::json!({}), T0 + 5);
+    assert!(grok_waits(d, "parent-1", T0 + 5).is_empty());
+}
+
+/// A loss noted after a tool result ended a wait, from an event that began
+/// before that result: the wait opens again, unpaired. A lost prompt opens
+/// an unpaired wait at its own time.
+#[test]
+fn a_grok_loss_noted_late_opens_the_wait_a_result_ended_again() {
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let dir = tmp.path().join("reports");
+    let d = dir.as_path();
+    grok_send(d, "parent-1", "UserPromptSubmit", serde_json::json!({}), T0);
+    grok_pre(d, "parent-1", "call-a", false, T0 + 1);
+    grok_prompt(d, "parent-1", T0 + 3);
+    grok_post(d, "parent-1", "call-a", false, T0 + 5);
+    assert!(grok_waits(d, "parent-1", T0 + 5).is_empty());
+    // The `PreToolUse` of call-b began at T0 + 2 and gave up later.
+    change_losses(d, T0 + 6, |l| l.losses.push(T0 + 2));
+    // The card shows it at once, before the session's next event.
+    assert_eq!(grok_waits(d, "parent-1", T0 + 6), [T0 + 3]);
+    grok_send(d, "parent-1", "PreCompact", serde_json::json!({}), T0 + 7);
+    let record = grok_record(d, "parent-1", T0 + 7);
+    assert_eq!(grok_waits(d, "parent-1", T0 + 7), [T0 + 3]);
+    assert!(record.waits[0].unpaired);
+    // A loss from before that end's own start reopens nothing new; a lost
+    // prompt of this session opens a wait at its time.
+    change_losses(d, T0 + 8, |l| {
+        l.losses.push(T0 + 8);
+        l.prompts.push(LostPrompt {
+            session: "parent-1".into(),
+            ms: T0 + 8,
+        });
+    });
+    grok_send(d, "parent-1", "PreCompact", serde_json::json!({}), T0 + 9);
+    assert_eq!(grok_waits(d, "parent-1", T0 + 9), [T0 + 3, T0 + 8]);
+    // Another session's lost prompt is not this one's.
+    grok_send(
+        d,
+        "parent-2",
+        "UserPromptSubmit",
+        serde_json::json!({}),
+        T0 + 9,
+    );
+    assert!(grok_waits(d, "parent-2", T0 + 9).is_empty());
+    // The turn is over with no subagent: settled.
+    grok_send(d, "parent-1", "Stop", serde_json::json!({}), T0 + 10);
+    let record = grok_record(d, "parent-1", T0 + 10);
+    assert!(record.waits.is_empty() && !record.grok.unsure);
+}
+
+/// A session whose next event comes long after a loss was noted still
+/// reopens the wait that loss may have ended: the ended-wait memory is
+/// trimmed only after the new losses are taken in.
+#[test]
+fn a_grok_loss_reopens_its_wait_however_late_the_next_event_comes() {
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let dir = tmp.path().join("reports");
+    let d = dir.as_path();
+    grok_send(d, "parent-1", "UserPromptSubmit", serde_json::json!({}), T0);
+    grok_pre(d, "parent-1", "call-a", false, T0 + 1);
+    grok_prompt(d, "parent-1", T0 + 3);
+    grok_post(d, "parent-1", "call-a", false, T0 + 5);
+    change_losses(d, T0 + 6, |l| l.losses.push(T0 + 2));
+    let later = T0 + 5 + 2 * ENDED_WAIT_MEMORY_MS;
+    assert_eq!(grok_waits(d, "parent-1", later), [T0 + 3]);
+    grok_send(d, "parent-1", "PreCompact", serde_json::json!({}), later);
+    let record = grok_record(d, "parent-1", later);
+    assert_eq!(grok_waits(d, "parent-1", later), [T0 + 3]);
+    assert!(record.waits[0].unpaired && record.grok.ended_waits.is_empty());
+}
+
+/// A stopped subagent woken again (its stop blocked by another hook, or
+/// woken by a message): its next event links it again, so its calls count.
+#[test]
+fn a_woken_grok_subagent_is_linked_again() {
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let dir = tmp.path().join("reports");
+    let d = dir.as_path();
+    grok_send(d, "parent-1", "UserPromptSubmit", serde_json::json!({}), T0);
+    grok_spawn(d, "parent-1", "child-1", T0 + 1);
+    grok_subagent_stop(d, "child-1", T0 + 2);
+    let record = grok_record(d, "parent-1", T0 + 2);
+    assert!(record.grok.subagents.is_empty());
+    assert_eq!(record.grok.stopped_subagents, ["child-1"]);
+    grok_pre(d, "child-1", "a-1", true, T0 + 3);
+    let record = grok_record(d, "parent-1", T0 + 3);
+    assert_eq!(record.grok.subagents, ["child-1"]);
+    assert!(record.grok.stopped_subagents.is_empty() && !record.grok.unsure);
+    grok_pre(d, "parent-1", "own-1", false, T0 + 4);
+    grok_prompt(d, "parent-1", T0 + 5);
+    grok_post(d, "parent-1", "own-1", false, T0 + 6);
+    assert_eq!(grok_waits(d, "parent-1", T0 + 6), [T0 + 5]);
+    grok_post(d, "child-1", "a-1", true, T0 + 7);
+    assert!(grok_waits(d, "parent-1", T0 + 7).is_empty());
+    assert!(!d.join(GROK_LOSSES_FILE).exists());
+}
+
+/// `SubagentStart` is not awaited before the subagent runs: its first
+/// `PreToolUse` can come before the link. That call is not known, so the
+/// loss is noted and the parent is unsure; the prompt stays past the
+/// parent's own result and turn end until the subagent stops.
+#[test]
+fn a_grok_subagent_call_before_its_start_never_hides_a_prompt() {
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let dir = tmp.path().join("reports");
+    let d = dir.as_path();
+    grok_send(d, "parent-1", "UserPromptSubmit", serde_json::json!({}), T0);
+    grok_pre(d, "parent-1", "spawn-child-1", false, T0 + 1);
+    grok_pre(d, "child-1", "a-1", true, T0 + 2);
+    grok_send(
+        d,
+        "parent-1",
+        "SubagentStart",
+        serde_json::json!({"subagentType": "explore", "subagentId": "child-1"}),
+        T0 + 3,
+    );
+    grok_post(d, "parent-1", "spawn-child-1", false, T0 + 3);
+    let record = grok_record(d, "parent-1", T0 + 3);
+    assert!(record.grok.unsure);
+    assert_eq!(record.grok.subagents, ["child-1"]);
+    grok_pre(d, "parent-1", "own-1", false, T0 + 4);
+    grok_prompt(d, "parent-1", T0 + 5);
+    grok_post(d, "parent-1", "own-1", false, T0 + 6);
+    grok_send(d, "parent-1", "Stop", serde_json::json!({}), T0 + 7);
+    assert_eq!(grok_waits(d, "parent-1", T0 + 7), [T0 + 5]);
+    // a-1's result proves nothing about the prompt either.
+    grok_post(d, "child-1", "a-1", true, T0 + 8);
+    assert_eq!(grok_waits(d, "parent-1", T0 + 8), [T0 + 5]);
+    grok_subagent_stop(d, "child-1", T0 + 9);
+    assert!(grok_waits(d, "parent-1", T0 + 9).is_empty());
+    // The start linked it, so it is no orphan any more.
+    let losses = std::fs::read_to_string(d.join(GROK_LOSSES_FILE)).unwrap();
+    assert!(!losses.contains("child-1"), "{losses}");
+}
+
+/// A subagent no parent ever linked: its events are not counted, but every
+/// Grok Build record turns unsure, and its prompt (on some parent) stays
+/// past that parent's turn end until the subagent stops and the parent
+/// moves on.
+#[test]
+fn an_unknown_grok_subagent_makes_every_record_unsure() {
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let dir = tmp.path().join("reports");
+    let d = dir.as_path();
+    grok_send(d, "parent-1", "UserPromptSubmit", serde_json::json!({}), T0);
+    grok_send(d, "parent-2", "UserPromptSubmit", serde_json::json!({}), T0);
+    grok_pre(d, "child-9", "z-1", true, T0 + 1);
+    grok_pre(d, "parent-1", "own-1", false, T0 + 2);
+    grok_prompt(d, "parent-1", T0 + 3);
+    grok_post(d, "parent-1", "own-1", false, T0 + 4);
+    grok_send(d, "parent-1", "Stop", serde_json::json!({}), T0 + 5);
+    assert_eq!(grok_waits(d, "parent-1", T0 + 5), [T0 + 3]);
+    grok_send(d, "parent-2", "PreCompact", serde_json::json!({}), T0 + 5);
+    assert!(grok_record(d, "parent-2", T0 + 5).grok.unsure);
+    // No record for the subagent.
+    assert!(!d.join(file_name("grok", "child-9")).exists());
+    grok_subagent_stop(d, "child-9", T0 + 6);
+    grok_send(
+        d,
+        "parent-1",
+        "Notification",
+        serde_json::json!({"notificationType": "idle_prompt"}),
+        T0 + 7,
+    );
+    assert!(grok_waits(d, "parent-1", T0 + 7).is_empty());
 }
 
 /// Two Grok Build sessions in one folder: a subagent of one never ends a
@@ -2077,7 +2396,17 @@ fn codex_and_cursor_records_carry_no_grok_fields() {
     let mut files = 0;
     for entry in std::fs::read_dir(&dir).unwrap().flatten() {
         let text = std::fs::read_to_string(entry.path()).unwrap();
-        for field in ["subagents", "pendingCalls", "pendingOverflow", "calls"] {
+        for field in [
+            "subagents",
+            "stoppedSubagents",
+            "pendingCalls",
+            "preSeen",
+            "unsure",
+            "lossSeenMs",
+            "endedWaits",
+            "calls",
+            "unpaired",
+        ] {
             assert!(!text.contains(field), "{text}");
         }
         files += 1;
