@@ -3,7 +3,7 @@
  * no motion, loaded fonts, and a check that every command had a fixture.
  */
 import { existsSync } from 'node:fs';
-import { expect, test, type Page, type TestInfo } from '@playwright/test';
+import { expect, test, type Locator, type Page, type TestInfo } from '@playwright/test';
 import { FIXED_NOW } from '../classic/fixtures';
 import { INIT_BUNDLE } from './global-setup';
 import type { VisualOptions } from './ipc-mock';
@@ -125,4 +125,11 @@ const TAB_KEYS = { MONITOR: '1', HISTORY: '2', COST: '3', MEMORY: '4', SETTINGS:
 export async function openTab(page: Page, tab: keyof typeof TAB_KEYS): Promise<void> {
 	await page.keyboard.press(`ControlOrMeta+${TAB_KEYS[tab]}`);
 	await settle(page);
+}
+
+/** Picks an option in the app's dropdown (ui/Select.svelte), by its label. */
+export async function chooseOption(combobox: Locator, label: string): Promise<void> {
+	await combobox.click();
+	await combobox.page().getByRole('option', { name: label, exact: true }).click();
+	await expect(combobox).toHaveAttribute('aria-expanded', 'false');
 }

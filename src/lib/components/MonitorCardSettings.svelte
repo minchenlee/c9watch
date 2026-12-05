@@ -5,6 +5,7 @@
 		monitorCardPreferences,
 		setMonitorCardField
 	} from '$lib/stores/monitor-card-preferences';
+	import Checkbox from '$lib/components/ui/Checkbox.svelte';
 </script>
 
 <fieldset>
@@ -13,8 +14,7 @@
 	{#each monitorCardFieldKeys as field (field)}
 		<label>
 			<span>{monitorCardFields[field]}</span>
-			<input
-				type="checkbox"
+			<Checkbox
 				checked={$monitorCardPreferences[field]}
 				onchange={(event) => setMonitorCardField(field, event.currentTarget.checked)}
 			/>
