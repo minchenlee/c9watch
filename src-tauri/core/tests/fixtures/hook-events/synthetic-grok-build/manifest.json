@@ -1,0 +1,193 @@
+{
+  "origin": "synthetic-from-docs",
+  "warning": "NOT captured from a running Grok Build. Each payload was written by hand from the Grok Build 1.x hook guide and the hook envelope in its open-source code. Ids, paths, times and text are made up. Replace with real captures: src-tauri/core/tests/corpus/README.md, section 'Capturing a Grok Build record'.",
+  "builtFrom": {
+    "repository": "https://github.com/xai-org/grok-build",
+    "commit": "2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8",
+    "files": [
+      "crates/codegen/xai-grok-pager/docs/user-guide/10-hooks.md (event names, when each fires, common fields, notificationType values, subagentType; SubagentStop fires once, in the subagent; StopCancelled fires inside a subagent for its own declined permission)",
+      "crates/codegen/xai-grok-hooks/src/event.rs (HookEventEnvelope: camelCase keys, the snake_case copies to_hook_json adds, Notification fields; SubagentStart and SubagentStop carry subagentId and subagentType; PermissionDenied carries no subagentType)",
+      "crates/codegen/xai-grok-shell/src/session/acp_session_impl/updates.rs (permission_prompt fires from the session that owns the permission manager; SubagentStart is fired by the parent when it handles SubagentSpawned, lines 654-746)",
+      "crates/codegen/xai-grok-shell/src/extensions/notification.rs (SubagentSpawned is sent on the parent's channel; subagent_id is 'same as child session ID', lines 737-741)",
+      "crates/codegen/xai-grok-shell/src/session/acp_session_impl/stop_gate.rs (a subagent's turn end is SubagentStop with subagent_id = its own session id, lines 208-215)",
+      "crates/codegen/xai-grok-shell/src/session/acp_session_impl/tool_calls.rs (PreToolUse fires before the permission check of the same call: the PreToolUse gate is awaited at lines 1633-1659, before permission_requested at 1824 and the permission request at 1840-1847; PreToolUse carries the call id as toolUseId, lines 1310 and 2789-2806; PermissionDenied carries the same id, lines 1451 and 1934-1938)",
+      "crates/codegen/xai-grok-shell/src/session/acp_session_impl/hook_dispatch.rs (PostToolUse and PostToolUseFailure carry the same call id as toolUseId, lines 328 and 396)"
+    ],
+    "read": "2026-12-04"
+  },
+  "transcriptFixture": "The replay builds a Grok Build 1.x session for the session id of the events: mid-turn (a tool started 30 s ago, no permission check open), its process live. So install-free detection says Working throughout; a hook turn end (Stop, StopCancelled, idle_prompt) only closes waits.",
+  "cases": [
+    {
+      "name": "grok-approval-approved",
+      "harness": "grok",
+      "file": "grok/approval-approved.jsonl",
+      "harnessVersion": null,
+      "expectedStatus": [
+        "Working",
+        "Working",
+        "Working",
+        "NeedsAttention",
+        "Working",
+        "notWaitingForApproval",
+        "notWaitingForApproval",
+        "notWaitingForApproval"
+      ]
+    },
+    {
+      "name": "grok-approval-declined",
+      "harness": "grok",
+      "file": "grok/approval-declined.jsonl",
+      "harnessVersion": null,
+      "expectedStatus": [
+        "Working",
+        "Working",
+        "Working",
+        "NeedsAttention",
+        "notWaitingForApproval",
+        "notWaitingForApproval"
+      ]
+    },
+    {
+      "name": "grok-subagent-and-failure",
+      "harness": "grok",
+      "file": "grok/subagent-and-failure.jsonl",
+      "harnessVersion": null,
+      "expectedStatus": [
+        "Working",
+        "Working",
+        "Working",
+        "Working",
+        "Working",
+        "Working",
+        "Working",
+        "Working",
+        "Working",
+        "notWaitingForApproval"
+      ]
+    },
+    {
+      "name": "grok-subagent-prompt",
+      "harness": "grok",
+      "file": "grok/subagent-prompt.jsonl",
+      "harnessVersion": null,
+      "expectedStatus": [
+        "Working",
+        "Working",
+        "Working",
+        "Working",
+        "Working",
+        "NeedsAttention",
+        "NeedsAttention",
+        "NeedsAttention",
+        "Working",
+        "notWaitingForApproval"
+      ]
+    },
+    {
+      "name": "grok-subagent-then-second-prompt",
+      "harness": "grok",
+      "file": "grok/subagent-then-second-prompt.jsonl",
+      "harnessVersion": null,
+      "expectedStatus": [
+        "Working",
+        "Working",
+        "Working",
+        "Working",
+        "Working",
+        "Working",
+        "NeedsAttention",
+        "Working",
+        "Working",
+        "NeedsAttention",
+        "Working",
+        "notWaitingForApproval"
+      ]
+    },
+    {
+      "name": "grok-subagent-declined",
+      "harness": "grok",
+      "file": "grok/subagent-declined.jsonl",
+      "harnessVersion": null,
+      "expectedStatus": [
+        "Working",
+        "Working",
+        "Working",
+        "Working",
+        "Working",
+        "NeedsAttention",
+        "NeedsAttention",
+        "Working",
+        "notWaitingForApproval"
+      ]
+    },
+    {
+      "name": "grok-parallel-subagents",
+      "harness": "grok",
+      "file": "grok/parallel-subagents.jsonl",
+      "harnessVersion": null,
+      "expectedStatus": [
+        "Working",
+        "Working",
+        "Working",
+        "Working",
+        "Working",
+        "Working",
+        "Working",
+        "Working",
+        "Working",
+        "Working",
+        "NeedsAttention",
+        "NeedsAttention",
+        "NeedsAttention",
+        "NeedsAttention",
+        "Working",
+        "Working",
+        "Working",
+        "notWaitingForApproval"
+      ]
+    },
+    {
+      "name": "grok-background-subagent",
+      "harness": "grok",
+      "file": "grok/background-subagent.jsonl",
+      "harnessVersion": null,
+      "expectedStatus": [
+        "Working",
+        "Working",
+        "Working",
+        "Working",
+        "Working",
+        "Working",
+        "Working",
+        "NeedsAttention",
+        "NeedsAttention",
+        "NeedsAttention",
+        "NeedsAttention",
+        "Working",
+        "Working",
+        "NeedsAttention",
+        "NeedsAttention",
+        "notWaitingForApproval",
+        "notWaitingForApproval"
+      ]
+    },
+    {
+      "name": "grok-unlinked-subagent",
+      "harness": "grok",
+      "file": "grok/unlinked-subagent.jsonl",
+      "harnessVersion": null,
+      "expectedStatus": [
+        "Working",
+        "Working",
+        "NeedsAttention",
+        "NeedsAttention",
+        "NeedsAttention",
+        "NeedsAttention",
+        "NeedsAttention",
+        "notWaitingForApproval"
+      ]
+    }
+  ],
+  "subagentPromptCase": "A wait ends by tool-call order. PreToolUse fires before the permission check of the same call and carries its id (toolUseId), as do its PostToolUse, PostToolUseFailure and PermissionDenied (builtFrom: tool_calls.rs, hook_dispatch.rs). So a permission_prompt is about a call pending (PreToolUse seen, no result) when it opened; the wait records those calls and ends when all have a result. The parent's SubagentStart (line 4 of the subagent cases) links the child session (subagentId); the child's calls then count on the parent. In grok-subagent-prompt and grok-subagent-declined the subagent runs in the foreground: the parent's spawn call (line 3) is pending when the prompt opens and nothing shows it passed its own check (SubagentStart names no call), so the prompt shows until its result (line 9 and line 8): too long, never hidden. In the other cases the spawn call returns at once (a background subagent). In grok-subagent-then-second-prompt the first prompt (line 7) ends at call-9's result and the second (line 10) shows until call-10's result. In grok-parallel-subagents the second subagent's results (lines 12-14) do not end the prompt; call-9's result (line 15) does. In grok-background-subagent the subagent's results (lines 9-11) do not end the parent's own prompt, and the prompt of line 14, which may be the subagent's, outlives the parent's Stop (line 15) until call-11's result. In grok-unlinked-subagent no SubagentStart was seen: the child's events (lines 4-5) are not counted but make the prompt unpaired, so the parent's own tool result (line 6) does not end it; the parent's Stop (line 8), after the child stopped (line 7), does.",
+  "note": "Line 5 of grok-subagent-and-failure fires inside a subagent (it carries subagentType and the subagent's own session id); line 6 (SubagentStop, fired in the subagent) ends its calls and unlinks it. Whether a real permission_prompt Notification carries a tool name, and which session id a real subagent's approval prompt carries (the code says the parent's), are not known until a capture."
+}

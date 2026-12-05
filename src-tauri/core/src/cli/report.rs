@@ -15,6 +15,7 @@ use std::path::Path;
 pub enum FromHarness {
     Codex,
     Cursor,
+    Grok,
 }
 
 /// The state `--state` sets.
@@ -35,7 +36,7 @@ pub enum InstallTarget {
 #[derive(clap::Args, Debug, Clone)]
 #[command(group = clap::ArgGroup::new("install_target").args(["install", "uninstall"]))]
 pub struct ReportArgs {
-    /// Read one hook event on stdin, as this harness sends it (codex, cursor).
+    /// Read one hook event on stdin, as this harness sends it (codex, cursor, grok).
     /// Prints nothing and exits 0 whatever happens, so the hook never decides
     /// anything
     #[arg(long, value_enum, conflicts_with_all = ["source", "session", "state", "tool", "project", "install", "uninstall", "dry_run"])]
@@ -81,7 +82,7 @@ pub struct ReportArgs {
 // argument parser before anything is read or written.
 
 fn parse_source(value: &str) -> Result<String, String> {
-    if value != Harness::Codex.source() && value != Harness::Cursor.source() {
+    if !Harness::is_adapter_source(value) {
         check_source(value)?;
     }
     Ok(value.to_string())
@@ -156,6 +157,7 @@ impl From<FromHarness> for Harness {
         match value {
             FromHarness::Codex => Harness::Codex,
             FromHarness::Cursor => Harness::Cursor,
+            FromHarness::Grok => Harness::Grok,
         }
     }
 }
@@ -168,7 +170,7 @@ pub(super) fn report_state(
     now_ms: i64,
 ) -> Result<(), String> {
     let source = args.source.as_deref().ok_or("--source is required")?;
-    if source != Harness::Codex.source() && source != Harness::Cursor.source() {
+    if !Harness::is_adapter_source(source) {
         check_source(source)?;
     }
     let raw_session = args.session.as_deref().ok_or("--session is required")?;
@@ -194,7 +196,7 @@ pub(super) fn report_state(
         ),
         None => None,
     };
-    let unregistered = source != Harness::Codex.source() && source != Harness::Cursor.source();
+    let unregistered = !Harness::is_adapter_source(source);
     let project_path = match args.project.as_deref() {
         Some(path) => Some(clean_project_path(path).ok_or("--project must be an absolute path")?),
         None => cwd.and_then(|p| p.to_str()).and_then(clean_project_path),
@@ -216,6 +218,68 @@ mod tests {
     use super::*;
     use crate::session::report::{ReportSnapshot, UNREGISTERED_TTL_MS};
     use crate::session::SessionStatus;
+
+    /// Grok Build reads exit code 2 from a hook as deny the tool, block the
+    /// prompt or block the stop, and a c9watch without `--from grok` exits 2
+    /// (a usage error). Every documented Grok Build hook command keeps the
+    /// `|| true` guard (docs/report.md, "Keep `|| true`").
+    #[test]
+    fn every_documented_grok_hook_command_keeps_its_guard() {
+        fn walk(path: &std::path::Path, files: &mut Vec<std::path::PathBuf>) {
+            let Ok(entries) = std::fs::read_dir(path) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let name = entry.file_name();
+                if name == "node_modules" || name.to_string_lossy().starts_with('.') {
+                    continue;
+                }
+                if path.is_dir() {
+                    walk(&path, files);
+                } else if path.extension().is_some_and(|e| {
+                    ["md", "mdx", "astro", "json", "toml"]
+                        .iter()
+                        .any(|x| e == *x)
+                }) {
+                    files.push(path);
+                }
+            }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut files = Vec::new();
+        for dir in ["docs", "website/src", "skills"] {
+            walk(&root.join(dir), &mut files);
+        }
+        for file in ["README.md", "SKILLS.md", "CHANGELOG.md"] {
+            files.push(root.join(file));
+        }
+        let mut commands = 0;
+        for file in &files {
+            let Ok(text) = std::fs::read_to_string(file) else {
+                continue;
+            };
+            for (n, line) in text.lines().enumerate() {
+                let mut rest = line;
+                while let Some(at) = rest.find("c9watch report --from grok") {
+                    let after = &rest[at + "c9watch report --from grok".len()..];
+                    assert!(
+                        after.starts_with(" || true"),
+                        "{}:{}: a Grok Build hook command without `|| true`",
+                        file.display(),
+                        n + 1
+                    );
+                    commands += 1;
+                    rest = after;
+                }
+            }
+        }
+        // The 13 events of the docs/report.md config and the docs/cli.md line.
+        assert!(
+            commands >= 14,
+            "found only {commands} Grok Build hook commands"
+        );
+    }
 
     fn args(source: &str, session: &str, state: StateArg, tool: Option<&str>) -> ReportArgs {
         ReportArgs {

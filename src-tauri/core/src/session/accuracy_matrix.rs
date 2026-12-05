@@ -37,6 +37,10 @@
 //! The Codex (hook) cells feed real events captured from Codex CLI 0.174.0
 //! (`captured-2026-12-04`); the Cursor (hook) cells feed payloads written
 //! from Cursor's documentation (never captured).
+//!
+//! The Copilot and Grok Build rows run on records made by hand from those
+//! harnesses' published schema, source or bundle: no real record of either
+//! has been read, and their labels say "synthetic records".
 
 use super::agent_liveness::{OpenFileEvidence, OpenFileProbe};
 use super::detector::encode_path_for_matching;
@@ -62,9 +66,13 @@ enum Source {
     Pi,
     Opencode,
     Copilot,
+    /// Grok Build 1.x (open-source CLI).
+    GrokV1,
+    /// Grok Build 2.x (agent host).
+    GrokV2,
 }
 
-const SOURCES: [Source; 9] = [
+const SOURCES: [Source; 11] = [
     Source::ClaudeCli,
     Source::ClaudeLegacy,
     Source::Codex,
@@ -74,6 +82,8 @@ const SOURCES: [Source; 9] = [
     Source::Pi,
     Source::Opencode,
     Source::Copilot,
+    Source::GrokV1,
+    Source::GrokV2,
 ];
 
 impl Source {
@@ -90,6 +100,10 @@ impl Source {
             // No real record yet: the cells run on records made from the
             // 1.0.121 schema, and the label says so.
             Source::Copilot => "GitHub Copilot CLI (synthetic records)",
+            // No real record yet: the cells run on records made from the
+            // open-source 1.x and the 2.0.9 bundle.
+            Source::GrokV1 => "Grok Build 1.x (synthetic records)",
+            Source::GrokV2 => "Grok Build 2.x (synthetic records)",
         }
     }
 }
@@ -250,6 +264,28 @@ keeps `events.jsonl` open, and the name of its per-session in-use lock, are not 
 session whose process is gone stays listed until its log is 30 min (idle) or 4 h (working or \
 waiting) old, or until `session.shutdown`";
 
+const GROK_V1_APPROVAL_HEURISTIC: &str = "Grok Build 1.x writes `permission_requested` for \
+every permission check, before it decides whether to ask (open-source grok-build 2bdd1d6, \
+`acp_session_impl/tool_calls.rs:1824`). In `auto` mode a model call decides first, with a 30 s \
+default timeout (`util/config/resolve/auto_mode.rs`), and the record does not say whether the \
+session runs in `auto` or `ask` mode. So a check still open after 35 s (`GRACE_MS`, as the Codex \
+guess) with no `permission_resolved`, outside yolo mode, counts as a prompt. Known errors: (a) a \
+prompt shows only 35 s after it opened, and one answered sooner is never shown; (b) a classifier \
+timeout raised in the config (up to 120 s) or a slow hook can show NeedsAttention for a check \
+that was never shown";
+
+const GROK_V2_LONG_TURN_NOTE: &str = "a running Grok Build 2.x turn counts only while a process \
+named by the session's `sessionHost` key runs and started no later than the session's last \
+write (5 s margin; the name is not required, as the daemon is a bundled `node`). With no write \
+for 10 minutes (`STALE_RUN_MS`) it shows as uncertain, not Working: a tool run or a prompt \
+longer than that shows uncertain until Grok Build writes again (how often the agent host writes \
+during a long tool run is not known). Hence no `stalled` alert for Grok Build, and a 2.x \
+`waiting` alert of 10 minutes or more never fires (docs/alerts.md, note 12)";
+
+const GROK_SUBAGENT_GAP: &str = "a Grok Build subagent runs as its own session that names its \
+parent (1.x: `summary.json` `parent_session_id`; 2.x: a child session of the agent host), and \
+c9watch does not link it from the files: a 1.x subagent session is not listed, and a 2.x one \
+probably lists as a separate top-level row (its `meta.json` has no parent field; not checked)";
 const COPILOT_PERMISSION_HEURISTIC: &str = "a `permission.requested` with no \
 `permission.completed` counts as waiting for the user once it has been open for 35 s \
 (`PERMISSION_GRACE_MS`, the same guess as Codex's); one with `resolvedByHook` never does, and \
@@ -387,6 +423,44 @@ so it reads as Working",
 `events.jsonl` with an `agentId` (session event schema of @github/copilot 1.0.121), and they do \
 not move the parent's status (copilot.rs)",
     ),
+    cell(So::GrokV1, Sc::Working, Listed(Working)),
+    heuristic(
+        So::GrokV1,
+        Sc::Waiting,
+        Listed(NeedsAttention),
+        GROK_V1_APPROVAL_HEURISTIC,
+    ),
+    cell(So::GrokV1, Sc::Idle, Listed(WaitingForInput)),
+    cell(So::GrokV1, Sc::Killed, Hidden),
+    cell(So::GrokV1, Sc::PidReuse, Hidden),
+    gap(
+        So::GrokV1,
+        Sc::Subagent,
+        Listed(Working),
+        GROK_SUBAGENT_GAP,
+    ),
+    noted(
+        So::GrokV2,
+        Sc::Working,
+        Listed(Working),
+        GROK_V2_LONG_TURN_NOTE,
+    ),
+    gap(
+        So::GrokV2,
+        Sc::Waiting,
+        Listed(NeedsAttention),
+        "Grok Build 2.x keeps no wait for approval on disk: the 2.0.9 agent host's stores hold the \
+turn record (`running`) and nothing that says a prompt is open, so the session shows Working",
+    ),
+    cell(So::GrokV2, Sc::Idle, Listed(WaitingForInput)),
+    cell(So::GrokV2, Sc::Killed, Hidden),
+    cell(So::GrokV2, Sc::PidReuse, Hidden),
+    gap(
+        So::GrokV2,
+        Sc::Subagent,
+        Listed(Working),
+        GROK_SUBAGENT_GAP,
+    ),
 ];
 
 fn lookup(source: Source, scenario: Scenario) -> &'static Cell {
@@ -436,6 +510,8 @@ fn observe(source: Source, scenario: Scenario) -> Expect {
         So::Pi => pi(tmp.path(), scenario),
         So::Opencode => opencode(tmp.path(), scenario),
         So::Copilot => copilot(tmp.path(), scenario),
+        So::GrokV1 => grok_v1(tmp.path(), scenario),
+        So::GrokV2 => grok_v2(tmp.path(), scenario),
     };
     let reports = ReportSnapshot::load(&reports_dir, chrono::Utc::now().timestamp_millis());
     let (sessions, _) = enrich_detected_sessions_with_reports(
@@ -1176,6 +1252,100 @@ fn copilot(tmp: &Path, scenario: Scenario) -> Fixture {
     }
 }
 
+// ── Grok Build ──────────────────────────────────────────────────────
+
+const GROK_ID: &str = "06b0c000-0000-7000-8000-0000000000c1";
+const GROK_PID: u32 = 4_300_043;
+
+/// The process table of a Grok Build cell: `GROK_PID`, an agent host or
+/// not, started an hour ago; or, for `PidReuse`, a process that started
+/// after the session opened, and another agent host.
+fn grok_processes(
+    scenario: Scenario,
+    now_ms: i64,
+    agent_host: bool,
+) -> super::adapters::grok_build::Processes {
+    use super::adapters::grok_build::test_support::processes;
+    let hour_ago = (now_ms / 1000 - 3600) as u64;
+    match scenario {
+        Sc::Killed if agent_host => processes(&[]),
+        Sc::Killed => processes(&[(GROK_PID + 1, hour_ago, true)]),
+        Sc::PidReuse => processes(&[
+            (GROK_PID, (now_ms / 1000) as u64, false),
+            (GROK_PID + 1, hour_ago, true),
+        ]),
+        _ => processes(&[(GROK_PID, hour_ago, agent_host)]),
+    }
+}
+
+/// Grok Build 1.x: a TUI session in `active_sessions.json` and its
+/// `events.jsonl`, in the shapes of the open-source CLI (made up here).
+fn grok_v1(tmp: &Path, scenario: Scenario) -> Fixture {
+    use super::adapters::grok_build::test_support::{event, write_v1_session};
+    use serde_json::json;
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let mut events = vec![event(
+        "turn_started",
+        now_ms,
+        60_000,
+        json!({"session_id": GROK_ID, "turn_number": 1, "model_id": "m", "yolo_mode": false,
+            "conversation_message_count": 1, "session_relationship": "primary",
+            "schema_version": "1.0"}),
+    )];
+    match scenario {
+        Sc::Idle => events.push(event(
+            "turn_ended",
+            now_ms,
+            50_000,
+            json!({"outcome": "completed"}),
+        )),
+        // Open for longer than the 35 s grace.
+        Sc::Waiting => events.push(event(
+            "permission_requested",
+            now_ms,
+            50_000,
+            json!({"tool_name": "run_terminal_cmd"}),
+        )),
+        Sc::Subagent => unreachable!("a gap: not run"),
+        _ => events.push(event(
+            "tool_started",
+            now_ms,
+            30_000,
+            json!({"tool_name": "run_terminal_cmd"}),
+        )),
+    }
+    let home = tmp.join("home");
+    write_v1_session(&home, GROK_ID, GROK_PID, now_ms, 120_000, &events);
+    let table = grok_processes(scenario, now_ms, false);
+    Fixture {
+        detected: super::adapters::grok_build::detect_with(&home, now_ms, &table),
+        subject_id: GROK_ID.into(),
+        root_id: None,
+    }
+}
+
+/// Grok Build 2.x: a session store whose last turn record is running
+/// (served by the agent host `GROK_PID`) or completed, in the shapes of the
+/// 2.0.9 bundle (made up here).
+fn grok_v2(tmp: &Path, scenario: Scenario) -> Fixture {
+    use super::adapters::grok_build::test_support::write_v2_session;
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let status = match scenario {
+        Sc::Idle => 2,
+        Sc::Subagent => unreachable!("a gap: not run"),
+        // Waiting: what the store holds while a prompt is open.
+        _ => 1,
+    };
+    let home = tmp.join("home");
+    write_v2_session(&home, GROK_ID, now_ms, 30_000, Some(status), Some(GROK_PID));
+    let table = grok_processes(scenario, now_ms, true);
+    Fixture {
+        detected: super::adapters::grok_build::detect_with(&home, now_ms, &table),
+        subject_id: GROK_ID.into(),
+        root_id: None,
+    }
+}
+
 // ── Table rendering ─────────────────────────────────────────────────
 
 fn render_cell(cell: &Cell) -> String {
@@ -1265,6 +1435,16 @@ fn opencode_long_turn_note_matches_the_stale_claim_limit() {
     assert_eq!(super::opencode_db::STALE_CLAIM_MS, 10 * 60 * 1000);
     assert!(OPENCODE_LONG_TURN_NOTE.contains("10 minutes"));
     assert!(OPENCODE_LONG_TURN_NOTE.contains("uncertain"));
+}
+
+/// The Grok Build notes name the limits the readers use; keep them true.
+#[test]
+fn grok_notes_match_the_readers_limits() {
+    use super::adapters::grok_build::{STALE_RUN_MS, V1_GRACE_MS};
+    assert_eq!(STALE_RUN_MS, 10 * 60 * 1000);
+    assert!(GROK_V2_LONG_TURN_NOTE.contains("10 minutes"));
+    assert_eq!(V1_GRACE_MS, 35_000);
+    assert!(GROK_V1_APPROVAL_HEURISTIC.contains("35 s"));
 }
 
 /// The Copilot notes name the grace period and the stale limit; keep them
@@ -1398,6 +1578,32 @@ keeps `events.jsonl` open, and the name of its per-session in-use lock, are not 
 session whose process is gone stays listed until its log is 30 min (idle) or 4 h (working or \
 waiting) old, or until `session.shutdown`"]
     copilot_pid_reuse => PidReuse,
+}
+
+scenario_tests! { GrokV1;
+    grok_v1_working => Working,
+    grok_v1_waiting => Waiting,
+    grok_v1_idle => Idle,
+    grok_v1_killed => Killed,
+    grok_v1_pid_reuse => PidReuse,
+    #[ignore = "route1-B: a Grok Build subagent runs as its own session that names its \
+parent (1.x: `summary.json` `parent_session_id`; 2.x: a child session of the agent host), and \
+c9watch neither lists nor links it yet"]
+    grok_v1_subagent => Subagent,
+}
+
+scenario_tests! { GrokV2;
+    grok_v2_working => Working,
+    #[ignore = "route1-B: Grok Build 2.x keeps no wait for approval on disk: the 2.0.9 agent host's stores hold the \
+turn record (`running`) and nothing that says a prompt is open, so the session shows Working"]
+    grok_v2_waiting => Waiting,
+    grok_v2_idle => Idle,
+    grok_v2_killed => Killed,
+    grok_v2_pid_reuse => PidReuse,
+    #[ignore = "route1-B: a Grok Build subagent runs as its own session that names its \
+parent (1.x: `summary.json` `parent_session_id`; 2.x: a child session of the agent host), and \
+c9watch neither lists nor links it yet"]
+    grok_v2_subagent => Subagent,
 }
 
 // ── Hook rows: what the hook adds ───────────────────────────────────

@@ -37,12 +37,12 @@ The table is generated from them for the providers c9watch has a reader
 for, and a test compares it with this page:
 
 <!-- harness:alerts:start -->
-| Rule | Claude Code | Codex | Cursor | Pi | OpenCode | Copilot |
-|---|---|---|---|---|---|---|
-| `stalled` | yes | yes | yes | yes | not applicable | not applicable |
-| `waiting` | yes | yes | yes | yes | not applicable | yes |
-| `cost` | yes | yes | not applicable | yes | not applicable | not applicable |
-| `error` | yes | not applicable | not applicable | yes | not applicable | yes |
+| Rule | Claude Code | Codex | Cursor | Pi | OpenCode | Copilot | Grok Build |
+|---|---|---|---|---|---|---|---|
+| `stalled` | yes | yes | yes | yes | not applicable | not applicable | not applicable |
+| `waiting` | yes | yes | yes | yes | not applicable | yes | yes |
+| `cost` | yes | yes | not applicable | yes | not applicable | not applicable | not applicable |
+| `error` | yes | not applicable | not applicable | yes | not applicable | yes | yes |
 <!-- harness:alerts:end -->
 
 Per provider (the numbers point to the notes below):
@@ -58,6 +58,10 @@ Per provider (the numbers point to the notes below):
 - Copilot: no `stalled`, and `waiting` only under 10 minutes (9); no
   cost data; `error` (10). A preview read from the published event
   schema, not yet from a real record.
+- Grok Build: no `stalled`, and a 2.x `waiting` only under 10 minutes
+  (12); `waiting` reads the time of the last event (1.x) or the session's
+  last write (2.x); no cost data; `error` (11). A preview read from Grok
+  Build's source and bundle, not yet from a real record.
 - Reported sessions (8), which have no reader and are not in the table:
   `waiting` only, from when the wait (or the state) began; no `stalled`
   (no activity data), no `cost` and no `error` (no cost or error data).
@@ -120,6 +124,21 @@ Per provider (the numbers point to the notes below):
    has a persisted `session.error` event; c9watch marks the turn as ended
    with an error when it reads one, until the next user message. No real
    record has one yet; the tests use events made from that schema.
+11. Grok Build 1.x writes `turn_ended` with `outcome: "error"`
+    (`TurnOutcomeLabel` in the open-source `xai-grok-session-events`,
+    commit 2bdd1d6); c9watch marks the turn as ended with an error until
+    the next `turn_started`. In 2.x a turn record with the status
+    `failed` sets the same mark, and the status shows as unknown. No real
+    record has either yet; the tests use records made from those sources.
+12. A running Grok Build 2.x turn with nothing written for 10 minutes
+    (`STALE_RUN_MS`) shows as uncertain (`Connecting`), which never
+    alerts, as Copilot's (9): a `stalled` threshold of 10 minutes or more
+    would never fire for 2.x. One capability covers 1.x and 2.x, so
+    `stalled` is not supported for Grok Build. The same holds for a 2.x
+    wait from `report --from grok`: the turn is still running, so with
+    nothing written for 10 minutes the session shows as uncertain and a
+    `waiting` threshold of 10 minutes or more does not fire for it. 1.x
+    waits are not affected.
 
 ## When an alert is sent
 

@@ -51,6 +51,8 @@ pub enum SessionProvider {
     Opencode,
     /// GitHub Copilot CLI (roadmap M9, preview).
     Copilot,
+    /// xAI's Grok Build CLI, 1.x and 2.x (preview, synthetic records only).
+    GrokBuild,
     /// A session of a source without a harness entry, known only from
     /// `c9watch report` (`adapters::reported`). Not in
     /// [`SessionProvider::ALL`], so it has no `--provider` value; listed only
@@ -66,13 +68,14 @@ pub enum SessionProvider {
 
 impl SessionProvider {
     /// Every provider, in declaration order.
-    pub(crate) const ALL: [SessionProvider; 6] = [
+    pub(crate) const ALL: [SessionProvider; 7] = [
         Self::ClaudeCode,
         Self::Codex,
         Self::Cursor,
         Self::Pi,
         Self::Opencode,
         Self::Copilot,
+        Self::GrokBuild,
     ];
 
     /// Wire key, identical to the serde encoding (`claudeCode`, `codex`, ...).
@@ -84,6 +87,7 @@ impl SessionProvider {
             Self::Pi => "pi",
             Self::Opencode => "opencode",
             Self::Copilot => "copilot",
+            Self::GrokBuild => "grokBuild",
             Self::Reported => "reported",
             #[cfg(test)]
             Self::Fake => "fake",
@@ -113,6 +117,7 @@ impl SessionProvider {
             Self::Pi => "Pi",
             Self::Opencode => "OpenCode",
             Self::Copilot => "Copilot",
+            Self::GrokBuild => "Grok Build",
             Self::Reported => "Reported",
             #[cfg(test)]
             Self::Fake => "Fake",
@@ -134,14 +139,14 @@ impl SessionProvider {
 /// title stores are not opened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProviderFilter {
-    mask: u8,
+    mask: u16,
 }
 
 impl ProviderFilter {
     /// Every provider: the behaviour without `--provider`. The only filter
     /// that includes [`SessionProvider::Reported`], which has no
     /// `--provider` value.
-    pub const ALL: Self = Self { mask: 0b111_1111 };
+    pub const ALL: Self = Self { mask: 0b1111_1111 };
 
     /// Only `providers`. An empty list means every provider.
     pub fn only(providers: impl IntoIterator<Item = SessionProvider>) -> Self {
@@ -159,8 +164,8 @@ impl ProviderFilter {
         self.mask & Self::bit(provider) != 0
     }
 
-    fn bit(provider: SessionProvider) -> u8 {
-        1 << provider as u8
+    fn bit(provider: SessionProvider) -> u16 {
+        1 << provider as u16
     }
 }
 
@@ -629,7 +634,8 @@ mod tests {
                 "Cursor",
                 "Pi",
                 "OpenCode",
-                "Copilot"
+                "Copilot",
+                "Grok Build"
             ]
         );
     }

@@ -258,11 +258,12 @@ mod tests {
             .filter(|a| !a.capabilities().reports_only())
             .map(|a| a.provider().label())
             .collect();
+        let text = scope_text(&labels);
         assert_eq!(
-            scope_text(&labels[..5]),
-            "Claude Code, Codex, Cursor, Pi and OpenCode"
+            text,
+            "Claude Code, Codex, Cursor, Pi, OpenCode, Copilot and Grok Build"
         );
-        scope_text(&labels)
+        text
     }
 
     #[test]

@@ -48,6 +48,7 @@ mod cursor;
 mod detection_tests;
 #[cfg(test)]
 mod fake_provider_tests;
+pub(crate) mod grok_build;
 mod opencode;
 mod pi;
 pub(crate) mod reported;
@@ -552,6 +553,7 @@ static REGISTRY: std::sync::LazyLock<Registry> = std::sync::LazyLock::new(|| {
         &pi::PiAdapter,
         &opencode::OpencodeAdapter,
         &copilot::CopilotAdapter,
+        &grok_build::GrokBuildAdapter,
         // Not a harness: after every harness, so its rows come last.
         &reported::ReportedAdapter,
     ])
@@ -763,7 +765,7 @@ mod tests {
     #[test]
     fn every_capability_is_pinned() {
         use DataSource::*;
-        let expected: [(SessionProvider, &[DataSource], &[&str]); 7] = [
+        let expected: [(SessionProvider, &[DataSource], &[&str]); 8] = [
             (
                 SessionProvider::ClaudeCode,
                 &[Files],
@@ -841,6 +843,17 @@ mod tests {
                     "silenceUncertain",
                 ],
             ),
+            (
+                SessionProvider::GrokBuild,
+                &[Files, Database],
+                &[
+                    "detection",
+                    "waitingSignal",
+                    "errorMarker",
+                    "recordTimes",
+                    "silenceUncertain",
+                ],
+            ),
             // Rows from `c9watch report` only: no history, cost, index or
             // search; the report states the wait and its start.
             (
@@ -873,15 +886,19 @@ mod tests {
         // Claude Code: `CliActivity::Waiting` and the prompt hooks; Codex:
         // `request_user_input` and the escalation heuristic; Copilot (from
         // its schema, not yet a real record): `permission.requested` with no
-        // `permission.completed`, and the `ask_user` tool; Reported: the
-        // report's `waiting` state. Pi, Cursor and OpenCode write no record
-        // that says they wait for the user.
+        // `permission.completed`, and the `ask_user` tool; Grok Build 1.x
+        // (from its source, not yet a real record): a `permission_requested`
+        // left open past a grace time outside yolo mode, a heuristic, as 2.x
+        // writes no wait to disk; Reported: the report's `waiting` state. Pi,
+        // Cursor and OpenCode write no record that says they wait for the
+        // user.
         assert_eq!(
             registry().providers_with(|c| c.waiting_signal),
             [
                 SessionProvider::ClaudeCode,
                 SessionProvider::Codex,
                 SessionProvider::Copilot,
+                SessionProvider::GrokBuild,
                 SessionProvider::Reported
             ]
         );
@@ -893,16 +910,18 @@ mod tests {
             [SessionProvider::Reported]
         );
         // Copilot: no process evidence, so a turn with no write for 10
-        // minutes turns uncertain (`STALE_SECS`); every other reader keeps
-        // a silent `Working` session `Working`.
+        // minutes turns uncertain (`STALE_SECS`); Grok Build 2.x: a running
+        // turn with no write for 10 minutes turns uncertain (`STALE_RUN_MS`).
+        // Every other reader keeps a silent `Working` session `Working`.
         assert_eq!(
             registry().providers_with(|c| c.silence_uncertain),
-            [SessionProvider::Copilot]
+            [SessionProvider::Copilot, SessionProvider::GrokBuild]
         );
         // Claude Code: Agent calls and teammates; Codex, Cursor and
         // OpenCode: child sessions that name their parent. Pi links none;
         // Copilot's subagents write into the parent's own log (`agentId`),
-        // and c9watch does not show them yet.
+        // and c9watch does not show them yet; Grok Build's subagent sessions
+        // are not linked yet (their `summary.json` names the parent).
         assert_eq!(
             registry().providers_with(|c| c.subagents),
             [
@@ -962,6 +981,7 @@ mod tests {
                 "PI",
                 "OPENCODE",
                 "COPILOT",
+                "GROK BUILD",
                 "REPORTED"
             ]
         );
