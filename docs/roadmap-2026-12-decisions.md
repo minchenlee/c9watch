@@ -1086,12 +1086,20 @@ wrote the corpus sample. Not observed on a running OpenCode.
   table cannot be read); with none it is not opened at all; (2) no
   reader opens it when that would create a file: the 100-byte header
   says WAL mode (bytes 18 and 19 are 2) and either side file is
-  missing. `doctor` follows (2) whether or not OpenCode runs and then
-  says `c9watch reads <path> only while OpenCode is running.` (code
-  `openCodeDatabaseNotChecked`). With the side files present, SQLite
-  writes its read marks into the `-shm` shared-memory file, as for any
-  reader; no file is created, and `opencode.db` and `-wal` are not
-  written. `immutable=1` is not used. Tests:
+  missing. `doctor` follows (2), and since the Mac acceptance of
+  2026-12-05 also (1) for a WAL-mode database: with OpenCode closed but
+  its side files left behind, SQLite's first connection rebuilt the
+  `-shm` index and changed its mtime (seen on the owner's Mac; test
+  `doctor_leaves_leftover_side_files_alone_while_opencode_is_closed`).
+  A database in another journal mode is read either way (reading it
+  writes nothing). When not read, `doctor` says
+  `c9watch reads <path> only while OpenCode is running.` (code
+  `openCodeDatabaseNotChecked`). With OpenCode running, SQLite uses the
+  `-shm` shared-memory file as for any reader; no file is created, and
+  `opencode.db` and `-wal` are not written. Also since then, the version
+  in the database wins over the first `opencode` on `PATH` (another
+  install, such as Homebrew's OpenCode 1 next to `~/.opencode/bin`'s 2),
+  and `doctor` names both (code `openCodeBinaryDiffers`). `immutable=1` is not used. Tests:
   `with_no_opencode_running_a_wal_database_is_left_byte_for_byte`,
   `with_opencode_running_a_wal_database_gets_no_new_file`,
   `reading_a_rollback_journal_database_writes_nothing`,
@@ -2969,7 +2977,7 @@ not used for links: it names a place in the agent tree, not a session id.
 - **`--provider`** is accepted, as on the other detection commands. No `--project`.
 - **A child hangs under the first live parent it records**, in this order: `teammate.leadSessionId`, `parentThreadId`, `rootSessionId`. A Codex thread whose parent has stopped hangs under its root. With none live, it is a root with `missingParent` (the first recorded parent).
 - **Order:** roots and child sessions by key (byte order); subagents after child sessions, in transcript order. A loop of links is cut at the smallest key.
-- **Subagents** are those `all_subagents_by_session` returns (running, and completed in the last 60 s), and only under a live parent.
+- **Subagents** are those `all_subagents_by_session` returns (running, and completed in the last 60 s), and only under a live parent. Since the Mac acceptance of 2026-12-05 this includes subagents launched inside another tool call (a REPL call, Claude Code 2.1.337), which no Agent/Task call shows: read from `<session>/subagents/agent-<id>.meta.json` (`toolUseId`, `enclosingToolUseId`, `agentType`, `description`, `finished`), skipping any whose `toolUseId` or `enclosingToolUseId` is an Agent/Task call already found. `activity` counts them too. An unfinished one not written for 10 minutes is left out.
 - **No new Tauri command.** The Monitor builds its tree in TypeScript (`src/lib/session-tree.ts`) from the sessions and subagents it already has; `scripts/test-session-tree.mjs` checks it against the Rust golden. Chosen over a shared Rust function behind a new IPC command so that the default view makes no new calls and remote clients need nothing new. The cost is two copies of the rules, pinned by that test.
 
 ### `wait --children`

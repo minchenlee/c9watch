@@ -104,6 +104,9 @@ pub struct DoctorEnv {
     pub opencode_server: Option<Result<String, String>>,
     /// `COPILOT_HOME`, which c9watch does not follow (M9).
     pub copilot_home: Option<OsString>,
+    /// An `opencode` process may be running: only then is its database
+    /// opened (as for every other reader).
+    pub opencode_running: bool,
 }
 
 impl DoctorEnv {
@@ -118,6 +121,7 @@ impl DoctorEnv {
             probe_timeout: PROBE_TIMEOUT,
             opencode_server: crate::session::opencode::server_check(),
             copilot_home: std::env::var_os("COPILOT_HOME"),
+            opencode_running: crate::session::opencode_db::may_be_running_now(),
         })
     }
 }
@@ -487,6 +491,7 @@ mod tests {
             probe_timeout: Duration::from_secs(5),
             opencode_server: None,
             copilot_home: None,
+            opencode_running: true,
         }
     }
 
@@ -673,6 +678,114 @@ mod tests {
             h.reasons[0].message,
             "c9watch reads ~/.local/share/opencode/opencode.db only while OpenCode is running."
         );
+    }
+
+    /// Mac acceptance (2026-12-05): with OpenCode closed but its side files
+    /// left behind, opening the database read-only still rewrote the `-shm`
+    /// index (SQLite's first connection rebuilds it). `doctor` now opens
+    /// the database only while OpenCode may be running, as `list` does.
+    #[test]
+    fn doctor_leaves_leftover_side_files_alone_while_opencode_is_closed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = corpus_home(tmp.path());
+        let db = home.join(".local/share/opencode/opencode.db");
+        let side = |suffix: &str| {
+            let mut name = db.as_os_str().to_owned();
+            name.push(suffix);
+            PathBuf::from(name)
+        };
+        {
+            // A writer that has the database open in WAL mode: its side
+            // files exist. Copy them as a closed OpenCode would leave them.
+            let writer = rusqlite::Connection::open(&db).unwrap();
+            writer
+                .execute_batch("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;")
+                .unwrap();
+            writer
+                .execute_batch("UPDATE session_v2 SET title = title;")
+                .unwrap();
+            let kept = tmp.path().join("kept");
+            std::fs::create_dir_all(&kept).unwrap();
+            for suffix in ["", "-wal", "-shm"] {
+                std::fs::copy(side(suffix), kept.join(format!("db{suffix}"))).unwrap();
+            }
+            drop(writer);
+            for suffix in ["", "-wal", "-shm"] {
+                std::fs::copy(kept.join(format!("db{suffix}")), side(suffix)).unwrap();
+            }
+        }
+        assert!(side("-wal").is_file() && side("-shm").is_file());
+        let listing = || {
+            let mut n: Vec<_> = std::fs::read_dir(db.parent().unwrap())
+                .unwrap()
+                .map(|e| {
+                    let e = e.unwrap();
+                    let meta = e.metadata().unwrap();
+                    (e.file_name(), meta.len(), meta.modified().unwrap())
+                })
+                .collect();
+            n.sort();
+            n
+        };
+        let shm = || std::fs::read(side("-shm")).unwrap();
+        let (before, shm_before) = (listing(), shm());
+        std::thread::sleep(Duration::from_millis(20));
+        let mut e = env(home.clone());
+        e.opencode_running = false;
+        let report = super::report(&e);
+        let h = by_provider(&report, SessionProvider::Opencode);
+        assert_eq!(listing(), before);
+        assert_eq!(shm(), shm_before);
+        assert_eq!(
+            h.reasons.iter().map(|r| r.code).collect::<Vec<_>>(),
+            ["openCodeDatabaseNotChecked", "notVerified"]
+        );
+
+        // The same files with OpenCode running are read (2.0.15).
+        let report = super::report(&env(home));
+        let h = by_provider(&report, SessionProvider::Opencode);
+        assert_eq!(h.installed_version.as_deref(), Some("2.0.15"));
+    }
+
+    /// Mac acceptance (2026-12-05): the first `opencode` on the search path
+    /// (Homebrew's 1.18.32) is not the one that writes the database
+    /// (~/.opencode/bin's 2.0.15). The database's version is the one
+    /// checked, and doctor says the two differ.
+    #[test]
+    fn the_database_version_wins_over_another_opencode_on_the_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = corpus_home(tmp.path());
+        let bin = tmp.path().join("brew");
+        std::fs::create_dir_all(&bin).unwrap();
+        let opencode = bin.join("opencode");
+        std::fs::write(&opencode, "#!/bin/sh\necho 1.18.32\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&opencode, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let mut e = env(home);
+        e.path_var = Some(bin.clone().into_os_string());
+        let report = super::report(&e);
+        let h = by_provider(&report, SessionProvider::Opencode);
+        assert_eq!(h.installed_version.as_deref(), Some("2.0.15"));
+        assert_eq!(h.installed_version_source, Some(VersionSource::Record));
+        assert_eq!(h.state, HarnessState::Verified);
+        assert_eq!(
+            h.reasons.iter().map(|r| r.code).collect::<Vec<_>>(),
+            ["openCodeBinaryDiffers"]
+        );
+        assert_eq!(
+            h.reasons[0].message,
+            "The opencode found first on the search path is 1.18.32; the database was last written by OpenCode 2.0.15, which is the version checked."
+        );
+
+        // A binary of the same version: nothing to say.
+        std::fs::write(&opencode, "#!/bin/sh\necho 2.0.15\n").unwrap();
+        let report = super::report(&e);
+        let h = by_provider(&report, SessionProvider::Opencode);
+        assert_eq!(h.installed_version.as_deref(), Some("2.0.15"));
+        assert!(h.reasons.is_empty(), "{:?}", h.reasons);
     }
 
     /// M8: an OpenCode database c9watch cannot read (an unknown layout, or

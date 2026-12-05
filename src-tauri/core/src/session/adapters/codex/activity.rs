@@ -208,7 +208,28 @@ enum OpenCall {
     /// A question. `alone` is false when it shares a script with other tool
     /// calls: then the script's output is not the time of the answer.
     Question { index: usize, alone: bool },
+    /// Any other tool call (`toolCall`): index in `events`.
+    Tool(usize),
 }
+
+/// Tools that manage subagents. A subagent is one `subagent` event, read
+/// from its own thread (`child_thread_events`), so these calls are not
+/// `toolCall` events too.
+const AGENT_TOOLS: &[&str] = &[
+    "spawn_agent",
+    "send_input",
+    "wait",
+    "wait_agent",
+    "close_agent",
+    "resume_agent",
+];
+
+/// Tools that feed or poll a command that is already an event
+/// (`exec_command` sessions): not calls of their own.
+const COMMAND_PLUMBING: &[&str] = &["write_stdin"];
+
+/// Arguments that name what a tool call is about, first match wins.
+const TARGET_KEYS: &[&str] = &["path", "file_path", "url", "query", "pattern"];
 
 /// Token usage per model, in the order the models were first seen.
 #[derive(Default)]
@@ -723,7 +744,26 @@ impl Extractor {
                 let index = self.push(event(RawKind::Question { ended_at: None }));
                 Some(OpenCall::Question { index, alone: true })
             }
-            _ => None,
+            _ if name.is_empty()
+                || AGENT_TOOLS.contains(&name)
+                || COMMAND_PLUMBING.contains(&name) =>
+            {
+                None
+            }
+            _ => {
+                let arguments = json_arguments(body).unwrap_or(Value::Null);
+                let target = TARGET_KEYS
+                    .iter()
+                    .find_map(|key| non_empty_str(arguments.get(*key)))
+                    .map(str::to_string);
+                let index = self.push(event(RawKind::ToolCall {
+                    tool: name.to_string(),
+                    target,
+                    ended_at: None,
+                    status: Some(ActivityStatus::Pending),
+                }));
+                Some(OpenCall::Tool(index))
+            }
         };
         if let (Some(id), Some(open)) = (call_id, open) {
             self.open_calls.insert(id, open);
@@ -757,6 +797,17 @@ impl Extractor {
             OpenCall::Question { index, alone: true } => {
                 if let Some(RawKind::Question { ended_at }) = self.kind_mut(index) {
                     *ended_at = Some(timestamp.to_string());
+                }
+            }
+            OpenCall::Tool(index) => {
+                if let Some(RawKind::ToolCall {
+                    ended_at, status, ..
+                }) = self.kind_mut(index)
+                {
+                    *ended_at = Some(timestamp.to_string());
+                    // Output that is not a shell result says nothing of a
+                    // failure: the call came back.
+                    *status = Some(result.unwrap_or(ActivityStatus::Ok));
                 }
             }
             // Answered at a time the records do not give: no wait, and not
@@ -1748,6 +1799,7 @@ mod tests {
             ActivityDetail::FileEdit { .. } => "fileEdit",
             ActivityDetail::Command { .. } => "command",
             ActivityDetail::Subagent { .. } => "subagent",
+            ActivityDetail::ToolCall { .. } => "toolCall",
             ActivityDetail::Wait { .. } => "wait",
             ActivityDetail::TurnEnd { .. } => "turnEnd",
         }
@@ -2088,14 +2140,20 @@ mod tests {
                 json!({"type": "function_call", "name": "exec_command", "call_id": "c5",
                     "arguments": "not json"}),
             ),
-            // Not commands.
+            // Not an event: it feeds the command of `c5`.
             function_call(
                 11,
                 "write_stdin",
                 "c6",
                 json!({"session_id": 1, "chars": "y\n"}),
             ),
+            // Another tool: a `toolCall`, still waiting for its output.
             function_call(12, "update_plan", "c7", json!({})),
+            function_call(13, "mcp__docs__search", "c8", json!({"query": "needle"})),
+            item(
+                14,
+                json!({"type": "function_call_output", "call_id": "c8", "output": "found"}),
+            ),
         ]);
         assert_eq!(
             serde_json::to_value(&activity.events).unwrap(),
@@ -2113,6 +2171,10 @@ mod tests {
                 // Arguments that cannot be read: the call, without a text.
                 {"seq": 4, "timestamp": at(10), "kind": "command", "tool": "exec_command",
                     "callId": "c5"},
+                {"seq": 5, "timestamp": at(12), "kind": "toolCall", "tool": "update_plan",
+                    "status": "pending", "callId": "c7"},
+                {"seq": 6, "timestamp": at(13), "kind": "toolCall", "tool": "mcp__docs__search",
+                    "target": "needle", "durationMs": 1000, "status": "ok", "callId": "c8"},
             ])
         );
         assert_eq!(activity.project_path.as_deref(), Some("/synthetic/project"));

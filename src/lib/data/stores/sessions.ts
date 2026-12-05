@@ -17,6 +17,19 @@ import { initConversationProgressListener } from './conversation-loader';
 export const sessions = writable<Session[]>([]);
 
 /**
+ * False until the first session list arrives from the backend (or demo).
+ * Until then an empty `sessions` means "still scanning", not "none found",
+ * so the Monitor shows scan progress instead of its empty state.
+ */
+export const sessionsLoaded = writable(false);
+
+/** Set the session list from a data source, marking the first scan done. */
+export function applySessions(data: Session[]) {
+	sessions.set(data);
+	sessionsLoaded.set(true);
+}
+
+/**
  * Store containing the currently expanded provider-scoped session key.
  */
 export const expandedSessionId = writable<string | null>(null);
@@ -215,7 +228,7 @@ async function initWebSocketListeners() {
 
 	wsClient.on('sessionsUpdated', (data: Session[]) => {
 		if (!get(isDemoMode)) {
-			sessions.set(data);
+			applySessions(data);
 		}
 	});
 
@@ -238,7 +251,7 @@ let heldSessions: Session[] | null = null;
 async function initTauriListeners() {
 	document.addEventListener('visibilitychange', () => {
 		if (!document.hidden && heldSessions) {
-			sessions.set(heldSessions);
+			applySessions(heldSessions);
 			heldSessions = null;
 		}
 	});
@@ -250,7 +263,7 @@ async function initTauriListeners() {
 			heldSessions = data;
 		} else {
 			heldSessions = null;
-			sessions.set(data);
+			applySessions(data);
 		}
 	});
 }

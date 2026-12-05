@@ -23,7 +23,8 @@
 </span>
 
 <style>
-	.provider-stack { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
+	/* Never squeezed: a shrunk stack lets its nowrap text spill over the next badge. */
+	.provider-stack { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; }
 	.provider-badge, .surface-badge {
 		display: inline-flex; align-items: center; height: 18px; padding: 0 6px;
 		border: 1px solid var(--border-default); border-radius: 2px;

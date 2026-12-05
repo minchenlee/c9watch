@@ -137,32 +137,50 @@ impl ProviderAdapter for OpencodeAdapter {
                 }
                 *check.not_verified = Some(server_not_verified_message());
             }
-            None if check.root_state == RootState::Readable => match inspect(check.root) {
-                Ok(Inspected::Read(Layout::V2, version)) => {
-                    if check.installed.is_none() {
-                        *check.installed = version
-                            .as_deref()
-                            .and_then(crate::harness::parse_version)
-                            .map(|v| (v, VersionSource::Record));
+            None if check.root_state == RootState::Readable => {
+                match inspect(check.root, check.env.opencode_running) {
+                    Ok(Inspected::Read(Layout::V2, version)) => {
+                        let Some(version) =
+                            version.as_deref().and_then(crate::harness::parse_version)
+                        else {
+                            return;
+                        };
+                        // The data c9watch reads comes from the database, so the
+                        // version that wrote it is the one checked. The first
+                        // `opencode` on the search path can be another install
+                        // (Homebrew's OpenCode 1 next to ~/.opencode/bin's 2).
+                        match check.installed.as_ref() {
+                            Some((same, _)) if *same == version => {}
+                            Some((binary, VersionSource::Binary)) => {
+                                check.reasons.push(Reason {
+                                code: "openCodeBinaryDiffers",
+                                message: format!(
+                                    "The opencode found first on the search path is {binary}; the database was last written by OpenCode {version}, which is the version checked."
+                                ),
+                            });
+                                *check.installed = Some((version, VersionSource::Record));
+                            }
+                            _ => *check.installed = Some((version, VersionSource::Record)),
+                        }
+                    }
+                    // OpenCode is not running and opening its WAL database
+                    // would create files next to it: not read now.
+                    Ok(Inspected::NotNow) => check.reasons.push(Reason {
+                        code: "openCodeDatabaseNotChecked",
+                        message: not_now_reason(check.shown_root),
+                    }),
+                    Ok(Inspected::Read(Layout::Other, _)) | Ok(Inspected::Missing) => {
+                        check.reasons.push(no_server_reason())
+                    }
+                    Err(problem) => {
+                        *check.unreadable = true;
+                        check.reasons.push(Reason {
+                            code: problem.code(),
+                            message: problem.reason(check.shown_root),
+                        });
                     }
                 }
-                // OpenCode is not running and opening its WAL database
-                // would create files next to it: not read now.
-                Ok(Inspected::NotNow) => check.reasons.push(Reason {
-                    code: "openCodeDatabaseNotChecked",
-                    message: not_now_reason(check.shown_root),
-                }),
-                Ok(Inspected::Read(Layout::Other, _)) | Ok(Inspected::Missing) => {
-                    check.reasons.push(no_server_reason())
-                }
-                Err(problem) => {
-                    *check.unreadable = true;
-                    check.reasons.push(Reason {
-                        code: problem.code(),
-                        message: problem.reason(check.shown_root),
-                    });
-                }
-            },
+            }
             None if check.binary_found => check.reasons.push(no_server_reason()),
             None => {}
         }

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { expectNoUnhandledCommands, openClassic, openTab, settle, snap, snapOrSkipWithoutBaseline } from '../harness/classic';
+import { chooseOption, expectNoUnhandledCommands, openClassic, openTab, settle, snap, snapOrSkipWithoutBaseline } from '../harness/classic';
 
 const card = (page: Page, title: string) => page.locator('.session-card', { hasText: title });
 
@@ -16,8 +16,8 @@ test.describe('monitor tab', () => {
 		await expect(page.locator('.session-tree')).toHaveCount(0);
 		const sort = page.getByRole('combobox', { name: 'Sort sessions' });
 		// A list sort chosen before the tree comes back when the tree is left.
-		await sort.selectOption('project');
-		await sort.selectOption('tree');
+		await chooseOption(sort, 'Project (A–Z)');
+		await chooseOption(sort, 'Tree');
 		await settle(page);
 		const tree = page.getByRole('list', { name: 'Session tree' });
 		const rows = tree.locator('.tree-row');
@@ -52,8 +52,8 @@ test.describe('monitor tab', () => {
 		// A view button leaves the tree view, back to the sort chosen before.
 		await page.getByTitle('Group by Project').click();
 		await expect(page.locator('.session-tree')).toHaveCount(0);
-		await expect(sort).toHaveValue('project');
-		await sort.selectOption('tree');
+		await expect(sort).toHaveAttribute('data-value', 'project');
+		await chooseOption(sort, 'Tree');
 		await expect(tree).toBeVisible();
 		await expectNoUnhandledCommands(page);
 		await snapOrSkipWithoutBaseline(page, testInfo, 'monitor-tree');
@@ -65,7 +65,7 @@ test.describe('monitor tab', () => {
 		const tree = page.getByRole('list', { name: 'Session tree' });
 		await expect(tree).toBeVisible();
 		const sort = page.getByRole('combobox', { name: 'Sort sessions' });
-		await expect(sort).toHaveValue('tree');
+		await expect(sort).toHaveAttribute('data-value', 'tree');
 		// A row with an action is a native button in the tab order; it shows
 		// the dense board's focus mark and opens with Enter. (On the Monitor,
 		// Tab itself is the app's existing shortcut that opens the first
@@ -87,11 +87,11 @@ test.describe('monitor tab', () => {
 	test('tree view: leaving a tree saved by an earlier version', async ({ page }) => {
 		await openClassic(page, { tree: true, storage: { monitorSort: 'tree' } });
 		const sort = page.getByRole('combobox', { name: 'Sort sessions' });
-		await expect(sort).toHaveValue('tree');
+		await expect(sort).toHaveAttribute('data-value', 'tree');
 		// No sort was saved before the tree: back to the default one.
 		await page.getByTitle('Show All').click();
 		await expect(page.locator('.session-tree')).toHaveCount(0);
-		await expect(sort).toHaveValue('attention');
+		await expect(sort).toHaveAttribute('data-value', 'attention');
 	});
 
 	test('updates the active turn timer and hides card fields independently', async ({ page }) => {
@@ -131,9 +131,9 @@ test.describe('monitor tab', () => {
 		const projects = page.locator('.project-section .project-name');
 
 		await expect(projects).toHaveText(['api-server', 'web-app', 'cli-tools']);
-		await sort.selectOption('project');
+		await chooseOption(sort, 'Project (A–Z)');
 		await expect(projects).toHaveText(['api-server', 'cli-tools', 'web-app']);
-		await sort.selectOption('last-active');
+		await chooseOption(sort, 'Last active');
 		await expect(projects).toHaveText(['cli-tools', 'web-app', 'api-server']);
 		await expect.poll(() => page.evaluate(() => localStorage.getItem('monitorSort')))
 			.toBe('last-active');
@@ -146,12 +146,12 @@ test.describe('monitor tab', () => {
 			.filter({ has: page.locator('.status-header.attention') })
 			.locator('.session-card');
 
-		await expect(sort).toHaveValue('last-active');
+		await expect(sort).toHaveAttribute('data-value', 'last-active');
 		await expect(attention).toHaveText([
 			/OAuth2 login with Google and GitHub/,
 			/Rate limiter cache backend/
 		]);
-		await sort.selectOption('project');
+		await chooseOption(sort, 'Project (A–Z)');
 		await expect(attention).toHaveText([
 			/Rate limiter cache backend/,
 			/OAuth2 login with Google and GitHub/
@@ -188,7 +188,40 @@ test.describe('monitor tab', () => {
 
 	test('no sessions', async ({ page }) => {
 		await openClassic(page, { sessions: 'empty' });
+		await expect(page.getByRole('heading', { name: 'No sessions' })).toBeVisible();
 		await snap(page, 'monitor-empty');
+	});
+
+	test('first scan shows progress, not the empty state', async ({ page }, testInfo) => {
+		await openClassic(page, { sessions: 'scanning' });
+		const scanning = page.getByRole('status').filter({ hasText: 'Scanning for sessions' });
+		await expect(scanning).toBeVisible();
+		await expect(scanning.getByRole('list', { name: 'Providers being scanned' }).getByRole('listitem').first()).toBeVisible();
+		await expect(page.getByRole('heading', { name: 'No sessions' })).toHaveCount(0);
+		await snapOrSkipWithoutBaseline(page, testInfo, 'monitor-scanning');
+	});
+
+	test('card badges never overlap, even with model and timer shown', async ({ page }) => {
+		await openClassic(page, { monitorMetadata: true });
+		const overlaps = await page.locator('.session-card .badge-group').evaluateAll((groups) =>
+			groups.flatMap((group) => {
+				// The provider stack can shrink below its badge, so compare the badge itself.
+				const items = [...group.children].flatMap((el) => (el.classList.contains('provider-stack') ? [...el.children] : [el]));
+				// The counters on the right of the row count too.
+				const stats = group.parentElement?.querySelector(':scope > .stats-group');
+				if (stats) items.push(stats);
+				const boxes = items.map((el) => el.getBoundingClientRect());
+				const hits: string[] = [];
+				for (let i = 0; i < boxes.length; i++)
+					for (let j = i + 1; j < boxes.length; j++) {
+						const a = boxes[i], b = boxes[j];
+						if (a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5)
+							hits.push(`${items[i].textContent?.trim()} / ${items[j].textContent?.trim()}`);
+					}
+				return hits;
+			})
+		);
+		expect(overlaps).toEqual([]);
 	});
 
 	test('narrow window', async ({ page }) => {
@@ -258,26 +291,42 @@ test.describe('expanded card overlay', () => {
 		await snapOrSkipWithoutBaseline(page, testInfo, 'overlay-activity');
 	});
 
-	test('tool rows show duration, failure and changed files from the activity', async ({ page }, testInfo) => {
+	test('tool calls read as one line each, with their results folded in', async ({ page }, testInfo) => {
 		await openClassic(page, { activity: true });
 		await card(page, 'OAuth2 login with Google and GitHub').click();
 		await settle(page);
 		await page.getByRole('dialog').getByTitle('Show Tools', { exact: true }).click();
 		await settle(page);
-		const row = (id: string) => page.locator('.message-bubble.tool-use', { hasText: `] ${id} - ` });
-		const facts = (id: string) => row(id).locator('.message-facts');
-		await expect(facts('call-8')).toHaveText('12.0s · failed');
-		await expect(facts('call-8').locator('.message-failed')).toHaveText('failed');
-		await expect(facts('call-6')).toHaveText('failed');
-		await expect(facts('call-3')).toHaveText('src/b.rs');
-		// Matched without anything to add, and not matched: unchanged rows.
-		await expect(row('call-1')).toHaveCount(1);
-		await expect(facts('call-1')).toHaveCount(0);
-		await expect(facts('call-99')).toHaveCount(0);
-		// Results and other rows gain nothing.
-		await expect(page.locator('.message-bubble:not(.tool-use) .message-facts')).toHaveCount(0);
+		const call = (id: string) => page.locator(`.tool-slot[data-tool-call="${id}"]`);
+		const row = (id: string) => call(id).locator('.tool-row');
+		// The nine calls make one run; every result sits in its call.
+		await expect(page.locator('.tool-run-head', { hasText: '9 calls' })).toHaveText(/9 calls · 3 files changed · 2 failed/);
+		await expect(page.locator('.tool-row.lone')).toHaveCount(0);
+		// What each line says.
+		await expect(row('call-8').locator('.arg')).toHaveText('npm run check');
+		await expect(row('call-8').locator('.facts')).toHaveText('12.0s · failed');
+		await expect(row('call-3').locator('.arg')).toHaveText('src/b.rs');
+		await expect(row('call-4').locator('.facts')).toHaveText('+3 −2');
+		await expect(row('toolu_r1').locator('.facts')).toHaveText('30 lines');
+		await expect(row('toolu_t1').locator('.arg')).toHaveText('Install passport strategy');
+		await expect(row('toolu_m1').locator('.tool')).toHaveText('github');
+		await expect(row('call-99').locator('.facts')).toHaveText('');
+		// Failures open by themselves; the rest open on a click.
+		await expect(row('call-8')).toHaveAttribute('aria-expanded', 'true');
+		await expect(call('call-8').locator('.output')).toContainText("Cannot find name 'env'");
+		await expect(row('call-6')).toHaveAttribute('aria-expanded', 'true');
+		await expect(call('call-6').locator('.output')).toHaveText('permission denied');
+		await expect(row('call-4')).toHaveAttribute('aria-expanded', 'false');
+		await row('call-4').click();
+		await expect(call('call-4').locator('.d.add')).toHaveCount(3);
+		await row('toolu_t1').click();
+		await expect(call('toolu_t1').locator('.todo li')).toHaveCount(4);
+		// Navigation names the calls the same way.
+		await expect(page.locator('.nav-desktop .nav-text', { hasText: 'Bash npm run check' })).toHaveCount(1);
 		await expectNoUnhandledCommands(page);
-		await page.locator('.conversation-area').evaluate((element) => (element.scrollTop = element.scrollHeight));
+		// The header buttons fit the card: clicking Show Tools did not scroll
+		// the card sideways (it cut the left column off before).
+		await expect.poll(() => page.locator('.overlay-card').evaluate((element) => element.scrollLeft)).toBe(0);
 		await snapOrSkipWithoutBaseline(page, testInfo, 'overlay-activity-tool-rows');
 	});
 

@@ -116,6 +116,17 @@ pub struct UserMessage {
     pub images: Vec<ImageBlock>,
     /// `tool_use_id`s of the tool_result blocks in this entry
     pub tool_result_ids: Vec<String>,
+    /// Each tool_result block of this entry on its own: its call id, text
+    /// and error flag. Empty for a prompt.
+    pub tool_results: Vec<ToolResultPart>,
+}
+
+/// One tool_result block of a user entry.
+#[derive(Debug, Clone, Serialize, PartialEq, Default)]
+pub struct ToolResultPart {
+    pub tool_use_id: Option<String>,
+    pub text: String,
+    pub is_error: bool,
 }
 
 impl<'de> Deserialize<'de> for UserMessage {
@@ -136,6 +147,7 @@ impl<'de> Deserialize<'de> for UserMessage {
 
         let mut images = Vec::new();
         let mut tool_result_ids = Vec::new();
+        let mut tool_results = Vec::new();
         let (content, is_tool_result) = match content_value {
             Some(Value::String(s)) => (s.clone(), false),
             Some(Value::Array(arr)) => {
@@ -145,24 +157,35 @@ impl<'de> Deserialize<'de> for UserMessage {
                     match item.get("type").and_then(|t| t.as_str()) {
                         Some("tool_result") => {
                             has_tool_result = true;
-                            if let Some(id) = item.get("tool_use_id").and_then(|v| v.as_str()) {
+                            let id = item.get("tool_use_id").and_then(|v| v.as_str());
+                            if let Some(id) = id {
                                 tool_result_ids.push(id.to_string());
                             }
+                            let mut texts = Vec::new();
                             if let Some(content) = item.get("content") {
                                 match content {
-                                    Value::String(s) => parts.push(s.clone()),
+                                    Value::String(s) => texts.push(s.clone()),
                                     Value::Array(inner) => {
                                         for block in inner {
                                             if let Some(text) =
                                                 block.get("text").and_then(|t| t.as_str())
                                             {
-                                                parts.push(text.to_string());
+                                                texts.push(text.to_string());
                                             }
                                         }
                                     }
                                     _ => {}
                                 }
                             }
+                            tool_results.push(ToolResultPart {
+                                tool_use_id: id.map(str::to_string),
+                                text: texts.join("\n"),
+                                is_error: item
+                                    .get("is_error")
+                                    .and_then(Value::as_bool)
+                                    .unwrap_or(false),
+                            });
+                            parts.extend(texts);
                         }
                         Some("text") => {
                             if let Some(text) = item.get("text").and_then(|t| t.as_str()) {
@@ -205,6 +228,7 @@ impl<'de> Deserialize<'de> for UserMessage {
             is_tool_result,
             images,
             tool_result_ids,
+            tool_results,
         })
     }
 }
@@ -566,54 +590,114 @@ fn strip_ansi_codes(s: &str) -> String {
 pub fn extract_messages(
     entries: &[SessionEntry],
 ) -> Vec<(String, MessageType, String, Vec<ImageBlock>)> {
-    let mut messages = Vec::new();
+    extract_message_rows(entries)
+        .into_iter()
+        .map(|row| (row.timestamp, row.message_type, row.content, row.images))
+        .collect()
+}
+
+/// One conversation row of a Claude Code transcript.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MessageRow {
+    pub timestamp: String,
+    pub message_type: MessageType,
+    pub content: String,
+    pub images: Vec<ImageBlock>,
+    /// The tool call a tool use or tool result row belongs to.
+    pub tool_use_id: Option<String>,
+    /// A tool result the transcript marks as an error.
+    pub is_error: bool,
+}
+
+impl MessageRow {
+    fn new(timestamp: &str, message_type: MessageType, content: String) -> Self {
+        Self {
+            timestamp: timestamp.to_string(),
+            message_type,
+            content,
+            images: Vec::new(),
+            tool_use_id: None,
+            is_error: false,
+        }
+    }
+}
+
+/// The rows of `extract_messages`, with the tool call id and error flag of
+/// each tool row. A user entry that answers several tool calls at once gives
+/// one result row per call, so each result can be told apart.
+pub fn extract_message_rows(entries: &[SessionEntry]) -> Vec<MessageRow> {
+    let mut messages: Vec<MessageRow> = Vec::new();
 
     for entry in entries {
         match entry {
             SessionEntry::User { base, message } => {
                 if message.is_tool_result {
-                    messages.push((
-                        base.timestamp.clone(),
-                        MessageType::ToolResult,
-                        message.content.clone(),
-                        vec![],
-                    ));
+                    let results = &message.tool_results;
+                    let joined = results
+                        .iter()
+                        .map(|r| r.text.as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    if results.len() > 1 && joined == message.content {
+                        for result in results {
+                            let text = if result.text.is_empty() {
+                                "[tool result]".to_string()
+                            } else {
+                                result.text.clone()
+                            };
+                            let mut row =
+                                MessageRow::new(&base.timestamp, MessageType::ToolResult, text);
+                            row.tool_use_id = result.tool_use_id.clone();
+                            row.is_error = result.is_error;
+                            messages.push(row);
+                        }
+                    } else {
+                        let mut row = MessageRow::new(
+                            &base.timestamp,
+                            MessageType::ToolResult,
+                            message.content.clone(),
+                        );
+                        if let [result] = results.as_slice() {
+                            row.tool_use_id = result.tool_use_id.clone();
+                            row.is_error = result.is_error;
+                        }
+                        messages.push(row);
+                    }
                 } else if is_system_content(&message.content) {
                     let cleaned = clean_system_message(&message.content);
                     if !cleaned.is_empty() {
-                        messages.push((
-                            base.timestamp.clone(),
+                        messages.push(MessageRow::new(
+                            &base.timestamp,
                             MessageType::System,
                             cleaned,
-                            vec![],
                         ));
                     }
                 } else {
-                    messages.push((
-                        base.timestamp.clone(),
-                        MessageType::User,
-                        message.content.clone(),
-                        message.images.clone(),
-                    ));
+                    messages.push(MessageRow {
+                        images: message.images.clone(),
+                        ..MessageRow::new(
+                            &base.timestamp,
+                            MessageType::User,
+                            message.content.clone(),
+                        )
+                    });
                 }
             }
             SessionEntry::Assistant { base, message } => {
                 for content in &message.content {
                     match content {
                         MessageContent::Text { text } => {
-                            messages.push((
-                                base.timestamp.clone(),
+                            messages.push(MessageRow::new(
+                                &base.timestamp,
                                 MessageType::Assistant,
                                 text.clone(),
-                                vec![],
                             ));
                         }
                         MessageContent::Thinking { thinking, .. } => {
-                            messages.push((
-                                base.timestamp.clone(),
+                            messages.push(MessageRow::new(
+                                &base.timestamp,
                                 MessageType::Thinking,
                                 thinking.clone(),
-                                vec![],
                             ));
                         }
                         MessageContent::ToolUse { id, name, input } => {
@@ -623,12 +707,10 @@ pub fn extract_messages(
                                 id,
                                 serde_json::to_string_pretty(input).unwrap_or_default()
                             );
-                            messages.push((
-                                base.timestamp.clone(),
-                                MessageType::ToolUse,
-                                tool_desc,
-                                vec![],
-                            ));
+                            messages.push(MessageRow {
+                                tool_use_id: Some(id.clone()),
+                                ..MessageRow::new(&base.timestamp, MessageType::ToolUse, tool_desc)
+                            });
                         }
                         MessageContent::ToolResult {
                             tool_use_id,
@@ -642,12 +724,15 @@ pub fn extract_messages(
                             };
                             let tool_desc =
                                 format!("[{}] {}: {}", result_type, tool_use_id, content);
-                            messages.push((
-                                base.timestamp.clone(),
-                                MessageType::ToolResult,
-                                tool_desc,
-                                vec![],
-                            ));
+                            messages.push(MessageRow {
+                                tool_use_id: Some(tool_use_id.clone()),
+                                is_error: is_error.unwrap_or(false),
+                                ..MessageRow::new(
+                                    &base.timestamp,
+                                    MessageType::ToolResult,
+                                    tool_desc,
+                                )
+                            });
                         }
                         MessageContent::Unknown => {}
                     }
@@ -1011,6 +1096,80 @@ mod tests {
         }
     }
 
+    fn tool_result_entry(content: serde_json::Value) -> SessionEntry {
+        SessionEntry::User {
+            base: make_base("2026-01-01T00:00:00Z"),
+            message: serde_json::from_value(serde_json::json!({
+                "role": "user",
+                "content": content
+            }))
+            .unwrap(),
+        }
+    }
+
+    #[test]
+    fn message_rows_carry_the_call_id_and_error_of_a_tool_result() {
+        let rows = extract_message_rows(&[tool_result_entry(serde_json::json!([
+            { "type": "tool_result", "tool_use_id": "toolu_1", "is_error": true,
+              "content": [{ "type": "text", "text": "permission denied" }] }
+        ]))]);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].message_type, MessageType::ToolResult);
+        assert_eq!(rows[0].content, "permission denied");
+        assert_eq!(rows[0].tool_use_id.as_deref(), Some("toolu_1"));
+        assert!(rows[0].is_error);
+    }
+
+    #[test]
+    fn message_rows_split_an_entry_that_answers_several_calls() {
+        let entries = [tool_result_entry(serde_json::json!([
+            { "type": "tool_result", "tool_use_id": "toolu_a", "content": "first" },
+            { "type": "tool_result", "tool_use_id": "toolu_b", "is_error": true, "content": "second" }
+        ]))];
+        let rows = extract_message_rows(&entries);
+        let got: Vec<_> = rows
+            .iter()
+            .map(|r| (r.content.as_str(), r.tool_use_id.as_deref(), r.is_error))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("first", Some("toolu_a"), false),
+                ("second", Some("toolu_b"), true)
+            ]
+        );
+    }
+
+    #[test]
+    fn message_rows_keep_one_row_when_an_entry_has_text_besides_results() {
+        let rows = extract_message_rows(&[tool_result_entry(serde_json::json!([
+            { "type": "tool_result", "tool_use_id": "toolu_a", "content": "first" },
+            { "type": "tool_result", "tool_use_id": "toolu_b", "content": "second" },
+            { "type": "text", "text": "note" }
+        ]))]);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].content, "first\nsecond\nnote");
+        assert_eq!(rows[0].tool_use_id, None);
+    }
+
+    #[test]
+    fn message_rows_give_a_tool_use_its_id() {
+        let entries = vec![SessionEntry::assistant_fixture(
+            make_base("2026-01-01T00:00:00Z"),
+            "msg_1",
+            vec![MessageContent::ToolUse {
+                id: "toolu_x".to_string(),
+                name: "Bash".to_string(),
+                input: serde_json::json!({ "command": "ls" }),
+            }],
+            Some("tool_use"),
+        )];
+        let rows = extract_message_rows(&entries);
+        assert_eq!(rows[0].message_type, MessageType::ToolUse);
+        assert_eq!(rows[0].tool_use_id.as_deref(), Some("toolu_x"));
+        assert!(rows[0].content.starts_with("[Bash] toolu_x - "));
+    }
+
     #[test]
     fn test_extract_messages_empty() {
         assert_eq!(extract_messages(&[]), vec![]);
@@ -1026,6 +1185,7 @@ mod tests {
                 is_tool_result: false,
                 images: vec![],
                 tool_result_ids: vec![],
+                tool_results: vec![],
             },
         }];
         let result = extract_messages(&entries);
@@ -1045,6 +1205,7 @@ mod tests {
                 is_tool_result: true,
                 images: vec![],
                 tool_result_ids: vec![],
+                tool_results: vec![],
             },
         }];
         let result = extract_messages(&entries);
@@ -1172,6 +1333,7 @@ mod tests {
                     is_tool_result: false,
                     images: vec![],
                     tool_result_ids: vec![],
+                    tool_results: vec![],
                 },
             },
             SessionEntry::Unknown,
@@ -1305,6 +1467,7 @@ mod tests {
                 is_tool_result: false,
                 images: vec![],
                 tool_result_ids: vec![],
+                tool_results: vec![],
             },
         }];
         let result = extract_messages(&entries);
@@ -1323,6 +1486,7 @@ mod tests {
                 is_tool_result: false,
                 images: vec![],
                 tool_result_ids: vec![],
+                tool_results: vec![],
             },
         }];
         let result = extract_messages(&entries);
@@ -1340,6 +1504,7 @@ mod tests {
                 is_tool_result: false,
                 images: vec![],
                 tool_result_ids: vec![],
+                tool_results: vec![],
             },
         }];
         let result = extract_messages(&entries);

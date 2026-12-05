@@ -97,6 +97,19 @@ use std::path::Path;
 /// which is a status label and never a recorded tool name.
 const QUESTION_TOOL: &str = "AskUserQuestion";
 
+/// Arguments that name what a tool call is about, first match wins: the
+/// `target` of a `toolCall` event (`Read` and `Glob` paths, `Grep` and
+/// `Glob` patterns, `WebFetch` URLs, `WebSearch` queries, `Skill` names).
+const TARGET_KEYS: &[&str] = &[
+    "file_path",
+    "notebook_path",
+    "url",
+    "query",
+    "pattern",
+    "path",
+    "skill",
+];
+
 /// The whole text of the user line Claude Code writes when the user stops
 /// a turn: while the model answers, and while a tool runs. Only the first
 /// is in a record we have (Claude Code 2.1.336); the second is the form
@@ -129,7 +142,49 @@ pub(crate) fn extract(home: &Path, session_id: &str) -> Result<RawActivity, Stri
         }
         extractor.ingest_bytes(&buffer);
     }
-    Ok(extractor.finish())
+    let mut activity = extractor.finish();
+    if let Some(dir) = path.parent() {
+        add_nested_subagents(
+            &mut activity,
+            &dir.join(session_id).join("subagents"),
+            session_id,
+        );
+    }
+    Ok(activity)
+}
+
+/// Subagents launched inside another tool call (a REPL call), which no
+/// Agent/Task call in the transcript shows: read from the session's
+/// `subagents/*.meta.json` ([`crate::session::subagents::nested_subagents`]).
+fn add_nested_subagents(activity: &mut RawActivity, subagents_dir: &Path, session_id: &str) {
+    let known: std::collections::HashSet<String> = activity
+        .events
+        .iter()
+        .filter(|event| matches!(event.kind, RawKind::Subagent { .. }))
+        .filter_map(|event| event.call_id.clone())
+        .collect();
+    for sub in crate::session::subagents::nested_subagents(subagents_dir, session_id, &known, None)
+    {
+        let finished = sub.completed_at.is_some();
+        activity.events.push(
+            RawEvent::new(
+                sub.started_at,
+                RawKind::Subagent {
+                    agent_type: Some(sub.agent_type),
+                    description: Some(sub.description).filter(|d| !d.is_empty()),
+                    ended_at: sub.completed_at,
+                    duration_ms: None,
+                    status: Some(if finished {
+                        ActivityStatus::Ok
+                    } else {
+                        ActivityStatus::Pending
+                    }),
+                    child_session_key: None,
+                },
+            )
+            .with_call_id(sub.id),
+        );
+    }
 }
 
 /// The ids of the Claude Code sessions under `home/.claude/projects` that
@@ -590,7 +645,14 @@ impl Extractor {
             } else if name == QUESTION_TOOL {
                 RawKind::Question { ended_at: None }
             } else {
-                continue;
+                RawKind::ToolCall {
+                    tool: name.to_string(),
+                    target: TARGET_KEYS
+                        .iter()
+                        .find_map(|key| input_str(key).filter(|value| !value.trim().is_empty())),
+                    ended_at: None,
+                    status: Some(ActivityStatus::Pending),
+                }
             };
             self.open_calls.insert(id.to_string(), self.events.len());
             self.events
@@ -662,6 +724,14 @@ impl Extractor {
                             .and_then(Value::as_u64);
                         *slot = Some(status);
                     }
+                }
+                RawKind::ToolCall {
+                    ended_at,
+                    status: slot,
+                    ..
+                } => {
+                    *ended_at = Some(timestamp.to_string());
+                    *slot = Some(status);
                 }
                 RawKind::Question { ended_at } => *ended_at = Some(timestamp.to_string()),
                 RawKind::Prompt | RawKind::TurnEnd { .. } => {}
@@ -997,6 +1067,69 @@ mod tests {
         assert_eq!(raw.events.len(), 2);
     }
 
+    /// Mac acceptance (2026-12-05): a subagent launched inside a REPL call
+    /// counts in the activity, read from its meta file; an Agent call with
+    /// a meta file of its own counts once.
+    #[test]
+    fn a_subagent_launched_inside_a_repl_call_is_counted() {
+        use crate::session::subagents::nested_test_support::write_agent;
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join(".claude/projects/-p");
+        std::fs::create_dir_all(&dir).unwrap();
+        let lines = [
+            synthetic_prompt(1, "go"),
+            synthetic_tool_use(5, "m1", "toolu_repl", "REPL", json!({ "code": "x" })),
+            synthetic_result(40, "toolu_repl", None, json!({})),
+            synthetic_tool_use(
+                45,
+                "m2",
+                "toolu_agent",
+                "Agent",
+                json!({ "subagent_type": "Explore", "description": "Find it" }),
+            ),
+            synthetic_result(50, "toolu_agent", None, json!({})),
+        ];
+        std::fs::write(dir.join("synthetic.jsonl"), lines.join("\n") + "\n").unwrap();
+        let subagents = dir.join("synthetic/subagents");
+        write_agent(
+            &subagents,
+            "a1",
+            "repl_1",
+            Some("toolu_repl"),
+            Some(true),
+            &[&at(6), &at(30)],
+        );
+        write_agent(
+            &subagents,
+            "a2",
+            "toolu_agent",
+            None,
+            Some(true),
+            &[&at(46)],
+        );
+
+        let activity =
+            session_activity_in(home.path(), "synthetic", SessionProvider::ClaudeCode).unwrap();
+        assert_eq!(activity.summary.subagents, 2);
+        // The REPL call itself, then the subagent it started, then the
+        // Agent call.
+        assert_eq!(
+            kinds(&activity),
+            ["prompt", "toolCall", "subagent", "subagent"]
+        );
+        let (ended, _, _) = subagent_end(&activity, 2);
+        assert_eq!(ended.as_deref(), Some(at(30).as_str()));
+        match &activity.events[2].detail {
+            ActivityDetail::Subagent {
+                agent_type, status, ..
+            } => {
+                assert_eq!(agent_type.as_deref(), Some("scout"));
+                assert_eq!(*status, Some(ActivityStatus::Ok));
+            }
+            other => panic!("not a subagent: {other:?}"),
+        }
+    }
+
     // ── Synthetic lines ─────────────────────────────────────────────
     //
     // Everything below is made up for the test: shapes the corpus record
@@ -1147,6 +1280,7 @@ mod tests {
                 ActivityDetail::FileEdit { .. } => "fileEdit",
                 ActivityDetail::Command { .. } => "command",
                 ActivityDetail::Subagent { .. } => "subagent",
+                ActivityDetail::ToolCall { .. } => "toolCall",
                 ActivityDetail::Wait { .. } => "wait",
                 ActivityDetail::TurnEnd { .. } => "turnEnd",
             })
@@ -1476,11 +1610,42 @@ mod tests {
             let activity = timeline(&[synthetic_tool_use(1, "m1", "c1", tool, json!({}))]);
             assert_eq!(kinds(&activity), ["command"], "{tool}");
         }
-        // Tools that are not events.
-        for tool in ["Read", "Skill", "WebFetch", "Grep", "TodoWrite"] {
-            let input = json!({ "file_path": "/synthetic/a" });
+        // Every other tool is a `toolCall`, with the argument it is about.
+        for (tool, input, target) in [
+            (
+                "Read",
+                json!({ "file_path": "/synthetic/a" }),
+                Some("/synthetic/a"),
+            ),
+            (
+                "Grep",
+                json!({ "pattern": "needle", "path": "src" }),
+                Some("needle"),
+            ),
+            (
+                "WebFetch",
+                json!({ "url": "https://example.com/x", "prompt": "p" }),
+                Some("https://example.com/x"),
+            ),
+            ("Skill", json!({ "skill": "review" }), Some("review")),
+            ("TodoWrite", json!({ "todos": [] }), None),
+            ("mcp__docs__search", json!({ "query": "  " }), None),
+        ] {
             let activity = timeline(&[synthetic_tool_use(1, "m1", "x1", tool, input)]);
-            assert!(activity.events.is_empty(), "{tool}");
+            assert_eq!(kinds(&activity), ["toolCall"], "{tool}");
+            match &activity.events[0].detail {
+                ActivityDetail::ToolCall {
+                    tool: recorded,
+                    target: found,
+                    status,
+                    ..
+                } => {
+                    assert_eq!(recorded, tool);
+                    assert_eq!(found.as_deref(), target, "{tool}");
+                    assert_eq!(*status, Some(ActivityStatus::Pending), "{tool}");
+                }
+                other => panic!("{other:?}"),
+            }
         }
     }
 

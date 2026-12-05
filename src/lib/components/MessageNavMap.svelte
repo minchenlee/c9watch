@@ -2,6 +2,7 @@
 	import type { Conversation, Message } from '$lib/types';
 	import { flyIn } from '$lib/transitions';
 	import { isNavItem } from '$lib/message-filters';
+	import { toolCallTitle } from '$lib/tool-calls';
 
 	interface Props {
 		conversation: Conversation | null;
@@ -11,9 +12,11 @@
 		onExpandToIndex?: (index: number) => void;
 		hideHeader?: boolean;
 		embedded?: boolean;
+		/** Tool paths under it are shown relative to it. */
+		projectPath?: string | null;
 	}
 
-	let { conversation, scrollContainer, showTools = $bindable(false), showThinking = $bindable(true), onExpandToIndex, hideHeader = false, embedded = false }: Props = $props();
+	let { conversation, scrollContainer, showTools = $bindable(false), showThinking = $bindable(true), onExpandToIndex, hideHeader = false, embedded = false, projectPath = null }: Props = $props();
 
 	// Filter for "milestone" messages - user messages, tool blocks, and thinking steps
 	let items = $derived.by(() => {
@@ -109,7 +112,7 @@
 			>
 				<span class="nav-index">{index + 1}</span>
 				<span class="nav-icon">{getMessageIcon(msg)}</span>
-				<span class="nav-text">{truncateContent(msg.content)}</span>
+				<span class="nav-text">{truncateContent(msg.messageType === 'ToolUse' ? toolCallTitle(msg, projectPath) || msg.content : msg.content)}</span>
 				<div class="nav-indicator"></div>
 			</div>
 		{/each}
