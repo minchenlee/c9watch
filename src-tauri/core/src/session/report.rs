@@ -15,7 +15,7 @@
 //!
 //! How a report combines with install-free detection:
 //!
-//! - **Codex and Cursor** (sources with an adapter): a report only changes a
+//! - **Codex, Cursor and Grok Build** (sources with an adapter): a report only changes a
 //!   session the adapter lists, so liveness, `killed` and `pid reuse` stay
 //!   the adapter's. An open wait shows `NeedsAttention` at once. The Codex
 //!   35 s escalation guess is dropped for a call when the hook saw the
@@ -44,7 +44,7 @@ use std::path::{Path, PathBuf};
 pub const REPORT_SCHEMA: u32 = 1;
 /// Folder under the app data folder.
 pub const REPORT_DIR_NAME: &str = "reports";
-/// A report on a Codex or Cursor session is used while it is this fresh.
+/// A report on a Codex, Cursor or Grok Build session is used while it is this fresh.
 pub const ADAPTER_TTL_MS: i64 = 24 * 60 * 60 * 1000;
 /// A source without an adapter disappears after this long without a report.
 pub const UNREGISTERED_TTL_MS: i64 = 60 * 60 * 1000;
@@ -80,14 +80,28 @@ const MAX_PROJECT_PATH: usize = 4096;
 pub enum Harness {
     Codex,
     Cursor,
+    /// Grok Build CLI 1.x (`~/.grok/hooks/*.json`). Written from its hook
+    /// guide only (open-source grok-build 2bdd1d6,
+    /// `crates/codegen/xai-grok-pager/docs/user-guide/10-hooks.md`); no
+    /// real Grok Build hook event has been read.
+    Grok,
 }
 
 impl Harness {
+    pub const ALL: [Harness; 3] = [Harness::Codex, Harness::Cursor, Harness::Grok];
+
     pub fn source(self) -> &'static str {
         match self {
             Harness::Codex => "codex",
             Harness::Cursor => "cursor",
+            Harness::Grok => "grok",
         }
+    }
+
+    /// Whether `source` is a harness with an adapter: its reports change
+    /// the adapter's sessions and are never rows of their own.
+    pub fn is_adapter_source(source: &str) -> bool {
+        Harness::ALL.iter().any(|h| h.source() == source)
     }
 }
 
@@ -118,6 +132,15 @@ pub struct ReportWait {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<String>,
     pub since_ms: i64,
+    /// Grok Build only: the tool calls ([`PendingCall::call`]) pending when
+    /// the wait opened, not yet answered. The prompt is about one of them,
+    /// so the wait ends when all have a result. Empty: none was known.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub calls: Vec<String>,
+    /// Grok Build only: c9watch cannot tell which call this prompt is
+    /// about, so no tool result ends it ([`GrokState::unsure`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unpaired: bool,
 }
 
 /// The state file of one reported session.
@@ -146,6 +169,67 @@ pub struct ReportRecord {
     /// Only for a source without an adapter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_path: Option<String>,
+    /// Grok Build only; empty, and left out of the file, for other sources.
+    #[serde(flatten)]
+    pub grok: GrokState,
+}
+
+/// What a Grok Build record keeps to tell which tool call a prompt is
+/// about ([`ingest`]). Every field is left out of the file while empty.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GrokState {
+    /// The session ids of the subagents this session started and that have
+    /// not stopped (from its own `SubagentStart`, whose `subagentId` is the
+    /// child session's id, or a linked subagent's; removed on the child's
+    /// `SubagentStop`). At most [`MAX_SUBAGENTS`], newest kept. A subagent's
+    /// approval prompt arrives on this session, its tool results on its own
+    /// id; this list ties the two. Any turn end of the subagent
+    /// (`SubagentStop`, `StopCancelled`, `StopFailure`) or the session's own
+    /// user interrupt moves it to `stopped_subagents`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subagents: Vec<String>,
+    /// Subagents unlinked at their `SubagentStop`. Grok Build can still wake
+    /// one (its stop blocked by another hook, or woken again): its next event
+    /// links it again. At most [`MAX_SUBAGENTS`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stopped_subagents: Vec<String>,
+    /// The last event of a subagent in either list. With none for
+    /// [`SUBAGENT_SILENCE_MS`], both lists are cleared and the subagents'
+    /// pending calls end ([`expire_subagents`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagents_seen_ms: Option<i64>,
+    /// Tool calls of this session and its linked subagents whose
+    /// `PreToolUse` was seen and whose result was not (at most
+    /// [`MAX_PENDING_CALLS`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_calls: Vec<PendingCall>,
+    /// A `PreToolUse` was seen for this session or a linked subagent, so its
+    /// tool calls are paired.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pre_seen: bool,
+    /// c9watch may have missed a tool call of this session (a pending call
+    /// dropped, a result whose `PreToolUse` was not seen, a `PreToolUse`
+    /// with no id, an event of a subagent with no known parent, or an event
+    /// that could not be recorded). Until the session's turn is over with no
+    /// subagent left, every wait is unpaired.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unsure: bool,
+    /// The newest noted loss ([`GROK_LOSSES_FILE`]) this record took in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loss_seen_ms: Option<i64>,
+    /// Waits a tool result ended in the last [`ENDED_WAIT_MEMORY_MS`]: a loss
+    /// noted later from before that end opens them again, unpaired.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ended_waits: Vec<EndedWait>,
+}
+
+/// A Grok Build wait a tool result ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EndedWait {
+    pub since_ms: i64,
+    pub ended_ms: i64,
 }
 
 impl ReportRecord {
@@ -161,6 +245,7 @@ impl ReportRecord {
             waits: Vec::new(),
             subagent_waits_cleared_ms: None,
             project_path: None,
+            grok: GrokState::default(),
         }
     }
 
@@ -169,6 +254,47 @@ impl ReportRecord {
             self.state = state;
             self.state_since_ms = now_ms;
         }
+    }
+
+    /// Grok Build: the waits the session's own turn end does not end: a
+    /// wait with a linked subagent's call pending (kept with only those
+    /// calls) and, while a subagent is linked or one with no known parent
+    /// was seen (`orphans`), an unpaired wait.
+    fn waits_past_turn(&self, orphans: bool) -> Vec<ReportWait> {
+        let subagents = orphans || !self.grok.subagents.is_empty();
+        self.waits
+            .iter()
+            .filter_map(|wait| {
+                if wait.unpaired {
+                    return subagents.then(|| wait.clone());
+                }
+                let calls: Vec<String> = wait
+                    .calls
+                    .iter()
+                    .filter(|c| self.subagent_call_pending(c))
+                    .cloned()
+                    .collect();
+                (!calls.is_empty()).then(|| ReportWait {
+                    calls,
+                    ..wait.clone()
+                })
+            })
+            .collect()
+    }
+
+    fn subagent_call_pending(&self, call: &str) -> bool {
+        self.grok
+            .pending_calls
+            .iter()
+            .any(|p| p.call == call && p.agent.is_some())
+    }
+
+    /// Grok Build: whether a wait may outlast a turn end the session's own
+    /// files show: an unpaired wait, or one with a subagent's call pending.
+    pub fn has_wait_past_turn(&self) -> bool {
+        self.waits
+            .iter()
+            .any(|w| w.unpaired || w.calls.iter().any(|c| self.subagent_call_pending(c)))
     }
 
     /// The open waits; none once the session ended.
@@ -277,6 +403,8 @@ pub fn apply(
                     tool_name: tool_name.clone(),
                     agent_id: agent_id.clone(),
                     since_ms: now_ms,
+                    calls: Vec::new(),
+                    unpaired: false,
                 });
             }
         }
@@ -359,6 +487,8 @@ pub fn apply_state(
                     tool_name,
                     agent_id: None,
                     since_ms: now_ms,
+                    calls: Vec::new(),
+                    unpaired: false,
                 }];
             }
         }
@@ -414,12 +544,47 @@ pub struct HarnessPayload {
     /// subagent's thread id in its file name; never stored.
     #[serde(default)]
     pub agent_transcript_path: Option<String>,
+    /// Grok Build: its payload keys are camelCase (`hook_event_name` is the
+    /// one snake_case key). Separate fields, not aliases, so a payload with
+    /// both spellings still parses.
+    #[serde(default, rename = "sessionId")]
+    pub session_id_camel: Option<String>,
+    /// Grok Build.
+    #[serde(default, rename = "toolName")]
+    pub tool_name_camel: Option<String>,
+    /// Grok Build `Notification`: `permission_prompt`, `idle_prompt`, ...
+    #[serde(default, rename = "notificationType")]
+    pub notification_type: Option<String>,
+    /// Grok Build: present on an event that fired inside a subagent, and on
+    /// the parent's `SubagentStart` (the type of the subagent it started).
+    #[serde(default, rename = "subagentType")]
+    pub subagent_type: Option<String>,
+    /// Grok Build `SubagentStart` (fired on the parent) and `SubagentStop`
+    /// (fired on the subagent): the subagent's session id.
+    #[serde(default, rename = "subagentId")]
+    pub subagent_id: Option<String>,
+    /// Grok Build tool events: the model's call id, pairing `PreToolUse`
+    /// with its result. Only a hash of it is stored.
+    #[serde(default, rename = "toolUseId")]
+    pub tool_use_id_camel: Option<String>,
+    /// Grok Build's snake_case copy of `toolUseId`.
+    #[serde(default)]
+    pub tool_use_id: Option<String>,
+    /// Grok Build `StopCancelled`: why the turn was cancelled
+    /// (`user_interrupt`, ...). Any JSON is accepted, so another harness's
+    /// `reason` of another type does not stop its payload from parsing.
+    #[serde(default)]
+    pub reason: Option<serde_json::Value>,
 }
 
 /// The event a payload means for `harness`.
 pub fn harness_event(harness: Harness, payload: &HarnessPayload) -> Event {
     let name = payload.hook_event_name.as_deref().unwrap_or_default();
-    let tool_name = payload.tool_name.as_deref().and_then(clean_tool_name);
+    let tool_name = payload
+        .tool_name
+        .as_deref()
+        .or(payload.tool_name_camel.as_deref())
+        .and_then(clean_tool_name);
     let agent_id = payload.agent_id.as_deref().and_then(clean_id);
     match harness {
         // https://learn.chatgpt.com/docs/hooks (read 2026-12-04).
@@ -463,6 +628,52 @@ pub fn harness_event(harness: Harness, payload: &HarnessPayload) -> Event {
             "sessionEnd" => Event::End,
             _ => Event::Ignore,
         },
+        // Grok Build 1.x hook guide (open-source grok-build 2bdd1d6,
+        // `xai-grok-pager/docs/user-guide/10-hooks.md`); never captured.
+        // `hook_event_name` carries the PascalCase name. A `Notification`
+        // of type `permission_prompt` "fires only when a permission UI is
+        // actually waiting"; `idle_prompt` fires about a minute after any
+        // turn end. `StopCancelled` runs instead of `Stop` on an interrupt
+        // or a declined prompt. `SubagentStart` fires on the parent session
+        // (it carries `subagentType` too: the type it started) and links the
+        // subagent; `SubagentStop`, or the subagent's own `StopCancelled` or
+        // `StopFailure`, fires on the subagent and unlinks it ([`ingest`]). Any other event that carries `subagentType` fired
+        // inside a subagent, under the subagent's own session id: only its
+        // tool results count, and only on a parent that linked it.
+        Harness::Grok => match name {
+            "SubagentStart" => Event::Activity,
+            "SubagentStop" => Event::Ignore,
+            _ if payload.subagent_type.is_some() => match name {
+                "PostToolUse" | "PostToolUseFailure" | "PermissionDenied" => Event::ToolDone {
+                    tool_name,
+                    agent_id: None,
+                },
+                // The subagent's turn ended instead of `SubagentStop`
+                // (`turn_end_hooks.rs:1`): cancelled, as for its own declined
+                // permission (hook guide, `StopCancelled`), or failed.
+                "StopCancelled" | "StopFailure" => Event::Interrupted,
+                _ => Event::Ignore,
+            },
+            "SessionStart" => Event::Start,
+            "UserPromptSubmit" => Event::Prompt,
+            "Notification" => match payload.notification_type.as_deref() {
+                Some("permission_prompt") => Event::AskApproval {
+                    tool_name,
+                    agent_id: None,
+                },
+                Some("idle_prompt") => Event::TurnEnd,
+                _ => Event::Ignore,
+            },
+            "PostToolUse" | "PostToolUseFailure" | "PermissionDenied" => Event::ToolDone {
+                tool_name,
+                agent_id: None,
+            },
+            "PreToolUse" | "PreCompact" | "PostCompact" => Event::Activity,
+            "Stop" | "StopFailure" => Event::TurnEnd,
+            "StopCancelled" => Event::Interrupted,
+            "SessionEnd" => Event::End,
+            _ => Event::Ignore,
+        },
     }
 }
 
@@ -480,6 +691,11 @@ pub fn harness_session_id(harness: Harness, payload: &HarnessPayload) -> Option<
             .as_deref()
             .and_then(clean_id)
             .or_else(|| payload.session_id.as_deref().and_then(clean_id)),
+        Harness::Grok => payload
+            .session_id_camel
+            .as_deref()
+            .or(payload.session_id.as_deref())
+            .and_then(clean_id),
     }
 }
 
@@ -521,6 +737,9 @@ fn ingest_limited(
     // writes into a closed pipe.
     let _ = std::io::copy(&mut reader, &mut std::io::sink());
     let payload = parsed.map_err(|_| "unreadable hook payload")?;
+    if harness == Harness::Grok {
+        return ingest_grok(&payload, dir, now_ms);
+    }
     let event = harness_event(harness, &payload);
     if event == Event::Ignore {
         return Ok(());
@@ -556,6 +775,859 @@ fn ingest_limited(
         project_path: None,
     };
     update(dir, &ctx, |current| apply(current, &event, &ctx, now_ms))
+}
+
+/// The most subagents a Grok Build record links (and, apart, remembers as
+/// stopped).
+pub const MAX_SUBAGENTS: usize = 16;
+
+/// The most tool calls a Grok Build record tracks as started and not
+/// answered. Past it, the oldest is dropped and the record is unsure
+/// ([`GrokState::unsure`]).
+pub const MAX_PENDING_CALLS: usize = 16;
+
+/// How long a Grok Build hook waits for a busy file, to write a record, to
+/// look up a subagent's parent or to note a loss (Grok Build's hook timeout
+/// is 5 s).
+const GROK_LOCK_BUDGET: std::time::Duration = std::time::Duration::from_millis(1000);
+
+/// How long a wait a tool result ended is remembered ([`GrokState::ended_waits`]).
+const ENDED_WAIT_MEMORY_MS: i64 = 60_000;
+
+/// The file, next to the records, that notes Grok Build events c9watch
+/// could not record, so that every Grok Build record turns unsure
+/// ([`GrokLosses`]). Not a `.json` file: never read as a record.
+pub const GROK_LOSSES_FILE: &str = "grok-losses.state";
+
+/// The most loss times the losses file keeps (the newest).
+const MAX_LOSSES: usize = 32;
+
+/// How long a subagent with no known parent keeps unpaired waits open past
+/// a turn end, unless its `SubagentStop` comes first.
+const ORPHAN_TTL_MS: i64 = 60 * 60 * 1000;
+
+/// How long linked subagents stay linked with no event from any of them.
+/// A subagent waiting on a prompt sends nothing, so this bounds how long
+/// such a prompt shows; it also bounds a subagent whose turn end was lost.
+pub(crate) const SUBAGENT_SILENCE_MS: i64 = 60 * 60 * 1000;
+
+/// A Grok Build tool call whose `PreToolUse` was seen and whose result
+/// (`PostToolUse`, `PostToolUseFailure`, `PermissionDenied`) was not.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingCall {
+    /// 12 hex of the SHA-256 of the session id and the `toolUseId` (no id
+    /// or tool input is kept).
+    pub call: String,
+    /// 8 hex of the SHA-256 of the subagent's session id, for a linked
+    /// subagent's call; none for the session's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+}
+
+/// Grok Build events c9watch could not record: a record it could not write
+/// in time, a parent it could not look up, a subagent with no known parent.
+/// Kept in [`GROK_LOSSES_FILE`]; ids only, nothing of the event.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GrokLosses {
+    /// When each loss happened (the hook's start time), newest last.
+    #[serde(default)]
+    losses: Vec<i64>,
+    /// Lost approval prompts: the session they opened on, and when.
+    #[serde(default)]
+    prompts: Vec<LostPrompt>,
+    /// Subagents whose events came with no known parent.
+    #[serde(default)]
+    orphans: Vec<Orphan>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct LostPrompt {
+    session: String,
+    ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Orphan {
+    child: String,
+    ms: i64,
+}
+
+/// The losses file as one hook run read it.
+enum Losses {
+    Read(GrokLosses),
+    /// It exists and could not be read: anything may have been lost.
+    Unreadable,
+}
+
+impl Losses {
+    /// A subagent with no known parent was seen and has not stopped.
+    fn orphans(&self, now_ms: i64) -> bool {
+        match self {
+            Losses::Read(l) => l.orphans.iter().any(|o| now_ms - o.ms <= ORPHAN_TTL_MS),
+            Losses::Unreadable => true,
+        }
+    }
+
+    fn is_orphan(&self, child: &str) -> bool {
+        matches!(self, Losses::Read(l) if l.orphans.iter().any(|o| o.child == child))
+    }
+
+    fn latest(&self) -> Option<i64> {
+        match self {
+            Losses::Read(l) => l.losses.iter().copied().max(),
+            Losses::Unreadable => None,
+        }
+    }
+}
+
+#[cfg(unix)]
+fn read_losses(dir: &Path, budget: std::time::Duration) -> Losses {
+    use crate::claude_hooks::{bounded_read, lock_within, safe_directory, safe_file};
+    match std::fs::symlink_metadata(dir.join(GROK_LOSSES_FILE)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Losses::Read(GrokLosses::default())
+        }
+        _ => {}
+    }
+    let read = || -> Option<GrokLosses> {
+        let directory = safe_directory(dir, false).ok()?;
+        let file = safe_file(&directory, std::ffi::OsStr::new(GROK_LOSSES_FILE), false).ok()?;
+        let mut file = lock_within(file, false, budget).ok()?;
+        let bytes = bounded_read(&mut file, MAX_STATE_BYTES).ok()?;
+        serde_json::from_slice(&bytes).ok()
+    };
+    read().map_or(Losses::Unreadable, Losses::Read)
+}
+
+#[cfg(not(unix))]
+fn read_losses(_dir: &Path, _budget: std::time::Duration) -> Losses {
+    Losses::Read(GrokLosses::default())
+}
+
+/// Changes the losses file under its lock; old entries are dropped.
+#[cfg(unix)]
+fn change_losses(dir: &Path, now_ms: i64, change: impl FnOnce(&mut GrokLosses)) {
+    use crate::claude_hooks::{bounded_read, lock_within, safe_directory, safe_file};
+    use std::io::{Seek, SeekFrom, Write};
+    let write = || -> Result<(), String> {
+        let directory = safe_directory(dir, true)?;
+        let file = safe_file(&directory, std::ffi::OsStr::new(GROK_LOSSES_FILE), true)?;
+        let mut file = lock_within(file, true, GROK_LOCK_BUDGET)?;
+        // A file that cannot be read or parsed is replaced: left alone it
+        // would keep every record unsure and unsettled.
+        let bytes = bounded_read(&mut file, MAX_STATE_BYTES).unwrap_or_default();
+        let mut losses: GrokLosses = serde_json::from_slice(&bytes).unwrap_or_default();
+        change(&mut losses);
+        let recent = |ms: i64, ttl: i64| (-FUTURE_SKEW_MS..=ttl).contains(&(now_ms - ms));
+        losses.losses.retain(|ms| recent(*ms, ADAPTER_TTL_MS));
+        losses.losses.sort_unstable();
+        let extra = losses.losses.len().saturating_sub(MAX_LOSSES);
+        losses.losses.drain(..extra);
+        losses.prompts.retain(|p| recent(p.ms, ADAPTER_TTL_MS));
+        let extra = losses.prompts.len().saturating_sub(MAX_SUBAGENTS);
+        losses.prompts.drain(..extra);
+        losses.orphans.retain(|o| recent(o.ms, ORPHAN_TTL_MS));
+        let extra = losses.orphans.len().saturating_sub(MAX_SUBAGENTS);
+        losses.orphans.drain(..extra);
+        let out = serde_json::to_vec(&losses).map_err(|_| "cannot encode losses")?;
+        file.set_len(0).map_err(|_| "cannot write losses")?;
+        file.seek(SeekFrom::Start(0))
+            .map_err(|_| "cannot write losses")?;
+        file.write_all(&out).map_err(|_| "cannot write losses")?;
+        Ok(())
+    };
+    let _ = write();
+}
+
+#[cfg(not(unix))]
+fn change_losses(_dir: &Path, _now_ms: i64, _change: impl FnOnce(&mut GrokLosses)) {}
+
+fn short_hash(parts: &[&str], hex: usize) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    for part in parts {
+        hasher.update(part.as_bytes());
+        hasher.update([0]);
+    }
+    hasher.finalize()[..hex / 2]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// What one Grok Build hook run could not record.
+#[derive(Default)]
+struct Lost {
+    any: bool,
+    prompt: bool,
+    orphan: Option<String>,
+    orphan_stopped: Option<String>,
+}
+
+/// Grok Build. How a wait ends is decided by tool-call order, never by
+/// folder or by a guess about which call was prompted, and when c9watch
+/// cannot be sure, the wait waits for the turn to be over:
+///
+/// - `PreToolUse` fires for a tool call before Grok Build checks its
+///   permission (open-source grok-build 2bdd1d6,
+///   `acp_session_impl/tool_calls.rs`: the gate at 1633-1659 runs before
+///   `permission_requested` at 1824 and the permission request at
+///   1840-1847; the gate is awaited, so its hook has finished first), and
+///   the same `toolUseId` (the model's call id) is on `PreToolUse`
+///   (`tool_calls.rs:1310`, 2789-2806), `PostToolUse` and
+///   `PostToolUseFailure` (`hook_dispatch.rs:328`, 396) and
+///   `PermissionDenied` (`tool_calls.rs:1451`, 1934-1938).
+/// - So a `permission_prompt` is about a call that was pending (`PreToolUse`
+///   seen, no result) when it opened. A wait records those calls; a result
+///   removes its call from every wait, and a wait ends when all of its calls
+///   have a result. A result for a call that started after the wait opened
+///   ends nothing.
+/// - A linked subagent's calls count like the session's own: the parent's
+///   `SubagentStart` links the subagent's session id (`subagentId`), and a
+///   linked subagent's `SubagentStart` links its own subagent on the same
+///   parent (nesting: `agent/subagent/handle_request.rs:783-788`); any of
+///   its turn ends (`SubagentStop`, `StopFailure`, `StopCancelled`), and the
+///   session's own user interrupt, end its pending calls and unlink it until
+///   its next event; with no subagent event for [`SUBAGENT_SILENCE_MS`] the
+///   subagents are forgotten. The parent's `spawn_subagent` call
+///   stays a candidate until its own result: `SubagentStart` names no call,
+///   and subagents also start from workflows (`handle_request.rs:1046`).
+/// - Unsure ([`GrokState::unsure`]): when a call may have been missed, every
+///   wait is unpaired ([`ReportWait::unpaired`]): no tool result ends it,
+///   only the session's own turn being over (a prompt, a turn end or an
+///   interrupt) with no subagent linked or unknown, the last linked
+///   subagent's stop after the turn is over, or a start or end. An event
+///   that cannot be recorded (a lock busy past [`GROK_LOCK_BUDGET`], a
+///   parent lookup that could not read every record, a subagent with no
+///   known parent) is noted in [`GROK_LOSSES_FILE`]; every Grok Build record
+///   takes it in at its next write, and a wait a tool result ended after the
+///   lost event began opens again, unpaired.
+/// - With no `PreToolUse` seen at all for a session, a wait carries no calls
+///   and ends as before at the session's own tool result.
+fn ingest_grok(payload: &HarnessPayload, dir: &Path, now_ms: i64) -> Result<(), String> {
+    let name = payload.hook_event_name.as_deref().unwrap_or_default();
+    let event = harness_event(Harness::Grok, payload);
+    if event == Event::Ignore && !matches!(name, "SubagentStop" | "PreToolUse") {
+        return Ok(());
+    }
+    let session_id = harness_session_id(Harness::Grok, payload).ok_or("no session id")?;
+    let losses = read_losses(dir, GROK_LOCK_BUDGET);
+    let mut lost = Lost {
+        // Noting it rewrites a file that cannot be parsed.
+        any: matches!(losses, Losses::Unreadable),
+        ..Lost::default()
+    };
+    let result = grok_event(
+        payload,
+        name,
+        &event,
+        &session_id,
+        &losses,
+        &mut lost,
+        dir,
+        now_ms,
+    );
+    if result.is_err() {
+        lost.any = true;
+    }
+    if lost.any || lost.orphan_stopped.is_some() {
+        change_losses(dir, now_ms, |l| {
+            if lost.any {
+                l.losses.push(now_ms);
+            }
+            if lost.prompt {
+                l.prompts.push(LostPrompt {
+                    session: session_id.clone(),
+                    ms: now_ms,
+                });
+            }
+            if let Some(child) = &lost.orphan {
+                l.orphans.retain(|o| o.child != *child);
+                l.orphans.push(Orphan {
+                    child: child.clone(),
+                    ms: now_ms,
+                });
+            }
+            if let Some(child) = &lost.orphan_stopped {
+                l.orphans.retain(|o| o.child != *child);
+            }
+        });
+    }
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+fn grok_event(
+    payload: &HarnessPayload,
+    name: &str,
+    event: &Event,
+    session_id: &str,
+    losses: &Losses,
+    lost: &mut Lost,
+    dir: &Path,
+    now_ms: i64,
+) -> Result<(), String> {
+    let child = payload.subagent_id.as_deref().and_then(clean_id);
+    let call_id = payload
+        .tool_use_id_camel
+        .as_deref()
+        .or(payload.tool_use_id.as_deref())
+        .and_then(clean_id);
+    let call = |session: &str| call_id.as_ref().map(|id| short_hash(&[session, id], 12));
+    if name == "SubagentStart" {
+        let child = child.filter(|c| c != session_id);
+        if let Some(child) = &child {
+            if losses.is_orphan(child) {
+                lost.orphan_stopped = Some(child.clone());
+            }
+        }
+        let parent = match grok_parent(dir, session_id, now_ms) {
+            Parent::Found(parent) => Some(parent),
+            Parent::Missing => None,
+            Parent::Unknown => {
+                lost.any = true;
+                None
+            }
+        };
+        if let Some(parent) = parent {
+            // A linked subagent starting its own subagent: the new one is
+            // linked on the same parent, whose prompts it raises.
+            return grok_update(dir, &parent, losses, now_ms, |current| {
+                let mut record = current.filter(|r| r.state != BaseState::Ended)?;
+                relink(&mut record, session_id, now_ms);
+                if let Some(child) = &child {
+                    relink(&mut record, child, now_ms);
+                }
+                record.updated_ms = now_ms;
+                Some(record)
+            });
+        }
+        let ctx = grok_ctx(session_id);
+        return grok_update(dir, session_id, losses, now_ms, |current| {
+            let mut record = apply(current, &Event::Activity, &ctx, now_ms)?;
+            if let Some(child) = &child {
+                relink(&mut record, child, now_ms);
+            }
+            Some(record)
+        });
+    }
+    // A subagent's turn ends with exactly one of `SubagentStop`,
+    // `StopFailure` or `StopCancelled` (grok-build 2bdd1d6,
+    // `acp_session_impl/turn_end_hooks.rs:1-3`; `stop_gate.rs:208-215`); the
+    // last two carry `subagentType` when fired in a subagent.
+    let child_turn_end =
+        payload.subagent_type.is_some() && matches!(name, "StopFailure" | "StopCancelled");
+    if name == "SubagentStop" || child_turn_end {
+        let child = child.unwrap_or_else(|| session_id.to_string());
+        let parent = match grok_parent(dir, &child, now_ms) {
+            Parent::Found(parent) => parent,
+            Parent::Missing => {
+                if losses.is_orphan(&child) {
+                    lost.orphan_stopped = Some(child);
+                }
+                return Ok(());
+            }
+            Parent::Unknown => {
+                lost.any = true;
+                return Ok(());
+            }
+        };
+        let agent = short_hash(&[&child], 8);
+        return grok_update(dir, &parent, losses, now_ms, |current| {
+            let mut record = current.filter(|r| r.state != BaseState::Ended)?;
+            record.grok.subagents.retain(|c| *c != child);
+            record.grok.stopped_subagents.retain(|c| *c != child);
+            record.grok.stopped_subagents.push(child.clone());
+            let extra = record
+                .grok
+                .stopped_subagents
+                .len()
+                .saturating_sub(MAX_SUBAGENTS);
+            record.grok.stopped_subagents.drain(..extra);
+            record.grok.subagents_seen_ms = Some(now_ms);
+            finish_calls(
+                &mut record,
+                |p| p.agent.as_deref() == Some(agent.as_str()),
+                now_ms,
+            );
+            // The last subagent stopped after the session's turn was over:
+            // nothing can still be asking.
+            if record.grok.subagents.is_empty()
+                && record.state == BaseState::Idle
+                && !losses.orphans(now_ms)
+            {
+                settle(&mut record);
+            }
+            record.updated_ms = now_ms;
+            Some(record)
+        });
+    }
+    let subagent_event = payload.subagent_type.is_some();
+    let parent = match grok_parent(dir, session_id, now_ms) {
+        Parent::Found(parent) => Some(parent),
+        Parent::Missing if subagent_event => {
+            // A subagent whose start c9watch did not see: its calls are not
+            // known, so every Grok Build record turns unsure.
+            lost.any = true;
+            lost.orphan = Some(session_id.to_string());
+            return Ok(());
+        }
+        Parent::Missing => None,
+        Parent::Unknown => {
+            lost.any = true;
+            if subagent_event {
+                lost.orphan = Some(session_id.to_string());
+                return Ok(());
+            }
+            None
+        }
+    };
+    let Some(parent) = parent else {
+        let call = call(session_id);
+        // The user's Stop or Esc cancels every subagent of the session that
+        // a workflow does not own, background ones too (grok-build 2bdd1d6,
+        // `xai-grok-tools` `grok_build/task/coordinator.rs:1531-1562`), and a
+        // subagent reports no turn end of its own for it
+        // (`turn_end_hooks.rs:294-295`).
+        let user_interrupt = name == "StopCancelled"
+            && payload.reason.as_ref().and_then(|r| r.as_str()) == Some("user_interrupt");
+        let result = grok_update(dir, session_id, losses, now_ms, |mut current| {
+            if user_interrupt {
+                if let Some(record) = current.as_mut() {
+                    unlink_subagents(record, now_ms);
+                }
+            }
+            own_event(
+                current,
+                name,
+                event,
+                call,
+                losses,
+                &grok_ctx(session_id),
+                now_ms,
+            )
+        });
+        if result.is_err() && matches!(event, Event::AskApproval { .. }) {
+            lost.prompt = true;
+        }
+        return result;
+    };
+    // A linked subagent's own event: it counts on its parent.
+    let agent = short_hash(&[session_id], 8);
+    let call = call(session_id);
+    grok_update(dir, &parent, losses, now_ms, |current| {
+        let mut record = current.filter(|r| r.state != BaseState::Ended)?;
+        relink(&mut record, session_id, now_ms);
+        match (name, event) {
+            ("PreToolUse", _) => {
+                record.grok.pre_seen = true;
+                match call {
+                    Some(call) => start_call(&mut record, call, Some(agent)),
+                    None => make_unsure(&mut record),
+                }
+            }
+            (_, Event::ToolDone { .. }) => match call {
+                Some(call) if record.grok.pending_calls.iter().any(|p| p.call == call) => {
+                    finish_calls(&mut record, |p| p.call == call, now_ms)
+                }
+                _ if record.grok.pre_seen => make_unsure(&mut record),
+                _ => {}
+            },
+            _ => {}
+        }
+        record.updated_ms = now_ms;
+        Some(record)
+    })
+}
+
+fn grok_ctx(session_id: &str) -> Ctx {
+    Ctx {
+        source: Harness::Grok.source().to_string(),
+        session_id: session_id.to_string(),
+        project_path: None,
+    }
+}
+
+/// Changes the Grok Build record of `session_id`, taking in the noted
+/// losses first (and, for a new record, after).
+fn grok_update(
+    dir: &Path,
+    session_id: &str,
+    losses: &Losses,
+    now_ms: i64,
+    change: impl FnOnce(Option<ReportRecord>) -> Option<ReportRecord>,
+) -> Result<(), String> {
+    update_within(
+        dir,
+        &grok_ctx(session_id),
+        Some(GROK_LOCK_BUDGET),
+        |current| {
+            let current = current.map(|mut r| {
+                take_in_losses(&mut r, losses, now_ms);
+                expire_subagents(&mut r, losses.orphans(now_ms), now_ms);
+                r
+            });
+            let mut next = change(current)?;
+            take_in_losses(&mut next, losses, now_ms);
+            Some(next)
+        },
+    )
+}
+
+/// Takes in the losses noted since this record last looked.
+fn take_in_losses(record: &mut ReportRecord, losses: &Losses, now_ms: i64) {
+    // A loss is noted within seconds of its start (the hook's budgets), so
+    // an end older than this cannot be one it may have caused. The memory is
+    // trimmed after the new losses are taken in: a record written long after
+    // a loss was noted still reopens what that loss may have ended.
+    let forget = |record: &mut ReportRecord| {
+        record
+            .grok
+            .ended_waits
+            .retain(|w| now_ms - w.ended_ms <= ENDED_WAIT_MEMORY_MS)
+    };
+    let read = match losses {
+        Losses::Unreadable => {
+            forget(record);
+            return make_unsure(record);
+        }
+        Losses::Read(read) => read,
+    };
+    let seen = record.grok.loss_seen_ms;
+    let new = |ms: i64| seen.is_none_or(|seen| ms > seen);
+    let Some(earliest) = read.losses.iter().copied().filter(|ms| new(*ms)).min() else {
+        return forget(record);
+    };
+    make_unsure(record);
+    // A wait a tool result ended after the lost event began may have been
+    // ended by the wrong call: it opens again.
+    let reopen: Vec<i64> = record
+        .grok
+        .ended_waits
+        .iter()
+        .filter(|w| w.ended_ms >= earliest)
+        .map(|w| w.since_ms)
+        .collect();
+    record.grok.ended_waits.retain(|w| w.ended_ms < earliest);
+    for since in reopen {
+        open_unpaired(record, since);
+    }
+    let prompts: Vec<i64> = read
+        .prompts
+        .iter()
+        .filter(|p| p.session == record.session_id && new(p.ms))
+        .map(|p| p.ms)
+        .collect();
+    for since in prompts {
+        open_unpaired(record, since);
+    }
+    record.grok.loss_seen_ms = read.losses.iter().copied().max();
+    forget(record);
+}
+
+/// Every wait turns unpaired, and so does every wait opened until the
+/// session is settled.
+fn make_unsure(record: &mut ReportRecord) {
+    record.grok.unsure = true;
+    for wait in &mut record.waits {
+        wait.unpaired = true;
+        wait.calls.clear();
+    }
+}
+
+fn open_unpaired(record: &mut ReportRecord, since_ms: i64) {
+    if record.state == BaseState::Ended
+        || record.waits.iter().any(|w| w.since_ms == since_ms)
+        || record.waits.len() >= MAX_WAITS
+    {
+        return;
+    }
+    record.waits.push(ReportWait {
+        tool_name: None,
+        agent_id: None,
+        since_ms,
+        calls: Vec::new(),
+        unpaired: true,
+    });
+    record.waits.sort_by_key(|w| w.since_ms);
+}
+
+/// Nothing can still be asking that c9watch does not know: unpaired waits
+/// end and the record is sure again.
+fn settle(record: &mut ReportRecord) {
+    record.grok.unsure = false;
+    record.grok.ended_waits.clear();
+    record.waits.retain(|w| !w.unpaired);
+}
+
+/// Every linked subagent is stopped: its pending calls end, and its next
+/// event links it again.
+fn unlink_subagents(record: &mut ReportRecord, now_ms: i64) {
+    let children = std::mem::take(&mut record.grok.subagents);
+    for child in children {
+        record.grok.stopped_subagents.retain(|c| *c != child);
+        record.grok.stopped_subagents.push(child);
+    }
+    let extra = record
+        .grok
+        .stopped_subagents
+        .len()
+        .saturating_sub(MAX_SUBAGENTS);
+    record.grok.stopped_subagents.drain(..extra);
+    finish_calls(record, |p| p.agent.is_some(), now_ms);
+}
+
+/// With no event from any subagent for [`SUBAGENT_SILENCE_MS`], the
+/// subagents are forgotten and their pending calls end; a session whose
+/// turn is over then settles, unless a subagent with no known parent was
+/// seen (`orphans`).
+fn expire_subagents(record: &mut ReportRecord, orphans: bool, now_ms: i64) {
+    let Some(seen) = record.grok.subagents_seen_ms else {
+        return;
+    };
+    if now_ms - seen <= SUBAGENT_SILENCE_MS {
+        return;
+    }
+    record.grok.subagents.clear();
+    record.grok.stopped_subagents.clear();
+    record.grok.subagents_seen_ms = None;
+    finish_calls(record, |p| p.agent.is_some(), now_ms);
+    if record.state == BaseState::Idle && !orphans {
+        settle(record);
+    }
+}
+
+/// Links `child` on `record` (again, if it had stopped).
+fn relink(record: &mut ReportRecord, child: &str, now_ms: i64) {
+    if child == record.session_id {
+        return;
+    }
+    record.grok.subagents_seen_ms = Some(now_ms);
+    if record.grok.subagents.iter().any(|c| c == child) {
+        return;
+    }
+    record.grok.stopped_subagents.retain(|c| c != child);
+    record.grok.subagents.push(child.to_string());
+    let extra = record.grok.subagents.len().saturating_sub(MAX_SUBAGENTS);
+    record.grok.subagents.drain(..extra);
+}
+
+/// An event of the session itself.
+fn own_event(
+    current: Option<ReportRecord>,
+    name: &str,
+    event: &Event,
+    call: Option<String>,
+    losses: &Losses,
+    ctx: &Ctx,
+    now_ms: i64,
+) -> Option<ReportRecord> {
+    if name == "PreToolUse" {
+        let mut record = apply(current, &Event::Activity, ctx, now_ms)?;
+        record.grok.pre_seen = true;
+        match call {
+            Some(call) => start_call(&mut record, call, None),
+            None => make_unsure(&mut record),
+        }
+        return Some(record);
+    }
+    match event {
+        Event::AskApproval { .. } => {
+            let mut record = apply(current, event, ctx, now_ms)?;
+            let calls: Vec<String> = record
+                .grok
+                .pending_calls
+                .iter()
+                .map(|p| p.call.clone())
+                .collect();
+            // Calls seen but none pending: the prompted one was missed.
+            let unpaired = record.grok.unsure || (record.grok.pre_seen && calls.is_empty());
+            if let Some(wait) = record.waits.last_mut().filter(|w| w.since_ms == now_ms) {
+                if unpaired {
+                    wait.unpaired = true;
+                } else {
+                    wait.calls = calls;
+                }
+            }
+            Some(record)
+        }
+        Event::ToolDone { .. } => {
+            let mut record = apply(current, &Event::Activity, ctx, now_ms)?;
+            record.progress_ms = Some(now_ms);
+            let paired = call.filter(|c| record.grok.pending_calls.iter().any(|p| p.call == *c));
+            match paired {
+                Some(call) => finish_calls(&mut record, |p| p.call == call, now_ms),
+                // A result whose `PreToolUse` was not seen: a call was
+                // missed, and it may be the one a prompt is about.
+                None if record.grok.pre_seen => make_unsure(&mut record),
+                // No `PreToolUse` hooked: as before, the oldest wait ends.
+                None => {
+                    if let Some(i) = record.waits.iter().position(|w| !w.unpaired) {
+                        let wait = record.waits.remove(i);
+                        remember_ended(&mut record, wait.since_ms, now_ms);
+                    }
+                }
+            }
+            record.updated_ms = now_ms;
+            Some(record)
+        }
+        _ => {
+            // The session's own turn is over; a wait that may still be a
+            // subagent's prompt is not.
+            let orphans = losses.orphans(now_ms);
+            let kept = match event {
+                Event::Prompt | Event::TurnEnd | Event::Interrupted => current
+                    .as_ref()
+                    .map(|r| r.waits_past_turn(orphans))
+                    .unwrap_or_default(),
+                _ => Vec::new(),
+            };
+            let mut record = apply(current, event, ctx, now_ms)?;
+            record.waits.extend(kept);
+            match event {
+                // A new or ended session: nothing is pending, and nothing
+                // lost before it concerns it.
+                Event::Start | Event::End => {
+                    record.grok.pending_calls.clear();
+                    settle(&mut record);
+                    record.grok.loss_seen_ms = losses.latest().max(record.grok.loss_seen_ms);
+                }
+                Event::Prompt | Event::TurnEnd | Event::Interrupted => {
+                    record.grok.pending_calls.retain(|p| p.agent.is_some());
+                    if record.grok.subagents.is_empty() && !orphans {
+                        settle(&mut record);
+                    }
+                }
+                _ => {}
+            }
+            Some(record)
+        }
+    }
+}
+
+/// Records a started call.
+fn start_call(record: &mut ReportRecord, call: String, agent: Option<String>) {
+    record.grok.pending_calls.retain(|p| p.call != call);
+    record.grok.pending_calls.push(PendingCall { call, agent });
+    if record.grok.pending_calls.len() > MAX_PENDING_CALLS {
+        record.grok.pending_calls.remove(0);
+        make_unsure(record);
+    }
+}
+
+/// The calls `done` picks have a result: they leave the pending list and
+/// every paired wait; a wait whose calls all have a result ends.
+fn finish_calls(record: &mut ReportRecord, done: impl Fn(&PendingCall) -> bool, now_ms: i64) {
+    let finished: Vec<String> = record
+        .grok
+        .pending_calls
+        .iter()
+        .filter(|p| done(p))
+        .map(|p| p.call.clone())
+        .collect();
+    if finished.is_empty() {
+        return;
+    }
+    record.grok.pending_calls.retain(|p| !done(p));
+    let mut ended = Vec::new();
+    record.waits.retain_mut(|w| {
+        if w.unpaired || w.calls.is_empty() {
+            return true;
+        }
+        w.calls.retain(|c| !finished.contains(c));
+        if w.calls.is_empty() {
+            ended.push(w.since_ms);
+        }
+        !w.calls.is_empty()
+    });
+    for since in ended {
+        remember_ended(record, since, now_ms);
+    }
+}
+
+fn remember_ended(record: &mut ReportRecord, since_ms: i64, now_ms: i64) {
+    record.grok.ended_waits.push(EndedWait {
+        since_ms,
+        ended_ms: now_ms,
+    });
+    let extra = record.grok.ended_waits.len().saturating_sub(MAX_WAITS);
+    record.grok.ended_waits.drain(..extra);
+}
+
+/// Where a Grok Build session is linked as a subagent.
+enum Parent {
+    Found(String),
+    /// Every record was read; none links it.
+    Missing,
+    /// A record could not be read in time: it may be linked there.
+    Unknown,
+}
+
+/// The fresh Grok Build record, not ended, that links `child` (or linked
+/// it until its `SubagentStop`). A busy record is waited for, within
+/// [`GROK_LOCK_BUDGET`] for the whole lookup.
+#[cfg(unix)]
+fn grok_parent(dir: &Path, child: &str, now_ms: i64) -> Parent {
+    use crate::claude_hooks::{bounded_read, lock_within, safe_directory, safe_file};
+    let Ok(directory) = safe_directory(dir, false) else {
+        return Parent::Missing;
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Parent::Unknown;
+    };
+    let started = std::time::Instant::now();
+    let prefix = format!("{}.", Harness::Grok.source());
+    let mut complete = true;
+    let mut best: Option<ReportRecord> = None;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(text) = name.to_str() else {
+            continue;
+        };
+        if !text.starts_with(&prefix) || !text.ends_with(".json") {
+            continue;
+        }
+        let Ok(file) = safe_file(&directory, &name, false) else {
+            continue;
+        };
+        let budget = GROK_LOCK_BUDGET.saturating_sub(started.elapsed());
+        let Ok(mut file) = lock_within(file, false, budget) else {
+            complete = false;
+            continue;
+        };
+        let Some(record) = bounded_read(&mut file, MAX_STATE_BYTES)
+            .ok()
+            .and_then(|bytes| parse_record(&bytes))
+        else {
+            continue;
+        };
+        let links = record.grok.subagents.iter().any(|c| c == child)
+            || record.grok.stopped_subagents.iter().any(|c| c == child);
+        let usable = record.source == Harness::Grok.source()
+            && record.state != BaseState::Ended
+            && text == file_name(&record.source, &record.session_id)
+            && (-FUTURE_SKEW_MS..=ADAPTER_TTL_MS).contains(&(now_ms - record.updated_ms));
+        if links
+            && usable
+            && best
+                .as_ref()
+                .is_none_or(|b| record.updated_ms > b.updated_ms)
+        {
+            best = Some(record);
+        }
+    }
+    match best {
+        Some(record) => Parent::Found(record.session_id),
+        None if complete => Parent::Missing,
+        None => Parent::Unknown,
+    }
+}
+
+#[cfg(not(unix))]
+fn grok_parent(_dir: &Path, _child: &str, _now_ms: i64) -> Parent {
+    Parent::Missing
 }
 
 /// `SubagentStop` on the subagent's own record: its waits end; nothing
@@ -680,7 +1752,19 @@ pub fn update(
     ctx: &Ctx,
     change: impl FnOnce(Option<ReportRecord>) -> Option<ReportRecord>,
 ) -> Result<(), String> {
-    use crate::claude_hooks::{bounded_read, lock_writer, safe_directory, safe_file};
+    update_within(dir, ctx, None, change)
+}
+
+/// [`update`], waiting for a busy lock for `budget` instead of the hook
+/// bridge's 250 ms.
+#[cfg(unix)]
+fn update_within(
+    dir: &Path,
+    ctx: &Ctx,
+    budget: Option<std::time::Duration>,
+    change: impl FnOnce(Option<ReportRecord>) -> Option<ReportRecord>,
+) -> Result<(), String> {
+    use crate::claude_hooks::{bounded_read, lock_within, lock_writer, safe_directory, safe_file};
     use std::io::{Seek, SeekFrom, Write};
     check_source_or_adapter(&ctx.source)?;
     let session_id = clean_id(&ctx.session_id).ok_or("invalid session id")?;
@@ -688,7 +1772,10 @@ pub fn update(
     prune_stale(dir, &directory);
     let name = file_name(&ctx.source, &session_id);
     let file = safe_file(&directory, std::ffi::OsStr::new(&name), true)?;
-    let mut file = lock_writer(file)?;
+    let mut file = match budget {
+        Some(budget) => lock_within(file, true, budget)?,
+        None => lock_writer(file)?,
+    };
     let bytes = bounded_read(&mut file, MAX_STATE_BYTES)?;
     let current =
         parse_record(&bytes).filter(|r| r.source == ctx.source && r.session_id == session_id);
@@ -718,8 +1805,18 @@ pub fn update(
     Err("c9watch report requires Unix".into())
 }
 
+#[cfg(not(unix))]
+fn update_within(
+    _dir: &Path,
+    _ctx: &Ctx,
+    _budget: Option<std::time::Duration>,
+    _change: impl FnOnce(Option<ReportRecord>) -> Option<ReportRecord>,
+) -> Result<(), String> {
+    Err("c9watch report requires Unix".into())
+}
+
 fn check_source_or_adapter(source: &str) -> Result<(), String> {
-    if source == Harness::Codex.source() || source == Harness::Cursor.source() {
+    if Harness::is_adapter_source(source) {
         Ok(())
     } else {
         check_source(source)
@@ -843,10 +1940,9 @@ impl ReportSnapshot {
     /// Reads every state file under `dir`. A missing or unsafe folder, or a
     /// file that is busy, invalid or too large, gives no report.
     pub fn load(dir: &Path, now_ms: i64) -> Self {
-        ReportSnapshot {
-            records: read_all(dir, now_ms),
-            now_ms,
-        }
+        let mut records = read_all(dir, now_ms);
+        take_in_grok_losses(dir, &mut records, now_ms);
+        ReportSnapshot { records, now_ms }
     }
 
     pub fn from_records(records: Vec<ReportRecord>, now_ms: i64) -> Self {
@@ -873,6 +1969,7 @@ impl ReportSnapshot {
         let source = match provider {
             SessionProvider::Codex => Harness::Codex,
             SessionProvider::Cursor => Harness::Cursor,
+            SessionProvider::GrokBuild => Harness::Grok,
             _ => return None,
         }
         .source();
@@ -912,7 +2009,7 @@ impl ReportSnapshot {
         let mut sessions: Vec<Session> = self
             .records
             .iter()
-            .filter(|r| r.source != Harness::Codex.source() && r.source != Harness::Cursor.source())
+            .filter(|r| !Harness::is_adapter_source(&r.source))
             .filter(|r| self.fresh(r, UNREGISTERED_TTL_MS))
             .filter_map(|r| r.status().map(|status| reported_session(r, status)))
             .collect();
@@ -945,6 +2042,29 @@ fn read_all(dir: &Path, now_ms: i64) -> Vec<ReportRecord> {
 #[cfg(not(unix))]
 fn read_all(_dir: &Path, _now_ms: i64) -> Vec<ReportRecord> {
     Vec::new()
+}
+
+/// Subagents silent for [`SUBAGENT_SILENCE_MS`] are forgotten at once, and
+/// a loss noted after a Grok Build record's last write counts at once, not
+/// only at that session's next event: a wait a tool result ended after the
+/// lost event began shows again (in this read; the record itself changes at
+/// its next write). A busy or unreadable losses file is left for the next
+/// read: the reader does not wait.
+fn take_in_grok_losses(dir: &Path, records: &mut [ReportRecord], now_ms: i64) {
+    let grok = |r: &ReportRecord| r.source == Harness::Grok.source();
+    if !records.iter().any(grok) {
+        return;
+    }
+    let losses = read_losses(dir, std::time::Duration::ZERO);
+    let readable = !matches!(losses, Losses::Unreadable);
+    for record in records.iter_mut().filter(|r| grok(r)) {
+        if readable {
+            take_in_losses(record, &losses, now_ms);
+        }
+        // Subagents silent past their bound end their waits now, not at the
+        // session's next event.
+        expire_subagents(record, losses.orphans(now_ms), now_ms);
+    }
 }
 
 /// The reports under the real data folder. Unit tests never read it.

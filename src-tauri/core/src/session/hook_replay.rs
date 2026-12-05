@@ -9,8 +9,9 @@
 //!
 //! The adapter fixture is built for the session id the events carry: a Codex
 //! rollout or a Cursor transcript that stays mid-turn, held open by an
-//! injected harness process. Nothing reads the real `~/.codex`, `~/.cursor`
-//! or the real report folder.
+//! injected harness process, or a Grok Build 1.x session mid-turn whose
+//! injected process is live. Nothing reads the real `~/.codex`, `~/.cursor`,
+//! `~/.grok` or the real report folder.
 //!
 //! Sets:
 //! - `captured-2026-12-04`: real Codex CLI 0.174.0 hook payloads from the
@@ -20,6 +21,8 @@
 //! - `synthetic-from-docs`: payloads written by hand from the documentation,
 //!   NOT captured; only the Cursor case is left (the Codex cases were
 //!   replaced by the captured set).
+//! - `synthetic-grok-build`: Grok Build 1.x payloads written by hand from
+//!   its hook guide (open-source grok-build 2bdd1d6), NOT captured.
 //!
 //! An expected value is a status, `notWaitingForApproval` (no approval
 //! prompt showed; after a turn end the idle status is the adapter's, which
@@ -254,6 +257,43 @@ fn codex_tree_detected(
     source.detect().unwrap().0
 }
 
+/// A Grok Build 1.x session `id` that is mid-turn (a tool started 30 s
+/// ago, no permission check open), its process live since an hour ago.
+fn grok_detected(tmp: &Path, id: &str) -> Vec<super::source::DetectedSession> {
+    use super::adapters::grok_build::test_support::{event, processes, write_v1_session};
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let pid = 43_003;
+    let events = [
+        event(
+            "turn_started",
+            now_ms,
+            60_000,
+            serde_json::json!({"session_id": id, "turn_number": 1, "model_id": "m",
+                "yolo_mode": false, "conversation_message_count": 1,
+                "session_relationship": "primary", "schema_version": "1.0"}),
+        ),
+        event(
+            "tool_started",
+            now_ms,
+            30_000,
+            serde_json::json!({"tool_name": "run_terminal_cmd"}),
+        ),
+    ];
+    let home = tmp.join("home");
+    write_v1_session(&home, id, pid, now_ms, 120_000, &events);
+    let table = processes(&[(pid, (now_ms / 1000 - 3600) as u64, false)]);
+    super::adapters::grok_build::detect_with(&home, now_ms, &table)
+}
+
+fn harness_of(case: &Case) -> Harness {
+    match case.harness.as_str() {
+        "codex" => Harness::Codex,
+        "cursor" => Harness::Cursor,
+        "grok" => Harness::Grok,
+        other => panic!("{}: unknown harness {other}", case.name),
+    }
+}
+
 /// A Cursor Agent CLI session `id` that is mid-turn.
 fn cursor_detected(tmp: &Path, id: &str) -> Vec<super::source::DetectedSession> {
     let dir = tmp
@@ -281,11 +321,7 @@ fn cursor_detected(tmp: &Path, id: &str) -> Vec<super::source::DetectedSession> 
 }
 
 fn replay(set: &Path, case: &Case) {
-    let harness = match case.harness.as_str() {
-        "codex" => Harness::Codex,
-        "cursor" => Harness::Cursor,
-        other => panic!("{}: unknown harness {other}", case.name),
-    };
+    let harness = harness_of(case);
     let lines = event_lines(set, case);
     let first: report::HarnessPayload = serde_json::from_str(&lines[0]).unwrap();
     let id = report::harness_session_id(harness, &first)
@@ -306,6 +342,7 @@ fn replay(set: &Path, case: &Case) {
     let detected = match harness {
         Harness::Codex => codex_detected(tmp.path(), &ids),
         Harness::Cursor => cursor_detected(tmp.path(), &id),
+        Harness::Grok => grok_detected(tmp.path(), &id),
     };
     let start = chrono::Utc::now().timestamp_millis();
     let mut asserted = 0;
@@ -406,11 +443,7 @@ fn the_captured_codex_set_is_replayed_and_explains_what_it_skips() {
         for case in &manifest.cases {
             let lines = event_lines(dir, case);
             let first: report::HarnessPayload = serde_json::from_str(&lines[0]).unwrap();
-            let harness = if case.harness == "codex" {
-                Harness::Codex
-            } else {
-                Harness::Cursor
-            };
+            let harness = harness_of(case);
             let id = report::harness_session_id(harness, &first).unwrap();
             for (session, list) in case.sessions(&id) {
                 for (i, value) in list.iter().enumerate() {
@@ -464,7 +497,10 @@ fn waits_are_entered_left_and_never_invented() {
     for (dir, manifest) in manifests() {
         for case in &manifest.cases {
             let text = std::fs::read_to_string(dir.join(&case.file)).unwrap();
-            let asks = text.contains("\"PermissionRequest\"");
+            // Codex `PermissionRequest`; Grok Build `Notification` of type
+            // `permission_prompt`.
+            let asks =
+                text.contains("\"PermissionRequest\"") || text.contains("\"permission_prompt\"");
             assert_eq!(
                 asks,
                 case.waits_anywhere(),
@@ -484,6 +520,80 @@ fn waits_are_entered_left_and_never_invented() {
             }
         }
     }
+}
+
+/// Grok Build's bound on a wait (docs/report.md, "How long a wait can
+/// show"): from every state a Grok Build case reaches, after each of its
+/// lines, the root sessions' own `Stop`, a new prompt and `Stop`, with no
+/// subagent event in between and more than [`report::SUBAGENT_SILENCE_MS`]
+/// after the last event, leave no wait open anywhere.
+#[test]
+fn no_grok_wait_outlives_its_bound_from_any_replayed_state() {
+    let mut states = 0;
+    for (dir, manifest) in manifests() {
+        for case in manifest.cases.iter().filter(|c| c.harness == "grok") {
+            let lines = event_lines(&dir, case);
+            for k in 1..=lines.len() {
+                let tmp =
+                    tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+                let reports_dir = tmp.path().join("reports");
+                let start = 1_800_000_000_000_i64;
+                let mut roots = Vec::new();
+                let mut children = HashSet::new();
+                for (i, line) in lines[..k].iter().enumerate() {
+                    report::ingest(
+                        Harness::Grok,
+                        line.as_bytes(),
+                        &reports_dir,
+                        start + i as i64,
+                    )
+                    .unwrap();
+                    let payload: report::HarnessPayload = serde_json::from_str(line).unwrap();
+                    let id = report::harness_session_id(Harness::Grok, &payload).unwrap();
+                    if let Some(child) = payload.subagent_id.clone() {
+                        children.insert(child);
+                    }
+                    if payload.subagent_type.is_some()
+                        && payload.hook_event_name.as_deref() != Some("SubagentStart")
+                    {
+                        children.insert(id.clone());
+                    }
+                    if !roots.contains(&id) {
+                        roots.push(id);
+                    }
+                }
+                roots.retain(|id| !children.contains(id));
+                let after = start + k as i64 + report::SUBAGENT_SILENCE_MS + 1;
+                for (n, name) in ["Stop", "UserPromptSubmit", "Stop"].iter().enumerate() {
+                    for root in &roots {
+                        let line = serde_json::json!({"hook_event_name": name, "sessionId": root})
+                            .to_string();
+                        report::ingest(
+                            Harness::Grok,
+                            line.as_bytes(),
+                            &reports_dir,
+                            after + n as i64,
+                        )
+                        .unwrap();
+                    }
+                }
+                let reports = ReportSnapshot::load(&reports_dir, after + 3);
+                for root in &roots {
+                    if let Some(record) =
+                        reports.for_session(super::SessionProvider::GrokBuild, root)
+                    {
+                        assert!(
+                            record.open_waits().is_empty(),
+                            "{} after line {k}: {root} still waits: {record:?}",
+                            case.name
+                        );
+                    }
+                }
+                states += 1;
+            }
+        }
+    }
+    assert!(states > 50, "only {states} states replayed");
 }
 
 /// The captured subagent case through the whole pipeline, with the app's
@@ -824,6 +934,243 @@ fn a_reported_wait_alerts_from_its_own_start() {
         );
     }
     assert_eq!(fired, [(60_000, CHILD.to_string(), Some(since))]);
+}
+
+/// One synthetic Grok Build payload (shaped like the hook envelope of
+/// grok-build 2bdd1d6) for session `id`.
+fn grok_line(id: &str, name: &str, extra: serde_json::Value) -> String {
+    let mut payload = serde_json::json!({"hook_event_name": name, "sessionId": id,
+        "session_id": id, "cwd": "/work/project"});
+    payload
+        .as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    payload.to_string()
+}
+
+/// Grok Build sessions `ids` (1.x, mid-turn, each in its own home) fed
+/// `events` a second apart through the reports and the app's unchanged
+/// notification code: the rows notified, and per event the rows showing
+/// NeedsAttention.
+fn grok_pipeline(ids: &[&str], events: &[String]) -> (Vec<String>, Vec<Vec<String>>) {
+    use super::transitions::notification_transitions;
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let dir = tmp.path().join("reports");
+    let mut detected = Vec::new();
+    for (i, id) in ids.iter().enumerate() {
+        let home = tmp.path().join(format!("h{i}"));
+        detected.extend(grok_detected(&home, id));
+    }
+    let poll = |now: i64| {
+        enrich_detected_sessions_with_reports(
+            detected.clone(),
+            DetectionDiagnostics::default(),
+            &ReportSnapshot::load(&dir, now),
+        )
+        .unwrap()
+        .0
+    };
+    let mut prev = std::collections::HashMap::new();
+    let start = chrono::Utc::now().timestamp_millis();
+    let first = poll(start);
+    assert_eq!(first.len(), ids.len());
+    notification_transitions(&mut prev, true, &first);
+    let (mut notified, mut needing) = (Vec::new(), Vec::new());
+    for (i, event) in events.iter().enumerate() {
+        let now = start + (i as i64 + 1) * 1000;
+        report::ingest(Harness::Grok, event.as_bytes(), &dir, now).unwrap();
+        let sessions = poll(now);
+        // A subagent never becomes a row of its own.
+        assert_eq!(sessions.len(), ids.len(), "event {}", i + 1);
+        notified.extend(
+            notification_transitions(&mut prev, false, &sessions)
+                .into_iter()
+                .map(|s| s.id.clone()),
+        );
+        needing.push(
+            sessions
+                .iter()
+                .filter(|s| s.status == SessionStatus::NeedsAttention)
+                .map(|s| s.id.clone())
+                .collect(),
+        );
+    }
+    (notified, needing)
+}
+
+const GROK_P: &str = "01b6e4c2-0000-7000-8000-0000000000b1";
+const GROK_Q: &str = "01b6e4c2-0000-7000-8000-0000000000b2";
+const GROK_C: &str = "01b6e4c2-0000-7000-8000-0000000000c1";
+const GROK_D: &str = "01b6e4c2-0000-7000-8000-0000000000c2";
+
+/// The parent's `spawn_subagent` call (`PreToolUse`), the `SubagentStart`
+/// it leads to and the call's result (a background subagent).
+fn grok_spawn(parent: &str, child: &str) -> [String; 3] {
+    let call = format!("spawn-{child}");
+    [
+        grok_line(
+            parent,
+            "PreToolUse",
+            serde_json::json!({"toolName": "spawn_subagent", "toolUseId": call}),
+        ),
+        grok_line(
+            parent,
+            "SubagentStart",
+            serde_json::json!({"subagentType": "explore", "subagentId": child}),
+        ),
+        grok_line(
+            parent,
+            "PostToolUse",
+            serde_json::json!({"toolName": "spawn_subagent", "toolUseId": call}),
+        ),
+    ]
+}
+
+fn grok_ask(id: &str) -> String {
+    grok_line(
+        id,
+        "Notification",
+        serde_json::json!({"notificationType": "permission_prompt"}),
+    )
+}
+
+/// A tool event of a call of session `id` (`child`: inside a subagent).
+fn grok_call(id: &str, name: &str, call: &str, child: bool) -> String {
+    let mut extra = serde_json::json!({"toolName": "run_terminal_command",
+        "toolUseId": call});
+    if child {
+        extra["subagentType"] = "explore".into();
+    }
+    grok_line(id, name, extra)
+}
+
+fn grok_pre(id: &str, call: &str, child: bool) -> String {
+    grok_call(id, "PreToolUse", call, child)
+}
+
+fn grok_post(id: &str, call: &str, child: bool) -> String {
+    grok_call(id, "PostToolUse", call, child)
+}
+
+/// Grok Build scenario A: the parent waits on a subagent's prompt, it is
+/// answered and the subagent goes on (the wait ends at that call's result),
+/// then a second real prompt opens: it shows NeedsAttention and notifies
+/// once, until the result of the call it was about.
+#[test]
+fn a_grok_prompt_after_an_answered_subagent_prompt_shows_and_notifies_once() {
+    let mut events = grok_spawn(GROK_P, GROK_C).to_vec();
+    events.extend([
+        grok_pre(GROK_C, "a-1", true),
+        grok_ask(GROK_P),
+        grok_post(GROK_C, "a-1", true),
+        grok_pre(GROK_C, "a-2", true),
+        grok_ask(GROK_P),
+        grok_post(GROK_C, "a-2", true),
+    ]);
+    let (notified, needing) = grok_pipeline(&[GROK_P], &events);
+    let p = || vec![GROK_P.to_string()];
+    let none = Vec::new;
+    assert_eq!(
+        needing,
+        [
+            none(),
+            none(),
+            none(),
+            none(),
+            p(),
+            none(),
+            none(),
+            p(),
+            none()
+        ]
+    );
+    // One notification per real prompt: the second one notifies on its own.
+    assert_eq!(notified, [GROK_P, GROK_P]);
+}
+
+/// Grok Build scenario B: a subagent of another Grok Build session in the
+/// same folder goes on while the parent waits: the parent's prompt still
+/// shows and notifies once, and the other session is not touched.
+#[test]
+fn a_grok_subagent_of_another_session_does_not_hide_a_prompt() {
+    let mut events = grok_spawn(GROK_P, GROK_C).to_vec();
+    events.extend(grok_spawn(GROK_Q, GROK_D));
+    events.extend([
+        grok_pre(GROK_C, "a-1", true),
+        grok_pre(GROK_D, "b-1", true),
+        grok_ask(GROK_P),
+        grok_post(GROK_D, "b-1", true),
+        grok_pre(GROK_D, "b-2", true),
+        grok_post(GROK_D, "b-2", true),
+        grok_post(GROK_C, "a-1", true),
+    ]);
+    let (notified, needing) = grok_pipeline(&[GROK_P, GROK_Q], &events);
+    let p = || vec![GROK_P.to_string()];
+    let none = Vec::new;
+    let mut expected = vec![none(); 8];
+    expected.extend([p(), p(), p(), p(), none()]);
+    assert_eq!(needing, expected);
+    assert_eq!(notified, [GROK_P]);
+}
+
+/// Grok Build, parallel subagents: one is prompted while the other finishes
+/// tools that need no approval: the row stays NeedsAttention, notified
+/// once, until the prompted call has its result.
+#[test]
+fn a_grok_prompt_stays_while_a_parallel_subagent_finishes_tools() {
+    let mut events = grok_spawn(GROK_P, GROK_C).to_vec();
+    events.extend(grok_spawn(GROK_P, GROK_D));
+    events.extend([
+        grok_pre(GROK_C, "a-1", true),
+        grok_pre(GROK_D, "b-1", true),
+        grok_ask(GROK_P),
+        grok_post(GROK_D, "b-1", true),
+        grok_pre(GROK_D, "b-2", true),
+        grok_post(GROK_D, "b-2", true),
+        grok_post(GROK_C, "a-1", true),
+    ]);
+    let (notified, needing) = grok_pipeline(&[GROK_P], &events);
+    let p = || vec![GROK_P.to_string()];
+    let none = Vec::new;
+    let mut expected = vec![none(); 8];
+    expected.extend([p(), p(), p(), p(), none()]);
+    assert_eq!(needing, expected);
+    assert_eq!(notified, [GROK_P]);
+}
+
+/// Grok Build: the parent's own prompt while a background subagent finishes
+/// tools stays, notified once, until the parent's own call has its result.
+#[test]
+fn a_grok_parent_prompt_stays_while_a_background_subagent_works() {
+    let mut events = grok_spawn(GROK_P, GROK_C).to_vec();
+    events.extend([
+        grok_pre(GROK_C, "a-1", true),
+        grok_pre(GROK_P, "own-1", false),
+        grok_ask(GROK_P),
+        grok_post(GROK_C, "a-1", true),
+        grok_pre(GROK_C, "a-2", true),
+        grok_post(GROK_C, "a-2", true),
+        grok_post(GROK_P, "own-1", false),
+    ]);
+    let (notified, needing) = grok_pipeline(&[GROK_P], &events);
+    let p = || vec![GROK_P.to_string()];
+    let none = Vec::new;
+    assert_eq!(
+        needing,
+        [
+            none(),
+            none(),
+            none(),
+            none(),
+            none(),
+            p(),
+            p(),
+            p(),
+            p(),
+            none()
+        ]
+    );
+    assert_eq!(notified, [GROK_P]);
 }
 
 /// The manifest check, each way it can pass or fail.

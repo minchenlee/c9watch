@@ -284,22 +284,35 @@ pub(crate) fn lock(file: fs::File, exclusive: bool) -> Result<LockedFile, String
 
 #[cfg(unix)]
 pub(crate) fn lock_writer(file: fs::File) -> Result<LockedFile, String> {
+    lock_within(file, true, WRITE_LOCK_BUDGET)
+}
+
+/// Takes the lock, retrying a busy one every 5 ms for at most `budget`.
+#[cfg(unix)]
+pub(crate) fn lock_within(
+    file: fs::File,
+    exclusive: bool,
+    budget: Duration,
+) -> Result<LockedFile, String> {
+    let op = if exclusive {
+        libc::LOCK_EX
+    } else {
+        libc::LOCK_SH
+    };
     let started = Instant::now();
     loop {
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+        if unsafe { libc::flock(file.as_raw_fd(), op | libc::LOCK_NB) } == 0 {
             return Ok(LockedFile(file));
         }
         let error = std::io::Error::last_os_error();
         if !matches!(
             error.kind(),
             std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
-        ) || started.elapsed() >= WRITE_LOCK_BUDGET
+        ) || started.elapsed() >= budget
         {
             return Err("Hook state is busy or cannot be locked".into());
         }
-        std::thread::sleep(
-            Duration::from_millis(5).min(WRITE_LOCK_BUDGET.saturating_sub(started.elapsed())),
-        );
+        std::thread::sleep(Duration::from_millis(5).min(budget.saturating_sub(started.elapsed())));
     }
 }
 

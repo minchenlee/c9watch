@@ -3189,3 +3189,385 @@ Dated 2026-12-04.
   - *History:* rows with `sourceGone` get a quiet "Transcript removed" badge and "Prompt not kept" in place of the prompt; opening one loads no conversation and shows the kept metadata and activity summary.
   - *On-screen strings:* Settings: "History index"; "Kept on this computer"; "Keeps sessions in History and Cost after their transcripts are deleted: the session list, cost per day and an activity summary. Conversation text is never kept."; "File"; "Kept"; "{n} sessions · {size}" / "1 session · {size}" / "Nothing kept yet"; "Keep sessions for"; "Older sessions are removed from the index." (+ " Now: {n} days." for a value set elsewhere); "Saving…"; "90 days", "1 year", "2 years", "Forever"; "Remove {n} sessions older than {period}?" (period "90 days", "1 year", "2 years"; "Remove 1 session older than {period}?"); "{m} of them have no transcript and cannot be restored." ("1 of them has …"; "It has no transcript and cannot be restored." when one session is removed); "Remove", "Cancel"; "Clear index"; "Removes everything the index kept. Sessions whose transcripts are still on disk are added back at the next update."; "Remove all {n} sessions from the index?" ("Remove the 1 session from the index?"); "Clear", "Clearing…"; "This index was written by a newer c9watch and is read-only here."; "The index file could not be read. c9watch left it untouched." History: "Transcript removed"; "Prompt not kept"; "The transcript of this session was removed. c9watch kept this summary; it never keeps the conversation itself."; "Project", "Last active" (the History list's own relative time), "Activity", "Turns", "Active time", "Files changed", "and {n} more"; "No activity summary was kept for this session."; "The activity summary could not be read."; close button label "Close".
   - *Outstanding:* two new macOS baselines, `history-gone.png` and `history-gone-overlay.png` (their tests check content and stop before the screenshot until the PNGs are committed from the macOS runner).
+
+## Grok Build
+
+Owner decision (2026-12-04, option A): Grok Build CLI is added as a provider
+without a subscription or a machine to run it on. The readers are written from
+sources that were read, never run; every record the tests use is made by hand
+and labelled synthetic; `doctor` shows Grok Build unverified. Cursor is not
+removed or changed.
+
+### What was read, and what is assumed
+
+- **1.x** (the open-source CLI, github.com/xai-org/grok-build, commit
+  2bdd1d6): the session list `~/.grok/active_sessions.json` (`session_id`,
+  `pid`, `cwd`, `opened_at`); the session folder
+  `~/.grok/sessions/<url-encoded cwd>/<id>/` with `events.jsonl` and
+  `summary.json`; the event types and fields (58 known types in the
+  registry). `permission_requested` is written for every permission check,
+  before Grok Build decides whether to ask (`acp_session_impl/tool_calls.rs:1824`);
+  the prompter's own `events.jsonl` writer is a no-op on the shell path.
+- **2.x** (the agent host bundled in the Grok Build 2.0.9 package, read as
+  data in an empty folder, never run, no login): the store is
+  `<grok home>/agent-host` (launcher help: "or `<grok home>/daemon/run/<profile>`
+  under strict and custom profiles"); sessions under
+  `sessions/<id>/session.sqlite` and `meta.json`; the global store
+  `data.sqlite`; the table DDL (`ItemTable`, `cursorDiskKV`, both
+  `key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB`); the session manifest
+  (versions 1 and 2) and the root blob (`u32le header length | JSON header |
+  protobuf`), whose field 52 is the last turn record (status, start time).
+- **Hooks** (1.x hook guide `xai-grok-pager/docs/user-guide/10-hooks.md` and
+  `xai-grok-hooks/src/event.rs`, same commit): camelCase payload keys with
+  snake_case copies of some (`sessionId` → `session_id`, `toolName` →
+  `tool_name`), `hook_event_name` holding the PascalCase name; a
+  `Notification` of type `permission_prompt` fires only while a permission
+  UI waits, and from the session that owns the permission manager (a
+  subagent's prompt fires on the parent); `Notification` carries no tool
+  name. `SubagentStart` is fired by the parent when it handles
+  `SubagentSpawned` (`acp_session_impl/updates.rs:654-746`), and its
+  `subagentId` is the child session's id (`extensions/notification.rs:737-741`,
+  "same as child session ID"); `SubagentStop` is the subagent's own turn end,
+  fired in the subagent with `subagentId` = its own id
+  (`acp_session_impl/stop_gate.rs:208-215`); `PermissionDenied` carries no
+  `subagentType` (`event.rs:523-532`); `StopCancelled` fires inside a
+  subagent for its own declined permission (hook guide).
+- **Assumed, not read anywhere:** the process names (1.x: the pid in the
+  session list; 2.x: the agent host is a `node` running the bundled
+  `xai-grok-agent-host.cjs`, per the 2.0.9 package layout, so c9watch does
+  not require a name, see below); that the `agentHostDaemon:sessionHost:<id>:<pid>` keys live
+  in `data.sqlite` (the code sets them through `this.store.items`); that 2.x
+  writes field 52 for every turn; that the session id a hook sends is the
+  id of the session folder; whether 2.x runs the 1.x hooks.
+
+### What each reader shows
+
+- **1.x:** a session is listed while its pid is alive and did not start more
+  than 5 s after `opened_at` (pid reuse). Working while a `turn_started` has
+  no `turn_ended`. NeedsAttention when a `permission_requested` has stayed
+  open 35 s (`GRACE_MS`) outside yolo mode (a heuristic, ⚠️ in the matrix).
+  Why 35 s: in `auto` mode a model call decides each check before anything
+  is shown, with a 30 s default timeout (minimum 1 s, maximum 120 s;
+  `xai-grok-shell/src/util/config/resolve/auto_mode.rs`), and `events.jsonl`
+  records only `yolo_mode`, not whether the session runs in `auto` or `ask`
+  mode, so the mode cannot be used. Known errors: a prompt shows only 35 s
+  after it opened, one answered sooner never shows, and a classifier timeout
+  raised past 35 s (or a slow hook) can show NeedsAttention for a check that
+  was never shown. An empty `active_sessions.json` means no sessions (as
+  Grok Build reads it). Idle after
+  `turn_ended`; the outcome `error` marks the turn as ended with an error.
+  **Uncertain:** a status record c9watch cannot read ("a Grok Build
+  {type} record c9watch cannot read"), an unknown outcome ("a Grok Build
+  turn_ended record with the outcome {outcome}"), and an unreadable or
+  unknown session list (pushed as a problem).
+- **2.x:** a session is considered while written within 4 h (at most 32):
+  the session folders are ranked by the modification time of `meta.json` and
+  `session.sqlite` first, so a poll reads at most 32 `meta.json` files and
+  their stores. The root blob is decoded by a streaming walk that keeps only
+  field 52 (no field list is built). Completed: idle, listed while written
+  within 30 min. Running: Working while the pid in its `sessionHost` key
+  serves it, hidden when it does not. A pid serves when it is alive and
+  started no later than the session's last write (5 s margin, the pid reuse
+  rule); when its start time is unknown, when its name is `grok`, `grok-*`,
+  contains `agent-host`, or is `node`/`bun` with an argument naming an
+  `agent-host` script. The name alone is not required because the agent
+  host is a bundled `node`. `~/.grok/agent-host/daemon.json` (`pid`,
+  `startTime`, ...) is not read: the units of `startTime` were not
+  confirmed. Remaining uncertainty: a pid reused by an unrelated process
+  that started before the session's last write (within 5 s) still counts;
+  and the stores are opened only while a process that looks like an agent
+  host by the name and argument rule runs (the M8 rule), so an agent host
+  under a name and arguments c9watch does not recognise lists no 2.x
+  session at all.
+  A running turn with no write for over 10 minutes (`STALE_RUN_MS`) is
+  uncertain ("Grok Build has written nothing for this turn in over 10
+  minutes"), like OpenCode's stale claim: how often the agent host writes
+  during a long tool run or an open prompt is not known.
+  **Uncertain:** failed, interrupted, unspecified or unknown statuses ("a
+  Grok Build turn record with the status {status}"), no turn record ("no
+  Grok Build turn record yet"), and any store problem (locked, unknown
+  layout, cannot be opened; the M8 safe-open rules).
+- **Hook (`report --from grok`):** opt-in, no installer. A
+  `permission_prompt` opens a wait that shows NeedsAttention at once; a
+  tool result, a turn end (`Stop`, `StopFailure`, `idle_prompt`),
+  `StopCancelled`, a prompt or the session's end closes it.
+  **Subagents (pass 2 of the review; the pass-1 folder tag was wrong and is
+  gone, nothing of the folder is stored).** The parent's `SubagentStart`
+  names the child session (`subagentId`); the parent's record keeps the ids
+  of the subagents it started (`subagents`, at most 16, newest kept;
+  removed at the child's `SubagentStop`, not used once the parent's record
+  ended). A linked subagent's own `SubagentStart` links its subagent on the
+  same parent (nesting is allowed: grok-build 2bdd1d6,
+  `agent/subagent/handle_request.rs:783-788`). A subagent's event never
+  changes a record of its own; a subagent with no linked parent is ignored;
+  no parent is guessed by folder or process.
+  **Which result ends a wait (pass 3: tool-call order).** The pass-2 rule
+  (a linked subagent's result ends the parent's oldest wait) could hide a
+  real open prompt (parallel subagents, or the parent's own prompt while a
+  subagent works in the background), so it is gone. Source, grok-build
+  2bdd1d6, `xai-grok-shell/src/session/acp_session_impl/tool_calls.rs`: a
+  call's `PreToolUse` gate is awaited (1633-1659) before
+  `permission_requested` (1824) and the permission request (1840-1847);
+  `PreToolUse` carries the model's call id as `toolUseId` (1310,
+  2789-2806), and so do `PermissionDenied` (1451, 1934-1938),
+  `PostToolUse` and `PostToolUseFailure` (`hook_dispatch.rs:328`, 396). So
+  a `permission_prompt` is about a call that had a `PreToolUse` and no
+  result when it opened. The record keeps those pending calls
+  (`pendingCalls`: 12 hex of SHA-256 of session id and call id, plus 8 hex
+  of the subagent's id; at most 16, past that the oldest is dropped and
+  `pendingOverflow` is set until the list empties). A wait stores the calls
+  pending at its opening (`calls`) and ends when ALL of them have a result;
+  a result for a call started after the wait opened, or whose `PreToolUse`
+  was not seen, ends nothing. Why all and not "the oldest pending": the
+  prompt names no call, and nothing in the code read shows that with
+  parallel subagents or parallel tool calls the prompt is for the oldest
+  pending call; the prompted call is always among the calls pending at the
+  opening, so waiting for all of them can show a prompt too long but never
+  hides one. A subagent's `SubagentStop` or `StopCancelled` ends its
+  pending calls. The session's own `Stop`/`StopFailure`/`idle_prompt`,
+  `UserPromptSubmit` or `StopCancelled` ends its own calls but keeps a
+  wait that still has a subagent's call pending (on the record and on the
+  card, where the transcript's turn end would otherwise end it). Rejected:
+  treating the parent's `spawn_subagent` call as past its check once a
+  `SubagentStart` arrives: `SubagentStart` names no call (`event.rs:551-558`)
+  and workflows also start subagents (`handle_request.rs:1046`), so it
+  could hide the spawn call's own prompt. Fallback, a wait opened with no
+  known pending call (`PreToolUse` not hooked, or overflow): it ends at the
+  session's own tool result, prompt, turn end, interrupt or end as before;
+  a subagent's result never ends it. `PreToolUse` is now in the documented
+  config: `report` prints nothing and exits 0, which Grok Build takes as no
+  decision (`xai-grok-hooks/src/runner/command.rs:780-787`,
+  `dispatcher.rs:334-343`, `tool_calls.rs:1347`); exit 2 would deny the
+  call (`command.rs:788-798`), which `report --from grok` never returns.
+  The pass-2 config also lacked `SubagentStart` and `SubagentStop`; both are
+  added. Known errors, all shown too long, none hidden: several candidate
+  calls keep an answered prompt until all have results; a foreground
+  subagent's answered prompt shows until the parent's spawn call returns; a
+  candidate that never gets a result (for example a call blocked by another
+  `PreToolUse` hook: no result event, `acp_session/hooks.rs:189-206`) keeps
+  it until the turn ends, the subagent stops, or the session ends; without
+  `PreToolUse` a subagent's answered prompt shows until the parent's own
+  next event. Codex and Cursor records are unchanged (every new field is
+  left out of their files; the 101 replayed Codex and Cursor lines give
+  byte-identical report files before and after). Payloads in
+  `tests/fixtures/hook-events/synthetic-grok-build/` (origin
+  `synthetic-from-docs`, sources and lines in its manifest); no
+  `Grok Build (hook)` matrix row until a capture.
+  **Pass 4 of the review (the pass-3 claim "none hidden" was wrong).**
+  Three orders hid an open prompt: a busy parent record (the lookup read
+  without waiting, so a subagent's `PreToolUse` was dropped and the
+  parent's own result ended the wait); a `PreToolUse` that could not be
+  written (the wait's calls missed the prompted one); overflow (the
+  dropped call's result ended a wait with no calls). Also `SubagentStop`
+  unlinked a subagent whose stop another hook blocked, or that was woken
+  again, and its later calls were ignored. Rule now: when c9watch cannot be
+  sure which call a prompt is about, the record is unsure and every wait is
+  unpaired (`unsure`, `unpaired`): no tool result ends it, only the
+  session's own turn end, prompt or interrupt with no subagent running and
+  no unknown subagent, the last running subagent's stop after the turn is
+  over, or a start or end. Unsure when: more than 16 calls pending (the
+  oldest is dropped; `pendingOverflow` is gone), a result for a call not
+  seen starting once a `PreToolUse` was seen, a prompt opening with no
+  call pending after a `PreToolUse` was seen, a subagent `PreToolUse` with
+  no call id, an event that could not be recorded, a subagent with no known
+  parent. The parent lookup and every Grok Build write wait up to 1 s each
+  for a busy record (`GROK_LOCK_BUDGET`; the hook limit is 5 s; Codex and
+  Cursor writes keep 250 ms). An event that still cannot be recorded, and
+  a subagent with no known parent, is noted in `grok-losses.state` (times,
+  session ids of lost prompts and unknown subagents; 32 losses and 16 of
+  each list at most; 24 h, unknown subagents 1 h); each Grok Build record
+  takes the note in at its next write, and the reader at every read: all
+  waits turn unpaired, a wait a tool result ended after the lost event
+  began opens again (`endedWaits`, ends of the last 60 s, trimmed only
+  after new losses are taken in), and a lost prompt opens an unpaired wait.
+  `SubagentStop` moves the subagent to `stoppedSubagents`; its next event
+  or `SubagentStart` links it again. Tests: one per order, the woken
+  subagent, the subagent call before its `SubagentStart`, a parent lock held
+  from another thread (150 ms: paired; 1.5 s: noted and unpaired), a loss
+  noted late, and a session whose next event comes long after. Mutations
+  of each rule fail a test. Still not covered, listed in docs/report.md:
+  an event lost with no trace (hook killed, losses file not writable), a
+  lost `permission_prompt` (1.x falls back to the 35 s file guess), the
+  config without `PreToolUse` (a prompt ends at the session's own next
+  result, which may be another call's), and more than 32 losses before a
+  session takes them in.
+  **Exit 2 on a downgrade (pass 4).** Grok Build reads exit 2 as deny
+  (`PreToolUse`), block the prompt (`UserPromptSubmit`) and block the stop
+  (`Stop`, `SubagentStop`), and a c9watch without `--from grok` exits 2. So
+  every documented command is `c9watch report --from grok || true`
+  (commands with a space run through `sh -c`, `runner/command.rs:169-170`);
+  checked with `sh -c`: an old binary (exit 2) and a missing one (127) give
+  exit 0 with empty stdout. A warning block in docs/report.md says why the
+  guard stays, and `every_documented_grok_hook_command_keeps_its_guard`
+  pins it in every doc. The website shows no hook config. **Codex hooks
+  have the same exposure** (found by the pass-4 review; Codex's own exit-2
+  handling was not re-read here): the `--install codex` entries
+  (`UserPromptSubmit`, `PermissionRequest`, `Stop` among them) and the
+  documented Codex lines run `c9watch report --from codex` with no guard,
+  so a c9watch older than `--from codex` exits 2 in them. Not changed here
+  (main's installer and docs); for the owner.
+  **`report` skips the `claude` PATH check (pass 4).** `main` ran
+  `claude --version` before every command (341 ms with a normal `claude`,
+  2 s with a hung shim, per hook event). `report` spawns no program and
+  reads no `PATH` (`--install` writes the running executable's path), so
+  `Entry::needs_claude_path` is false for it alone; every other command and
+  the GUI still run the check first. Measured with a `claude` shim that
+  sleeps 2 s: `report --from grok` 11 ms, `--version` 2019 ms. This speeds
+  Codex and Cursor hooks too.
+  **Pass 5 (a wait that never cleared).** A subagent's turn ends with
+  exactly one of `SubagentStop`, `StopFailure` and `StopCancelled`
+  (grok-build 2bdd1d6, `acp_session_impl/turn_end_hooks.rs:1-3`); c9watch
+  unlinked it only at `SubagentStop`, so after a `StopFailure` (ignored) or
+  `StopCancelled` (calls ended, child kept) the child stayed linked and an
+  unsure record never settled. Now all three unlink it (moved to
+  `stoppedSubagents`, pending calls ended; its next event links it again).
+  The parent's `StopCancelled` with `reason: "user_interrupt"` unlinks every
+  subagent: the user's Stop or Esc cancels every non-workflow subagent of
+  the session, background ones too (`xai-grok-tools`
+  `grok_build/task/coordinator.rs:1531-1562`), and they report no turn end
+  of their own for it (`turn_end_hooks.rs:294-295`). Other cancel reasons
+  and the parent's normal turn end unlink nothing: background subagents
+  keep running, and foreground ones whose caller is gone or whose budget
+  ran out are moved to the background (`coordinator.rs:1631-1637`,
+  1670-1675). Workflow subagents survive the interrupt and are linked again
+  at their next event. Every list now ends: linked and stopped subagents and
+  their pending calls 1 h after the last event of any subagent of the
+  session (`subagentsSeenMs`, `SUBAGENT_SILENCE_MS`, applied on every write
+  and every read); subagents with no known parent 1 h after they were
+  noted; losses 24 h; ended waits 60 s; own pending calls at the session's
+  own turn end. A losses file that cannot be read was "unknown subagent"
+  for as long as it stayed unreadable; the event that finds it now notes a
+  loss, which rewrites it. Bound, in docs/report.md ("How long a wait can
+  show"): past 1 h without a subagent event of the session and without an
+  unplaced subagent anywhere, the session's next turn end, prompt or
+  interrupt leaves no wait open. Tests: the bound from every state of every
+  synthetic case after each line (`hook_replay.rs`) and from nine
+  hand-made states (unknown subagent, lost `PreToolUse`, overflow,
+  background subagent asking, woken subagent, nesting, unreadable losses
+  file, subagent cancelled mid-call, no `PreToolUse`); the review's Esc
+  case for `StopCancelled`, `StopFailure` and the interrupt alone; only
+  `user_interrupt` unlinks; the silence bound on card and record; and the
+  four surviving mutants (a prompt with nothing pending after a
+  `PreToolUse` is unpaired; an unreadable losses file counts as an unknown
+  subagent; the last `SubagentStop` settles only an idle parent, both
+  directions; a lost prompt is noted and shown). Every mutation of the new
+  rules fails a test. Removed: the subagent branch that ended its calls on
+  its own `StopCancelled` (now the turn-end path). Not adopted: ending
+  every unsure wait at the session's own turn end whatever its subagents
+  do, which would hide a background subagent's prompt (the
+  background-subagent and no-pending-call tests). Not done (the Low): a new
+  record still takes in the last 24 h of losses and may start unsure until
+  its first turn ends; ignoring losses from before its first event is not
+  sound, since one may be its own lost event (two parallel `PreToolUse` of
+  a new session racing for its new file), recorded only in the losses
+  file. New residual hiding cases, listed in docs/report.md: a subagent's
+  prompt unanswered for over 1 h after the subagents' last event, and a
+  workflow subagent's prompt open across the parent's interrupt (not
+  checked whether that can happen). `HarnessPayload` reads Grok Build's
+  `reason` as any JSON value (never stored), so no other harness's payload
+  stops parsing; the Codex and Cursor replay is byte-identical.
+  **Recorded, not changed:** `SubagentStart` is not awaited before the
+  subagent runs, so its first `PreToolUse` can come first; that event finds
+  no parent and is treated as an unknown subagent (unsure) until the
+  `SubagentStart` links it (tested). A data folder that is a symlink makes
+  `report` refuse to write (main's safe-open rule), with no message, since
+  `--from` exits 0 whatever happens.
+
+### Changes to shared files
+
+- `harness/registry.json`: a `grokBuild` entry, `support: "preview"`,
+  `verifiedVersion: ""`, `monitorHint: false`, `corpusDir: null`.
+- Goldens: new `list-grokBuild.json`; `doctor.json` gains a `grokBuild` row
+  (`notInstalled`). No schema change.
+- `SessionProvider::ALL` grows to 8 (the filter mask is `u16`); the pinned
+  provider scope text in `cli/session_ref.rs` names Grok Build.
+- `report --from` accepts `grok`; `grok` is now an adapter source, so a
+  `--source grok` flag report changes the Grok Build session instead of
+  making a row of its own.
+- Main moved to 49d7b62 (Copilot, with `Capabilities::silence_uncertain`);
+  merged normally, with each file re-merged against aabe5a5 (the Copilot
+  commit this branch already had) so the diff against main is Grok Build
+  only. `grokBuild` sets `silence_uncertain` on purpose: a running 2.x
+  turn with no write for 10 minutes turns uncertain (`STALE_RUN_MS`), the
+  problem the Copilot review found, so a `stalled` alert (15 minutes by
+  default) would never fire for 2.x; one capability covers 1.x and 2.x, so
+  Grok Build has no `stalled` rather than one that works for 1.x only. A
+  2.x wait from the hook is limited the same way (`waiting` under 10
+  minutes). Pinned in `every_capability_is_pinned` and the
+  `silence_uncertain` list; docs/alerts.md notes 11 and 12 (main's note 10
+  was Copilot's, so Grok Build's error note is now 11).
+- Pass 4 touches two things outside Grok Build, both asked for by the
+  review: `main` skips the `claude` PATH check for `report`
+  (`Entry::needs_claude_path`), and `claude_hooks::lock_writer` now calls
+  `lock_within` (same 250 ms budget and error text for Codex, Cursor and
+  the Claude Code hook bridge).
+
+### Open for the owner
+
+- **Strings for approval:** label "Grok Build", short label "GRK", help
+  label "Grok Build CLI", badge "GROK BUILD"; the scope text "Claude Code,
+  Codex, Cursor, Pi, OpenCode, Copilot and Grok Build"; the uncertainty
+  reasons above; the problems "~/.grok/active_sessions.json could not be
+  read.", "~/.grok/active_sessions.json has a Grok Build layout c9watch
+  does not know.", "{store} is locked by another program; c9watch reads it
+  again on the next check.", "{store} has a Grok Build layout c9watch does
+  not know.", "{store} could not be opened." (store: "A Grok Build session
+  store under ~/.grok/agent-host/sessions" or
+  "~/.grok/agent-host/data.sqlite"), "~/.grok/sessions could not be
+  listed.", "~/.grok/agent-host/sessions could not be listed."; the
+  compatibility and how-it-works lines.
+- **Should every Grok Build status show uncertain until a real record is
+  read?** Today only the cases above are uncertain; the rest show as the
+  readers decide, with the provider marked preview and unverified.
+- **When Cursor is retired.** It stays as it is.
+- **FAILED as uncertain** (2.x), rather than idle with an error mark.
+- **The 35 s grace** for a 1.x permission check (see above for why).
+- **New uncertainty reason:** "Grok Build has written nothing for this
+  turn in over 10 minutes" (2.x). The pass-1 reason about a subagent "in
+  this folder" was removed with the folder tag.
+- **The subagent rule** above (a linked subagent's result ends its parent's
+  oldest wait) and its known error.
+- **`messageCount` is the number of turns** (no message is read).
+- **The binary name `grok`** for `doctor` (no version probe).
+- **Limits:** `$GROK_HOME` is not read (only `~/.grok`); sessions under the
+  strict or a custom sandbox profile (`daemon/run/<profile>`) are not listed;
+  1.x sessions started with `grok -p` are not listed if they are not in the
+  session list; 1.x subagent sessions are not listed; 2.x subagent child
+  sessions probably list as separate top-level rows (their `meta.json` has
+  no parent field, so c9watch cannot tell them from a top-level session;
+  not checked).
+- **Downgrade only:** a build from before this branch reading a report
+  folder written by this one shows a Grok Build record (for example a
+  parent with a linked subagent) as a `reported` row, because `grok` was
+  not an adapter source there. Unreleased, so only a downgrade meets it.
+- **Grok Build runs other harnesses' hooks** (verified in the source:
+  open-source grok-build 2bdd1d6, `xai-grok-hooks/src/discovery.rs:342-384`
+  and `compat.rs:298`; `[compat.claude]` and `[compat.cursor]` `hooks =
+  true` by default). It runs the hooks in `~/.claude/settings.json` and
+  `~/.cursor/hooks.json`. For a user with c9watch's Claude Code hook bridge
+  installed, that means one blocking `c9watch hooks` process per Grok Build
+  event, and stray state files under `c9watch/hooks/<grok session id>.json`.
+  It does not change the status of any Claude Code session (those files
+  name ids no Claude Code session has), and it already happens on main,
+  before this adapter. Nothing was changed for it; the owner decides
+  whether `c9watch hooks` should recognise and skip Grok Build payloads.
+- **A cancelled turn's report can arrive late** (the hook guide: it is
+  dispatched off the command loop). `report` does not track `promptId`, so a
+  late `StopCancelled` can end a newer wait. Known, not fixed.
+- **1.x unregister is best effort.** Grok Build removes a session from
+  `active_sessions.json` on a best-effort basis, so after `/new` the old
+  session can stay listed while the process lives (same pid). Known, not
+  fixed.
+- **The 1.x `events.jsonl` read is not incremental.** A changed file is read
+  again (up to 8 MiB), and the result is cached by the file's stamp, so an
+  unchanged file is not read. An incremental read was left for later.
+
+### Unmet until a real capture
+
+Everything marked assumed above; `verifiedVersion`, `corpusDir` and a corpus
+sample; a `Grok Build (hook)` matrix row and a captured hook-event set; the
+1.x process name and start time, the `permission_requested` timing in Ask
+and in Auto mode, `grok -p` sessions, the 2.x agent host's process name and
+how often a long turn writes, where the `sessionHost` keys
+live, field 52, and the strict profile's store. How to capture:
+`src-tauri/core/tests/corpus/README.md`, "Capturing a Grok Build record".

@@ -6,8 +6,6 @@
 )]
 
 fn main() {
-    c9watch_lib::claude_path::ensure_claude_on_path();
-
     // Any first argument that is not a flag is a CLI command. An unknown
     // command is a usage error with a non-zero exit code; the GUI opens only
     // with no argument or an unknown flag (`cli::launches_gui`). A CLI-only
@@ -15,7 +13,13 @@ fn main() {
     #[cfg(feature = "cli")]
     {
         use c9watch_lib::cli::{entry, Entry};
-        match entry(std::env::args_os(), cfg!(feature = "gui")) {
+        // Parsing starts no thread, so the PATH fix still runs before any.
+        // `report` (a harness hook, on every event) skips it.
+        let entry = entry(std::env::args_os(), cfg!(feature = "gui"));
+        if entry.needs_claude_path() {
+            c9watch_lib::claude_path::ensure_claude_on_path();
+        }
+        match entry {
             Entry::Run(cli) => c9watch_lib::cli::run(cli),
             Entry::Exit(error) => error.exit(),
             Entry::Gui => launch_gui(),
@@ -23,7 +27,10 @@ fn main() {
     }
 
     #[cfg(not(feature = "cli"))]
-    launch_gui();
+    {
+        c9watch_lib::claude_path::ensure_claude_on_path();
+        launch_gui();
+    }
 }
 
 /// Launch the desktop app (GUI builds only).

@@ -119,6 +119,23 @@ pub enum Entry {
     Exit(clap::Error),
 }
 
+impl Entry {
+    /// Whether `main` should make `claude` reachable through `PATH` first
+    /// ([`crate::claude_path::ensure_claude_on_path`], which may run
+    /// `claude --version`). Everything does except `report`: it runs as a
+    /// harness hook on every event, spawns no program and reads no `PATH`
+    /// (its `--install` writes the running executable's own path).
+    pub fn needs_claude_path(&self) -> bool {
+        !matches!(
+            self,
+            Entry::Run(Cli {
+                command: Commands::Report(_),
+                ..
+            })
+        )
+    }
+}
+
 /// Decides between the app and the CLI and parses the CLI arguments.
 /// `args` includes the program name, as `std::env::args_os()` gives it.
 /// `main` calls this; it starts nothing itself.
@@ -198,7 +215,7 @@ pub enum Commands {
     },
     /// Report a session's status from a harness hook you add yourself (opt-in)
     ///
-    /// `--from codex|cursor` reads one hook event on stdin. The flag form
+    /// `--from codex|cursor|grok` reads one hook event on stdin. The flag form
     /// (`--source --session --state`) is for harnesses c9watch has no
     /// adapter for; `list` shows those sessions. Prints nothing; never
     /// answers a permission. `--install codex` / `--uninstall codex` add or
@@ -1239,6 +1256,49 @@ mod dispatch_tests {
             assert!(
                 is_cli_invocation(name),
                 "`c9watch {name}` would launch the GUI: add it to CLI_COMMANDS"
+            );
+        }
+    }
+
+    /// A harness hook runs `report` on every event: it must not wait for
+    /// `claude --version` (hundreds of ms, seconds with a hung shim). Every
+    /// other entry keeps the `PATH` fix.
+    #[test]
+    fn only_report_skips_the_claude_path_fix() {
+        for args in [
+            &["c9watch", "report", "--from", "grok"][..],
+            &["c9watch", "report", "--from", "codex"],
+            &["c9watch", "--pretty", "report", "--from", "cursor"],
+            &["c9watch", "report", "--install", "codex", "--dry-run"],
+            &[
+                "c9watch",
+                "report",
+                "--source",
+                "x",
+                "--session",
+                "y",
+                "--state",
+                "idle",
+            ],
+        ] {
+            assert!(
+                !entry(args.iter().copied(), true).needs_claude_path(),
+                "{args:?}"
+            );
+        }
+        for args in [
+            &["c9watch"][..],
+            &["c9watch", "-psn_0_1"],
+            &["c9watch", "list"],
+            &["c9watch", "status"],
+            &["c9watch", "watch", "--json"],
+            &["c9watch", "--help"],
+            &["c9watch", "report", "--help"],
+            &["c9watch", "no-such-command"],
+        ] {
+            assert!(
+                entry(args.iter().copied(), true).needs_claude_path(),
+                "{args:?}"
             );
         }
     }

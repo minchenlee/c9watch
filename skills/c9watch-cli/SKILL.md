@@ -14,22 +14,22 @@ description: >
 
 # c9watch CLI
 
-c9watch is a CLI tool that lets you monitor the coding-agent sessions running on the machine: <!-- harness:agents -->Claude Code, Codex, Cursor Agent, Pi, OpenCode and GitHub Copilot CLI (preview)<!-- /harness:agents -->. Every command outputs JSON. Use it to see what other sessions are doing, search past work, track costs, and coordinate with sibling agents.
+c9watch is a CLI tool that lets you monitor the coding-agent sessions running on the machine: <!-- harness:agents -->Claude Code, Codex, Cursor Agent, Pi, OpenCode, GitHub Copilot CLI (preview) and Grok Build CLI (preview)<!-- /harness:agents -->. Every command outputs JSON. Use it to see what other sessions are doing, search past work, track costs, and coordinate with sibling agents.
 
-Every session carries a `provider` (<!-- harness:keys -->`claudeCode`, `codex`, `cursor`, `pi`, `opencode`, `copilot`<!-- /harness:keys -->) and a provider-scoped `sessionKey` (`provider:id`, e.g. `pi:01a06659-...`). Use the `sessionKey` with `view` whenever an ID could collide across providers.
+Every session carries a `provider` (<!-- harness:keys -->`claudeCode`, `codex`, `cursor`, `pi`, `opencode`, `copilot`, `grokBuild`<!-- /harness:keys -->) and a provider-scoped `sessionKey` (`provider:id`, e.g. `pi:01a06659-...`). Use the `sessionKey` with `view` whenever an ID could collide across providers.
 
 ## Provider support
 
 <!-- harness:coverage:start -->
-| Command | Claude Code | Codex | Cursor Agent | Pi | OpenCode | GitHub Copilot CLI (preview) |
-|---|---|---|---|---|---|---|
-| `list`, `status`, `watch`, `wait` | yes | yes | yes | yes | yes | yes |
-| `tree`, `wait --children` | yes (subagents, teammates) | yes (threads) | yes (subagent chats) | yes (no links) | yes (child sessions) | yes (no links) |
-| `view` | yes | yes | yes | yes | yes | yes |
-| `history`, `search` | yes | yes | yes | yes | no | no |
-| `cost` | yes | yes | no | yes | no | no |
-| `activity` | yes | yes | no | no | no | no |
-| `tasks`, `stop`, `self` | yes | no | no | no | no | no |
+| Command | Claude Code | Codex | Cursor Agent | Pi | OpenCode | GitHub Copilot CLI (preview) | Grok Build CLI (preview) |
+|---|---|---|---|---|---|---|---|
+| `list`, `status`, `watch`, `wait` | yes | yes | yes | yes | yes | yes | yes |
+| `tree`, `wait --children` | yes (subagents, teammates) | yes (threads) | yes (subagent chats) | yes (no links) | yes (child sessions) | yes (no links) | yes (no links) |
+| `view` | yes | yes | yes | yes | yes | yes | no |
+| `history`, `search` | yes | yes | yes | yes | no | no | no |
+| `cost` | yes | yes | no | yes | no | no | no |
+| `activity` | yes | yes | no | no | no | no | no |
+| `tasks`, `stop`, `self` | yes | no | no | no | no | no | no |
 <!-- harness:coverage:end -->
 
 **OpenCode needs no setup.** c9watch reads OpenCode 2's own database (`~/.local/share/opencode/opencode.db`, or under `$XDG_DATA_HOME`) read-only, while an `opencode` process runs. If `C9WATCH_OPENCODE_URL` is set, c9watch reads that OpenCode 1 server instead.
@@ -76,7 +76,7 @@ Status values (the same four as `docs/cli.md`; no other value is ever printed):
 | `WaitingForInput` | The agent finished its turn and waits for the next prompt (idle). |
 | `Connecting` | The session is starting, or has had no activity yet. |
 
-`NeedsAttention` is not reported by every provider: <!-- harness:needs-attention -->Claude Code, Codex and GitHub Copilot CLI sessions can show it; Cursor Agent, Pi and OpenCode sessions never do<!-- /harness:needs-attention -->. For Codex, the approval of an escalated command shows after about 35 seconds. Do not read its absence as "nothing is waiting" for a provider that never shows it.
+`NeedsAttention` is not reported by every provider: <!-- harness:needs-attention -->Claude Code, Codex, GitHub Copilot CLI and Grok Build CLI sessions can show it; Cursor Agent, Pi and OpenCode sessions never do<!-- /harness:needs-attention -->. For Codex, the approval of an escalated command shows after about 35 seconds. Do not read its absence as "nothing is waiting" for a provider that never shows it.
 
 Compact output keeps identity and state and drops the conversation text. Main fields: `id`, `pid`, `status`, `projectPath`, `sessionName`, `sessionKey`, `provider`, `canOpen`, `canStop`, `canRename`, `sourceHealth`, `pendingToolName`, plus parent/subagent and title fields when set (full list in `docs/cli.md`).
 

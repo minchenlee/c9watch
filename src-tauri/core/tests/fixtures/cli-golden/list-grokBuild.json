@@ -1,0 +1,49 @@
+{
+  "diagnostics": {
+    "claudeProcessesFound": 0,
+    "fdaLikelyNeeded": false,
+    "hiddenClaudeSessions": [],
+    "processesWithCwd": 0
+  },
+  "schema": 1,
+  "sessions": [
+    {
+      "agentKind": "root",
+      "canOpen": false,
+      "canRename": false,
+      "canStop": false,
+      "firstPrompt": "synthetic title 1 (not from a real session)",
+      "id": "01b6e4c2-0000-7000-8000-0000000000a1",
+      "kind": "interactive",
+      "messageCount": 1,
+      "modified": "2026-01-01T00:00:12.500Z",
+      "pid": 0,
+      "projectPath": "/Users/dev/grok-project",
+      "provider": "grokBuild",
+      "sessionKey": "grokBuild:01b6e4c2-0000-7000-8000-0000000000a1",
+      "sessionName": "grok-project",
+      "sourceHealth": "stale",
+      "status": "WaitingForInput",
+      "surface": "cli"
+    },
+    {
+      "agentKind": "root",
+      "canOpen": false,
+      "canRename": false,
+      "canStop": false,
+      "firstPrompt": "synthetic title 2 (not from a real session)",
+      "id": "02c7f5d3-0000-7000-8000-0000000000a2",
+      "kind": "interactive",
+      "messageCount": 0,
+      "modified": "2026-01-01T00:05:00.000Z",
+      "pid": 0,
+      "projectPath": "/Users/dev/grok-agent-host",
+      "provider": "grokBuild",
+      "sessionKey": "grokBuild:02c7f5d3-0000-7000-8000-0000000000a2",
+      "sessionName": "grok-agent-host",
+      "sourceHealth": "stale",
+      "status": "WaitingForInput",
+      "surface": "cli"
+    }
+  ]
+}
