@@ -3,7 +3,6 @@ import { expectNoUnhandledCommands, openClassic, settle, snapOrSkipWithoutBaseli
 
 const card = (page: Page, title: string) => page.locator('.session-card', { hasText: title });
 const timelineTab = (page: Page) => page.getByRole('tab', { name: /^Timeline/ });
-const playButton = (page: Page) => page.getByRole('button', { name: /timeline replay$/ });
 
 async function openTimeline(page: Page): Promise<void> {
 	await card(page, 'OAuth2 login with Google and GitHub').click();
@@ -12,18 +11,18 @@ async function openTimeline(page: Page): Promise<void> {
 	await settle(page);
 }
 
-test.describe('horizontal session timeline', () => {
-	test('timeline from the activity contract', async ({ page }, testInfo) => {
+test.describe('session timeline list', () => {
+	test('turns, calls and waits from the activity contract', async ({ page }, testInfo) => {
 		await openClassic(page, { activity: true });
 		await card(page, 'OAuth2 login with Google and GitHub').click();
 		await settle(page);
 
 		const conversation = page.getByRole('tab', { name: /^Conversation/ });
 		await expect(conversation).toHaveAttribute('aria-selected', 'true');
-		// The tab counts events, and the failed ones apart.
-		await expect(timelineTab(page)).toHaveAccessibleName('Timeline, 11 events, 2 errors');
-		await expect(timelineTab(page).locator('.view-count')).toHaveText(['11', '· 2 errors']);
-		await expect(timelineTab(page).locator('.view-count.error')).toHaveText('· 2 errors');
+		// The tab counts calls, and the failed ones apart, as the Conversation tab
+		// counts messages: label above, counts below.
+		await expect(timelineTab(page)).toHaveAccessibleName('Timeline, 7 calls, 2 errors');
+		await expect(timelineTab(page).locator('.view-count')).toHaveText(['7', '· 2 errors']);
 		await expect(page.locator('.nav-map-side .panel-title', { hasText: 'Navigation' })).toBeVisible();
 
 		await timelineTab(page).click();
@@ -31,17 +30,17 @@ test.describe('horizontal session timeline', () => {
 		await expect(timelineTab(page)).toHaveAttribute('aria-selected', 'true');
 		const timeline = page.getByRole('region', { name: 'Session activity timeline' });
 		await expect(timeline).toBeVisible();
-		await expect(page.locator('.track-label-full')).toHaveText(['Turns', 'Commands', 'Files', 'Agents', 'Waits']);
-		await expect(page.locator('.ruler-label')).toContainText('11/11');
-		await expect(timeline.locator('.event-clip')).toHaveCount(11);
-		await expect(timeline.locator('.event-clip.status-error')).toHaveCount(2);
-		await expect(timeline.getByRole('button', { name: /^Turns: Turn 1,/ })).toBeVisible();
+		// Both turns failed somewhere, so both start open.
+		await expect(timeline.locator('.turn-name')).toHaveText(['Turn 1', 'Turn 2']);
+		await expect(timeline.locator('.turn-head[aria-expanded="true"]')).toHaveCount(2);
+		await expect(timeline.locator('.wait-divider')).toHaveText(['Waited for you 1m 0s']);
+		await expect(timeline.locator('button.row')).toHaveCount(8);
+		await expect(timeline.locator('button.row.status-error')).toHaveCount(2);
+		await expect(timeline.locator('.strip-turn')).toHaveCount(2);
 		// The conversation is hidden, not removed; the inspector takes Navigation's place.
 		await expect(page.locator('.conversation-area')).toBeHidden();
 		await expect(page.locator('.nav-map-side .panel-title', { hasText: 'Navigation' })).toHaveCount(0);
-		const inspector = page.getByRole('region', { name: 'Event', exact: true });
-		await expect(inspector).toBeVisible();
-		await expect(inspector.getByText('Recorded', { exact: true }).first()).toBeVisible();
+		await expect(page.getByRole('region', { name: 'Event', exact: true })).toBeVisible();
 		await expectNoUnhandledCommands(page);
 		await snapOrSkipWithoutBaseline(page, testInfo, 'overlay-timeline');
 	});
@@ -100,16 +99,13 @@ test.describe('horizontal session timeline', () => {
 		await expectNoUnhandledCommands(page);
 	});
 
-	test('inspecting a clip', async ({ page }, testInfo) => {
+	test('inspecting a row', async ({ page }, testInfo) => {
 		await openClassic(page, { activity: true });
-		await card(page, 'OAuth2 login with Google and GitHub').click();
-		await settle(page);
-		await timelineTab(page).click();
-		await settle(page);
+		await openTimeline(page);
 		const timeline = page.getByRole('region', { name: 'Session activity timeline' });
 		const inspector = page.getByRole('region', { name: 'Event', exact: true });
 
-		await timeline.getByRole('button', { name: /^Commands: npm run check,/ }).click();
+		await timeline.locator('button.row', { hasText: 'npm run check' }).click();
 		await settle(page);
 		await expect(inspector.locator('dd', { hasText: 'Turn 2 › Command' })).toBeVisible();
 		await expect(inspector.locator('dd.status-error')).toHaveText('Error');
@@ -119,24 +115,25 @@ test.describe('horizontal session timeline', () => {
 		await snapOrSkipWithoutBaseline(page, testInfo, 'overlay-timeline-inspect');
 	});
 
-	test('filters and the return to the conversation', async ({ page }) => {
+	test('filters, collapsing and the return to the conversation', async ({ page }) => {
 		await openClassic(page, { activity: true });
-		await card(page, 'OAuth2 login with Google and GitHub').click();
-		await settle(page);
-		await timelineTab(page).click();
-		await settle(page);
+		await openTimeline(page);
 		const timeline = page.getByRole('region', { name: 'Session activity timeline' });
-		const filters = page.getByRole('group', { name: 'Timeline event filters' });
+		const filters = page.getByRole('group', { name: 'Timeline filters' });
 
-		await filters.getByRole('button', { name: 'Errors' }).click();
-		await expect(timeline.locator('.event-clip')).toHaveCount(2);
-		await filters.getByRole('button', { name: 'All' }).click();
-		await filters.getByRole('button', { name: 'Files' }).click();
-		await expect(page.locator('.track-label-full')).toHaveText(['Files']);
+		await filters.getByRole('button', { name: /^Failed only/ }).click();
+		await expect(timeline.locator('button.row')).toHaveCount(2);
+		await filters.getByRole('button', { name: /^Edits/ }).click();
+		await expect(timeline.locator('button.row')).toHaveCount(1);
+		await filters.getByRole('button', { name: /^All/ }).click();
+		await expect(timeline.locator('button.row')).toHaveCount(8);
 		await page.getByRole('searchbox').fill('no such event');
-		await expect(page.getByText('No events match the current filters.')).toBeVisible();
+		await expect(page.getByText('Nothing matches the filters.')).toBeVisible();
 		await page.getByRole('button', { name: 'Clear filters' }).click();
-		await expect(timeline.locator('.event-clip')).toHaveCount(11);
+		await expect(timeline.locator('button.row')).toHaveCount(8);
+
+		await timeline.locator('.turn-head').first().click();
+		await expect(timeline.locator('button.row')).toHaveCount(2);
 
 		await page.getByRole('tab', { name: /^Conversation/ }).click();
 		await settle(page);
@@ -146,54 +143,22 @@ test.describe('horizontal session timeline', () => {
 		await expectNoUnhandledCommands(page);
 	});
 
-	test('Space plays only from the canvas, the playback bar or the page', async ({ page }) => {
-		await openClassic(page, { activity: true });
+	test('a real-looking session: prompts as headings, tools, merged runs, no cd', async ({ page }, testInfo) => {
+		await openClassic(page, { activity: true, activityRich: true });
 		await openTimeline(page);
 		const timeline = page.getByRole('region', { name: 'Session activity timeline' });
-		const inspector = page.getByRole('region', { name: 'Event', exact: true });
-		await expect(playButton(page)).toHaveAccessibleName('Play timeline replay');
-
-		// A tab outside the timeline: Space activates the tab, nothing plays.
-		const timing = inspector.getByRole('tab', { name: 'timing' });
-		await timing.focus();
-		await page.keyboard.press('Space');
-		await expect(timing).toHaveAttribute('aria-selected', 'true');
-		await expect(playButton(page)).toHaveAccessibleName('Play timeline replay');
-
-		// A clip is a button: Space selects it.
-		const clip = timeline.getByRole('button', { name: /^Commands: npm run check,/ });
-		await clip.focus();
-		await page.keyboard.press('Space');
-		await expect(clip).toHaveAttribute('aria-current', 'true');
-		await expect(playButton(page)).toHaveAccessibleName('Play timeline replay');
-
-		// The search field types a space.
-		await page.getByRole('searchbox').focus();
-		await page.keyboard.press('Space');
-		await expect(page.getByRole('searchbox')).toHaveValue(' ');
-		await expect(playButton(page)).toHaveAccessibleName('Play timeline replay');
-		await page.getByRole('searchbox').fill('');
-
-		// The switch's tabs, outside the timeline, keep Space too.
-		const conversationTab = page.getByRole('tab', { name: /^Conversation/ });
-		await conversationTab.focus();
-		await page.keyboard.press('Space');
-		await expect(conversationTab).toHaveAttribute('aria-selected', 'true');
-		await timelineTab(page).click();
-		await settle(page);
-
-		// The canvas: Space plays and pauses.
-		await page.getByRole('region', { name: /^Timeline canvas/ }).focus();
-		await page.keyboard.press('Space');
-		await expect(playButton(page)).toHaveAccessibleName('Pause timeline replay');
-		await page.keyboard.press('Space');
-		await expect(playButton(page)).toHaveAccessibleName('Play timeline replay');
-
-		// Focus on the page itself: Space plays.
-		await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
-		await page.keyboard.press('Space');
-		await expect(playButton(page)).toHaveAccessibleName('Pause timeline replay');
+		await expect(timeline.locator('.turn-prompt').first()).toHaveText('Add a README section on installing the CLI');
+		await expect(timeline.locator('.wait-divider')).toHaveText(['Waited for you 14h 12m', 'Waited for you 31m 30s']);
+		// Waits take a small fixed width in the strip.
+		await expect(timeline.locator('.strip-wait')).toHaveText(['14h', '31m']);
+		await expect(timeline.locator('button.row', { hasText: 'Read ×3' })).toBeVisible();
+		await expect(timeline.locator('button.row', { hasText: 'notion · search hand-off' })).toBeVisible();
+		await expect(timeline.locator('button.row .label', { hasText: 'cd /Users' })).toHaveCount(0);
+		// A merged run opens into its calls.
+		await timeline.locator('button.row', { hasText: 'Read ×3' }).click();
+		await expect(timeline.locator('button.row .label.nested')).toHaveText(['Read HANDOFF.md', 'Read src/index.ts', 'Read src/auth/providers.ts']);
 		await expectNoUnhandledCommands(page);
+		await snapOrSkipWithoutBaseline(page, testInfo, 'overlay-timeline-rich');
 	});
 
 	test('a subagent preview keeps the saved Timeline choice', async ({ page }) => {
@@ -214,75 +179,22 @@ test.describe('horizontal session timeline', () => {
 		await expectNoUnhandledCommands(page);
 	});
 
-	test('a 20k-event session: clips drawn near the viewport, fast playhead and zoom', async ({ page }, testInfo) => {
+	test('a 20k-event session opens quickly with only the open turns drawn', async ({ page }, testInfo) => {
 		test.setTimeout(120_000);
 		await openClassic(page, { activity: true, activityEvents: 20_000 });
 		await card(page, 'OAuth2 login with Google and GitHub').click();
 		await settle(page);
-		await expect(timelineTab(page)).toHaveAccessibleName(/^Timeline, [\d,]+ events/);
+		await expect(timelineTab(page)).toHaveAccessibleName(/^Timeline, [\d,]+ calls/);
 
 		const opened = Date.now();
 		await timelineTab(page).click();
 		const timeline = page.getByRole('region', { name: 'Session activity timeline' });
-		await expect(timeline.locator('.event-clip').first()).toBeVisible();
+		await expect(timeline.locator('.turn').first()).toBeVisible();
 		const openMs = Date.now() - opened;
-
-		const drawn = () => timeline.locator('.event-clip').count();
-		const atStart = await drawn();
-		expect(atStart, 'only clips near the viewport are drawn').toBeLessThan(3000);
-		expect(atStart).toBeGreaterThan(0);
-
-		// Scrolling moves the window: other clips, still a bounded number.
-		const canvas = page.getByRole('region', { name: /^Timeline canvas/ });
-		await canvas.evaluate((element) => {
-			element.scrollLeft = 0;
-			element.dispatchEvent(new Event('scroll'));
-		});
-		await expect(timeline.locator('.event-clip').first()).toBeVisible();
-		expect(await drawn()).toBeLessThan(3000);
-
-		// Keyboard: arrows walk a track, past the drawn window when needed.
-		const first = timeline.locator('.timeline-track .event-clip').first();
-		const firstTitle = await first.getAttribute('data-clip-id');
-		await first.focus();
-		for (let i = 0; i < 5; i += 1) await page.keyboard.press('ArrowRight');
-		const focusedId = await page.evaluate(() => (document.activeElement as HTMLElement | null)?.dataset.clipId ?? null);
-		expect(focusedId).not.toBeNull();
-		expect(focusedId).not.toBe(firstTitle);
-		await expect(timeline.locator(`[data-clip-id="${focusedId}"]`)).toHaveAttribute('aria-current', 'true');
-
-		// Timings, taken on the test side (the page's clock is fake): each step
-		// is one round trip that changes the state, waits for Svelte's update
-		// (microtasks) and forces a layout; a no-op round trip is subtracted.
-		const timeSteps = async (steps: number, action: 'noop' | 'playhead' | 'zoom') => {
-			const started = performance.now();
-			for (let step = 1; step <= steps; step += 1) {
-				await page.evaluate(async ({ action, step, steps }) => {
-					if (action === 'playhead') {
-						const range = document.querySelector<HTMLInputElement>('.scrubber input')!;
-						range.value = String((Number(range.max) * step) / (steps + 1));
-						range.dispatchEvent(new Event('input', { bubbles: true }));
-					} else if (action === 'zoom') {
-						const scroller = document.querySelector<HTMLElement>('.timeline-scroll')!;
-						const box = scroller.getBoundingClientRect();
-						scroller.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, ctrlKey: true, clientX: box.left + 200, clientY: box.top + 50, bubbles: true, cancelable: true }));
-					}
-					for (let i = 0; i < 5; i += 1) await Promise.resolve();
-					void document.body.offsetHeight;
-				}, { action, step, steps });
-			}
-			return (performance.now() - started) / steps;
-		};
-		const noop = await timeSteps(20, 'noop');
-		const playheadMs = Math.max(0, (await timeSteps(20, 'playhead')) - noop);
-		const zoomMs = Math.max(0, (await timeSteps(5, 'zoom')) - noop);
-		const afterZoom = await drawn();
-		const note = `open ${openMs} ms (incl. harness), playhead ${playheadMs.toFixed(1)} ms/step, zoom ${zoomMs.toFixed(1)} ms/step, clips drawn ${atStart} at open, ${afterZoom} after zoom`;
-		testInfo.annotations.push({ type: 'timings', description: note });
-		console.log(`[timeline 20k] ${note}`);
-		expect(playheadMs, 'a playhead move').toBeLessThan(100);
-		expect(zoomMs, 'a zoom step').toBeLessThan(1000);
-		expect(afterZoom).toBeLessThan(3000);
+		const rows = await timeline.locator('button.row').count();
+		testInfo.annotations.push({ type: 'timings', description: `open ${openMs} ms (incl. harness), ${rows} rows drawn` });
+		expect(rows, 'collapsed turns draw no rows').toBeLessThan(3000);
+		expect(openMs).toBeLessThan(15_000);
 		await expectNoUnhandledCommands(page);
 	});
 

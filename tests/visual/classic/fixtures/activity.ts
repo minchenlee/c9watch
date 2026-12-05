@@ -94,3 +94,88 @@ export function largeActivity(base: SessionActivity, count: number): SessionActi
 	largeCache.set(count, large);
 	return large;
 }
+
+/**
+ * A working session the way a real one looks (owner's report, 2026-12-05):
+ * three turns with long waits between them, most commands behind a
+ * `cd <project> &&`, reads, searches, a web fetch, an MCP call, edits, a
+ * failed test run fixed by a subagent. With its conversation's prompts, so
+ * the turn headings have text. Served with the harness's `activityRich`.
+ */
+export const richActivity: { activity: SessionActivity; conversation: Conversation } = (() => {
+	const P = '/Users/dev/sample-project';
+	const events: Array<Record<string, unknown>> = [];
+	const messages: Conversation['messages'] = [];
+	// Seconds after the session's start; the turn's start is `t`.
+	const start = FIXED_NOW - 16 * 3600_000;
+	let t = 0;
+	const stamp = (seconds: number) => new Date(start + (t + seconds) * 1000).toISOString();
+	const wait = (from: number, minutes: number) => {
+		events.push({ kind: 'wait', reason: 'input', timestamp: stamp(from), durationMs: minutes * 60_000, endedAt: stamp(from + minutes * 60) });
+		t += from + minutes * 60;
+	};
+	let call = 0;
+	const id = () => `rich-${(call += 1)}`;
+	const turn = (prompt: string, body: Array<[number, Record<string, unknown>]>, end: number, cost: number) => {
+		events.push({ kind: 'prompt', timestamp: stamp(0) });
+		messages.push({ timestamp: stamp(0), messageType: 'User', content: prompt });
+		for (const [offset, event] of body) events.push({ timestamp: stamp(offset), callId: id(), ...event });
+		events.push({
+			kind: 'turnEnd',
+			timestamp: stamp(end),
+			durationMs: end * 1000,
+			cost: { cost, costAvailable: true, inputTokens: 1, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 1, reasoningOutputTokens: 0, totalTokens: 2 }
+		});
+	};
+	const read = (path: string) => ({ kind: 'toolCall', tool: 'Read', target: `${P}/${path}`, durationMs: 120, status: 'ok' });
+	const bash = (command: string, durationMs: number, status = 'ok') => ({ kind: 'command', tool: 'Bash', command: `cd ${P} && ${command}`, durationMs, status });
+
+	turn('Add a README section on installing the CLI', [
+		[4, read('README.md')],
+		[5, read('docs/cli.md')],
+		[6, read('package.json')],
+		[12, { kind: 'toolCall', tool: 'Grep', target: 'c9watch install', durationMs: 300, status: 'ok' }],
+		[30, { kind: 'fileEdit', tool: 'Edit', op: 'edit', path: `${P}/README.md`, status: 'ok' }],
+		[45, bash('git diff --stat', 400)],
+		[48, bash('git status --short', 300)]
+	], 140, 0.84);
+	wait(140, 14 * 60 + 12);
+	turn('Tidy the hand-off notes, then run the tests to make sure nothing broke', [
+		[3, read('HANDOFF.md')],
+		[4, read('src/index.ts')],
+		[4.5, read('src/auth/providers.ts')],
+		[9, { kind: 'toolCall', tool: 'Grep', target: 'alfredStatus', durationMs: 200, status: 'ok' }],
+		[20, { kind: 'toolCall', tool: 'WebFetch', target: 'https://docs.github.com/en/rest/issues', durationMs: 3100, status: 'ok' }],
+		[40, { kind: 'toolCall', tool: 'mcp__notion__search', target: 'hand-off', durationMs: 2400, status: 'ok' }],
+		[70, { kind: 'fileEdit', tool: 'Edit', op: 'edit', path: `${P}/HANDOFF.md`, status: 'ok' }],
+		[90, bash('git status', 300)],
+		[92, bash('git diff', 500)],
+		[95, bash('git diff HANDOFF.md', 400)],
+		[100, bash('pnpm test --filter auth', 172_000, 'error')],
+		[280, { kind: 'subagent', agentType: 'general-purpose', description: 'Fix the failing auth test', durationMs: 220_000, status: 'ok' }],
+		[505, bash('gh issue create --title "Flaky auth test"', 900, 'error')],
+		[520, { kind: 'fileEdit', tool: 'Edit', op: 'edit', path: `${P}/src/auth/providers.test.ts`, status: 'ok' }],
+		[530, bash('pnpm test --filter auth', 81_000)],
+		[620, { kind: 'toolCall', tool: 'TodoWrite', durationMs: 50, status: 'ok' }]
+	], 723, 6.12);
+	wait(723, 31.5);
+	turn('OK, commit it', [
+		[2, bash('git add -A', 200)],
+		[3, bash('git commit -m "docs: hand-off notes"', 900)],
+		[6, bash('git log --oneline -1', 100)]
+	], 72, 0.9);
+	const key = `claudeCode:${sessions[0].id}`;
+	const conversation = { ...conversations[sessions[0].id], messages };
+	return {
+		activity: {
+			schema: 1,
+			sessionKey: key,
+			sessionId: sessions[0].id,
+			provider: 'claudeCode',
+			projectPath: P,
+			summary: { turns: 3, filesChanged: [], fileEdits: 3, commands: 11, subagents: 1, toolCalls: 9, waits: 2, waitMs: 0, activeMs: 0 },
+			events: events.map((event, seq) => ({ seq, ...event }))
+		} as unknown as SessionActivity,
+		conversation
+	};
+})();

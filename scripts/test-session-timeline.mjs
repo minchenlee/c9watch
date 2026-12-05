@@ -14,6 +14,7 @@ await load('./cost-utils', '../src/lib/cost-utils.ts');
 await load('./time-utils', '../src/lib/time-utils.ts');
 const utils = await load('./activity-utils', '../src/lib/activity-utils.ts');
 const tl = await load('./timeline', '../src/lib/timeline.ts');
+const li = await load('./timeline-list', '../src/lib/timeline-list.ts');
 
 const sample = JSON.parse(
   readFileSync(new URL('../src/lib/data/samples/activity-timeline.sample.json', import.meta.url), 'utf8')
@@ -688,4 +689,64 @@ test('counts are plural only when not one', () => {
   assert.equal(tl.countLabel(1, 'error', 'errors'), '1 error');
   assert.equal(tl.countLabel(0, 'event', 'events'), '0 events');
   assert.equal(tl.countLabel(2, 'message', 'messages'), '2 messages');
+});
+
+// ── List view (`timeline-list.ts`) ──────────────────────────────────────
+
+test('the list: one block per turn, input waits as dividers, question waits as rows', () => {
+  const list = li.buildTimelineList(tl.timelineFromActivity(sample).events);
+  assert.deepEqual(list.blocks.map((block) => [block.id, block.callCount, block.errorCount, block.waitBeforeMs]), [
+    ['turn-1', 6, 1, undefined],
+    ['turn-2', 1, 1, 60000]
+  ]);
+  assert.deepEqual(list.blocks[1].rows.map((row) => row.tag), ['WAIT', 'BASH']);
+});
+
+test('runs of the same tool merge; failures, edits and subagents never do', () => {
+  const events = map([
+    { kind: 'prompt', timestamp: at(0) },
+    { kind: 'toolCall', timestamp: at(1), tool: 'Read', target: '/p/a.ts', durationMs: 100, status: 'ok' },
+    { kind: 'toolCall', timestamp: at(2), tool: 'Read', target: '/p/b.ts', durationMs: 200, status: 'ok' },
+    { kind: 'toolCall', timestamp: at(3), tool: 'Read', target: '/p/c.ts', durationMs: 50, status: 'error' },
+    { kind: 'command', timestamp: at(4), tool: 'Bash', command: 'cd /p && git status', durationMs: 100, status: 'ok' },
+    { kind: 'command', timestamp: at(5), tool: 'Bash', command: 'git diff', durationMs: 100, status: 'ok' },
+    { kind: 'fileEdit', timestamp: at(6), tool: 'Edit', op: 'edit', path: '/p/a.ts', status: 'ok' },
+    { kind: 'fileEdit', timestamp: at(7), tool: 'Edit', op: 'edit', path: '/p/b.ts', status: 'ok' },
+    { kind: 'turnEnd', timestamp: at(10), durationMs: 10000 }
+  ]);
+  const [block] = li.buildTimelineList(events).blocks;
+  assert.deepEqual(block.rows.map((row) => [row.tag, row.label, row.events.length, row.durationMs]), [
+    ['READ', 'Read ×2', 2, 300],
+    ['READ', 'Read c.ts', 1, 50],
+    ['BASH', 'git status · git diff', 2, 200],
+    ['EDIT', 'a.ts', 1, undefined],
+    ['EDIT', 'b.ts', 1, undefined]
+  ]);
+  assert.equal(block.rows[0].more, 'a.ts, b.ts');
+  // Unmerged, every call is a row.
+  assert.equal(li.buildTimelineList(events, null, false).blocks[0].rows.length, 7);
+});
+
+test('a turn heading is the first line of its prompt, matched by time', () => {
+  const events = map([
+    { kind: 'prompt', timestamp: at(0) },
+    { kind: 'turnEnd', timestamp: at(5), durationMs: 5000 },
+    { kind: 'prompt', timestamp: at(9) }
+  ]);
+  const prompts = new Map([[at(0), '<system-reminder>x</system-reminder>\n\n  Fix the export button\nmore']]);
+  const list = li.buildTimelineList(events, prompts);
+  assert.deepEqual(list.blocks.map((block) => block.prompt), ['Fix the export button', null]);
+  assert.equal(li.promptLine('a'.repeat(200)).length, 160);
+});
+
+test('a wait after the last turn is kept apart', () => {
+  const events = map([
+    { kind: 'prompt', timestamp: at(0) },
+    { kind: 'turnEnd', timestamp: at(5), durationMs: 5000 },
+    { kind: 'wait', reason: 'input', timestamp: at(5), durationMs: 60000, endedAt: at(65) }
+  ]);
+  const list = li.buildTimelineList(events);
+  assert.equal(list.waitAfterMs, 60000);
+  assert.equal(list.waitMs, 60000);
+  assert.equal(list.activeMs, 5000);
 });

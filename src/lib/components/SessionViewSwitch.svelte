@@ -22,7 +22,7 @@
 	let timelineLabel = $derived(
 		[
 			'Timeline',
-			countLabel(eventCount, 'event', 'events'),
+			countLabel(eventCount, 'call', 'calls'),
 			...(errorCount > 0 ? [countLabel(errorCount, 'error', 'errors')] : [])
 		].join(', ')
 	);
@@ -139,7 +139,7 @@
 		<span>Timeline</span>
 		<!-- The tab's accessible name says both counts: `Timeline, 11 events, 2 errors`. -->
 		<span class="view-counts">
-			<span class="view-count" aria-hidden="true" title={countLabel(eventCount, 'event', 'events')}>{eventCount}</span>
+			<span class="view-count" aria-hidden="true" title={countLabel(eventCount, 'call', 'calls')}>{eventCount}</span>
 			{#if errorCount > 0}
 				<span class="view-count error" aria-hidden="true">· {errorCount} {errorCount === 1 ? 'error' : 'errors'}</span>
 			{/if}

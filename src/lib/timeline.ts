@@ -91,6 +91,10 @@ export interface TimelineEvent {
 	turn: number;
 	/** A turn without a turn end. */
 	open?: boolean;
+	/** A turn's cost (`$0.42`), when its turn end gives one. */
+	costLabel?: string;
+	/** A wait's reason. */
+	waitReason?: 'input' | 'question';
 	/** True when a field comes from recorded tool arguments, not observed state. */
 	inferred: boolean;
 }
@@ -166,6 +170,7 @@ export function timelineFromActivity(
 				endTimestamp: valid ? end.timestamp : undefined,
 				durationMs: valid ? positive(end.durationMs) : undefined,
 				detail: turnEndText(end),
+				costLabel: activityCostLabel(end.cost) ?? undefined,
 				status: end.aborted === true ? 'interrupted' : 'neutral'
 			});
 			return;
@@ -406,6 +411,7 @@ function waitFields(event: ActivityWaitEvent) {
 		category: 'wait' as const,
 		eventType: 'wait',
 		title: label,
+		waitReason: event.reason === 'question' ? ('question' as const) : ('input' as const),
 		detail: joinFacts(label, formatActivityDuration(event.durationMs)),
 		status: 'neutral' as const
 	};
