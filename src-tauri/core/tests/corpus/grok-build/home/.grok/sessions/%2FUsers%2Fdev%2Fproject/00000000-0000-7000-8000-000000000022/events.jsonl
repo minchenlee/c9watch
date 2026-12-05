@@ -1,0 +1,15 @@
+{"type":"turn_started","model_id":"grok-4.20-0309-non-reasoning","session_relationship":"primary","schema_version":"1.0","ts":"2026-01-01T00:10:28.871Z","turn_number":0,"conversation_message_count":2,"yolo_mode":false,"session_id":"00000000-0000-7000-8000-000000000022"}
+{"type":"loop_started","ts":"2026-01-01T00:10:28.970Z","loop_index":0}
+{"type":"phase_changed","phase":"waiting_for_model","ts":"2026-01-01T00:10:28.980Z"}
+{"type":"phase_changed","phase":"tool_execution","ts":"2026-01-01T00:10:29.781Z"}
+{"type":"tool_started","tool_name":"write","ts":"2026-01-01T00:10:29.781Z"}
+{"type":"phase_changed","phase":"permission_prompt","ts":"2026-01-01T00:10:29.855Z"}
+{"type":"permission_requested","tool_name":"write","ts":"2026-01-01T00:10:29.855Z"}
+{"type":"permission_resolved","tool_name":"write","decision":"allow","ts":"2026-01-01T00:11:13.681Z","wait_ms":43825}
+{"type":"phase_changed","phase":"tool_execution","ts":"2026-01-01T00:11:13.681Z"}
+{"type":"tool_completed","outcome":"success","tool_name":"write","ts":"2026-01-01T00:11:13.788Z","duration_ms":13,"tool_call_id":"call-000000000024"}
+{"type":"loop_started","ts":"2026-01-01T00:11:13.789Z","loop_index":1}
+{"type":"phase_changed","phase":"waiting_for_model","ts":"2026-01-01T00:11:13.790Z"}
+{"type":"first_token","ts":"2026-01-01T00:11:14.383Z"}
+{"type":"phase_changed","phase":"streaming_text","ts":"2026-01-01T00:11:14.383Z"}
+{"type":"turn_ended","outcome":"completed","ts":"2026-01-01T00:11:14.501Z"}

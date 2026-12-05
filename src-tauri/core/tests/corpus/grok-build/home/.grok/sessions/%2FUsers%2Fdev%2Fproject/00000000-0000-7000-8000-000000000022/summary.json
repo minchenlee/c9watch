@@ -1,0 +1,23 @@
+{
+  "info": {
+    "id": "00000000-0000-7000-8000-000000000022",
+    "cwd": "/Users/dev/project"
+  },
+  "agent_id": "00000000-0000-7000-8000-000000000022",
+  "attempt_id": "at1.000000000023",
+  "session_summary": "redacted title",
+  "created_at": "2026-01-01T00:10:28.733962Z",
+  "updated_at": "2026-01-01T00:11:14.588684Z",
+  "num_messages": 11,
+  "num_chat_messages": 7,
+  "current_model_id": "grok-4.20-0309-non-reasoning",
+  "next_trace_turn": 1,
+  "chat_format_version": 1,
+  "session_kind": "subagent",
+  "git_root_dir": "/Users/dev/project/",
+  "grok_home": "/Users/dev/.grok",
+  "last_active_at": "2026-01-01T00:11:14.588684Z",
+  "generated_title": "redacted title",
+  "agent_name": "general-purpose",
+  "sandbox_profile": "off"
+}

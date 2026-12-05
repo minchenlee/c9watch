@@ -1,0 +1,46 @@
+{
+  "capturedOn": "2026-12-05",
+  "os": "macOS",
+  "harness": "Grok Build CLI",
+  "harnessVersion": "1.0.77 [stable]",
+  "line": "1.x (~/.grok/sessions and active_sessions.json; no agent-host folder was used)",
+  "auth": "XAI_API_KEY",
+  "model": "grok-4.20-0309-non-reasoning",
+  "sanitization": "Closed-world: a field is copied only when it is on an explicit list; every other field is dropped. Kept as recorded: event types, tool names, model ids, harness versions, permission modes, outcomes and other enum values, booleans, token counts, durations and other numbers. Replaced: every id (counters, UUID version kept), every text, command, title and path ('redacted', '/Users/dev/project'). Timestamps are shifted so the first event of the capture is 2026-01-01T00:00:00Z; gaps are real, so a value written before the first event is on 2025-12-31. Checked: no string of the raw files appears in these files except the enum values, and every remaining string value was read by eye. MCP events (type mcp_*) keep only type and ts. summary.json keeps its field names.",
+  "sessions": {
+    "00000000-0000-7000-8000-000000000001": "Auto mode (the TUI default; launched without --permission-mode). 138 events. Turns: text only; a shell command that ran with no prompt; a shell command writing outside the folder (auto-review blocked it, prompt open 77 s, approved); spawn_subagent (prompt open about 100 s, approved); sleep 120 interrupted with Ctrl+C; /exit.",
+    "00000000-0000-7000-8000-000000000009": "Subagent of the session above. 40 events.",
+    "00000000-0000-7000-8000-000000000013": "Ask mode (--permission-mode default). 206 events. Turns: text only; two shell commands that ran with no prompt; a file write (prompt open 56 s, approved); a file write rejected at the prompt; a file write cancelled with Ctrl+C at the prompt; spawn_subagent (prompt, approved) whose subagent asked to write a file (prompt open 44 s, approved); /exit.",
+    "00000000-0000-7000-8000-000000000022": "Subagent of the session above. 15 events."
+  },
+  "snapshots": {
+    "auto-waiting.*": "Auto session, shell prompt open (about 30 s after permission_requested).",
+    "auto-waiting-60s.events.jsonl": "The same prompt, about 75 s in.",
+    "auto-task-prompt.*": "Auto session, spawn_subagent prompt open.",
+    "ask-waiting.*": "Ask session, file write prompt open.",
+    "ask-waiting-60s.events.jsonl": "The same prompt, about 55 s in.",
+    "ask-subagent-waiting.1.events.jsonl": "The subagent session while its write prompt was open.",
+    "ask-subagent-waiting.2.events.jsonl": "The parent session at the same moment.",
+    "ask-subagent-waiting.active_sessions.json": "active_sessions.json at the same moment: only the parent is listed.",
+    "auto-ended.active_sessions.json": "After /exit: an empty list.",
+    "note": "In active_sessions.json the pid is replaced (10001) and pid_start is shifted like the timestamps (microseconds)."
+  },
+  "findings": [
+    "The TUI default mode is auto. \"Ask\" is --permission-mode default.",
+    "permission_requested does not mean a prompt is shown. The Auto session has 4 permission_requested events and showed 2 prompts. The other two were followed by permission_resolved (decision allow) within 20 ms, with no prompt and no Notification hook.",
+    "Time from permission_requested in events.jsonl to the Notification hook (permission_prompt): about 1.8 s in Auto mode, about 0.06 s in Ask mode.",
+    "In the Ask session shell commands ran without a prompt, also one that wrote outside the folder. File writes and spawn_subagent prompted. Why the shell commands did not prompt was not looked into.",
+    "A subagent has its own session folder and events.jsonl. It is not in active_sessions.json. Its summary.json has session_kind \"subagent\" and no parent_session_id field. The parent link is on disk in the parent session folder: subagents/<child session id>/meta.json has parent_session_id, child_session_id, subagent_type, status, started_at and completed_at (sanitized copies are in this folder; output.json next to it was not copied). The SubagentStart hook also carries it (subagentId).",
+    "While a subagent waits for approval, the parent events.jsonl also has permission_requested, with tool_name get_command_or_subagent_output; the subagent events.jsonl has it with the real tool (write).",
+    "Reject at the prompt: turn_ended outcome cancelled, cancellation_category permission_rejected. Ctrl+C at the prompt: permission_cancelled. Ctrl+C while a command runs: mid_turn_abort.",
+    "During grok -p (headless) active_sessions.json stayed an empty list (read every 0.7 s for the whole run). Either headless runs are not registered or the run was too short.",
+    "Process: comm \"grok\", args \"grok -m <model>\" (plus --permission-mode default).",
+    "c9watch (main a80216a): Working 32 s after permission_requested and NeedsAttention (run_terminal_command) at 77 s; NeedsAttention (write) at 55 s in Ask mode; while the subagent waited the parent showed NeedsAttention with pendingToolName get_command_or_subagent_output; tree showed no child and the subagent session was not listed."
+  ],
+  "notCaptured": [
+    "Grok Build 2.x (agent host)",
+    "two prompts open at once",
+    "a session killed with kill -9"
+  ],
+  "manifest": "There is no manifest.json and the registry still has corpusDir null, so no test reads this folder yet."
+}

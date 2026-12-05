@@ -1,0 +1,18 @@
+{
+  "subagent_id": "00000000-0000-7000-8000-000000000009",
+  "attempt_id": "at1.000000000010",
+  "parent_session_id": "00000000-0000-7000-8000-000000000001",
+  "child_session_id": "00000000-0000-7000-8000-000000000009",
+  "subagent_type": "general-purpose",
+  "description": "redacted",
+  "prompt": "redacted",
+  "status": "completed",
+  "started_at": "2026-01-01T00:05:07.583317Z",
+  "completed_at": "2026-01-01T00:05:54.039758Z",
+  "duration_ms": 46758,
+  "tool_calls": 2,
+  "turns": 1,
+  "effective_context_source": "new",
+  "child_cwd": "/Users/dev/project",
+  "effective_model_id": "grok-4.20-0309-non-reasoning"
+}

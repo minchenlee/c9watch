@@ -1,0 +1,25 @@
+{
+  "info": {
+    "id": "00000000-0000-7000-8000-000000000001",
+    "cwd": "/Users/dev/project"
+  },
+  "agent_id": "ag1.000000000005",
+  "attempt_id": "at1.000000000006",
+  "session_summary": "redacted title",
+  "created_at": "2025-12-31T23:59:59.400121Z",
+  "updated_at": "2026-01-01T00:06:26.147256Z",
+  "num_messages": 47,
+  "num_chat_messages": 21,
+  "current_model_id": "grok-4.20-0309-non-reasoning",
+  "next_trace_turn": 5,
+  "chat_format_version": 1,
+  "git_root_dir": "/Users/dev/project/",
+  "request_id": "00000000-0000-4000-8000-000000000007",
+  "grok_home": "/Users/dev/.grok",
+  "last_active_at": "2026-01-01T00:06:26.147256Z",
+  "generated_title": "redacted title",
+  "agent_name": "grok-build-plan",
+  "sandbox_profile": "off",
+  "last_turn_summary": "redacted title",
+  "last_turn_summary_prompt_id": "00000000-0000-4000-8000-000000000008"
+}

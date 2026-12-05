@@ -1,0 +1,32 @@
+{
+  "capturedOn": "2026-12-05",
+  "os": "macOS",
+  "harness": "GitHub Copilot CLI",
+  "harnessVersion": "1.0.121",
+  "install": "Homebrew cask copilot-cli",
+  "model": "mai-code-2-flash, picked by --model auto. --model mai-code-2-flash is refused (\"not available\").",
+  "launch": "copilot --model auto --no-auto-update, interactive, in an empty git folder; permission mode shown as Manual Approval",
+  "sanitization": "Closed-world: a field is copied only when it is on an explicit list; every other field is dropped. Kept as recorded: event types, tool names, model ids, harness versions, permission modes, outcomes and other enum values, booleans, token counts, durations and other numbers. Replaced: every id (counters, UUID version kept), every text, command, title and path ('redacted', '/Users/dev/project'). Timestamps are shifted so the first event of the capture is 2026-01-01T00:00:00Z; gaps are real, so a value written before the first event is on 2025-12-31. Checked: no string of the raw files appears in these files except the enum values, and every remaining string value was read by eye.",
+  "files": {
+    "home/.copilot/session-state/00000000-0000-4000-8000-000000000001/events.jsonl": "One session, ended with /exit (44 lines): a shell command with a permission prompt left open about 50 s then approved; a text-only turn; an ask_user question, answered; session.shutdown.",
+    "home/.copilot/session-state/00000000-0000-4000-8000-000000000002/events.jsonl": "A second session with one text-only turn, then kill -9 of the copilot process (13 lines). No session.shutdown.",
+    "snapshots/waiting.events.jsonl": "The first session copied while the permission prompt was open (16 lines). Last line: permission.requested.",
+    "snapshots/asking.events.jsonl": "The first session copied while the ask_user question was open (35 lines).",
+    "snapshots/idle.events.jsonl": "The first session copied after the last turn, before /exit (43 lines)."
+  },
+  "findings": [
+    "While a session is open its folder has inuse.<pid>.lock (content: the pid) and inuse.<pid>.hold (empty). After /exit both are gone. After kill -9 both stay.",
+    "lsof shows the copilot process holds inuse.<pid>.hold open, not events.jsonl.",
+    "Process: comm \"copilot\", args \"copilot --model auto --no-auto-update\".",
+    "The prompt was on screen within 2 s of permission.requested.",
+    "c9watch (main a80216a): Working 16 s after permission.requested, NeedsAttention (pendingToolName shell) at 49 s; NeedsAttention (Question) while ask_user was open; WaitingForInput after the turn; not listed after /exit.",
+    "Not as expected: 13 minutes after kill -9, c9watch still listed the dead session as WaitingForInput (the lock files were still there).",
+    "A first attempt with --model mai-code-2-flash failed every prompt with a model error; that session is not in this folder."
+  ],
+  "notCaptured": [
+    "a Copilot subagent",
+    "a denied permission",
+    "workspace.yaml and session-store.db (not needed, not copied)"
+  ],
+  "manifest": "There is no manifest.json and the registry still has corpusDir null, so no test reads this folder yet."
+}
