@@ -722,7 +722,6 @@
 						options={sortOptions}
 						value={sortMode}
 						ariaLabel="Sort sessions"
-						align="end"
 						onchange={(next) => (sortState = chooseMonitorSort(sortState, next))}
 					/>
 					<div class="view-toggle">
@@ -1577,8 +1576,12 @@
 
 		/* Narrow: the arrow only, so the header stays on one line. The
 		   label is still the accessible name and the menu still has text. */
+		.project-header :global(.monitor-sort) {
+			grid-template-columns: 36px;
+		}
+
 		.project-header :global(.monitor-sort .trigger) {
-			width: 28px;
+			width: 36px;
 			height: 36px;
 			padding: 0;
 			justify-content: center;

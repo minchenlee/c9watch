@@ -29,8 +29,6 @@
 		value: T;
 		onchange: (value: T) => void;
 		ariaLabel: string;
-		/** Which edge the open menu lines up with. */
-		align?: 'start' | 'end';
 		/** Trigger stretches to the height of its container. */
 		fill?: boolean;
 		/** Longest trigger width before the label is cut with an ellipsis. */
@@ -45,7 +43,6 @@
 		value,
 		onchange,
 		ariaLabel,
-		align = 'start',
 		fill = false,
 		maxWidth,
 		title,
@@ -58,6 +55,7 @@
 	let root = $state<HTMLDivElement>();
 	let trigger = $state<HTMLButtonElement>();
 	let menu = $state<HTMLDivElement>();
+	let sizer = $state<HTMLDivElement>();
 	let typed = '';
 	let typedTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -67,7 +65,7 @@
 	const optionId = (index: number) => `${uid}-option-${index}`;
 
 	/** Menu placement in viewport pixels; the menu lives on <body>. */
-	let place = $state({ top: 0, left: 0, minWidth: 0, maxHeight: 320, up: false });
+	let place = $state({ top: 0, left: 0, width: 0, maxHeight: 320, up: false });
 	const GAP = 4;
 	const EDGE = 8;
 
@@ -85,16 +83,17 @@
 		const wanted = Math.min(320, menu?.scrollHeight ?? 320);
 		const up = below < wanted && above > below;
 		const maxHeight = Math.max(80, Math.min(320, up ? above : below));
-		const width = Math.max(r.width, menu?.offsetWidth ?? 0);
-		let left = align === 'end' ? r.right - width : r.left;
+		// Same width as the trigger, so both edges line up: the trigger is
+		// already as wide as the widest option (see .sizer). A trigger made
+		// narrower by its parent (icon only) gets a wider menu, right edges
+		// aligned.
+		let natural = 0;
+		for (const row of sizer?.children ?? []) natural = Math.max(natural, (row as HTMLElement).scrollWidth + 2);
+		// Rounding in scrollWidth: within 2px counts as fitting.
+		const width = natural > r.width + 2 ? natural : r.width;
+		let left = width > r.width ? r.right - width : r.left;
 		left = Math.min(Math.max(EDGE, left), window.innerWidth - width - EDGE);
-		place = {
-			top: up ? r.top - GAP : r.bottom + GAP,
-			left,
-			minWidth: r.width,
-			maxHeight,
-			up
-		};
+		place = { top: up ? r.top - GAP : r.bottom + GAP, left, width, maxHeight, up };
 	}
 
 	/** Svelte action: move the node to <body> while it exists. */
@@ -235,7 +234,7 @@
 	});
 </script>
 
-<div class="c9-select {className}" class:fill bind:this={root} {onfocusout}>
+<div class="c9-select {className}" class:fill style:max-width={maxWidth} bind:this={root} {onfocusout}>
 	<button
 		type="button"
 		class="trigger"
@@ -247,7 +246,6 @@
 		aria-controls={`${uid}-listbox`}
 		aria-activedescendant={open ? optionId(activeIndex) : undefined}
 		data-value={value}
-		style:max-width={maxWidth}
 		{title}
 		bind:this={trigger}
 		onclick={() => (open ? close() : void show())}
@@ -258,6 +256,15 @@
 			<path d="M1 1l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" />
 		</svg>
 	</button>
+	<div class="sizer" aria-hidden="true" bind:this={sizer}>
+		{#each options as option (option.value)}
+			<div class="option">
+				{#if hasMarkers}<span class="marker"></span>{/if}
+				<span class="option-label">{option.label}</span>
+				<svg class="check" viewBox="0 0 10 8" width="10" height="8"></svg>
+			</div>
+		{/each}
+	</div>
 	{#if open}
 		<div
 			id={`${uid}-listbox`}
@@ -265,7 +272,7 @@
 			class:up={place.up}
 			style:top="{place.top}px"
 			style:left="{place.left}px"
-			style:min-width="{place.minWidth}px"
+			style:width="{place.width}px"
 			style:max-height="{place.maxHeight}px"
 			use:portal
 			role="listbox"
@@ -308,9 +315,22 @@
 <style>
 	.c9-select {
 		position: relative;
-		display: inline-flex;
+		display: inline-grid;
+		grid-template-columns: minmax(0, auto);
+		/* Row 1 trigger takes all the height; row 2 is the 0px sizer. */
+		grid-template-rows: minmax(0, 1fr) 0;
 		align-items: stretch;
 		min-width: 0;
+	}
+
+	/* Invisible copy of the options: it sets the column width, so the
+	   trigger and the open menu are the same width and both edges align. */
+	.sizer {
+		grid-row: 2;
+		height: 0;
+		overflow: hidden;
+		visibility: hidden;
+		border-inline: 1px solid transparent;
 	}
 
 	.c9-select.fill {
@@ -318,6 +338,8 @@
 	}
 
 	.trigger {
+		grid-row: 1;
+		width: 100%;
 		display: inline-flex;
 		align-items: center;
 		justify-content: space-between;

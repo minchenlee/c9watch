@@ -473,7 +473,6 @@
 				options={actorOptions}
 				value={actorFilter}
 				ariaLabel="Filter timeline by actor"
-				align="end"
 				fill
 				maxWidth="180px"
 				onchange={(next) => (actorFilter = next)}
