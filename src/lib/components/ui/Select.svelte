@@ -66,10 +66,49 @@
 	const hasMarkers = $derived(options.some((o) => o.marker !== undefined));
 	const optionId = (index: number) => `${uid}-option-${index}`;
 
+	/** Menu placement in viewport pixels; the menu lives on <body>. */
+	let place = $state({ top: 0, left: 0, minWidth: 0, maxHeight: 320, up: false });
+	const GAP = 4;
+	const EDGE = 8;
+
+	/**
+	 * Place the menu under the trigger (or above it when there is more room
+	 * there), limited to the space actually left on screen. The menu is moved
+	 * to <body>, so an ancestor with overflow: hidden (the Timeline pane)
+	 * cannot clip it.
+	 */
+	function position() {
+		if (!trigger) return;
+		const r = trigger.getBoundingClientRect();
+		const below = window.innerHeight - r.bottom - GAP - EDGE;
+		const above = r.top - GAP - EDGE;
+		const wanted = Math.min(320, menu?.scrollHeight ?? 320);
+		const up = below < wanted && above > below;
+		const maxHeight = Math.max(80, Math.min(320, up ? above : below));
+		const width = Math.max(r.width, menu?.offsetWidth ?? 0);
+		let left = align === 'end' ? r.right - width : r.left;
+		left = Math.min(Math.max(EDGE, left), window.innerWidth - width - EDGE);
+		place = {
+			top: up ? r.top - GAP : r.bottom + GAP,
+			left,
+			minWidth: r.width,
+			maxHeight,
+			up
+		};
+	}
+
+	/** Svelte action: move the node to <body> while it exists. */
+	function portal(node: HTMLElement) {
+		document.body.appendChild(node);
+		return { destroy: () => node.remove() };
+	}
+
 	async function show(index = selectedIndex) {
 		activeIndex = index;
 		open = true;
+		position();
 		await tick();
+		position();
 		scrollActiveIntoView();
 	}
 
@@ -172,14 +211,25 @@
 
 	onMount(() => {
 		const onPointerDown = (event: PointerEvent) => {
-			if (open && root && !root.contains(event.target as Node)) close();
+			const target = event.target as Node;
+			if (open && !root?.contains(target) && !menu?.contains(target)) close();
 		};
+		// Follow the trigger while the page scrolls or the window resizes.
+		const onMove = (event: Event) => {
+			if (!open) return;
+			if (event.type === 'scroll' && menu?.contains(event.target as Node)) return;
+			position();
+		};
+		window.addEventListener('scroll', onMove, true);
+		window.addEventListener('resize', onMove);
 		const onBlur = () => close();
 		document.addEventListener('pointerdown', onPointerDown, true);
 		window.addEventListener('blur', onBlur);
 		return () => {
 			document.removeEventListener('pointerdown', onPointerDown, true);
 			window.removeEventListener('blur', onBlur);
+			window.removeEventListener('scroll', onMove, true);
+			window.removeEventListener('resize', onMove);
 			clearTimeout(typedTimer);
 		};
 	});
@@ -212,7 +262,12 @@
 		<div
 			id={`${uid}-listbox`}
 			class="menu"
-			class:end={align === 'end'}
+			class:up={place.up}
+			style:top="{place.top}px"
+			style:left="{place.left}px"
+			style:min-width="{place.minWidth}px"
+			style:max-height="{place.maxHeight}px"
+			use:portal
 			role="listbox"
 			aria-label={ariaLabel}
 			tabindex="-1"
@@ -319,12 +374,9 @@
 	}
 
 	.menu {
-		position: absolute;
-		top: calc(100% + 4px);
-		left: 0;
-		z-index: 100;
-		min-width: 100%;
-		max-height: min(320px, 60vh);
+		position: fixed;
+		/* Above the expanded-card overlay (9999, earlier in <body>), under toasts. */
+		z-index: 9999;
 		overflow-y: auto;
 		padding: 2px 0;
 		border: 1px solid var(--border-default);
@@ -334,9 +386,8 @@
 		outline: none;
 	}
 
-	.menu.end {
-		left: auto;
-		right: 0;
+	.menu.up {
+		transform: translateY(-100%);
 	}
 
 	.option {
