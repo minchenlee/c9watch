@@ -22,8 +22,8 @@ test.describe('horizontal session timeline', () => {
 		await expect(conversation).toHaveAttribute('aria-selected', 'true');
 		// The tab counts events, and the failed ones apart.
 		await expect(timelineTab(page)).toHaveAccessibleName('Timeline, 11 events, 2 errors');
-		await expect(timelineTab(page).locator('.view-count')).toHaveText(['11', '2']);
-		await expect(timelineTab(page).locator('.view-count.error')).toHaveText('2');
+		await expect(timelineTab(page).locator('.view-count')).toHaveText(['11', '· 2 errors']);
+		await expect(timelineTab(page).locator('.view-count.error')).toHaveText('· 2 errors');
 		await expect(page.locator('.nav-map-side .panel-title', { hasText: 'Navigation' })).toBeVisible();
 
 		await timelineTab(page).click();

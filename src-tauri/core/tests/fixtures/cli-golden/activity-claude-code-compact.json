@@ -14,6 +14,7 @@
     "fileEdits": 2,
     "commands": 12,
     "subagents": 0,
+    "toolCalls": 2,
     "waits": 0,
     "waitMs": 0,
     "waitingSince": "2026-01-01T00:07:34.782Z",
@@ -56,6 +57,15 @@
     },
     {
       "seq": 3,
+      "timestamp": "2026-01-01T00:00:30.402Z",
+      "kind": "toolCall",
+      "tool": "Skill",
+      "durationMs": 2002,
+      "status": "ok",
+      "callId": "toolu_00000035"
+    },
+    {
+      "seq": 4,
       "timestamp": "2026-01-01T00:01:52.383Z",
       "kind": "command",
       "tool": "Bash",
@@ -64,7 +74,16 @@
       "callId": "toolu_00000045"
     },
     {
-      "seq": 4,
+      "seq": 5,
+      "timestamp": "2026-01-01T00:01:57.618Z",
+      "kind": "toolCall",
+      "tool": "Read",
+      "durationMs": 371,
+      "status": "ok",
+      "callId": "toolu_00000050"
+    },
+    {
+      "seq": 6,
       "timestamp": "2026-01-01T00:02:05.287Z",
       "kind": "command",
       "tool": "Bash",
@@ -73,7 +92,7 @@
       "callId": "toolu_00000056"
     },
     {
-      "seq": 5,
+      "seq": 7,
       "timestamp": "2026-01-01T00:04:09.013Z",
       "kind": "command",
       "tool": "Bash",
@@ -82,7 +101,7 @@
       "callId": "toolu_00000064"
     },
     {
-      "seq": 6,
+      "seq": 8,
       "timestamp": "2026-01-01T00:04:20.578Z",
       "kind": "command",
       "tool": "Bash",
@@ -91,7 +110,7 @@
       "callId": "toolu_00000070"
     },
     {
-      "seq": 7,
+      "seq": 9,
       "timestamp": "2026-01-01T00:04:26.774Z",
       "kind": "command",
       "tool": "Bash",
@@ -100,7 +119,7 @@
       "callId": "toolu_00000076"
     },
     {
-      "seq": 8,
+      "seq": 10,
       "timestamp": "2026-01-01T00:04:33.258Z",
       "kind": "command",
       "tool": "Bash",
@@ -109,7 +128,7 @@
       "callId": "toolu_00000082"
     },
     {
-      "seq": 9,
+      "seq": 11,
       "timestamp": "2026-01-01T00:04:50.631Z",
       "kind": "command",
       "tool": "Bash",
@@ -118,7 +137,7 @@
       "callId": "toolu_00000088"
     },
     {
-      "seq": 10,
+      "seq": 12,
       "timestamp": "2026-01-01T00:05:15.176Z",
       "kind": "command",
       "tool": "Bash",
@@ -127,7 +146,7 @@
       "callId": "toolu_00000094"
     },
     {
-      "seq": 11,
+      "seq": 13,
       "timestamp": "2026-01-01T00:05:31.551Z",
       "kind": "command",
       "tool": "Bash",
@@ -136,7 +155,7 @@
       "callId": "toolu_00000102"
     },
     {
-      "seq": 12,
+      "seq": 14,
       "timestamp": "2026-01-01T00:07:14.290Z",
       "kind": "fileEdit",
       "tool": "Write",
@@ -146,7 +165,7 @@
       "callId": "toolu_00000107"
     },
     {
-      "seq": 13,
+      "seq": 15,
       "timestamp": "2026-01-01T00:07:18.496Z",
       "kind": "fileEdit",
       "tool": "Edit",
@@ -156,7 +175,7 @@
       "callId": "toolu_00000113"
     },
     {
-      "seq": 14,
+      "seq": 16,
       "timestamp": "2026-01-01T00:07:22.757Z",
       "kind": "command",
       "tool": "Bash",
@@ -165,7 +184,7 @@
       "callId": "toolu_00000120"
     },
     {
-      "seq": 15,
+      "seq": 17,
       "timestamp": "2026-01-01T00:07:34.782Z",
       "kind": "turnEnd",
       "durationMs": 450257,

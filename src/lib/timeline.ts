@@ -22,6 +22,9 @@
  *   is written when the command ended, so its segment ends at its time. A
  *   `scriptCallSite` is not a record of a run: a point, `neutral`, inferred.
  * - `fileEdit`: a point (the contract gives no duration).
+ * - `toolCall` (reads, searches, web, MCP, skills): a segment of its
+ *   `durationMs` from its time, or a point. Its title is the tool and what
+ *   it names (`Read src/a.ts`, `notion · search "q"`).
  * - `subagent`: from its time to `endedAt`, or to its time + `durationMs`.
  * - `wait`: from its time to `endedAt` (both always given). An open wait
  *   (`summary.waitingSince`) is not shown: the card's status says it.
@@ -46,6 +49,7 @@ import type {
 	ActivityFileEditEvent,
 	ActivityStatus,
 	ActivitySubagentEvent,
+	ActivityToolCallEvent,
 	ActivityTurnEndEvent,
 	ActivityWaitEvent,
 	SessionActivity
@@ -56,7 +60,7 @@ import { formatMessageTime } from './time-utils';
 /** Shown instead of a command whose text the records do not hold. */
 export const COMMAND_NOT_RECORDED = '(command text not recorded)';
 
-export type TimelineCategory = 'conversation' | 'command' | 'file' | 'agent' | 'wait';
+export type TimelineCategory = 'conversation' | 'command' | 'tool' | 'file' | 'agent' | 'wait';
 export type TimelineStatus = 'neutral' | 'running' | 'success' | 'error' | 'pending' | 'interrupted';
 
 /** One clip of the timeline. */
@@ -101,11 +105,12 @@ export interface TimelineMappingOptions {
 	live?: boolean;
 }
 
-export const TIMELINE_CATEGORIES: TimelineCategory[] = ['conversation', 'command', 'file', 'agent', 'wait'];
+export const TIMELINE_CATEGORIES: TimelineCategory[] = ['conversation', 'command', 'tool', 'file', 'agent', 'wait'];
 
 export const TIMELINE_TRACKS: Array<{ category: TimelineCategory; label: string; shortLabel: string }> = [
 	{ category: 'conversation', label: 'Turns', shortLabel: 'Turns' },
 	{ category: 'command', label: 'Commands', shortLabel: 'Cmds' },
+	{ category: 'tool', label: 'Tools', shortLabel: 'Tools' },
 	{ category: 'file', label: 'Files', shortLabel: 'Files' },
 	{ category: 'agent', label: 'Agents', shortLabel: 'Agents' },
 	{ category: 'wait', label: 'Waits', shortLabel: 'Waits' }
@@ -257,6 +262,8 @@ function mapEvent(
 			return { ...base, ...fileFields(event, projectPath) };
 		case 'subagent':
 			return { ...base, ...subagentFields(event, index) };
+		case 'toolCall':
+			return { ...base, ...toolFields(event, projectPath) };
 		case 'wait':
 			return { ...base, ...waitFields(event) };
 		default:
@@ -287,12 +294,55 @@ function commandFields(event: ActivityCommandEvent) {
 		durationMs: duration,
 		category: 'command' as const,
 		eventType: 'command',
-		title: shown ?? COMMAND_NOT_RECORDED,
+		title: shown ? commandTitle(shown) : COMMAND_NOT_RECORDED,
 		detail: '',
 		status: callSite ? ('neutral' as const) : mapStatus(event.status),
 		toolName: text(event.tool) ?? undefined,
 		command: shown,
 		inferred: callSite
+	};
+}
+
+/**
+ * A command as a clip names it: without a leading `cd <dir> &&` (or `;`),
+ * which agents put before most commands and which hides what ran. The
+ * inspector still shows the whole command.
+ */
+export function commandTitle(command: string): string {
+	let rest = command;
+	for (;;) {
+		const match = /^\s*cd\s+("[^"]*"|'[^']*'|\S+)\s*(?:&&|;)\s*/.exec(rest);
+		if (!match || match[0].length >= rest.length) break;
+		rest = rest.slice(match[0].length);
+	}
+	return rest.trim() || command;
+}
+
+/** `mcp__notion__search` → `notion · search`; other names unchanged. */
+export function toolLabel(tool: string): string {
+	const mcp = /^mcp__(.+?)__(.+)$/.exec(tool);
+	return mcp ? `${mcp[1]} · ${mcp[2]}` : tool;
+}
+
+function toolFields(event: ActivityToolCallEvent, projectPath: string | null) {
+	let duration = positive(event.durationMs);
+	const endTimestamp = duration !== undefined ? shiftIso(event.timestamp, duration) : undefined;
+	if (endTimestamp === undefined) duration = undefined;
+	const tool = text(event.tool) ?? 'Tool';
+	const target = text(event.target);
+	const shownTarget = target ? displayPath(target, projectPath) || target : null;
+	return {
+		timestamp: event.timestamp,
+		endTimestamp,
+		durationMs: duration,
+		category: 'tool' as const,
+		eventType: 'toolCall',
+		title: shownTarget ? `${toolLabel(tool)} ${shownTarget}` : toolLabel(tool),
+		detail: '',
+		status: mapStatus(event.status),
+		toolName: tool,
+		// The target comes from the tool call's arguments.
+		inferred: true
 	};
 }
 
@@ -518,7 +568,9 @@ export function buildTimelineScale(events: TimelineEvent[], requestedWidth?: num
 		const to = event.endTimestamp ? timeOf(event.endTimestamp) : null;
 		if (to === null) continue;
 		timestamps.push(to);
-		if (!event.open && to > from) spans.push([from, to]);
+		// A wait is idle time even though it is recorded: it is compressed
+		// like a stretch with no event.
+		if (!event.open && event.category !== 'wait' && to > from) spans.push([from, to]);
 	}
 	timestamps.sort((left, right) => left - right);
 	spans.sort((left, right) => left[0] - right[0]);
@@ -918,6 +970,7 @@ function inspectorHierarchy(event: TimelineEvent): string {
 	const kind: Record<TimelineCategory, string> = {
 		conversation: 'Turn',
 		command: 'Command',
+		tool: 'Tool',
 		file: 'File',
 		agent: 'Subagent',
 		wait: 'Wait'

@@ -248,11 +248,47 @@ test('a very long session maps quickly, in order, with bounded canvas width', ()
   assert.equal(width, 2600);
   const scale = tl.buildTimelineScale(events, width);
   assert.ok(Number.isFinite(scale.effectiveDurationMs) && scale.effectiveDurationMs > 0);
-  // Waits cover the gaps between turns: drawn to scale, never compressed.
-  assert.equal(scale.gaps.length, 0);
+  // A wait is idle time: each wait after a turn is compressed.
+  assert.equal(scale.gaps.length, 2000);
   const tracks = tl.layoutTimelineTracks(events, scale, tl.TIMELINE_CATEGORIES);
   assert.deepEqual(tracks.map((track) => track.category), ['conversation', 'command', 'file', 'wait']);
   assert.ok(tracks.every((track) => track.events.every((clip) => clip.x >= 0 && clip.x <= width)));
+});
+
+test('a toolCall is a Tools clip named by its tool and target', () => {
+  const events = map([
+    { kind: 'toolCall', timestamp: at(0), tool: 'Read', target: '/p/src/a.ts', durationMs: 400, status: 'ok' },
+    { kind: 'toolCall', timestamp: at(1), tool: 'mcp__notion__search', target: 'handoff', status: 'error' },
+    { kind: 'toolCall', timestamp: at(2), tool: 'TodoWrite', status: 'pending' }
+  ]);
+  assert.deepEqual(events.map((event) => [event.category, event.title, event.status]), [
+    ['tool', 'Read src/a.ts', 'success'],
+    ['tool', 'notion · search handoff', 'error'],
+    ['tool', 'TodoWrite', 'pending']
+  ]);
+  assert.equal(events[0].endTimestamp, new Date(T0 + 400).toISOString());
+  assert.equal(events[1].endTimestamp, undefined);
+});
+
+test('a command clip leaves out a leading cd; the inspector keeps it', () => {
+  assert.equal(tl.commandTitle('cd /Users/x/repo && git status'), 'git status');
+  assert.equal(tl.commandTitle('cd "/a b" ; cd sub && pnpm test'), 'pnpm test');
+  assert.equal(tl.commandTitle('cd /Users/x/repo'), 'cd /Users/x/repo');
+  const [event] = map([{ kind: 'command', timestamp: at(0), tool: 'Bash', command: 'cd /p && ls' }]);
+  assert.equal(event.title, 'ls');
+  assert.equal(event.command, 'cd /p && ls');
+});
+
+test('a wait between turns is compressed like idle time', () => {
+  const events = map([
+    { kind: 'prompt', timestamp: at(0) },
+    { kind: 'turnEnd', timestamp: at(10) },
+    { kind: 'wait', reason: 'input', timestamp: at(10), durationMs: 86400000, endedAt: at(86410) },
+    { kind: 'prompt', timestamp: at(86410) },
+    { kind: 'turnEnd', timestamp: at(86420) }
+  ]);
+  const scale = tl.buildTimelineScale(events, 1000);
+  assert.deepEqual(scale.gaps.map((gap) => gap.label), ['+24h idle']);
 });
 
 test('a long gap outside any span is compressed and labelled idle; inside a turn it is not', () => {

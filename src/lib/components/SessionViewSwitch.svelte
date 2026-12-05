@@ -141,7 +141,7 @@
 		<span class="view-counts">
 			<span class="view-count" aria-hidden="true" title={countLabel(eventCount, 'event', 'events')}>{eventCount}</span>
 			{#if errorCount > 0}
-				<span class="view-count error" aria-hidden="true" title={countLabel(errorCount, 'error', 'errors')}>{errorCount}</span>
+				<span class="view-count error" aria-hidden="true">· {errorCount} {errorCount === 1 ? 'error' : 'errors'}</span>
 			{/if}
 		</span>
 	</button>
@@ -180,14 +180,12 @@
 		flex: 1 1 0;
 		min-width: 0;
 		display: flex;
-		flex-wrap: wrap;
+		flex-direction: column;
 		align-items: center;
-		align-content: center;
 		justify-content: center;
-		column-gap: var(--space-sm);
-		row-gap: 0;
-		min-height: 26px;
-		padding: 0 10px;
+		gap: 1px;
+		min-height: 34px;
+		padding: 4px 10px;
 		background: transparent;
 		font-family: var(--font-mono);
 		font-size: 10px;
@@ -203,11 +201,12 @@
 		color: var(--text-primary);
 	}
 
-	/* A tab too narrow for its label and counts (the column at its minimum
-	   width, large counts) puts the counts, kept together, on a second line. */
+	/* Both tabs: the label, then its counts on a line of their own. */
 	.view-counts {
 		display: inline-flex;
-		gap: var(--space-sm);
+		gap: 4px;
+		letter-spacing: 0;
+		text-transform: none;
 	}
 
 	.view-count {

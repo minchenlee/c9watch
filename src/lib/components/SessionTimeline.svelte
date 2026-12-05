@@ -851,6 +851,7 @@
 	.track-dot.conversation { background: var(--text-primary); }
 	.track-dot.command { background: var(--status-input); }
 	.track-dot.file { background: var(--accent-blue); }
+	.track-dot.tool { background: var(--accent-purple); }
 	.track-dot.agent { background: var(--status-working); }
 
 	.timeline-scroll-frame {
@@ -956,6 +957,7 @@
 	.event-clip.conversation .clip-state { background: var(--text-primary); }
 	.event-clip.command .clip-state { background: var(--status-input); }
 	.event-clip.file .clip-state { background: var(--accent-blue); }
+	.event-clip.tool .clip-state { background: var(--accent-purple); }
 	.event-clip.agent .clip-state { background: var(--status-working); }
 	.event-clip.status-error .clip-state { background: var(--accent-red); }
 	.event-clip.status-interrupted .clip-state { background: var(--text-muted); }

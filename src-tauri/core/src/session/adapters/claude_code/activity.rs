@@ -97,6 +97,19 @@ use std::path::Path;
 /// which is a status label and never a recorded tool name.
 const QUESTION_TOOL: &str = "AskUserQuestion";
 
+/// Arguments that name what a tool call is about, first match wins: the
+/// `target` of a `toolCall` event (`Read` and `Glob` paths, `Grep` and
+/// `Glob` patterns, `WebFetch` URLs, `WebSearch` queries, `Skill` names).
+const TARGET_KEYS: &[&str] = &[
+    "file_path",
+    "notebook_path",
+    "url",
+    "query",
+    "pattern",
+    "path",
+    "skill",
+];
+
 /// The whole text of the user line Claude Code writes when the user stops
 /// a turn: while the model answers, and while a tool runs. Only the first
 /// is in a record we have (Claude Code 2.1.336); the second is the form
@@ -590,7 +603,14 @@ impl Extractor {
             } else if name == QUESTION_TOOL {
                 RawKind::Question { ended_at: None }
             } else {
-                continue;
+                RawKind::ToolCall {
+                    tool: name.to_string(),
+                    target: TARGET_KEYS
+                        .iter()
+                        .find_map(|key| input_str(key).filter(|value| !value.trim().is_empty())),
+                    ended_at: None,
+                    status: Some(ActivityStatus::Pending),
+                }
             };
             self.open_calls.insert(id.to_string(), self.events.len());
             self.events
@@ -662,6 +682,14 @@ impl Extractor {
                             .and_then(Value::as_u64);
                         *slot = Some(status);
                     }
+                }
+                RawKind::ToolCall {
+                    ended_at,
+                    status: slot,
+                    ..
+                } => {
+                    *ended_at = Some(timestamp.to_string());
+                    *slot = Some(status);
                 }
                 RawKind::Question { ended_at } => *ended_at = Some(timestamp.to_string()),
                 RawKind::Prompt | RawKind::TurnEnd { .. } => {}
@@ -1147,6 +1175,7 @@ mod tests {
                 ActivityDetail::FileEdit { .. } => "fileEdit",
                 ActivityDetail::Command { .. } => "command",
                 ActivityDetail::Subagent { .. } => "subagent",
+                ActivityDetail::ToolCall { .. } => "toolCall",
                 ActivityDetail::Wait { .. } => "wait",
                 ActivityDetail::TurnEnd { .. } => "turnEnd",
             })
@@ -1476,11 +1505,42 @@ mod tests {
             let activity = timeline(&[synthetic_tool_use(1, "m1", "c1", tool, json!({}))]);
             assert_eq!(kinds(&activity), ["command"], "{tool}");
         }
-        // Tools that are not events.
-        for tool in ["Read", "Skill", "WebFetch", "Grep", "TodoWrite"] {
-            let input = json!({ "file_path": "/synthetic/a" });
+        // Every other tool is a `toolCall`, with the argument it is about.
+        for (tool, input, target) in [
+            (
+                "Read",
+                json!({ "file_path": "/synthetic/a" }),
+                Some("/synthetic/a"),
+            ),
+            (
+                "Grep",
+                json!({ "pattern": "needle", "path": "src" }),
+                Some("needle"),
+            ),
+            (
+                "WebFetch",
+                json!({ "url": "https://example.com/x", "prompt": "p" }),
+                Some("https://example.com/x"),
+            ),
+            ("Skill", json!({ "skill": "review" }), Some("review")),
+            ("TodoWrite", json!({ "todos": [] }), None),
+            ("mcp__docs__search", json!({ "query": "  " }), None),
+        ] {
             let activity = timeline(&[synthetic_tool_use(1, "m1", "x1", tool, input)]);
-            assert!(activity.events.is_empty(), "{tool}");
+            assert_eq!(kinds(&activity), ["toolCall"], "{tool}");
+            match &activity.events[0].detail {
+                ActivityDetail::ToolCall {
+                    tool: recorded,
+                    target: found,
+                    status,
+                    ..
+                } => {
+                    assert_eq!(recorded, tool);
+                    assert_eq!(found.as_deref(), target, "{tool}");
+                    assert_eq!(*status, Some(ActivityStatus::Pending), "{tool}");
+                }
+                other => panic!("{other:?}"),
+            }
         }
     }
 
