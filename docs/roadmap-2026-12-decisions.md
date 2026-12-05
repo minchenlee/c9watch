@@ -2892,7 +2892,7 @@ not used for links: it names a place in the agent tree, not a session id.
 - **`--provider`** is accepted, as on the other detection commands. No `--project`.
 - **A child hangs under the first live parent it records**, in this order: `teammate.leadSessionId`, `parentThreadId`, `rootSessionId`. A Codex thread whose parent has stopped hangs under its root. With none live, it is a root with `missingParent` (the first recorded parent).
 - **Order:** roots and child sessions by key (byte order); subagents after child sessions, in transcript order. A loop of links is cut at the smallest key.
-- **Subagents** are those `all_subagents_by_session` returns (running, and completed in the last 60 s), and only under a live parent.
+- **Subagents** are those `all_subagents_by_session` returns (running, and completed in the last 60 s), and only under a live parent. Since the Mac acceptance of 2026-12-05 this includes subagents launched inside another tool call (a REPL call, Claude Code 2.1.337), which no Agent/Task call shows: read from `<session>/subagents/agent-<id>.meta.json` (`toolUseId`, `enclosingToolUseId`, `agentType`, `description`, `finished`), skipping any whose `toolUseId` or `enclosingToolUseId` is an Agent/Task call already found. `activity` counts them too. An unfinished one not written for 10 minutes is left out.
 - **No new Tauri command.** The Monitor builds its tree in TypeScript (`src/lib/session-tree.ts`) from the sessions and subagents it already has; `scripts/test-session-tree.mjs` checks it against the Rust golden. Chosen over a shared Rust function behind a new IPC command so that the default view makes no new calls and remote clients need nothing new. The cost is two copies of the rules, pinned by that test.
 
 ### `wait --children`
