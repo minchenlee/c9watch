@@ -45,6 +45,8 @@ export class SessionTimelineView {
 	/** The timeline replaces the conversation. */
 	open: boolean;
 	errorCount: number;
+	/** What the agent did: every event but turns and waits. */
+	callCount: number;
 	model: TimelineInspectorModel | null;
 
 	/**
@@ -60,6 +62,9 @@ export class SessionTimelineView {
 		this.switchable = $derived(this.available && !previewing());
 		this.view = $derived(viewBySession.get(this.#key) ?? 'conversation');
 		this.open = $derived(this.switchable && this.view === 'timeline');
+		this.callCount = $derived(
+			this.events.filter((event) => event.category !== 'conversation' && event.category !== 'wait').length
+		);
 		this.errorCount = $derived(this.events.filter((event) => event.status === 'error').length);
 		this.model = $derived(this.inspected ? inspectTimelineEvent(this.inspected) : null);
 	}

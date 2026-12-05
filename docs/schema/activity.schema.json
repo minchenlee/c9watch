@@ -84,6 +84,11 @@
           "minimum": 0,
           "description": "Number of subagent events."
         },
+        "toolCalls": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Number of toolCall events. Left out when 0."
+        },
         "waits": {
           "type": "integer",
           "minimum": 0,
@@ -301,6 +306,51 @@
               "seq",
               "timestamp",
               "kind",
+              "tool"
+            ],
+            "properties": {
+              "seq": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Position from 0."
+              },
+              "timestamp": {
+                "type": "string",
+                "description": "RFC 3339, as recorded."
+              },
+              "callId": {
+                "type": "string",
+                "description": "ID of the tool call the event comes from."
+              },
+              "kind": {
+                "const": "toolCall",
+                "description": "Event kind."
+              },
+              "tool": {
+                "type": "string",
+                "description": "Tool name as recorded (Read, Grep, WebFetch, an MCP tool...)."
+              },
+              "target": {
+                "type": "string",
+                "description": "What the call is about, from its arguments (a path, a pattern, a URL, a query): one line, at most 200 characters. Left out with --compact or when the arguments name none."
+              },
+              "durationMs": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Only when the result is recorded."
+              },
+              "status": {
+                "type": "string",
+                "description": "Known values: ok, error, pending."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "seq",
+              "timestamp",
+              "kind",
               "reason",
               "durationMs",
               "endedAt"
@@ -403,6 +453,7 @@
                     "fileEdit",
                     "command",
                     "subagent",
+                    "toolCall",
                     "wait",
                     "turnEnd"
                   ]

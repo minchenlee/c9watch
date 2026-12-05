@@ -258,26 +258,39 @@ test.describe('expanded card overlay', () => {
 		await snapOrSkipWithoutBaseline(page, testInfo, 'overlay-activity');
 	});
 
-	test('tool rows show duration, failure and changed files from the activity', async ({ page }, testInfo) => {
+	test('tool calls read as one line each, with their results folded in', async ({ page }, testInfo) => {
 		await openClassic(page, { activity: true });
 		await card(page, 'OAuth2 login with Google and GitHub').click();
 		await settle(page);
 		await page.getByRole('dialog').getByTitle('Show Tools', { exact: true }).click();
 		await settle(page);
-		const row = (id: string) => page.locator('.message-bubble.tool-use', { hasText: `] ${id} - ` });
-		const facts = (id: string) => row(id).locator('.message-facts');
-		await expect(facts('call-8')).toHaveText('12.0s · failed');
-		await expect(facts('call-8').locator('.message-failed')).toHaveText('failed');
-		await expect(facts('call-6')).toHaveText('failed');
-		await expect(facts('call-3')).toHaveText('src/b.rs');
-		// Matched without anything to add, and not matched: unchanged rows.
-		await expect(row('call-1')).toHaveCount(1);
-		await expect(facts('call-1')).toHaveCount(0);
-		await expect(facts('call-99')).toHaveCount(0);
-		// Results and other rows gain nothing.
-		await expect(page.locator('.message-bubble:not(.tool-use) .message-facts')).toHaveCount(0);
+		const call = (id: string) => page.locator(`.tool-slot[data-tool-call="${id}"]`);
+		const row = (id: string) => call(id).locator('.tool-row');
+		// The nine calls make one run; every result sits in its call.
+		await expect(page.locator('.tool-run-head', { hasText: '9 calls' })).toHaveText(/9 calls · 3 files changed · 2 failed/);
+		await expect(page.locator('.tool-row.lone')).toHaveCount(0);
+		// What each line says.
+		await expect(row('call-8').locator('.arg')).toHaveText('npm run check');
+		await expect(row('call-8').locator('.facts')).toHaveText('12.0s · failed');
+		await expect(row('call-3').locator('.arg')).toHaveText('src/b.rs');
+		await expect(row('call-4').locator('.facts')).toHaveText('+3 −2');
+		await expect(row('toolu_r1').locator('.facts')).toHaveText('30 lines');
+		await expect(row('toolu_t1').locator('.arg')).toHaveText('Install passport strategy');
+		await expect(row('toolu_m1').locator('.tool')).toHaveText('github');
+		await expect(row('call-99').locator('.facts')).toHaveText('');
+		// Failures open by themselves; the rest open on a click.
+		await expect(row('call-8')).toHaveAttribute('aria-expanded', 'true');
+		await expect(call('call-8').locator('.output')).toContainText("Cannot find name 'env'");
+		await expect(row('call-6')).toHaveAttribute('aria-expanded', 'true');
+		await expect(call('call-6').locator('.output')).toHaveText('permission denied');
+		await expect(row('call-4')).toHaveAttribute('aria-expanded', 'false');
+		await row('call-4').click();
+		await expect(call('call-4').locator('.d.add')).toHaveCount(3);
+		await row('toolu_t1').click();
+		await expect(call('toolu_t1').locator('.todo li')).toHaveCount(4);
+		// Navigation names the calls the same way.
+		await expect(page.locator('.nav-desktop .nav-text', { hasText: 'Bash npm run check' })).toHaveCount(1);
 		await expectNoUnhandledCommands(page);
-		await page.locator('.conversation-area').evaluate((element) => (element.scrollTop = element.scrollHeight));
 		// The header buttons fit the card: clicking Show Tools did not scroll
 		// the card sideways (it cut the left column off before).
 		await expect.poll(() => page.locator('.overlay-card').evaluate((element) => element.scrollLeft)).toBe(0);

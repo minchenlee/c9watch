@@ -8,7 +8,7 @@
  */
 import { mockIPC, mockWindows } from '@tauri-apps/api/mocks';
 import * as fx from '../classic/fixtures';
-import { activity, activityConversations, activitySubagents, largeActivity } from '../classic/fixtures/activity';
+import { activity, activityConversations, activitySubagents, largeActivity, richActivity } from '../classic/fixtures/activity';
 import { harnessDoctor, harnessDoctorAttention, uncertainReason } from '../classic/fixtures/harness';
 import { goneActivity, goneSessionId, historyWithGoneRow, localIndexStatus, retentionChange, retentionPreview } from '../classic/fixtures/local-index';
 import { treeSessions } from '../classic/fixtures/tree';
@@ -26,6 +26,8 @@ export interface VisualOptions {
 	activitySubagents?: boolean;
 	/** Replace the activity session's events with this many generated ones. */
 	activityEvents?: number;
+	/** Serve the realistic session (`richActivity`) and its prompts instead. */
+	activityRich?: boolean;
 	/** Mark one History row as kept only by the local index (transcript removed). */
 	historyGone?: boolean;
 	/** One old gone session joins the index between the retention preview
@@ -101,6 +103,7 @@ function handle(cmd: string, args: Args): unknown {
 			return options.harness === 'attention' ? harnessDoctorAttention : harnessDoctor;
 		case 'get_conversation': {
 			const id = String(args?.sessionId);
+			if (options.activity && options.activityRich && richActivity.conversation.sessionId === id) return richActivity.conversation;
 			if (options.activity && activityConversations[id]) return activityConversations[id];
 			return fx.conversations[id] ?? { sessionId: id, provider: args?.provider, messages: [] };
 		}
@@ -116,7 +119,9 @@ function handle(cmd: string, args: Args): unknown {
 			// A session without activity rejects in the app; the panel then shows nothing.
 			if (!options.activity) throw 'No activity fixture';
 			{
-				const found = activity[`${String(args?.provider)}:${String(args?.sessionId)}`] ?? null;
+				const wanted = `${String(args?.provider)}:${String(args?.sessionId)}`;
+				if (options.activityRich && wanted === richActivity.activity.sessionKey) return richActivity.activity;
+				const found = activity[wanted] ?? null;
 				return found && options.activityEvents ? largeActivity(found, options.activityEvents) : found;
 			}
 		case 'get_gone_session_activity':

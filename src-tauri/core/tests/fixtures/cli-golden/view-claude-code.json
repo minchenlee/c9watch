@@ -7,12 +7,14 @@
         {
           "content": "[Bash] toolu_00000120 - { \"command\": \"redacted-command-12\", \"description\": \"redacted\" }",
           "messageType": "ToolUse",
-          "timestamp": "2026-01-01T00:07:22.757Z"
+          "timestamp": "2026-01-01T00:07:22.757Z",
+          "toolUseId": "toolu_00000120"
         },
         {
           "content": "redacted output 20",
           "messageType": "ToolResult",
-          "timestamp": "2026-01-01T00:07:23.914Z"
+          "timestamp": "2026-01-01T00:07:23.914Z",
+          "toolUseId": "toolu_00000120"
         },
         {
           "content": "redacted text 21",

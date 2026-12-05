@@ -54,7 +54,7 @@ const plural = (count: number, one: string, many: string) => `${count} ${count =
 
 /**
  * The parts of the summary line, zero counts left out: files changed,
- * commands, subagents, time waited, cost.
+ * commands, subagents, other tool calls, time waited, cost.
  */
 export function activitySummaryParts(summary: ActivitySummary | null | undefined): string[] {
 	if (!summary || typeof summary !== 'object') return [];
@@ -65,6 +65,8 @@ export function activitySummaryParts(summary: ActivitySummary | null | undefined
 	const subagents = num(summary.subagents);
 	if (commands > 0) parts.push(plural(commands, 'command', 'commands'));
 	if (subagents > 0) parts.push(plural(subagents, 'subagent', 'subagents'));
+	const toolCalls = num(summary.toolCalls);
+	if (toolCalls > 0) parts.push(plural(toolCalls, 'other tool call', 'other tool calls'));
 	const waitMs = num(summary.waitMs);
 	if (waitMs > 0) parts.push(`waited ${formatActivityDuration(waitMs)}`);
 	const cost = activityCostLabel(summary.cost);
