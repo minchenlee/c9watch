@@ -200,6 +200,12 @@ export interface Message {
 
   /** Images attached to this message (screenshots pasted by the user) */
   images?: MessageImage[];
+
+  /** Tool rows: the call this row belongs to, where the core records it apart from the text. */
+  toolUseId?: string;
+
+  /** Tool results: the transcript marks this result as an error. */
+  isError?: boolean;
 }
 
 /**
