@@ -4,10 +4,10 @@
  * Only the `activity` option of the harness serves it; every other test gets
  * "no activity" and the usual conversations. The activity is the committed
  * sample (fixed times), given to the approval session. Its conversation gains
- * tool rows in the core's text form (`[{tool}] {id} - {input}`) whose ids
- * match the sample's `callId`s, so the rows show the activity's facts. It
- * lives in its own file because it imports JSON, which the node tests that
- * load `index.ts` do not resolve.
+ * tool rows in the core's text form (`[{tool}] {id} - {input}`) and their
+ * results, whose ids match the sample's `callId`s where the rows show the
+ * activity's facts. It lives in its own file because it imports JSON,
+ * which the node tests that load `index.ts` do not resolve.
  */
 import type { Conversation, SessionActivity } from '../../../../src/lib/types';
 import type { SubagentInfo } from '../../../../src/lib/stores/subagents';
@@ -28,23 +28,61 @@ export const activity: Record<string, SessionActivity> = {
 
 const base = conversations[sessions[0].id];
 
+const use = (minutesAgo: number, tool: string, id: string, input: unknown) => ({
+	timestamp: at(minutesAgo),
+	messageType: 'ToolUse' as const,
+	content: `[${tool}] ${id} - ${JSON.stringify(input, null, 2)}`,
+	toolUseId: id
+});
+const done = (minutesAgo: number, id: string, content: string, isError = false) => ({
+	timestamp: at(minutesAgo),
+	messageType: 'ToolResult' as const,
+	content,
+	toolUseId: id,
+	...(isError ? { isError } : {})
+});
+
 /** The approval session's conversation with tool rows the activity matches. */
 export const activityConversations: Record<string, Conversation> = {
 	[sessions[0].id]: {
 		...base,
 		messages: [
 			...base.messages.slice(0, -1),
-			// call-1: matched, but the record has no duration or failure: unchanged.
-			{ timestamp: at(30), messageType: 'ToolUse', content: '[Bash] call-1 - {\n  "command": "cargo test --workspace"\n}' },
-			// call-3: the input does not name the file, so the row gains its path.
-			{ timestamp: at(29), messageType: 'ToolUse', content: '[Write] call-3 - {\n  "content": "pub fn b() {}\\n"\n}' },
-			// call-6: the input names the file; the row gains only the failure.
-			{ timestamp: at(28), messageType: 'ToolUse', content: '[Edit] call-6 - {\n  "file_path": "/Users/dev/sample-project/src/denied.rs"\n}' },
-			{ timestamp: at(28), messageType: 'ToolResult', content: '[Error] call-6: permission denied' },
-			// call-8: duration and failure.
-			{ timestamp: at(27), messageType: 'ToolUse', content: '[Bash] call-8 - {\n  "command": "npm run check"\n}' },
-			// No activity has this id: unchanged.
-			{ timestamp: at(26), messageType: 'ToolUse', content: '[Bash] call-99 - {\n  "command": "git status"\n}' },
+			// Tool rows in the core's form: `[{tool}] {id} - {input}`, and results
+			// with the call's id beside the text. call-* ids match the activity.
+			{ timestamp: at(31), messageType: 'Assistant', content: 'Let me run the tests and look at the code first.' },
+			// call-1: matched, but the record has no duration or failure.
+			use(31, 'Bash', 'call-1', { command: 'cargo test --workspace', description: 'Run the test suite' }),
+			done(31, 'call-1', 'running 12 tests\n............\ntest result: ok. 12 passed; 0 failed; 0 ignored'),
+			// No activity has this id: only what the transcript says.
+			use(30, 'Read', 'toolu_r1', { file_path: '/Users/dev/sample-project/src/a.rs' }),
+			done(30, 'toolu_r1', Array.from({ length: 30 }, (_, i) => `${String(i + 1).padStart(6)}\u2192${i % 3 ? '    let x = 1;' : 'pub fn a() {'}`).join('\n')),
+			use(29, 'Edit', 'call-4', {
+				file_path: '/Users/dev/sample-project/src/a.rs',
+				old_string: 'pub fn a() {\n    todo!()\n}',
+				new_string: 'pub fn a() -> u32 {\n    b();\n    42\n}'
+			}),
+			done(29, 'call-4', 'The file /Users/dev/sample-project/src/a.rs has been updated.'),
+			// call-3: the input does not name the file, so the row takes the activity's path.
+			use(29, 'Write', 'call-3', { content: 'pub fn b() {}\n' }),
+			done(29, 'call-3', 'File created successfully'),
+			// call-6: the transcript marks the result as an error.
+			use(28, 'Edit', 'call-6', { file_path: '/Users/dev/sample-project/src/denied.rs', old_string: 'a', new_string: 'b' }),
+			done(28, 'call-6', 'permission denied', true),
+			// call-8: duration and failure from the activity.
+			use(27, 'Bash', 'call-8', { command: 'cd /Users/dev/sample-project && npm run check', description: 'Type-check the project' }),
+			done(27, 'call-8', "\n> sample-project@0.1.0 check\n> tsc --noEmit\n\nsrc/auth/router.ts(14,22): error TS2304: Cannot find name 'env'.\nsrc/auth/router.ts(31,9): error TS2304: Cannot find name 'env'.\n\nFound 2 errors in the same file, starting at: src/auth/router.ts:14", true),
+			use(27, 'TodoWrite', 'toolu_t1', { todos: [
+				{ content: 'Wire Google provider', status: 'completed', activeForm: 'Wiring Google provider' },
+				{ content: 'Wire GitHub provider', status: 'completed', activeForm: 'Wiring GitHub provider' },
+				{ content: 'Install passport strategy', status: 'in_progress', activeForm: 'Installing passport strategy' },
+				{ content: 'Add session middleware', status: 'pending', activeForm: 'Adding session middleware' }
+			] }),
+			done(27, 'toolu_t1', 'Todos have been modified successfully.'),
+			use(26, 'mcp__github__create_pull_request', 'toolu_m1', { owner: 'dev', repo: 'sample-project', title: 'OAuth2 login with Google and GitHub', head: 'oauth', base: 'main', draft: true }),
+			done(26, 'toolu_m1', '{"number":42,"html_url":"https://github.com/dev/sample-project/pull/42","state":"open","draft":true}'),
+			// Not answered yet, and unknown to the activity.
+			use(26, 'Bash', 'call-99', { command: 'git status' }),
 			...base.messages.slice(-1)
 		]
 	}

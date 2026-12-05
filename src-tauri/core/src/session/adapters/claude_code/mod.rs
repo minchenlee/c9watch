@@ -10,10 +10,11 @@ use crate::session::enrichment::{EnrichContext, Session};
 use crate::session::history::{DeepSearchHit, HistoryEntry, SearchQuery};
 use crate::session::local_index::import::IndexPass;
 use crate::session::owners::ProviderSourceOwners;
+use crate::session::parser::extract_message_rows;
 use crate::session::parser::parse_all_entries_with_progress;
 use crate::session::record_health::{describe, RecordHealth};
 use crate::session::source::{DetectedSession, SessionIdentity, SessionProvider};
-use crate::session::{extract_messages, find_claude_session_file_under, MessageType};
+use crate::session::{find_claude_session_file_under, MessageType};
 use enrich::enrich_claude_transcript;
 use serde_json::Value;
 use std::path::Path;
@@ -216,20 +217,24 @@ fn claude_conversation(
 
     let entries = parse_all_entries_with_progress(&session_file, on_progress)
         .map_err(|e| format!("Failed to parse session file: {}", e))?;
-    let messages = extract_messages(&entries);
+    let messages = extract_message_rows(&entries);
     let conversation_messages = messages
         .into_iter()
-        .filter(|(_, msg_type, _, _)| {
-            include_tools || !matches!(msg_type, MessageType::ToolUse | MessageType::ToolResult)
+        .filter(|row| {
+            include_tools
+                || !matches!(
+                    row.message_type,
+                    MessageType::ToolUse | MessageType::ToolResult
+                )
         })
-        .map(
-            |(timestamp, msg_type, content, images)| ConversationMessage {
-                timestamp,
-                message_type: msg_type,
-                content,
-                images,
-            },
-        )
+        .map(|row| ConversationMessage {
+            timestamp: row.timestamp,
+            message_type: row.message_type,
+            content: row.content,
+            images: row.images,
+            tool_use_id: row.tool_use_id,
+            is_error: row.is_error,
+        })
         .collect();
 
     Ok(Conversation {

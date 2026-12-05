@@ -12,7 +12,7 @@ for (const surface of ['monitor', 'history'] as const) {
 		}
 		await settle(page);
 		const dialog = page.getByRole('dialog');
-		const tools = dialog.locator('.message-bubble.tool-use');
+		const tools = dialog.locator('.tool-row');
 		await expect(tools).toHaveCount(0);
 		await dialog.getByTitle('Show Tools', { exact: true }).click();
 		await expect(tools.first()).toBeVisible();
