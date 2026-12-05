@@ -148,13 +148,9 @@ test('a wait spanning into the next turn keeps its own span', () => {
   assert.deepEqual(turns.map((event) => [event.timestamp, event.endTimestamp]), [[at(0), at(10)], [at(30), at(50)]]);
   // A turn end without a duration: the segment is prompt → turn end.
   assert.equal(tl.inspectTimelineEvent(turns[1]).durationMs, 20000);
-  const scale = tl.buildTimelineScale(events, 1000);
-  const [waitTrack] = tl.layoutTimelineTracks(events, scale, ['wait']);
-  assert.equal(waitTrack.events.length, 1);
-  assert.ok(waitTrack.events[0].width > 0);
 });
 
-test('events without a duration are points: no end, no duration, a label-wide clip', () => {
+test('events without a duration are points: no end, no duration', () => {
   const events = map([
     { kind: 'prompt', timestamp: at(0) },
     { kind: 'command', timestamp: at(1), tool: 'Bash' },
@@ -172,15 +168,9 @@ test('events without a duration are points: no end, no duration, a label-wide cl
   assert.equal(byType(events, 'fileEdit')[0].status, 'pending');
   assert.equal(byType(map([{ kind: 'prompt', timestamp: at(0) }, { kind: 'fileEdit', timestamp: at(3), op: 'write', path: 'b', status: 'pending' }], { live: true }), 'fileEdit')[0].status, 'running');
 
-  const scale = tl.buildTimelineScale(events, 1000);
-  const tracks = tl.layoutTimelineTracks(events, scale, tl.TIMELINE_CATEGORIES);
-  const contentWidth = tl.timelineContentWidth(tracks, scale);
-  for (const track of tracks) {
-    for (const clip of track.events) {
-      assert.ok(clip.width >= 36, `${clip.eventType} has a label-wide clip`);
-      assert.ok(clip.x >= 0 && clip.x + clip.width <= contentWidth + 1e-6, `${clip.eventType} fits the canvas`);
-    }
-  }
+  // The list gives each a row with no duration.
+  const rows = li.buildTimelineList(events).blocks[0].rows;
+  assert.ok(rows.every((row) => row.durationMs === undefined));
 });
 
 test('an execution record ends at its time; a script call site is an inferred point', () => {
@@ -223,7 +213,7 @@ test('out-of-order timestamps: sorted by time, an end before its start is no end
   }
 });
 
-test('a very long session maps quickly, in order, with bounded canvas width', () => {
+test('a very long session maps quickly, in order, and groups into one block per turn', () => {
   const input = [];
   for (let turn = 0; turn < 2000; turn += 1) {
     const base = turn * 600;
@@ -245,15 +235,13 @@ test('a very long session maps quickly, in order, with bounded canvas width', ()
   for (let i = 1; i < events.length; i += 1) {
     assert.ok(Date.parse(events[i - 1].timestamp) <= Date.parse(events[i].timestamp));
   }
-  const width = tl.timelineBaseWidth(events.length);
-  assert.equal(width, 2600);
-  const scale = tl.buildTimelineScale(events, width);
-  assert.ok(Number.isFinite(scale.effectiveDurationMs) && scale.effectiveDurationMs > 0);
-  // A wait is idle time: each wait after a turn is compressed.
-  assert.equal(scale.gaps.length, 2000);
-  const tracks = tl.layoutTimelineTracks(events, scale, tl.TIMELINE_CATEGORIES);
-  assert.deepEqual(tracks.map((track) => track.category), ['conversation', 'command', 'file', 'wait']);
-  assert.ok(tracks.every((track) => track.events.every((clip) => clip.x >= 0 && clip.x <= width)));
+  const started2 = performance.now();
+  const list = li.buildTimelineList(events);
+  assert.ok(performance.now() - started2 < 2000);
+  assert.equal(list.blocks.length, 2000);
+  // Each turn's wait is the divider before the next; the last is after the list.
+  assert.equal(list.blocks.filter((block) => block.waitBeforeMs === 500000).length, 1999);
+  assert.equal(list.waitAfterMs, 500000);
 });
 
 test('a toolCall is a Tools clip named by its tool and target', () => {
@@ -280,35 +268,6 @@ test('a command clip leaves out a leading cd; the inspector keeps it', () => {
   assert.equal(event.command, 'cd /p && ls');
 });
 
-test('a wait between turns is compressed like idle time', () => {
-  const events = map([
-    { kind: 'prompt', timestamp: at(0) },
-    { kind: 'turnEnd', timestamp: at(10) },
-    { kind: 'wait', reason: 'input', timestamp: at(10), durationMs: 86400000, endedAt: at(86410) },
-    { kind: 'prompt', timestamp: at(86410) },
-    { kind: 'turnEnd', timestamp: at(86420) }
-  ]);
-  const scale = tl.buildTimelineScale(events, 1000);
-  assert.deepEqual(scale.gaps.map((gap) => gap.label), ['+24h idle']);
-});
-
-test('a long gap outside any span is compressed and labelled idle; inside a turn it is not', () => {
-  const idle = map([
-    { kind: 'prompt', timestamp: at(0) },
-    { kind: 'turnEnd', timestamp: at(10) },
-    { kind: 'prompt', timestamp: at(610) },
-    { kind: 'turnEnd', timestamp: at(620) }
-  ]);
-  assert.deepEqual(tl.buildTimelineScale(idle, 1000).gaps.map((gap) => gap.label), ['+10m idle']);
-  const busy = map([
-    { kind: 'prompt', timestamp: at(0) },
-    { kind: 'command', timestamp: at(5), tool: 'Bash', command: 'a' },
-    { kind: 'command', timestamp: at(605), tool: 'Bash', command: 'b' },
-    { kind: 'turnEnd', timestamp: at(610) }
-  ]);
-  assert.deepEqual(tl.buildTimelineScale(busy, 1000).gaps, []);
-});
-
 test('inspector: commands and files carry a payload; schema only for known tools', () => {
   const events = tl.timelineFromActivity(sample).events;
   const command = events.find((event) => event.eventType === 'command');
@@ -327,62 +286,6 @@ test('inspector: commands and files carry a payload; schema only for known tools
   assert.deepEqual(subagent.tabs, ['summary', 'timing']);
   assert.equal(subagent.durationMs, 45000);
   assert.equal(subagent.contentText, `Subagent · Explore · ${utils.formatActivityDuration(45000)}`);
-});
-
-test('a compressed gap keeps its idle marker', () => {
-  // The gap between two turns, with nothing recorded in it.
-  const events = map([
-    { kind: 'prompt', timestamp: at(0) },
-    { kind: 'turnEnd', timestamp: at(10) },
-    { kind: 'prompt', timestamp: at(610) },
-    { kind: 'turnEnd', timestamp: at(620) }
-  ]);
-  const scale = tl.buildTimelineScale(events, 1000);
-  const [gap] = scale.gaps;
-  assert.equal(gap.effectiveEndMs - gap.effectiveStartMs, 30000, 'compressed to 30 s');
-  assert.equal(gap.label, '+10m idle');
-});
-
-test('no compression inside a recorded span: a long command is never drawn shorter', () => {
-  // The reviewer's case: a 119 s command, then a 30-minute one 1000 s later.
-  const events = map([
-    { kind: 'command', timestamp: at(0), durationMs: 119000, command: 'a' },
-    { kind: 'command', timestamp: at(1000), durationMs: 1800000, command: 'b' }
-  ]);
-  const scale = tl.buildTimelineScale(events, 2000);
-  const [track] = tl.layoutTimelineTracks(events, scale, ['command']);
-  const [short, long] = track.events;
-  assert.ok(long.width > short.width * 10, `30 min ${long.width.toFixed(1)} px vs 119 s ${short.width.toFixed(1)} px`);
-  // Inside each span the scale is linear: 30 min is 1800/119 times 119 s.
-  assert.ok(Math.abs(long.width / short.width - 1800 / 119) < 0.01);
-  // The stretch between them is covered by nothing: compressed, labelled.
-  assert.deepEqual(scale.gaps.map((gap) => [gap.startMs, gap.endMs, gap.label]), [[T0 + 119000, T0 + 1000000, '+15m idle']]);
-
-  // An open turn's end is only its last event: it does not stop compression.
-  const open = map([
-    { kind: 'prompt', timestamp: at(0) },
-    { kind: 'command', timestamp: at(1), command: 'x' },
-    { kind: 'command', timestamp: at(901), command: 'y' }
-  ]);
-  assert.deepEqual(tl.buildTimelineScale(open, 1000).gaps.map((gap) => gap.label), ['+15m idle']);
-});
-
-test('a clip starts at its time; the canvas grows to fit the last label', () => {
-  const events = map([
-    { kind: 'fileEdit', timestamp: at(0), path: '/p/first.ts' },
-    { kind: 'fileEdit', timestamp: at(100), path: '/p/a-very-long-file-name-for-the-label.ts' },
-    { kind: 'fileEdit', timestamp: at(101), path: '/p/z.ts' }
-  ]);
-  const scale = tl.buildTimelineScale(events, 900);
-  const tracks = tl.layoutTimelineTracks(events, scale, ['file']);
-  for (const clip of tracks[0].events) {
-    assert.equal(clip.x, tl.xForTimestamp(clip.timestamp, scale), `${clip.title} starts at its time`);
-  }
-  const last = tracks[0].events.at(-1);
-  assert.equal(last.x, 900);
-  const width = tl.timelineContentWidth(tracks, scale);
-  assert.ok(width >= last.x + last.width, 'the last label fits');
-  assert.equal(tl.timelineContentWidth([], scale), 900);
 });
 
 test('pending runs only in the last, open turn of a live session; the text follows the status', () => {
@@ -489,20 +392,17 @@ test('huge durations do not throw: the end counts as missing', () => {
   exerciseEverything(edge);
 });
 
-/** Runs every helper the component runs on mapped events; throws on any error. */
+/** Runs every helper the list runs on mapped events; throws on any error. */
 function exerciseEverything(events) {
-  for (const zoom of [0.5, 1, 8]) {
-    const scale = tl.buildTimelineScale(events, tl.timelineBaseWidth(events.length) * zoom);
-    assert.ok(Number.isFinite(scale.width) && Number.isFinite(scale.effectiveDurationMs));
-    const tracks = tl.layoutTimelineTracks(events, scale, tl.TIMELINE_CATEGORIES, zoom);
-    for (const track of tracks) {
-      for (const clip of track.events) assert.ok(Number.isFinite(clip.x) && Number.isFinite(clip.width), 'finite clip');
-      tl.visibleClips(track, 0, scale.width);
+  for (const merge of [true, false]) {
+    const list = li.buildTimelineList(events, new Map(events.map((event) => [event.timestamp, 'prompt'])), merge);
+    for (const block of list.blocks) {
+      for (const row of block.rows) {
+        const bar = li.rowBar(row, block);
+        assert.ok(Number.isFinite(bar.left) && Number.isFinite(bar.width), 'finite bar');
+      }
+      tl.formatTimelineTime(block.startMs);
     }
-    assert.ok(Number.isFinite(tl.timelineContentWidth(tracks, scale)));
-    tl.timelineTickLabels(scale);
-    for (const gap of scale.gaps) tl.xForTimestamp((gap.startMs + gap.endMs) / 2, scale);
-    tl.formatTimelineTime(tl.timestampAtX(scale.width / 2, scale));
   }
   for (const event of events) {
     const model = tl.inspectTimelineEvent(event);
@@ -561,111 +461,13 @@ test('fuzz: the mapping and the layout never throw on any JSON', () => {
   }
 });
 
-test('large sessions: layout, zoom and the playhead lookup stay fast', () => {
-  // The reviewer's 20k-event shape: busy turns, a long pause now and then.
-  const input = [];
-  let t = 0;
-  for (let i = 0; i < 20000; i += 1) {
-    if (i % 50 === 0) input.push({ kind: 'prompt', timestamp: at(t) });
-    t += i % 997 === 0 ? 400 : 3;
-    const k = i % 4;
-    if (k === 0) input.push({ kind: 'command', timestamp: at(t), durationMs: 1500, command: `cmd ${i}`, status: i % 13 ? 'ok' : 'error' });
-    else if (k === 1) input.push({ kind: 'fileEdit', timestamp: at(t), path: `/p/src/f${i}.ts`, status: 'ok' });
-    else if (k === 2) input.push({ kind: 'subagent', timestamp: at(t), durationMs: 4000, agentType: 'Explore', description: `d${i}` });
-    else input.push({ kind: 'turnEnd', timestamp: at(t), durationMs: 2000 });
-  }
-  const events = map(input);
-  assert.ok(events.length >= 20000);
-
-  let started = performance.now();
-  let scale = tl.buildTimelineScale(events, tl.timelineBaseWidth(events.length));
-  let tracks = tl.layoutTimelineTracks(events, scale, tl.TIMELINE_CATEGORIES);
-  const first = performance.now() - started;
-  assert.ok(first < 400, `scale + layout took ${first.toFixed(0)} ms`);
-
-  // Ten zoom steps (each rebuilds scale and layout).
-  started = performance.now();
-  for (let zoom = 1; zoom <= 8; zoom *= 1.25) {
-    scale = tl.buildTimelineScale(events, tl.timelineBaseWidth(events.length) * zoom);
-    tracks = tl.layoutTimelineTracks(events, scale, tl.TIMELINE_CATEGORIES, zoom);
-  }
-  const zooms = performance.now() - started;
-  assert.ok(zooms < 2500, `ten zoom steps took ${zooms.toFixed(0)} ms`);
-
-  // The playhead: 1000 lookups over precomputed positions.
-  const positions = Float64Array.from(events, (event) => tl.xForTimestamp(event.timestamp, scale));
-  started = performance.now();
-  for (let i = 0; i < 1000; i += 1) tl.lastIndexAtOrBefore(positions, (i / 1000) * scale.width);
-  const lookups = performance.now() - started;
-  assert.ok(lookups < 50, `1000 playhead lookups took ${lookups.toFixed(1)} ms`);
-
-  // Windowing: one viewport holds a small share of the clips.
-  started = performance.now();
-  const shown = tracks.reduce((total, track) => total + tl.visibleClips(track, 1000, 2400).length, 0);
-  const windowing = performance.now() - started;
-  assert.ok(windowing < 20, `windowing took ${windowing.toFixed(1)} ms`);
-  assert.ok(shown > 0 && shown < events.length / 4, `${shown} of ${events.length} clips in one viewport`);
-});
-
-test('lanes and windowing match the plain first-fit and filter they replace', () => {
-  let seed = 12345;
-  const random = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
-  for (let round = 0; round < 30; round += 1) {
-    const input = Array.from({ length: 300 }, (_, i) => ({
-      kind: random() < 0.5 ? 'command' : 'subagent',
-      timestamp: at(Math.floor(random() * 600)),
-      durationMs: random() < 0.5 ? Math.floor(random() * 60000) : undefined,
-      command: `c${i}`.repeat(1 + Math.floor(random() * 4)),
-      description: `s${i}`
-    }));
-    const events = map(input);
-    const scale = tl.buildTimelineScale(events, 1500);
-    for (const track of tl.layoutTimelineTracks(events, scale, tl.TIMELINE_CATEGORIES, 1 + round / 10)) {
-      // The reference's assignment: lowest lane whose last clip ended 8 px before.
-      const lanes = [];
-      for (const clip of track.events) {
-        let lane = lanes.findIndex((end) => clip.x > end + 8);
-        if (lane === -1) {
-          lane = lanes.length;
-          lanes.push(0);
-        }
-        lanes[lane] = clip.x + clip.width;
-        assert.equal(clip.lane, lane);
-      }
-      assert.equal(track.laneCount, Math.max(1, lanes.length));
-      for (const [left, right] of [[0, 100], [300, 700], [1400, 3000], [-50, 0]]) {
-        const expected = track.events.filter((clip) => clip.x <= right && clip.x + clip.width >= left);
-        assert.deepEqual(tl.visibleClips(track, left, right).map((clip) => clip.id), expected.map((clip) => clip.id));
-      }
-    }
-  }
-  assert.equal(tl.lastIndexAtOrBefore([], 5), -1);
-  assert.equal(tl.lastIndexAtOrBefore([1, 2, 2, 3], 2), 2);
-  assert.equal(tl.lastIndexAtOrBefore([1, 2, 2, 3], 0.5), -1);
-  assert.equal(tl.lastIndexAtOrBefore([1, 2, 2, 3], 9), 3);
-});
-
-test('times: en-US clock, a date on ruler ticks when the session runs over days', () => {
+test('times: en-US clock', () => {
   assert.equal(tl.formatTimelineTime(at(3723)), '01:02:03 AM');
   assert.equal(tl.formatTimelineTime(at(3723), false), '01:02 AM');
   assert.equal(tl.formatTimelineTime(T0 + 13 * 3600_000, false), '01:00 PM');
   assert.equal(tl.formatTimelineTime('nope'), '—');
   assert.equal(tl.formatTimelineTime(1e17), '—');
 
-  const oneDay = tl.buildTimelineScale(map([{ kind: 'prompt', timestamp: at(0) }, { kind: 'turnEnd', timestamp: at(3600) }]), 900);
-  assert.ok(tl.timelineTickLabels(oneDay).every((label) => /^\d\d:\d\d [AP]M$/.test(label)), tl.timelineTickLabels(oneDay).join());
-
-  const days = map([
-    { kind: 'prompt', timestamp: at(0) },
-    { kind: 'turnEnd', timestamp: at(60) },
-    { kind: 'prompt', timestamp: at(86400 * 2) },
-    { kind: 'turnEnd', timestamp: at(86400 * 2 + 30) }
-  ]);
-  const labels = tl.timelineTickLabels(tl.buildTimelineScale(days, 900));
-  assert.equal(labels[0], 'Jan 1 12:00 AM');
-  assert.ok(labels.some((label) => label.startsWith('Jan 3 ')), labels.join());
-  // Only at day boundaries: a tick on the same day as the one before has no date.
-  assert.ok(labels.slice(1).some((label) => /^\d\d:\d\d [AP]M$/.test(label)), labels.join());
 });
 
 test('one duration formatter in the inspector and the content text', () => {
