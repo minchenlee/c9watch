@@ -1557,11 +1557,14 @@ fn reported_sessions_alert_only_for_waiting_from_the_waits_start() {
         subagent_waits_cleared_ms: None,
         project_path: Some("/work/demo".into()),
         subagents: Vec::new(),
+        pending_calls: Vec::new(),
+        pending_overflow: false,
     };
     let wait = ReportWait {
         tool_name: Some("shell".into()),
         agent_id: None,
         since_ms: T0 + 2 * MIN,
+        calls: Vec::new(),
     };
     let rules = AlertRules {
         stalled: true,
@@ -1635,17 +1638,44 @@ fn grok_prompt(dir: &Path, id: &str, now: i64) {
     );
 }
 
-fn grok_child_result(dir: &Path, child: &str, now: i64) {
-    grok_send(
-        dir,
-        child,
-        "PostToolUse",
-        serde_json::json!({"subagentType": "explore", "toolName": "run_terminal_command"}),
-        now,
-    );
+/// A tool call's `PreToolUse` in session `id` (`child`: fired inside a
+/// subagent, so it carries `subagentType`).
+fn grok_pre(dir: &Path, id: &str, call: &str, child: bool, now: i64) {
+    grok_tool(dir, id, "PreToolUse", call, child, now);
 }
 
+/// A tool call's `PostToolUse` in session `id`.
+fn grok_post(dir: &Path, id: &str, call: &str, child: bool, now: i64) {
+    grok_tool(dir, id, "PostToolUse", call, child, now);
+}
+
+fn grok_tool(dir: &Path, id: &str, name: &str, call: &str, child: bool, now: i64) {
+    let mut extra = serde_json::json!({"toolName": "run_terminal_command",
+        "toolUseId": call});
+    if child {
+        extra["subagentType"] = "explore".into();
+    }
+    grok_send(dir, id, name, extra, now);
+}
+
+/// The parent's `spawn_subagent` call, the `SubagentStart` it leads to and
+/// the call's result: the subagent runs in the background.
 fn grok_spawn(dir: &Path, parent: &str, child: &str, now: i64) {
+    grok_spawn_call(dir, parent, child, now);
+    grok_post(dir, parent, &format!("spawn-{child}"), false, now);
+}
+
+/// The parent's `spawn_subagent` call and its `SubagentStart`; the call
+/// returns when the subagent is done (a foreground subagent).
+fn grok_spawn_call(dir: &Path, parent: &str, child: &str, now: i64) {
+    let call = format!("spawn-{child}");
+    grok_send(
+        dir,
+        parent,
+        "PreToolUse",
+        serde_json::json!({"toolName": "spawn_subagent", "toolUseId": call}),
+        now,
+    );
     grok_send(
         dir,
         parent,
@@ -1663,121 +1693,338 @@ fn grok_waits(dir: &Path, id: &str, now: i64) -> Vec<i64> {
         .unwrap_or_default()
 }
 
-/// Grok Build: the parent's `SubagentStart` links the child session
-/// (`subagentId`); a linked child's tool result, denial or cancelled turn
-/// ends the parent's oldest open wait and only that one; `SubagentStop`
-/// unlinks; a child no parent linked is ignored; no record is written for a
-/// child.
+fn grok_record(dir: &Path, id: &str, now: i64) -> ReportRecord {
+    ReportSnapshot::load(dir, now)
+        .for_session(SessionProvider::GrokBuild, id)
+        .unwrap()
+        .clone()
+}
+
+/// Grok Build, the session's own calls: a wait ends when every call pending
+/// at its opening has a result; a result for a call started after it, or
+/// whose `PreToolUse` was not seen, ends nothing.
 #[test]
-fn a_linked_grok_subagent_answers_one_wait_of_its_parent() {
+fn a_grok_wait_ends_when_the_calls_pending_at_its_opening_have_results() {
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let dir = tmp.path().join("reports");
+    let d = dir.as_path();
+    grok_send(d, "parent-1", "UserPromptSubmit", serde_json::json!({}), T0);
+    grok_pre(d, "parent-1", "call-1", false, T0 + 1);
+    grok_pre(d, "parent-1", "call-2", false, T0 + 1);
+    grok_prompt(d, "parent-1", T0 + 2);
+    assert_eq!(grok_waits(d, "parent-1", T0 + 2), [T0 + 2]);
+    assert_eq!(grok_record(d, "parent-1", T0 + 2).waits[0].calls.len(), 2);
+
+    // A call started after the prompt opened cannot be the prompted one.
+    grok_pre(d, "parent-1", "call-3", false, T0 + 3);
+    grok_post(d, "parent-1", "call-3", false, T0 + 4);
+    // A result whose `PreToolUse` was never seen pairs with nothing.
+    grok_post(d, "parent-1", "call-9", false, T0 + 4);
+    grok_send(d, "parent-1", "PostToolUse", serde_json::json!({}), T0 + 4);
+    assert_eq!(grok_waits(d, "parent-1", T0 + 4), [T0 + 2]);
+
+    // One of two candidates answered: the other may still be asking.
+    grok_post(d, "parent-1", "call-1", false, T0 + 5);
+    assert_eq!(grok_waits(d, "parent-1", T0 + 5), [T0 + 2]);
+    // The answered prompt clears when its own call gets a result.
+    grok_send(
+        d,
+        "parent-1",
+        "PermissionDenied",
+        serde_json::json!({"toolName": "run_terminal_command", "tool_use_id": "call-2"}),
+        T0 + 6,
+    );
+    assert!(grok_waits(d, "parent-1", T0 + 6).is_empty());
+    let record = grok_record(d, "parent-1", T0 + 6);
+    assert_eq!(record.status(), Some(SessionStatus::Working));
+    assert!(record.pending_calls.is_empty());
+
+    // Its own turn end ends its own calls and waits.
+    grok_pre(d, "parent-1", "call-4", false, T0 + 7);
+    grok_prompt(d, "parent-1", T0 + 8);
+    grok_send(d, "parent-1", "Stop", serde_json::json!({}), T0 + 9);
+    let record = grok_record(d, "parent-1", T0 + 9);
+    assert!(record.waits.is_empty() && record.pending_calls.is_empty());
+
+    // The record keeps no tool call id and no folder.
+    let text = std::fs::read_to_string(d.join(file_name("grok", "parent-1"))).unwrap();
+    for secret in ["call-1", "call-4", "/work/project"] {
+        assert!(!text.contains(secret), "{text}");
+    }
+}
+
+/// Grok Build, parallel subagents: one is prompted while the other goes on
+/// with tools that need no approval. The prompt stays until the calls that
+/// were pending when it opened have results.
+#[test]
+fn a_grok_prompt_stays_while_a_parallel_subagent_finishes_tools() {
     let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let dir = tmp.path().join("reports");
     let d = dir.as_path();
     grok_send(d, "parent-1", "UserPromptSubmit", serde_json::json!({}), T0);
     grok_spawn(d, "parent-1", "child-1", T0 + 1);
-    let record = ReportSnapshot::load(d, T0 + 1)
-        .for_session(SessionProvider::GrokBuild, "parent-1")
-        .unwrap()
-        .clone();
-    assert_eq!(record.subagents, ["child-1"]);
-    assert_eq!(record.status(), Some(SessionStatus::Working));
+    grok_spawn(d, "parent-1", "child-2", T0 + 1);
+    let record = grok_record(d, "parent-1", T0 + 1);
+    assert_eq!(record.subagents, ["child-1", "child-2"]);
+    assert!(record.pending_calls.is_empty());
 
-    // The original stuck case: the subagent's prompt (on the parent) is
-    // answered and the subagent goes on while the parent's spawn tool runs.
-    grok_prompt(d, "parent-1", T0 + 2);
-    assert_eq!(grok_waits(d, "parent-1", T0 + 2), [T0 + 2]);
-    grok_child_result(d, "child-1", T0 + 3);
-    assert!(grok_waits(d, "parent-1", T0 + 3).is_empty());
+    grok_pre(d, "child-1", "a-1", true, T0 + 2);
+    grok_pre(d, "child-2", "b-1", true, T0 + 2);
+    grok_prompt(d, "parent-1", T0 + 3);
+    assert_eq!(grok_record(d, "parent-1", T0 + 3).waits[0].calls.len(), 2);
 
-    // Scenario A: then a second real prompt opens. It shows, and a result
-    // from before it cannot have answered it.
-    grok_prompt(d, "parent-1", T0 + 4);
-    assert_eq!(grok_waits(d, "parent-1", T0 + 4), [T0 + 4]);
-
-    // Two prompts open at once: one result ends the oldest only, so the
-    // newer prompt keeps showing.
-    grok_prompt(d, "parent-1", T0 + 5);
-    grok_child_result(d, "child-1", T0 + 6);
-    assert_eq!(grok_waits(d, "parent-1", T0 + 6), [T0 + 5]);
-
-    // A child's denial carries no `subagentType`; its id is linked.
-    grok_send(
-        d,
-        "child-1",
-        "PermissionDenied",
-        serde_json::json!({"toolName": "run_terminal_command"}),
-        T0 + 7,
+    // child-2 finishes its pending call and more that need no approval.
+    grok_post(d, "child-2", "b-1", true, T0 + 4);
+    for n in 2..5 {
+        let call = format!("b-{n}");
+        grok_pre(d, "child-2", &call, true, T0 + 4 + n);
+        grok_post(d, "child-2", &call, true, T0 + 4 + n);
+    }
+    assert_eq!(grok_waits(d, "parent-1", T0 + 9), [T0 + 3]);
+    assert_eq!(
+        grok_record(d, "parent-1", T0 + 9).status(),
+        Some(SessionStatus::NeedsAttention)
     );
+    // The prompted call (child-1's) gets its result: the prompt clears.
+    grok_post(d, "child-1", "a-1", true, T0 + 10);
+    assert!(grok_waits(d, "parent-1", T0 + 10).is_empty());
+}
+
+/// Grok Build: the parent's own prompt while a background subagent finishes
+/// tools stays; the parent's turn end does not end a wait that may still be
+/// a subagent's prompt.
+#[test]
+fn a_grok_parent_prompt_stays_while_a_background_subagent_works() {
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let dir = tmp.path().join("reports");
+    let d = dir.as_path();
+    grok_send(d, "parent-1", "UserPromptSubmit", serde_json::json!({}), T0);
+    grok_spawn(d, "parent-1", "child-1", T0 + 1);
+    grok_pre(d, "child-1", "a-1", true, T0 + 2);
+    grok_pre(d, "parent-1", "own-1", false, T0 + 2);
+    grok_prompt(d, "parent-1", T0 + 3);
+    grok_post(d, "child-1", "a-1", true, T0 + 4);
+    grok_pre(d, "child-1", "a-2", true, T0 + 5);
+    grok_post(d, "child-1", "a-2", true, T0 + 6);
+    assert_eq!(grok_waits(d, "parent-1", T0 + 6), [T0 + 3]);
+    grok_post(d, "parent-1", "own-1", false, T0 + 7);
     assert!(grok_waits(d, "parent-1", T0 + 7).is_empty());
 
-    // A declined subagent prompt cancels the subagent's turn.
-    grok_prompt(d, "parent-1", T0 + 8);
+    // A prompt that may be the background subagent's outlives the parent's
+    // turn end (and its later idle notification), until the subagent's call
+    // has a result.
+    grok_pre(d, "child-1", "a-3", true, T0 + 8);
+    grok_pre(d, "parent-1", "own-2", false, T0 + 8);
+    grok_prompt(d, "parent-1", T0 + 9);
+    grok_post(d, "parent-1", "own-2", false, T0 + 10);
+    grok_send(d, "parent-1", "Stop", serde_json::json!({}), T0 + 11);
+    grok_send(
+        d,
+        "parent-1",
+        "Notification",
+        serde_json::json!({"notificationType": "idle_prompt"}),
+        T0 + 12,
+    );
+    let record = grok_record(d, "parent-1", T0 + 12);
+    assert_eq!(record.waits.len(), 1);
+    assert_eq!(record.status(), Some(SessionStatus::NeedsAttention));
+    assert_eq!(record.subagent_waits().len(), 1);
+    grok_post(d, "child-1", "a-3", true, T0 + 13);
+    let record = grok_record(d, "parent-1", T0 + 13);
+    assert_eq!(record.status(), Some(SessionStatus::WaitingForInput));
+}
+
+/// Grok Build: how a linked subagent's turn ends its calls, and what is
+/// never counted.
+#[test]
+fn a_linked_grok_subagent_ends_only_its_own_pending_calls() {
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let dir = tmp.path().join("reports");
+    let d = dir.as_path();
+    grok_send(d, "parent-1", "UserPromptSubmit", serde_json::json!({}), T0);
+    grok_spawn(d, "parent-1", "child-1", T0 + 1);
+
+    // Scenario A: a subagent's prompt is answered and the subagent goes
+    // on; then a second real prompt opens: it shows, and the earlier result
+    // cannot have answered it.
+    grok_pre(d, "child-1", "a-1", true, T0 + 2);
+    grok_prompt(d, "parent-1", T0 + 3);
+    grok_post(d, "child-1", "a-1", true, T0 + 4);
+    assert!(grok_waits(d, "parent-1", T0 + 4).is_empty());
+    grok_pre(d, "child-1", "a-2", true, T0 + 5);
+    grok_prompt(d, "parent-1", T0 + 6);
+    assert_eq!(grok_waits(d, "parent-1", T0 + 6), [T0 + 6]);
+
+    // A child's denial carries no `subagentType`; its id is linked, and
+    // its call id pairs.
+    grok_tool(d, "child-1", "PermissionDenied", "a-2", false, T0 + 7);
+    assert!(grok_waits(d, "parent-1", T0 + 7).is_empty());
+
+    // A declined subagent prompt cancels the subagent's turn: its calls end.
+    grok_pre(d, "child-1", "a-3", true, T0 + 8);
+    grok_prompt(d, "parent-1", T0 + 9);
     grok_send(
         d,
         "child-1",
         "StopCancelled",
         serde_json::json!({"subagentType": "explore", "reason": "permission_rejected"}),
-        T0 + 9,
+        T0 + 10,
     );
-    assert!(grok_waits(d, "parent-1", T0 + 9).is_empty());
+    assert!(grok_waits(d, "parent-1", T0 + 10).is_empty());
 
     // Other subagent events change nothing.
-    grok_prompt(d, "parent-1", T0 + 10);
-    for name in [
-        "PreToolUse",
-        "UserPromptSubmit",
-        "Notification",
-        "SessionEnd",
-    ] {
+    grok_pre(d, "child-1", "a-4", true, T0 + 11);
+    grok_prompt(d, "parent-1", T0 + 12);
+    for name in ["UserPromptSubmit", "Notification", "SessionEnd", "Stop"] {
         grok_send(
             d,
             "child-1",
             name,
             serde_json::json!({"subagentType": "explore",
                 "notificationType": "permission_prompt"}),
-            T0 + 11,
+            T0 + 13,
         );
     }
-    assert_eq!(grok_waits(d, "parent-1", T0 + 11), [T0 + 10]);
+    assert_eq!(grok_waits(d, "parent-1", T0 + 13), [T0 + 12]);
 
-    // SubagentStop (fired in the child, its own id) unlinks: a later
-    // result of that child is ignored.
+    // A subagent whose start was not seen: ignored, never guessed.
+    grok_pre(d, "child-9", "z-1", true, T0 + 14);
+    grok_post(d, "child-9", "z-1", true, T0 + 14);
+    assert_eq!(grok_waits(d, "parent-1", T0 + 14), [T0 + 12]);
+
+    // SubagentStop (fired in the child, its own id): its turn is over, its
+    // calls end, and it is unlinked.
     grok_send(
         d,
         "child-1",
         "SubagentStop",
         serde_json::json!({"subagentType": "explore", "subagentId": "child-1",
             "phase": "gate"}),
-        T0 + 12,
+        T0 + 15,
     );
-    let record = ReportSnapshot::load(d, T0 + 12)
-        .for_session(SessionProvider::GrokBuild, "parent-1")
-        .unwrap()
-        .clone();
-    assert!(record.subagents.is_empty());
-    grok_child_result(d, "child-1", T0 + 13);
-    assert_eq!(grok_waits(d, "parent-1", T0 + 13), [T0 + 10]);
+    let record = grok_record(d, "parent-1", T0 + 15);
+    assert!(record.subagents.is_empty() && record.waits.is_empty());
+    assert!(record.pending_calls.is_empty());
 
-    // A subagent whose start was not seen: ignored, never guessed.
-    grok_child_result(d, "child-9", T0 + 14);
-    assert_eq!(grok_waits(d, "parent-1", T0 + 14), [T0 + 10]);
-
-    // The parent's own tool result ends its wait as before.
-    grok_send(d, "parent-1", "PostToolUse", serde_json::json!({}), T0 + 15);
-    assert!(grok_waits(d, "parent-1", T0 + 15).is_empty());
-
-    // Only the parent has a record, and it keeps no folder.
+    // Only the parent has a record.
     let names: Vec<String> = std::fs::read_dir(d)
         .unwrap()
         .flatten()
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect();
     assert_eq!(names, [file_name("grok", "parent-1")]);
-    let text = std::fs::read_to_string(d.join(&names[0])).unwrap();
-    assert!(!text.contains("/work/project"), "{text}");
     assert!(ReportSnapshot::load(d, T0 + 15)
         .unregistered_sessions()
         .is_empty());
+}
+
+/// Grok Build, a foreground subagent: the parent's `spawn_subagent` call is
+/// pending when the subagent's prompt opens, and nothing shows it passed its
+/// own check (`SubagentStart` names no call; workflows start subagents too),
+/// so the prompt shows until that call returns: too long, never hidden.
+#[test]
+fn a_foreground_grok_subagents_prompt_shows_until_the_spawn_call_returns() {
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let dir = tmp.path().join("reports");
+    let d = dir.as_path();
+    grok_send(d, "parent-1", "UserPromptSubmit", serde_json::json!({}), T0);
+    grok_spawn_call(d, "parent-1", "child-1", T0 + 1);
+    grok_pre(d, "child-1", "a-1", true, T0 + 2);
+    grok_prompt(d, "parent-1", T0 + 3);
+    grok_post(d, "child-1", "a-1", true, T0 + 4);
+    grok_send(
+        d,
+        "child-1",
+        "SubagentStop",
+        serde_json::json!({"subagentType": "explore", "subagentId": "child-1",
+            "phase": "gate"}),
+        T0 + 5,
+    );
+    assert_eq!(grok_waits(d, "parent-1", T0 + 5), [T0 + 3]);
+    // The spawn call itself may be the one asking: it ends at its result.
+    grok_post(d, "parent-1", "spawn-child-1", false, T0 + 6);
+    assert!(grok_waits(d, "parent-1", T0 + 6).is_empty());
+}
+
+/// Grok Build, nested subagents: a subagent's own subagent (its
+/// `SubagentStart` fires on the subagent) is linked on the same parent, so
+/// its pending calls keep the parent's prompt open; no record is written
+/// for the subagent.
+#[test]
+fn a_nested_grok_subagent_counts_on_the_top_parent() {
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let dir = tmp.path().join("reports");
+    let d = dir.as_path();
+    grok_send(d, "parent-1", "UserPromptSubmit", serde_json::json!({}), T0);
+    grok_spawn(d, "parent-1", "child-1", T0 + 1);
+    // child-1 spawns child-2 (its spawn call is child-1's, in the
+    // background).
+    grok_pre(d, "child-1", "spawn-2", true, T0 + 2);
+    grok_send(
+        d,
+        "child-1",
+        "SubagentStart",
+        serde_json::json!({"subagentType": "explore", "subagentId": "child-2"}),
+        T0 + 2,
+    );
+    grok_post(d, "child-1", "spawn-2", true, T0 + 2);
+    assert_eq!(
+        grok_record(d, "parent-1", T0 + 2).subagents,
+        ["child-1", "child-2"]
+    );
+    grok_pre(d, "parent-1", "own-1", false, T0 + 3);
+    grok_pre(d, "child-2", "c-1", true, T0 + 3);
+    grok_prompt(d, "parent-1", T0 + 4);
+    grok_post(d, "parent-1", "own-1", false, T0 + 5);
+    assert_eq!(grok_waits(d, "parent-1", T0 + 5), [T0 + 4]);
+    grok_post(d, "child-2", "c-1", true, T0 + 6);
+    assert!(grok_waits(d, "parent-1", T0 + 6).is_empty());
+    let names: Vec<String> = std::fs::read_dir(d)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, [file_name("grok", "parent-1")]);
+}
+
+/// Grok Build without `PreToolUse` hooked (or with too many calls pending):
+/// a wait carries no calls and ends as before, on the session's own tool
+/// result, never on a subagent's.
+#[test]
+fn a_grok_wait_without_known_calls_ends_only_on_the_sessions_own_events() {
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let dir = tmp.path().join("reports");
+    let d = dir.as_path();
+    grok_send(d, "parent-1", "UserPromptSubmit", serde_json::json!({}), T0);
+    grok_send(
+        d,
+        "parent-1",
+        "SubagentStart",
+        serde_json::json!({"subagentType": "explore", "subagentId": "child-1"}),
+        T0 + 1,
+    );
+    grok_prompt(d, "parent-1", T0 + 2);
+    grok_post(d, "child-1", "a-1", true, T0 + 3);
+    grok_tool(d, "child-1", "PermissionDenied", "a-2", false, T0 + 3);
+    assert_eq!(grok_waits(d, "parent-1", T0 + 3), [T0 + 2]);
+    grok_send(d, "parent-1", "PostToolUse", serde_json::json!({}), T0 + 4);
+    assert!(grok_waits(d, "parent-1", T0 + 4).is_empty());
+
+    // Too many calls: the oldest is dropped and waits carry none until the
+    // list is empty again.
+    for n in 0..=MAX_PENDING_CALLS {
+        grok_pre(d, "parent-1", &format!("c-{n}"), false, T0 + 5);
+    }
+    let record = grok_record(d, "parent-1", T0 + 5);
+    assert!(record.pending_overflow);
+    assert_eq!(record.pending_calls.len(), MAX_PENDING_CALLS);
+    grok_prompt(d, "parent-1", T0 + 6);
+    assert!(grok_record(d, "parent-1", T0 + 6).waits[0].calls.is_empty());
+    grok_send(d, "parent-1", "PostToolUse", serde_json::json!({}), T0 + 7);
+    assert!(grok_waits(d, "parent-1", T0 + 7).is_empty());
+    grok_send(d, "parent-1", "Stop", serde_json::json!({}), T0 + 8);
+    let record = grok_record(d, "parent-1", T0 + 8);
+    assert!(!record.pending_overflow && record.pending_calls.is_empty());
 }
 
 /// Two Grok Build sessions in one folder: a subagent of one never ends a
@@ -1789,11 +2036,14 @@ fn two_grok_sessions_in_one_folder_do_not_affect_each_other() {
     let d = dir.as_path();
     grok_spawn(d, "parent-1", "child-1", T0);
     grok_spawn(d, "parent-2", "child-2", T0 + 1);
+    grok_pre(d, "child-1", "a-1", true, T0 + 2);
+    grok_pre(d, "child-2", "b-1", true, T0 + 2);
     grok_prompt(d, "parent-1", T0 + 2);
-    grok_child_result(d, "child-2", T0 + 3);
+    grok_post(d, "child-2", "b-1", true, T0 + 3);
     assert_eq!(grok_waits(d, "parent-1", T0 + 3), [T0 + 2]);
+    grok_pre(d, "child-2", "b-2", true, T0 + 4);
     grok_prompt(d, "parent-2", T0 + 4);
-    grok_child_result(d, "child-1", T0 + 5);
+    grok_post(d, "child-1", "a-1", true, T0 + 5);
     assert!(grok_waits(d, "parent-1", T0 + 5).is_empty());
     assert_eq!(grok_waits(d, "parent-2", T0 + 5), [T0 + 4]);
 }
@@ -1812,14 +2062,24 @@ fn codex_and_cursor_records_carry_no_grok_fields() {
         ),
         T0,
     );
+    codex(
+        &dir,
+        codex_event(
+            "PreToolUse",
+            serde_json::json!({"toolUseId": "t-1", "tool_use_id": "t-1"}),
+        ),
+        T0,
+    );
     let payload = serde_json::json!({"conversation_id": "conv-1",
         "hook_event_name": "sessionStart", "cwd": "/work/project", "subagentType": "x",
-        "subagentId": "y"});
+        "subagentId": "y", "toolUseId": "t-1"});
     ingest(Harness::Cursor, payload.to_string().as_bytes(), &dir, T0).unwrap();
     let mut files = 0;
     for entry in std::fs::read_dir(&dir).unwrap().flatten() {
         let text = std::fs::read_to_string(entry.path()).unwrap();
-        assert!(!text.contains("subagents"), "{text}");
+        for field in ["subagents", "pendingCalls", "pendingOverflow", "calls"] {
+            assert!(!text.contains(field), "{text}");
+        }
         files += 1;
     }
     assert_eq!(files, 2);

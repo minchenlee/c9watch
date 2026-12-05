@@ -929,12 +929,27 @@ const GROK_Q: &str = "01b6e4c2-0000-7000-8000-0000000000b2";
 const GROK_C: &str = "01b6e4c2-0000-7000-8000-0000000000c1";
 const GROK_D: &str = "01b6e4c2-0000-7000-8000-0000000000c2";
 
-fn grok_spawn(parent: &str, child: &str) -> String {
-    grok_line(
-        parent,
-        "SubagentStart",
-        serde_json::json!({"subagentType": "explore", "subagentId": child}),
-    )
+/// The parent's `spawn_subagent` call (`PreToolUse`), the `SubagentStart`
+/// it leads to and the call's result (a background subagent).
+fn grok_spawn(parent: &str, child: &str) -> [String; 3] {
+    let call = format!("spawn-{child}");
+    [
+        grok_line(
+            parent,
+            "PreToolUse",
+            serde_json::json!({"toolName": "spawn_subagent", "toolUseId": call}),
+        ),
+        grok_line(
+            parent,
+            "SubagentStart",
+            serde_json::json!({"subagentType": "explore", "subagentId": child}),
+        ),
+        grok_line(
+            parent,
+            "PostToolUse",
+            serde_json::json!({"toolName": "spawn_subagent", "toolUseId": call}),
+        ),
+    ]
 }
 
 fn grok_ask(id: &str) -> String {
@@ -945,50 +960,144 @@ fn grok_ask(id: &str) -> String {
     )
 }
 
-fn grok_child_done(child: &str) -> String {
-    grok_line(
-        child,
-        "PostToolUse",
-        serde_json::json!({"subagentType": "explore", "toolName": "run_terminal_command"}),
-    )
+/// A tool event of a call of session `id` (`child`: inside a subagent).
+fn grok_call(id: &str, name: &str, call: &str, child: bool) -> String {
+    let mut extra = serde_json::json!({"toolName": "run_terminal_command",
+        "toolUseId": call});
+    if child {
+        extra["subagentType"] = "explore".into();
+    }
+    grok_line(id, name, extra)
+}
+
+fn grok_pre(id: &str, call: &str, child: bool) -> String {
+    grok_call(id, "PreToolUse", call, child)
+}
+
+fn grok_post(id: &str, call: &str, child: bool) -> String {
+    grok_call(id, "PostToolUse", call, child)
 }
 
 /// Grok Build scenario A: the parent waits on a subagent's prompt, it is
-/// answered and the subagent goes on (the wait ends), then a second real
-/// prompt opens: it shows NeedsAttention and notifies once, until the
-/// parent's own tool result.
+/// answered and the subagent goes on (the wait ends at that call's result),
+/// then a second real prompt opens: it shows NeedsAttention and notifies
+/// once, until the result of the call it was about.
 #[test]
 fn a_grok_prompt_after_an_answered_subagent_prompt_shows_and_notifies_once() {
-    let events = [
-        grok_spawn(GROK_P, GROK_C),
+    let mut events = grok_spawn(GROK_P, GROK_C).to_vec();
+    events.extend([
+        grok_pre(GROK_C, "a-1", true),
         grok_ask(GROK_P),
-        grok_child_done(GROK_C),
+        grok_post(GROK_C, "a-1", true),
+        grok_pre(GROK_C, "a-2", true),
         grok_ask(GROK_P),
-        grok_line(GROK_P, "PostToolUse", serde_json::json!({})),
-    ];
+        grok_post(GROK_C, "a-2", true),
+    ]);
     let (notified, needing) = grok_pipeline(&[GROK_P], &events);
     let p = || vec![GROK_P.to_string()];
-    assert_eq!(needing, [vec![], p(), vec![], p(), vec![]]);
+    let none = Vec::new;
+    assert_eq!(
+        needing,
+        [
+            none(),
+            none(),
+            none(),
+            none(),
+            p(),
+            none(),
+            none(),
+            p(),
+            none()
+        ]
+    );
     // One notification per real prompt: the second one notifies on its own.
     assert_eq!(notified, [GROK_P, GROK_P]);
 }
 
 /// Grok Build scenario B: a subagent of another Grok Build session in the
 /// same folder goes on while the parent waits: the parent's prompt still
-/// shows and notifies once, and the other session is not touched.
+/// shows and notifies once, and the other session is not touched. A
+/// subagent no parent linked, and a result whose `PreToolUse` was never
+/// seen, end nothing.
 #[test]
 fn a_grok_subagent_of_another_session_does_not_hide_a_prompt() {
-    let events = [
-        grok_spawn(GROK_P, GROK_C),
-        grok_spawn(GROK_Q, GROK_D),
+    let mut events = grok_spawn(GROK_P, GROK_C).to_vec();
+    events.extend(grok_spawn(GROK_Q, GROK_D));
+    events.extend([
+        grok_pre(GROK_C, "a-1", true),
+        grok_pre(GROK_D, "b-1", true),
         grok_ask(GROK_P),
-        grok_child_done(GROK_D),
-        grok_child_done("01b6e4c2-0000-7000-8000-0000000000c9"),
-        grok_child_done(GROK_C),
-    ];
+        grok_post(GROK_D, "b-1", true),
+        grok_post("01b6e4c2-0000-7000-8000-0000000000c9", "z-1", true),
+        grok_post(GROK_C, "a-9", true),
+        grok_post(GROK_C, "a-1", true),
+    ]);
     let (notified, needing) = grok_pipeline(&[GROK_P, GROK_Q], &events);
     let p = || vec![GROK_P.to_string()];
-    assert_eq!(needing, [vec![], vec![], p(), p(), p(), vec![]]);
+    let none = Vec::new;
+    let mut expected = vec![none(); 8];
+    expected.extend([p(), p(), p(), p(), none()]);
+    assert_eq!(needing, expected);
+    assert_eq!(notified, [GROK_P]);
+}
+
+/// Grok Build, parallel subagents: one is prompted while the other finishes
+/// tools that need no approval: the row stays NeedsAttention, notified
+/// once, until the prompted call has its result.
+#[test]
+fn a_grok_prompt_stays_while_a_parallel_subagent_finishes_tools() {
+    let mut events = grok_spawn(GROK_P, GROK_C).to_vec();
+    events.extend(grok_spawn(GROK_P, GROK_D));
+    events.extend([
+        grok_pre(GROK_C, "a-1", true),
+        grok_pre(GROK_D, "b-1", true),
+        grok_ask(GROK_P),
+        grok_post(GROK_D, "b-1", true),
+        grok_pre(GROK_D, "b-2", true),
+        grok_post(GROK_D, "b-2", true),
+        grok_post(GROK_C, "a-1", true),
+    ]);
+    let (notified, needing) = grok_pipeline(&[GROK_P], &events);
+    let p = || vec![GROK_P.to_string()];
+    let none = Vec::new;
+    let mut expected = vec![none(); 8];
+    expected.extend([p(), p(), p(), p(), none()]);
+    assert_eq!(needing, expected);
+    assert_eq!(notified, [GROK_P]);
+}
+
+/// Grok Build: the parent's own prompt while a background subagent finishes
+/// tools stays, notified once, until the parent's own call has its result.
+#[test]
+fn a_grok_parent_prompt_stays_while_a_background_subagent_works() {
+    let mut events = grok_spawn(GROK_P, GROK_C).to_vec();
+    events.extend([
+        grok_pre(GROK_C, "a-1", true),
+        grok_pre(GROK_P, "own-1", false),
+        grok_ask(GROK_P),
+        grok_post(GROK_C, "a-1", true),
+        grok_pre(GROK_C, "a-2", true),
+        grok_post(GROK_C, "a-2", true),
+        grok_post(GROK_P, "own-1", false),
+    ]);
+    let (notified, needing) = grok_pipeline(&[GROK_P], &events);
+    let p = || vec![GROK_P.to_string()];
+    let none = Vec::new;
+    assert_eq!(
+        needing,
+        [
+            none(),
+            none(),
+            none(),
+            none(),
+            none(),
+            p(),
+            p(),
+            p(),
+            p(),
+            none()
+        ]
+    );
     assert_eq!(notified, [GROK_P]);
 }
 

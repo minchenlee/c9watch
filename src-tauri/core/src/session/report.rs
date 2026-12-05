@@ -132,6 +132,11 @@ pub struct ReportWait {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<String>,
     pub since_ms: i64,
+    /// Grok Build only: the tool calls ([`PendingCall::call`]) pending when
+    /// the wait opened, not yet answered. The prompt is about one of them,
+    /// so the wait ends when all have a result. Empty: none was known.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub calls: Vec<String>,
 }
 
 /// The state file of one reported session.
@@ -168,6 +173,15 @@ pub struct ReportRecord {
     /// id; this list ties the two ([`ingest`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subagents: Vec<String>,
+    /// Grok Build only: tool calls of this session and its linked subagents
+    /// whose `PreToolUse` was seen and whose result was not (at most
+    /// [`MAX_PENDING_CALLS`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_calls: Vec<PendingCall>,
+    /// Grok Build only: a pending call was dropped (too many); waits opened
+    /// until the list is empty again carry no calls.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pending_overflow: bool,
 }
 
 impl ReportRecord {
@@ -184,6 +198,8 @@ impl ReportRecord {
             subagent_waits_cleared_ms: None,
             project_path: None,
             subagents: Vec::new(),
+            pending_calls: Vec::new(),
+            pending_overflow: false,
         }
     }
 
@@ -192,6 +208,33 @@ impl ReportRecord {
             self.state = state;
             self.state_since_ms = now_ms;
         }
+    }
+
+    /// Grok Build: the waits that may still be a linked subagent's prompt
+    /// (a call of a subagent that was pending when the wait opened has no
+    /// result yet), each with only those calls. The session's own turn end,
+    /// new prompt or interrupt does not end them, in the records or on the
+    /// card.
+    pub fn subagent_waits(&self) -> Vec<ReportWait> {
+        self.waits
+            .iter()
+            .filter_map(|wait| {
+                let calls: Vec<String> = wait
+                    .calls
+                    .iter()
+                    .filter(|c| {
+                        self.pending_calls
+                            .iter()
+                            .any(|p| p.call == **c && p.agent.is_some())
+                    })
+                    .cloned()
+                    .collect();
+                (!calls.is_empty()).then(|| ReportWait {
+                    calls,
+                    ..wait.clone()
+                })
+            })
+            .collect()
     }
 
     /// The open waits; none once the session ended.
@@ -300,6 +343,7 @@ pub fn apply(
                     tool_name: tool_name.clone(),
                     agent_id: agent_id.clone(),
                     since_ms: now_ms,
+                    calls: Vec::new(),
                 });
             }
         }
@@ -382,6 +426,7 @@ pub fn apply_state(
                     tool_name,
                     agent_id: None,
                     since_ms: now_ms,
+                    calls: Vec::new(),
                 }];
             }
         }
@@ -456,6 +501,13 @@ pub struct HarnessPayload {
     /// (fired on the subagent): the subagent's session id.
     #[serde(default, rename = "subagentId")]
     pub subagent_id: Option<String>,
+    /// Grok Build tool events: the model's call id, pairing `PreToolUse`
+    /// with its result. Only a hash of it is stored.
+    #[serde(default, rename = "toolUseId")]
+    pub tool_use_id_camel: Option<String>,
+    /// Grok Build's snake_case copy of `toolUseId`.
+    #[serde(default)]
+    pub tool_use_id: Option<String>,
 }
 
 /// The event a payload means for `harness`.
@@ -660,17 +712,77 @@ fn ingest_limited(
 /// The most subagents a Grok Build record links.
 pub const MAX_SUBAGENTS: usize = 16;
 
-/// Grok Build. The parent's `SubagentStart` links the subagent's session id
-/// to the parent's record; the subagent's `SubagentStop` unlinks it. A
-/// subagent's events (they carry `subagentType`, or their session id is
-/// linked: its `PermissionDenied` carries no `subagentType`) never change a
-/// record of their own: a tool result of a linked subagent ends one wait of
-/// its parent ([`subagent_answered`]); a subagent no parent linked (its
-/// `SubagentStart` was not seen) is ignored. No record is guessed by folder.
+/// The most tool calls a Grok Build record tracks as started and not
+/// answered. Past it, the oldest is dropped and waits opened until the list
+/// is empty again carry no calls ([`ReportRecord::pending_overflow`]).
+pub const MAX_PENDING_CALLS: usize = 16;
+
+/// A Grok Build tool call whose `PreToolUse` was seen and whose result
+/// (`PostToolUse`, `PostToolUseFailure`, `PermissionDenied`) was not.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingCall {
+    /// 12 hex of the SHA-256 of the session id and the `toolUseId` (no id
+    /// or tool input is kept).
+    pub call: String,
+    /// 8 hex of the SHA-256 of the subagent's session id, for a linked
+    /// subagent's call; none for the session's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+}
+
+fn short_hash(parts: &[&str], hex: usize) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    for part in parts {
+        hasher.update(part.as_bytes());
+        hasher.update([0]);
+    }
+    hasher.finalize()[..hex / 2]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// Grok Build. How a wait ends is decided by tool-call order, never by
+/// folder or by a guess about which call was prompted:
+///
+/// - `PreToolUse` fires for a tool call before Grok Build checks its
+///   permission (open-source grok-build 2bdd1d6,
+///   `acp_session_impl/tool_calls.rs`: the gate at 1633-1659 runs before
+///   `permission_requested` at 1824 and the permission request at
+///   1840-1847; the gate is awaited, so its hook has finished first), and
+///   the same `toolUseId` (the model's call id) is on `PreToolUse`
+///   (`tool_calls.rs:1310`, 2789-2806), `PostToolUse` and
+///   `PostToolUseFailure` (`hook_dispatch.rs:328`, 396) and
+///   `PermissionDenied` (`tool_calls.rs:1451`, 1934-1938).
+/// - So a `permission_prompt` is about a call that was pending (`PreToolUse`
+///   seen, no result) when it opened. A wait records those calls; a result
+///   removes its call from every wait, and a wait ends when all of its calls
+///   have a result: until then any of them may be the one still asking, so
+///   an open prompt is never hidden. A result for a call that started after
+///   the wait opened, or whose `PreToolUse` was not seen, ends nothing.
+/// - A linked subagent's calls count like the session's own: the parent's
+///   `SubagentStart` links the subagent's session id (`subagentId`), and a
+///   linked subagent's `SubagentStart` links its own subagent on the same
+///   parent (nesting: `agent/subagent/handle_request.rs:783-788`); its
+///   `SubagentStop` or `StopCancelled` ends its pending calls (its turn is
+///   over) and unlinks it at `SubagentStop`. The parent's `spawn_subagent`
+///   call stays a candidate until its own result: `SubagentStart` names no
+///   call, and subagents also start from workflows
+///   (`agent/subagent/handle_request.rs:1046`), so it does not prove which
+///   spawn call passed its permission check.
+/// - The session's own turn end, new prompt or interrupt ends its own calls
+///   but keeps a wait that may still be a linked subagent's prompt
+///   ([`ReportRecord::subagent_waits`]).
+/// - A wait that opened with no pending call known (`PreToolUse` not
+///   hooked, or too many calls) ends as before: at the session's own tool
+///   result, prompt, interrupt, turn end or end; a subagent's result never
+///   ends it. A subagent no parent linked is ignored.
 fn ingest_grok(payload: &HarnessPayload, dir: &Path, now_ms: i64) -> Result<(), String> {
     let name = payload.hook_event_name.as_deref().unwrap_or_default();
     let event = harness_event(Harness::Grok, payload);
-    if event == Event::Ignore && name != "SubagentStop" {
+    if event == Event::Ignore && !matches!(name, "SubagentStop" | "PreToolUse") {
         return Ok(());
     }
     let session_id = harness_session_id(Harness::Grok, payload).ok_or("no session id")?;
@@ -680,16 +792,34 @@ fn ingest_grok(payload: &HarnessPayload, dir: &Path, now_ms: i64) -> Result<(), 
         project_path: None,
     };
     let child = payload.subagent_id.as_deref().and_then(clean_id);
+    let call_id = payload
+        .tool_use_id_camel
+        .as_deref()
+        .or(payload.tool_use_id.as_deref())
+        .and_then(clean_id);
     if name == "SubagentStart" {
-        let ctx = ctx_of(session_id);
-        return update(dir, &ctx, |current| {
-            let mut record = apply(current, &Event::Activity, &ctx, now_ms)?;
-            if let Some(child) = child.filter(|c| *c != ctx.session_id) {
+        let link = |record: &mut ReportRecord| {
+            if let Some(child) = child.clone().filter(|c| *c != record.session_id) {
                 record.subagents.retain(|c| *c != child);
                 record.subagents.push(child);
                 let extra = record.subagents.len().saturating_sub(MAX_SUBAGENTS);
                 record.subagents.drain(..extra);
             }
+        };
+        // A linked subagent starting its own subagent: the new one is linked
+        // on the same parent, whose prompts it raises.
+        if let Some(parent) = grok_parent_of(dir, &session_id, now_ms) {
+            return update(dir, &ctx_of(parent), |current| {
+                let mut record = current.filter(|r| r.state != BaseState::Ended)?;
+                link(&mut record);
+                record.updated_ms = now_ms;
+                Some(record)
+            });
+        }
+        let ctx = ctx_of(session_id);
+        return update(dir, &ctx, |current| {
+            let mut record = apply(current, &Event::Activity, &ctx, now_ms)?;
+            link(&mut record);
             Some(record)
         });
     }
@@ -698,31 +828,178 @@ fn ingest_grok(payload: &HarnessPayload, dir: &Path, now_ms: i64) -> Result<(), 
         let Some(parent) = grok_parent_of(dir, &child, now_ms) else {
             return Ok(());
         };
+        let agent = short_hash(&[&child], 8);
         return update(dir, &ctx_of(parent), |current| {
             let mut record = current.filter(|r| r.state != BaseState::Ended)?;
-            let before = record.subagents.len();
             record.subagents.retain(|c| *c != child);
-            (record.subagents.len() != before).then(|| {
-                record.updated_ms = now_ms;
-                record
-            })
+            finish_calls(&mut record, |p| p.agent.as_deref() == Some(agent.as_str()));
+            record.updated_ms = now_ms;
+            Some(record)
         });
     }
     let parent = grok_parent_of(dir, &session_id, now_ms);
     if payload.subagent_type.is_none() && parent.is_none() {
-        let ctx = ctx_of(session_id);
-        return update(dir, &ctx, |current| apply(current, &event, &ctx, now_ms));
+        let ctx = ctx_of(session_id.clone());
+        let call = call_id.map(|id| short_hash(&[&session_id, &id], 12));
+        return update(dir, &ctx, |current| {
+            own_event(current, name, &event, call, &ctx, now_ms)
+        });
     }
-    // A subagent's own event: only a tool result or a cancelled turn of a
-    // linked one counts.
-    match (parent, event) {
-        (Some(parent), Event::ToolDone { .. } | Event::Interrupted) => {
-            update(dir, &ctx_of(parent), |current| {
-                subagent_answered(current, now_ms)
-            })
+    // A subagent's own event: it counts only on a parent that linked it.
+    let Some(parent) = parent else {
+        return Ok(());
+    };
+    let agent = short_hash(&[&session_id], 8);
+    let call = call_id.map(|id| short_hash(&[&session_id, &id], 12));
+    update(dir, &ctx_of(parent), |current| {
+        let mut record = current.filter(|r| r.state != BaseState::Ended)?;
+        match (name, &event) {
+            ("PreToolUse", _) => start_call(&mut record, call?, Some(agent)),
+            (_, Event::ToolDone { .. }) => {
+                let call = call?;
+                if !record.pending_calls.iter().any(|p| p.call == call) {
+                    return None;
+                }
+                finish_calls(&mut record, |p| p.call == call);
+            }
+            // Its turn was cancelled (a declined permission among others).
+            (_, Event::Interrupted) => {
+                finish_calls(&mut record, |p| p.agent.as_deref() == Some(agent.as_str()))
+            }
+            _ => return None,
         }
-        _ => Ok(()),
+        record.updated_ms = now_ms;
+        Some(record)
+    })
+}
+
+/// An event of the session itself.
+fn own_event(
+    current: Option<ReportRecord>,
+    name: &str,
+    event: &Event,
+    call: Option<String>,
+    ctx: &Ctx,
+    now_ms: i64,
+) -> Option<ReportRecord> {
+    let event = if name == "PreToolUse" {
+        &Event::Activity
+    } else {
+        event
+    };
+    match event {
+        Event::AskApproval { .. } => {
+            let mut record = apply(current, event, ctx, now_ms)?;
+            if !record.pending_overflow {
+                let calls: Vec<String> = record
+                    .pending_calls
+                    .iter()
+                    .map(|p| p.call.clone())
+                    .collect();
+                if let Some(wait) = record.waits.last_mut().filter(|w| w.since_ms == now_ms) {
+                    wait.calls = calls;
+                }
+            }
+            Some(record)
+        }
+        Event::ToolDone { .. } => {
+            let paired = call.as_ref().is_some_and(|c| {
+                current
+                    .as_ref()
+                    .is_some_and(|r| r.pending_calls.iter().any(|p| p.call == *c))
+            });
+            let mut record = if paired {
+                let mut record = apply(current, &Event::Activity, ctx, now_ms)?;
+                record.progress_ms = Some(now_ms);
+                let call = call.unwrap_or_default();
+                finish_calls(&mut record, |p| p.call == call);
+                record
+            } else {
+                // No pairing: as before, the oldest wait that carries no
+                // calls ends (a wait with calls ends only by its calls).
+                let mut record = apply(current, &Event::Activity, ctx, now_ms)?;
+                record.progress_ms = Some(now_ms);
+                if let Some(i) = record.waits.iter().position(|w| w.calls.is_empty()) {
+                    record.waits.remove(i);
+                }
+                record
+            };
+            record.updated_ms = now_ms;
+            Some(record)
+        }
+        _ => {
+            // The session's own turn is over; a wait that may still be a
+            // linked subagent's prompt is not.
+            let kept = match event {
+                Event::Prompt | Event::TurnEnd | Event::Interrupted => current
+                    .as_ref()
+                    .map(ReportRecord::subagent_waits)
+                    .unwrap_or_default(),
+                _ => Vec::new(),
+            };
+            let mut record = apply(current, event, ctx, now_ms)?;
+            record.waits.extend(kept);
+            match event {
+                // A new or ended session: nothing is pending.
+                Event::Start | Event::End => {
+                    record.pending_calls.clear();
+                    record.pending_overflow = false;
+                }
+                // The session's own turn is over; its subagents may go on.
+                Event::Prompt | Event::TurnEnd | Event::Interrupted => {
+                    finish_calls(&mut record, |p| p.agent.is_none());
+                }
+                _ => {}
+            }
+            if name == "PreToolUse" {
+                if let Some(call) = call {
+                    start_call(&mut record, call, None);
+                }
+            }
+            Some(record)
+        }
     }
+}
+
+/// Records a started call.
+fn start_call(record: &mut ReportRecord, call: String, agent: Option<String>) {
+    record.pending_calls.retain(|p| p.call != call);
+    record.pending_calls.push(PendingCall { call, agent });
+    if record.pending_calls.len() > MAX_PENDING_CALLS {
+        record.pending_calls.remove(0);
+        record.pending_overflow = true;
+    }
+}
+
+/// The calls `done` picks have a result: they leave the pending list and
+/// every wait; a wait whose calls all have a result ends.
+fn finish_calls(record: &mut ReportRecord, done: impl Fn(&PendingCall) -> bool) {
+    let finished: Vec<String> = record
+        .pending_calls
+        .iter()
+        .filter(|p| done(p))
+        .map(|p| p.call.clone())
+        .collect();
+    if finished.is_empty() {
+        return;
+    }
+    record.pending_calls.retain(|p| !done(p));
+    if record.pending_calls.is_empty() {
+        record.pending_overflow = false;
+    }
+    drop_from_waits(record, &finished);
+}
+
+/// `calls` are no longer candidates: they leave every wait, and a wait left
+/// with none ends. A wait that opened with no calls is not touched.
+fn drop_from_waits(record: &mut ReportRecord, calls: &[String]) {
+    record.waits.retain_mut(|w| {
+        if w.calls.is_empty() {
+            return true;
+        }
+        w.calls.retain(|c| !calls.contains(c));
+        !w.calls.is_empty()
+    });
 }
 
 /// The fresh Grok Build record, not ended, that links `child`.
@@ -734,27 +1011,6 @@ fn grok_parent_of(dir: &Path, child: &str, now_ms: i64) -> Option<String> {
         .filter(|r| r.subagents.iter().any(|c| c == child))
         .max_by_key(|r| r.updated_ms)
         .map(|r| r.session_id)
-}
-
-/// A linked subagent's tool result (or denial) on its parent's record: the
-/// parent's oldest open wait ends, and only that one.
-///
-/// Grok Build sends a subagent's `permission_prompt` on the parent (only
-/// the session that owns the permission manager notifies), with no tool
-/// name and no subagent id, so a result cannot be matched to a prompt by
-/// tool; the subagent's tool result arrives on the subagent's id. A
-/// subagent that goes on had its prompt answered, so one wait ends. Each
-/// result ends at most one wait, the oldest, judged by each wait's own
-/// start: a prompt opened later still shows and notifies, so a second real
-/// prompt is not hidden by the first one's answer. Known error: a linked
-/// subagent's result that needed no approval, arriving while the parent
-/// waits on its own prompt or another subagent's, ends the oldest wait.
-fn subagent_answered(record: Option<ReportRecord>, now_ms: i64) -> Option<ReportRecord> {
-    let mut record = record.filter(|r| r.state != BaseState::Ended)?;
-    let oldest = (0..record.waits.len()).min_by_key(|&i| record.waits[i].since_ms)?;
-    record.waits.remove(oldest);
-    record.updated_ms = now_ms;
-    Some(record)
 }
 
 /// `SubagentStop` on the subagent's own record: its waits end; nothing

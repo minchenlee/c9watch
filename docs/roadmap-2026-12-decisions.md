@@ -3147,31 +3147,67 @@ removed or changed.
   tool result, a turn end (`Stop`, `StopFailure`, `idle_prompt`),
   `StopCancelled`, a prompt or the session's end closes it.
   **Subagents (pass 2 of the review; the pass-1 folder tag was wrong and is
-  gone, nothing of the folder is stored).** The pass-1 premise, "the
-  envelope gives no parent link", was wrong: the parent's `SubagentStart`
-  names the child session (`subagentId`), and c9watch used to discard it
-  because it carries `subagentType`. Now the parent's record keeps the ids
+  gone, nothing of the folder is stored).** The parent's `SubagentStart`
+  names the child session (`subagentId`); the parent's record keeps the ids
   of the subagents it started (`subagents`, at most 16, newest kept;
   removed at the child's `SubagentStop`, not used once the parent's record
-  ended). A subagent's event (it carries `subagentType`, or its id is
-  linked) never changes a record of its own. Its tool result
-  (`PostToolUse`, `PostToolUseFailure`, `PermissionDenied`) or cancelled
-  turn (`StopCancelled`) ends the linked parent's oldest open wait, and only
-  that one; every other subagent event is ignored. A subagent with no
-  linked parent (its `SubagentStart` was not seen) is ignored; no parent is
-  guessed by folder or process. Rule: each wait is judged by its own start,
-  and one result ends at most one wait, the oldest, so a prompt opened
-  later keeps NeedsAttention and notifies on its own (a prompt shown a
-  little too long is preferred over a real prompt hidden). Known error:
-  `Notification` has no tool name and no subagent id, so a result cannot be
-  tied to its prompt; a linked subagent's result that needed no approval,
-  arriving while the parent waits on its own prompt or another subagent's,
-  ends that wait (shown as Working until the next prompt). Codex and Cursor
-  records are unchanged (the new field is left out of their files; the 101
-  replayed Codex and Cursor lines give byte-identical report files before
-  and after). Payloads in
+  ended). A linked subagent's own `SubagentStart` links its subagent on the
+  same parent (nesting is allowed: grok-build 2bdd1d6,
+  `agent/subagent/handle_request.rs:783-788`). A subagent's event never
+  changes a record of its own; a subagent with no linked parent is ignored;
+  no parent is guessed by folder or process.
+  **Which result ends a wait (pass 3: tool-call order).** The pass-2 rule
+  (a linked subagent's result ends the parent's oldest wait) could hide a
+  real open prompt (parallel subagents, or the parent's own prompt while a
+  subagent works in the background), so it is gone. Source, grok-build
+  2bdd1d6, `xai-grok-shell/src/session/acp_session_impl/tool_calls.rs`: a
+  call's `PreToolUse` gate is awaited (1633-1659) before
+  `permission_requested` (1824) and the permission request (1840-1847);
+  `PreToolUse` carries the model's call id as `toolUseId` (1310,
+  2789-2806), and so do `PermissionDenied` (1451, 1934-1938),
+  `PostToolUse` and `PostToolUseFailure` (`hook_dispatch.rs:328`, 396). So
+  a `permission_prompt` is about a call that had a `PreToolUse` and no
+  result when it opened. The record keeps those pending calls
+  (`pendingCalls`: 12 hex of SHA-256 of session id and call id, plus 8 hex
+  of the subagent's id; at most 16, past that the oldest is dropped and
+  `pendingOverflow` is set until the list empties). A wait stores the calls
+  pending at its opening (`calls`) and ends when ALL of them have a result;
+  a result for a call started after the wait opened, or whose `PreToolUse`
+  was not seen, ends nothing. Why all and not "the oldest pending": the
+  prompt names no call, and nothing in the code read shows that with
+  parallel subagents or parallel tool calls the prompt is for the oldest
+  pending call; the prompted call is always among the calls pending at the
+  opening, so waiting for all of them can show a prompt too long but never
+  hides one. A subagent's `SubagentStop` or `StopCancelled` ends its
+  pending calls. The session's own `Stop`/`StopFailure`/`idle_prompt`,
+  `UserPromptSubmit` or `StopCancelled` ends its own calls but keeps a
+  wait that still has a subagent's call pending (on the record and on the
+  card, where the transcript's turn end would otherwise end it). Rejected:
+  treating the parent's `spawn_subagent` call as past its check once a
+  `SubagentStart` arrives: `SubagentStart` names no call (`event.rs:551-558`)
+  and workflows also start subagents (`handle_request.rs:1046`), so it
+  could hide the spawn call's own prompt. Fallback, a wait opened with no
+  known pending call (`PreToolUse` not hooked, or overflow): it ends at the
+  session's own tool result, prompt, turn end, interrupt or end as before;
+  a subagent's result never ends it. `PreToolUse` is now in the documented
+  config: `report` prints nothing and exits 0, which Grok Build takes as no
+  decision (`xai-grok-hooks/src/runner/command.rs:780-787`,
+  `dispatcher.rs:334-343`, `tool_calls.rs:1347`); exit 2 would deny the
+  call (`command.rs:788-798`), which `report --from grok` never returns.
+  The pass-2 config also lacked `SubagentStart` and `SubagentStop`; both are
+  added. Known errors, all shown too long, none hidden: several candidate
+  calls keep an answered prompt until all have results; a foreground
+  subagent's answered prompt shows until the parent's spawn call returns; a
+  candidate that never gets a result (for example a call blocked by another
+  `PreToolUse` hook: no result event, `acp_session/hooks.rs:189-206`) keeps
+  it until the turn ends, the subagent stops, or the session ends; without
+  `PreToolUse` a subagent's answered prompt shows until the parent's own
+  next event. Codex and Cursor records are unchanged (every new field is
+  left out of their files; the 101 replayed Codex and Cursor lines give
+  byte-identical report files before and after). Payloads in
   `tests/fixtures/hook-events/synthetic-grok-build/` (origin
-  `synthetic-from-docs`); no `Grok Build (hook)` matrix row until a capture.
+  `synthetic-from-docs`, sources and lines in its manifest); no
+  `Grok Build (hook)` matrix row until a capture.
 
 ### Changes to shared files
 

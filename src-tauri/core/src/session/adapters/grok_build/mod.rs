@@ -188,13 +188,17 @@ impl ProviderAdapter for GrokBuildAdapter {
             .and_then(|p| p.get::<GrokCard>())
             .cloned()?;
         // A `c9watch report --from grok` on the session: a reported wait
-        // shows at once, unless the records say the turn ended after it.
-        let idle = card.status == SessionStatus::WaitingForInput;
+        // shows at once, unless the records say the turn ended after it and
+        // no wait may still be a linked subagent's prompt.
+        let report = ctx
+            .reports()
+            .for_session(SessionProvider::GrokBuild, &identity.session_id);
+        let idle = card.status == SessionStatus::WaitingForInput
+            && report.is_none_or(|r| r.subagent_waits().is_empty());
         let (status, pending_tool_name) = crate::session::report::overlay(
             card.status.clone(),
             card.pending_tool_name.clone(),
-            ctx.reports()
-                .for_session(SessionProvider::GrokBuild, &identity.session_id),
+            report,
             idle.then(|| crate::session::report::rfc3339_ms(&card.modified))
                 .flatten(),
             None,
@@ -710,7 +714,8 @@ mod tests {
     }
 
     /// A reported wait on a 1.x session through the card: it shows at once
-    /// unless the records say the turn ended more than 2 s after it began.
+    /// unless the records say the turn ended more than 2 s after it began
+    /// and it cannot be a linked subagent's prompt.
     #[test]
     fn a_reported_wait_shows_unless_the_turn_ended_after_it() {
         use crate::session::enrichment::enrich_detected_sessions_with_reports;
@@ -746,10 +751,13 @@ mod tests {
                 tool_name: None,
                 agent_id: None,
                 since_ms: since,
+                calls: Vec::new(),
             }],
             subagent_waits_cleared_ms: None,
             project_path: None,
             subagents: Vec::new(),
+            pending_calls: Vec::new(),
+            pending_overflow: false,
         };
         let card = |records: Vec<ReportRecord>| {
             let snapshot = ReportSnapshot::from_records(records, now);
@@ -770,6 +778,21 @@ mod tests {
         assert!(!s.is_uncertain());
         // A record of another session changes nothing.
         let s = card(vec![record("other", now - 5_000)]);
+        assert_eq!(s.status, SessionStatus::WaitingForInput);
+        // Opened before the turn ended, but it may still be a linked
+        // subagent's prompt (one of its candidate calls is a subagent's and
+        // has no result): shown.
+        let mut r = record(id, now - 30_000);
+        r.waits[0].calls = vec!["c0ffee000001".into()];
+        r.pending_calls = vec![crate::session::report::PendingCall {
+            call: "c0ffee000001".into(),
+            agent: Some("0badf00d".into()),
+        }];
+        let s = card(vec![r.clone()]);
+        assert_eq!(s.status, SessionStatus::NeedsAttention);
+        // The same with the parent's own call: over.
+        r.pending_calls[0].agent = None;
+        let s = card(vec![r]);
         assert_eq!(s.status, SessionStatus::WaitingForInput);
     }
 

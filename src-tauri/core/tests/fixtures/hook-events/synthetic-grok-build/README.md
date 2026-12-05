@@ -12,6 +12,11 @@ is available to the project. Sources, read only (nothing was run):
   `to_hook_json`): camelCase keys, with snake_case copies of `sessionId`,
   `toolName` and a few others, and `hook_event_name` holding the PascalCase
   event name.
+- The order of tool events in the same commit,
+  `crates/codegen/xai-grok-shell/src/session/acp_session_impl/tool_calls.rs`
+  (a call's `PreToolUse` is awaited before its permission check, lines
+  1633-1659 before 1824 and 1840-1847) and `hook_dispatch.rs` (results carry
+  the same `toolUseId`). `manifest.json` lists every file and line used.
 
 Field names follow those sources; values (ids, paths, times, text) are made
 up. Real payloads may differ in fields the sources do not show and in event

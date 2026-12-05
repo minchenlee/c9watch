@@ -237,19 +237,32 @@ Add a file such as `~/.grok/hooks/c9watch.json`:
     "SessionStart":       [{ "hooks": [{ "type": "command", "command": "c9watch report --from grok" }] }],
     "UserPromptSubmit":   [{ "hooks": [{ "type": "command", "command": "c9watch report --from grok" }] }],
     "Notification":       [{ "hooks": [{ "type": "command", "command": "c9watch report --from grok" }] }],
+    "PreToolUse":         [{ "hooks": [{ "type": "command", "command": "c9watch report --from grok" }] }],
     "PostToolUse":        [{ "hooks": [{ "type": "command", "command": "c9watch report --from grok" }] }],
     "PostToolUseFailure": [{ "hooks": [{ "type": "command", "command": "c9watch report --from grok" }] }],
     "PermissionDenied":   [{ "hooks": [{ "type": "command", "command": "c9watch report --from grok" }] }],
     "Stop":               [{ "hooks": [{ "type": "command", "command": "c9watch report --from grok" }] }],
     "StopFailure":        [{ "hooks": [{ "type": "command", "command": "c9watch report --from grok" }] }],
     "StopCancelled":      [{ "hooks": [{ "type": "command", "command": "c9watch report --from grok" }] }],
+    "SubagentStart":      [{ "hooks": [{ "type": "command", "command": "c9watch report --from grok" }] }],
+    "SubagentStop":       [{ "hooks": [{ "type": "command", "command": "c9watch report --from grok" }] }],
     "SessionEnd":         [{ "hooks": [{ "type": "command", "command": "c9watch report --from grok" }] }]
   }
 }
 ```
 
-Do not add it to `PreToolUse`: Grok Build reads that hook's output as a
-decision, and `report` ignores the event anyway.
+`PreToolUse` is how c9watch knows which tool calls a prompt can be about
+(below). Grok Build reads a `PreToolUse` hook's output as a decision, but
+`report` prints nothing and exits 0, which Grok Build takes as no decision:
+its own permission check runs as without the hook (grok-build 2bdd1d6,
+`xai-grok-hooks` `runner/command.rs:780-787` and `dispatcher.rs:334-343`;
+`tool_calls.rs:1347`). It costs one short run of `report` before each tool
+call; Grok Build waits for it (at most 5 s by default, then goes on). Exit
+code 2 from this hook would deny the tool (`runner/command.rs:788-798`):
+`report --from grok` never exits 2, but a c9watch without Grok Build support
+does (a usage error), so remove the file before going back to such a
+version. Without `PreToolUse`, prompts end as described at the end of this
+section.
 
 Grok Build also runs the hooks in `~/.claude/settings.json` and
 `~/.cursor/hooks.json` by default (`[compat.claude]` and `[compat.cursor]`
@@ -259,12 +272,26 @@ Grok Build also runs the hooks in `~/.claude/settings.json` and
 Grok Build events; see the decisions log (Grok Build, open for the owner).
 
 What each event means: a `permission_prompt` notification opens a wait; a
-tool result (`PostToolUse`, `PostToolUseFailure`, `PermissionDenied`), a
-turn end (`Stop`, `StopFailure`, the `idle_prompt` notification), an
-interrupt or declined prompt (`StopCancelled`), a new prompt or the session's
-end closes it. Not known until a capture: whether the `permission_prompt`
-notification names the tool (the hook code sends none, so the card shows no
-tool name).
+tool result (`PostToolUse`, `PostToolUseFailure`, `PermissionDenied`) of
+the call it is about, a turn end (`Stop`, `StopFailure`, the `idle_prompt`
+notification), an interrupt or declined prompt (`StopCancelled`), a new
+prompt or the session's end closes it. Not known until a capture: whether
+the `permission_prompt` notification names the tool (the hook code sends
+none, so the card shows no tool name).
+
+Which result ends a wait. The notification names no tool call, so c9watch
+uses the order of events. In the hook code (grok-build 2bdd1d6,
+`xai-grok-shell` `acp_session_impl/tool_calls.rs`), a call's `PreToolUse`
+hook is awaited before its permission check (lines 1633-1659, before
+1824 and 1840-1847), and the call's id is on its `PreToolUse` (1310,
+2789-2806), `PermissionDenied` (1451, 1934-1938), `PostToolUse` and
+`PostToolUseFailure` (`hook_dispatch.rs:328`, 396). So a prompt is about a
+call that had a `PreToolUse` and no result when the prompt opened. The wait
+keeps those calls (a hash of each id, at most 16 pending) and ends when
+every one of them has a result: until then any of them may be the one still
+asking. A result for a call that started after the prompt opened, or whose
+`PreToolUse` c9watch did not see, ends nothing. A turn end, new prompt or
+interrupt of the session ends its own calls.
 
 Subagents. In the hook code (grok-build 2bdd1d6), `SubagentStart` fires on
 the parent session and its `subagentId` is the subagent's own session id;
@@ -274,17 +301,39 @@ of a subagent carries the subagent's session id (and `subagentType`, except
 only the session that owns the permission manager sends
 `permission_prompt`. So c9watch keeps, on the parent's record, the ids of
 the subagents it started (from `SubagentStart`, removed at `SubagentStop`,
-at most 16). A subagent's events never make a row of their own. A tool
-result, a denial or a cancelled turn (`StopCancelled`) of a
-linked subagent ends the parent's oldest open wait, and only that one: a
-subagent that goes on had its prompt answered. A prompt that opened later
-keeps showing and notifies on its own: the result that answers one prompt
-does not also end the next. A subagent whose `SubagentStart` c9watch did not see (for
-example, the hook was added while it ran) is ignored; c9watch does not
-guess a parent. Known error: the notification names no tool and no
-subagent, so a result cannot be matched to its prompt; a linked subagent's
-result that needed no approval, arriving while the parent waits on another
-prompt, ends that wait (the prompt then shows as Working).
+at most 16), and their pending calls count like the parent's own: a prompt
+that opens while subagent calls are pending waits for those too. A
+subagent's `SubagentStop`, or its cancelled turn (`StopCancelled`, also sent
+when its prompt is declined), ends its pending calls. A subagent's own
+`SubagentStart` links its subagent on the same parent. A wait that may still
+be a subagent's prompt (one of its calls is a subagent's and has no result)
+outlives the parent's own turn end, on the record and on the card. A
+subagent's events never make a row of their own. A subagent whose
+`SubagentStart` c9watch did not see (for example, the hook was added while
+it ran) is ignored; c9watch does not guess a parent.
+
+Known errors, all of them showing a prompt too long, none hiding one:
+
+- With several calls pending when a prompt opens (parallel subagents, or a
+  background subagent while the parent asks), the prompt shows until all of
+  them have a result, even after it was answered.
+- A foreground subagent's prompt, once answered, shows until the subagent
+  is done: the parent's `spawn_subagent` call was pending when the prompt
+  opened and may itself be the one asking. `SubagentStart` names no call,
+  and subagents also start from workflows
+  (`agent/subagent/handle_request.rs:1046`), so it does not prove the spawn
+  call passed its check.
+- A pending call that never gets a result keeps its prompt showing until
+  the session's turn ends or, for a subagent's call, until the subagent
+  stops or is cancelled, or the session ends (its process exits, or no
+  event comes for 24 hours).
+  For example a call another `PreToolUse` hook blocks: the hook code sends
+  no result event for it (`acp_session/hooks.rs:189-206`).
+- Without `PreToolUse` in the config, or with more than 16 calls pending, a
+  prompt carries no calls: it ends at the session's own next tool result,
+  prompt, turn end, interrupt or end, never at a subagent's result. A
+  subagent's prompt that is answered then shows until the parent's spawn
+  call returns.
 
 ## Other harnesses
 
