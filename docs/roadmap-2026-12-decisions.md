@@ -3329,6 +3329,58 @@ removed or changed.
   the GUI still run the check first. Measured with a `claude` shim that
   sleeps 2 s: `report --from grok` 11 ms, `--version` 2019 ms. This speeds
   Codex and Cursor hooks too.
+  **Pass 5 (a wait that never cleared).** A subagent's turn ends with
+  exactly one of `SubagentStop`, `StopFailure` and `StopCancelled`
+  (grok-build 2bdd1d6, `acp_session_impl/turn_end_hooks.rs:1-3`); c9watch
+  unlinked it only at `SubagentStop`, so after a `StopFailure` (ignored) or
+  `StopCancelled` (calls ended, child kept) the child stayed linked and an
+  unsure record never settled. Now all three unlink it (moved to
+  `stoppedSubagents`, pending calls ended; its next event links it again).
+  The parent's `StopCancelled` with `reason: "user_interrupt"` unlinks every
+  subagent: the user's Stop or Esc cancels every non-workflow subagent of
+  the session, background ones too (`xai-grok-tools`
+  `grok_build/task/coordinator.rs:1531-1562`), and they report no turn end
+  of their own for it (`turn_end_hooks.rs:294-295`). Other cancel reasons
+  and the parent's normal turn end unlink nothing: background subagents
+  keep running, and foreground ones whose caller is gone or whose budget
+  ran out are moved to the background (`coordinator.rs:1631-1637`,
+  1670-1675). Workflow subagents survive the interrupt and are linked again
+  at their next event. Every list now ends: linked and stopped subagents and
+  their pending calls 1 h after the last event of any subagent of the
+  session (`subagentsSeenMs`, `SUBAGENT_SILENCE_MS`, applied on every write
+  and every read); subagents with no known parent 1 h after they were
+  noted; losses 24 h; ended waits 60 s; own pending calls at the session's
+  own turn end. A losses file that cannot be read was "unknown subagent"
+  for as long as it stayed unreadable; the event that finds it now notes a
+  loss, which rewrites it. Bound, in docs/report.md ("How long a wait can
+  show"): past 1 h without a subagent event of the session and without an
+  unplaced subagent anywhere, the session's next turn end, prompt or
+  interrupt leaves no wait open. Tests: the bound from every state of every
+  synthetic case after each line (`hook_replay.rs`) and from nine
+  hand-made states (unknown subagent, lost `PreToolUse`, overflow,
+  background subagent asking, woken subagent, nesting, unreadable losses
+  file, subagent cancelled mid-call, no `PreToolUse`); the review's Esc
+  case for `StopCancelled`, `StopFailure` and the interrupt alone; only
+  `user_interrupt` unlinks; the silence bound on card and record; and the
+  four surviving mutants (a prompt with nothing pending after a
+  `PreToolUse` is unpaired; an unreadable losses file counts as an unknown
+  subagent; the last `SubagentStop` settles only an idle parent, both
+  directions; a lost prompt is noted and shown). Every mutation of the new
+  rules fails a test. Removed: the subagent branch that ended its calls on
+  its own `StopCancelled` (now the turn-end path). Not adopted: ending
+  every unsure wait at the session's own turn end whatever its subagents
+  do, which would hide a background subagent's prompt (the
+  background-subagent and no-pending-call tests). Not done (the Low): a new
+  record still takes in the last 24 h of losses and may start unsure until
+  its first turn ends; ignoring losses from before its first event is not
+  sound, since one may be its own lost event (two parallel `PreToolUse` of
+  a new session racing for its new file), recorded only in the losses
+  file. New residual hiding cases, listed in docs/report.md: a subagent's
+  prompt unanswered for over 1 h after the subagents' last event, and a
+  workflow subagent's prompt open across the parent's interrupt (not
+  checked whether that can happen). `HarnessPayload` reads Grok Build's
+  `reason` as any JSON value (never stored), so no other harness's payload
+  stops parsing; the Codex and Cursor replay is byte-identical.
   **Recorded, not changed:** `SubagentStart` is not awaited before the
   subagent runs, so its first `PreToolUse` can come first; that event finds
   no parent and is treated as an unknown subagent (unsure) until the

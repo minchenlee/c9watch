@@ -308,22 +308,48 @@ calls.
 
 Subagents. In the hook code (grok-build 2bdd1d6), `SubagentStart` fires on
 the parent session and its `subagentId` is the subagent's own session id;
-`SubagentStop` fires in the subagent when its turn ends; every other event
+a subagent's turn ends with exactly one of `SubagentStop`, `StopFailure`
+and `StopCancelled`, fired in the subagent
+(`acp_session_impl/turn_end_hooks.rs:1-3`, `stop_gate.rs:208-215`); every
+other event
 of a subagent carries the subagent's session id (and `subagentType`, except
 `PermissionDenied`). A subagent's approval prompt arrives on the parent:
 only the session that owns the permission manager sends
 `permission_prompt`. So c9watch keeps, on the parent's record, the ids of
 the subagents it started (from `SubagentStart`, at most 16), and their
 pending calls count like the parent's own: a prompt that opens while
-subagent calls are pending waits for those too. A subagent's
-`SubagentStop`, or its cancelled turn (`StopCancelled`, also sent when its
-prompt is declined), ends its pending calls. `SubagentStop` does not forget
-the subagent: another hook can block the stop, or the subagent can be woken
-again, and its next event links it again. A subagent's own `SubagentStart`
+subagent calls are pending waits for those too. Any turn end of a
+subagent (`SubagentStop`, `StopFailure`, or `StopCancelled`, which is also
+sent when its prompt is declined) ends its pending calls and unlinks it.
+So does the parent's own `StopCancelled` with the reason `user_interrupt`
+(Stop or Esc): it cancels every subagent of the session that a workflow
+does not own, background ones too (`xai-grok-tools`
+`grok_build/task/coordinator.rs:1531-1562`), and a subagent reports no turn
+end of its own for that (`turn_end_hooks.rs:294-295`). An unlinked
+subagent is not forgotten: another hook can block its stop, it can be woken
+again, or (a workflow's) survive the interrupt, and its next event links it
+again. The parent's normal turn end does not unlink anything: a
+background subagent keeps running, and a foreground one whose caller is
+gone or whose time budget ran out is moved to the background
+(`coordinator.rs:1631-1637`, 1670-1675). A subagent's own `SubagentStart`
 links its subagent on the same parent. A wait that may still be a
 subagent's prompt (one of its calls is a subagent's and has no result)
 outlives the parent's own turn end, on the record and on the card. A
 subagent's events never make a row of their own.
+
+How long a wait can show. A subagent waiting on a prompt sends nothing, so
+c9watch cannot tell it from one whose turn end it missed. When no subagent
+of a session (linked or unlinked) has sent an event for 1 hour, c9watch
+forgets them, and a wait that only their pending calls kept ends (on the
+card at the next read, on the record at its next write). The bound: once
+no subagent of the session has sent an event for 1 hour and no subagent
+c9watch could not place (in any Grok Build session) has been seen for 1
+hour, the session's next turn end, prompt or interrupt leaves no wait
+open, whatever c9watch missed before. Tests replay a turn end, a new
+prompt and a turn end of the session past that time, with no subagent
+event in between, from every state the synthetic cases (after each line)
+and the unit tests reach, and find no wait left. With no event of the
+session at all, its record is dropped after 24 hours.
 
 When c9watch cannot tell which call a prompt is about, the wait is
 *unpaired*: no tool result ends it, only the session's own turn being over
@@ -342,6 +368,8 @@ session's start or end. That is the case:
   hook's own limit is 5 s);
 - when a subagent sends an event and c9watch has no record of its
   `SubagentStart` (for example, the hook was added while it ran).
+- when the losses file (below) cannot be read; the event that finds it
+  so rewrites it.
 
 An event that could not be recorded, and a subagent with no known parent,
 is noted in a small file next to the records (`grok-losses.state`: times
@@ -363,9 +391,8 @@ Known errors that show a prompt too long:
   (`agent/subagent/handle_request.rs:1046`), so it does not prove the spawn
   call passed its check.
 - A pending call that never gets a result keeps its prompt showing until
-  the session's turn ends or, for a subagent's call, until the subagent
-  stops or is cancelled, or the session ends (its process exits, or no
-  event comes for 24 hours).
+  the session's turn ends or, for a subagent's call, until the subagent's
+  turn ends, the parent is interrupted, or the bound above applies.
   For example a call another `PreToolUse` hook blocks: the hook code sends
   no result event for it (`acp_session/hooks.rs:189-206`).
 - An unpaired wait shows until the turn is over, even after it was
@@ -378,6 +405,12 @@ Known errors that show a prompt too long:
 - A subagent with no known parent keeps every Grok Build session's turn
   end from settling its unpaired waits until that subagent stops, starts
   again under a known parent, or an hour passes.
+- A losses file that cannot be read counts as a subagent with no known
+  parent until the next Grok Build event rewrites it.
+- A new session's record takes in the losses of the last 24 hours, so it
+  can start unsure until its first turn is over: a loss from before its
+  first event may be one of its own events (two parallel `PreToolUse` of a
+  new session racing for its new file), and only the file records it.
 
 Known errors that can still hide a prompt (not covered):
 
@@ -395,6 +428,11 @@ Known errors that can still hide a prompt (not covered):
 - More than 32 losses noted before a session takes them in: only the
   newest 32 are kept, so a wait a tool result ended after a dropped loss
   but before the oldest kept one is not shown again.
+- A subagent's prompt left unanswered for more than 1 hour after the last
+  event of the session's subagents is no longer shown (the bound above).
+- A workflow's subagent survives the parent's interrupt; if a prompt of
+  it stays open across the interrupt (not checked), it is not shown again
+  until the subagent's next event.
 
 ## Other harnesses
 

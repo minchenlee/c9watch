@@ -2413,3 +2413,315 @@ fn codex_and_cursor_records_carry_no_grok_fields() {
     }
     assert_eq!(files, 2);
 }
+
+/// A subagent's turn end that is not `SubagentStop`, as Grok Build sends it
+/// from inside the subagent.
+fn grok_child_turn_end(dir: &Path, child: &str, name: &str, reason: &str, now: i64) {
+    grok_send(
+        dir,
+        child,
+        name,
+        serde_json::json!({"subagentType": "explore", "reason": reason, "error": reason}),
+        now,
+    );
+}
+
+fn grok_interrupt(dir: &Path, id: &str, reason: &str, now: i64) {
+    grok_send(
+        dir,
+        id,
+        "StopCancelled",
+        serde_json::json!({"reason": reason, "cancelledBy": "user"}),
+        now,
+    );
+}
+
+/// The session's own `Stop`, a new prompt and `Stop`, with no subagent
+/// event in between: after it no wait of `id` is open.
+fn grok_turns_clear(dir: &Path, id: &str, now: i64) {
+    grok_send(dir, id, "Stop", serde_json::json!({}), now);
+    grok_send(dir, id, "UserPromptSubmit", serde_json::json!({}), now + 1);
+    grok_send(dir, id, "Stop", serde_json::json!({}), now + 2);
+    assert!(
+        grok_waits(dir, id, now + 2).is_empty(),
+        "{id}: {:?}",
+        grok_record(dir, id, now + 2)
+    );
+}
+
+/// The review's case: Esc during a foreground subagent. Its turn end
+/// (`StopCancelled`, or `StopFailure`) and the parent's user interrupt
+/// unlink it, so a later unsure prompt ends at the next turn end instead of
+/// staying for hours.
+#[test]
+fn a_grok_subagent_ended_by_stop_cancelled_or_failure_never_keeps_a_wait() {
+    for end in ["StopCancelled", "StopFailure", "none"] {
+        let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let dir = tmp.path().join("reports");
+        let d = dir.as_path();
+        grok_send(d, "parent-1", "UserPromptSubmit", serde_json::json!({}), T0);
+        grok_spawn_call(d, "parent-1", "c", T0 + 1);
+        grok_pre(d, "c", "a-1", true, T0 + 2);
+        if end != "none" {
+            grok_child_turn_end(d, "c", end, "user_interrupt", T0 + 3);
+            let record = grok_record(d, "parent-1", T0 + 3);
+            assert!(record.grok.subagents.is_empty(), "{end}");
+            assert_eq!(record.grok.stopped_subagents, ["c"], "{end}");
+            assert!(
+                record.grok.pending_calls.iter().all(|p| p.agent.is_none()),
+                "{end}"
+            );
+        }
+        grok_interrupt(d, "parent-1", "user_interrupt", T0 + 4);
+        let record = grok_record(d, "parent-1", T0 + 4);
+        assert!(record.grok.subagents.is_empty(), "{end}");
+        assert!(record.grok.pending_calls.is_empty(), "{end}");
+        // A later turn: a result with no `PreToolUse` makes the record
+        // unsure; the prompt is answered; the turn ends.
+        grok_send(
+            d,
+            "parent-1",
+            "UserPromptSubmit",
+            serde_json::json!({}),
+            T0 + 5,
+        );
+        grok_pre(d, "parent-1", "own-1", false, T0 + 6);
+        grok_post(d, "parent-1", "unseen", false, T0 + 7);
+        grok_prompt(d, "parent-1", T0 + 8);
+        assert!(
+            grok_record(d, "parent-1", T0 + 8).waits[0].unpaired,
+            "{end}"
+        );
+        grok_post(d, "parent-1", "own-1", false, T0 + 9);
+        grok_send(d, "parent-1", "Stop", serde_json::json!({}), T0 + 10);
+        let record = grok_record(d, "parent-1", T0 + 10);
+        assert!(
+            record.waits.is_empty() && !record.grok.unsure,
+            "{end}: {record:?}"
+        );
+    }
+}
+
+/// Only the user's interrupt cancels the subagents
+/// (`coordinator.rs:1531-1562`); a turn cancelled for a declined
+/// permission leaves a background subagent running and linked.
+#[test]
+fn only_a_grok_user_interrupt_unlinks_the_subagents() {
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let dir = tmp.path().join("reports");
+    let d = dir.as_path();
+    grok_send(d, "parent-1", "UserPromptSubmit", serde_json::json!({}), T0);
+    grok_spawn(d, "parent-1", "bg", T0 + 1);
+    grok_pre(d, "bg", "b-1", true, T0 + 2);
+    grok_prompt(d, "parent-1", T0 + 3);
+    grok_interrupt(d, "parent-1", "permission_rejected", T0 + 4);
+    let record = grok_record(d, "parent-1", T0 + 4);
+    assert_eq!(record.grok.subagents, ["bg"]);
+    assert_eq!(grok_waits(d, "parent-1", T0 + 4), [T0 + 3]);
+    grok_interrupt(d, "parent-1", "user_interrupt", T0 + 5);
+    let record = grok_record(d, "parent-1", T0 + 5);
+    assert!(record.grok.subagents.is_empty() && record.waits.is_empty());
+    assert_eq!(record.grok.stopped_subagents, ["bg"]);
+    // A workflow's subagent survives the interrupt: its next event links it
+    // again.
+    grok_pre(d, "bg", "b-2", true, T0 + 6);
+    assert_eq!(grok_record(d, "parent-1", T0 + 6).grok.subagents, ["bg"]);
+}
+
+/// A background subagent waiting on a prompt sends nothing; the prompt
+/// shows for at most [`SUBAGENT_SILENCE_MS`] after the subagents' last
+/// event, on the card at once and on the record at the next write.
+#[test]
+fn a_silent_grok_subagent_keeps_its_wait_only_up_to_the_bound() {
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let dir = tmp.path().join("reports");
+    let d = dir.as_path();
+    grok_send(d, "parent-1", "UserPromptSubmit", serde_json::json!({}), T0);
+    grok_spawn(d, "parent-1", "bg", T0 + 1);
+    grok_pre(d, "bg", "b-1", true, T0 + 2);
+    grok_prompt(d, "parent-1", T0 + 3);
+    grok_send(d, "parent-1", "Stop", serde_json::json!({}), T0 + 4);
+    let edge = T0 + 2 + SUBAGENT_SILENCE_MS;
+    assert_eq!(grok_waits(d, "parent-1", edge), [T0 + 3]);
+    assert!(grok_waits(d, "parent-1", edge + 1).is_empty());
+    grok_send(d, "parent-1", "PreCompact", serde_json::json!({}), edge + 1);
+    let record = grok_record(d, "parent-1", edge + 1);
+    assert!(record.waits.is_empty() && record.grok.subagents.is_empty());
+    assert!(record.grok.stopped_subagents.is_empty() && record.grok.pending_calls.is_empty());
+}
+
+/// Every state these tests reach, then the session's own `Stop`, prompt and
+/// `Stop` past the bound with no subagent event in between: no wait stays.
+#[test]
+fn no_grok_wait_outlives_its_bound_from_the_hand_made_states() {
+    type Build = fn(&Path) -> i64;
+    let states: [(&str, Build); 9] = [
+        ("unknown subagent", |d| {
+            grok_send(d, "p", "UserPromptSubmit", serde_json::json!({}), T0);
+            grok_pre(d, "orphan", "z-1", true, T0 + 1);
+            grok_pre(d, "p", "own-1", false, T0 + 2);
+            grok_prompt(d, "p", T0 + 3);
+            T0 + 3
+        }),
+        ("lost PreToolUse", |d| {
+            grok_send(d, "p", "UserPromptSubmit", serde_json::json!({}), T0);
+            let holder = hold_grok_lock(d, "p", 2_300);
+            let line = serde_json::json!({"hook_event_name": "PreToolUse", "sessionId": "p",
+                "toolUseId": "lost"});
+            let _ = ingest(Harness::Grok, line.to_string().as_bytes(), d, T0 + 1);
+            holder.join().unwrap();
+            grok_prompt(d, "p", T0 + 2);
+            T0 + 2
+        }),
+        ("overflow", |d| {
+            grok_send(d, "p", "UserPromptSubmit", serde_json::json!({}), T0);
+            for i in 0..=MAX_PENDING_CALLS {
+                grok_pre(d, "p", &format!("c{i}"), false, T0 + 1);
+            }
+            grok_prompt(d, "p", T0 + 2);
+            T0 + 2
+        }),
+        ("background subagent asking", |d| {
+            grok_send(d, "p", "UserPromptSubmit", serde_json::json!({}), T0);
+            grok_spawn(d, "p", "bg", T0 + 1);
+            grok_pre(d, "bg", "b-1", true, T0 + 2);
+            grok_prompt(d, "p", T0 + 3);
+            T0 + 3
+        }),
+        ("woken subagent, unsure", |d| {
+            grok_send(d, "p", "UserPromptSubmit", serde_json::json!({}), T0);
+            grok_spawn(d, "p", "c", T0 + 1);
+            grok_subagent_stop(d, "c", T0 + 2);
+            grok_pre(d, "c", "a-1", true, T0 + 3);
+            grok_post(d, "c", "unseen", true, T0 + 4);
+            grok_prompt(d, "p", T0 + 5);
+            T0 + 5
+        }),
+        ("nested subagents", |d| {
+            grok_send(d, "p", "UserPromptSubmit", serde_json::json!({}), T0);
+            grok_spawn(d, "p", "c", T0 + 1);
+            grok_send(
+                d,
+                "c",
+                "SubagentStart",
+                serde_json::json!({"subagentType": "explore", "subagentId": "g"}),
+                T0 + 2,
+            );
+            grok_pre(d, "g", "g-1", true, T0 + 3);
+            grok_prompt(d, "p", T0 + 4);
+            T0 + 4
+        }),
+        ("unreadable losses file", |d| {
+            grok_send(d, "p", "UserPromptSubmit", serde_json::json!({}), T0);
+            std::fs::write(d.join(GROK_LOSSES_FILE), b"not json").unwrap();
+            grok_prompt(d, "p", T0 + 1);
+            T0 + 1
+        }),
+        ("subagent cancelled mid-call", |d| {
+            grok_send(d, "p", "UserPromptSubmit", serde_json::json!({}), T0);
+            grok_spawn_call(d, "p", "c", T0 + 1);
+            grok_pre(d, "c", "a-1", true, T0 + 2);
+            grok_prompt(d, "p", T0 + 3);
+            grok_child_turn_end(d, "c", "StopCancelled", "permission_rejected", T0 + 4);
+            T0 + 4
+        }),
+        ("no PreToolUse hooked", |d| {
+            grok_send(d, "p", "UserPromptSubmit", serde_json::json!({}), T0);
+            grok_prompt(d, "p", T0 + 1);
+            grok_prompt(d, "p", T0 + 2);
+            T0 + 2
+        }),
+    ];
+    for (name, build) in states {
+        let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let dir = tmp.path().join("reports");
+        let d = dir.as_path();
+        let last = build(d);
+        assert!(
+            !grok_waits(d, "p", last).is_empty(),
+            "{name}: no wait to clear"
+        );
+        grok_turns_clear(d, "p", last + SUBAGENT_SILENCE_MS + 1);
+    }
+}
+
+/// A prompt with nothing pending, once a `PreToolUse` was seen, is unpaired
+/// (its call's `PreToolUse` was missed), so it outlasts the turn end while
+/// a subagent runs.
+#[test]
+fn a_grok_prompt_with_no_pending_call_after_pre_tool_use_is_unpaired() {
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let dir = tmp.path().join("reports");
+    let d = dir.as_path();
+    grok_send(d, "parent-1", "UserPromptSubmit", serde_json::json!({}), T0);
+    grok_spawn(d, "parent-1", "bg", T0 + 1);
+    grok_pre(d, "parent-1", "own-1", false, T0 + 2);
+    grok_post(d, "parent-1", "own-1", false, T0 + 3);
+    grok_prompt(d, "parent-1", T0 + 4);
+    assert!(grok_record(d, "parent-1", T0 + 4).waits[0].unpaired);
+    grok_send(d, "parent-1", "Stop", serde_json::json!({}), T0 + 5);
+    assert_eq!(grok_waits(d, "parent-1", T0 + 5), [T0 + 4]);
+}
+
+/// A losses file that cannot be read counts as a subagent with no known
+/// parent (a turn end does not settle), and the event that found it
+/// rewrites it, so the next turn end does.
+#[test]
+fn an_unreadable_grok_losses_file_blocks_one_settle_and_is_repaired() {
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let dir = tmp.path().join("reports");
+    let d = dir.as_path();
+    grok_send(d, "parent-1", "UserPromptSubmit", serde_json::json!({}), T0);
+    grok_pre(d, "parent-1", "own-1", false, T0 + 1);
+    grok_post(d, "parent-1", "unseen", false, T0 + 2);
+    grok_prompt(d, "parent-1", T0 + 3);
+    std::fs::write(d.join(GROK_LOSSES_FILE), b"not json").unwrap();
+    grok_send(d, "parent-1", "Stop", serde_json::json!({}), T0 + 4);
+    assert_eq!(grok_waits(d, "parent-1", T0 + 4), [T0 + 3]);
+    assert!(matches!(read_losses(d, GROK_LOCK_BUDGET), Losses::Read(_)));
+    grok_send(d, "parent-1", "Stop", serde_json::json!({}), T0 + 5);
+    assert!(grok_waits(d, "parent-1", T0 + 5).is_empty());
+}
+
+/// The last subagent's stop settles the parent only once the parent's own
+/// turn is over: while it still runs, its unsure prompt may be its own.
+#[test]
+fn the_last_grok_subagent_stop_settles_only_an_idle_parent() {
+    for parent_idle in [false, true] {
+        let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let dir = tmp.path().join("reports");
+        let d = dir.as_path();
+        grok_send(d, "parent-1", "UserPromptSubmit", serde_json::json!({}), T0);
+        grok_spawn(d, "parent-1", "bg", T0 + 1);
+        grok_pre(d, "parent-1", "own-1", false, T0 + 2);
+        grok_post(d, "parent-1", "unseen", false, T0 + 3);
+        grok_prompt(d, "parent-1", T0 + 4);
+        if parent_idle {
+            grok_send(d, "parent-1", "Stop", serde_json::json!({}), T0 + 5);
+        }
+        grok_subagent_stop(d, "bg", T0 + 6);
+        let waits = grok_waits(d, "parent-1", T0 + 6);
+        if parent_idle {
+            assert!(waits.is_empty(), "the turn is over and no subagent is left");
+        } else {
+            assert_eq!(waits, [T0 + 4], "the parent's own prompt may still be open");
+        }
+    }
+}
+
+/// A prompt that could not be written is noted, and the session's next
+/// write opens an unpaired wait at its time.
+#[test]
+fn a_lost_grok_prompt_is_noted_and_shown() {
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let dir = tmp.path().join("reports");
+    let d = dir.as_path();
+    grok_send(d, "parent-1", "UserPromptSubmit", serde_json::json!({}), T0);
+    let holder = hold_grok_lock(d, "parent-1", 2_300);
+    let line = serde_json::json!({"hook_event_name": "Notification", "sessionId": "parent-1",
+        "notificationType": "permission_prompt"});
+    assert!(ingest(Harness::Grok, line.to_string().as_bytes(), d, T0 + 1).is_err());
+    holder.join().unwrap();
+    grok_send(d, "parent-1", "PreCompact", serde_json::json!({}), T0 + 2);
+    assert_eq!(grok_waits(d, "parent-1", T0 + 2), [T0 + 1]);
+}

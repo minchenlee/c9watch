@@ -522,6 +522,80 @@ fn waits_are_entered_left_and_never_invented() {
     }
 }
 
+/// Grok Build's bound on a wait (docs/report.md, "How long a wait can
+/// show"): from every state a Grok Build case reaches, after each of its
+/// lines, the root sessions' own `Stop`, a new prompt and `Stop`, with no
+/// subagent event in between and more than [`report::SUBAGENT_SILENCE_MS`]
+/// after the last event, leave no wait open anywhere.
+#[test]
+fn no_grok_wait_outlives_its_bound_from_any_replayed_state() {
+    let mut states = 0;
+    for (dir, manifest) in manifests() {
+        for case in manifest.cases.iter().filter(|c| c.harness == "grok") {
+            let lines = event_lines(&dir, case);
+            for k in 1..=lines.len() {
+                let tmp =
+                    tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+                let reports_dir = tmp.path().join("reports");
+                let start = 1_800_000_000_000_i64;
+                let mut roots = Vec::new();
+                let mut children = HashSet::new();
+                for (i, line) in lines[..k].iter().enumerate() {
+                    report::ingest(
+                        Harness::Grok,
+                        line.as_bytes(),
+                        &reports_dir,
+                        start + i as i64,
+                    )
+                    .unwrap();
+                    let payload: report::HarnessPayload = serde_json::from_str(line).unwrap();
+                    let id = report::harness_session_id(Harness::Grok, &payload).unwrap();
+                    if let Some(child) = payload.subagent_id.clone() {
+                        children.insert(child);
+                    }
+                    if payload.subagent_type.is_some()
+                        && payload.hook_event_name.as_deref() != Some("SubagentStart")
+                    {
+                        children.insert(id.clone());
+                    }
+                    if !roots.contains(&id) {
+                        roots.push(id);
+                    }
+                }
+                roots.retain(|id| !children.contains(id));
+                let after = start + k as i64 + report::SUBAGENT_SILENCE_MS + 1;
+                for (n, name) in ["Stop", "UserPromptSubmit", "Stop"].iter().enumerate() {
+                    for root in &roots {
+                        let line = serde_json::json!({"hook_event_name": name, "sessionId": root})
+                            .to_string();
+                        report::ingest(
+                            Harness::Grok,
+                            line.as_bytes(),
+                            &reports_dir,
+                            after + n as i64,
+                        )
+                        .unwrap();
+                    }
+                }
+                let reports = ReportSnapshot::load(&reports_dir, after + 3);
+                for root in &roots {
+                    if let Some(record) =
+                        reports.for_session(super::SessionProvider::GrokBuild, root)
+                    {
+                        assert!(
+                            record.open_waits().is_empty(),
+                            "{} after line {k}: {root} still waits: {record:?}",
+                            case.name
+                        );
+                    }
+                }
+                states += 1;
+            }
+        }
+    }
+    assert!(states > 50, "only {states} states replayed");
+}
+
 /// The captured subagent case through the whole pipeline, with the app's
 /// own notification and alert code unchanged: each approval prompt of the
 /// subagent (lines 14 and 30) shows on the subagent's row only and gives
