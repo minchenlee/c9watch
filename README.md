@@ -219,10 +219,11 @@ For Claude Code sessions (other agents have no process to focus yet):
 
 | Session runs in | Open goes to |
 |---|---|
-| Terminal.app, iTerm2, tmux, Herdr | The exact tab or pane |
+| Terminal.app, iTerm2, WezTerm, tmux, Herdr | The exact tab or pane |
+| kitty | The exact window if kitty's remote control is on, else the app |
 | Ghostty 1.3+ | The exact tab if only one tab is in that directory, else the app |
 | VS Code, Cursor, Zed, JetBrains | The project window, not the terminal panel |
-| Warp, kitty, WezTerm, others | The app only |
+| Warp, others | The app only |
 
 Details, limits, and how each cell was checked: [docs/jump-matrix.md](docs/jump-matrix.md).
 
