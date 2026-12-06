@@ -1,4 +1,4 @@
-# c9watch next roadmap: performance, harnesses, UX, unattended runs (draft)
+# c9watch next roadmap: performance, harnesses, UX, long autonomous runs (draft)
 
 > **Status (2026-12-06):** Proposal, waiting for Min's approval. Until then only measurement and behavior-neutral preparation; large changes, merges and releases wait for Min.
 > Baseline: `main` at `2cdcda5` (50 commits unreleased since v0.12.0). The previous roadmap, `docs/roadmap-2026-12.md`, has most of M1–M14 passing their done conditions; its remaining items M3 (waiting on the scheduled run), M5 (cask) and M15 (waiting on "ship") stay as they are, and M6 stays skipped per Min. This document does not replace it; it is the next round after it.
@@ -9,13 +9,28 @@
 
 Ordering principles: Min will move to a smaller AI plan later, so (1) highest impact first; (2) the large refactor that needs a strong model (R2) happens now; (3) every item is cut into small PRs with re-runnable done conditions, so a cheaper model can pick it up later.
 
-## What "runs for a long time on its own" means here
+## Long autonomous runs: how this roadmap is executed
 
-Both readings are covered:
-1. **c9watch itself** runs for days without slowing down or growing memory, and recovers by itself after sleep/wake (R3).
-2. **When the user's agents run autonomously for a long time**, c9watch is the tool you can trust without watching: it tells you when something is stuck, waiting too long or spending too much, and when you come back it shows what happened while you were away (R4, R6).
+Min's goal: a task handed to the agent can run for a long time without Min. This roadmap is written for that. The rules below apply once Min approves an item (R1, R2, …).
 
-If you meant something else (for example "this roadmap should let an agent work through it on its own for a long time"), say so and I will adjust. This document is already written so an agent can work through it item by item.
+**What the agent may do on its own inside an approved item**
+- Create branches and PRs, run tests and benchmarks, fix its own CI failures, and move to the next sub-task without asking.
+- Make reversible choices not covered here, record them in `docs/roadmap-next-log.md` (same PR), and keep going.
+- Get an independent review (a reviewer that did not write the code) on every PR before calling it done.
+
+**When the agent stops and asks** (the "hard stops" of `docs/roadmap-2026-12.md` still apply)
+- Merging, releases, tags, homebrew tap, anything external, spending money, keys.
+- A change to an approved direction, UI layout, or on-screen status wording.
+- The same failure three times in a row, or a sub-task taking more than twice its estimate.
+
+**So the run doesn't stall on Min**
+- Every sub-task has a done condition the agent can check by itself (a command, a test, a number from `scripts/bench`).
+- Work that needs Min (Mac numbers, Mac screenshots, real harness recordings, merges) goes on a "needs Min" list in the log, and the agent continues with the next sub-task that does not depend on it. Mac work goes through Remote Control on Min's Mac when it is reachable.
+- Unmerged work is stacked: the next PR branches from the previous one, so waiting for a merge doesn't block progress. Each PR stays small enough to review on its own.
+- Progress lives in `docs/roadmap-next-log.md` (done, in progress, needs Min, decisions), so a fresh session can pick up after a context reset without asking anything.
+- The agent reports to Min only when an item is finished, when it is blocked, or with a question; not after each PR.
+
+**Fits a smaller AI plan later**: R1 and R2 are the large-context work and go first; R3–R6 are split into sub-tasks that a cheaper model can finish from the log and the done conditions.
 
 ---
 
@@ -53,7 +68,7 @@ Hours are estimated agent hours, not measured. "Needs a strong model" means it s
 - Precondition: the previous round's corpus and goldens (M3, M4, M7) must be green before touching this; `list` on the same corpus must diff empty before and after.
 - Done condition: latency test p95 < 1 s; Mac idle CPU average < 0.5% (measured with R1's script); corpus and golden tests pass unchanged.
 
-### R3 Stability for long unattended runs — ~2–3 days, impact: high, risk: low
+### R3 Stability when c9watch runs for days — ~2–3 days, impact: high, risk: low
 
 - 24-hour soak test: a fake harness keeps writing records and starting/stopping processes; record memory, open files and thread counts over time. Growth means a leak.
 - Recover without restarting the app after sleep/wake, network loss, a record directory being deleted or moved, or a harness upgrading mid-run.
@@ -87,7 +102,7 @@ Then add new ones, suggested order:
 
 Grok Build stays as is, waiting for the recording from Min's Mac.
 
-### R6 For agents that run autonomously for a long time — ~3–4 days, impact: medium
+### R6 For users whose agents run for a long time — ~3–4 days, impact: medium
 
 - Alert rules (done in M11) gain "the same command keeps failing" and "no progress for a long time but still spending".
 - The daily / while-away summary is also available from the CLI (`c9watch digest --since`) for agents and scripts.
@@ -121,9 +136,10 @@ Conclusion: c9watch leads on cross-harness, no install and accuracy, but has no 
 ## Decisions for Min
 
 1. **Is this order OK?** (R1 → R2 → R3 → R4 → R5 → R6)
-2. **Answer agents from the list?** Last round decided "no answering permissions". Claude Code's own agent view can answer, and that is its strongest point. Keeping it out means c9watch focuses on "tell you and take you back".
-3. **New harness first: Antigravity CLI, or a real Copilot record?** Both need one real recording.
-4. **Take PR #154 (jump to the tmux/Herdr pane) out of M6 and do it on its own?**
+2. **May the agent merge a non-UI PR by itself** when CI is green on the pinned head and an independent review has no open High/Medium finding? Without this, a long run stacks PRs and waits for Min at every merge. UI PRs would still wait for Min's screenshot review.
+3. **Answer agents from the list?** Last round decided "no answering permissions". Claude Code's own agent view can answer, and that is its strongest point. Keeping it out means c9watch focuses on "tell you and take you back".
+4. **New harness first: Antigravity CLI, or a real Copilot record?** Both need one real recording.
+5. **Take PR #154 (jump to the tmux/Herdr pane) out of M6 and do it on its own?**
 
 ## Rules (carried over)
 
