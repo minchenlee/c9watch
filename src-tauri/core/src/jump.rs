@@ -50,6 +50,39 @@ pub struct AppSurface {
     pub ghostty_cwd: Option<String>,
     /// Project path to open with `cli`.
     pub project_path: Option<String>,
+    /// WezTerm pane of the process (from `WEZTERM_PANE`), with the CLI that
+    /// activates it.
+    pub wezterm: Option<WezTermPane>,
+    /// kitty window of the process (from `KITTY_WINDOW_ID`), when kitty
+    /// listens for remote control (`KITTY_LISTEN_ON`).
+    pub kitty: Option<KittyWindow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WezTermPane {
+    pub bin: String,
+    pub pane: String,
+    /// `WEZTERM_UNIX_SOCKET` of the process, so the CLI reaches the WezTerm
+    /// instance that owns the pane.
+    pub socket: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KittyWindow {
+    pub bin: String,
+    pub listen_on: String,
+    pub window: String,
+}
+
+/// The WezTerm pane id from a process environment: a plain number.
+pub fn wezterm_pane_id(env_value: &str) -> Option<&str> {
+    let id = env_value.trim();
+    (!id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())).then_some(id)
+}
+
+/// The kitty window id from a process environment: a plain number.
+pub fn kitty_window_id(env_value: &str) -> Option<&str> {
+    wezterm_pane_id(env_value)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -155,6 +188,52 @@ fn plan_app(surface: &AppSurface) -> JumpPlan {
         if let Some(cwd) = &surface.ghostty_cwd {
             // Exact only when one terminal matches, so the guarantee is the app.
             return applescript(OpenTarget::Application, ghostty_cwd_script(cwd), false);
+        }
+    }
+    if app == "WezTerm" {
+        if let Some(wez) = &surface.wezterm {
+            // Selects the pane and its tab; the app still has to come forward.
+            return JumpPlan {
+                target: OpenTarget::Terminal,
+                steps: vec![
+                    JumpStep::Run {
+                        program: wez.bin.clone(),
+                        args: ["cli", "activate-pane", "--pane-id", wez.pane.as_str()]
+                            .map(String::from)
+                            .to_vec(),
+                        env: wez
+                            .socket
+                            .iter()
+                            .map(|s| ("WEZTERM_UNIX_SOCKET".to_string(), s.clone()))
+                            .collect(),
+                        fallback_app: Some(app.into()),
+                    },
+                    JumpStep::Activate(app.into()),
+                ],
+            };
+        }
+    }
+    if app == "kitty" {
+        if let Some(kitty) = &surface.kitty {
+            return JumpPlan {
+                target: OpenTarget::Terminal,
+                steps: vec![
+                    JumpStep::Run {
+                        program: kitty.bin.clone(),
+                        args: vec![
+                            "@".into(),
+                            "--to".into(),
+                            kitty.listen_on.clone(),
+                            "focus-window".into(),
+                            "--match".into(),
+                            format!("id:{}", kitty.window),
+                        ],
+                        env: Vec::new(),
+                        fallback_app: Some(app.into()),
+                    },
+                    JumpStep::Activate(app.into()),
+                ],
+            };
         }
     }
     if let Some(url) = &surface.jetbrains_url {
@@ -514,6 +593,86 @@ mod tests {
             assert_eq!(plan.target, OpenTarget::Application, "{name}");
             assert_eq!(plan.steps, vec![JumpStep::Activate(name.into())]);
         }
+    }
+
+    #[test]
+    fn wezterm_activates_the_pane_on_its_socket_then_the_app() {
+        let plan = plan_jump(&Location::App(AppSurface {
+            wezterm: Some(WezTermPane {
+                bin: "wezterm".into(),
+                pane: "7".into(),
+                socket: Some("/run/wez.sock".into()),
+            }),
+            ..app("WezTerm")
+        }));
+        assert_eq!(plan.target, OpenTarget::Terminal);
+        assert_eq!(
+            plan.steps,
+            vec![
+                JumpStep::Run {
+                    program: "wezterm".into(),
+                    args: ["cli", "activate-pane", "--pane-id", "7"]
+                        .map(String::from)
+                        .to_vec(),
+                    env: vec![("WEZTERM_UNIX_SOCKET".into(), "/run/wez.sock".into())],
+                    fallback_app: Some("WezTerm".into()),
+                },
+                JumpStep::Activate("WezTerm".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn kitty_focuses_the_window_only_with_remote_control() {
+        let plan = plan_jump(&Location::App(AppSurface {
+            kitty: Some(KittyWindow {
+                bin: "kitten".into(),
+                listen_on: "unix:/tmp/kitty-1".into(),
+                window: "3".into(),
+            }),
+            ..app("kitty")
+        }));
+        assert_eq!(plan.target, OpenTarget::Terminal);
+        assert_eq!(
+            plan.steps,
+            vec![
+                JumpStep::Run {
+                    program: "kitten".into(),
+                    args: [
+                        "@",
+                        "--to",
+                        "unix:/tmp/kitty-1",
+                        "focus-window",
+                        "--match",
+                        "id:3"
+                    ]
+                    .map(String::from)
+                    .to_vec(),
+                    env: Vec::new(),
+                    fallback_app: Some("kitty".into()),
+                },
+                JumpStep::Activate("kitty".into()),
+            ]
+        );
+        // The ids belong to the app that set them, not to another terminal.
+        let other = plan_jump(&Location::App(AppSurface {
+            kitty: Some(KittyWindow {
+                bin: "kitten".into(),
+                listen_on: "unix:/tmp/kitty-1".into(),
+                window: "3".into(),
+            }),
+            ..app("Alacritty")
+        }));
+        assert_eq!(other.steps, vec![JumpStep::Activate("Alacritty".into())]);
+    }
+
+    #[test]
+    fn pane_and_window_ids_must_be_numbers() {
+        assert_eq!(wezterm_pane_id(" 12 "), Some("12"));
+        assert_eq!(wezterm_pane_id("12; rm"), None);
+        assert_eq!(wezterm_pane_id(""), None);
+        assert_eq!(kitty_window_id("4"), Some("4"));
+        assert_eq!(kitty_window_id("--help"), None);
     }
 
     #[test]

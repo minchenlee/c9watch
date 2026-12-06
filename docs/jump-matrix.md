@@ -31,7 +31,9 @@ Rows are where the session runs. Columns are the agent that runs it.
 | iTerm2 | Tab/pane ¹ | No ⁶ | No ⁶ | No ⁶ | No ⁶ |
 | Ghostty (1.3+) | Tab/pane if unique, else App ² | No ⁶ | No ⁶ | No ⁶ | No ⁶ |
 | Warp | App ³ | No ⁶ | No ⁶ | No ⁶ | No ⁶ |
-| kitty, WezTerm, Alacritty, Hyper | App | No ⁶ | No ⁶ | No ⁶ | No ⁶ |
+| WezTerm | Tab/pane ⁹ | No ⁶ | No ⁶ | No ⁶ | No ⁶ |
+| kitty | Tab/pane with remote control on, else App ¹⁰ | No ⁶ | No ⁶ | No ⁶ | No ⁶ |
+| Alacritty, Hyper | App | No ⁶ | No ⁶ | No ⁶ | No ⁶ |
 | tmux (in any terminal) | Tab/pane ⁴ | No ⁶ | No ⁶ | No ⁶ | No ⁶ |
 | Herdr | Tab/pane ⁵ | No ⁶ | No ⁶ | No ⁶ | No ⁶ |
 | VS Code | Window ⁷ | No ⁶ | No ⁶ | No ⁶ | No ⁶ |
@@ -105,6 +107,22 @@ and record the result there.
 8. **JetBrains IDEs.** c9watch opens `<scheme>://open?file=<project root>`,
    which raises the project window. If that fails, it brings the app to the
    front. Test: `jetbrains_opens_the_project_url_and_falls_back_to_the_app`.
+9. **WezTerm.** c9watch reads `WEZTERM_PANE` and `WEZTERM_UNIX_SOCKET` from
+   the session process and runs `wezterm cli activate-pane --pane-id <id>`
+   on that socket, then brings WezTerm to the front. If the command fails,
+   it only brings WezTerm to the front. Not yet checked on a real WezTerm:
+   whether `activate-pane` also switches to the pane's tab.
+   Tests: `wezterm_activates_the_pane_on_its_socket_then_the_app`,
+   `pane_and_window_ids_must_be_numbers`.
+   Manual: checklist §9.
+10. **kitty.** kitty takes commands from outside only when remote control
+   is on (`allow_remote_control` and `listen_on` in `kitty.conf`). Then the
+   session process has `KITTY_LISTEN_ON` and `KITTY_WINDOW_ID`, and c9watch
+   runs `kitten @ --to <address> focus-window --match id:<id>`, then brings
+   kitty to the front. Without remote control it only brings kitty to the
+   front. c9watch does not change `kitty.conf`.
+   Tests: `kitty_focuses_the_window_only_with_remote_control`.
+   Manual: checklist §10.
 
 Nested multiplexers (tmux inside a Herdr pane, or Herdr inside tmux) select
 the pane at each level, up to three levels.

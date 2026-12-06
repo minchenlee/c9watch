@@ -4,7 +4,7 @@ These steps open and focus real windows, so an agent must not run them.
 Run them yourself when you have a few minutes. Each step has one action and
 one expected result. Write **pass** or **fail** in the last column.
 
-Use a c9watch build from branch `feature/jump-matrix`. Before each section,
+Use a c9watch build that has this change. Before each section,
 click another app (for example Finder) so that the target is not already in
 front.
 
@@ -65,7 +65,7 @@ Use a separate test session so that your normal Herdr layout does not move.
 | 5.4 | In c9watch, click **Open** on the card. | Ghostty comes to the front, and Herdr shows the tab and pane with `claude`. | |
 | 5.5 | Quit the client (keep the server), then click **Open** again. | No window comes up. In a new `herdr --session jump-test` client, the `claude` pane is focused. | |
 
-## §6 Warp, kitty, WezTerm (app only)
+## §6 Warp (app only)
 
 | # | Action | Expected result | Result |
 |---|---|---|---|
@@ -90,6 +90,23 @@ Use a separate test session so that your normal Herdr layout does not move.
 | 8.1 | Open two projects in one JetBrains IDE. In project B's terminal, run `claude`. | c9watch shows a new card. | |
 | 8.2 | Click the project A window, then click Finder. | Finder is in front. | |
 | 8.3 | In c9watch, click **Open** on the card. | The project B window comes to the front. | |
+
+## §9 WezTerm
+
+| # | Action | Expected result | Result |
+|---|---|---|---|
+| 9.1 | In WezTerm, open two tabs. Split the second tab and run `claude` in the right pane. | c9watch shows a new card. | |
+| 9.2 | Select the first tab, then click Finder. | Finder is in front. | |
+| 9.3 | In c9watch, click **Open** on the card. | WezTerm comes to the front with the second tab and the right pane active. | |
+
+## §10 kitty
+
+| # | Action | Expected result | Result |
+|---|---|---|---|
+| 10.1 | Start kitty without remote control. Open two tabs and run `claude` in the second. | c9watch shows a new card. | |
+| 10.2 | Select the first tab, click Finder, then click **Open** on the card. | kitty comes to the front. The tab does not change (expected: app level only). | |
+| 10.3 | Add `allow_remote_control yes` and `listen_on unix:/tmp/kitty-jump` to `kitty.conf`, restart kitty, and repeat 10.1. | c9watch shows a new card. | |
+| 10.4 | Select the first tab, click Finder, then click **Open** on the card. | kitty comes to the front with the second tab selected. | |
 
 ## Result
 

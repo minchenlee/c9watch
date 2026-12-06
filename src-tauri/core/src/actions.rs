@@ -4,7 +4,10 @@ use std::process::Command;
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::jump::{self, plan_jump, AppSurface, JumpPlan, JumpStep, Location, Multiplexer};
+use crate::jump::{
+    self, plan_jump, AppSurface, JumpPlan, JumpStep, KittyWindow, Location, Multiplexer,
+    WezTermPane,
+};
 
 /// The strongest native target supported by the existing focus mechanism.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -43,9 +46,10 @@ struct ProcessTreeFacts {
     app: String,
     /// Whether the session has a tty in Terminal or iTerm2.
     exact_tty: bool,
-    /// Whether the session runs in a tmux or Herdr pane, which a jump
-    /// selects exactly whatever the terminal around it is.
-    in_multiplexer: bool,
+    /// Whether a jump selects the session's exact pane without a tty: a
+    /// tmux or Herdr pane, a WezTerm pane, or a kitty window with remote
+    /// control on.
+    exact_pane: bool,
 }
 
 struct CachedOpenTarget<T> {
@@ -175,7 +179,7 @@ fn open_target_with(
     has_project_opener: impl FnOnce(&str) -> bool,
 ) -> Option<OpenTarget> {
     let facts = cache.get_or_compute(pid, process_start_secs, now, alive, walk)?;
-    if facts.in_multiplexer {
+    if facts.exact_pane {
         return Some(OpenTarget::Terminal);
     }
     let project_opener = has_project_opener(&facts.app);
@@ -197,10 +201,11 @@ fn walk_process_tree(pid: u32, visited: &mut Vec<u32>) -> Option<ProcessTreeFact
         && session_tty_walk(pid, visited, ps_field).ok()?.is_some();
     #[cfg(not(target_os = "macos"))]
     let exact_tty = false;
+    let exact_pane = session_exact_pane(pid, &app);
     Some(ProcessTreeFacts {
         app,
         exact_tty,
-        in_multiplexer: session_multiplexer(pid).is_some(),
+        exact_pane,
     })
 }
 
@@ -228,6 +233,15 @@ pub fn open_session(pid: u32, project_path: String) -> Result<(), String> {
     }
 
     run_jump_plan(&plan_jump(&location))
+}
+
+/// Whether a jump can select the pane of `pid` from its environment alone.
+fn session_exact_pane(pid: u32, app: &str) -> bool {
+    if session_multiplexer(pid).is_some() {
+        return true;
+    }
+    let (wezterm, kitty) = terminal_pane_ids(app, &process_env(pid));
+    wezterm.is_some() || kitty.is_some()
 }
 
 /// Nesting limit for multiplexers (tmux in Herdr in tmux ...).
@@ -287,9 +301,14 @@ fn resolve_location(pid: u32, project_path: Option<&str>, depth: u8) -> Result<L
 
     // Only the session itself is tied to the project; a multiplexer client's
     // cwd says nothing about which window or tab it is in.
+    // These ids come from the environment of the process itself, so they
+    // also hold for a multiplexer client.
+    let (wezterm, kitty) = terminal_pane_ids(&app, &process_env(pid));
     let mut surface = AppSurface {
         app: app.clone(),
         tty,
+        wezterm,
+        kitty,
         ..Default::default()
     };
     if let Some(path) = project_path {
@@ -346,6 +365,66 @@ fn resolve_tmux(env: &HashMap<String, String>, depth: u8) -> Option<Location> {
         switch_client: chosen.and_then(|(tty, switch)| switch.then_some(tty)),
         outer,
     })
+}
+
+/// The WezTerm pane or kitty window of a process, from its environment. The
+/// app has to be the one that set the variables: a terminal started from
+/// inside WezTerm inherits `WEZTERM_PANE` without being that pane.
+fn terminal_pane_ids(
+    app: &str,
+    env: &HashMap<String, String>,
+) -> (Option<WezTermPane>, Option<KittyWindow>) {
+    let wezterm = (app == "WezTerm")
+        .then(|| {
+            env.get("WEZTERM_PANE")
+                .and_then(|v| jump::wezterm_pane_id(v))
+        })
+        .flatten()
+        .map(|pane| WezTermPane {
+            bin: find_bin(
+                "wezterm",
+                &[
+                    "/Applications/WezTerm.app/Contents/MacOS/wezterm",
+                    "/opt/homebrew/bin/wezterm",
+                    "/usr/local/bin/wezterm",
+                    "/usr/bin/wezterm",
+                ],
+            ),
+            pane: pane.to_string(),
+            socket: env.get("WEZTERM_UNIX_SOCKET").cloned(),
+        });
+    // Without `KITTY_LISTEN_ON` kitty takes no commands from outside.
+    let kitty = (app == "kitty")
+        .then(|| {
+            let listen_on = env.get("KITTY_LISTEN_ON").filter(|v| !v.is_empty())?;
+            let window = env
+                .get("KITTY_WINDOW_ID")
+                .and_then(|v| jump::kitty_window_id(v))?;
+            Some(KittyWindow {
+                bin: find_bin(
+                    "kitten",
+                    &[
+                        "/Applications/kitty.app/Contents/MacOS/kitten",
+                        "/opt/homebrew/bin/kitten",
+                        "/usr/local/bin/kitten",
+                        "/usr/bin/kitten",
+                    ],
+                ),
+                listen_on: listen_on.clone(),
+                window: window.to_string(),
+            })
+        })
+        .flatten();
+    (wezterm, kitty)
+}
+
+/// GUI apps do not inherit a shell PATH, so look in the usual install places.
+fn find_bin(name: &str, places: &[&str]) -> String {
+    places
+        .iter()
+        .find(|p| std::path::Path::new(p).exists())
+        .map(|p| p.to_string())
+        .unwrap_or_else(|| name.to_string())
 }
 
 /// GUI apps do not inherit a shell PATH, so look in the usual install places.
@@ -1597,7 +1676,7 @@ mod tests {
                     Some(ProcessTreeFacts {
                         app: "Visual Studio Code".to_string(),
                         exact_tty: false,
-                        in_multiplexer: false,
+                        exact_pane: false,
                     })
                 },
                 |app| {
