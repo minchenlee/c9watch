@@ -78,6 +78,8 @@ test('data-layer commands have capabilities for each supported window', () => {
     // The timeline is a panel of the expanded card, which only the main
     // window has.
     'get_session_activity',
+    // The REVIEW tab is a main-window tab.
+    'get_review_queue', 'mark_session_reviewed', 'mark_sessions_reviewed',
     // The local index is managed from the main window's Settings only.
     'get_local_index_status', 'get_gone_session_activity',
     'preview_local_index_retention', 'set_local_index_retention',

@@ -12,6 +12,7 @@ import { activity, activityConversations, activitySubagents, largeActivity, rich
 import { harnessDoctor, harnessDoctorAttention, uncertainReason } from '../classic/fixtures/harness';
 import { goneActivity, goneSessionId, historyWithGoneRow, localIndexStatus, retentionChange, retentionPreview } from '../classic/fixtures/local-index';
 import { treeSessions } from '../classic/fixtures/tree';
+import { reviewActivity, reviewConversation, reviewQueue, markReviewed, markManyReviewed } from '../classic/fixtures/review';
 
 export interface VisualOptions {
 	/** Tauri window label: `main` or `popover`. */
@@ -43,6 +44,8 @@ export interface VisualOptions {
 	harness?: 'attention';
 	/** Add a teammate and a Codex child thread for the tree view. */
 	tree?: boolean;
+	/** Serve the review queue fixture. Default: an empty queue. */
+	review?: boolean;
 }
 
 declare global {
@@ -106,6 +109,10 @@ function handle(cmd: string, args: Args): unknown {
 			const id = String(args?.sessionId);
 			if (options.activity && options.activityRich && richActivity.conversation.sessionId === id) return richActivity.conversation;
 			if (options.activity && activityConversations[id]) return activityConversations[id];
+			if (options.review) {
+				const found = reviewConversation(id);
+				if (found) return found;
+			}
 			return fx.conversations[id] ?? { sessionId: id, provider: args?.provider, messages: [] };
 		}
 		case 'get_away_activity': {
@@ -116,7 +123,17 @@ function handle(cmd: string, args: Args): unknown {
 			}
 			return out;
 		}
+		case 'get_review_queue':
+			return reviewQueue(options.review === true);
+		case 'mark_session_reviewed':
+			return markReviewed(String(args?.sessionId), String(args?.provider), args?.reviewed === true);
+		case 'mark_sessions_reviewed':
+			return markManyReviewed((args?.sessions ?? []) as { sessionId: string; provider: string }[]);
 		case 'get_session_activity':
+			if (options.review) {
+				const found = reviewActivity(String(args?.sessionId), String(args?.provider));
+				if (found) return found;
+			}
 			// A session without activity rejects in the app; the panel then shows nothing.
 			if (!options.activity) throw 'No activity fixture';
 			{

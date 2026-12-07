@@ -16,9 +16,11 @@
 		/** Prompt text by the prompt's timestamp, from the conversation. */
 		prompts?: ReadonlyMap<string, string> | null;
 		onInspect?: (event: TimelineEvent | null) => void;
+		/** Select this event and scroll to it (the review card's "show"). */
+		focusId?: string | null;
 	}
 
-	let { events, prompts = null, onInspect }: Props = $props();
+	let { events, prompts = null, onInspect, focusId = null }: Props = $props();
 
 	/** Rows a turn shows before "Show all". */
 	const ROWS_SHOWN = 40;
@@ -120,6 +122,28 @@
 		const current = events.find((event) => event.id === id) ?? null;
 		untrack(() => onInspect?.(current));
 	});
+
+	// Open the turn that holds `focusId`, select the event and show it.
+	$effect(() => {
+		const id = focusId;
+		if (!id) return;
+		untrack(() => void focusEvent(id));
+	});
+
+	async function focusEvent(id: string) {
+		const block = list.blocks.find((candidate) => candidate.rows.some((row) => row.events.some((event) => event.id === id)));
+		if (!block) return;
+		const index = block.rows.findIndex((row) => row.events.some((event) => event.id === id));
+		const row = block.rows[index];
+		const event = row.events.find((candidate) => candidate.id === id)!;
+		collapsed.delete(block.id);
+		expanded.add(block.id);
+		if (row.events.length > 1) openRuns.add(row.id);
+		if (index >= ROWS_SHOWN) showingAll.add(block.id);
+		selectEvent(event);
+		await tick();
+		listElement?.querySelector(`[data-event="${id}"]`)?.scrollIntoView({ block: 'center' });
+	}
 
 	function select(row: TimelineListRow) {
 		if (row.events.length > 1 && !openRuns.has(row.id)) {
@@ -262,7 +286,7 @@
 							{#if row.events.length > 1 && openRuns.has(row.id)}
 								{#each row.events as event (event.id)}
 									{@const single = turnRows([event], false)[0]}
-									<button type="button" class={`row status-${event.status}`} class:selected={selectedId === event.id} onclick={() => selectEvent(event)}>
+									<button type="button" data-event={event.id} class={`row status-${event.status}`} class:selected={selectedId === event.id} onclick={() => selectEvent(event)}>
 										<span class="time">{formatTimelineTime(event.timestamp)}</span>
 										<span class={`tag ${row.tone}`}>{row.tag}</span>
 										<span class="label nested">{event.title}</span>
@@ -273,6 +297,7 @@
 							{:else}
 								<button
 									type="button"
+									data-event={row.events.length === 1 ? row.events[0].id : undefined}
 									class={`row status-${row.status}`}
 									class:selected={row.events.length === 1 && selectedId === row.id}
 									aria-label={row.events.length > 1 ? `${row.label}, ${row.events.length} calls. Show each.` : undefined}

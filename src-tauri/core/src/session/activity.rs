@@ -433,6 +433,75 @@ pub struct RawActivity {
     pub events: Vec<RawEvent>,
     /// Cost of the whole session. `None` when the records hold no usage.
     pub cost: Option<ActivityCost>,
+    /// Facts only the review card uses (`session::review`). Never printed
+    /// by `activity`. An extractor that does not fill it leaves the default.
+    pub review: ReviewFacts,
+}
+
+/// What `session::review` needs beyond the timeline. Conversation content
+/// (`last_agent_message`) stays here: the activity output never holds it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ReviewFacts {
+    /// The git branch the session last recorded.
+    pub git_branch: Option<String>,
+    /// The last text the agent wrote (not a subagent's), as recorded.
+    pub last_agent_message: Option<AgentMessage>,
+    /// Lines added and removed by one tool call on one file, when the
+    /// records give them. Several entries with the same call and path add up.
+    pub line_counts: Vec<LineCount>,
+    /// Exit code of a command, by the command's call id, when the records
+    /// give one.
+    pub exit_codes: Vec<(String, i64)>,
+    /// Call ids of commands that did not run to their end where the record
+    /// can see it: started in the background, or refused, blocked or
+    /// interrupted. Their exit status says nothing about the command.
+    pub unfinished: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AgentMessage {
+    /// RFC 3339, as recorded.
+    pub timestamp: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LineCount {
+    pub call_id: Option<String>,
+    /// As in the `fileEdit` event.
+    pub path: String,
+    pub added: u32,
+    pub removed: u32,
+    /// Added lines that skip or disable a test ([`skips_a_test`]).
+    pub skips: u32,
+}
+
+/// Whether an added source line skips or disables a test: `.skip(`,
+/// `xit(`, `#[ignore]`, `@pytest.mark.skip`, `t.Skip(`, `@Disabled`...
+pub fn skips_a_test(line: &str) -> bool {
+    let line = line.trim();
+    if line.starts_with("//") && !line.contains("skip") {
+        return false;
+    }
+    [
+        ".skip(",
+        ".skip`",
+        ".todo(",
+        "xit(",
+        "xdescribe(",
+        "xtest(",
+        "#[ignore",
+        "@pytest.mark.skip",
+        "@pytest.mark.xfail",
+        "@unittest.skip",
+        "pytest.skip(",
+        "t.skip(",
+        "@disabled",
+        "@ignore",
+        "skip: true",
+    ]
+    .iter()
+    .any(|marker| line.to_ascii_lowercase().contains(marker))
 }
 
 /// One fact from the records.
@@ -1186,6 +1255,7 @@ mod tests {
                 ),
             ],
             cost: Some(priced(0.0325)),
+            review: ReviewFacts::default(),
         }
     }
 

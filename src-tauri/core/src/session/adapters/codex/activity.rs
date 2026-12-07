@@ -106,8 +106,8 @@
 //! file, as `codex_archive` does.
 
 use crate::session::activity::{
-    primary_model, ActivityCost, ActivityStatus, CommandRecord, FileOp, RawActivity, RawEvent,
-    RawKind,
+    primary_model, skips_a_test, ActivityCost, ActivityStatus, AgentMessage, CommandRecord, FileOp,
+    LineCount, RawActivity, RawEvent, RawKind, ReviewFacts,
 };
 use crate::session::codex_archive::CodexTokenUsage;
 use crate::session::source::{SessionIdentity, SessionProvider};
@@ -306,6 +306,7 @@ struct Turn {
 struct Extractor {
     /// `None`: an event that was taken back.
     events: Vec<Option<RawEvent>>,
+    review: ReviewFacts,
     session_cwd: Option<String>,
     turn_cwd: Option<String>,
     first: Option<(i64, String)>,
@@ -404,6 +405,9 @@ impl Extractor {
                 if let Some(cwd) = non_empty_str(payload.get("cwd")) {
                     self.session_cwd = Some(cwd.to_string());
                 }
+                if let Some(branch) = non_empty_str(payload.pointer("/git/branch")) {
+                    self.review.git_branch = Some(branch.to_string());
+                }
             }
             Some("turn_context") => {
                 if let Some(model) = payload.get("model").and_then(Value::as_str) {
@@ -464,6 +468,16 @@ impl Extractor {
                         });
                     if is_prompt {
                         self.turn.fallback_prompts.push(timestamp.to_string());
+                    }
+                    if let Some((role, text, _)) =
+                        crate::session::codex::response_item_message_text(payload)
+                    {
+                        if role == "assistant" {
+                            self.review.last_agent_message = Some(AgentMessage {
+                                timestamp: timestamp.to_string(),
+                                text,
+                            });
+                        }
                     }
                 }
                 Some("function_call" | "custom_tool_call") => self.tool_call(timestamp, payload),
@@ -572,6 +586,9 @@ impl Extractor {
                 }
             }),
         };
+        if let (Some(id), Some(code)) = (id, item.get("exit_code").and_then(Value::as_i64)) {
+            self.review.exit_codes.push((id.to_string(), code));
+        }
         let duration_ms = item.get("duration").and_then(|duration| {
             let secs = duration.get("secs")?.as_u64()?;
             let nanos = duration.get("nanos")?.as_u64()?;
@@ -663,6 +680,7 @@ impl Extractor {
                     match call {
                         ScriptCall::Command(text) => match ShellText::of(text) {
                             ShellText::Patch(patch) => {
+                                self.note_patch_lines(call_id.as_deref(), &patch);
                                 for edit in patch_files(&patch) {
                                     self.push(event(edit));
                                 }
@@ -678,6 +696,10 @@ impl Extractor {
                         },
                         ScriptCall::Patch(patch) => {
                             // A patch that is not a literal names no file.
+                            self.note_patch_lines(
+                                call_id.as_deref(),
+                                patch.as_deref().unwrap_or_default(),
+                            );
                             for edit in patch_files(patch.as_deref().unwrap_or_default()) {
                                 self.push(event(edit));
                             }
@@ -699,6 +721,7 @@ impl Extractor {
                     })
                     .or_else(|| body.and_then(Value::as_str))
                     .unwrap_or_default();
+                self.note_patch_lines(call_id.as_deref(), patch);
                 let indices = patch_files(patch)
                     .into_iter()
                     .map(|edit| self.push(event(edit)))
@@ -725,6 +748,7 @@ impl Extractor {
                 };
                 match text {
                     ShellText::Patch(patch) => {
+                        self.note_patch_lines(call_id.as_deref(), &patch);
                         let indices = patch_files(&patch)
                             .into_iter()
                             .map(|edit| self.push(event(edit)))
@@ -779,6 +803,12 @@ impl Extractor {
         let result = exit_status(payload.get("output"));
         match open {
             OpenCall::Command(index) => {
+                if let (Some(call_id), Some(code)) = (
+                    non_empty_str(payload.get("call_id")),
+                    exit_code(payload.get("output")),
+                ) {
+                    self.review.exit_codes.push((call_id.to_string(), code));
+                }
                 if let Some(RawKind::Command {
                     ended_at, status, ..
                 }) = self.kind_mut(index)
@@ -819,6 +849,20 @@ impl Extractor {
         }
     }
 
+    /// Keeps the lines each file of `patch` adds and removes, for the
+    /// review card.
+    fn note_patch_lines(&mut self, call_id: Option<&str>, patch: &str) {
+        for (path, added, removed, skips) in patch_line_counts(patch) {
+            self.review.line_counts.push(LineCount {
+                call_id: call_id.map(str::to_string),
+                path,
+                added,
+                removed,
+                skips,
+            });
+        }
+    }
+
     fn kind_mut(&mut self, index: usize) -> Option<&mut RawKind> {
         self.events
             .get_mut(index)?
@@ -842,6 +886,7 @@ impl Extractor {
             ended_at: self.last.map(|(_, timestamp)| timestamp),
             events: self.events.into_iter().flatten().collect(),
             cost: self.session_usage.cost(),
+            review: self.review,
         }
     }
 }
@@ -984,7 +1029,7 @@ fn argv_text(argv: &[&str]) -> String {
 /// The result of a call whose output is `{"output": ..., "metadata":
 /// {"exit_code": N}}` (an object, or that object as a string). Any other
 /// output says nothing about the result.
-fn exit_status(output: Option<&Value>) -> Option<ActivityStatus> {
+fn exit_code(output: Option<&Value>) -> Option<i64> {
     let parsed;
     let object = match output? {
         Value::String(text) => {
@@ -993,7 +1038,11 @@ fn exit_status(output: Option<&Value>) -> Option<ActivityStatus> {
         }
         other => other,
     };
-    let code = object.pointer("/metadata/exit_code")?.as_i64()?;
+    object.pointer("/metadata/exit_code")?.as_i64()
+}
+
+fn exit_status(output: Option<&Value>) -> Option<ActivityStatus> {
+    let code = exit_code(output)?;
     Some(if code == 0 {
         ActivityStatus::Ok
     } else {
@@ -1049,6 +1098,62 @@ fn patch_files(patch: &str) -> Vec<RawKind> {
         }
     }
     edits
+}
+
+/// Lines added and removed per file of an `apply_patch` patch, under the
+/// path [`patch_files`] gives the file (the new path of a move). Content
+/// lines start with `+` or `-`; headers start with `***`.
+fn patch_line_counts(patch: &str) -> Vec<(String, u32, u32, u32)> {
+    // (path, added, removed, skips, counted): a deleted file's patch holds
+    // no lines, so its counts are unknown and it is left out.
+    let mut counts: Vec<(String, u32, u32, u32, bool)> = Vec::new();
+    let mut updating = false;
+    for line in patch.lines() {
+        let trimmed = line.trim_end();
+        let header = [
+            ("*** Add File: ", true),
+            ("*** Update File: ", true),
+            ("*** Delete File: ", false),
+        ]
+        .into_iter()
+        .find_map(|(prefix, counted)| {
+            trimmed
+                .strip_prefix(prefix)
+                .map(|path| (path.trim(), counted, prefix.contains("Update")))
+        });
+        if let Some((path, counted, update)) = header {
+            updating = update;
+            if !path.is_empty() {
+                counts.push((path.to_string(), 0, 0, 0, counted));
+            }
+            continue;
+        }
+        if let Some(target) = trimmed.strip_prefix("*** Move to: ").map(str::trim) {
+            if let Some(last) = counts.last_mut().filter(|_| updating && !target.is_empty()) {
+                last.0 = target.to_string();
+            }
+            continue;
+        }
+        if trimmed.starts_with("***") {
+            continue;
+        }
+        let Some(last) = counts.last_mut() else {
+            continue;
+        };
+        if let Some(rest) = line.strip_prefix('+') {
+            last.1 += 1;
+            if skips_a_test(rest) {
+                last.3 += 1;
+            }
+        } else if line.starts_with('-') {
+            last.2 += 1;
+        }
+    }
+    counts
+        .into_iter()
+        .filter(|entry| entry.4)
+        .map(|(path, added, removed, skips, _)| (path, added, removed, skips))
+        .collect()
 }
 
 // ── Code-mode scripts ───────────────────────────────────────────────
@@ -2178,6 +2283,60 @@ mod tests {
             ])
         );
         assert_eq!(activity.project_path.as_deref(), Some("/synthetic/project"));
+    }
+
+    #[test]
+    fn synthetic_review_facts() {
+        let patch = "*** Begin Patch\n\
+            *** Update File: src/a.rs\n@@\n ctx\n-old\n+new\n+more\n\
+            *** Update File: src/c.rs\n*** Move to: src/d.rs\n@@\n-x\n+*** Add File: not/a/header\n\
+            *** Add File: docs/e.md\n+hello\n\
+            *** End Patch";
+        let raw = synthetic_raw(&[
+            line(
+                0,
+                "session_meta",
+                json!({"id": THREAD, "cwd": "/synthetic/project", "source": "cli",
+                    "git": {"branch": "feature/x", "commit_hash": "abc"}}),
+            ),
+            item(
+                1,
+                json!({"type": "custom_tool_call", "name": "apply_patch", "call_id": "p1",
+                    "input": patch}),
+            ),
+            function_call(2, "exec_command", "c1", json!({"cmd": "cargo test"})),
+            exit_output(3, "c1", 101),
+            item(
+                4,
+                json!({"type": "message", "role": "assistant",
+                    "content": [{"type": "output_text", "text": "First."}]}),
+            ),
+            item(
+                5,
+                json!({"type": "message", "role": "assistant",
+                    "content": [{"type": "output_text", "text": "All tests pass."}]}),
+            ),
+        ]);
+        let facts = raw.review;
+        assert_eq!(facts.git_branch.as_deref(), Some("feature/x"));
+        let message = facts.last_agent_message.unwrap();
+        assert_eq!(
+            (message.timestamp.as_str(), message.text.as_str()),
+            (at(5).as_str(), "All tests pass.")
+        );
+        assert_eq!(facts.exit_codes, [("c1".to_string(), 101)]);
+        let counts: Vec<(&str, u32, u32)> = facts
+            .line_counts
+            .iter()
+            .map(|count| {
+                assert_eq!(count.call_id.as_deref(), Some("p1"));
+                (count.path.as_str(), count.added, count.removed)
+            })
+            .collect();
+        assert_eq!(
+            counts,
+            [("src/a.rs", 2, 1), ("src/d.rs", 1, 1), ("docs/e.md", 1, 0)]
+        );
     }
 
     #[test]

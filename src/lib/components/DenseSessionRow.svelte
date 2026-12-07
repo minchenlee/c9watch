@@ -1,4 +1,5 @@
 <script lang="ts">
+	import ReviewMark from './ReviewMark.svelte';
 	import type { Session } from '$lib/types';
 	import { SessionStatus } from '$lib/types';
 	import { sessionCostMap, costMode } from '$lib/stores/cost';
@@ -147,6 +148,7 @@
 				{#if health}
 					<span class="health" title={health.title}>{health.label}</span>
 				{/if}
+				<ReviewMark sessionKey={key} />
 				<span class="prov" title={reportedSourceOf(session) ?? providerLabel(provider)}>{providerShortLabel(provider)}</span>
 				{#if $monitorCardPreferences.messageCount}
 					<span class="num msgs" title={`${session.messageCount} messages`}>

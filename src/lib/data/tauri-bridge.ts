@@ -19,6 +19,9 @@ export const tauriTransport: Transport = {
             }
             case 'session.away': return { activity: await invoke('get_away_activity', { requests: p.requests }) };
             case 'session.activity': return invoke('get_session_activity', { sessionId: p.sessionId, provider: p.provider });
+            case 'review.queue': return invoke('get_review_queue', { sinceHours: p.sinceHours });
+            case 'review.mark': return invoke('mark_session_reviewed', { sessionId: p.sessionId, provider: p.provider, reviewed: p.reviewed, endedAt: p.endedAt });
+            case 'review.markMany': return invoke('mark_sessions_reviewed', { sessions: p.sessions });
             case 'session.stop': return invoke('stop_session', { sessionKey: p.sessionKey, pid: p.pid });
             case 'session.rename': return invoke('rename_session', { sessionId: p.sessionId, newName: p.newName, provider: p.provider });
             case 'history.list': return { entries: await invoke('get_session_history') };

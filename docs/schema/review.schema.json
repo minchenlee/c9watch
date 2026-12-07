@@ -1,0 +1,635 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/minchenlee/c9watch/main/docs/schema/v1/review.schema.json",
+  "title": "c9watch review",
+  "description": "Output of `c9watch review` (Claude Code and Codex): with a session, its review card; without one, the queue. One JSON object. Fields may be added without a new schema number; ignore fields you do not know.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/card"
+    },
+    {
+      "$ref": "#/$defs/queue"
+    }
+  ],
+  "$defs": {
+    "card": {
+      "type": "object",
+      "required": [
+        "schema",
+        "sessionKey",
+        "sessionId",
+        "provider",
+        "endedAs",
+        "verdict",
+        "flags",
+        "files",
+        "commands",
+        "facts"
+      ],
+      "properties": {
+        "schema": {
+          "const": 1,
+          "description": "Output format version."
+        },
+        "sessionKey": {
+          "type": "string",
+          "description": "`provider:id`, as `list` prints it."
+        },
+        "sessionId": {
+          "type": "string",
+          "description": "Session ID."
+        },
+        "provider": {
+          "enum": [
+            "claudeCode",
+            "codex"
+          ],
+          "description": "Only Claude Code and Codex have a review card."
+        },
+        "title": {
+          "type": "string",
+          "description": "History title or first prompt, when known."
+        },
+        "projectPath": {
+          "type": "string",
+          "description": "Working directory, as recorded."
+        },
+        "gitBranch": {
+          "type": "string",
+          "description": "The git branch the session last recorded."
+        },
+        "startedAt": {
+          "type": "string",
+          "description": "First record. RFC 3339, as recorded."
+        },
+        "endedAt": {
+          "type": "string",
+          "description": "Last record. RFC 3339, as recorded."
+        },
+        "endedAs": {
+          "enum": [
+            "saidDone",
+            "waitingForYou",
+            "stoppedByYou",
+            "midTurn"
+          ],
+          "description": "How the record ends: the agent ended its turn claiming success, ended it (or asked) and waits, the user stopped the turn, or the record ends in a turn."
+        },
+        "verdict": {
+          "type": "object",
+          "required": [
+            "level",
+            "text"
+          ],
+          "properties": {
+            "level": {
+              "enum": [
+                "check",
+                "look",
+                "passed",
+                "clear"
+              ],
+              "description": "`check`: a high flag; `look`: only medium flags; `passed`: no flag, and the last test run (or check) with a known result passed after the last edit; `clear`: no flag, which is not a pass."
+            },
+            "text": {
+              "type": "string",
+              "description": "One sentence for a person, in English."
+            }
+          }
+        },
+        "flags": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/flag"
+          },
+          "description": "Flags about tests first (the failed run a claim is about leads), then the rest by time."
+        },
+        "files": {
+          "type": "object",
+          "required": [
+            "count",
+            "items"
+          ],
+          "properties": {
+            "count": {
+              "type": "integer",
+              "description": "Distinct files the agent edited with its edit tools (edits that did not fail). Shell commands and subagents are not counted: see `unrecorded`.",
+              "minimum": 0
+            },
+            "added": {
+              "type": "integer",
+              "description": "Sum of the known lines added; left out when no file has line counts.",
+              "minimum": 0
+            },
+            "removed": {
+              "type": "integer",
+              "description": "Sum of the known lines removed.",
+              "minimum": 0
+            },
+            "items": {
+              "type": "array",
+              "description": "In order of first change.",
+              "items": {
+                "type": "object",
+                "required": [
+                  "path",
+                  "displayPath",
+                  "edits",
+                  "seq",
+                  "timestamp"
+                ],
+                "properties": {
+                  "path": {
+                    "type": "string",
+                    "description": "As recorded: absolute for Claude Code, as in the patch for Codex."
+                  },
+                  "displayPath": {
+                    "type": "string",
+                    "description": "Relative to the project when inside it, `~/…` under the home folder."
+                  },
+                  "outsideProject": {
+                    "type": "boolean",
+                    "description": "Outside the project's git repository (or folder, outside a repository). Only when true."
+                  },
+                  "created": {
+                    "type": "boolean",
+                    "description": "The first edit added the file. Only when true."
+                  },
+                  "deleted": {
+                    "type": "boolean",
+                    "description": "The last edit deleted the file. Only when true."
+                  },
+                  "added": {
+                    "type": "integer",
+                    "description": "Lines added, when every edit of the file has counts.",
+                    "minimum": 0
+                  },
+                  "removed": {
+                    "type": "integer",
+                    "description": "Lines removed, likewise.",
+                    "minimum": 0
+                  },
+                  "edits": {
+                    "type": "integer",
+                    "description": "Number of edits.",
+                    "minimum": 1
+                  },
+                  "seq": {
+                    "type": "integer",
+                    "description": "`seq` of the first edit.",
+                    "minimum": 0
+                  },
+                  "timestamp": {
+                    "type": "string",
+                    "description": "Time of the first edit. RFC 3339, as recorded."
+                  },
+                  "lastSeq": {
+                    "type": "integer",
+                    "description": "`seq` of the last edit.",
+                    "minimum": 0
+                  }
+                }
+              }
+            },
+            "unrecorded": {
+              "type": "array",
+              "description": "Files of the working tree (`git status`) changed during the session (by change time) that no recorded edit shows. Read when the card is built; left out when empty.",
+              "items": {
+                "type": "object",
+                "required": [
+                  "displayPath",
+                  "modifiedAt",
+                  "status"
+                ],
+                "properties": {
+                  "displayPath": {
+                    "type": "string",
+                    "description": "Relative to the repository root."
+                  },
+                  "modifiedAt": {
+                    "type": "string",
+                    "description": "The file's change time. RFC 3339."
+                  },
+                  "status": {
+                    "type": "string",
+                    "description": "The `git status --porcelain` code (`M`, `A`, `??`...)."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "commands": {
+          "type": "object",
+          "required": [
+            "count",
+            "failed",
+            "items"
+          ],
+          "properties": {
+            "count": {
+              "type": "integer",
+              "description": "Commands run.",
+              "minimum": 0
+            },
+            "failed": {
+              "type": "integer",
+              "description": "Commands with status `error`.",
+              "minimum": 0
+            },
+            "items": {
+              "type": "array",
+              "description": "In time order.",
+              "items": {
+                "type": "object",
+                "required": [
+                  "seq",
+                  "timestamp"
+                ],
+                "properties": {
+                  "seq": {
+                    "type": "integer",
+                    "description": "Event `seq`.",
+                    "minimum": 0
+                  },
+                  "timestamp": {
+                    "type": "string",
+                    "description": "Time of the call. RFC 3339, as recorded."
+                  },
+                  "command": {
+                    "type": "string",
+                    "description": "One line, at most 200 characters, as `activity` prints it (conversation content)."
+                  },
+                  "status": {
+                    "enum": [
+                      "ok",
+                      "error",
+                      "pending"
+                    ],
+                    "description": "`ok`, `error`, or `pending` (no result in the records)."
+                  },
+                  "exitCode": {
+                    "type": "integer",
+                    "description": "When recorded. Claude Code: 0 for a result that is not an error and ran to its end."
+                  },
+                  "durationMs": {
+                    "type": "integer",
+                    "description": "When recorded.",
+                    "minimum": 0
+                  },
+                  "check": {
+                    "enum": [
+                      "test",
+                      "check"
+                    ],
+                    "description": "`test` for a test run, `check` for a build, lint or type check, by the command's words."
+                  },
+                  "result": {
+                    "enum": [
+                      "passed",
+                      "failed",
+                      "unknown"
+                    ],
+                    "description": "A test or check run's result, once it ended. `unknown` when the exit status does not say: piped, followed by `||` or `;`, in the background, refused or stopped."
+                  },
+                  "unknownBecause": {
+                    "type": "string",
+                    "description": "Why `result` is `unknown`, in English."
+                  },
+                  "laterPassed": {
+                    "type": "boolean",
+                    "description": "It failed, and the same command passed later. Only when true."
+                  },
+                  "risk": {
+                    "enum": [
+                      "rewritesHistory",
+                      "discardsWork",
+                      "skipsHooks",
+                      "rewritesOwnHistory"
+                    ],
+                    "description": "What the command can lose, when it did not fail. The first three are flagged; `rewritesOwnHistory` (`rebase`, `commit --amend`, `push --force-with-lease`) is only marked."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "facts": {
+          "type": "object",
+          "required": [
+            "activeMs",
+            "waits",
+            "waitMs",
+            "cost",
+            "subagents"
+          ],
+          "properties": {
+            "durationMs": {
+              "type": "integer",
+              "description": "From the first to the last record.",
+              "minimum": 0
+            },
+            "activeMs": {
+              "type": "integer",
+              "description": "Sum of the turn durations.",
+              "minimum": 0
+            },
+            "waits": {
+              "type": "integer",
+              "description": "Closed waits for the user.",
+              "minimum": 0
+            },
+            "waitMs": {
+              "type": "integer",
+              "description": "Their total duration.",
+              "minimum": 0
+            },
+            "cost": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "description": "USD, as `activity` computes it; null when a model has no price or there is no usage."
+            },
+            "subagents": {
+              "type": "integer",
+              "description": "Subagents started.",
+              "minimum": 0
+            },
+            "lastTest": {
+              "$ref": "#/$defs/run"
+            },
+            "lastCheck": {
+              "$ref": "#/$defs/run"
+            }
+          }
+        },
+        "reviewedAt": {
+          "type": "string",
+          "description": "When the session was marked reviewed; left out when it was not, or has records since. RFC 3339, as recorded."
+        }
+      }
+    },
+    "queue": {
+      "type": "object",
+      "required": [
+        "schema",
+        "since",
+        "toReview",
+        "reviewed"
+      ],
+      "properties": {
+        "schema": {
+          "const": 1,
+          "description": "Output format version."
+        },
+        "since": {
+          "type": "string",
+          "description": "Sessions whose last record is at or after this time are listed (RFC 3339)."
+        },
+        "toReview": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/item"
+          },
+          "description": "Not marked reviewed, newest first. Sessions with no file change and no command, and sessions still in a turn whose last record is under 5 minutes old, are left out."
+        },
+        "reviewed": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/item"
+          },
+          "description": "Marked reviewed, with no records since."
+        }
+      }
+    },
+    "item": {
+      "type": "object",
+      "required": [
+        "sessionKey",
+        "endedAs",
+        "verdict",
+        "flags",
+        "files",
+        "commands",
+        "failedCommands",
+        "cost"
+      ],
+      "properties": {
+        "sessionKey": {
+          "type": "string",
+          "description": "`provider:id`."
+        },
+        "title": {
+          "type": "string",
+          "description": "History title."
+        },
+        "projectPath": {
+          "type": "string",
+          "description": "Working directory."
+        },
+        "endedAt": {
+          "type": "string",
+          "description": "Last record. RFC 3339, as recorded."
+        },
+        "endedAs": {
+          "enum": [
+            "saidDone",
+            "waitingForYou",
+            "stoppedByYou",
+            "midTurn"
+          ],
+          "description": "As on the card."
+        },
+        "verdict": {
+          "enum": [
+            "check",
+            "look",
+            "clear"
+          ],
+          "description": "The card's verdict level."
+        },
+        "flags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The kinds of the card's flags, in its order."
+        },
+        "files": {
+          "type": "integer",
+          "description": "Files changed.",
+          "minimum": 0
+        },
+        "commands": {
+          "type": "integer",
+          "description": "Commands run.",
+          "minimum": 0
+        },
+        "failedCommands": {
+          "type": "integer",
+          "description": "Commands that failed.",
+          "minimum": 0
+        },
+        "cost": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "USD or null."
+        },
+        "reviewedAt": {
+          "type": "string",
+          "description": "When it was marked reviewed. RFC 3339, as recorded."
+        }
+      }
+    },
+    "flag": {
+      "type": "object",
+      "required": [
+        "kind",
+        "severity",
+        "title",
+        "timestamp",
+        "seq"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "claimedSuccess",
+            "endedOnFailure",
+            "narrowerRerun",
+            "editedAfterPass",
+            "noTestRun",
+            "testsChanged",
+            "outsideProject",
+            "historyRewrite",
+            "discardsWork",
+            "skippedHooks",
+            "sensitiveFile",
+            "unrecordedChanges"
+          ],
+          "description": "`claimedSuccess`: the last test run with a known result (or, with none, the last check) failed and the agent's last message, written after it, says the tests pass or the work is done. `endedOnFailure`: the same failed run without such a claim (a weaker claim such as \"fixed\" is quoted). `narrowerRerun`: after a test run failed, only a narrower run of it (same command, more arguments) passed. `editedAfterPass`: files edited after the last passing run, with no run after them. `noTestRun`: the agent edited code and says it is done, with no test or check run whose result is known. `testsChanged`: a test skipped or disabled, or test lines deleted after a failing test run. `outsideProject`: a file edit outside the project's git repository (temporary folders and Claude Code plan files are not counted). `historyRewrite`: a git command that can lose commits or change a remote. `discardsWork`: a command that can throw away files or changes. `skippedHooks`: a git command with `--no-verify`. `sensitiveFile`: an env file, CI config or dependency manifest was edited. `unrecordedChanges`: working-tree files changed during the session that no recorded edit shows. New kinds can be added; skip kinds you do not know."
+        },
+        "severity": {
+          "enum": [
+            "high",
+            "medium"
+          ],
+          "description": "`high` only for `claimedSuccess`."
+        },
+        "title": {
+          "type": "string",
+          "description": "One line for a person, in English."
+        },
+        "timestamp": {
+          "type": "string",
+          "description": "The moment the flag points at. RFC 3339, as recorded."
+        },
+        "seq": {
+          "type": "integer",
+          "description": "`seq` of that event in `c9watch activity`.",
+          "minimum": 0
+        },
+        "callId": {
+          "type": "string",
+          "description": "Tool call id of that event."
+        },
+        "command": {
+          "type": "string",
+          "description": "The command the flag is about (conversation content)."
+        },
+        "exitCode": {
+          "type": "integer",
+          "description": "Exit code of that command, when recorded."
+        },
+        "path": {
+          "type": "string",
+          "description": "The file the flag is about, relative to the project or `~/…`."
+        },
+        "added": {
+          "type": "integer",
+          "description": "Lines added, when recorded.",
+          "minimum": 0
+        },
+        "removed": {
+          "type": "integer",
+          "description": "Lines removed, when recorded.",
+          "minimum": 0
+        },
+        "editedAfter": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "`claimedSuccess`, `endedOnFailure`, `editedAfterPass`: files edited after the run."
+        },
+        "quote": {
+          "type": "string",
+          "description": "`claimedSuccess`, `endedOnFailure`, `noTestRun`: the sentence of the agent's last message that claims success, cut to 200 characters (conversation content)."
+        },
+        "quoteAt": {
+          "type": "string",
+          "description": "When that message was written. RFC 3339, as recorded."
+        },
+        "earlierCommand": {
+          "type": "string",
+          "description": "`narrowerRerun`: the failed run (conversation content)."
+        },
+        "paths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "`testsChanged`, `sensitiveFile`, `unrecordedChanges`: every file the flag is about."
+        }
+      }
+    },
+    "run": {
+      "type": "object",
+      "required": [
+        "status",
+        "editedAfter",
+        "result",
+        "seq",
+        "timestamp"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "ok",
+            "error",
+            "pending"
+          ],
+          "description": "`ok`, `error`, or `pending` (no result in the records)."
+        },
+        "timestamp": {
+          "type": "string",
+          "description": "Time of the command. RFC 3339, as recorded."
+        },
+        "seq": {
+          "type": "integer",
+          "description": "Event `seq`.",
+          "minimum": 0
+        },
+        "command": {
+          "type": "string",
+          "description": "The command."
+        },
+        "result": {
+          "enum": [
+            "passed",
+            "failed",
+            "unknown"
+          ],
+          "description": "See the command's `result`."
+        },
+        "editedAfter": {
+          "type": "integer",
+          "description": "Files edited after the run.",
+          "minimum": 0
+        }
+      }
+    }
+  }
+}

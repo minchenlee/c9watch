@@ -116,10 +116,10 @@ export async function snapOrSkipWithoutBaseline(page: Page, testInfo: TestInfo, 
 	await snap(page, name);
 }
 
-const TAB_KEYS = { MONITOR: '1', HISTORY: '2', COST: '3', MEMORY: '4', SETTINGS: '5' } as const;
+const TAB_KEYS = { MONITOR: '1', REVIEW: '2', HISTORY: '3', COST: '4', MEMORY: '5', SETTINGS: '6' } as const;
 
 /**
- * Opens a main-window tab with the app's own Cmd+1..5 shortcut. The tab bar
+ * Opens a main-window tab with the app's own Cmd+1..6 shortcut. The tab bar
  * hides its buttons in a narrow window, so a click does not always work.
  */
 export async function openTab(page: Page, tab: keyof typeof TAB_KEYS): Promise<void> {

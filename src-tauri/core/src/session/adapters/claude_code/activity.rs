@@ -81,7 +81,8 @@
 //! tie. Cache writes are counted in `cacheWriteTokens`.
 
 use crate::session::activity::{
-    primary_model, ActivityCost, ActivityStatus, FileOp, RawActivity, RawEvent, RawKind,
+    primary_model, skips_a_test, ActivityCost, ActivityStatus, AgentMessage, FileOp, LineCount,
+    RawActivity, RawEvent, RawKind, ReviewFacts,
 };
 use crate::session::away::{COMMAND_TOOLS, EDIT_TOOLS, SUBAGENT_TOOLS};
 use crate::session::cost::{calculate_cost, get_pricing};
@@ -342,6 +343,7 @@ struct Extractor {
     held_turn_end: Option<HeldTurnEnd>,
     /// A turn end was added and no prompt or assistant line came after it.
     turn_closed: bool,
+    review: ReviewFacts,
 }
 
 fn parse_millis(timestamp: &str) -> Option<i64> {
@@ -429,6 +431,68 @@ pub(crate) fn is_turn_boundary(value: &Value) -> bool {
     }
 }
 
+/// Lines added and removed by an `Edit`, `MultiEdit` or `Write` result
+/// (`toolUseResult`): counted from its `structuredPatch` hunks, or, for a
+/// new file written whole (`type: create`), the lines of its `content`.
+fn edit_line_counts(result: &Value) -> Option<(u32, u32, u32)> {
+    if let Some(hunks) = result.get("structuredPatch").and_then(Value::as_array) {
+        if !hunks.is_empty() || str_field(result, "type") != Some("create") {
+            let (mut added, mut removed, mut skips) = (0u32, 0u32, 0u32);
+            for line in hunks
+                .iter()
+                .filter_map(|hunk| hunk.get("lines").and_then(Value::as_array))
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                if let Some(rest) = line.strip_prefix('+') {
+                    added += 1;
+                    if skips_a_test(rest) {
+                        skips += 1;
+                    }
+                } else if line.starts_with('-') {
+                    removed += 1;
+                }
+            }
+            return Some((added, removed, skips));
+        }
+    }
+    if str_field(result, "type") == Some("create") {
+        let content = str_field(result, "content")?;
+        let skips = content.lines().filter(|line| skips_a_test(line)).count();
+        return Some((
+            u32::try_from(content.lines().count()).unwrap_or(u32::MAX),
+            0,
+            u32::try_from(skips).unwrap_or(u32::MAX),
+        ));
+    }
+    None
+}
+
+/// The exit code of a `Bash` result: Claude Code starts the text of a
+/// failed one with `Exit code <n>`, and one that did not fail exited 0.
+/// `None` when the command did not run to its end here: started in the
+/// background, or refused, blocked or interrupted (an error without an
+/// exit code).
+fn exit_code(block: &Value, result: Option<&Value>, status: ActivityStatus) -> Option<i64> {
+    let text = match block.get("content") {
+        Some(Value::String(text)) => text.clone(),
+        content => message_text(content),
+    };
+    if status == ActivityStatus::Ok {
+        let background = result.is_some_and(|r| {
+            r.get("backgroundTaskId").is_some_and(|id| !id.is_null())
+                || is_true(r, "backgroundedByUser")
+        }) || text.contains("running in background");
+        return (!background).then_some(0);
+    }
+    let rest = text.trim_start().strip_prefix("Exit code ")?;
+    let digits: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '-')
+        .collect();
+    digits.parse().ok()
+}
+
 fn edit_op(tool: &str) -> FileOp {
     match tool {
         "Write" => FileOp::Write,
@@ -451,6 +515,9 @@ impl Extractor {
         };
         if !value.is_object() || is_true(&value, "isSidechain") {
             return;
+        }
+        if let Some(branch) = str_field(&value, "gitBranch").filter(|b| !b.trim().is_empty()) {
+            self.review.git_branch = Some(branch.to_string());
         }
         if self.project_path.is_none() {
             self.project_path = str_field(&value, "cwd")
@@ -502,6 +569,7 @@ impl Extractor {
             ended_at: self.ended.map(|(_, timestamp)| timestamp),
             events: self.events,
             cost: self.session.to_cost(),
+            review: self.review,
         }
     }
 
@@ -593,6 +661,18 @@ impl Extractor {
             self.flush_held_turn_end();
         }
         self.record_usage(message);
+
+        let text: Vec<&str> = blocks(message.get("content"))
+            .filter(|block| block_type(block) == Some("text"))
+            .filter_map(|block| str_field(block, "text"))
+            .filter(|text| !text.trim().is_empty())
+            .collect();
+        if !text.is_empty() {
+            self.review.last_agent_message = Some(AgentMessage {
+                timestamp: timestamp.to_string(),
+                text: text.join("\n"),
+            });
+        }
 
         for block in blocks(message.get("content")) {
             if block_type(block) != Some("tool_use") {
@@ -694,7 +774,22 @@ impl Extractor {
             let status = result_status(block);
             let mut keep_open = false;
             match &mut self.events[index].kind {
-                RawKind::FileEdit { status: slot, .. } => *slot = Some(status),
+                RawKind::FileEdit {
+                    status: slot, path, ..
+                } => {
+                    *slot = Some(status);
+                    if status == ActivityStatus::Ok {
+                        if let Some((added, removed, skips)) = launch.and_then(edit_line_counts) {
+                            self.review.line_counts.push(LineCount {
+                                call_id: Some(id.to_string()),
+                                path: path.clone(),
+                                added,
+                                removed,
+                                skips,
+                            });
+                        }
+                    }
+                }
                 RawKind::Command {
                     ended_at,
                     status: slot,
@@ -702,6 +797,10 @@ impl Extractor {
                 } => {
                     *ended_at = Some(timestamp.to_string());
                     *slot = Some(status);
+                    match exit_code(block, launch, status) {
+                        Some(code) => self.review.exit_codes.push((id.to_string(), code)),
+                        None => self.review.unfinished.push(id.to_string()),
+                    }
                 }
                 RawKind::Subagent {
                     ended_at,
@@ -852,6 +951,87 @@ mod tests {
         value
             .as_str()
             .unwrap_or_else(|| panic!("the manifest needs a string here, found {value}"))
+    }
+
+    #[test]
+    fn synthetic_review_facts() {
+        let line = |value: serde_json::Value| value.to_string();
+        let raw = extract_from_lines([
+            line(
+                json!({"type": "user", "timestamp": "2026-01-01T00:00:00.000Z", "cwd": "/p",
+                "gitBranch": "main", "message": {"role": "user", "content": "go"}}),
+            ),
+            line(
+                json!({"type": "assistant", "timestamp": "2026-01-01T00:00:01.000Z",
+                "gitBranch": "feature", "message": {"id": "m1", "role": "assistant", "content": [
+                    {"type": "text", "text": "Editing."},
+                    {"type": "tool_use", "id": "e1", "name": "Edit",
+                        "input": {"file_path": "/p/a.rs", "old_string": "x", "new_string": "y"}},
+                    {"type": "tool_use", "id": "w1", "name": "Write",
+                        "input": {"file_path": "/p/new.rs", "content": "a\nb\n"}},
+                    {"type": "tool_use", "id": "b1", "name": "Bash", "input": {"command": "npm test"}},
+                    {"type": "tool_use", "id": "b2", "name": "Bash", "input": {"command": "ls"}}
+                ]}}),
+            ),
+            line(
+                json!({"type": "user", "timestamp": "2026-01-01T00:00:02.000Z",
+                "toolUseResult": {"filePath": "/p/a.rs", "structuredPatch": [
+                    {"oldStart": 1, "oldLines": 2, "newStart": 1, "newLines": 3,
+                     "lines": [" keep", "-x", "+y", "+z"]}]},
+                "message": {"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": "e1", "content": "ok"}]}}),
+            ),
+            line(
+                json!({"type": "user", "timestamp": "2026-01-01T00:00:02.100Z",
+                "toolUseResult": {"type": "create", "filePath": "/p/new.rs", "content": "a\nb\n",
+                    "structuredPatch": []},
+                "message": {"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": "w1", "content": "ok"}]}}),
+            ),
+            line(
+                json!({"type": "user", "timestamp": "2026-01-01T00:00:03.000Z",
+                "message": {"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": "b1", "is_error": true,
+                     "content": "Exit code 1\n2 failed"}]}}),
+            ),
+            line(
+                json!({"type": "user", "timestamp": "2026-01-01T00:00:03.500Z",
+                "message": {"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": "b2", "content": "a.rs"}]}}),
+            ),
+            line(
+                json!({"type": "assistant", "timestamp": "2026-01-01T00:00:04.000Z",
+                "message": {"id": "m2", "role": "assistant", "stop_reason": "end_turn",
+                    "content": [{"type": "text", "text": "All tests pass."}]}}),
+            ),
+            line(
+                json!({"type": "assistant", "timestamp": "2026-01-01T00:00:05.000Z",
+                "isSidechain": true, "message": {"id": "m3", "role": "assistant",
+                    "content": [{"type": "text", "text": "subagent text"}]}}),
+            ),
+        ]);
+        let facts = raw.review;
+        assert_eq!(facts.git_branch.as_deref(), Some("feature"));
+        let message = facts.last_agent_message.unwrap();
+        assert_eq!(message.text, "All tests pass.");
+        assert_eq!(message.timestamp, "2026-01-01T00:00:04.000Z");
+        let counts: Vec<(&str, &str, u32, u32)> = facts
+            .line_counts
+            .iter()
+            .map(|c| {
+                (
+                    c.call_id.as_deref().unwrap(),
+                    c.path.as_str(),
+                    c.added,
+                    c.removed,
+                )
+            })
+            .collect();
+        assert_eq!(counts, [("e1", "/p/a.rs", 2, 1), ("w1", "/p/new.rs", 2, 0)]);
+        assert_eq!(
+            facts.exit_codes,
+            [("b1".to_string(), 1), ("b2".to_string(), 0)]
+        );
     }
 
     #[test]

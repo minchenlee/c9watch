@@ -1,0 +1,73 @@
+//! `c9watch review`: the review card of one session, or the queue of
+//! sessions to review.
+//!
+//! The work is in `session::review`. The session reference is resolved
+//! like `activity` resolves it (Claude Code and Codex files, by name).
+//! `--mark` and `--unmark` write `reviewed.json` in c9watch's data folder,
+//! the same file the app's REVIEW tab writes; nothing else is written.
+
+use crate::session::review::{
+    default_store_path, history_title, review_queue, session_review_in, ReviewQueueItem,
+    ReviewStore, REVIEW_SCHEMA,
+};
+use serde::Serialize;
+
+/// Default window of the queue, in hours.
+pub(super) const DEFAULT_SINCE_HOURS: u32 = 24;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct QueueOutput {
+    schema: u32,
+    since: String,
+    to_review: Vec<ReviewQueueItem>,
+    reviewed: Vec<ReviewQueueItem>,
+}
+
+pub(super) fn cmd_review(
+    reference: Option<&str>,
+    mark: bool,
+    unmark: bool,
+    since_hours: u32,
+    pretty: bool,
+) -> Result<(), String> {
+    if reference.is_some_and(super::report::is_reported_reference) {
+        return Err(super::report::NO_CONVERSATION.into());
+    }
+    let home = dirs::home_dir().ok_or("Failed to get home directory")?;
+    let store_path = default_store_path().ok_or("Failed to find the data folder")?;
+    let mut store = ReviewStore::load(&store_path);
+    let Some(reference) = reference else {
+        if mark || unmark {
+            return Err("--mark and --unmark need a session".to_string());
+        }
+        let now = chrono::Utc::now().timestamp_millis();
+        let since = now - i64::from(since_hours) * 60 * 60 * 1000;
+        let queue = review_queue(&home, &store, since, now)?;
+        return super::print_json(
+            &QueueOutput {
+                schema: REVIEW_SCHEMA,
+                since: queue.since,
+                to_review: queue.to_review.iter().map(ReviewQueueItem::from).collect(),
+                reviewed: queue.reviewed.iter().map(ReviewQueueItem::from).collect(),
+            },
+            pretty,
+        );
+    };
+    let (session_id, provider) = super::activity::resolve(&home, reference)?;
+    let mut review = session_review_in(&home, &session_id, provider)?;
+    review.title = history_title(&home, provider, &session_id);
+    if mark || unmark {
+        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        store = ReviewStore::update(&store_path, |store| {
+            if mark {
+                store.mark(&review, &now, None);
+            } else {
+                store.unmark(&review.session_key);
+            }
+            store.clone()
+        })?;
+    }
+    review.reviewed_at = store.reviewed_at(&review).map(str::to_string);
+    super::print_json(&review, pretty)
+}

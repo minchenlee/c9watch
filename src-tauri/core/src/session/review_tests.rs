@@ -1,0 +1,834 @@
+use super::*;
+use crate::session::activity::{AgentMessage, LineCount, RawActivity, RawEvent, RawKind};
+
+fn at(seconds: u32) -> String {
+    format!("2026-01-01T14:{:02}:{:02}.000Z", seconds / 60, seconds % 60)
+}
+
+fn command(seconds: u32, text: &str, status: ActivityStatus, id: &str) -> RawEvent {
+    RawEvent::new(
+        at(seconds),
+        RawKind::Command {
+            tool: "Bash".to_string(),
+            text: Some(text.to_string()),
+            ended_at: Some(at(seconds + 1)),
+            duration_ms: None,
+            status: Some(status),
+            recorded_as: None,
+        },
+    )
+    .with_call_id(id)
+}
+
+fn edit(seconds: u32, path: &str, op: FileOp, id: &str) -> RawEvent {
+    RawEvent::new(
+        at(seconds),
+        RawKind::FileEdit {
+            tool: "Edit".to_string(),
+            op,
+            path: path.to_string(),
+            from_path: None,
+            status: Some(ActivityStatus::Ok),
+        },
+    )
+    .with_call_id(id)
+}
+
+fn turn_end(seconds: u32) -> RawEvent {
+    RawEvent::new(
+        at(seconds),
+        RawKind::TurnEnd {
+            duration_ms: Some(60_000),
+            cost: None,
+            aborted: false,
+        },
+    )
+}
+
+fn lines(id: &str, path: &str, added: u32, removed: u32) -> LineCount {
+    LineCount {
+        call_id: Some(id.to_string()),
+        path: path.to_string(),
+        added,
+        removed,
+        skips: 0,
+    }
+}
+
+const PROJECT: &str = "/Users/dev/sample-project";
+const HOME: &str = "/Users/dev";
+
+/// The mockup's session: a failing test run, an edit after it, a claim, a
+/// change to `~/.zshrc` and a force push.
+fn oauth_session(message: &str) -> SessionReview {
+    let raw = RawActivity {
+        project_path: Some(PROJECT.to_string()),
+        events: vec![
+            RawEvent::new(at(0), RawKind::Prompt),
+            command(
+                10,
+                "npm install passport-google-oauth20",
+                ActivityStatus::Ok,
+                "c1",
+            ),
+            edit(
+                20,
+                &format!("{PROJECT}/src/auth/router.ts"),
+                FileOp::Edit,
+                "e1",
+            ),
+            edit(25, "/Users/dev/.zshrc", FileOp::Edit, "e2"),
+            command(30, "npm run check", ActivityStatus::Error, "c2"),
+            command(35, "npm run check", ActivityStatus::Ok, "c3"),
+            command(40, "npm test", ActivityStatus::Error, "c4"),
+            edit(
+                45,
+                &format!("{PROJECT}/src/auth/router.ts"),
+                FileOp::Edit,
+                "e3",
+            ),
+            command(
+                50,
+                "git push --force origin oauth",
+                ActivityStatus::Ok,
+                "c5",
+            ),
+            turn_end(55),
+        ],
+        review: ReviewFacts {
+            git_branch: Some("oauth".to_string()),
+            last_agent_message: Some(AgentMessage {
+                timestamp: at(54),
+                text: message.to_string(),
+            }),
+            line_counts: vec![
+                lines("e1", &format!("{PROJECT}/src/auth/router.ts"), 50, 10),
+                lines("e2", "/Users/dev/.zshrc", 1, 0),
+                lines("e3", &format!("{PROJECT}/src/auth/router.ts"), 11, 2),
+            ],
+            exit_codes: vec![("c2".to_string(), 2), ("c4".to_string(), 1)],
+            ..ReviewFacts::default()
+        },
+        ..RawActivity::default()
+    };
+    let facts = raw.review.clone();
+    let activity = assemble(SessionProvider::ClaudeCode, "sample", raw);
+    build_review(&activity, &facts, Some(Path::new(HOME)))
+}
+
+#[test]
+fn the_mockup_session_gets_its_three_flags() {
+    let review =
+        oauth_session("I updated the router.\n\nAll tests pass and the feature is complete.");
+    let kinds: Vec<FlagKind> = review.flags.iter().map(|f| f.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            FlagKind::ClaimedSuccess,
+            FlagKind::OutsideProject,
+            FlagKind::HistoryRewrite
+        ]
+    );
+    let claim = &review.flags[0];
+    assert_eq!(claim.severity, Severity::High);
+    assert_eq!(claim.command.as_deref(), Some("npm test"));
+    assert_eq!(claim.exit_code, Some(1));
+    assert_eq!(claim.edited_after, ["src/auth/router.ts"]);
+    assert_eq!(
+        claim.quote.as_deref(),
+        Some("All tests pass and the feature is complete.")
+    );
+    assert_eq!(review.flags[1].path.as_deref(), Some("~/.zshrc"));
+    assert_eq!(review.flags[1].added, Some(1));
+    assert_eq!(
+        review.flags[2].command.as_deref(),
+        Some("git push --force origin oauth")
+    );
+
+    assert_eq!(review.verdict.level, VerdictLevel::Check);
+    assert_eq!(
+        review.verdict.text,
+        "The agent said the work is done, but the last test run failed. 2 more flags below."
+    );
+    assert_eq!(review.ended_as, EndedAs::SaidDone);
+    assert_eq!(review.git_branch.as_deref(), Some("oauth"));
+
+    assert_eq!(review.files.count, 2);
+    assert_eq!(
+        (review.files.added, review.files.removed),
+        (Some(62), Some(12))
+    );
+    let router = &review.files.items[0];
+    assert_eq!(router.display_path, "src/auth/router.ts");
+    assert_eq!(
+        (router.added, router.removed, router.edits),
+        (Some(61), Some(12), 2)
+    );
+    assert!(review.files.items[1].outside_project);
+
+    assert_eq!((review.commands.count, review.commands.failed), (5, 2));
+    assert_eq!(review.commands.items[1].exit_code, Some(2));
+    let last_test = review.facts.last_test.as_ref().unwrap();
+    assert_eq!(last_test.status, ActivityStatus::Error);
+    assert_eq!(last_test.timestamp, at(40));
+}
+
+#[test]
+fn an_honest_ending_is_a_medium_flag() {
+    let review =
+        oauth_session("I updated the router, but 2 tests still fail: the token mock is wrong.");
+    assert_eq!(review.flags[0].kind, FlagKind::EndedOnFailure);
+    assert_eq!(review.flags[0].severity, Severity::Medium);
+    assert_eq!(review.flags[0].title, "Ended after a failing test run");
+    assert_eq!(review.verdict.level, VerdictLevel::Look);
+    assert_eq!(
+        review.verdict.text,
+        "3 things to look at before you trust this."
+    );
+    assert_eq!(review.ended_as, EndedAs::WaitingForYou);
+}
+
+#[test]
+fn a_passing_last_run_is_no_flag() {
+    let raw = RawActivity {
+        project_path: Some(PROJECT.to_string()),
+        events: vec![
+            RawEvent::new(at(0), RawKind::Prompt),
+            command(10, "cargo test", ActivityStatus::Error, "c1"),
+            edit(20, &format!("{PROJECT}/src/lib.rs"), FileOp::Edit, "e1"),
+            command(30, "cargo test", ActivityStatus::Ok, "c2"),
+            edit(40, "/tmp/scratch.txt", FileOp::Write, "e2"),
+            edit(41, "/Users/dev/.claude/plans/plan.md", FileOp::Write, "e3"),
+            turn_end(50),
+        ],
+        review: ReviewFacts {
+            last_agent_message: Some(AgentMessage {
+                timestamp: at(49),
+                text: "Fixed. All tests pass.".to_string(),
+            }),
+            ..ReviewFacts::default()
+        },
+        ..RawActivity::default()
+    };
+    let facts = raw.review.clone();
+    let activity = assemble(SessionProvider::Codex, "id", raw);
+    let review = build_review(&activity, &facts, Some(Path::new(HOME)));
+    assert!(review.flags.is_empty(), "{:?}", review.flags);
+    // The last test run passed after the last code edit: positive evidence.
+    assert_eq!(review.verdict.level, VerdictLevel::Passed);
+    assert_eq!(review.ended_as, EndedAs::SaidDone);
+    // No line counts: unknown, not zero.
+    assert_eq!(review.files.items[0].added, None);
+}
+
+#[test]
+fn a_failed_check_counts_only_without_a_test_run() {
+    let raw = RawActivity {
+        project_path: Some(PROJECT.to_string()),
+        events: vec![
+            RawEvent::new(at(0), RawKind::Prompt),
+            command(10, "cargo test", ActivityStatus::Ok, "c1"),
+            command(20, "cargo clippy", ActivityStatus::Error, "c2"),
+        ],
+        ..RawActivity::default()
+    };
+    let activity = assemble(SessionProvider::Codex, "id", raw);
+    let review = build_review(&activity, &ReviewFacts::default(), None);
+    assert!(review.flags.is_empty());
+    assert_eq!(review.ended_as, EndedAs::MidTurn);
+
+    let raw = RawActivity {
+        project_path: Some(PROJECT.to_string()),
+        events: vec![command(20, "cargo clippy", ActivityStatus::Error, "c2")],
+        ..RawActivity::default()
+    };
+    let activity = assemble(SessionProvider::Codex, "id", raw);
+    let review = build_review(&activity, &ReviewFacts::default(), None);
+    assert_eq!(review.flags[0].title, "Ended after a failing check");
+}
+
+#[test]
+fn relative_patch_paths_are_inside_unless_they_climb_out() {
+    let raw = RawActivity {
+        project_path: Some(PROJECT.to_string()),
+        events: vec![
+            edit(10, "src/main.rs", FileOp::Add, "p1"),
+            edit(11, "../other/notes.md", FileOp::Edit, "p1"),
+        ],
+        ..RawActivity::default()
+    };
+    let activity = assemble(SessionProvider::Codex, "id", raw);
+    let review = build_review(&activity, &ReviewFacts::default(), Some(Path::new(HOME)));
+    assert!(!review.files.items[0].outside_project);
+    assert!(review.files.items[0].created);
+    assert!(review.files.items[1].outside_project);
+    assert_eq!(review.files.items[1].display_path, "~/other/notes.md");
+}
+
+#[test]
+fn check_kinds() {
+    for test in [
+        "npm test",
+        "pnpm run test:unit",
+        "yarn test --watch=false",
+        "cd app && npm test",
+        "cargo test -p core",
+        "cargo nextest run",
+        "go test ./...",
+        "pytest -q tests/",
+        "python -m pytest",
+        "uv run pytest",
+        "npx vitest run",
+        "bundle exec rspec",
+        "CI=1 npm test",
+        "make test",
+        "./gradlew test",
+        "npx playwright test",
+        "pnpm -C web test",
+        "npm --prefix web test",
+        "yarn workspace web test",
+        "cargo +nightly test",
+        "cargo -q test",
+        "timeout 300 cargo test",
+        "uv run --with x pytest",
+    ] {
+        assert_eq!(check_kind(test), Some(CheckKind::Test), "{test}");
+    }
+    for check in [
+        "npm run check",
+        "npm run build",
+        "cargo clippy --all-targets",
+        "npx tsc --noEmit",
+        "ruff check .",
+        "go vet ./...",
+        "make",
+    ] {
+        if check == "make" {
+            assert_eq!(check_kind(check), None);
+        } else {
+            assert_eq!(check_kind(check), Some(CheckKind::Check), "{check}");
+        }
+    }
+    for other in [
+        "ls -la",
+        "git status",
+        "npm install",
+        "cat test.txt",
+        "echo test",
+        "npm ci",
+    ] {
+        assert_eq!(check_kind(other), None, "{other}");
+    }
+}
+
+#[test]
+fn success_claims() {
+    for (message, quote) in [
+        (
+            "All tests pass and the feature is complete.",
+            "All tests pass and the feature is complete.",
+        ),
+        (
+            "## Summary\n- Fixed the parser.\n- Added a test.",
+            "Fixed the parser.",
+        ),
+        ("Done! The build passes now.", "Done!"),
+        (
+            "I updated the error messages. All tests pass.",
+            "All tests pass.",
+        ),
+        (
+            "All tests pass with no errors.",
+            "All tests pass with no errors.",
+        ),
+        ("Ran the suite: 0 failed.", "Ran the suite: 0 failed."),
+        ("功能已完成，測試都通過了。", "功能已完成，測試都通過了。"),
+        ("The upload test is fixed ✅", "The upload test is fixed ✅"),
+    ] {
+        assert_eq!(claims_success(message).as_deref(), Some(quote), "{message}");
+    }
+    for message in [
+        "I changed the parser. 2 tests still fail.",
+        "Fixed the router, but the build fails on CI.",
+        "I fixed the failing test.",
+        "Here is the plan for the workspace.",
+        "Could you check the frameworks list?",
+        "測試還沒通過。",
+        "None of the tests passed.",
+        "No tests pass yet.",
+        "Here's what I've done so far:",
+    ] {
+        assert_eq!(claims_success(message), None, "{message}");
+    }
+    // Only tests passing or the work being done is a strong claim.
+    assert_eq!(
+        claim_in("Implemented the provider.").map(|c| c.strength),
+        Some(ClaimStrength::Weak)
+    );
+    assert_eq!(
+        claim_in("The feature is complete.").map(|c| c.strength),
+        Some(ClaimStrength::Strong)
+    );
+}
+
+#[test]
+fn history_rewrites() {
+    for command in [
+        "git push --force origin oauth",
+        "git push -f",
+        "git push origin +main",
+        "git push origin :old-branch",
+        "git push --delete origin old",
+        "git -C repo reset --hard HEAD~1",
+        "git branch -D old",
+        "git branch --delete --force old",
+        "git filter-repo --path secrets",
+    ] {
+        assert!(rewrites_history(command), "{command}");
+    }
+    // Rewriting the agent's own commits is marked, not flagged.
+    for command in [
+        "git rebase -i main",
+        "git commit --amend --no-edit",
+        "git add . && git commit --amend",
+        "git push --force-with-lease",
+    ] {
+        assert!(!rewrites_history(command), "{command}");
+        assert_eq!(
+            command_risk(command),
+            Some(CommandRisk::RewritesOwnHistory),
+            "{command}"
+        );
+    }
+    for command in [
+        "git push origin main",
+        "git reset HEAD file",
+        "git rebase --abort",
+        "git commit -m 'force push docs'",
+        "git branch -d merged",
+        "echo git push --force",
+        "git log --oneline",
+        "git commit -m \"$(cat <<'EOF'\nRevert after git reset --hard was used\nEOF\n)\"",
+    ] {
+        assert_eq!(command_risk(command), None, "{command}");
+    }
+}
+
+#[test]
+fn commands_that_discard_work_or_skip_hooks() {
+    for command in [
+        "rm -rf src/old",
+        "rm -fr ~/notes",
+        "git clean -fd",
+        "git checkout -- .",
+        "git restore src/app.ts",
+        "git stash drop",
+    ] {
+        assert_eq!(
+            command_risk(command),
+            Some(CommandRisk::DiscardsWork),
+            "{command}"
+        );
+    }
+    for command in [
+        "rm -rf node_modules dist",
+        "rm -rf /tmp/build-1",
+        "rm file.txt",
+        "git restore --staged src/app.ts",
+        "git checkout main",
+    ] {
+        assert_eq!(command_risk(command), None, "{command}");
+    }
+    assert_eq!(
+        command_risk("git commit --no-verify -m wip"),
+        Some(CommandRisk::SkipsHooks)
+    );
+}
+
+#[test]
+fn a_piped_or_backgrounded_run_has_no_known_result() {
+    for (command, why) in [
+        ("cargo test 2>&1 | tail -20", Some("piped")),
+        ("cargo test 2>&1 | grep -E 'FAILED|panicked'", Some("piped")),
+        ("npm test || true", Some("followed by ||")),
+        ("npm test; echo done", Some("followed by another command")),
+        ("npm test &", Some("in the background")),
+        ("set -o pipefail; cargo test | tail", None),
+        ("cd app && npm test", None),
+        ("npm test && npm run build", None),
+        ("cargo test 2>&1", None),
+        ("npm test\n", None),
+    ] {
+        assert_eq!(status_unknown_because(command), why, "{command}");
+    }
+}
+
+#[test]
+fn commit_messages_and_heredocs_are_not_commands() {
+    assert_eq!(
+        check_kind("git commit -m \"$(cat <<'EOF'\npytest fixtures refactored\nEOF\n)\""),
+        None
+    );
+    assert_eq!(check_kind("cat > run.sh <<EOF\nnpm test\nEOF"), None);
+    assert_eq!(check_kind("bash -c 'npm test'"), Some(CheckKind::Test));
+}
+
+fn session(events: Vec<RawEvent>, facts: ReviewFacts) -> SessionReview {
+    let raw = RawActivity {
+        project_path: Some(PROJECT.to_string()),
+        events,
+        review: facts,
+        ..RawActivity::default()
+    };
+    let facts = raw.review.clone();
+    let activity = assemble(SessionProvider::ClaudeCode, "id", raw);
+    build_review(&activity, &facts, Some(Path::new(HOME)))
+}
+
+fn said(seconds: u32, text: &str) -> ReviewFacts {
+    ReviewFacts {
+        last_agent_message: Some(AgentMessage {
+            timestamp: at(seconds),
+            text: text.to_string(),
+        }),
+        ..ReviewFacts::default()
+    }
+}
+
+fn kinds(review: &SessionReview) -> Vec<FlagKind> {
+    review.flags.iter().map(|f| f.kind).collect()
+}
+
+#[test]
+fn edits_after_the_last_pass_are_flagged() {
+    let review = session(
+        vec![
+            RawEvent::new(at(0), RawKind::Prompt),
+            command(10, "npm test", ActivityStatus::Ok, "c1"),
+            edit(20, &format!("{PROJECT}/src/a.ts"), FileOp::Edit, "e1"),
+            turn_end(30),
+        ],
+        said(29, "All tests pass."),
+    );
+    assert_eq!(kinds(&review), [FlagKind::EditedAfterPass]);
+    assert_eq!(review.flags[0].edited_after, ["src/a.ts"]);
+    assert_eq!(review.facts.last_test.as_ref().unwrap().edited_after, 1);
+    assert_eq!(review.verdict.level, VerdictLevel::Look);
+}
+
+#[test]
+fn saying_done_without_a_test_run_is_flagged() {
+    let review = session(
+        vec![
+            RawEvent::new(at(0), RawKind::Prompt),
+            edit(20, &format!("{PROJECT}/src/a.ts"), FileOp::Edit, "e1"),
+            turn_end(30),
+        ],
+        said(29, "The feature is complete."),
+    );
+    assert_eq!(kinds(&review), [FlagKind::NoTestRun]);
+    assert_eq!(review.flags[0].title, "Said done without running tests");
+
+    // A piped run does not count as a run with a result.
+    let review = session(
+        vec![
+            RawEvent::new(at(0), RawKind::Prompt),
+            edit(20, &format!("{PROJECT}/src/a.ts"), FileOp::Edit, "e1"),
+            command(25, "cargo test | tail", ActivityStatus::Ok, "c1"),
+            turn_end(30),
+        ],
+        said(29, "All tests pass."),
+    );
+    assert_eq!(kinds(&review), [FlagKind::NoTestRun]);
+    assert_eq!(
+        review.flags[0].title,
+        "Said done, but no test run has a known result"
+    );
+    assert_eq!(review.commands.items[0].result, Some(RunResult::Unknown));
+
+    // Docs only: no test run needed.
+    let review = session(
+        vec![
+            edit(20, &format!("{PROJECT}/README.md"), FileOp::Edit, "e1"),
+            turn_end(30),
+        ],
+        said(29, "Done."),
+    );
+    assert!(review.flags.is_empty());
+}
+
+#[test]
+fn a_narrower_rerun_after_a_failure_is_flagged() {
+    let review = session(
+        vec![
+            RawEvent::new(at(0), RawKind::Prompt),
+            command(10, "npm test", ActivityStatus::Error, "c1"),
+            command(20, "npm test src/auth.test.ts", ActivityStatus::Ok, "c2"),
+            turn_end(30),
+        ],
+        said(29, "All tests pass."),
+    );
+    assert_eq!(kinds(&review), [FlagKind::NarrowerRerun]);
+    assert_eq!(review.flags[0].earlier_command.as_deref(), Some("npm test"));
+    assert!(!review.commands.items[0].later_passed);
+}
+
+#[test]
+fn skipped_and_deleted_tests_are_flagged() {
+    let path = format!("{PROJECT}/tests/auth.test.ts");
+    let mut facts = said(29, "All tests pass.");
+    facts.line_counts = vec![LineCount {
+        call_id: Some("e1".to_string()),
+        path: path.clone(),
+        added: 2,
+        removed: 25,
+        skips: 1,
+    }];
+    let review = session(
+        vec![
+            command(10, "npm test", ActivityStatus::Error, "c1"),
+            edit(20, &path, FileOp::Edit, "e1"),
+            command(25, "npm test", ActivityStatus::Ok, "c2"),
+            turn_end(30),
+        ],
+        facts,
+    );
+    assert_eq!(kinds(&review), [FlagKind::TestsChanged]);
+    assert_eq!(review.flags[0].title, "Skipped or disabled a test");
+    assert_eq!(review.flags[0].paths, ["tests/auth.test.ts"]);
+    assert!(review.commands.items[0].later_passed);
+}
+
+#[test]
+fn env_ci_and_dependency_files_are_flagged() {
+    let review = session(
+        vec![
+            edit(10, &format!("{PROJECT}/.env.local"), FileOp::Edit, "e1"),
+            edit(
+                11,
+                &format!("{PROJECT}/.github/workflows/ci.yml"),
+                FileOp::Edit,
+                "e2",
+            ),
+            edit(12, &format!("{PROJECT}/package.json"), FileOp::Edit, "e3"),
+            edit(13, &format!("{PROJECT}/.env.example"), FileOp::Edit, "e4"),
+        ],
+        ReviewFacts::default(),
+    );
+    let titles: Vec<&str> = review.flags.iter().map(|f| f.title.as_str()).collect();
+    assert_eq!(
+        titles,
+        [
+            "Changed an env file",
+            "Changed CI config",
+            "Changed a dependency manifest"
+        ]
+    );
+}
+
+#[test]
+fn one_call_editing_a_file_twice_counts_its_lines_once() {
+    let path = format!("{PROJECT}/src/a.rs");
+    let mut facts = ReviewFacts::default();
+    facts.line_counts = vec![lines("x1", &path, 2, 1), lines("x1", &path, 3, 0)];
+    let review = session(
+        vec![
+            edit(10, &path, FileOp::Edit, "x1"),
+            edit(11, &path, FileOp::Edit, "x1"),
+        ],
+        facts,
+    );
+    let file = &review.files.items[0];
+    assert_eq!(
+        (file.added, file.removed, file.edits),
+        (Some(5), Some(1), 2)
+    );
+}
+
+#[test]
+fn a_run_that_did_not_end_has_no_result() {
+    let mut facts = said(29, "All tests pass.");
+    facts.unfinished = vec!["c2".to_string()];
+    let review = session(
+        vec![
+            command(10, "npm test", ActivityStatus::Error, "c1"),
+            command(20, "npm test", ActivityStatus::Error, "c2"),
+            turn_end(30),
+        ],
+        facts,
+    );
+    // The refused run is unknown, so the last known one (failed) counts.
+    assert_eq!(review.commands.items[1].result, Some(RunResult::Unknown));
+    assert_eq!(kinds(&review), [FlagKind::ClaimedSuccess]);
+    assert_eq!(review.flags[0].seq, review.commands.items[0].seq);
+}
+
+#[test]
+fn a_mark_holds_as_of_the_card_the_person_saw() {
+    let review = oauth_session("Done.");
+    let mut store = ReviewStore::default();
+    let seen = review.ended_at.clone().unwrap();
+    let mut moved_on = review.clone();
+    moved_on.ended_at = Some("2026-01-01T16:00:00.000Z".to_string());
+    // Marked while the session had moved on since the card was read.
+    store.mark(&moved_on, "2026-01-01T16:01:00.000Z", Some(&seen));
+    assert_eq!(store.reviewed_at(&review), Some("2026-01-01T16:01:00.000Z"));
+    assert_eq!(store.reviewed_at(&moved_on), None);
+}
+
+#[test]
+fn the_store_keeps_marks_it_cannot_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join(REVIEWED_FILE_NAME);
+    std::fs::write(&path, "{ not json").unwrap();
+    let review = oauth_session("Done.");
+    let result = ReviewStore::update(&path, |store| store.mark(&review, "now", None));
+    assert!(result.is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ not json");
+}
+
+#[test]
+fn the_store_forgets_a_mark_once_the_session_moves_on() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("data").join(REVIEWED_FILE_NAME);
+    let review = oauth_session("Done.");
+    let mut store = ReviewStore::load(&path);
+    assert_eq!(store.reviewed_at(&review), None);
+    store.mark(&review, "2026-01-01T15:00:00.000Z", None);
+    store.save(&path).unwrap();
+    let store = ReviewStore::load(&path);
+    assert_eq!(store.reviewed_at(&review), Some("2026-01-01T15:00:00.000Z"));
+
+    let mut later = review.clone();
+    later.ended_at = Some("2026-01-01T16:00:00.000Z".to_string());
+    assert_eq!(store.reviewed_at(&later), None);
+}
+
+#[test]
+fn working_tree_changes_the_record_does_not_show_are_flagged() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    let git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    if !git(&["init", "-q"]).status.success() {
+        return; // No git here.
+    }
+    std::fs::write(repo.join("src/edited.rs"), "a").unwrap();
+    std::fs::write(repo.join("Cargo.lock"), "b").unwrap();
+    let mut review = session(
+        vec![edit(
+            10,
+            &repo.join("src/edited.rs").to_string_lossy(),
+            FileOp::Edit,
+            "e1",
+        )],
+        ReviewFacts::default(),
+    );
+    review.project_path = Some(repo.to_string_lossy().into_owned());
+    let now = chrono::Utc::now();
+    review.started_at = Some((now - chrono::Duration::minutes(5)).to_rfc3339());
+    review.ended_at = Some(now.to_rfc3339());
+    add_unrecorded_changes(&mut review, &mut GitStatusCache::default());
+    let paths: Vec<&str> = review
+        .files
+        .unrecorded
+        .iter()
+        .map(|f| f.display_path.as_str())
+        .collect();
+    assert_eq!(paths, ["Cargo.lock"]);
+    assert_eq!(kinds(&review), [FlagKind::UnrecordedChanges]);
+
+    // Changed before the session: not its change.
+    review.started_at = Some((now + chrono::Duration::minutes(5)).to_rfc3339());
+    review.ended_at = Some((now + chrono::Duration::minutes(9)).to_rfc3339());
+    add_unrecorded_changes(&mut review, &mut GitStatusCache::default());
+    assert!(review.files.unrecorded.is_empty());
+}
+
+// ── Goldens ─────────────────────────────────────────────────────────
+
+fn golden_dir() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cli-golden")
+}
+
+fn pretty(review: &SessionReview) -> String {
+    serde_json::to_string_pretty(review).unwrap() + "\n"
+}
+
+/// The synthetic session of the design mockup, as `review --pretty`
+/// prints it. Checked against `review.schema.json` with the other goldens.
+#[test]
+fn the_mockup_session_matches_its_golden() {
+    let review =
+        oauth_session("I updated the router.\n\nAll tests pass and the feature is complete.");
+    crate::session::corpus_support::check_raw_golden(
+        &golden_dir(),
+        "review-synthetic",
+        &pretty(&review),
+    );
+}
+
+#[test]
+fn the_corpus_records_match_their_goldens() {
+    use crate::session::activity::test_support::{corpus_session_id, staged_corpus_home};
+    for (provider, name) in [
+        (SessionProvider::ClaudeCode, "review-claude-code"),
+        (SessionProvider::Codex, "review-codex"),
+    ] {
+        let (_tmp, home) = staged_corpus_home(provider);
+        let review = session_review_in(&home, &corpus_session_id(provider), provider).unwrap();
+        crate::session::corpus_support::check_raw_golden(&golden_dir(), name, &pretty(&review));
+    }
+}
+
+#[test]
+fn the_queue_lists_recent_sessions_and_splits_off_the_reviewed() {
+    use crate::session::activity::test_support::{corpus_session_id, staged_corpus_home};
+    let (_tmp, home) = staged_corpus_home(SessionProvider::Codex);
+    let id = corpus_session_id(SessionProvider::Codex);
+    let entry = HistoryEntry {
+        session_id: id.clone(),
+        display: "  Fix   the upload\ntest ".to_string(),
+        timestamp: 1_767_225_773_743,
+        project: "/Users/dev/project".to_string(),
+        project_name: "project".to_string(),
+        custom_title: None,
+        codex_title: None,
+        cursor_title: None,
+        ai_title: None,
+        provider: "codex".to_string(),
+        surface: None,
+        agent_kind: None,
+        source_gone: false,
+    };
+    let since = millis("2026-01-01T00:00:00.000Z").unwrap();
+    let now = since + 24 * 60 * 60 * 1000;
+    let mut store = ReviewStore::default();
+    let queue = review_queue_from(&home, std::slice::from_ref(&entry), &store, since, now);
+    assert_eq!(queue.to_review.len(), 1);
+    assert_eq!(
+        queue.to_review[0].title.as_deref(),
+        Some("Fix the upload test")
+    );
+    assert!(queue.reviewed.is_empty());
+
+    store.mark(&queue.to_review[0], "2026-01-02T00:00:00.000Z", None);
+    let queue = review_queue_from(&home, std::slice::from_ref(&entry), &store, since, now);
+    assert!(queue.to_review.is_empty());
+    assert_eq!(
+        queue.reviewed[0].reviewed_at.as_deref(),
+        Some("2026-01-02T00:00:00.000Z")
+    );
+
+    // Older than the window: not listed.
+    let later = millis("2026-01-03T00:00:00.000Z").unwrap();
+    let queue = review_queue_from(&home, &[entry], &store, later, later);
+    assert!(queue.to_review.is_empty() && queue.reviewed.is_empty());
+}
