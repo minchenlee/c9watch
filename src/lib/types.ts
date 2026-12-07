@@ -663,13 +663,18 @@ export interface SessionReview {
   startedAt?: string;
   endedAt?: string;
   endedAs: 'saidDone' | 'waitingForYou' | 'stoppedByYou' | 'midTurn';
-  verdict: { level: 'check' | 'look' | 'clear'; text: string };
+  /** `passed`: no flag and the last test run passed after the last edit;
+   *  `clear`: no flag, which is not a pass. */
+  verdict: { level: 'check' | 'look' | 'passed' | 'clear'; text: string };
   flags: ReviewFlag[];
   files: {
     count: number;
     added?: number;
     removed?: number;
     items: ReviewChangedFile[];
+    /** Working-tree files changed during the session that no recorded
+     *  edit shows (`git status`, by change time). */
+    unrecorded?: ReviewUnrecordedFile[];
   };
   commands: { count: number; failed: number; items: ReviewCommand[] };
   facts: {
@@ -685,8 +690,22 @@ export interface SessionReview {
   reviewedAt?: string;
 }
 
+export type ReviewFlagKind =
+  | 'claimedSuccess'
+  | 'endedOnFailure'
+  | 'narrowerRerun'
+  | 'editedAfterPass'
+  | 'noTestRun'
+  | 'testsChanged'
+  | 'outsideProject'
+  | 'historyRewrite'
+  | 'discardsWork'
+  | 'skippedHooks'
+  | 'sensitiveFile'
+  | 'unrecordedChanges';
+
 export interface ReviewFlag {
-  kind: 'claimedSuccess' | 'endedOnFailure' | 'outsideProject' | 'historyRewrite' | string;
+  kind: ReviewFlagKind | (string & {});
   severity: 'high' | 'medium';
   title: string;
   timestamp: string;
@@ -695,7 +714,11 @@ export interface ReviewFlag {
   callId?: string;
   command?: string;
   exitCode?: number;
+  /** `narrowerRerun`: the failed run. */
+  earlierCommand?: string;
   path?: string;
+  /** Every file the flag is about. */
+  paths?: string[];
   added?: number;
   removed?: number;
   editedAfter?: string[];
@@ -714,7 +737,16 @@ export interface ReviewChangedFile {
   edits: number;
   seq: number;
   timestamp: string;
+  lastSeq?: number;
 }
+
+export interface ReviewUnrecordedFile {
+  displayPath: string;
+  modifiedAt: string;
+  status: string;
+}
+
+export type ReviewRunResult = 'passed' | 'failed' | 'unknown';
 
 export interface ReviewCommand {
   seq: number;
@@ -724,13 +756,20 @@ export interface ReviewCommand {
   exitCode?: number;
   durationMs?: number;
   check?: 'test' | 'check';
+  result?: ReviewRunResult;
+  unknownBecause?: string;
+  laterPassed?: boolean;
+  risk?: 'rewritesHistory' | 'discardsWork' | 'skipsHooks' | 'rewritesOwnHistory';
 }
 
 export interface ReviewLastRun {
   status: ActivityStatus;
+  result?: ReviewRunResult;
   timestamp: string;
   seq: number;
   command?: string;
+  /** Files edited after the run. */
+  editedAfter?: number;
 }
 
 export interface ReviewQueue {

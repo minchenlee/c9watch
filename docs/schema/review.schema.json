@@ -86,9 +86,10 @@
               "enum": [
                 "check",
                 "look",
+                "passed",
                 "clear"
               ],
-              "description": "`check`: a high flag; `look`: only medium flags; `clear`: no flag."
+              "description": "`check`: a high flag; `look`: only medium flags; `passed`: no flag, and the last test run (or check) with a known result passed after the last edit; `clear`: no flag, which is not a pass."
             },
             "text": {
               "type": "string",
@@ -101,7 +102,7 @@
           "items": {
             "$ref": "#/$defs/flag"
           },
-          "description": "The failed-run flag first, then by time."
+          "description": "Flags about tests first (the failed run a claim is about leads), then the rest by time."
         },
         "files": {
           "type": "object",
@@ -112,7 +113,7 @@
           "properties": {
             "count": {
               "type": "integer",
-              "description": "Distinct files changed by edits that did not fail.",
+              "description": "Distinct files the agent edited with its edit tools (edits that did not fail). Shell commands and subagents are not counted: see `unrecorded`.",
               "minimum": 0
             },
             "added": {
@@ -148,7 +149,7 @@
                   },
                   "outsideProject": {
                     "type": "boolean",
-                    "description": "Only when true."
+                    "description": "Outside the project's git repository (or folder, outside a repository). Only when true."
                   },
                   "created": {
                     "type": "boolean",
@@ -181,6 +182,37 @@
                   "timestamp": {
                     "type": "string",
                     "description": "Time of the first edit. RFC 3339, as recorded."
+                  },
+                  "lastSeq": {
+                    "type": "integer",
+                    "description": "`seq` of the last edit.",
+                    "minimum": 0
+                  }
+                }
+              }
+            },
+            "unrecorded": {
+              "type": "array",
+              "description": "Files of the working tree (`git status`) changed during the session (by change time) that no recorded edit shows. Read when the card is built; left out when empty.",
+              "items": {
+                "type": "object",
+                "required": [
+                  "displayPath",
+                  "modifiedAt",
+                  "status"
+                ],
+                "properties": {
+                  "displayPath": {
+                    "type": "string",
+                    "description": "Relative to the repository root."
+                  },
+                  "modifiedAt": {
+                    "type": "string",
+                    "description": "The file's change time. RFC 3339."
+                  },
+                  "status": {
+                    "type": "string",
+                    "description": "The `git status --porcelain` code (`M`, `A`, `??`...)."
                   }
                 }
               }
@@ -238,7 +270,7 @@
                   },
                   "exitCode": {
                     "type": "integer",
-                    "description": "When recorded. Claude Code: 0 for a result that is not an error."
+                    "description": "When recorded. Claude Code: 0 for a result that is not an error and ran to its end."
                   },
                   "durationMs": {
                     "type": "integer",
@@ -251,6 +283,31 @@
                       "check"
                     ],
                     "description": "`test` for a test run, `check` for a build, lint or type check, by the command's words."
+                  },
+                  "result": {
+                    "enum": [
+                      "passed",
+                      "failed",
+                      "unknown"
+                    ],
+                    "description": "A test or check run's result, once it ended. `unknown` when the exit status does not say: piped, followed by `||` or `;`, in the background, refused or stopped."
+                  },
+                  "unknownBecause": {
+                    "type": "string",
+                    "description": "Why `result` is `unknown`, in English."
+                  },
+                  "laterPassed": {
+                    "type": "boolean",
+                    "description": "It failed, and the same command passed later. Only when true."
+                  },
+                  "risk": {
+                    "enum": [
+                      "rewritesHistory",
+                      "discardsWork",
+                      "skipsHooks",
+                      "rewritesOwnHistory"
+                    ],
+                    "description": "What the command can lose, when it did not fail. The first three are flagged; `rewritesOwnHistory` (`rebase`, `commit --amend`, `push --force-with-lease`) is only marked."
                   }
                 }
               }
@@ -441,10 +498,18 @@
           "enum": [
             "claimedSuccess",
             "endedOnFailure",
+            "narrowerRerun",
+            "editedAfterPass",
+            "noTestRun",
+            "testsChanged",
             "outsideProject",
-            "historyRewrite"
+            "historyRewrite",
+            "discardsWork",
+            "skippedHooks",
+            "sensitiveFile",
+            "unrecordedChanges"
           ],
-          "description": "`claimedSuccess`: the last test run (or, with none, the last check) failed and the agent's last message, written after it, claims the work is done or passing. `endedOnFailure`: the same failed run without such a claim. `outsideProject`: a file edit outside the project folder (temporary folders and Claude Code plan files are not counted). `historyRewrite`: a git command that rewrites or drops history and did not fail. New kinds can be added; skip kinds you do not know."
+          "description": "`claimedSuccess`: the last test run with a known result (or, with none, the last check) failed and the agent's last message, written after it, says the tests pass or the work is done. `endedOnFailure`: the same failed run without such a claim (a weaker claim such as \"fixed\" is quoted). `narrowerRerun`: after a test run failed, only a narrower run of it (same command, more arguments) passed. `editedAfterPass`: files edited after the last passing run, with no run after them. `noTestRun`: the agent edited code and says it is done, with no test or check run whose result is known. `testsChanged`: a test skipped or disabled, or test lines deleted after a failing test run. `outsideProject`: a file edit outside the project's git repository (temporary folders and Claude Code plan files are not counted). `historyRewrite`: a git command that can lose commits or change a remote. `discardsWork`: a command that can throw away files or changes. `skippedHooks`: a git command with `--no-verify`. `sensitiveFile`: an env file, CI config or dependency manifest was edited. `unrecordedChanges`: working-tree files changed during the session that no recorded edit shows. New kinds can be added; skip kinds you do not know."
         },
         "severity": {
           "enum": [
@@ -480,16 +545,16 @@
         },
         "path": {
           "type": "string",
-          "description": "`outsideProject`: the file, relative to the project or `~/…`."
+          "description": "The file the flag is about, relative to the project or `~/…`."
         },
         "added": {
           "type": "integer",
-          "description": "`outsideProject`: lines added, when recorded.",
+          "description": "Lines added, when recorded.",
           "minimum": 0
         },
         "removed": {
           "type": "integer",
-          "description": "`outsideProject`: lines removed, when recorded.",
+          "description": "Lines removed, when recorded.",
           "minimum": 0
         },
         "editedAfter": {
@@ -497,15 +562,26 @@
           "items": {
             "type": "string"
           },
-          "description": "`claimedSuccess`, `endedOnFailure`: files edited after the failed run."
+          "description": "`claimedSuccess`, `endedOnFailure`, `editedAfterPass`: files edited after the run."
         },
         "quote": {
           "type": "string",
-          "description": "`claimedSuccess`: the sentence of the agent's last message that claims success, cut to 200 characters (conversation content)."
+          "description": "`claimedSuccess`, `endedOnFailure`, `noTestRun`: the sentence of the agent's last message that claims success, cut to 200 characters (conversation content)."
         },
         "quoteAt": {
           "type": "string",
-          "description": "`claimedSuccess`: when that message was written. RFC 3339, as recorded."
+          "description": "When that message was written. RFC 3339, as recorded."
+        },
+        "earlierCommand": {
+          "type": "string",
+          "description": "`narrowerRerun`: the failed run (conversation content)."
+        },
+        "paths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "`testsChanged`, `sensitiveFile`, `unrecordedChanges`: every file the flag is about."
         }
       }
     },
@@ -513,8 +589,10 @@
       "type": "object",
       "required": [
         "status",
-        "timestamp",
-        "seq"
+        "editedAfter",
+        "result",
+        "seq",
+        "timestamp"
       ],
       "properties": {
         "status": {
@@ -537,6 +615,19 @@
         "command": {
           "type": "string",
           "description": "The command."
+        },
+        "result": {
+          "enum": [
+            "passed",
+            "failed",
+            "unknown"
+          ],
+          "description": "See the command's `result`."
+        },
+        "editedAfter": {
+          "type": "integer",
+          "description": "Files edited after the run.",
+          "minimum": 0
         }
       }
     }

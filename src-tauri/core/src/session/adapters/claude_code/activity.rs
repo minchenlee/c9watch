@@ -81,8 +81,8 @@
 //! tie. Cache writes are counted in `cacheWriteTokens`.
 
 use crate::session::activity::{
-    primary_model, ActivityCost, ActivityStatus, AgentMessage, FileOp, LineCount, RawActivity,
-    RawEvent, RawKind, ReviewFacts,
+    primary_model, skips_a_test, ActivityCost, ActivityStatus, AgentMessage, FileOp, LineCount,
+    RawActivity, RawEvent, RawKind, ReviewFacts,
 };
 use crate::session::away::{COMMAND_TOOLS, EDIT_TOOLS, SUBAGENT_TOOLS};
 use crate::session::cost::{calculate_cost, get_pricing};
@@ -434,45 +434,57 @@ pub(crate) fn is_turn_boundary(value: &Value) -> bool {
 /// Lines added and removed by an `Edit`, `MultiEdit` or `Write` result
 /// (`toolUseResult`): counted from its `structuredPatch` hunks, or, for a
 /// new file written whole (`type: create`), the lines of its `content`.
-fn edit_line_counts(result: &Value) -> Option<(u32, u32)> {
+fn edit_line_counts(result: &Value) -> Option<(u32, u32, u32)> {
     if let Some(hunks) = result.get("structuredPatch").and_then(Value::as_array) {
         if !hunks.is_empty() || str_field(result, "type") != Some("create") {
-            let (mut added, mut removed) = (0u32, 0u32);
+            let (mut added, mut removed, mut skips) = (0u32, 0u32, 0u32);
             for line in hunks
                 .iter()
                 .filter_map(|hunk| hunk.get("lines").and_then(Value::as_array))
                 .flatten()
                 .filter_map(Value::as_str)
             {
-                if line.starts_with('+') {
+                if let Some(rest) = line.strip_prefix('+') {
                     added += 1;
+                    if skips_a_test(rest) {
+                        skips += 1;
+                    }
                 } else if line.starts_with('-') {
                     removed += 1;
                 }
             }
-            return Some((added, removed));
+            return Some((added, removed, skips));
         }
     }
     if str_field(result, "type") == Some("create") {
         let content = str_field(result, "content")?;
+        let skips = content.lines().filter(|line| skips_a_test(line)).count();
         return Some((
             u32::try_from(content.lines().count()).unwrap_or(u32::MAX),
             0,
+            u32::try_from(skips).unwrap_or(u32::MAX),
         ));
     }
     None
 }
 
-/// The exit code of a failed `Bash` result: Claude Code starts its text
-/// with `Exit code <n>`. A result that did not fail exited 0.
-fn exit_code(block: &Value, status: ActivityStatus) -> Option<i64> {
-    if status == ActivityStatus::Ok {
-        return Some(0);
-    }
+/// The exit code of a `Bash` result: Claude Code starts the text of a
+/// failed one with `Exit code <n>`, and one that did not fail exited 0.
+/// `None` when the command did not run to its end here: started in the
+/// background, or refused, blocked or interrupted (an error without an
+/// exit code).
+fn exit_code(block: &Value, result: Option<&Value>, status: ActivityStatus) -> Option<i64> {
     let text = match block.get("content") {
         Some(Value::String(text)) => text.clone(),
         content => message_text(content),
     };
+    if status == ActivityStatus::Ok {
+        let background = result.is_some_and(|r| {
+            r.get("backgroundTaskId").is_some_and(|id| !id.is_null())
+                || is_true(r, "backgroundedByUser")
+        }) || text.contains("running in background");
+        return (!background).then_some(0);
+    }
     let rest = text.trim_start().strip_prefix("Exit code ")?;
     let digits: String = rest
         .chars()
@@ -767,12 +779,13 @@ impl Extractor {
                 } => {
                     *slot = Some(status);
                     if status == ActivityStatus::Ok {
-                        if let Some((added, removed)) = launch.and_then(edit_line_counts) {
+                        if let Some((added, removed, skips)) = launch.and_then(edit_line_counts) {
                             self.review.line_counts.push(LineCount {
                                 call_id: Some(id.to_string()),
                                 path: path.clone(),
                                 added,
                                 removed,
+                                skips,
                             });
                         }
                     }
@@ -784,8 +797,9 @@ impl Extractor {
                 } => {
                     *ended_at = Some(timestamp.to_string());
                     *slot = Some(status);
-                    if let Some(code) = exit_code(block, status) {
-                        self.review.exit_codes.push((id.to_string(), code));
+                    match exit_code(block, launch, status) {
+                        Some(code) => self.review.exit_codes.push((id.to_string(), code)),
+                        None => self.review.unfinished.push(id.to_string()),
                     }
                 }
                 RawKind::Subagent {

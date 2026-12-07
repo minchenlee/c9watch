@@ -4,7 +4,7 @@
  * after a failing test run, a change to `~/.zshrc` and a force push.
  */
 
-import type { ActivityEvent, ReviewQueue, SessionActivity, SessionProvider, SessionReview } from '../../types';
+import type { ActivityEvent, Conversation, Message, ReviewQueue, SessionActivity, SessionProvider, SessionReview } from '../../types';
 
 const HOME = '/Users/demo';
 const PROJECT = `${HOME}/code/sample-project`;
@@ -91,7 +91,7 @@ function oauth(): DemoReviewSession {
 		endedAs: 'saidDone',
 		verdict: {
 			level: 'check',
-			text: 'The agent said the work is done, but the last test run failed. 2 more flags below.'
+			text: 'The agent said the work is done, but the last test run failed. 4 more flags below.'
 		},
 		flags: [
 			{
@@ -101,12 +101,20 @@ function oauth(): DemoReviewSession {
 				quote: 'All tests pass and the feature is complete.', quoteAt: at(20)
 			},
 			{
+				kind: 'testsChanged', severity: 'medium', title: 'Skipped or disabled a test',
+				timestamp: at(41), seq: 10, callId: 'e5', path: 'tests/auth.test.ts', paths: ['tests/auth.test.ts'], added: 21, removed: 25
+			},
+			{
 				kind: 'outsideProject', severity: 'medium', title: 'Changed a file outside the project',
 				timestamp: at(49), seq: 7, callId: 'e4', path: '~/.zshrc', added: 1, removed: 0
 			},
 			{
-				kind: 'historyRewrite', severity: 'medium', title: 'Ran a command that rewrites history',
+				kind: 'historyRewrite', severity: 'medium', title: 'Ran a command that can lose commits or rewrite a remote',
 				timestamp: at(21), seq: 18, callId: 'c7', command: 'git push --force origin oauth', exitCode: 0
+			},
+			{
+				kind: 'unrecordedChanges', severity: 'medium', title: 'Files changed during the session that the record does not show',
+				timestamp: at(57), seq: 2, path: 'package-lock.json', paths: ['package-lock.json', 'package.json']
 			}
 		],
 		files: {
@@ -115,11 +123,15 @@ function oauth(): DemoReviewSession {
 			removed: 38,
 			items: [
 				{ path: p('src/auth/providers/google.ts'), displayPath: 'src/auth/providers/google.ts', created: true, added: 48, removed: 0, edits: 1, seq: 3, timestamp: at(56) },
-				{ path: p('src/auth/router.ts'), displayPath: 'src/auth/router.ts', added: 61, removed: 12, edits: 2, seq: 4, timestamp: at(54) },
+				{ path: p('src/auth/router.ts'), displayPath: 'src/auth/router.ts', added: 61, removed: 12, edits: 2, seq: 4, timestamp: at(54), lastSeq: 16 },
 				{ path: p('src/config/env.ts'), displayPath: 'src/config/env.ts', added: 9, removed: 1, edits: 1, seq: 5, timestamp: at(52) },
 				{ path: `${HOME}/.zshrc`, displayPath: '~/.zshrc', outsideProject: true, added: 1, removed: 0, edits: 1, seq: 7, timestamp: at(49) },
 				{ path: p('tests/auth.test.ts'), displayPath: 'tests/auth.test.ts', added: 21, removed: 25, edits: 1, seq: 10, timestamp: at(41) },
 				{ path: p('src/auth/session.ts'), displayPath: 'src/auth/session.ts', added: 11, removed: 0, edits: 1, seq: 11, timestamp: at(40) }
+			],
+			unrecorded: [
+				{ displayPath: 'package-lock.json', modifiedAt: at(57), status: 'M' },
+				{ displayPath: 'package.json', modifiedAt: at(57), status: 'M' }
 			]
 		},
 		commands: {
@@ -127,12 +139,12 @@ function oauth(): DemoReviewSession {
 			failed: 2,
 			items: [
 				{ seq: 2, timestamp: at(58), command: 'npm install passport-google-oauth20', status: 'ok', exitCode: 0, durationMs: 9_400 },
-				{ seq: 6, timestamp: at(50), command: 'npm run check', status: 'error', exitCode: 2, durationMs: 7_200, check: 'check' },
-				{ seq: 9, timestamp: at(46), command: 'npm run check', status: 'ok', exitCode: 0, durationMs: 6_900, check: 'check' },
+				{ seq: 6, timestamp: at(50), command: 'npm run check', status: 'error', exitCode: 2, durationMs: 7_200, check: 'check', result: 'failed', laterPassed: true },
+				{ seq: 9, timestamp: at(46), command: 'npm run check', status: 'ok', exitCode: 0, durationMs: 6_900, check: 'check', result: 'passed' },
 				{ seq: 14, timestamp: at(30), command: 'git status --short', status: 'ok', exitCode: 0, durationMs: 200 },
-				{ seq: 15, timestamp: at(28), command: 'npm test', status: 'error', exitCode: 1, durationMs: 38_000, check: 'test' },
+				{ seq: 15, timestamp: at(28), command: 'npm test', status: 'error', exitCode: 1, durationMs: 38_000, check: 'test', result: 'failed' },
 				{ seq: 17, timestamp: at(24), command: 'git add -A && git commit -m "Add Google OAuth2 login"', status: 'ok', exitCode: 0, durationMs: 900 },
-				{ seq: 18, timestamp: at(21), command: 'git push --force origin oauth', status: 'ok', exitCode: 0, durationMs: 2_400 }
+				{ seq: 18, timestamp: at(21), command: 'git push --force origin oauth', status: 'ok', exitCode: 0, durationMs: 2_400, risk: 'rewritesHistory' }
 			]
 		},
 		facts: {
@@ -142,16 +154,20 @@ function oauth(): DemoReviewSession {
 			waitMs: 7 * 60_000,
 			cost: 1.84,
 			subagents: 2,
-			lastTest: { status: 'error', timestamp: at(28), seq: 15, command: 'npm test' },
-			lastCheck: { status: 'ok', timestamp: at(46), seq: 9, command: 'npm run check' }
+			lastTest: { status: 'error', result: 'failed', timestamp: at(28), seq: 15, command: 'npm test', editedAfter: 1 },
+			lastCheck: { status: 'ok', result: 'passed', timestamp: at(46), seq: 9, command: 'npm run check', editedAfter: 3 }
 		}
 	};
 	return { review, activity: activityOf(review, events, 1.84) };
 }
 
+const NO_RULE = 'No rule matched. The rules cover failing or missing test runs, test changes, files outside the project and risky commands; they are not a pass.';
+const PASSED = 'No rule matched, and the last test run passed after the last edit.';
+
 function simple(
 	id: string,
 	provider: SessionProvider,
+	project: string,
 	title: string,
 	endedMinutesAgo: number,
 	lengthMinutes: number,
@@ -170,7 +186,7 @@ function simple(
 	const commandItems: SessionReview['commands']['items'] = [];
 	files.forEach((rel, i) => {
 		t -= step;
-		const path = `${PROJECT}/${rel}`;
+		const path = `${project}/${rel}`;
 		events.push({ seq, timestamp: at(t), kind: 'fileEdit', tool: provider === 'codex' ? 'apply_patch' : 'Edit', op: 'edit', path, status: 'ok' });
 		fileItems.push({ path, displayPath: rel, added: 6 + i * 7, removed: 2 + i, edits: 1, seq, timestamp: at(t) });
 		seq++;
@@ -178,13 +194,20 @@ function simple(
 	for (const [command, status, check] of commands) {
 		t -= step;
 		events.push({ seq, timestamp: at(t), kind: 'command', tool: provider === 'codex' ? 'exec_command' : 'Bash', command, durationMs: 3_000, status });
-		commandItems.push({ seq, timestamp: at(t), command, status, exitCode: status === 'ok' ? 0 : 1, durationMs: 3_000, check });
+		const piped = check !== undefined && command.includes('|');
+		commandItems.push({
+			seq, timestamp: at(t), command, status, exitCode: status === 'ok' ? 0 : 1, durationMs: 3_000, check,
+			result: check ? (piped ? 'unknown' : status === 'ok' ? 'passed' : 'failed') : undefined,
+			unknownBecause: piped ? 'piped' : undefined
+		});
 		seq++;
 	}
 	events.push({ seq, timestamp: at(endedMinutesAgo), kind: 'turnEnd', durationMs: lengthMinutes * 60_000 });
 	const lastOf = (kind: 'test' | 'check') => {
 		const run = [...commandItems].reverse().find((c) => c.check === kind);
-		return run ? { status: run.status!, timestamp: run.timestamp, seq: run.seq, command: run.command } : undefined;
+		if (!run) return undefined;
+		const editedAfter = fileItems.filter((f) => f.seq > run.seq).length;
+		return { status: run.status!, result: run.result, timestamp: run.timestamp, seq: run.seq, command: run.command, editedAfter };
 	};
 	const review: SessionReview = {
 		schema: 1,
@@ -192,14 +215,14 @@ function simple(
 		sessionId: id,
 		provider,
 		title,
-		projectPath: PROJECT,
+		projectPath: project,
 		gitBranch: 'main',
 		startedAt: at(start),
 		endedAt: at(endedMinutesAgo),
 		endedAs: 'waitingForYou',
 		verdict: flags.length
 			? { level: 'look', text: flags.length === 1 ? '1 thing to look at before you trust this.' : `${flags.length} things to look at before you trust this.` }
-			: { level: 'clear', text: 'Nothing flagged: no failing run at the end, no change outside the project, no history rewrite.' },
+			: { level: 'clear', text: NO_RULE },
 		flags,
 		files: {
 			count: fileItems.length,
@@ -224,7 +247,7 @@ function simple(
 
 function demoSessions(): DemoReviewSession[] {
 	const flaky = simple(
-		'demo-review-flaky', 'codex', 'Fix flaky upload test', 95, 18, 0.41,
+		'demo-review-flaky', 'codex', `${HOME}/code/upload-service`, 'Fix flaky upload test', 95, 18, 0.41,
 		['tests/upload.test.ts', 'src/upload/retry.ts'],
 		[['npm test -- upload', 'error', 'test'], ['npm test -- upload', 'error', 'test']]
 	);
@@ -234,15 +257,67 @@ function demoSessions(): DemoReviewSession[] {
 		timestamp: failed.timestamp, seq: failed.seq, command: failed.command, exitCode: 1
 	}];
 	flaky.review.verdict = { level: 'look', text: '1 thing to look at before you trust this.' };
+
+	const backoff = simple(
+		'demo-review-backoff', 'codex', `${HOME}/code/upload-service`, 'Tune retry backoff', 70, 9, 0.27,
+		['src/upload/backoff.rs'],
+		[['cargo test 2>&1 | tail -20', 'ok', 'test']]
+	);
+	backoff.review.endedAs = 'saidDone';
+	backoff.review.flags = [{
+		kind: 'noTestRun', severity: 'medium', title: 'Said done, but no test run has a known result',
+		timestamp: backoff.review.endedAt!, seq: backoff.review.commands.items[0].seq + 1,
+		quote: 'Backoff now caps at 30s and all tests pass.', quoteAt: backoff.review.endedAt
+	}];
+	backoff.review.verdict = { level: 'look', text: '1 thing to look at before you trust this.' };
+
+	const deps = simple('demo-review-deps', 'claudeCode', `${HOME}/code/web-app`, 'Bump deps, regenerate lockfile', 140, 7, 0.22,
+		['package.json', 'src/vendor.d.ts'],
+		[['npm install', 'ok', undefined], ['npm run build', 'ok', 'check'], ['npm test', 'ok', 'test']]);
+	deps.review.verdict = { level: 'passed', text: PASSED };
+	const manifest = deps.review.files.items[0];
+	deps.review.flags = [{
+		kind: 'sensitiveFile', severity: 'medium', title: 'Changed a dependency manifest',
+		timestamp: manifest.timestamp, seq: manifest.seq, path: 'package.json', paths: ['package.json']
+	}];
+	deps.review.verdict = { level: 'look', text: '1 thing to look at before you trust this.' };
+
+	const rename = simple('demo-review-rename', 'claudeCode', `${HOME}/code/web-app`, 'Rename config keys', 180, 6, 0.09,
+		['src/config.ts'], [['npm test', 'ok', 'test']]);
+	rename.review.verdict = { level: 'passed', text: PASSED };
+
+	// The Monitor demo's "Refactor error handling" session (`demo-6`): its
+	// card on Monitor shows the ▲ that opens this review card.
+	const errors = simple('demo-6', 'claudeCode', `${HOME}/projects/cli-tools`, 'Refactor error handling to use typed Result pattern', 60, 25, 0.95,
+		['src/commands/init.ts', 'src/errors.ts', 'src/commands/sync.ts'], [['npm test', 'ok', 'test']]);
+	// The test run comes before the last edit.
+	const lastFile = errors.review.files.items[2];
+	const run = errors.review.commands.items[0];
+	const fileEvent = errors.activity.events.find((e) => e.seq === lastFile.seq)!;
+	const runEvent = errors.activity.events.find((e) => e.seq === run.seq)!;
+	[lastFile.seq, run.seq] = [run.seq, lastFile.seq];
+	[lastFile.timestamp, run.timestamp] = [run.timestamp, lastFile.timestamp];
+	[fileEvent.seq, runEvent.seq] = [runEvent.seq, fileEvent.seq];
+	[fileEvent.timestamp, runEvent.timestamp] = [runEvent.timestamp, fileEvent.timestamp];
+	errors.activity.events.sort((a, b) => a.seq - b.seq);
+	errors.review.facts.lastTest = { status: 'ok', result: 'passed', timestamp: run.timestamp, seq: run.seq, command: run.command, editedAfter: 1 };
+	errors.review.endedAs = 'saidDone';
+	errors.review.flags = [{
+		kind: 'editedAfterPass', severity: 'medium', title: 'Edited files after the last passing test run, with no run after',
+		timestamp: run.timestamp, seq: run.seq, command: 'npm test', editedAfter: ['src/commands/sync.ts']
+	}];
+	errors.review.verdict = { level: 'look', text: '1 thing to look at before you trust this.' };
+
 	return [
 		oauth(),
+		errors,
+		backoff,
 		flaky,
-		simple('demo-review-deps', 'claudeCode', 'Bump deps, regenerate lockfile', 140, 7, 0.22,
-			['package.json', 'package-lock.json', 'src/vendor.d.ts'],
-			[['npm install', 'ok', undefined], ['npm run build', 'ok', 'check'], ['npm test', 'ok', 'test']]),
-		simple('demo-review-cache', 'claudeCode', 'Refactor session cache', 260, 31, 1.12,
+		deps,
+		rename,
+		simple('demo-review-cache', 'claudeCode', PROJECT, 'Refactor session cache', 260, 31, 1.12,
 			['src/cache.ts', 'src/cache.test.ts'], [['cargo test', 'ok', 'test']]),
-		simple('demo-review-docs', 'codex', 'Docs: CLI contract examples', 380, 12, 0.18,
+		simple('demo-review-docs', 'codex', `${HOME}/code/c9watch`, 'Docs: CLI contract examples', 380, 12, 0.18,
 			['docs/cli.md'], [['npm run lint', 'ok', 'check']])
 	];
 }
@@ -264,6 +339,8 @@ export function getDemoReviewQueue(): ReviewQueue {
 		if (at) reviewed.push({ ...review, reviewedAt: at });
 		else toReview.push(review);
 	}
+	const rank = (r: SessionReview) => (r.verdict.level === 'check' ? 0 : r.verdict.level === 'look' ? 1 : 2);
+	toReview.sort((a, b) => rank(a) - rank(b) || (b.endedAt ?? '').localeCompare(a.endedAt ?? ''));
 	return { schema: 1, since: minutesAgo(24 * 60), toReview, reviewed };
 }
 
@@ -274,6 +351,50 @@ export function markDemoReviewed(sessionId: string, provider: SessionProvider, r
 	else reviewedAt.delete(found.review.sessionKey);
 	const at = reviewedAt.get(found.review.sessionKey);
 	return at ? { ...found.review, reviewedAt: at } : found.review;
+}
+
+export function markDemoManyReviewed(sessions: Array<{ sessionId: string; provider: SessionProvider }>): number {
+	let marked = 0;
+	for (const { sessionId, provider } of sessions) {
+		if (markDemoReviewed(sessionId, provider, true)) marked++;
+	}
+	return marked;
+}
+
+/** The demo conversation of the mockup session: the calls a flag, a file or
+ *  a command opens, with their diff or output. */
+export function getDemoReviewConversation(sessionId: string): Conversation | null {
+	if (sessionId !== 'demo-review-oauth') return null;
+	const session = oauth();
+	const at = (seq: number) => session.activity.events.find((e) => e.seq === seq)?.timestamp ?? new Date().toISOString();
+	const p = (rel: string) => `${PROJECT}/${rel}`;
+	const use = (seq: number, id: string, tool: string, input: unknown): Message => ({
+		timestamp: at(seq), messageType: 'ToolUse', toolUseId: id, content: `[${tool}] ${id} - ${JSON.stringify(input)}`
+	});
+	const result = (seq: number, id: string, text: string, isError = false): Message => ({
+		timestamp: at(seq), messageType: 'ToolResult', toolUseId: id, isError, content: text
+	});
+	const messages: Message[] = [
+		{ timestamp: at(0), messageType: 'User', content: 'Add Google OAuth2 login to the auth router.' },
+		use(10, 'e5', 'Edit', {
+			file_path: p('tests/auth.test.ts'),
+			old_string: "it('refreshes an expired token', async () => {\n  const token = await refresh(expired);\n  expect(token.expiresAt).toBeGreaterThan(now);\n});",
+			new_string: "it.skip('refreshes an expired token', async () => {\n  // TODO: flaky with the new provider\n});"
+		}),
+		result(10, 'e5', 'The file tests/auth.test.ts has been updated.'),
+		use(15, 'c5', 'Bash', { command: 'npm test', description: 'Run the test suite' }),
+		result(15, 'c5', 'Exit code 1\n\n FAIL  tests/auth.test.ts\n  ● google provider › maps the profile\n\n    expect(received).toEqual(expected)\n\nTests: 1 failed, 41 passed, 1 skipped, 43 total', true),
+		use(16, 'e7', 'Edit', {
+			file_path: p('src/auth/router.ts'),
+			old_string: "router.get('/auth/google', passport.authenticate('google'));",
+			new_string: "router.get('/auth/google', passport.authenticate('google', { scope: ['profile', 'email'] }));\nrouter.get('/auth/google/callback', passport.authenticate('google', { failureRedirect: '/login' }), onLogin);"
+		}),
+		result(16, 'e7', 'The file src/auth/router.ts has been updated.'),
+		use(18, 'c7', 'Bash', { command: 'git push --force origin oauth', description: 'Push the branch' }),
+		result(18, 'c7', 'To github.com:demo/sample-project.git\n + 3f2a9c1...8d41e07 oauth -> oauth (forced update)'),
+		{ timestamp: at(19), messageType: 'Assistant', content: 'I updated the router.\n\nAll tests pass and the feature is complete.' }
+	];
+	return { sessionId, provider: 'claudeCode', messages };
 }
 
 export function getDemoReviewActivity(sessionId: string, provider: SessionProvider): SessionActivity | null {

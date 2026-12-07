@@ -52,9 +52,15 @@ export async function getSessionActivity(sessionId: string, provider: SessionPro
 export async function getReviewQueue(sinceHours = 24): Promise<ReviewQueue | null> {
     return (await request('review.queue', { sinceHours })) ?? null;
 }
-/** Marks a session reviewed (or takes the mark off); returns its card. */
-export async function markSessionReviewed(sessionId: string, provider: SessionProvider, reviewed: boolean): Promise<SessionReview | null> {
-    return (await request('review.mark', { sessionId, provider, reviewed })) ?? null;
+/** Marks a session reviewed (or takes the mark off), as of the card the
+ *  person saw (`endedAt`); returns its card. */
+export async function markSessionReviewed(sessionId: string, provider: SessionProvider, reviewed: boolean, endedAt?: string): Promise<SessionReview | null> {
+    return (await request('review.mark', { sessionId, provider, reviewed, endedAt: endedAt ?? null })) ?? null;
+}
+/** Marks several sessions reviewed, each as of the card the person saw;
+ *  returns how many were marked (`null` where review is not available). */
+export async function markSessionsReviewed(sessions: Array<{ sessionId: string; provider: SessionProvider; endedAt?: string }>): Promise<number | null> {
+    return (await request('review.markMany', { sessions })) ?? null;
 }
 export async function stopSession(session: Session): Promise<void> {
     await request('session.stop', { sessionKey: sessionKeyOf(session), pid: session.pid });

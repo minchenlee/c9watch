@@ -42,7 +42,7 @@
     {
       "kind": "historyRewrite",
       "severity": "medium",
-      "title": "Ran a command that rewrites history",
+      "title": "Ran a command that can lose commits or rewrite a remote",
       "timestamp": "2026-01-01T14:00:50.000Z",
       "seq": 8,
       "callId": "c5",
@@ -61,7 +61,8 @@
         "removed": 12,
         "edits": 2,
         "seq": 2,
-        "timestamp": "2026-01-01T14:00:20.000Z"
+        "timestamp": "2026-01-01T14:00:20.000Z",
+        "lastSeq": 7
       },
       {
         "path": "/Users/dev/.zshrc",
@@ -71,7 +72,8 @@
         "removed": 0,
         "edits": 1,
         "seq": 3,
-        "timestamp": "2026-01-01T14:00:25.000Z"
+        "timestamp": "2026-01-01T14:00:25.000Z",
+        "lastSeq": 3
       }
     ]
   },
@@ -93,7 +95,9 @@
         "status": "error",
         "exitCode": 2,
         "durationMs": 1000,
-        "check": "check"
+        "check": "check",
+        "result": "failed",
+        "laterPassed": true
       },
       {
         "seq": 5,
@@ -101,7 +105,8 @@
         "command": "npm run check",
         "status": "ok",
         "durationMs": 1000,
-        "check": "check"
+        "check": "check",
+        "result": "passed"
       },
       {
         "seq": 6,
@@ -110,14 +115,16 @@
         "status": "error",
         "exitCode": 1,
         "durationMs": 1000,
-        "check": "test"
+        "check": "test",
+        "result": "failed"
       },
       {
         "seq": 8,
         "timestamp": "2026-01-01T14:00:50.000Z",
         "command": "git push --force origin oauth",
         "status": "ok",
-        "durationMs": 1000
+        "durationMs": 1000,
+        "risk": "rewritesHistory"
       }
     ]
   },
@@ -130,15 +137,19 @@
     "subagents": 0,
     "lastTest": {
       "status": "error",
+      "result": "failed",
       "timestamp": "2026-01-01T14:00:40.000Z",
       "seq": 6,
-      "command": "npm test"
+      "command": "npm test",
+      "editedAfter": 1
     },
     "lastCheck": {
       "status": "ok",
+      "result": "passed",
       "timestamp": "2026-01-01T14:00:35.000Z",
       "seq": 5,
-      "command": "npm run check"
+      "command": "npm run check",
+      "editedAfter": 1
     }
   }
 }

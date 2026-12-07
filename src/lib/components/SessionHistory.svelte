@@ -12,6 +12,7 @@
 	import { providerFilter } from '$lib/stores/provider-filter';
 	import { matchesProvider, providerFilterLabel, providerSessionKey } from '$lib/provider';
 	import ProviderBadge from './ProviderBadge.svelte';
+	import ReviewMark from './ReviewMark.svelte';
 
 	// ── Props ────────────────────────────────────────────────────────
 	let { activeSessionIds = new Set<string>() }: { activeSessionIds?: Set<string> } = $props();
@@ -448,7 +449,7 @@
 									{#if entryTitle(entry)}<span class="row-title">{@html highlight(entryTitle(entry), query)}</span>{/if}
 									<span class="row-display">{@html highlight((snippet ?? entry.display) || (isSourceGone(entry) ? PROMPT_NOT_KEPT : '(no prompt)'), query)}</span>
 								</span>
-								<span class="row-badge-slot">{#if activeSessionIds.has(entryKey(entry))}<span class="active-badge">ACTIVE</span>{/if}{#if isSourceGone(entry)}<span class="gone-badge">{SOURCE_GONE_BADGE}</span>{/if}<ProviderBadge provider={entry.provider} surface={entry.surface} compact /></span>
+								<span class="row-badge-slot"><ReviewMark sessionKey={entryKey(entry)} as="span" />{#if activeSessionIds.has(entryKey(entry))}<span class="active-badge">ACTIVE</span>{/if}{#if isSourceGone(entry)}<span class="gone-badge">{SOURCE_GONE_BADGE}</span>{/if}<ProviderBadge provider={entry.provider} surface={entry.surface} compact /></span>
 								<span class="row-time">{relativeTime(entry.timestamp)}</span>
 							</button>
 						{/each}
@@ -468,7 +469,7 @@
 					<div class="row-content">
 						<div class="row-top-grid">
 							<span class="row-project">{entry.projectName}</span>
-								<span class="row-badge-slot">{#if activeSessionIds.has(entryKey(entry))}<span class="active-badge">ACTIVE</span>{/if}{#if isSourceGone(entry)}<span class="gone-badge">{SOURCE_GONE_BADGE}</span>{/if}<ProviderBadge provider={entry.provider} surface={entry.surface} compact /></span>
+								<span class="row-badge-slot"><ReviewMark sessionKey={entryKey(entry)} as="span" />{#if activeSessionIds.has(entryKey(entry))}<span class="active-badge">ACTIVE</span>{/if}{#if isSourceGone(entry)}<span class="gone-badge">{SOURCE_GONE_BADGE}</span>{/if}<ProviderBadge provider={entry.provider} surface={entry.surface} compact /></span>
 							<span class="row-time">{relativeTime(entry.timestamp)}</span>
 						</div>
 						<span class="row-prompt">

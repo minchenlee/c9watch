@@ -256,12 +256,27 @@ async fn mark_session_reviewed(
     session_id: String,
     provider: session::SessionProvider,
     reviewed: bool,
+    ended_at: Option<String>,
 ) -> Result<session::review::SessionReview, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        session::review::set_user_reviewed(&session_id, provider, reviewed)
+        session::review::set_user_reviewed(&session_id, provider, reviewed, ended_at.as_deref())
     })
     .await
     .map_err(|error| format!("Failed to mark the session: {error}"))?
+}
+
+/// Marks several sessions reviewed at once, each as of the card the person
+/// saw. Returns how many were marked.
+#[cfg(all(not(mobile), feature = "gui"))]
+#[tauri::command]
+async fn mark_sessions_reviewed(
+    sessions: Vec<session::review::SeenSession>,
+) -> Result<u32, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        session::review::mark_user_sessions_reviewed(&sessions)
+    })
+    .await
+    .map_err(|error| format!("Failed to mark the sessions: {error}"))?
 }
 
 #[cfg(all(not(mobile), feature = "gui"))]
@@ -1023,6 +1038,7 @@ pub fn run() {
             get_session_activity,
             get_review_queue,
             mark_session_reviewed,
+            mark_sessions_reviewed,
             get_session_history,
             deep_search_sessions,
             get_cost_data,

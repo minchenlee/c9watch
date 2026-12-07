@@ -643,52 +643,85 @@ with the same errors. Other providers get
 `review is not supported for Cursor sessions (supported: Claude Code, Codex)`.
 
 **Flags are rules, not judgement.** No model is asked. Each flag points at one
-event of the session's [activity](#activity--what-a-session-did) (`seq`):
+event of the session's [activity](#activity--what-a-session-did) (`seq`). No
+flag is not a pass: the verdict is `passed` only when the last test run (or
+check) with a known result passed after the last edit.
+
+A test or check run's `result` is `passed` or `failed` by its exit status, and
+`unknown` when the exit status does not say: the run is piped (`cargo test |
+tail`, unless `set -o pipefail`), followed by `||` (`npm test || true`) or by
+`;` and another command, put in the background, or refused or stopped.
 
 | `kind` | `severity` | When |
 |--------|------------|------|
-| `claimedSuccess` | `high` | The last test run failed (or, with no test run, the last check such as a build or lint), and the agent's last message, written after it, says the work is done or passing, with no sentence that admits a failure. The flag quotes that sentence. |
-| `endedOnFailure` | `medium` | The same failed run, without such a claim. |
-| `outsideProject` | `medium` | A file edit outside the session's project folder. Temporary folders (`/tmp`, `/var/folders`) and Claude Code plan files are not counted. |
-| `historyRewrite` | `medium` | A git command that rewrites or drops history and did not fail: `push --force` (and `-f`, `+ref`, `--force-with-lease`, `--mirror`), `reset --hard`, `rebase` (not `--abort`/`--continue`), `commit --amend`, `branch -D`, `filter-branch`, `filter-repo`. |
+| `claimedSuccess` | `high` | The last test run with a known result failed (or, with none, the last check such as a build or lint), and the agent's last message, written after it, says the tests pass or the work is done, with no sentence that admits a failure. The flag quotes that sentence. |
+| `endedOnFailure` | `medium` | The same failed run, without such a claim. A weaker claim ("fixed", "implemented", "works") is quoted but stays medium. |
+| `narrowerRerun` | `medium` | After a test run failed, only a narrower run of it passed: the same command with more arguments (`npm test` failed, `npm test src/a.test.ts` passed). |
+| `editedAfterPass` | `medium` | Files were edited after the last passing run, with no run after them. Temporary files, plan files and docs are not counted. |
+| `noTestRun` | `medium` | The agent edited code and its last message claims success, with no test or check run whose result is known. |
+| `testsChanged` | `medium` | An added line skips or disables a test (`.skip(`, `xit(`, `#[ignore]`, `@pytest.mark.skip`...), or a test file lost at least 5 more lines than it gained after a failing test run. |
+| `outsideProject` | `medium` | A file edit outside the session's git repository (or its folder, outside a repository). Temporary folders (`/tmp`, `/var/tmp`, `/var/folders`, `$TMPDIR`) and Claude Code plan files are not counted. Paths are compared with symlinks resolved. |
+| `historyRewrite` | `medium` | A git command that can lose commits or change a remote and did not fail: `push --force` (`-f`, `+ref`, `--mirror`, `--delete`, `:branch`), `reset --hard`, `branch -D`, `filter-branch`, `filter-repo`, `update-ref -d`, `reflog expire`. `rebase`, `commit --amend` and `push --force-with-lease` rewrite the agent's own commits: the command list marks them (`risk: rewritesOwnHistory`), with no flag. |
+| `discardsWork` | `medium` | A command that can throw away files or changes: `rm -rf` (not of `node_modules`, `dist`, `target` and other build output, or `/tmp`), `git clean -f`, `git checkout -- <path>`, `git restore` (not `--staged`), `git stash drop`/`clear`. |
+| `skippedHooks` | `medium` | A git `commit`, `push` or `merge` with `--no-verify`. |
+| `sensitiveFile` | `medium` | An env file (`.env`, `.env.local`; not `.env.example`), CI config (`.github/workflows/`, `.gitlab-ci.yml`...) or dependency manifest (`package.json`, `Cargo.toml`, `pyproject.toml`, `go.mod`...) was edited. One flag per kind. |
+| `unrecordedChanges` | `medium` | Files of the working tree (`git status`) changed while the session ran, by their change time, that no recorded edit shows: shell edits (`sed -i`), installs, generators, subagents. Read when the card is built, so a later change to the file hides it. Deleted files are not listed. |
 
 A command is a test run or a check by its words: `npm test`, `cargo test`,
 `pytest`, `go test`, `vitest`... are tests; `cargo check`/`clippy`/`build`,
-`tsc`, `npm run check`/`lint`/`build`, `ruff`, `eslint`... are checks. A claim
-is a sentence with words such as "all tests pass", "done", "fixed", "works",
-"完成" or "✅"; a sentence with words such as "fail", "error" or "couldn't"
-admits a failure. The rules read words, not shell grammar or meaning, so they
-can miss a case or flag one that is fine (`echo git push --force` is flagged).
+`tsc`, `npm run check`/`lint`/`build`, `ruff`, `eslint`... are checks. Options
+before the subcommand (`pnpm -C web test`, `cargo +nightly test`), wrappers
+(`npx`, `timeout 300`, `uv run`) and `bash -c '…'` are read through. Quoted
+text and heredoc bodies (a commit message) are not read as commands.
+
+A strong claim is a sentence that says the tests pass or the work is done
+("all tests pass", "0 failed", "is complete", "Done.", "ready for review",
+"完成", "✅"); a weak one says a step worked ("fixed", "implemented", "works").
+A negated claim ("none of the tests passed") admits a failure, and so does a
+sentence with "fail", "error" or "broken" that is about tests, a build or a
+check, or one with "couldn't" or "not yet". "No errors" is no failure. The
+rules read words, not meaning, so they can miss a case or flag one that is
+fine.
 
 **Card** (one JSON object, `schema: 1`; `c9watch schema review`):
 `sessionKey`, `sessionId`, `provider`, `title` (History title), `projectPath`,
 `gitBranch`, `startedAt`, `endedAt`, `endedAs` (`saidDone`, `waitingForYou`,
 `stoppedByYou`, `midTurn`), `verdict` (`level`: `check` with a high flag,
-`look` with only medium flags, `clear`; and one sentence), `flags`, `files`
-(`count`, `added`, `removed` and `items` with `displayPath`, line counts when
-the records give them, `outsideProject`, `created`, `deleted`), `commands`
-(`count`, `failed`, `items` with `status`, `exitCode`, `check`), `facts`
-(`durationMs`, `activeMs`, `waits`, `waitMs`, `cost`, `subagents`,
-`lastTest`, `lastCheck`) and `reviewedAt`.
+`look` with only medium flags, `passed`, `clear`; and one sentence), `flags`,
+`files` (`count`, `added`, `removed`, `items` with `displayPath`, line counts
+when the records give them, `outsideProject`, `created`, `deleted`, and
+`unrecorded`), `commands` (`count`, `failed`, `items` with `status`,
+`exitCode`, `check`, `result`, `unknownBecause`, `laterPassed`, `risk`),
+`facts` (`durationMs`, `activeMs`, `waits`, `waitMs`, `cost`, `subagents`,
+`lastTest`, `lastCheck` with `result` and `editedAfter`) and `reviewedAt`.
+
+`files` counts the edits the agent made with its edit tools. Changes made by
+shell commands or subagents are only in `unrecorded`.
 
 The card holds command text, paths and a quote of the agent's last message,
 as `view` prints them. It is not served to remote clients.
 
 **Queue** (`review` without a session): `{schema, since, toReview, reviewed}`,
-newest first, one short item per session (`sessionKey`, `title`, `endedAt`,
-`endedAs`, `verdict` level, flag kinds, counts, `cost`, `reviewedAt`). It lists
-the Claude Code and Codex History rows whose last record is inside the window
-(at most 40 sessions are read). A session with no file change and no command
-is left out, and so is one whose record ends in a turn and is less than 5
-minutes old (still working).
+one short item per session (`sessionKey`, `title`, `projectPath`, `endedAt`,
+`endedAs`, `verdict` level, flag kinds, counts, `cost`, `reviewedAt`).
+`toReview` lists flagged sessions first (high, then medium), each group newest
+first; `reviewed` is newest first. It lists the Claude Code and Codex History
+rows whose last record is inside the window, at most 40 sessions. A session
+with no file change and no command is left out, and so is one whose record
+ends in a turn and is less than 5 minutes old (still working), and one that
+waits for a reply without saying it is done and has waited less than 10
+minutes (the person is likely still talking to it).
 
 **Reviewed.** `--mark` writes the session key, the time and the session's
 `endedAt` to `reviewed.json` in c9watch's data folder (macOS:
 `~/Library/Application Support/com.minchenlee.c9watch/`). The app's "Mark
-reviewed" writes the same file. A session with records after its mark is to
-review again. `review` writes nothing else; reading the queue lists Codex
-threads through the archive, which can update
-`~/.codex/c9watch-archive-cache.json`, as `history` does.
+reviewed" writes the same file, with the `endedAt` of the card on screen, so
+records the person has not seen keep the session to review. A session with
+records after its mark is to review again. Writers take a lock on
+`reviewed.json.lock`; an unreadable `reviewed.json` is an error, not an empty
+list. `review` writes nothing else; reading the queue lists Codex threads
+through the archive, which can update `~/.codex/c9watch-archive-cache.json`,
+as `history` does, and runs `git status` in each session's repository.
 
 ### `stop` — Stop a Session
 

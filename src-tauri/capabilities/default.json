@@ -25,6 +25,7 @@
     "allow-get-session-activity",
     "allow-get-review-queue",
     "allow-mark-session-reviewed",
+    "allow-mark-sessions-reviewed",
     "allow-get-local-index-status",
     "allow-get-gone-session-activity",
     "allow-preview-local-index-retention",

@@ -106,8 +106,8 @@
 //! file, as `codex_archive` does.
 
 use crate::session::activity::{
-    primary_model, ActivityCost, ActivityStatus, AgentMessage, CommandRecord, FileOp, LineCount,
-    RawActivity, RawEvent, RawKind, ReviewFacts,
+    primary_model, skips_a_test, ActivityCost, ActivityStatus, AgentMessage, CommandRecord, FileOp,
+    LineCount, RawActivity, RawEvent, RawKind, ReviewFacts,
 };
 use crate::session::codex_archive::CodexTokenUsage;
 use crate::session::source::{SessionIdentity, SessionProvider};
@@ -852,12 +852,13 @@ impl Extractor {
     /// Keeps the lines each file of `patch` adds and removes, for the
     /// review card.
     fn note_patch_lines(&mut self, call_id: Option<&str>, patch: &str) {
-        for (path, added, removed) in patch_line_counts(patch) {
+        for (path, added, removed, skips) in patch_line_counts(patch) {
             self.review.line_counts.push(LineCount {
                 call_id: call_id.map(str::to_string),
                 path,
                 added,
                 removed,
+                skips,
             });
         }
     }
@@ -1102,21 +1103,33 @@ fn patch_files(patch: &str) -> Vec<RawKind> {
 /// Lines added and removed per file of an `apply_patch` patch, under the
 /// path [`patch_files`] gives the file (the new path of a move). Content
 /// lines start with `+` or `-`; headers start with `***`.
-fn patch_line_counts(patch: &str) -> Vec<(String, u32, u32)> {
-    let mut counts: Vec<(String, u32, u32)> = Vec::new();
+fn patch_line_counts(patch: &str) -> Vec<(String, u32, u32, u32)> {
+    // (path, added, removed, skips, counted): a deleted file's patch holds
+    // no lines, so its counts are unknown and it is left out.
+    let mut counts: Vec<(String, u32, u32, u32, bool)> = Vec::new();
+    let mut updating = false;
     for line in patch.lines() {
         let trimmed = line.trim_end();
-        let header = ["*** Add File: ", "*** Update File: ", "*** Delete File: "]
-            .into_iter()
-            .find_map(|prefix| trimmed.strip_prefix(prefix).map(str::trim));
-        if let Some(path) = header {
+        let header = [
+            ("*** Add File: ", true),
+            ("*** Update File: ", true),
+            ("*** Delete File: ", false),
+        ]
+        .into_iter()
+        .find_map(|(prefix, counted)| {
+            trimmed
+                .strip_prefix(prefix)
+                .map(|path| (path.trim(), counted, prefix.contains("Update")))
+        });
+        if let Some((path, counted, update)) = header {
+            updating = update;
             if !path.is_empty() {
-                counts.push((path.to_string(), 0, 0));
+                counts.push((path.to_string(), 0, 0, 0, counted));
             }
             continue;
         }
         if let Some(target) = trimmed.strip_prefix("*** Move to: ").map(str::trim) {
-            if let Some(last) = counts.last_mut().filter(|_| !target.is_empty()) {
+            if let Some(last) = counts.last_mut().filter(|_| updating && !target.is_empty()) {
                 last.0 = target.to_string();
             }
             continue;
@@ -1127,13 +1140,20 @@ fn patch_line_counts(patch: &str) -> Vec<(String, u32, u32)> {
         let Some(last) = counts.last_mut() else {
             continue;
         };
-        if line.starts_with('+') {
+        if let Some(rest) = line.strip_prefix('+') {
             last.1 += 1;
+            if skips_a_test(rest) {
+                last.3 += 1;
+            }
         } else if line.starts_with('-') {
             last.2 += 1;
         }
     }
     counts
+        .into_iter()
+        .filter(|entry| entry.4)
+        .map(|(path, added, removed, skips, _)| (path, added, removed, skips))
+        .collect()
 }
 
 // ── Code-mode scripts ───────────────────────────────────────────────

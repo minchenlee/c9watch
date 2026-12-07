@@ -46,6 +46,7 @@ pub mod notification;
 pub mod rename;
 pub mod report;
 pub mod review;
+mod review_rules;
 pub mod state;
 pub mod tasks;
 pub mod transitions;

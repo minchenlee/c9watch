@@ -452,6 +452,10 @@ pub struct ReviewFacts {
     /// Exit code of a command, by the command's call id, when the records
     /// give one.
     pub exit_codes: Vec<(String, i64)>,
+    /// Call ids of commands that did not run to their end where the record
+    /// can see it: started in the background, or refused, blocked or
+    /// interrupted. Their exit status says nothing about the command.
+    pub unfinished: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -468,6 +472,36 @@ pub struct LineCount {
     pub path: String,
     pub added: u32,
     pub removed: u32,
+    /// Added lines that skip or disable a test ([`skips_a_test`]).
+    pub skips: u32,
+}
+
+/// Whether an added source line skips or disables a test: `.skip(`,
+/// `xit(`, `#[ignore]`, `@pytest.mark.skip`, `t.Skip(`, `@Disabled`...
+pub fn skips_a_test(line: &str) -> bool {
+    let line = line.trim();
+    if line.starts_with("//") && !line.contains("skip") {
+        return false;
+    }
+    [
+        ".skip(",
+        ".skip`",
+        ".todo(",
+        "xit(",
+        "xdescribe(",
+        "xtest(",
+        "#[ignore",
+        "@pytest.mark.skip",
+        "@pytest.mark.xfail",
+        "@unittest.skip",
+        "pytest.skip(",
+        "t.skip(",
+        "@disabled",
+        "@ignore",
+        "skip: true",
+    ]
+    .iter()
+    .any(|marker| line.to_ascii_lowercase().contains(marker))
 }
 
 /// One fact from the records.

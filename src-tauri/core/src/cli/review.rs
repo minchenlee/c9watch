@@ -57,12 +57,16 @@ pub(super) fn cmd_review(
     let (session_id, provider) = super::activity::resolve(&home, reference)?;
     let mut review = session_review_in(&home, &session_id, provider)?;
     review.title = history_title(&home, provider, &session_id);
-    if mark {
+    if mark || unmark {
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        store.mark(&review, &now);
-        store.save(&store_path)?;
-    } else if unmark && store.unmark(&review.session_key) {
-        store.save(&store_path)?;
+        store = ReviewStore::update(&store_path, |store| {
+            if mark {
+                store.mark(&review, &now, None);
+            } else {
+                store.unmark(&review.session_key);
+            }
+            store.clone()
+        })?;
     }
     review.reviewed_at = store.reviewed_at(&review).map(str::to_string);
     super::print_json(&review, pretty)

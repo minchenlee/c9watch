@@ -45,7 +45,7 @@
 	import { initAwayTracking, markPidSeen } from '$lib/stores/away';
 	import { refreshSessionHistory } from '$lib/stores/history';
 	import ReviewTab from '$lib/components/ReviewTab.svelte';
-	import { reviewQueue, refreshReviewQueue } from '$lib/stores/review';
+	import { reviewQueue, refreshReviewQueue, resetReviewQueue, reviewRequest } from '$lib/stores/review';
 	import MemoryViewer from '$lib/components/MemoryViewer.svelte';
 	import SettingsTab from '$lib/components/SettingsTab.svelte';
 	import { observedWorkingSince } from '$lib/stores/monitor-clock';
@@ -122,14 +122,31 @@
 	let activeTab = $state<'monitor' | 'review' | 'history' | 'cost' | 'memory' | 'settings'>('monitor');
 	let reviewCount = $derived($reviewQueue?.toReview.length ?? 0);
 
-	// The REVIEW tab's count: read the queue now, every few minutes, and
-	// again when demo mode swaps the data source.
+	// The REVIEW tab's count and the ▲ marks: read the queue now, every
+	// minute while the tab is open (every few minutes otherwise), when the
+	// window gets focus, and afresh when demo mode swaps the data source.
 	const REVIEW_REFRESH_MS = 5 * 60 * 1000;
+	const REVIEW_REFRESH_OPEN_MS = 60 * 1000;
+	let reviewSource: boolean | null = null;
 	$effect(() => {
-		void demoActive;
-		void refreshReviewQueue();
-		const timer = setInterval(() => void refreshReviewQueue(), REVIEW_REFRESH_MS);
-		return () => clearInterval(timer);
+		const demo = demoActive;
+		if (reviewSource !== null && reviewSource !== demo) void resetReviewQueue();
+		else void refreshReviewQueue();
+		reviewSource = demo;
+	});
+	$effect(() => {
+		const every = activeTab === 'review' ? REVIEW_REFRESH_OPEN_MS : REVIEW_REFRESH_MS;
+		const timer = setInterval(() => void refreshReviewQueue(), every);
+		const onFocus = () => void refreshReviewQueue();
+		window.addEventListener('focus', onFocus);
+		return () => {
+			clearInterval(timer);
+			window.removeEventListener('focus', onFocus);
+		};
+	});
+	// A ▲ on a Monitor card or History row opens that session's card.
+	$effect(() => {
+		if ($reviewRequest) activeTab = 'review';
 	});
 	let fdaLikelyNeeded = $state(false);
 	let hiddenClaudeSessions = $state<HiddenClaudeSession[]>([]);

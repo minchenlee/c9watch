@@ -29,6 +29,7 @@ fn main() {
             "get_session_activity",
             "get_review_queue",
             "mark_session_reviewed",
+            "mark_sessions_reviewed",
             "get_local_index_status",
             "get_gone_session_activity",
             "preview_local_index_retention",

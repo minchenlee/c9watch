@@ -10,7 +10,7 @@
   "endedAs": "waitingForYou",
   "verdict": {
     "level": "clear",
-    "text": "Nothing flagged: no failing run at the end, no change outside the project, no history rewrite."
+    "text": "No rule matched. The rules cover failing or missing test runs, test changes, files outside the project and risky commands; they are not a pass."
   },
   "flags": [],
   "files": {
@@ -21,7 +21,8 @@
         "displayPath": "src/file-2.md",
         "edits": 2,
         "seq": 14,
-        "timestamp": "2026-01-01T00:07:14.290Z"
+        "timestamp": "2026-01-01T00:07:14.290Z",
+        "lastSeq": 15
       }
     ]
   },
