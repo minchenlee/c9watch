@@ -29,7 +29,8 @@ Rows are where the session runs. Columns are the agent that runs it.
 |---|---|---|---|---|---|
 | Terminal.app | Tab/pane ¹ | No ⁶ | No ⁶ | No ⁶ | No ⁶ |
 | iTerm2 | Tab/pane ¹ | No ⁶ | No ⁶ | No ⁶ | No ⁶ |
-| Ghostty (1.3+) | Tab/pane if unique, else App ² | No ⁶ | No ⁶ | No ⁶ | No ⁶ |
+| Ghostty 1.4+ | Tab/pane ² |
+| Ghostty 1.3 | Tab/pane if unique, else App ² | No ⁶ | No ⁶ | No ⁶ | No ⁶ |
 | Warp | App ³ | No ⁶ | No ⁶ | No ⁶ | No ⁶ |
 | WezTerm | Tab/pane ⁹ | No ⁶ | No ⁶ | No ⁶ | No ⁶ |
 | kitty | Tab/pane with remote control on, else App ¹⁰ | No ⁶ | No ⁶ | No ⁶ | No ⁶ |
@@ -52,17 +53,25 @@ and record the result there.
    Tests: `jump::tests::terminal_and_iterm_with_tty_select_the_exact_tab`,
    `terminal_without_tty_only_activates_the_app`.
    Manual: checklist §1, §2.
-2. **Ghostty.** Ghostty 1.3 has an AppleScript dictionary (`terminal`,
-   `focus`, `working directory`), checked in
-   `/Applications/Ghostty.app/Contents/Resources/Ghostty.sdef` (1.3.1). A
-   Ghostty terminal does not expose its tty or pid, so c9watch matches the
-   session's project directory. It focuses the terminal only when exactly one
-   Ghostty terminal has that directory. With two or more, or none, it only
-   brings Ghostty to the front. It also needs `macos-applescript = true`
-   (the default).
-   Tests: `ghostty_matches_a_unique_working_directory`,
-   `ghostty_as_outer_terminal_only_activates`. The script compiles with
-   `osacompile`.
+2. **Ghostty.** Ghostty has an AppleScript dictionary from 1.3 (`terminal`,
+   `focus`, `working directory`). It needs `macos-applescript = true` (the
+   default).
+   - **1.4 and later:** a terminal also has `tty` and `pid` (checked in
+     `macos/Ghostty.sdef` of the Ghostty source, and on Ghostty 1.4.0).
+     c9watch matches the session's tty, so the terminal is exact, also for
+     the Ghostty tab that shows a tmux or Herdr client.
+   - **1.3:** a terminal has no tty, so c9watch matches the session's
+     project directory. It focuses the terminal only when exactly one has
+     that directory. With two or more, or none, it only brings Ghostty to
+     the front. The directory is compared without a trailing slash and
+     also in its resolved form (`/tmp/x` is `/private/tmp/x`). A tab that
+     runs a command directly, with no shell, reports no directory and is
+     not matched.
+   One script does both: it tries the tty first and falls back to the
+   directory when Ghostty does not answer for the tty.
+   Tests: `ghostty_matches_the_tty_first_then_the_directory`,
+   `ghostty_matches_a_unique_working_directory`,
+   `ghostty_directory_spellings`.
    Manual: checklist §3.
 3. **Warp.** Warp has no public interface that focuses an existing session
    by process or session identity. Its URI scheme and launch configurations
@@ -77,6 +86,8 @@ and record the result there.
    that hosts the client, with the rules of that terminal's row (for
    example, the exact iTerm2 tab of the client tty). Detached tmux sessions
    have no client to show: the pane is selected, but no window comes up.
+   The session's environment is read from the kernel, so a socket path
+   with a space in it works (`procargs2_env_keeps_spaces_in_values`).
    Tests: `tmux_selects_window_and_pane_then_focuses_the_client_terminal`,
    `tmux_switches_a_client_that_shows_another_session`,
    `choose_tmux_client_prefers_one_already_on_the_session`,
@@ -88,7 +99,12 @@ and record the result there.
    (checked with `herdr agent focus --help`, herdr 0.9.1). Then it focuses
    the terminal that runs a `herdr` client for the same Herdr session. A
    non-terminal Herdr client (for example a desktop app) is not found: the
-   pane is focused inside Herdr, but no window comes up. The pane id comes
+   pane is focused inside Herdr, but no window comes up. When Herdr does
+   not know the agent in the pane (`agent_not_found`), the pane is not
+   selected, and c9watch still brings the client's terminal to the front
+   (`herdr_that_does_not_know_the_agent_still_shows_its_terminal`).
+   A session inside the Herdr Core app has no `HERDR_PANE_ID` and is not
+   handled yet. The pane id comes
    from the pane's environment; the session id join key
    (`agent_session.value`) is not used yet.
    Tests: `herdr_focuses_the_agent_pane_on_its_socket_then_the_outer_terminal`,

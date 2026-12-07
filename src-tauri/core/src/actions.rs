@@ -324,8 +324,15 @@ fn resolve_location(pid: u32, project_path: Option<&str>, depth: u8) -> Result<L
             surface.cli = Some(cli);
             surface.project_path = Some(path.to_string());
         } else if cfg!(target_os = "macos") && app == "Ghostty" {
-            surface.ghostty_cwd = Some(path.to_string());
+            let resolved = std::fs::canonicalize(path).ok();
+            surface.ghostty_cwds =
+                jump::ghostty_cwd_candidates(path, resolved.as_deref().and_then(|p| p.to_str()));
         }
+    }
+    // Ghostty 1.4 names each terminal's tty, also for a multiplexer client.
+    #[cfg(target_os = "macos")]
+    if app == "Ghostty" {
+        surface.ghostty_tty = get_session_tty(pid);
     }
     Ok(Location::App(surface))
 }
@@ -557,14 +564,67 @@ fn run_applescript(_script: &str) -> Result<String, String> {
 /// All environment variables of a running process (current user only).
 #[cfg(target_os = "macos")]
 fn process_env(pid: u32) -> HashMap<String, String> {
+    match procargs2(pid).and_then(|raw| jump::parse_procargs2_env(&raw)) {
+        Some(env) => env.into_iter().collect(),
+        None => process_env_from_ps(pid),
+    }
+}
+
+/// The kernel's copy of a process's arguments and environment.
+#[cfg(target_os = "macos")]
+fn procargs2(pid: u32) -> Option<Vec<u8>> {
+    let pid = libc::c_int::try_from(pid).ok()?;
+    let mut argmax: libc::c_int = 0;
+    let mut len = std::mem::size_of::<libc::c_int>();
+    let mut mib = [libc::CTL_KERN, libc::KERN_ARGMAX];
+    // SAFETY: `mib` names two levels, and `argmax` with `len` is a valid
+    // buffer of one c_int for the kernel to fill.
+    let ok = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            2,
+            (&mut argmax as *mut libc::c_int).cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if ok != 0 || argmax <= 0 {
+        return None;
+    }
+    let mut buf = vec![0u8; usize::try_from(argmax).ok()?];
+    let mut size = buf.len();
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+    // SAFETY: `mib` names three levels, and `buf` is `size` writable bytes;
+    // the kernel sets `size` to the bytes it wrote.
+    let ok = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            3,
+            buf.as_mut_ptr().cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if ok != 0 {
+        return None;
+    }
+    buf.truncate(size);
+    Some(buf)
+}
+
+/// Fallback when the kernel does not hand out the environment. `ps eww`
+/// separates entries with spaces, so a value that has a space is cut there.
+#[cfg(target_os = "macos")]
+fn process_env_from_ps(pid: u32) -> HashMap<String, String> {
     let Ok(output) = Command::new("ps")
         .args(["eww", "-o", "command=", "-p", &pid.to_string()])
         .output()
     else {
         return HashMap::new();
     };
-    // `ps eww` appends env as space-separated KEY=VALUE words after the
-    // command. Later words win, so env overrides look-alike arguments.
+    // Later words win, so env overrides look-alike arguments.
     String::from_utf8_lossy(&output.stdout)
         .split_whitespace()
         .filter_map(|word| word.split_once('='))
@@ -1989,6 +2049,25 @@ mod tests {
         let status = child.wait().unwrap();
         use std::os::unix::process::ExitStatusExt;
         assert_eq!(status.signal(), Some(libc::SIGTERM));
+    }
+
+    /// A value with a space, such as a tmux socket under "Application
+    /// Support", is read whole.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn process_env_keeps_a_value_with_spaces() {
+        let mut child = Command::new("sleep")
+            .arg("30")
+            .env("C9WATCH_JUMP_TEST", "/tmp/my sock/default,412,0")
+            .spawn()
+            .unwrap();
+        let env = process_env(child.id());
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(
+            env.get("C9WATCH_JUMP_TEST").map(String::as_str),
+            Some("/tmp/my sock/default,412,0")
+        );
     }
 
     /// Read-only: prints the plan for this test process without running it.

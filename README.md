@@ -221,7 +221,8 @@ For Claude Code sessions (other agents have no process to focus yet):
 |---|---|
 | Terminal.app, iTerm2, WezTerm, tmux, Herdr | The exact tab or pane |
 | kitty | The exact window if kitty's remote control is on, else the app |
-| Ghostty 1.3+ | The exact tab if only one tab is in that directory, else the app |
+| Ghostty 1.4+ | The exact tab |
+| Ghostty 1.3 | The exact tab if only one tab is in that directory, else the app |
 | VS Code, Cursor, Zed, JetBrains | The project window, not the terminal panel |
 | Warp, others | The app only |
 

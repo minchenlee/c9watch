@@ -9,6 +9,8 @@
 use crate::actions::OpenTarget;
 
 /// Where a session lives, from the innermost surface outwards.
+// One value per jump, built and dropped at once: its size does not matter.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Location {
     /// A GUI app owns the session directly (no multiplexer in between).
@@ -46,8 +48,12 @@ pub struct AppSurface {
     pub cli: Option<String>,
     /// URL that focuses a JetBrains project window.
     pub jetbrains_url: Option<String>,
-    /// Directory to match against Ghostty terminals.
-    pub ghostty_cwd: Option<String>,
+    /// Controlling tty for Ghostty, which exposes it from 1.4. Kept apart
+    /// from `tty` because the match may not be available (Ghostty 1.3).
+    pub ghostty_tty: Option<String>,
+    /// Spellings of the project directory to match against Ghostty
+    /// terminals (see [`ghostty_cwd_candidates`]).
+    pub ghostty_cwds: Vec<String>,
     /// Project path to open with `cli`.
     pub project_path: Option<String>,
     /// WezTerm pane of the process (from `WEZTERM_PANE`), with the CLI that
@@ -156,7 +162,9 @@ pub fn plan_jump(location: &Location) -> JumpPlan {
                 program: bin.clone(),
                 args: vec!["agent".into(), "focus".into(), pane.clone()],
                 env,
-                fallback_app: None,
+                // Herdr refuses a pane whose agent it does not know. The
+                // terminal that shows Herdr still comes forward.
+                fallback_app: outer.as_deref().and_then(host_app),
             }];
             with_outer(steps, outer)
         }
@@ -184,11 +192,11 @@ fn plan_app(surface: &AppSurface) -> JumpPlan {
             return applescript(OpenTarget::Terminal, iterm_tty_script(tty), true);
         }
     }
-    if app == "Ghostty" {
-        if let Some(cwd) = &surface.ghostty_cwd {
-            // Exact only when one terminal matches, so the guarantee is the app.
-            return applescript(OpenTarget::Application, ghostty_cwd_script(cwd), false);
-        }
+    if app == "Ghostty" && (surface.ghostty_tty.is_some() || !surface.ghostty_cwds.is_empty()) {
+        // Exact only on Ghostty 1.4+ (tty) or when one terminal matches the
+        // directory, so the guarantee is the app.
+        let script = ghostty_script(surface.ghostty_tty.as_deref(), &surface.ghostty_cwds);
+        return applescript(OpenTarget::Application, script, false);
     }
     if app == "WezTerm" {
         if let Some(wez) = &surface.wezterm {
@@ -352,28 +360,122 @@ pub fn terminal_tty_script(tty: &str) -> String {
     )
 }
 
-/// Ghostty (1.3+): its terminals expose no tty, only a working directory.
-/// Focus the terminal only when exactly one matches; otherwise bring the app
-/// to the front. Two terminals in the same directory are indistinguishable.
-pub fn ghostty_cwd_script(cwd: &str) -> String {
-    format!(
-        r#"
-        tell application "Ghostty"
+/// Ghostty. From 1.4 a terminal exposes its tty, which names the session's
+/// terminal exactly. The tty property is written by its code (`Gtty`), so
+/// the script still compiles against Ghostty 1.3, where reading it fails
+/// and the `try` moves on.
+///
+/// Then, as in 1.3, the working directory: focus the terminal only when
+/// exactly one matches one of `cwds`; two terminals in the same directory
+/// are indistinguishable. Otherwise bring the app to the front.
+pub fn ghostty_script(tty: Option<&str>, cwds: &[String]) -> String {
+    let by_tty = match tty {
+        Some(tty) => format!(
+            r#"
+            try
+                repeat with term in terminals
+                    if («property Gtty» of term) ends with {tty} then
+                        focus term
+                        activate
+                        return "found"
+                    end if
+                end repeat
+            end try"#,
+            tty = applescript_quote(tty.strip_prefix("/dev/").unwrap_or(tty))
+        ),
+        None => String::new(),
+    };
+    let by_cwd = if cwds.is_empty() {
+        String::new()
+    } else {
+        let list: Vec<String> = cwds.iter().map(|c| applescript_quote(c)).collect();
+        format!(
+            r#"
+            set wanted to {{{list}}}
             set matches to {{}}
             repeat with term in terminals
-                if working directory of term is {cwd} then set end of matches to term
+                set wd to ""
+                try
+                    set wd to working directory of term
+                end try
+                if (count of wd) > 1 and wd ends with "/" then set wd to text 1 thru -2 of wd
+                if wd is in wanted then set end of matches to term
             end repeat
             if (count of matches) is 1 then
                 focus (item 1 of matches)
                 activate
                 return "found"
-            end if
+            end if"#,
+            list = list.join(", ")
+        )
+    };
+    format!(
+        r#"
+        tell application "Ghostty"{by_tty}{by_cwd}
             activate
             return "app"
         end tell
-        "#,
-        cwd = applescript_quote(cwd)
+        "#
     )
+}
+
+/// The spellings of one directory that a Ghostty terminal may report: the
+/// path as the session has it and its resolved form (`/tmp/x` is
+/// `/private/tmp/x` on macOS), both without a trailing slash.
+pub fn ghostty_cwd_candidates(path: &str, resolved: Option<&str>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for candidate in [Some(path), resolved].into_iter().flatten() {
+        let trimmed = match candidate.trim_end_matches('/') {
+            "" if candidate.starts_with('/') => "/",
+            other => other,
+        };
+        if !trimmed.is_empty() && !out.iter().any(|c| c == trimmed) {
+            out.push(trimmed.to_string());
+        }
+    }
+    out
+}
+
+/// The environment of a process from macOS `KERN_PROCARGS2`: `argc`, the
+/// executable path, padding, `argc` arguments, then `KEY=VALUE` strings up
+/// to the first empty one. Each string ends in a NUL, so a value keeps its
+/// spaces, which `ps eww` output cannot tell from separators.
+pub fn parse_procargs2_env(raw: &[u8]) -> Option<Vec<(String, String)>> {
+    let argc = i32::from_ne_bytes(raw.get(..4)?.try_into().ok()?);
+    let argc = usize::try_from(argc).ok()?;
+    let mut rest = &raw[4..];
+    // Executable path, then the NULs that pad it.
+    let end = rest.iter().position(|b| *b == 0)?;
+    rest = &rest[end..];
+    let start = rest.iter().position(|b| *b != 0)?;
+    rest = &rest[start..];
+    for _ in 0..argc {
+        let end = rest.iter().position(|b| *b == 0)?;
+        rest = &rest[end + 1..];
+    }
+    let mut env = Vec::new();
+    for entry in rest.split(|b| *b == 0) {
+        if entry.is_empty() {
+            break;
+        }
+        let entry = String::from_utf8_lossy(entry);
+        if let Some((key, value)) = entry.split_once('=') {
+            if !key.is_empty() {
+                env.push((key.to_string(), value.to_string()));
+            }
+        }
+    }
+    Some(env)
+}
+
+/// The app that ends up showing a location, through any multiplexers.
+fn host_app(location: &Location) -> Option<String> {
+    match location {
+        Location::App(surface) => Some(surface.app.clone()),
+        Location::Tmux { outer, .. } | Location::Herdr { outer, .. } => {
+            outer.as_deref().and_then(host_app)
+        }
+    }
 }
 
 /// Socket path from `TMUX` (`<socket>,<server pid>,<session index>`).
@@ -559,7 +661,7 @@ mod tests {
     #[test]
     fn ghostty_matches_a_unique_working_directory() {
         let plan = plan_jump(&Location::App(AppSurface {
-            ghostty_cwd: Some("/Users/me/my \"proj\"".into()),
+            ghostty_cwds: vec!["/Users/me/my \"proj\"".into(), "/private/x".into()],
             ..app("Ghostty")
         }));
         assert_eq!(plan.target, OpenTarget::Application);
@@ -570,9 +672,100 @@ mod tests {
         else {
             panic!("unexpected plan: {plan:?}");
         };
-        assert!(script.contains(r#"if working directory of term is "/Users/me/my \"proj\"" then"#));
+        assert!(script.contains(r#"set wanted to {"/Users/me/my \"proj\"", "/private/x"}"#));
+        assert!(script.contains("if wd is in wanted then set end of matches to term"));
         assert!(script.contains("if (count of matches) is 1 then"));
         assert!(script.contains("focus (item 1 of matches)"));
+        assert!(!script.contains("Gtty"));
+    }
+
+    #[test]
+    fn ghostty_matches_the_tty_first_then_the_directory() {
+        let script = ghostty_script(Some("/dev/ttys016"), &["/p".to_string()]);
+        let tty = script
+            .find(r#"(«property Gtty» of term) ends with "ttys016""#)
+            .unwrap();
+        let cwd = script.find("set wanted to").unwrap();
+        assert!(tty < cwd);
+        // Reading the tty fails on Ghostty 1.3; the directory match still runs.
+        assert!(script[..cwd].contains("end try"));
+
+        // A multiplexer client has a tty but no project directory.
+        let plan = plan_jump(&Location::App(AppSurface {
+            ghostty_tty: Some("ttys016".into()),
+            ..app("Ghostty")
+        }));
+        let [JumpStep::AppleScript { script, .. }] = &plan.steps[..] else {
+            panic!("unexpected plan: {plan:?}");
+        };
+        assert!(script.contains("Gtty") && !script.contains("set wanted to"));
+    }
+
+    #[test]
+    fn ghostty_directory_spellings() {
+        assert_eq!(
+            ghostty_cwd_candidates("/tmp/a/", Some("/private/tmp/a")),
+            vec!["/tmp/a", "/private/tmp/a"]
+        );
+        assert_eq!(ghostty_cwd_candidates("/p", Some("/p")), vec!["/p"]);
+        assert_eq!(ghostty_cwd_candidates("/", None), vec!["/"]);
+        assert!(ghostty_cwd_candidates("", None).is_empty());
+    }
+
+    #[test]
+    fn procargs2_env_keeps_spaces_in_values() {
+        let mut raw = 2i32.to_ne_bytes().to_vec();
+        raw.extend_from_slice(b"/bin/claude\0\0\0\0claude\0--name=a b\0");
+        raw.extend_from_slice(
+            b"TMUX=/tmp/my sock/default,412,0\0TMUX_PANE=%3\0EMPTY=\0\0apple=x\0",
+        );
+        let env = parse_procargs2_env(&raw).unwrap();
+        assert_eq!(
+            env,
+            vec![
+                ("TMUX".to_string(), "/tmp/my sock/default,412,0".to_string()),
+                ("TMUX_PANE".to_string(), "%3".to_string()),
+                ("EMPTY".to_string(), String::new()),
+            ]
+        );
+        assert_eq!(tmux_socket(&env[0].1), Some("/tmp/my sock/default"));
+        // Cut short: no answer, not a partial one.
+        assert_eq!(parse_procargs2_env(&raw[..10]), None);
+        assert_eq!(parse_procargs2_env(&[]), None);
+    }
+
+    #[test]
+    fn herdr_that_does_not_know_the_agent_still_shows_its_terminal() {
+        let plan = plan_jump(&Location::Herdr {
+            bin: "herdr".into(),
+            socket: None,
+            pane: "w1:p2".into(),
+            outer: Some(Box::new(Location::Tmux {
+                bin: "tmux".into(),
+                socket: "/s".into(),
+                pane: "%1".into(),
+                switch_client: None,
+                outer: iterm_outer("ttys004"),
+            })),
+        });
+        let JumpStep::Run { fallback_app, .. } = &plan.steps[0] else {
+            panic!("unexpected plan: {plan:?}");
+        };
+        assert_eq!(fallback_app.as_deref(), Some("iTerm"));
+        // With no client there is no terminal to show, so the failure is reported.
+        let alone = plan_jump(&Location::Herdr {
+            bin: "herdr".into(),
+            socket: None,
+            pane: "w1:p2".into(),
+            outer: None,
+        });
+        assert!(matches!(
+            &alone.steps[0],
+            JumpStep::Run {
+                fallback_app: None,
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -787,7 +980,7 @@ mod tests {
                         "HERDR_SOCKET_PATH".into(),
                         "/Users/me/.config/herdr/herdr.sock".into()
                     )],
-                    fallback_app: None,
+                    fallback_app: Some("Ghostty".into()),
                 },
                 JumpStep::Activate("Ghostty".into()),
             ]
