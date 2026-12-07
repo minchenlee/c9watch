@@ -405,6 +405,7 @@ mod tests {
             parent_thread_id: None,
             root_session_id: None,
             teammate: None,
+            launched_by: None,
             status_certainty: None,
         }
     }
@@ -433,6 +434,7 @@ mod tests {
             parent_thread_id: parent.map(str::to_string),
             root_session_id: Some(parent.unwrap_or(id).to_string()),
             teammate: None,
+            launched_by: None,
             status_certainty: None,
         }
     }

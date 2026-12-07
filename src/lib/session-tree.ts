@@ -29,6 +29,8 @@ export interface TreeSessionInput {
 	parentThreadId?: string | null;
 	rootSessionId?: string | null;
 	teammate?: { leadSessionId: string } | null;
+	/** The session whose command started this session's process. */
+	launchedBy?: { provider: string; sessionId: string } | null;
 }
 
 /** What the tree reads of a Claude Code subagent (`SubagentInfo`). */
@@ -36,8 +38,8 @@ export interface TreeSubagentInput {
 	id: string;
 }
 
-export type TreeRelation = 'subagent' | 'teammate' | 'thread';
-export type TreeVia = 'parentTranscript' | 'teammate.leadSessionId' | 'parentThreadId' | 'rootSessionId';
+export type TreeRelation = 'subagent' | 'teammate' | 'thread' | 'launched';
+export type TreeVia = 'parentTranscript' | 'teammate.leadSessionId' | 'parentThreadId' | 'rootSessionId' | 'launchedBy';
 
 export type SessionTreeNode<S, A> =
 	| {
@@ -96,6 +98,7 @@ export function recordedParents(s: TreeSessionInput): { relation: TreeRelation; 
 		if (s.parentThreadId) out.push({ relation: 'thread', via: 'parentThreadId', key: key(s.parentThreadId) });
 		if (s.rootSessionId) out.push({ relation: 'thread', via: 'rootSessionId', key: key(s.rootSessionId) });
 	}
+	if (s.launchedBy) out.push({ relation: 'launched', via: 'launchedBy', key: `${s.launchedBy.provider}:${s.launchedBy.sessionId}` });
 	return out.filter((p) => p.key !== own && !p.key.endsWith(':'));
 }
 

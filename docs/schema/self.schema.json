@@ -119,6 +119,9 @@
     "teammate": {
       "$ref": "#/$defs/teammate"
     },
+    "launchedBy": {
+      "$ref": "#/$defs/launchedBy"
+    },
     "codexTitle": {
       "type": "string",
       "description": "Codex's own thread title."
@@ -189,6 +192,24 @@
     "provider": {
       "type": "string",
       "description": "Provider key, such as claudeCode or codex. The set is open: `c9watch list --help` names the providers this build reads, and `reported` marks a session only `c9watch report` knows, of a source with no adapter. New providers can be added without a new schema number."
+    },
+    "launchedBy": {
+      "type": "object",
+      "description": "The session whose command started this session's process, from the process's starting environment (CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID).",
+      "required": [
+        "provider",
+        "sessionId"
+      ],
+      "properties": {
+        "provider": {
+          "type": "string",
+          "description": "Provider of the launching session: claudeCode or codex."
+        },
+        "sessionId": {
+          "type": "string",
+          "description": "Session ID of the launching session."
+        }
+      }
     },
     "teammate": {
       "type": "object",

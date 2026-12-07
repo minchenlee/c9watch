@@ -169,8 +169,8 @@ tree from its top, address its root.
   exactly one live session. That session and its descendants are waited for,
   not its parent or siblings.
 - **Members.** At every poll: the addressed session; every live session that
-  records a member as its parent (`teammate.leadSessionId`, `parentThreadId`
-  or `rootSessionId`, whether or not that parent is still live); and the
+  records a member as its parent (`teammate.leadSessionId`, `parentThreadId`,
+  `rootSessionId` or `launchedBy`, whether or not that parent is still live); and the
   Claude Code subagents of member sessions. A member stays a member after it
   stops.
 - **`done`.** Met at the first poll where no member session is `Working` and
@@ -220,8 +220,9 @@ subagent leaves the list 60 seconds after it completes. A call that never
 gets a result is still waited for while its parent's transcript shows nothing
 after it (a session that hangs or crashes mid-call, with no later prompt or
 end of turn); pass `--timeout` so such a wait ends. A session that records no
-parent (Pi; Claude Code started by another program; a Codex thread started
-from Claude Code) is never a member unless it is the one addressed.
+parent (Pi; Claude Code started by a program that is not a detected agent
+session; a Codex thread started from Claude Code) is never a member unless it
+is the one addressed.
 
 ## Shell example: notify me when a session needs me
 

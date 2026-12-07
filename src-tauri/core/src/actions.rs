@@ -485,7 +485,7 @@ fn process_on_tty(tty: &str, name: &str) -> Option<u32> {
 }
 
 /// `(pid, command)` for the process and its ancestors, nearest first.
-fn process_ancestors(pid: u32) -> Vec<(u32, String)> {
+pub(crate) fn process_ancestors(pid: u32) -> Vec<(u32, String)> {
     let mut chain = Vec::new();
     let mut current = pid;
     for _ in 0..20 {
@@ -576,7 +576,7 @@ fn run_applescript(_script: &str) -> Result<String, String> {
 
 /// All environment variables of a running process (current user only).
 #[cfg(target_os = "macos")]
-fn process_env(pid: u32) -> HashMap<String, String> {
+pub(crate) fn process_env(pid: u32) -> HashMap<String, String> {
     // No entries also means "not read": a process that rewrote its argv
     // leaves nothing where the environment is expected.
     match procargs2(pid).and_then(|raw| jump::parse_procargs2_env(&raw)) {
@@ -649,7 +649,7 @@ fn process_env_from_ps(pid: u32) -> HashMap<String, String> {
 }
 
 #[cfg(target_os = "linux")]
-fn process_env(pid: u32) -> HashMap<String, String> {
+pub(crate) fn process_env(pid: u32) -> HashMap<String, String> {
     std::fs::read(format!("/proc/{}/environ", pid))
         .map(|raw| {
             raw.split(|b| *b == 0)
@@ -664,7 +664,7 @@ fn process_env(pid: u32) -> HashMap<String, String> {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn process_env(_pid: u32) -> HashMap<String, String> {
+pub(crate) fn process_env(_pid: u32) -> HashMap<String, String> {
     HashMap::new()
 }
 
