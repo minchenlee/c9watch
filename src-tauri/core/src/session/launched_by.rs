@@ -296,7 +296,18 @@ mod tests {
             .env_remove(CODEX_VAR)
             .spawn()
             .unwrap();
-        let facts = read_facts(child.id());
+        // Right after spawn the child may not have run `exec` yet, and
+        // until it does its environment is this process's: wait for it.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+        let facts = loop {
+            let facts = read_facts(child.id());
+            if facts.claude_code_session.as_deref() == Some("lead")
+                || std::time::Instant::now() > deadline
+            {
+                break facts;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
         let _ = child.kill();
         let _ = child.wait();
         assert_eq!(facts.claude_code_session.as_deref(), Some("lead"));
