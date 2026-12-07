@@ -35,7 +35,7 @@
 		);
 	});
 
-	const RELATION_LABELS = { subagent: 'SUBAGENT', teammate: 'MATE', thread: 'THREAD' } as const;
+	const RELATION_LABELS = { subagent: 'SUBAGENT', teammate: 'MATE', thread: 'THREAD', launched: 'LAUNCHED' } as const;
 
 	function relationLabel(node: Node): string | null {
 		return node.relation ? RELATION_LABELS[node.relation] : null;

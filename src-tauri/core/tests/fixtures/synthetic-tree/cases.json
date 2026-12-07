@@ -720,6 +720,106 @@
           "children": []
         }
       ]
+    },
+    {
+      "name": "sessions launched by another session, across providers",
+      "about": "launchedBy links a Claude Code session to the Claude Code session or Codex thread whose command started it. It is tried after the provider's own links, and a launcher that is not live is the missing parent.",
+      "sessions": [
+        {
+          "id": "lead",
+          "provider": "claudeCode",
+          "status": "Working"
+        },
+        {
+          "id": "print",
+          "provider": "claudeCode",
+          "status": "Working",
+          "launchedBy": {
+            "provider": "claudeCode",
+            "sessionId": "lead"
+          }
+        },
+        {
+          "id": "t1",
+          "provider": "codex",
+          "status": "Working",
+          "agentKind": "root"
+        },
+        {
+          "id": "from-codex",
+          "provider": "claudeCode",
+          "status": "WaitingForInput",
+          "launchedBy": {
+            "provider": "codex",
+            "sessionId": "t1"
+          }
+        },
+        {
+          "id": "mate",
+          "provider": "claudeCode",
+          "status": "Working",
+          "teammate": {
+            "agentName": "a",
+            "teamName": "session-lead",
+            "leadSessionId": "lead"
+          },
+          "launchedBy": {
+            "provider": "codex",
+            "sessionId": "t1"
+          }
+        },
+        {
+          "id": "orphan",
+          "provider": "claudeCode",
+          "status": "Working",
+          "launchedBy": {
+            "provider": "claudeCode",
+            "sessionId": "gone"
+          }
+        }
+      ],
+      "subagents": {},
+      "roots": [
+        {
+          "key": "claudeCode:lead",
+          "type": "session",
+          "children": [
+            {
+              "key": "claudeCode:mate",
+              "type": "session",
+              "relation": "teammate",
+              "via": "teammate.leadSessionId",
+              "children": []
+            },
+            {
+              "key": "claudeCode:print",
+              "type": "session",
+              "relation": "launched",
+              "via": "launchedBy",
+              "children": []
+            }
+          ]
+        },
+        {
+          "key": "claudeCode:orphan",
+          "type": "session",
+          "missingParent": "claudeCode:gone",
+          "children": []
+        },
+        {
+          "key": "codex:t1",
+          "type": "session",
+          "children": [
+            {
+              "key": "claudeCode:from-codex",
+              "type": "session",
+              "relation": "launched",
+              "via": "launchedBy",
+              "children": []
+            }
+          ]
+        }
+      ]
     }
   ]
 }

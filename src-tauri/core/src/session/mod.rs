@@ -22,6 +22,7 @@ mod health_replay;
 pub mod hidden_sessions;
 #[cfg(test)]
 mod hook_replay;
+pub mod launched_by;
 mod open_files;
 pub mod opencode;
 pub(crate) mod opencode_db;

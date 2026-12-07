@@ -9,6 +9,23 @@
       "type": "string",
       "x-open-enum": true
     },
+    "LaunchedBy": {
+      "properties": {
+        "provider": {
+          "$ref": "#/$defs/SessionProvider",
+          "x-sensitivity": "public"
+        },
+        "sessionId": {
+          "type": "string",
+          "x-sensitivity": "public"
+        }
+      },
+      "required": [
+        "provider",
+        "sessionId"
+      ],
+      "type": "object"
+    },
     "NotificationEvent": {
       "properties": {
         "alert": {
@@ -265,6 +282,17 @@
         "latestMessage": {
           "type": "string",
           "x-sensitivity": "conversation"
+        },
+        "launchedBy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LaunchedBy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "x-sensitivity": "public"
         },
         "messageCount": {
           "format": "uint32",

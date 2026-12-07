@@ -38,7 +38,15 @@ test.describe('monitor tab', () => {
 		const at = (text: string) => texts.findIndex((t) => t.includes(text));
 		expect([at('perf-reviewer'), at('Benchmark the table')])
 			.toEqual([at('Dashboard table perf') + 1, at('Dashboard table perf') + 2]);
-		expect(at('style-checker')).toBe(at('Init wizard copy review') + 1);
+		// Child sessions in key order: the Claude Code session the Codex
+		// session started (`claudeCode:…`), then the Codex thread.
+		expect([at('Rewrite the init wizard prompts'), at('style-checker')])
+			.toEqual([at('Init wizard copy review') + 1, at('Init wizard copy review') + 2]);
+		// Sessions another session's command started, also across providers.
+		await expect(children('Summarize the failing test output')).toContainText('LAUNCHED');
+		await expect(children('Summarize the failing test output')).toHaveClass(/child/);
+		await expect(children('Rewrite the init wizard prompts')).toContainText('LAUNCHED');
+		expect(at('Summarize the failing test output')).toBe(at('OAuth2 login with Google and GitHub') + 1);
 		await expect.poll(() => page.evaluate(() => localStorage.getItem('monitorSort'))).toBe('tree');
 		await expect
 			.poll(() => page.evaluate(() => localStorage.getItem('monitorSortBeforeTree')))

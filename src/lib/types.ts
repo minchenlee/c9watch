@@ -154,6 +154,8 @@ export interface Session {
   internalKind?: string | null;
   /** For an agent-team teammate: its name, team and lead session. */
   teammate?: TeammateLink | null;
+  /** The session whose command started this session's process (`claude -p`, an Agent SDK program, Claude Code run by Codex). */
+  launchedBy?: { provider: SessionProvider; sessionId: string } | null;
   /** Backend-provided action capabilities (serialized from Rust snake_case fields). */
   openTarget?: 'terminal' | 'project' | 'application';
   canOpen?: boolean;

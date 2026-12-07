@@ -58,6 +58,7 @@ impl Session {
             can_stop: false,
             can_rename: false,
             teammate: None,
+            launched_by: None,
             reported_source: None,
             turn_ended_with_error: false,
             last_message_ms: None,

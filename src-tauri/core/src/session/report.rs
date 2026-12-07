@@ -2138,6 +2138,7 @@ fn reported_session(record: &ReportRecord, status: SessionStatus) -> Session {
         last_assistant_message: None,
         transcript_path: None,
         teammate: None,
+        launched_by: None,
         official_name: None,
         started_at_ms: None,
         provider: SessionProvider::Reported,

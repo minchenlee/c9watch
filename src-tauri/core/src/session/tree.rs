@@ -10,11 +10,13 @@
 //! | Codex spawned thread | `parentThreadId`, then `rootSessionId` (`agentKind: subagent`) | `codex:<id>` |
 //! | Cursor subagent chat | `parentThreadId` (`agentKind: subagent`) | `cursor:<id>` |
 //! | OpenCode child session | `parentThreadId` (`agentKind: subagent`) | `opencode:<id>` |
+//! | Session whose process another session's command started (`claude -p`, Agent SDK, Claude Code run by Codex) | `launchedBy` (`session::launched_by`) | `<provider>:<id>` of that session, any provider |
 //!
-//! Not linkable, so never a child: Pi sessions; a Claude Code session
-//! started by another program (Agent SDK, `claude -p`), which records no
-//! parent; a Codex thread started by Claude Code (`surface: integration`),
-//! which does not name the Claude Code session; any link across providers.
+//! Not linkable, so never a child: Pi sessions; a session started by a
+//! program that is not a detected agent session; a Codex thread started by
+//! Claude Code (`surface: integration`): it has no process of its own that
+//! c9watch reads (`launchedBy` is only read for sessions with a pid).
+//! `launchedBy` is tried after every other link.
 //! Codex internal threads (guardian, review) are not detected, and are left
 //! out here when present.
 //!
@@ -49,6 +51,8 @@ pub struct TreeSession {
     pub root_session_id: Option<String>,
     #[serde(default)]
     pub teammate: Option<TeammateLink>,
+    #[serde(default)]
+    pub launched_by: Option<crate::session::launched_by::LaunchedBy>,
     /// `uncertain` when c9watch cannot tell the status (roadmap M2).
     #[serde(default)]
     pub status_certainty: Option<crate::session::StatusCertainty>,
@@ -64,6 +68,7 @@ impl TreeSession {
             parent_thread_id: s.parent_thread_id.clone(),
             root_session_id: s.root_session_id.clone(),
             teammate: s.teammate.clone(),
+            launched_by: s.launched_by.clone(),
             status_certainty: s.status_certainty,
         }
     }
@@ -89,6 +94,10 @@ pub enum Relation {
     /// A child session a provider records with its parent's id (Codex
     /// spawned thread, Cursor subagent chat, OpenCode child session).
     Thread,
+    /// A session whose process a command of another session started
+    /// (`claude -p`, an Agent SDK program, Claude Code run by Codex). The
+    /// parent may be of another provider.
+    Launched,
 }
 
 impl Relation {
@@ -97,6 +106,7 @@ impl Relation {
             Self::Subagent => "subagent",
             Self::Teammate => "teammate",
             Self::Thread => "thread",
+            Self::Launched => "launched",
         }
     }
 }
@@ -109,6 +119,8 @@ pub enum Via {
     TeammateLeadSessionId,
     ParentThreadId,
     RootSessionId,
+    /// The variable the launcher set on the process (`session::launched_by`).
+    LaunchedBy,
 }
 
 impl Via {
@@ -118,6 +130,7 @@ impl Via {
             Self::TeammateLeadSessionId => "teammate.leadSessionId",
             Self::ParentThreadId => "parentThreadId",
             Self::RootSessionId => "rootSessionId",
+            Self::LaunchedBy => "launchedBy",
         }
     }
 }
@@ -142,6 +155,9 @@ pub(crate) fn recorded_parents(s: &TreeSession) -> Vec<(Relation, Via, String)> 
         if let Some(root) = &s.root_session_id {
             out.push((Relation::Thread, Via::RootSessionId, key(root)));
         }
+    }
+    if let Some(launcher) = &s.launched_by {
+        out.push((Relation::Launched, Via::LaunchedBy, launcher.key()));
     }
     out.retain(|(_, _, parent)| *parent != own && !parent.ends_with(':'));
     out
@@ -453,6 +469,7 @@ mod tests {
             parent_thread_id: None,
             root_session_id: None,
             teammate: None,
+            launched_by: None,
             status_certainty: None,
         }
     }

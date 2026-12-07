@@ -113,7 +113,7 @@ Every session also has `provider` (<!-- harness:keys -->`claudeCode`, `codex`, `
 
 These are the only four values. `--status` matches them without regard to case; any other value is a usage error (exit 2) that names the four (up to v0.12.0 it printed an empty list). `watch` and `wait` use the same values ([cli-events.md](cli-events.md)).
 
-**Compact output** (`--compact`) leaves out the conversation text and the per-session details: `firstPrompt`, `latestMessage`, `messageCount`, `modified`, `customTitle`, `gitBranch`, `summary`, `pendingToolInput` and `taskProgress`. It keeps identity and state: `id`, `pid`, `status`, `projectPath`, `sessionName`, `sessionKey`, `provider`, `surface`, `kind`, `agentKind`, `canOpen`, `canStop`, `canRename`, `sourceHealth`, `pendingToolName`, and, when they are set, `statusCertainty`, `statusCertaintyReason`, `entrypoint`, the parent and subagent fields (`parentThreadId`, `rootSessionId`, `agentPath`, `agentNickname`, `agentRole`, `internalKind`, `teammate`) and the agent's own titles (`codexTitle`, `cursorTitle`, `aiTitle`).
+**Compact output** (`--compact`) leaves out the conversation text and the per-session details: `firstPrompt`, `latestMessage`, `messageCount`, `modified`, `customTitle`, `gitBranch`, `summary`, `pendingToolInput` and `taskProgress`. It keeps identity and state: `id`, `pid`, `status`, `projectPath`, `sessionName`, `sessionKey`, `provider`, `surface`, `kind`, `agentKind`, `canOpen`, `canStop`, `canRename`, `sourceHealth`, `pendingToolName`, and, when they are set, `statusCertainty`, `statusCertaintyReason`, `entrypoint`, the parent and subagent fields (`parentThreadId`, `rootSessionId`, `agentPath`, `agentNickname`, `agentRole`, `internalKind`, `teammate`, `launchedBy`) and the agent's own titles (`codexTitle`, `cursorTitle`, `aiTitle`).
 
 ### `view` — Read a Conversation
 
@@ -225,7 +225,9 @@ Details: [cli-events.md](cli-events.md#wait---children).
 
 Prints the live sessions as one tree: Claude Code subagents and agent-team
 teammates under the session that started them, Codex threads under their
-parent thread.
+parent thread, and a session that another session's command started
+(`claude -p`, an Agent SDK program, Claude Code run by Codex) under that
+session, whatever its provider.
 
 ```bash
 c9watch tree                       # Full session objects, as `list` prints them
@@ -294,8 +296,8 @@ c9watch tree --provider codex      # Only Codex (see Provider Filter)
 | `status` | Session nodes: one of the four [status values](#status-values) |
 | `subagentStatus` | Subagent nodes: `running` or `completed` (not a session status) |
 | `stale` | Subagent nodes, only when `true`: `running` (the call has no result), but the parent's transcript shows a turn boundary after the call (a prompt, an interrupt line, an end of turn), so the parent went on without it. Most likely not running any more; `wait --children` does not wait for it |
-| `relation` | Children only: `subagent`, `teammate` or `thread` |
-| `via` | Children only: the recorded field the link comes from: `parentTranscript`, `teammate.leadSessionId`, `parentThreadId` or `rootSessionId` |
+| `relation` | Children only: `subagent`, `teammate`, `thread` or `launched` |
+| `via` | Children only: the recorded field the link comes from: `parentTranscript`, `teammate.leadSessionId`, `parentThreadId`, `rootSessionId` or `launchedBy` |
 | `missingParent` | Roots only: the parent key the session records, when that parent is not live |
 | `session` | Session nodes: the session as `list` prints it (`--compact`: as `list --compact` prints it) |
 | `agentType`, `description`, `startedAt`, `completedAt` | Subagent nodes, as the parent's transcript records them. `description` is left out with `--compact` and when empty; `completedAt` until the subagent is done |
@@ -311,13 +313,27 @@ names, times or folders.
 | Codex spawned thread (`agentKind: subagent`) | `parentThreadId`, else `rootSessionId` | `codex:<id>` |
 | Cursor subagent chat (`agentKind: subagent`) | `parentThreadId` | `cursor:<id>` |
 | OpenCode child session (`agentKind: subagent`) | `parentThreadId` | `opencode:<id>` |
+| Session whose process another session's command started | `launchedBy` | `claudeCode:<id>` or `codex:<id>` |
 
-A child hangs under the first parent it records that is live. With none live
-it is a root with `missingParent`. Not linked: sessions of a provider that
-records no parent (not in the table above, such as Pi); Claude Code
-sessions started by another program (Agent SDK, `claude -p`), which record no
-parent; Codex threads started from Claude Code (`surface: integration`), which
-do not name the Claude Code session; anything across providers. Codex
+A child hangs under the first parent it records that is live; `launchedBy`
+is tried last. With none live it is a root with `missingParent`.
+
+`launchedBy` comes from the environment the session's process started
+with, not from its transcript: Claude Code sets `CLAUDE_CODE_SESSION_ID` on
+its Bash tool commands (2.1.132 and later), Codex sets `CODEX_THREAD_ID` on
+its shell commands. It counts only when the process that set it is an
+ancestor of the session's process: the named Claude Code session is live
+and its process is an ancestor, or a `codex` process is an ancestor (the
+nearest one wins when both are set). So an app a session opened (`open -a
+Terminal`), which inherits the variable, does not make the sessions in it
+children. It is read once per process, and only for sessions with a process
+(`pid` other than 0): today Claude Code sessions.
+
+Not linked: sessions of a provider that records no parent (not in the table
+above, such as Pi); sessions started by a program that is not a detected
+agent session; Codex threads started from Claude Code (`surface:
+integration`), which do not name the Claude Code session and have no
+process c9watch reads. Codex
 internal threads (guardian, review) are not listed. A loop of links is cut at
 the session with the smallest key. Subagents are listed while they run and
 for 60 seconds after they complete, and only under a live parent.
