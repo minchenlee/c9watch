@@ -36,7 +36,8 @@ Rows are where the session runs. Columns are the agent that runs it.
 | kitty | Tab/pane with remote control on, else App ¹⁰ | No ⁶ | No ⁶ | No ⁶ | No ⁶ |
 | Alacritty, Hyper | App | No ⁶ | No ⁶ | No ⁶ | No ⁶ |
 | tmux (in any terminal) | Tab/pane ⁴ | No ⁶ | No ⁶ | No ⁶ | No ⁶ |
-| Herdr | Tab/pane ⁵ | No ⁶ | No ⁶ | No ⁶ | No ⁶ |
+| Herdr (`herdr` CLI) | Tab/pane ⁵ | No ⁶ | No ⁶ | No ⁶ | No ⁶ |
+| Herdr Core app | App ⁵ | No ⁶ | No ⁶ | No ⁶ | No ⁶ |
 | VS Code | Window ⁷ | No ⁶ | No ⁶ | No ⁶ | No ⁶ |
 | Cursor | Window ⁷ | No ⁶ | No ⁶ | No ⁶ | No ⁶ |
 | Zed | Window ⁷ | No ⁶ | No ⁶ | No ⁶ | No ⁶ |
@@ -103,8 +104,11 @@ and record the result there.
    not know the agent in the pane (`agent_not_found`), the pane is not
    selected, and c9watch still brings the client's terminal to the front
    (`herdr_that_does_not_know_the_agent_still_shows_its_terminal`).
-   A session inside the Herdr Core app has no `HERDR_PANE_ID` and is not
-   handled yet. The pane id comes
+   A session inside the Herdr Core app (a terminal under `herdr-core`,
+   with `HC_TERMINAL_ID` and no `HERDR_PANE_ID`) brings Herdr to the
+   front and stops there: `hc` has no command that focuses a terminal,
+   and Herdr.app has no URL scheme (checked on Herdr 0.1.20).
+   Test: `herdr_core_terminals_belong_to_the_herdr_app`. The pane id comes
    from the pane's environment; the session id join key
    (`agent_session.value`) is not used yet.
    Tests: `herdr_focuses_the_agent_pane_on_its_socket_then_the_outer_terminal`,

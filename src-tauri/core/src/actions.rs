@@ -1270,6 +1270,15 @@ fn get_app_name(comm: &str) -> Option<&'static str> {
     #[cfg(target_os = "macos")]
     {
         let comm_lower = comm.to_lowercase();
+        // The Herdr Core app: its terminals are children of `herdr-core`,
+        // and the window that shows them is Herdr.app. Neither has a way
+        // to focus one terminal from outside, so the app is the target.
+        if comm_lower.ends_with("/herdr-core")
+            || comm_lower.contains("/herdr core.app/")
+            || comm_lower.contains("/herdr.app/")
+        {
+            return Some("Herdr");
+        }
         if comm_lower.contains(".app/") || comm_lower.contains(".app") {
             if comm_lower.contains("zed.app") {
                 return Some("Zed");
@@ -2052,13 +2061,21 @@ mod tests {
     }
 
     /// A value with a space, such as a tmux socket under "Application
-    /// Support", is read whole.
+    /// Support", is read whole. The stand-in is this test binary: macOS
+    /// does not show the environment of its own programs (`/bin/sleep`,
+    /// `/bin/zsh`) on every machine, and agents are not such programs.
     #[cfg(target_os = "macos")]
     #[test]
     fn process_env_keeps_a_value_with_spaces() {
-        let mut child = Command::new("sleep")
-            .arg("30")
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "actions::tests::stand_in_process_for_the_env_test",
+                "--ignored",
+            ])
             .env("C9WATCH_JUMP_TEST", "/tmp/my sock/default,412,0")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .spawn()
             .unwrap();
         let env = process_env(child.id());
@@ -2068,6 +2085,32 @@ mod tests {
             env.get("C9WATCH_JUMP_TEST").map(String::as_str),
             Some("/tmp/my sock/default,412,0")
         );
+    }
+
+    /// Not a test: the process `process_env_keeps_a_value_with_spaces` reads.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore]
+    fn stand_in_process_for_the_env_test() {
+        if std::env::var_os("C9WATCH_JUMP_TEST").is_some() {
+            std::thread::sleep(Duration::from_secs(30));
+        }
+    }
+
+    /// The Herdr Core app runs its terminals under `herdr-core`; the window
+    /// the user sees belongs to Herdr.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn herdr_core_terminals_belong_to_the_herdr_app() {
+        for comm in [
+            "/Users/me/.local/share/herdr-core/active/Herdr Core.app/Contents/MacOS/herdr-core",
+            "/Users/me/.local/bin/herdr-core",
+            "/Users/me/Applications/Herdr.app/Contents/MacOS/Herdr",
+        ] {
+            assert_eq!(get_app_name(comm), Some("Herdr"), "{comm}");
+        }
+        // The `herdr` multiplexer CLI is not the app.
+        assert_eq!(get_app_name("/opt/homebrew/bin/herdr"), None);
     }
 
     /// Read-only: prints the plan for this test process without running it.
