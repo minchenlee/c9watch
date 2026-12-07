@@ -275,10 +275,24 @@ fn resolve_location(pid: u32, project_path: Option<&str>, depth: u8) -> Result<L
                         .and_then(|client| resolve_location(client, None, depth + 1).ok())
                         .map(Box::new);
                     return Ok(Location::Herdr {
+                        // The path comes from another process, and it is
+                        // run: take it only when it names a `herdr` file.
                         bin: env
                             .get("HERDR_BIN_PATH")
+                            .filter(|p| {
+                                jump::is_herdr_bin_path(p) && std::path::Path::new(p).is_file()
+                            })
                             .cloned()
-                            .unwrap_or_else(|| "herdr".to_string()),
+                            .unwrap_or_else(|| {
+                                find_bin(
+                                    "herdr",
+                                    &[
+                                        "/opt/homebrew/bin/herdr",
+                                        "/usr/local/bin/herdr",
+                                        "/usr/bin/herdr",
+                                    ],
+                                )
+                            }),
                         socket,
                         pane: pane.clone(),
                         outer,
@@ -467,13 +481,7 @@ fn process_on_tty(tty: &str, name: &str) -> Option<u32> {
         .args(["-t", tty, "-o", "pid=,comm="])
         .output()
         .ok()?;
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .find_map(|line| {
-            let (pid, comm) = line.trim().split_once(char::is_whitespace)?;
-            let base = comm.trim().rsplit('/').next()?;
-            (base == name).then(|| pid.parse().ok()).flatten()
-        })
+    jump::process_named(&String::from_utf8_lossy(&out.stdout), name)
 }
 
 /// `(pid, command)` for the process and its ancestors, nearest first.
@@ -510,13 +518,18 @@ fn run_jump_plan(plan: &JumpPlan) -> Result<(), String> {
                 env,
                 fallback_app,
             } => {
-                let out = Command::new(program)
+                // A program that cannot be started (not installed where a
+                // GUI app looks) counts as a failed run.
+                let failure = match Command::new(program)
                     .args(args)
                     .envs(env.iter().map(|(k, v)| (k, v)))
                     .output()
-                    .map_err(|e| format!("Failed to run {}: {}", program, e))?;
-                if !out.status.success() {
-                    let error = String::from_utf8_lossy(&out.stderr);
+                {
+                    Ok(out) if out.status.success() => None,
+                    Ok(out) => Some(String::from_utf8_lossy(&out.stderr).trim().to_string()),
+                    Err(e) => Some(format!("Failed to run {}: {}", program, e)),
+                };
+                if let Some(error) = failure {
                     crate::debug_log::log_error(&format!(
                         "[open_session] {} {:?} failed: {}",
                         program, args, error
@@ -564,9 +577,11 @@ fn run_applescript(_script: &str) -> Result<String, String> {
 /// All environment variables of a running process (current user only).
 #[cfg(target_os = "macos")]
 fn process_env(pid: u32) -> HashMap<String, String> {
+    // No entries also means "not read": a process that rewrote its argv
+    // leaves nothing where the environment is expected.
     match procargs2(pid).and_then(|raw| jump::parse_procargs2_env(&raw)) {
-        Some(env) => env.into_iter().collect(),
-        None => process_env_from_ps(pid),
+        Some(env) if !env.is_empty() => env.into_iter().collect(),
+        _ => process_env_from_ps(pid),
     }
 }
 

@@ -394,12 +394,11 @@ pub fn ghostty_script(tty: Option<&str>, cwds: &[String]) -> String {
             set wanted to {{{list}}}
             set matches to {{}}
             repeat with term in terminals
-                set wd to ""
                 try
-                    set wd to working directory of term
+                    set wd to (working directory of term) as text
+                    if (count of wd) > 1 and wd ends with "/" then set wd to text 1 thru -2 of wd
+                    if wd is in wanted then set end of matches to term
                 end try
-                if (count of wd) > 1 and wd ends with "/" then set wd to text 1 thru -2 of wd
-                if wd is in wanted then set end of matches to term
             end repeat
             if (count of matches) is 1 then
                 focus (item 1 of matches)
@@ -466,6 +465,27 @@ pub fn parse_procargs2_env(raw: &[u8]) -> Option<Vec<(String, String)>> {
         }
     }
     Some(env)
+}
+
+/// The pid of the first process in `ps -o pid=,comm=` output whose command
+/// is `name`. tmux on Linux renames its processes (`tmux: client`), so a
+/// `name:` prefix counts too.
+pub fn process_named(ps_output: &str, name: &str) -> Option<u32> {
+    ps_output.lines().find_map(|line| {
+        let (pid, comm) = line.trim().split_once(char::is_whitespace)?;
+        let base = basename(comm.trim());
+        let named = base == name
+            || base
+                .strip_prefix(name)
+                .is_some_and(|rest| rest.starts_with(':'));
+        named.then(|| pid.parse().ok()).flatten()
+    })
+}
+
+/// Whether a path taken from `HERDR_BIN_PATH` may be run: an absolute path
+/// to a file called `herdr`.
+pub fn is_herdr_bin_path(path: &str) -> bool {
+    path.starts_with('/') && basename(path) == "herdr"
 }
 
 /// The app that ends up showing a location, through any multiplexers.
@@ -710,6 +730,24 @@ mod tests {
         assert_eq!(ghostty_cwd_candidates("/p", Some("/p")), vec!["/p"]);
         assert_eq!(ghostty_cwd_candidates("/", None), vec!["/"]);
         assert!(ghostty_cwd_candidates("", None).is_empty());
+    }
+
+    #[test]
+    fn process_named_reads_macos_and_linux_ps_output() {
+        let mac = "  411 -zsh\n  512 /opt/homebrew/bin/tmux\n";
+        assert_eq!(process_named(mac, "tmux"), Some(512));
+        let linux = "  235 bash\n  236 tmux: client\n";
+        assert_eq!(process_named(linux, "tmux"), Some(236));
+        assert_eq!(process_named("  9 tmuxinator\n", "tmux"), None);
+        assert_eq!(process_named("", "tmux"), None);
+    }
+
+    #[test]
+    fn herdr_bin_path_must_name_herdr() {
+        assert!(is_herdr_bin_path("/opt/homebrew/bin/herdr"));
+        assert!(!is_herdr_bin_path("herdr"));
+        assert!(!is_herdr_bin_path("/tmp/evil"));
+        assert!(!is_herdr_bin_path("/tmp/herdr/run-me"));
     }
 
     #[test]
