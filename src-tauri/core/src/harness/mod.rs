@@ -436,7 +436,23 @@ fn run_version(binary: &Path, timeout: Duration) -> Option<String> {
         // Its own group, so a timeout can stop what it started too.
         command.process_group(0);
     }
-    let mut child = command.spawn().ok()?;
+    let mut child = loop {
+        match command.spawn() {
+            Ok(child) => break child,
+            // Linux: the file is still open for writing somewhere, as when it
+            // is being installed, or another thread forked while writing it.
+            // That passes quickly, so try again until the deadline.
+            #[cfg(unix)]
+            Err(e)
+                if e.raw_os_error() == Some(libc::ETXTBSY)
+                    && std::time::Instant::now() + Duration::from_millis(20) < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => return None,
+        }
+    };
+    let timeout = deadline.saturating_duration_since(std::time::Instant::now());
     let stdout = child.stdout.take()?;
     // Read on a thread so a chatty child cannot block on a full pipe. Each
     // read comes back on a channel as it happens, not only at EOF: a process
@@ -480,8 +496,11 @@ fn run_version(binary: &Path, timeout: Duration) -> Option<String> {
             if !ended {
                 kill_group(&mut child);
                 // The binary has exited, so its output is in the pipe: take
-                // whatever the reader still hands over, briefly.
-                while let Ok(chunk) = rx.recv_timeout(Duration::from_millis(200)) {
+                // whatever the reader still hands over, for 200 ms in all.
+                let grace = std::time::Instant::now() + Duration::from_millis(200);
+                while let Ok(chunk) =
+                    rx.recv_timeout(grace.saturating_duration_since(std::time::Instant::now()))
+                {
                     buf.extend_from_slice(&chunk);
                 }
             }
