@@ -451,13 +451,19 @@ fn the_queue_lists_recent_sessions_and_splits_off_the_reviewed() {
     let mut store = ReviewStore::default();
     let queue = review_queue_from(&home, std::slice::from_ref(&entry), &store, since, now);
     assert_eq!(queue.to_review.len(), 1);
-    assert_eq!(queue.to_review[0].title.as_deref(), Some("Fix the upload test"));
+    assert_eq!(
+        queue.to_review[0].title.as_deref(),
+        Some("Fix the upload test")
+    );
     assert!(queue.reviewed.is_empty());
 
     store.mark(&queue.to_review[0], "2026-01-02T00:00:00.000Z");
     let queue = review_queue_from(&home, std::slice::from_ref(&entry), &store, since, now);
     assert!(queue.to_review.is_empty());
-    assert_eq!(queue.reviewed[0].reviewed_at.as_deref(), Some("2026-01-02T00:00:00.000Z"));
+    assert_eq!(
+        queue.reviewed[0].reviewed_at.as_deref(),
+        Some("2026-01-02T00:00:00.000Z")
+    );
 
     // Older than the window: not listed.
     let later = millis("2026-01-03T00:00:00.000Z").unwrap();
