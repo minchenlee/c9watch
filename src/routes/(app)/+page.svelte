@@ -1076,8 +1076,8 @@
 
 	/* With the REVIEW tab the tabs reach the window's middle below this
 	   width, where the centered grip would sit on them. The region still
-	   drags the window. */
-	@media (max-width: 1000px) {
+	   drags the window. At 768px and below the tabs are hidden. */
+	@media (min-width: 769px) and (max-width: 1000px) {
 		.drag-dots {
 			display: none;
 		}
