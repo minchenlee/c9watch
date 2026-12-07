@@ -394,7 +394,7 @@ fn segment_risk(words: &[String]) -> Option<CommandRisk> {
     // The program: the first word after `VAR=value` and wrappers.
     let program = words.iter().position(|w| {
         let name = w.rsplit('/').next().unwrap_or(w);
-        !(w.contains('=') && !w.starts_with('-'))
+        (w.starts_with('-') || !w.contains('='))
             && !matches!(name, "sudo" | "env" | "time" | "command" | "exec" | "nice")
     })?;
     let first = words[program].rsplit('/').next().unwrap_or(words[program]);
