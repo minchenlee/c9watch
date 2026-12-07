@@ -14,7 +14,7 @@ c9watch v0.13 reads these agents: **Claude Code**, **Codex** (app and CLI), **Cu
 
 *Applies to v0.13.0. Last checked on 2026-12-04.*
 
-v0.13.0 is the next release. Four items on this page are not in v0.12.0: the CLI's `--provider` flag, running Claude Agent SDK programs in the session list, the GitHub Copilot CLI preview and the Grok Build CLI preview.
+v0.13.0 is the next release. Five items on this page are not in v0.12.0: the CLI's `--provider` flag, running Claude Agent SDK programs in the session list, the GitHub Copilot CLI preview, the Grok Build CLI preview, and Open going to the exact tmux, Herdr, Ghostty, WezTerm or kitty pane.
 
 ## Agents
 
@@ -76,7 +76,9 @@ See [the CLI reference](https://github.com/minchenlee/c9watch/blob/main/docs/cli
 
 ## Terminals and IDEs
 
-c9watch finds sessions from the files and processes each agent leaves on your machine (see [How It Works](/how-it-works/)). You do not need a plugin. See [Features](/features/) for the terminals and IDEs it can focus.
+c9watch finds sessions from the files and processes each agent leaves on your machine (see [How It Works](/how-it-works/)). You do not need a plugin.
+
+For a Claude Code session, **Open** goes to the exact tab or pane in Terminal.app, iTerm2, Ghostty 1.4+, WezTerm, tmux and Herdr, and to the project window in VS Code, Cursor, Zed and JetBrains IDEs. kitty needs its remote control turned on. Warp and other terminals only come to the front. See [Where Open takes you](/features/#where-open-takes-you) for each case.
 
 ## Known limits
 
