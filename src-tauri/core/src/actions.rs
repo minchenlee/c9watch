@@ -4,6 +4,11 @@ use std::process::Command;
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::jump::{
+    self, plan_jump, AppSurface, JumpPlan, JumpStep, KittyWindow, Location, Multiplexer,
+    WezTermPane,
+};
+
 /// The strongest native target supported by the existing focus mechanism.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -41,6 +46,10 @@ struct ProcessTreeFacts {
     app: String,
     /// Whether the session has a tty in Terminal or iTerm2.
     exact_tty: bool,
+    /// Whether a jump selects the session's exact pane without a tty: a
+    /// tmux or Herdr pane, a WezTerm pane, or a kitty window with remote
+    /// control on.
+    exact_pane: bool,
 }
 
 struct CachedOpenTarget<T> {
@@ -170,6 +179,9 @@ fn open_target_with(
     has_project_opener: impl FnOnce(&str) -> bool,
 ) -> Option<OpenTarget> {
     let facts = cache.get_or_compute(pid, process_start_secs, now, alive, walk)?;
+    if facts.exact_pane {
+        return Some(OpenTarget::Terminal);
+    }
     let project_opener = has_project_opener(&facts.app);
     Some(open_target_for_app(
         &facts.app,
@@ -189,95 +201,471 @@ fn walk_process_tree(pid: u32, visited: &mut Vec<u32>) -> Option<ProcessTreeFact
         && session_tty_walk(pid, visited, ps_field).ok()?.is_some();
     #[cfg(not(target_os = "macos"))]
     let exact_tty = false;
-    Some(ProcessTreeFacts { app, exact_tty })
+    let exact_pane = session_exact_pane(pid, &app);
+    Some(ProcessTreeFacts {
+        app,
+        exact_tty,
+        exact_pane,
+    })
 }
 
-/// Open the native target: exact tty for Terminal/iTerm2, project for IDE
-/// openers, application otherwise. A project open never selects an IDE terminal.
+/// Open the native target: the exact tmux/Herdr pane plus the terminal that
+/// shows it, the exact tty for Terminal/iTerm2, a unique working directory for
+/// Ghostty, the project for IDE openers, the application otherwise. A project
+/// open never selects an IDE terminal. See `crate::jump` for the decisions.
 pub fn open_session(pid: u32, project_path: String) -> Result<(), String> {
     if pid == 0 {
         return Err("This session does not expose a focusable terminal process".to_string());
     }
     check_open_path(&project_path)?;
-    // Find the parent application by walking up the process tree
-    let app_name = find_parent_app(pid)?;
-
-    // Extract project name from path for window matching
-    let project_name = std::path::Path::new(&project_path)
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("");
+    let location = resolve_location(pid, Some(&project_path), 0)?;
 
     crate::debug_log::log_info(&format!(
-        "[open_session] App: {}, Project: {}, Path: {}",
-        app_name, project_name, project_path
+        "[open_session] PID {} path {} -> {:?}",
+        pid, project_path, location
     ));
 
     // Supacode: the session's env carries its worktree/tab/surface IDs,
     // so we can focus the exact surface via the bundled `supacode` CLI (macOS only)
     #[cfg(target_os = "macos")]
-    if app_name == "supacode" {
+    if matches!(&location, Location::App(s) if s.app == "supacode") {
         return focus_supacode_session(pid);
     }
 
-    // iTerm2: use tty matching to focus the correct tab (macOS only)
-    #[cfg(target_os = "macos")]
-    if app_name == "iTerm" || app_name == "iTerm2" {
-        return focus_iterm2_session(pid);
+    run_jump_plan(&plan_jump(&location))
+}
+
+/// Whether a jump can select the pane of `pid` from its environment alone.
+fn session_exact_pane(pid: u32, app: &str) -> bool {
+    if session_multiplexer(pid).is_some() {
+        return true;
     }
+    let (wezterm, kitty) = terminal_pane_ids(app, &process_env(pid));
+    wezterm.is_some() || kitty.is_some()
+}
 
-    // macOS Terminal.app: use tty matching to focus the correct tab (macOS only)
-    #[cfg(target_os = "macos")]
-    if app_name == "Terminal" {
-        return focus_terminal_session(pid);
+/// Nesting limit for multiplexers (tmux in Herdr in tmux ...).
+const MAX_JUMP_DEPTH: u8 = 3;
+
+/// The multiplexer that owns this process's pane, if any, with its env.
+fn session_multiplexer(pid: u32) -> Option<(Multiplexer, HashMap<String, String>)> {
+    let env = process_env(pid);
+    let tmux_server = env.get("TMUX").and_then(|t| jump::tmux_server_pid(t));
+    let herdr_pane = env.contains_key("HERDR_PANE_ID");
+    if tmux_server.is_none() && !herdr_pane {
+        return None;
     }
+    let kind = jump::innermost_multiplexer(&process_ancestors(pid), tmux_server, herdr_pane)?;
+    Some((kind, env))
+}
 
-    // JetBrains IDEs: use URL scheme to focus the correct project window
-    if is_jetbrains_ide(&app_name) {
-        return focus_jetbrains_window(&app_name, &project_path);
-    }
-
-    // Try to use app-specific CLI to open/focus the correct window
-    if let Some(cli_path) = get_app_cli(&app_name) {
-        crate::debug_log::log_info(&format!(
-            "[open_session] Using CLI: {} to open: {}",
-            cli_path, project_path
-        ));
-
-        // VS Code family uses -r flag to reuse window, -g to not open new if exists
-        let output =
-            if app_name == "Visual Studio Code" || app_name == "Cursor" || app_name == "Windsurf" {
-                Command::new(&cli_path)
-                    .arg("-r") // Reuse existing window
-                    .arg("-g") // Don't grab focus for new file (but we want focus)
-                    .arg(&project_path)
-                    .output()
-            } else {
-                // Zed and others just take the path
-                Command::new(&cli_path).arg(&project_path).output()
-            };
-
-        match output {
-            Ok(out) => {
-                if out.status.success() {
-                    crate::debug_log::log_info("[open_session] CLI succeeded");
-                    return Ok(());
-                } else {
-                    let error = String::from_utf8_lossy(&out.stderr);
-                    crate::debug_log::log_error(&format!("[open_session] CLI error: {}", error));
+/// Gather the facts `plan_jump` needs, from the session process outwards.
+fn resolve_location(pid: u32, project_path: Option<&str>, depth: u8) -> Result<Location, String> {
+    if depth < MAX_JUMP_DEPTH {
+        match session_multiplexer(pid) {
+            Some((Multiplexer::Tmux, env)) => {
+                if let Some(location) = resolve_tmux(&env, depth) {
+                    return Ok(location);
                 }
             }
-            Err(e) => {
-                crate::debug_log::log_error(&format!("[open_session] Failed to run CLI: {}", e));
+            Some((Multiplexer::Herdr, env)) => {
+                if let Some(pane) = env.get("HERDR_PANE_ID") {
+                    let socket = env.get("HERDR_SOCKET_PATH").cloned();
+                    let outer = herdr_client_pid(socket.as_deref())
+                        .and_then(|client| resolve_location(client, None, depth + 1).ok())
+                        .map(Box::new);
+                    return Ok(Location::Herdr {
+                        // The path comes from another process, and it is
+                        // run: take it only when it names a `herdr` file.
+                        bin: env
+                            .get("HERDR_BIN_PATH")
+                            .filter(|p| {
+                                jump::is_herdr_bin_path(p) && std::path::Path::new(p).is_file()
+                            })
+                            .cloned()
+                            .unwrap_or_else(|| {
+                                find_bin(
+                                    "herdr",
+                                    &[
+                                        "/opt/homebrew/bin/herdr",
+                                        "/usr/local/bin/herdr",
+                                        "/usr/bin/herdr",
+                                    ],
+                                )
+                            }),
+                        socket,
+                        pane: pane.clone(),
+                        outer,
+                    });
+                }
             }
+            None => {}
         }
-        return Err("Could not open the session's project".to_string());
     }
 
-    // Platform-specific fallback to activate the app
-    activate_app_fallback(&app_name)?;
+    let app = find_parent_app(pid)?;
+    #[cfg(target_os = "macos")]
+    let tty = if matches!(app.as_str(), "Terminal" | "iTerm" | "iTerm2") {
+        get_session_tty(pid)
+    } else {
+        None
+    };
+    #[cfg(not(target_os = "macos"))]
+    let tty = None;
 
+    // Only the session itself is tied to the project; a multiplexer client's
+    // cwd says nothing about which window or tab it is in.
+    // These ids come from the environment of the process itself, so they
+    // also hold for a multiplexer client.
+    let (wezterm, kitty) = terminal_pane_ids(&app, &process_env(pid));
+    let mut surface = AppSurface {
+        app: app.clone(),
+        tty,
+        wezterm,
+        kitty,
+        ..Default::default()
+    };
+    if let Some(path) = project_path {
+        if is_jetbrains_ide(&app) {
+            let scheme = jetbrains_url_scheme(&app).unwrap_or("idea");
+            let root = find_jetbrains_project_root(path);
+            surface.jetbrains_url = Some(format!(
+                "{}://open?file={}",
+                scheme,
+                encode_path_for_url(&root)
+            ));
+        } else if let Some(cli) = get_app_cli(&app) {
+            surface.cli = Some(cli);
+            surface.project_path = Some(path.to_string());
+        } else if cfg!(target_os = "macos") && app == "Ghostty" {
+            let resolved = std::fs::canonicalize(path).ok();
+            surface.ghostty_cwds =
+                jump::ghostty_cwd_candidates(path, resolved.as_deref().and_then(|p| p.to_str()));
+        }
+    }
+    // Ghostty 1.4 names each terminal's tty, also for a multiplexer client.
+    #[cfg(target_os = "macos")]
+    if app == "Ghostty" {
+        surface.ghostty_tty = get_session_tty(pid);
+    }
+    Ok(Location::App(surface))
+}
+
+fn resolve_tmux(env: &HashMap<String, String>, depth: u8) -> Option<Location> {
+    let socket = jump::tmux_socket(env.get("TMUX")?)?.to_string();
+    let pane = env.get("TMUX_PANE")?.clone();
+    let bin = find_tmux_bin();
+    let tmux = |args: &[&str]| -> Option<String> {
+        let out = Command::new(&bin)
+            .arg("-S")
+            .arg(&socket)
+            .args(args)
+            .output()
+            .ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).to_string())
+    };
+    let pane_session = tmux(&["display-message", "-p", "-t", &pane, "#{session_name}"])?;
+    let clients = tmux(&[
+        "list-clients",
+        "-F",
+        "#{client_tty}\t#{session_name}\t#{client_activity}",
+    ])
+    .unwrap_or_default();
+    let chosen = jump::choose_tmux_client(&clients, pane_session.trim());
+    let outer = chosen
+        .as_ref()
+        .and_then(|(tty, _)| process_on_tty(tty, "tmux"))
+        .and_then(|client| resolve_location(client, None, depth + 1).ok())
+        .map(Box::new);
+    Some(Location::Tmux {
+        bin,
+        socket,
+        pane,
+        switch_client: chosen.and_then(|(tty, switch)| switch.then_some(tty)),
+        outer,
+    })
+}
+
+/// The WezTerm pane or kitty window of a process, from its environment. The
+/// app has to be the one that set the variables: a terminal started from
+/// inside WezTerm inherits `WEZTERM_PANE` without being that pane.
+fn terminal_pane_ids(
+    app: &str,
+    env: &HashMap<String, String>,
+) -> (Option<WezTermPane>, Option<KittyWindow>) {
+    let wezterm = (app == "WezTerm")
+        .then(|| {
+            env.get("WEZTERM_PANE")
+                .and_then(|v| jump::wezterm_pane_id(v))
+        })
+        .flatten()
+        .map(|pane| WezTermPane {
+            bin: find_bin(
+                "wezterm",
+                &[
+                    "/Applications/WezTerm.app/Contents/MacOS/wezterm",
+                    "/opt/homebrew/bin/wezterm",
+                    "/usr/local/bin/wezterm",
+                    "/usr/bin/wezterm",
+                ],
+            ),
+            pane: pane.to_string(),
+            socket: env.get("WEZTERM_UNIX_SOCKET").cloned(),
+        });
+    // Without `KITTY_LISTEN_ON` kitty takes no commands from outside.
+    let kitty = (app == "kitty")
+        .then(|| {
+            let listen_on = env.get("KITTY_LISTEN_ON").filter(|v| !v.is_empty())?;
+            let window = env
+                .get("KITTY_WINDOW_ID")
+                .and_then(|v| jump::kitty_window_id(v))?;
+            Some(KittyWindow {
+                bin: find_bin(
+                    "kitten",
+                    &[
+                        "/Applications/kitty.app/Contents/MacOS/kitten",
+                        "/opt/homebrew/bin/kitten",
+                        "/usr/local/bin/kitten",
+                        "/usr/bin/kitten",
+                    ],
+                ),
+                listen_on: listen_on.clone(),
+                window: window.to_string(),
+            })
+        })
+        .flatten();
+    (wezterm, kitty)
+}
+
+/// GUI apps do not inherit a shell PATH, so look in the usual install places.
+fn find_bin(name: &str, places: &[&str]) -> String {
+    places
+        .iter()
+        .find(|p| std::path::Path::new(p).exists())
+        .map(|p| p.to_string())
+        .unwrap_or_else(|| name.to_string())
+}
+
+/// GUI apps do not inherit a shell PATH, so look in the usual install places.
+fn find_tmux_bin() -> String {
+    [
+        "/opt/homebrew/bin/tmux",
+        "/usr/local/bin/tmux",
+        "/usr/bin/tmux",
+        "/run/current-system/sw/bin/tmux",
+    ]
+    .iter()
+    .find(|p| std::path::Path::new(p).exists())
+    .map(|p| p.to_string())
+    .unwrap_or_else(|| "tmux".to_string())
+}
+
+/// First Herdr client attached to the session that owns `socket`.
+fn herdr_client_pid(socket: Option<&str>) -> Option<u32> {
+    let out = Command::new("ps")
+        .args(["-axo", "pid=,tty=,command="])
+        .output()
+        .ok()?;
+    let session = jump::herdr_session_name(socket);
+    jump::herdr_clients(&String::from_utf8_lossy(&out.stdout), session.as_deref())
+        .first()
+        .map(|(pid, _)| *pid)
+}
+
+/// The pid of a process named `name` whose controlling tty is `tty`.
+fn process_on_tty(tty: &str, name: &str) -> Option<u32> {
+    let tty = tty.strip_prefix("/dev/").unwrap_or(tty);
+    let out = Command::new("ps")
+        .args(["-t", tty, "-o", "pid=,comm="])
+        .output()
+        .ok()?;
+    jump::process_named(&String::from_utf8_lossy(&out.stdout), name)
+}
+
+/// `(pid, command)` for the process and its ancestors, nearest first.
+fn process_ancestors(pid: u32) -> Vec<(u32, String)> {
+    let mut chain = Vec::new();
+    let mut current = pid;
+    for _ in 0..20 {
+        let Ok(out) = Command::new("ps")
+            .args(["-o", "ppid=,comm=", "-p", &current.to_string()])
+            .output()
+        else {
+            break;
+        };
+        let line = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let Some((ppid, comm)) = line.split_once(char::is_whitespace) else {
+            break;
+        };
+        chain.push((current, comm.trim().to_string()));
+        match ppid.trim().parse::<u32>() {
+            Ok(ppid) if ppid > 1 => current = ppid,
+            _ => break,
+        }
+    }
+    chain
+}
+
+/// Run the steps of a jump plan in order; stop at the first failure.
+fn run_jump_plan(plan: &JumpPlan) -> Result<(), String> {
+    for step in &plan.steps {
+        match step {
+            JumpStep::Run {
+                program,
+                args,
+                env,
+                fallback_app,
+            } => {
+                // A program that cannot be started (not installed where a
+                // GUI app looks) counts as a failed run.
+                let failure = match Command::new(program)
+                    .args(args)
+                    .envs(env.iter().map(|(k, v)| (k, v)))
+                    .output()
+                {
+                    Ok(out) if out.status.success() => None,
+                    Ok(out) => Some(String::from_utf8_lossy(&out.stderr).trim().to_string()),
+                    Err(e) => Some(format!("Failed to run {}: {}", program, e)),
+                };
+                if let Some(error) = failure {
+                    crate::debug_log::log_error(&format!(
+                        "[open_session] {} {:?} failed: {}",
+                        program, args, error
+                    ));
+                    match fallback_app {
+                        Some(app) => activate_app_fallback(app)?,
+                        None => return Err(format!("Could not jump to the session: {}", error)),
+                    }
+                }
+            }
+            JumpStep::AppleScript {
+                script,
+                require_found,
+            } => {
+                let result = run_applescript(script)?;
+                crate::debug_log::log_info(&format!("[open_session] AppleScript: {}", result));
+                if *require_found && result != "found" {
+                    return Err("The session's exact terminal tab was not found".to_string());
+                }
+            }
+            JumpStep::Activate(app) => activate_app_fallback(app)?,
+        }
+    }
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn run_applescript(script: &str) -> Result<String, String> {
+    let output = Command::new("osascript")
+        .arg("-e")
+        .arg(script)
+        .output()
+        .map_err(|e| format!("Failed to run AppleScript: {}", e))?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn run_applescript(_script: &str) -> Result<String, String> {
+    Err("AppleScript is only available on macOS".to_string())
+}
+
+/// All environment variables of a running process (current user only).
+#[cfg(target_os = "macos")]
+fn process_env(pid: u32) -> HashMap<String, String> {
+    // No entries also means "not read": a process that rewrote its argv
+    // leaves nothing where the environment is expected.
+    match procargs2(pid).and_then(|raw| jump::parse_procargs2_env(&raw)) {
+        Some(env) if !env.is_empty() => env.into_iter().collect(),
+        _ => process_env_from_ps(pid),
+    }
+}
+
+/// The kernel's copy of a process's arguments and environment.
+#[cfg(target_os = "macos")]
+fn procargs2(pid: u32) -> Option<Vec<u8>> {
+    let pid = libc::c_int::try_from(pid).ok()?;
+    let mut argmax: libc::c_int = 0;
+    let mut len = std::mem::size_of::<libc::c_int>();
+    let mut mib = [libc::CTL_KERN, libc::KERN_ARGMAX];
+    // SAFETY: `mib` names two levels, and `argmax` with `len` is a valid
+    // buffer of one c_int for the kernel to fill.
+    let ok = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            2,
+            (&mut argmax as *mut libc::c_int).cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if ok != 0 || argmax <= 0 {
+        return None;
+    }
+    let mut buf = vec![0u8; usize::try_from(argmax).ok()?];
+    let mut size = buf.len();
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+    // SAFETY: `mib` names three levels, and `buf` is `size` writable bytes;
+    // the kernel sets `size` to the bytes it wrote.
+    let ok = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            3,
+            buf.as_mut_ptr().cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if ok != 0 {
+        return None;
+    }
+    buf.truncate(size);
+    Some(buf)
+}
+
+/// Fallback when the kernel does not hand out the environment. `ps eww`
+/// separates entries with spaces, so a value that has a space is cut there.
+#[cfg(target_os = "macos")]
+fn process_env_from_ps(pid: u32) -> HashMap<String, String> {
+    let Ok(output) = Command::new("ps")
+        .args(["eww", "-o", "command=", "-p", &pid.to_string()])
+        .output()
+    else {
+        return HashMap::new();
+    };
+    // Later words win, so env overrides look-alike arguments.
+    String::from_utf8_lossy(&output.stdout)
+        .split_whitespace()
+        .filter_map(|word| word.split_once('='))
+        .filter(|(k, _)| !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+fn process_env(pid: u32) -> HashMap<String, String> {
+    std::fs::read(format!("/proc/{}/environ", pid))
+        .map(|raw| {
+            raw.split(|b| *b == 0)
+                .filter_map(|kv| {
+                    let kv = String::from_utf8_lossy(kv);
+                    let (k, v) = kv.split_once('=')?;
+                    Some((k.to_string(), v.to_string()))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn process_env(_pid: u32) -> HashMap<String, String> {
+    HashMap::new()
 }
 
 /// Editor CLIs (`code`, `cursor`, `zed`, ...) get the project path as an
@@ -377,25 +765,12 @@ fn session_tty_walk(
     Ok(None)
 }
 
-/// Read a single environment variable from a running process via `ps eww`.
+/// Read a single environment variable from a running process.
 /// Only visible for processes owned by the current user, which is the case
-/// for the Claude sessions c9watch monitors.
+/// for the sessions c9watch monitors.
 #[cfg(target_os = "macos")]
 fn get_process_env(pid: u32, key: &str) -> Option<String> {
-    let output = Command::new("ps")
-        .arg("eww")
-        .arg("-o")
-        .arg("command=")
-        .arg("-p")
-        .arg(pid.to_string())
-        .output()
-        .ok()?;
-    let raw = String::from_utf8_lossy(&output.stdout);
-    let prefix = format!("{}=", key);
-    // `ps eww` appends env as space-separated KEY=VALUE words. Supacode IDs are
-    // URL-encoded / UUIDs, so they never contain spaces.
-    raw.split_whitespace()
-        .find_map(|word| word.strip_prefix(prefix.as_str()).map(|v| v.to_string()))
+    process_env(pid).remove(key)
 }
 
 /// Locate the `supacode` CLI bundled with the app
@@ -477,171 +852,6 @@ fn focus_supacode_session(pid: u32) -> Result<(), String> {
         }
     }
 
-    Ok(())
-}
-
-/// Focus the correct iTerm2 tab/session by matching tty
-#[cfg(target_os = "macos")]
-fn focus_iterm2_session(pid: u32) -> Result<(), String> {
-    let tty = get_session_tty(pid);
-    crate::debug_log::log_info(&format!(
-        "[open_session] iTerm2 tty for PID {}: {:?}",
-        pid, tty
-    ));
-
-    let Some(tty) = tty else {
-        return Err("The session's exact iTerm2 tty is unavailable".to_string());
-    };
-
-    // AppleScript: iterate all iTerm2 sessions, match by tty, focus it
-    let script = format!(
-        r#"
-        tell application "iTerm2"
-            activate
-            repeat with w in windows
-                repeat with t in tabs of w
-                    repeat with s in sessions of t
-                        if tty of s ends with "{tty}" then
-                            select s
-                            select t
-                            set index of w to 1
-                            return "found"
-                        end if
-                    end repeat
-                end repeat
-            end repeat
-            return "not found"
-        end tell
-        "#,
-        tty = tty
-    );
-
-    let output = Command::new("osascript")
-        .arg("-e")
-        .arg(&script)
-        .output()
-        .map_err(|e| format!("Failed to run AppleScript: {}", e))?;
-
-    let result = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    crate::debug_log::log_info(&format!(
-        "[open_session] iTerm2 tty match result: {}",
-        result
-    ));
-
-    if !output.status.success() || result != "found" {
-        return Err("The session's exact iTerm2 tab was not found".to_string());
-    }
-    Ok(())
-}
-
-/// Focus the correct macOS Terminal.app tab by matching tty
-///
-/// Terminal.app tabs expose their tty (e.g. "/dev/ttys004") in the scripting
-/// dictionary, so the exact tab can be selected instead of just activating
-/// the app. Unlike iTerm2 there is no session layer — windows contain tabs.
-/// `miniaturized` is a native window property here, so no Accessibility
-/// permission is needed to restore a Dock-minimized window.
-///
-/// Ordering matters: select the tab and raise its window (referenced by a
-/// stable window id, not the loop variable) BEFORE calling `activate`. Calling
-/// `activate` first surfaces whatever window was already frontmost, and a
-/// subsequent raise of a background window does not reliably re-order the
-/// display — so a session in a non-frontmost window would be missed.
-#[cfg(target_os = "macos")]
-fn focus_terminal_session(pid: u32) -> Result<(), String> {
-    let tty = get_session_tty(pid);
-    crate::debug_log::log_info(&format!(
-        "[open_session] Terminal tty for PID {}: {:?}",
-        pid, tty
-    ));
-
-    let Some(tty) = tty else {
-        return Err("The session's exact Terminal tty is unavailable".to_string());
-    };
-
-    // AppleScript: find the tab by tty, select it, raise its window by id,
-    // then activate the app last.
-    let script = format!(
-        r#"
-        tell application "Terminal"
-            set targetWinId to missing value
-            repeat with w in windows
-                repeat with t in tabs of w
-                    if tty of t ends with "{tty}" then
-                        set selected of t to true
-                        set targetWinId to id of w
-                        exit repeat
-                    end if
-                end repeat
-                if targetWinId is not missing value then exit repeat
-            end repeat
-            if targetWinId is missing value then return "not found"
-            try
-                if miniaturized of (window id targetWinId) then set miniaturized of (window id targetWinId) to false
-            end try
-            set index of (window id targetWinId) to 1
-            set frontmost of (window id targetWinId) to true
-            activate
-            return "found"
-        end tell
-        "#,
-        tty = tty
-    );
-
-    let output = Command::new("osascript")
-        .arg("-e")
-        .arg(&script)
-        .output()
-        .map_err(|e| format!("Failed to run AppleScript: {}", e))?;
-
-    let result = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    crate::debug_log::log_info(&format!(
-        "[open_session] Terminal tty match result: {}",
-        result
-    ));
-
-    if !output.status.success() || result != "found" {
-        return Err("The session's exact Terminal tab was not found".to_string());
-    }
-
-    Ok(())
-}
-
-/// Focus the correct JetBrains IDE project window using the IDE's URL scheme.
-///
-/// JetBrains IDEs register custom URL schemes (e.g., phpstorm://, idea://) that
-/// can open files and focus the correct project window. Using the system URL
-/// opener brings the right window to front without requiring Accessibility or
-/// Screen Recording permissions.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-fn focus_jetbrains_window(app_name: &str, project_path: &str) -> Result<(), String> {
-    let scheme = jetbrains_url_scheme(app_name).unwrap_or("idea");
-    let root = find_jetbrains_project_root(project_path);
-
-    crate::debug_log::log_info(&format!(
-        "[open_session] JetBrains URL scheme: {}://open?file={} (from: {})",
-        scheme, root, project_path
-    ));
-
-    let encoded_path = encode_path_for_url(&root);
-    let url = format!("{}://open?file={}", scheme, encoded_path);
-    let cmd = if cfg!(target_os = "macos") {
-        "open"
-    } else {
-        "xdg-open"
-    };
-    let output = Command::new(cmd)
-        .arg(&url)
-        .output()
-        .map_err(|e| format!("Failed to open JetBrains URL: {}", e))?;
-
-    if !output.status.success() {
-        let error = String::from_utf8_lossy(&output.stderr);
-        crate::debug_log::log_error(&format!("[open_session] URL scheme failed: {}", error));
-        return activate_app_fallback(app_name);
-    }
-
-    crate::debug_log::log_info("[open_session] JetBrains URL scheme succeeded");
     Ok(())
 }
 
@@ -748,11 +958,6 @@ fn activate_app_fallback(app_name: &str) -> Result<(), String> {
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn activate_app_fallback(_app_name: &str) -> Result<(), String> {
-    Ok(())
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn focus_jetbrains_window(_app_name: &str, _project_path: &str) -> Result<(), String> {
     Ok(())
 }
 
@@ -1080,6 +1285,15 @@ fn get_app_name(comm: &str) -> Option<&'static str> {
     #[cfg(target_os = "macos")]
     {
         let comm_lower = comm.to_lowercase();
+        // The Herdr Core app: its terminals are children of `herdr-core`,
+        // and the window that shows them is Herdr.app. Neither has a way
+        // to focus one terminal from outside, so the app is the target.
+        if comm_lower.ends_with("/herdr-core")
+            || comm_lower.contains("/herdr core.app/")
+            || comm_lower.contains("/herdr.app/")
+        {
+            return Some("Herdr");
+        }
         if comm_lower.contains(".app/") || comm_lower.contains(".app") {
             if comm_lower.contains("zed.app") {
                 return Some("Zed");
@@ -1546,6 +1760,7 @@ mod tests {
                     Some(ProcessTreeFacts {
                         app: "Visual Studio Code".to_string(),
                         exact_tty: false,
+                        exact_pane: false,
                     })
                 },
                 |app| {
@@ -1858,6 +2073,68 @@ mod tests {
         let status = child.wait().unwrap();
         use std::os::unix::process::ExitStatusExt;
         assert_eq!(status.signal(), Some(libc::SIGTERM));
+    }
+
+    /// A value with a space, such as a tmux socket under "Application
+    /// Support", is read whole. The stand-in is this test binary: macOS
+    /// does not show the environment of its own programs (`/bin/sleep`,
+    /// `/bin/zsh`) on every machine, and agents are not such programs.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn process_env_keeps_a_value_with_spaces() {
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "actions::tests::stand_in_process_for_the_env_test",
+                "--ignored",
+            ])
+            .env("C9WATCH_JUMP_TEST", "/tmp/my sock/default,412,0")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let env = process_env(child.id());
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(
+            env.get("C9WATCH_JUMP_TEST").map(String::as_str),
+            Some("/tmp/my sock/default,412,0")
+        );
+    }
+
+    /// Not a test: the process `process_env_keeps_a_value_with_spaces` reads.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore]
+    fn stand_in_process_for_the_env_test() {
+        if std::env::var_os("C9WATCH_JUMP_TEST").is_some() {
+            std::thread::sleep(Duration::from_secs(30));
+        }
+    }
+
+    /// The Herdr Core app runs its terminals under `herdr-core`; the window
+    /// the user sees belongs to Herdr.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn herdr_core_terminals_belong_to_the_herdr_app() {
+        for comm in [
+            "/Users/me/.local/share/herdr-core/active/Herdr Core.app/Contents/MacOS/herdr-core",
+            "/Users/me/.local/bin/herdr-core",
+            "/Users/me/Applications/Herdr.app/Contents/MacOS/Herdr",
+        ] {
+            assert_eq!(get_app_name(comm), Some("Herdr"), "{comm}");
+        }
+        // The `herdr` multiplexer CLI is not the app.
+        assert_eq!(get_app_name("/opt/homebrew/bin/herdr"), None);
+    }
+
+    /// Read-only: prints the plan for this test process without running it.
+    /// `cargo test --lib print_jump_plan -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn print_jump_plan_for_current_process() {
+        let location = resolve_location(std::process::id(), Some("/tmp"), 0);
+        println!("{:#?}", location.map(|l| plan_jump(&l)));
     }
 
     #[test]

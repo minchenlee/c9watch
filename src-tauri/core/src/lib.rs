@@ -12,6 +12,7 @@ pub mod claude_usage;
 pub mod codex_hooks_install;
 pub mod debug_log;
 pub mod harness;
+pub mod jump;
 pub mod log_line;
 pub mod session;
 
