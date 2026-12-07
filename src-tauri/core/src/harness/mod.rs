@@ -436,28 +436,76 @@ fn run_version(binary: &Path, timeout: Duration) -> Option<String> {
         // Its own group, so a timeout can stop what it started too.
         command.process_group(0);
     }
-    let mut child = command.spawn().ok()?;
+    let mut child = loop {
+        match command.spawn() {
+            Ok(child) => break child,
+            // Linux: the file is still open for writing somewhere, as when it
+            // is being installed, or another thread forked while writing it.
+            // That passes quickly, so try again until the deadline.
+            #[cfg(unix)]
+            Err(e)
+                if e.raw_os_error() == Some(libc::ETXTBSY)
+                    && std::time::Instant::now() + Duration::from_millis(20) < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => return None,
+        }
+    };
+    let timeout = deadline.saturating_duration_since(std::time::Instant::now());
     let stdout = child.stdout.take()?;
-    // Read on a thread so a chatty child cannot block on a full pipe. The
-    // result comes back on a channel, so waiting for it has a deadline too:
-    // a background child can hold the pipe open after the binary exits.
-    let (tx, rx) = std::sync::mpsc::channel();
+    // Read on a thread so a chatty child cannot block on a full pipe. Each
+    // read comes back on a channel as it happens, not only at EOF: a process
+    // can hold the pipe open after the binary exits, also one outside its
+    // group that killing the group does not end, and what the binary printed
+    // before it exited is already in the pipe and read by then.
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
     std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = stdout.take(4096).read_to_end(&mut buf);
-        let _ = tx.send(buf);
+        let mut stdout = stdout.take(4096);
+        let mut chunk = [0u8; 4096];
+        loop {
+            match stdout.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if tx.send(chunk[..n].to_vec()).is_err() {
+                        break;
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
+        // Dropping `tx` here tells the receiver the pipe is done.
     });
     let finished = matches!(child.wait_timeout(timeout), Ok(Some(_)));
-    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
     let buf = match finished {
-        true => match rx.recv_timeout(remaining) {
-            Ok(buf) => Some(buf),
-            Err(_) => {
-                kill_group(&mut child);
-                // The pipe closes with the group: take what was printed.
-                rx.recv_timeout(Duration::from_millis(200)).ok()
+        true => {
+            let mut buf = Vec::new();
+            let mut ended = false;
+            loop {
+                let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                match rx.recv_timeout(remaining) {
+                    Ok(chunk) => buf.extend_from_slice(&chunk),
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                        ended = true;
+                        break;
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
+                }
             }
-        },
+            if !ended {
+                kill_group(&mut child);
+                // The binary has exited, so its output is in the pipe: take
+                // whatever the reader still hands over, for 200 ms in all.
+                let grace = std::time::Instant::now() + Duration::from_millis(200);
+                while let Ok(chunk) =
+                    rx.recv_timeout(grace.saturating_duration_since(std::time::Instant::now()))
+                {
+                    buf.extend_from_slice(&chunk);
+                }
+            }
+            Some(buf)
+        }
         false => {
             kill_group(&mut child);
             None
@@ -1119,10 +1167,46 @@ mod tests {
         let version = probe_version(
             &["forkingharness".into()],
             Some(&path),
-            Duration::from_millis(500),
+            Duration::from_secs(2),
         );
         assert!(
-            started.elapsed() < Duration::from_secs(5),
+            started.elapsed() < Duration::from_secs(10),
+            "took {:?}",
+            started.elapsed()
+        );
+        assert_eq!(version.as_deref(), Some("4.5.6"));
+    }
+
+    /// The stdout pipe can also be held by a process outside the binary's
+    /// group, which killing the group does not end: a child that leaves the
+    /// group, or (macOS, where a new pipe is made close-on-exec in a second
+    /// step) a process another thread started in that window. What the
+    /// binary printed before it exited still counts.
+    #[cfg(unix)]
+    #[test]
+    fn the_version_probe_keeps_the_output_when_a_process_outside_the_group_holds_stdout() {
+        use std::os::unix::fs::PermissionsExt;
+        if find_on_path("perl", std::env::var_os("PATH").as_deref()).is_none() {
+            eprintln!("skipped: no perl to leave the process group with");
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let script = tmp.path().join("escapingharness");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nperl -e 'setpgrp(0, 0); sleep 20' &\necho 4.5.6\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = std::ffi::OsString::from(tmp.path());
+        let started = std::time::Instant::now();
+        let version = probe_version(
+            &["escapingharness".into()],
+            Some(&path),
+            Duration::from_secs(2),
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
             "took {:?}",
             started.elapsed()
         );
