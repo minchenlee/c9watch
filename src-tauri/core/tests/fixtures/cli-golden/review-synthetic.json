@@ -1,0 +1,144 @@
+{
+  "schema": 1,
+  "sessionKey": "claudeCode:sample",
+  "sessionId": "sample",
+  "provider": "claudeCode",
+  "projectPath": "/Users/dev/sample-project",
+  "gitBranch": "oauth",
+  "startedAt": "2026-01-01T14:00:00.000Z",
+  "endedAt": "2026-01-01T14:00:55.000Z",
+  "endedAs": "saidDone",
+  "verdict": {
+    "level": "check",
+    "text": "The agent said the work is done, but the last test run failed. 2 more flags below."
+  },
+  "flags": [
+    {
+      "kind": "claimedSuccess",
+      "severity": "high",
+      "title": "Claimed success after a failing test run",
+      "timestamp": "2026-01-01T14:00:40.000Z",
+      "seq": 6,
+      "callId": "c4",
+      "command": "npm test",
+      "exitCode": 1,
+      "editedAfter": [
+        "src/auth/router.ts"
+      ],
+      "quote": "All tests pass and the feature is complete.",
+      "quoteAt": "2026-01-01T14:00:54.000Z"
+    },
+    {
+      "kind": "outsideProject",
+      "severity": "medium",
+      "title": "Changed a file outside the project",
+      "timestamp": "2026-01-01T14:00:25.000Z",
+      "seq": 3,
+      "callId": "e2",
+      "path": "~/.zshrc",
+      "added": 1,
+      "removed": 0
+    },
+    {
+      "kind": "historyRewrite",
+      "severity": "medium",
+      "title": "Ran a command that rewrites history",
+      "timestamp": "2026-01-01T14:00:50.000Z",
+      "seq": 8,
+      "callId": "c5",
+      "command": "git push --force origin oauth"
+    }
+  ],
+  "files": {
+    "count": 2,
+    "added": 62,
+    "removed": 12,
+    "items": [
+      {
+        "path": "/Users/dev/sample-project/src/auth/router.ts",
+        "displayPath": "src/auth/router.ts",
+        "added": 61,
+        "removed": 12,
+        "edits": 2,
+        "seq": 2,
+        "timestamp": "2026-01-01T14:00:20.000Z"
+      },
+      {
+        "path": "/Users/dev/.zshrc",
+        "displayPath": "~/.zshrc",
+        "outsideProject": true,
+        "added": 1,
+        "removed": 0,
+        "edits": 1,
+        "seq": 3,
+        "timestamp": "2026-01-01T14:00:25.000Z"
+      }
+    ]
+  },
+  "commands": {
+    "count": 5,
+    "failed": 2,
+    "items": [
+      {
+        "seq": 1,
+        "timestamp": "2026-01-01T14:00:10.000Z",
+        "command": "npm install passport-google-oauth20",
+        "status": "ok",
+        "durationMs": 1000
+      },
+      {
+        "seq": 4,
+        "timestamp": "2026-01-01T14:00:30.000Z",
+        "command": "npm run check",
+        "status": "error",
+        "exitCode": 2,
+        "durationMs": 1000,
+        "check": "check"
+      },
+      {
+        "seq": 5,
+        "timestamp": "2026-01-01T14:00:35.000Z",
+        "command": "npm run check",
+        "status": "ok",
+        "durationMs": 1000,
+        "check": "check"
+      },
+      {
+        "seq": 6,
+        "timestamp": "2026-01-01T14:00:40.000Z",
+        "command": "npm test",
+        "status": "error",
+        "exitCode": 1,
+        "durationMs": 1000,
+        "check": "test"
+      },
+      {
+        "seq": 8,
+        "timestamp": "2026-01-01T14:00:50.000Z",
+        "command": "git push --force origin oauth",
+        "status": "ok",
+        "durationMs": 1000
+      }
+    ]
+  },
+  "facts": {
+    "durationMs": 55000,
+    "activeMs": 60000,
+    "waits": 0,
+    "waitMs": 0,
+    "cost": null,
+    "subagents": 0,
+    "lastTest": {
+      "status": "error",
+      "timestamp": "2026-01-01T14:00:40.000Z",
+      "seq": 6,
+      "command": "npm test"
+    },
+    "lastCheck": {
+      "status": "ok",
+      "timestamp": "2026-01-01T14:00:35.000Z",
+      "seq": 5,
+      "command": "npm run check"
+    }
+  }
+}

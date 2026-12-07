@@ -433,6 +433,41 @@ pub struct RawActivity {
     pub events: Vec<RawEvent>,
     /// Cost of the whole session. `None` when the records hold no usage.
     pub cost: Option<ActivityCost>,
+    /// Facts only the review card uses (`session::review`). Never printed
+    /// by `activity`. An extractor that does not fill it leaves the default.
+    pub review: ReviewFacts,
+}
+
+/// What `session::review` needs beyond the timeline. Conversation content
+/// (`last_agent_message`) stays here: the activity output never holds it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ReviewFacts {
+    /// The git branch the session last recorded.
+    pub git_branch: Option<String>,
+    /// The last text the agent wrote (not a subagent's), as recorded.
+    pub last_agent_message: Option<AgentMessage>,
+    /// Lines added and removed by one tool call on one file, when the
+    /// records give them. Several entries with the same call and path add up.
+    pub line_counts: Vec<LineCount>,
+    /// Exit code of a command, by the command's call id, when the records
+    /// give one.
+    pub exit_codes: Vec<(String, i64)>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AgentMessage {
+    /// RFC 3339, as recorded.
+    pub timestamp: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LineCount {
+    pub call_id: Option<String>,
+    /// As in the `fileEdit` event.
+    pub path: String,
+    pub added: u32,
+    pub removed: u32,
 }
 
 /// One fact from the records.
@@ -1186,6 +1221,7 @@ mod tests {
                 ),
             ],
             cost: Some(priced(0.0325)),
+            review: ReviewFacts::default(),
         }
     }
 

@@ -16,6 +16,8 @@ export const legacyTransport: Transport = {
             case 'diag.detection': case 'diag.harness': case 'cost.get': return null;
             // The activity timeline is not served to remote clients.
             case 'session.activity': return null;
+            // So is the review card: it quotes the conversation.
+            case 'review.queue': case 'review.mark': return null;
             // The local index is the desktop's own: status only, and none.
             case 'index.status': return null;
             case 'subagent.list': return { subagents: {} };

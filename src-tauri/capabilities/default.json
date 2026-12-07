@@ -23,6 +23,8 @@
     "allow-get-conversation",
     "allow-get-away-activity",
     "allow-get-session-activity",
+    "allow-get-review-queue",
+    "allow-mark-session-reviewed",
     "allow-get-local-index-status",
     "allow-get-gone-session-activity",
     "allow-preview-local-index-retention",

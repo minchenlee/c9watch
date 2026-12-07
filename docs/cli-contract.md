@@ -21,6 +21,7 @@ are described in [cli.md](cli.md); the `watch`/`wait` event line in
 | `wait --children` | one NDJSON line, a `tree_done` or `tree_ended` event with `nodes` (exit 0), nothing otherwise | `1` | yes | [wait](schema/wait.schema.json) |
 | `tasks` | one JSON object | `1` | yes | [tasks](schema/tasks.schema.json) |
 | `activity` | one JSON object | `1` | yes | [activity](schema/activity.schema.json) |
+| `review` | one JSON object: a session's card, or the queue without a session | `1` | yes | [review](schema/review.schema.json) |
 | `cost` | one JSON object (no flag, `--project`/`--since`, `--session`/`--session-prefix`); a JSON array with `--daily` or `--weekly`, `{schema, items}` with `--envelope` | on objects; arrays only with `--envelope` | yes | [cost](schema/cost.schema.json) |
 | `index status`, `index update`, `index clear --yes` | one JSON object (`status` without an index: `{exists: false, path}`) | `1` | yes | [index](schema/index.schema.json) |
 | `doctor` | one JSON object | `1` | yes | [doctor](schema/doctor.schema.json) |

@@ -45,6 +45,7 @@ pub use detector_cli::CliSessionSource;
 pub mod notification;
 pub mod rename;
 pub mod report;
+pub mod review;
 pub mod state;
 pub mod tasks;
 pub mod transitions;

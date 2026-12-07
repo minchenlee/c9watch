@@ -1,0 +1,114 @@
+{
+  "schema": 1,
+  "sessionKey": "codex:00000000-0000-7000-8000-000000010001",
+  "sessionId": "00000000-0000-7000-8000-000000010001",
+  "provider": "codex",
+  "projectPath": "/Users/dev/project",
+  "startedAt": "2026-01-01T00:00:00.000Z",
+  "endedAt": "2026-01-01T00:02:53.743Z",
+  "endedAs": "waitingForYou",
+  "verdict": {
+    "level": "clear",
+    "text": "Nothing flagged: no failing run at the end, no change outside the project, no history rewrite."
+  },
+  "flags": [],
+  "files": {
+    "count": 1,
+    "added": 1,
+    "removed": 1,
+    "items": [
+      {
+        "path": "src/file-1.md",
+        "displayPath": "src/file-1.md",
+        "created": true,
+        "added": 1,
+        "removed": 1,
+        "edits": 1,
+        "seq": 17,
+        "timestamp": "2026-01-01T00:02:40.938Z"
+      }
+    ]
+  },
+  "commands": {
+    "count": 17,
+    "failed": 0,
+    "items": [
+      {
+        "seq": 1,
+        "timestamp": "2026-01-01T00:00:06.830Z"
+      },
+      {
+        "seq": 2,
+        "timestamp": "2026-01-01T00:00:06.855Z"
+      },
+      {
+        "seq": 3,
+        "timestamp": "2026-01-01T00:00:12.194Z"
+      },
+      {
+        "seq": 4,
+        "timestamp": "2026-01-01T00:00:17.533Z"
+      },
+      {
+        "seq": 5,
+        "timestamp": "2026-01-01T00:00:23.629Z"
+      },
+      {
+        "seq": 6,
+        "timestamp": "2026-01-01T00:00:23.639Z"
+      },
+      {
+        "seq": 7,
+        "timestamp": "2026-01-01T00:00:23.650Z"
+      },
+      {
+        "seq": 8,
+        "timestamp": "2026-01-01T00:00:23.654Z"
+      },
+      {
+        "seq": 9,
+        "timestamp": "2026-01-01T00:00:27.200Z"
+      },
+      {
+        "seq": 10,
+        "timestamp": "2026-01-01T00:00:36.899Z"
+      },
+      {
+        "seq": 11,
+        "timestamp": "2026-01-01T00:00:43.337Z"
+      },
+      {
+        "seq": 12,
+        "timestamp": "2026-01-01T00:00:53.214Z"
+      },
+      {
+        "seq": 13,
+        "timestamp": "2026-01-01T00:00:57.154Z"
+      },
+      {
+        "seq": 14,
+        "timestamp": "2026-01-01T00:01:12.508Z"
+      },
+      {
+        "seq": 15,
+        "timestamp": "2026-01-01T00:01:21.496Z"
+      },
+      {
+        "seq": 16,
+        "timestamp": "2026-01-01T00:01:41.014Z"
+      },
+      {
+        "seq": 18,
+        "timestamp": "2026-01-01T00:02:47.066Z"
+      }
+    ]
+  },
+  "facts": {
+    "durationMs": 173743,
+    "activeMs": 173739,
+    "waits": 0,
+    "waitMs": 0,
+    "cost": null,
+    "subagents": 0
+  }
+}

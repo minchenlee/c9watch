@@ -1,4 +1,4 @@
-import type { Session, Conversation, AwayActivity, SessionActivity, AwayRequest, HistoryEntry, DeepSearchHit, CostData, ProjectMemory, SessionProvider, DetectionDiagnostics, HarnessDoctorReport } from '../types';
+import type { ReviewQueue, SessionReview, Session, Conversation, AwayActivity, SessionActivity, AwayRequest, HistoryEntry, DeepSearchHit, CostData, ProjectMemory, SessionProvider, DetectionDiagnostics, HarnessDoctorReport } from '../types';
 import { request, transport } from './client';
 import { CapabilityDisabledError } from '../ws';
 import { sessionKeyOf } from '../provider';
@@ -46,6 +46,15 @@ export async function getAwayActivity(requests: AwayRequest[]): Promise<Record<s
  * read the session's records. */
 export async function getSessionActivity(sessionId: string, provider: SessionProvider): Promise<SessionActivity | null> {
     return (await request('session.activity', { sessionId, provider })) ?? null;
+}
+/** The REVIEW tab's queue, or `null` where this data source has none
+ * (remote clients). */
+export async function getReviewQueue(sinceHours = 24): Promise<ReviewQueue | null> {
+    return (await request('review.queue', { sinceHours })) ?? null;
+}
+/** Marks a session reviewed (or takes the mark off); returns its card. */
+export async function markSessionReviewed(sessionId: string, provider: SessionProvider, reviewed: boolean): Promise<SessionReview | null> {
+    return (await request('review.mark', { sessionId, provider, reviewed })) ?? null;
 }
 export async function stopSession(session: Session): Promise<void> {
     await request('session.stop', { sessionKey: sessionKeyOf(session), pid: session.pid });

@@ -81,7 +81,8 @@
 //! tie. Cache writes are counted in `cacheWriteTokens`.
 
 use crate::session::activity::{
-    primary_model, ActivityCost, ActivityStatus, FileOp, RawActivity, RawEvent, RawKind,
+    primary_model, ActivityCost, ActivityStatus, AgentMessage, FileOp, LineCount, RawActivity,
+    RawEvent, RawKind, ReviewFacts,
 };
 use crate::session::away::{COMMAND_TOOLS, EDIT_TOOLS, SUBAGENT_TOOLS};
 use crate::session::cost::{calculate_cost, get_pricing};
@@ -342,6 +343,7 @@ struct Extractor {
     held_turn_end: Option<HeldTurnEnd>,
     /// A turn end was added and no prompt or assistant line came after it.
     turn_closed: bool,
+    review: ReviewFacts,
 }
 
 fn parse_millis(timestamp: &str) -> Option<i64> {
@@ -429,6 +431,56 @@ pub(crate) fn is_turn_boundary(value: &Value) -> bool {
     }
 }
 
+/// Lines added and removed by an `Edit`, `MultiEdit` or `Write` result
+/// (`toolUseResult`): counted from its `structuredPatch` hunks, or, for a
+/// new file written whole (`type: create`), the lines of its `content`.
+fn edit_line_counts(result: &Value) -> Option<(u32, u32)> {
+    if let Some(hunks) = result.get("structuredPatch").and_then(Value::as_array) {
+        if !hunks.is_empty() || str_field(result, "type") != Some("create") {
+            let (mut added, mut removed) = (0u32, 0u32);
+            for line in hunks
+                .iter()
+                .filter_map(|hunk| hunk.get("lines").and_then(Value::as_array))
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                if line.starts_with('+') {
+                    added += 1;
+                } else if line.starts_with('-') {
+                    removed += 1;
+                }
+            }
+            return Some((added, removed));
+        }
+    }
+    if str_field(result, "type") == Some("create") {
+        let content = str_field(result, "content")?;
+        return Some((
+            u32::try_from(content.lines().count()).unwrap_or(u32::MAX),
+            0,
+        ));
+    }
+    None
+}
+
+/// The exit code of a failed `Bash` result: Claude Code starts its text
+/// with `Exit code <n>`. A result that did not fail exited 0.
+fn exit_code(block: &Value, status: ActivityStatus) -> Option<i64> {
+    if status == ActivityStatus::Ok {
+        return Some(0);
+    }
+    let text = match block.get("content") {
+        Some(Value::String(text)) => text.clone(),
+        content => message_text(content),
+    };
+    let rest = text.trim_start().strip_prefix("Exit code ")?;
+    let digits: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '-')
+        .collect();
+    digits.parse().ok()
+}
+
 fn edit_op(tool: &str) -> FileOp {
     match tool {
         "Write" => FileOp::Write,
@@ -451,6 +503,9 @@ impl Extractor {
         };
         if !value.is_object() || is_true(&value, "isSidechain") {
             return;
+        }
+        if let Some(branch) = str_field(&value, "gitBranch").filter(|b| !b.trim().is_empty()) {
+            self.review.git_branch = Some(branch.to_string());
         }
         if self.project_path.is_none() {
             self.project_path = str_field(&value, "cwd")
@@ -502,6 +557,7 @@ impl Extractor {
             ended_at: self.ended.map(|(_, timestamp)| timestamp),
             events: self.events,
             cost: self.session.to_cost(),
+            review: self.review,
         }
     }
 
@@ -593,6 +649,18 @@ impl Extractor {
             self.flush_held_turn_end();
         }
         self.record_usage(message);
+
+        let text: Vec<&str> = blocks(message.get("content"))
+            .filter(|block| block_type(block) == Some("text"))
+            .filter_map(|block| str_field(block, "text"))
+            .filter(|text| !text.trim().is_empty())
+            .collect();
+        if !text.is_empty() {
+            self.review.last_agent_message = Some(AgentMessage {
+                timestamp: timestamp.to_string(),
+                text: text.join("\n"),
+            });
+        }
 
         for block in blocks(message.get("content")) {
             if block_type(block) != Some("tool_use") {
@@ -694,7 +762,21 @@ impl Extractor {
             let status = result_status(block);
             let mut keep_open = false;
             match &mut self.events[index].kind {
-                RawKind::FileEdit { status: slot, .. } => *slot = Some(status),
+                RawKind::FileEdit {
+                    status: slot, path, ..
+                } => {
+                    *slot = Some(status);
+                    if status == ActivityStatus::Ok {
+                        if let Some((added, removed)) = launch.and_then(edit_line_counts) {
+                            self.review.line_counts.push(LineCount {
+                                call_id: Some(id.to_string()),
+                                path: path.clone(),
+                                added,
+                                removed,
+                            });
+                        }
+                    }
+                }
                 RawKind::Command {
                     ended_at,
                     status: slot,
@@ -702,6 +784,9 @@ impl Extractor {
                 } => {
                     *ended_at = Some(timestamp.to_string());
                     *slot = Some(status);
+                    if let Some(code) = exit_code(block, status) {
+                        self.review.exit_codes.push((id.to_string(), code));
+                    }
                 }
                 RawKind::Subagent {
                     ended_at,
@@ -852,6 +937,87 @@ mod tests {
         value
             .as_str()
             .unwrap_or_else(|| panic!("the manifest needs a string here, found {value}"))
+    }
+
+    #[test]
+    fn synthetic_review_facts() {
+        let line = |value: serde_json::Value| value.to_string();
+        let raw = extract_from_lines([
+            line(
+                json!({"type": "user", "timestamp": "2026-01-01T00:00:00.000Z", "cwd": "/p",
+                "gitBranch": "main", "message": {"role": "user", "content": "go"}}),
+            ),
+            line(
+                json!({"type": "assistant", "timestamp": "2026-01-01T00:00:01.000Z",
+                "gitBranch": "feature", "message": {"id": "m1", "role": "assistant", "content": [
+                    {"type": "text", "text": "Editing."},
+                    {"type": "tool_use", "id": "e1", "name": "Edit",
+                        "input": {"file_path": "/p/a.rs", "old_string": "x", "new_string": "y"}},
+                    {"type": "tool_use", "id": "w1", "name": "Write",
+                        "input": {"file_path": "/p/new.rs", "content": "a\nb\n"}},
+                    {"type": "tool_use", "id": "b1", "name": "Bash", "input": {"command": "npm test"}},
+                    {"type": "tool_use", "id": "b2", "name": "Bash", "input": {"command": "ls"}}
+                ]}}),
+            ),
+            line(
+                json!({"type": "user", "timestamp": "2026-01-01T00:00:02.000Z",
+                "toolUseResult": {"filePath": "/p/a.rs", "structuredPatch": [
+                    {"oldStart": 1, "oldLines": 2, "newStart": 1, "newLines": 3,
+                     "lines": [" keep", "-x", "+y", "+z"]}]},
+                "message": {"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": "e1", "content": "ok"}]}}),
+            ),
+            line(
+                json!({"type": "user", "timestamp": "2026-01-01T00:00:02.100Z",
+                "toolUseResult": {"type": "create", "filePath": "/p/new.rs", "content": "a\nb\n",
+                    "structuredPatch": []},
+                "message": {"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": "w1", "content": "ok"}]}}),
+            ),
+            line(
+                json!({"type": "user", "timestamp": "2026-01-01T00:00:03.000Z",
+                "message": {"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": "b1", "is_error": true,
+                     "content": "Exit code 1\n2 failed"}]}}),
+            ),
+            line(
+                json!({"type": "user", "timestamp": "2026-01-01T00:00:03.500Z",
+                "message": {"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": "b2", "content": "a.rs"}]}}),
+            ),
+            line(
+                json!({"type": "assistant", "timestamp": "2026-01-01T00:00:04.000Z",
+                "message": {"id": "m2", "role": "assistant", "stop_reason": "end_turn",
+                    "content": [{"type": "text", "text": "All tests pass."}]}}),
+            ),
+            line(
+                json!({"type": "assistant", "timestamp": "2026-01-01T00:00:05.000Z",
+                "isSidechain": true, "message": {"id": "m3", "role": "assistant",
+                    "content": [{"type": "text", "text": "subagent text"}]}}),
+            ),
+        ]);
+        let facts = raw.review;
+        assert_eq!(facts.git_branch.as_deref(), Some("feature"));
+        let message = facts.last_agent_message.unwrap();
+        assert_eq!(message.text, "All tests pass.");
+        assert_eq!(message.timestamp, "2026-01-01T00:00:04.000Z");
+        let counts: Vec<(&str, &str, u32, u32)> = facts
+            .line_counts
+            .iter()
+            .map(|c| {
+                (
+                    c.call_id.as_deref().unwrap(),
+                    c.path.as_str(),
+                    c.added,
+                    c.removed,
+                )
+            })
+            .collect();
+        assert_eq!(counts, [("e1", "/p/a.rs", 2, 1), ("w1", "/p/new.rs", 2, 0)]);
+        assert_eq!(
+            facts.exit_codes,
+            [("b1".to_string(), 1), ("b2".to_string(), 0)]
+        );
     }
 
     #[test]

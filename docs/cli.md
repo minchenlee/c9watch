@@ -622,6 +622,74 @@ Without `--compact`, command text and subagent descriptions are printed, as
   hooks that keep a turn going are not handled.
 - Providers without `activity` in [Provider coverage](#provider-coverage) have no timeline.
 
+### `review` — Check a Session Before You Trust It
+
+Prints the review card of one Claude Code or Codex session: a verdict, flags,
+the files it changed, the commands it ran and a few facts. Without a session it
+prints the queue of sessions to review. The app's REVIEW tab shows the same
+cards.
+
+```bash
+c9watch review claudeCode:<session-id>   # The card of one session
+c9watch review 019a --pretty             # Any reference `activity` takes
+c9watch review                           # Queue: sessions of the last 24 hours
+c9watch review --since-hours 72          # Queue over a longer window
+c9watch review <key> --mark              # Mark it reviewed
+c9watch review <key> --unmark            # Take the mark off
+```
+
+The session reference is resolved as for [`activity`](#activity--what-a-session-did),
+with the same errors. Other providers get
+`review is not supported for Cursor sessions (supported: Claude Code, Codex)`.
+
+**Flags are rules, not judgement.** No model is asked. Each flag points at one
+event of the session's [activity](#activity--what-a-session-did) (`seq`):
+
+| `kind` | `severity` | When |
+|--------|------------|------|
+| `claimedSuccess` | `high` | The last test run failed (or, with no test run, the last check such as a build or lint), and the agent's last message, written after it, says the work is done or passing, with no sentence that admits a failure. The flag quotes that sentence. |
+| `endedOnFailure` | `medium` | The same failed run, without such a claim. |
+| `outsideProject` | `medium` | A file edit outside the session's project folder. Temporary folders (`/tmp`, `/var/folders`) and Claude Code plan files are not counted. |
+| `historyRewrite` | `medium` | A git command that rewrites or drops history and did not fail: `push --force` (and `-f`, `+ref`, `--force-with-lease`, `--mirror`), `reset --hard`, `rebase` (not `--abort`/`--continue`), `commit --amend`, `branch -D`, `filter-branch`, `filter-repo`. |
+
+A command is a test run or a check by its words: `npm test`, `cargo test`,
+`pytest`, `go test`, `vitest`... are tests; `cargo check`/`clippy`/`build`,
+`tsc`, `npm run check`/`lint`/`build`, `ruff`, `eslint`... are checks. A claim
+is a sentence with words such as "all tests pass", "done", "fixed", "works",
+"完成" or "✅"; a sentence with words such as "fail", "error" or "couldn't"
+admits a failure. The rules read words, not shell grammar or meaning, so they
+can miss a case or flag one that is fine (`echo git push --force` is flagged).
+
+**Card** (one JSON object, `schema: 1`; `c9watch schema review`):
+`sessionKey`, `sessionId`, `provider`, `title` (History title), `projectPath`,
+`gitBranch`, `startedAt`, `endedAt`, `endedAs` (`saidDone`, `waitingForYou`,
+`stoppedByYou`, `midTurn`), `verdict` (`level`: `check` with a high flag,
+`look` with only medium flags, `clear`; and one sentence), `flags`, `files`
+(`count`, `added`, `removed` and `items` with `displayPath`, line counts when
+the records give them, `outsideProject`, `created`, `deleted`), `commands`
+(`count`, `failed`, `items` with `status`, `exitCode`, `check`), `facts`
+(`durationMs`, `activeMs`, `waits`, `waitMs`, `cost`, `subagents`,
+`lastTest`, `lastCheck`) and `reviewedAt`.
+
+The card holds command text, paths and a quote of the agent's last message,
+as `view` prints them. It is not served to remote clients.
+
+**Queue** (`review` without a session): `{schema, since, toReview, reviewed}`,
+newest first, one short item per session (`sessionKey`, `title`, `endedAt`,
+`endedAs`, `verdict` level, flag kinds, counts, `cost`, `reviewedAt`). It lists
+the Claude Code and Codex History rows whose last record is inside the window
+(at most 40 sessions are read). A session with no file change and no command
+is left out, and so is one whose record ends in a turn and is less than 5
+minutes old (still working).
+
+**Reviewed.** `--mark` writes the session key, the time and the session's
+`endedAt` to `reviewed.json` in c9watch's data folder (macOS:
+`~/Library/Application Support/com.minchenlee.c9watch/`). The app's "Mark
+reviewed" writes the same file. A session with records after its mark is to
+review again. `review` writes nothing else; reading the queue lists Codex
+threads through the archive, which can update
+`~/.codex/c9watch-archive-cache.json`, as `history` does.
+
 ### `stop` — Stop a Session
 
 Stops a detected Claude Code session, named by its PID or by its session key.
@@ -1057,6 +1125,12 @@ c9watch status | jq '.needsPermission'
 ### Find what a session is working on
 ```bash
 c9watch view 46fe --last 3
+```
+
+### Check a session before you trust it
+
+```bash
+c9watch review <key> | jq '{verdict: .verdict.level, flags: [.flags[].title]}'
 ```
 
 ### See what a session changed and ran

@@ -44,6 +44,8 @@
 	import { refreshCostData } from '$lib/stores/cost';
 	import { initAwayTracking, markPidSeen } from '$lib/stores/away';
 	import { refreshSessionHistory } from '$lib/stores/history';
+	import ReviewTab from '$lib/components/ReviewTab.svelte';
+	import { reviewQueue, refreshReviewQueue } from '$lib/stores/review';
 	import MemoryViewer from '$lib/components/MemoryViewer.svelte';
 	import SettingsTab from '$lib/components/SettingsTab.svelte';
 	import { observedWorkingSince } from '$lib/stores/monitor-clock';
@@ -117,7 +119,18 @@
 		if (next !== undefined) denseFontScale = next;
 	}
 
-	let activeTab = $state<'monitor' | 'history' | 'cost' | 'memory' | 'settings'>('monitor');
+	let activeTab = $state<'monitor' | 'review' | 'history' | 'cost' | 'memory' | 'settings'>('monitor');
+	let reviewCount = $derived($reviewQueue?.toReview.length ?? 0);
+
+	// The REVIEW tab's count: read the queue now, every few minutes, and
+	// again when demo mode swaps the data source.
+	const REVIEW_REFRESH_MS = 5 * 60 * 1000;
+	$effect(() => {
+		void demoActive;
+		void refreshReviewQueue();
+		const timer = setInterval(() => void refreshReviewQueue(), REVIEW_REFRESH_MS);
+		return () => clearInterval(timer);
+	});
 	let fdaLikelyNeeded = $state(false);
 	let hiddenClaudeSessions = $state<HiddenClaudeSession[]>([]);
 	let sessionsStale = $state(false);
@@ -264,10 +277,11 @@
 
 		const tabByKey: Record<string, typeof activeTab> = {
 			'1': 'monitor',
-			'2': 'history',
-			'3': 'cost',
-			'4': 'memory',
-			'5': 'settings'
+			'2': 'review',
+			'3': 'history',
+			'4': 'cost',
+			'5': 'memory',
+			'6': 'settings'
 		};
 
 		const handler = (e: KeyboardEvent) => {
@@ -615,6 +629,15 @@
 		</button>
 		<button
 			class="tab-btn"
+			class:active={activeTab === 'review'}
+			onclick={() => (activeTab = 'review')}
+		>
+			<span class="tab-icon">✓</span>
+			<span class="tab-label">REVIEW</span>
+			{#if reviewCount > 0}<span class="tab-count">{reviewCount}</span>{/if}
+		</button>
+		<button
+			class="tab-btn"
 			class:active={activeTab === 'history'}
 			onclick={() => (activeTab = 'history')}
 		>
@@ -659,7 +682,11 @@
 
 	<UpdateBanner onViewDetails={() => (activeTab = 'settings')} />
 
-	{#if activeTab === 'history'}
+	{#if activeTab === 'review'}
+	<main class="grid-container history-main review-main" in:fadeIn>
+		<ReviewTab />
+	</main>
+	{:else if activeTab === 'history'}
 	<main class="grid-container history-main" in:fadeIn>
 		<SessionHistory {activeSessionIds} />
 	</main>
@@ -1091,6 +1118,16 @@
 		overflow: hidden;
 		display: flex;
 		flex-direction: column;
+	}
+
+	.history-main.review-main {
+		padding: 0;
+	}
+
+	.tab-count {
+		color: var(--accent-amber);
+		font-family: var(--font-mono);
+		margin-left: 6px;
 	}
 
 	.history-main.settings-main {

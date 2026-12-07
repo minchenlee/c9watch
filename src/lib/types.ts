@@ -646,3 +646,96 @@ export type ActivityEvent =
   | ActivityToolCallEvent
   | ActivityWaitEvent
   | ActivityTurnEndEvent;
+
+/**
+ * Review card of one Claude Code or Codex session: `c9watch review <key>`
+ * and the REVIEW tab (`docs/schema/review.schema.json`). Flags are rules over
+ * the records, never a model's judgement.
+ */
+export interface SessionReview {
+  schema: number;
+  sessionKey: string;
+  sessionId: string;
+  provider: SessionProvider;
+  title?: string;
+  projectPath?: string;
+  gitBranch?: string;
+  startedAt?: string;
+  endedAt?: string;
+  endedAs: 'saidDone' | 'waitingForYou' | 'stoppedByYou' | 'midTurn';
+  verdict: { level: 'check' | 'look' | 'clear'; text: string };
+  flags: ReviewFlag[];
+  files: {
+    count: number;
+    added?: number;
+    removed?: number;
+    items: ReviewChangedFile[];
+  };
+  commands: { count: number; failed: number; items: ReviewCommand[] };
+  facts: {
+    durationMs?: number;
+    activeMs: number;
+    waits: number;
+    waitMs: number;
+    cost: number | null;
+    subagents: number;
+    lastTest?: ReviewLastRun;
+    lastCheck?: ReviewLastRun;
+  };
+  reviewedAt?: string;
+}
+
+export interface ReviewFlag {
+  kind: 'claimedSuccess' | 'endedOnFailure' | 'outsideProject' | 'historyRewrite' | string;
+  severity: 'high' | 'medium';
+  title: string;
+  timestamp: string;
+  /** `seq` of the event in the session's activity. */
+  seq: number;
+  callId?: string;
+  command?: string;
+  exitCode?: number;
+  path?: string;
+  added?: number;
+  removed?: number;
+  editedAfter?: string[];
+  quote?: string;
+  quoteAt?: string;
+}
+
+export interface ReviewChangedFile {
+  path: string;
+  displayPath: string;
+  outsideProject?: boolean;
+  created?: boolean;
+  deleted?: boolean;
+  added?: number;
+  removed?: number;
+  edits: number;
+  seq: number;
+  timestamp: string;
+}
+
+export interface ReviewCommand {
+  seq: number;
+  timestamp: string;
+  command?: string;
+  status?: ActivityStatus;
+  exitCode?: number;
+  durationMs?: number;
+  check?: 'test' | 'check';
+}
+
+export interface ReviewLastRun {
+  status: ActivityStatus;
+  timestamp: string;
+  seq: number;
+  command?: string;
+}
+
+export interface ReviewQueue {
+  schema: number;
+  since: string;
+  toReview: SessionReview[];
+  reviewed: SessionReview[];
+}

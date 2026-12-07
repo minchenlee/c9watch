@@ -236,6 +236,34 @@ async fn get_session_activity(
     .map_err(|error| format!("Failed to read session activity: {error}"))?
 }
 
+/// The REVIEW tab's queue: Claude Code and Codex sessions whose last record
+/// is at most `since_hours` old, with their review cards
+/// (`c9watch review`). Reads each session's records, so it runs off the
+/// async runtime.
+#[cfg(all(not(mobile), feature = "gui"))]
+#[tauri::command]
+async fn get_review_queue(since_hours: u32) -> Result<session::review::ReviewQueue, String> {
+    tauri::async_runtime::spawn_blocking(move || session::review::user_review_queue(since_hours))
+        .await
+        .map_err(|error| format!("Failed to read the review queue: {error}"))?
+}
+
+/// Marks a session reviewed (or takes the mark off) in `reviewed.json`, the
+/// file `c9watch review --mark` writes. Returns the session's card.
+#[cfg(all(not(mobile), feature = "gui"))]
+#[tauri::command]
+async fn mark_session_reviewed(
+    session_id: String,
+    provider: session::SessionProvider,
+    reviewed: bool,
+) -> Result<session::review::SessionReview, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        session::review::set_user_reviewed(&session_id, provider, reviewed)
+    })
+    .await
+    .map_err(|error| format!("Failed to mark the session: {error}"))?
+}
+
 #[cfg(all(not(mobile), feature = "gui"))]
 #[tauri::command]
 async fn get_session_history() -> Result<Vec<session::HistoryEntry>, String> {
@@ -993,6 +1021,8 @@ pub fn run() {
             get_conversation,
             get_away_activity,
             get_session_activity,
+            get_review_queue,
+            mark_session_reviewed,
             get_session_history,
             deep_search_sessions,
             get_cost_data,
