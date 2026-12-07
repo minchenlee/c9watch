@@ -57,9 +57,26 @@ The expanded card of a Claude Code or Codex session has an **Activity** panel th
 From the dashboard, you can:
 
 - **Stop** a running session
-- **Open** the parent terminal or IDE where the session is running
+- **Open** the terminal tab, pane or IDE window where the session is running
 - **Rename** sessions with custom titles for easier tracking
 - **Resume** a past session — click the RESUME chip to copy the command
+
+### Where Open takes you
+
+Open works for Claude Code sessions. c9watch has no process to focus for the other agents.
+
+| Session runs in | Open goes to |
+|---|---|
+| Terminal.app, iTerm2, WezTerm, tmux, Herdr | The exact tab or pane |
+| kitty | The exact window if kitty's remote control is on, else the app |
+| Ghostty 1.4+ | The exact tab |
+| Ghostty 1.3 | The exact tab if only one tab is in that directory, else the app |
+| VS Code, Cursor, Zed, JetBrains | The project window, not the terminal panel |
+| Warp, others | The app only |
+
+For tmux and Herdr, c9watch selects the pane and then brings the terminal that shows it to the front. A detached tmux session has no window to show.
+
+The tmux, Herdr, Ghostty, WezTerm and kitty rows are new in v0.13.0. In v0.12.0, Open reaches the exact tab in Terminal.app and iTerm2 only. Details, limits and how each row was checked: [the jump matrix](https://github.com/minchenlee/c9watch/blob/main/docs/jump-matrix.md).
 
 ## Multi-project view
 
