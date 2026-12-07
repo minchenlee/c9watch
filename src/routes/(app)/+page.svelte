@@ -1074,6 +1074,15 @@
 		opacity: 0.85;
 	}
 
+	/* With the REVIEW tab the tabs reach the window's middle below this
+	   width, where the centered grip would sit on them. The region still
+	   drags the window. */
+	@media (max-width: 1000px) {
+		.drag-dots {
+			display: none;
+		}
+	}
+
 	.tab-btn {
 		display: flex;
 		align-items: center;
