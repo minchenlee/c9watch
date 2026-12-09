@@ -20,7 +20,7 @@
     "waitingSince": "2026-01-01T00:07:34.782Z",
     "activeMs": 450257,
     "cost": {
-      "cost": 7.56810825,
+      "cost": 1.5813225999999998,
       "costAvailable": true,
       "model": "claude-opus-5-5",
       "inputTokens": 32,
@@ -189,7 +189,7 @@
       "kind": "turnEnd",
       "durationMs": 450257,
       "cost": {
-        "cost": 7.56810825,
+        "cost": 1.5813225999999998,
         "costAvailable": true,
         "model": "claude-opus-5-5",
         "inputTokens": 32,
