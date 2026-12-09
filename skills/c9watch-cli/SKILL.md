@@ -141,15 +141,15 @@ Returns `total`, `completed`, `inProgress`, `pending`, and the full `tasks[]` ar
 ### Cost
 
 ```bash
-c9watch cost                                     # one row per session and day, newest first
+c9watch cost                                     # totals, per-project and per-model costs, sessions
 c9watch cost --daily                             # totals per day (or --weekly, per ISO week)
-c9watch cost --project myapp --since 2026-12-01  # one project, from a start date
-c9watch cost --sort cost --sort-dir desc         # most expensive first
-c9watch cost --session <sessionKey|id|8+ char prefix>   # one session, per model and day
+c9watch cost --project <project> --since 2026-12-01  # <project> must equal the `project` field
+c9watch cost --sort cost                         # order rows by cost instead of date
+c9watch cost --session <sessionKey|id|8+ char prefix>   # one session's breakdown
 c9watch cost --session-prefix <prefix>           # one session by any unique prefix
 ```
 
-Costs are API-equivalent estimates from token counts, not your bill. `--session` and `--session-prefix` cannot be combined with `--daily`, `--weekly` or `--project`. Only the providers with `cost` in the Provider support table have data. A model without a price shows `0` with `costAvailable: false`.
+Costs are API-equivalent estimates from token counts, not your bill. `--session` and `--session-prefix` cannot be combined with `--daily`, `--weekly` or `--project`. Only the providers with `cost` in the Provider support table have data. Check `costAvailable` where it is present: `false` means a model had no price and its cost counts as `0`. Field details are in `docs/cli.md`.
 
 ### See what a session did
 

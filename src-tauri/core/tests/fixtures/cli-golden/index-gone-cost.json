@@ -35,7 +35,7 @@
         {
           "cost": 1.25,
           "costAvailable": true,
-          "displayName": "Sonnet 4.6",
+          "displayName": "Sonnet 4.5",
           "model": "claude-sonnet-4-5",
           "percentage": 100.0,
           "provider": "claudeCode",
