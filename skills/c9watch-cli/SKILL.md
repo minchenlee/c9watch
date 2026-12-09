@@ -138,6 +138,19 @@ c9watch tasks <session-id>
 
 Returns `total`, `completed`, `inProgress`, `pending`, and the full `tasks[]` array. Tasks are only available for Claude Code sessions.
 
+### Cost
+
+```bash
+c9watch cost                                     # one row per session and day, newest first
+c9watch cost --daily                             # totals per day (or --weekly, per ISO week)
+c9watch cost --project myapp --since 2026-12-01  # one project, from a start date
+c9watch cost --sort cost --sort-dir desc         # most expensive first
+c9watch cost --session <sessionKey|id|8+ char prefix>   # one session, per model and day
+c9watch cost --session-prefix <prefix>           # one session by any unique prefix
+```
+
+Costs are API-equivalent estimates from token counts, not your bill. `--session` and `--session-prefix` cannot be combined with `--daily`, `--weekly` or `--project`. Only the providers with `cost` in the Provider support table have data. A model without a price shows `0` with `costAvailable: false`.
+
 ### See what a session did
 
 ```bash
@@ -200,6 +213,7 @@ c9watch wait <session> --children --until done --timeout 600   # wait for the se
 | "What did I work on recently?" | `c9watch history -n 20` |
 | "Find that conversation where..." | `c9watch search "<keywords>"` |
 | "How far along is that task?" | `c9watch tasks <id>` |
+| "How much have I spent?" | `c9watch cost --daily` |
 | "What did session X change or run?" | `c9watch activity <key> --compact` (drop `--compact` for command text) |
 | "Which agents did session X start? Are they all done?" | `c9watch tree --compact`; `c9watch wait <key> --children --until done` |
 | "Who am I?" | `c9watch self` |
