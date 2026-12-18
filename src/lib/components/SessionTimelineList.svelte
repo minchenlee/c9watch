@@ -16,9 +16,14 @@
 		/** Prompt text by the prompt's timestamp, from the conversation. */
 		prompts?: ReadonlyMap<string, string> | null;
 		onInspect?: (event: TimelineEvent | null) => void;
+		/** Select this event and scroll to it (the review card's "show"). */
+		focusId?: string | null;
+		/** Events the review card flags, by id, with the flag's title: marked
+		 *  ▲, and a run that holds one is shown call by call. */
+		marked?: ReadonlyMap<string, string> | null;
 	}
 
-	let { events, prompts = null, onInspect }: Props = $props();
+	let { events, prompts = null, onInspect, focusId = null, marked = null }: Props = $props();
 
 	/** Rows a turn shows before "Show all". */
 	const ROWS_SHOWN = 40;
@@ -112,6 +117,28 @@
 		listElement?.querySelector(`[data-block="${block.id}"]`)?.scrollIntoView({ block: 'start', behavior: 'smooth' });
 	}
 
+	// A run that holds a flagged call is never folded: the flag must show.
+	$effect(() => {
+		const flagged = marked;
+		if (!flagged || flagged.size === 0) return;
+		for (const block of list.blocks) {
+			for (const row of block.rows) {
+				if (row.events.length > 1 && row.events.some((event) => flagged.has(event.id))) untrack(() => openRuns.add(row.id));
+			}
+		}
+	});
+
+	/** Selects the next (`delta` 1) or previous (-1) call shown, opening
+	 *  folded runs and turns on the way (j/k in the REVIEW tab). */
+	export async function step(delta: number) {
+		const order: TimelineEvent[] = [];
+		for (const block of blocks) for (const row of block.rows) for (const event of row.events) order.push(event);
+		if (order.length === 0) return;
+		const index = order.findIndex((event) => event.id === selectedId);
+		const next = order[index < 0 ? (delta > 0 ? 0 : order.length - 1) : Math.min(order.length - 1, Math.max(0, index + delta))];
+		if (next) await focusEvent(next.id);
+	}
+
 	// The inspector shows the selected call as the latest activity has it:
 	// a running call that ends shows its result without a new click.
 	$effect(() => {
@@ -120,6 +147,28 @@
 		const current = events.find((event) => event.id === id) ?? null;
 		untrack(() => onInspect?.(current));
 	});
+
+	// Open the turn that holds `focusId`, select the event and show it.
+	$effect(() => {
+		const id = focusId;
+		if (!id) return;
+		untrack(() => void focusEvent(id));
+	});
+
+	async function focusEvent(id: string) {
+		const block = list.blocks.find((candidate) => candidate.rows.some((row) => row.events.some((event) => event.id === id)));
+		if (!block) return;
+		const index = block.rows.findIndex((row) => row.events.some((event) => event.id === id));
+		const row = block.rows[index];
+		const event = row.events.find((candidate) => candidate.id === id)!;
+		collapsed.delete(block.id);
+		expanded.add(block.id);
+		if (row.events.length > 1) openRuns.add(row.id);
+		if (index >= ROWS_SHOWN) showingAll.add(block.id);
+		selectEvent(event);
+		await tick();
+		listElement?.querySelector(`[data-event="${id}"]`)?.scrollIntoView({ block: 'center' });
+	}
 
 	function select(row: TimelineListRow) {
 		if (row.events.length > 1 && !openRuns.has(row.id)) {
@@ -262,10 +311,10 @@
 							{#if row.events.length > 1 && openRuns.has(row.id)}
 								{#each row.events as event (event.id)}
 									{@const single = turnRows([event], false)[0]}
-									<button type="button" class={`row status-${event.status}`} class:selected={selectedId === event.id} onclick={() => selectEvent(event)}>
+									<button type="button" data-event={event.id} class={`row status-${event.status}`} class:selected={selectedId === event.id} onclick={() => selectEvent(event)}>
 										<span class="time">{formatTimelineTime(event.timestamp)}</span>
 										<span class={`tag ${row.tone}`}>{row.tag}</span>
-										<span class="label nested">{event.title}</span>
+										<span class="label nested">{#if marked?.has(event.id)}<b class="flag-mark" title={marked.get(event.id)}>▲</b>{/if}{event.title}</span>
 										<span class="bar" aria-hidden="true"><i style={`left:${rowBar(single, block).left * 100}%;width:${rowBar(single, block).width * 100}%`}></i></span>
 										<span class="dur">{duration(event.durationMs)}</span>
 									</button>
@@ -273,6 +322,7 @@
 							{:else}
 								<button
 									type="button"
+									data-event={row.events.length === 1 ? row.events[0].id : undefined}
 									class={`row status-${row.status}`}
 									class:selected={row.events.length === 1 && selectedId === row.id}
 									aria-label={row.events.length > 1 ? `${row.label}, ${row.events.length} calls. Show each.` : undefined}
@@ -280,7 +330,7 @@
 								>
 									<span class="time">{formatTimelineTime(row.startMs)}</span>
 									<span class={`tag ${row.tone}`}>{row.tag}</span>
-									<span class="label">{row.label}{#if row.more}<small>{row.more}</small>{/if}{#if statusText(row)}<em>{statusText(row)}</em>{/if}</span>
+									<span class="label">{#if row.events.some((event) => marked?.has(event.id))}<b class="flag-mark" title={row.events.map((event) => marked?.get(event.id)).filter(Boolean).join('\n')}>▲</b>{/if}{row.label}{#if row.more}<small>{row.more}</small>{/if}{#if statusText(row)}<em>{statusText(row)}</em>{/if}</span>
 									<span class="bar" aria-hidden="true"><i style={`left:${bar.left * 100}%;width:${bar.width * 100}%`}></i></span>
 									<span class="dur">{duration(row.durationMs)}</span>
 								</button>
@@ -303,6 +353,12 @@
 </section>
 
 <style>
+	.flag-mark {
+		margin-right: 6px;
+		font-weight: 400;
+		color: var(--accent-amber);
+	}
+
 	.list-shell {
 		display: flex;
 		flex-direction: column;

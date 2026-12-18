@@ -22,6 +22,7 @@ pub mod contract;
 mod cost;
 mod index;
 mod report;
+mod review;
 pub(crate) mod session_json;
 mod session_ref;
 mod tree;
@@ -53,6 +54,7 @@ pub const CLI_COMMANDS: &[&str] = &[
     "wait",
     "tasks",
     "activity",
+    "review",
     "tree",
     "cost",
     "schema",
@@ -409,6 +411,40 @@ pub enum Commands {
         compact: bool,
     },
 
+    /// Review what a session did before you trust it (Claude Code and Codex)
+    ///
+    /// With a session: its review card, one JSON object with `schema: 1`:
+    /// a verdict, rule-based flags (claimed success after a failing run,
+    /// a file changed outside the project, a command that rewrites git
+    /// history), the files changed, the commands run and a facts row.
+    /// Without one: the sessions to review and the ones reviewed.
+    Review {
+        /// Session key (`provider:id`), session ID, or unique prefix
+        session_id: Option<String>,
+
+        /// Mark the session reviewed (writes reviewed.json in the data folder)
+        #[arg(long, requires = "session_id", conflicts_with = "unmark")]
+        mark: bool,
+
+        /// Take the reviewed mark off the session
+        #[arg(long, requires = "session_id")]
+        unmark: bool,
+
+        /// Queue: sessions whose last record is this many hours old or newer
+        #[arg(long, default_value_t = review::DEFAULT_SINCE_HOURS)]
+        since_hours: u32,
+
+        /// Print what the session changed in its git repository instead of
+        /// the card: the diff of each file against the commit before the
+        /// session (`schema: 1`, docs/schema/review.schema.json)
+        #[arg(long, requires = "session_id", conflicts_with_all = ["mark", "unmark"])]
+        changes: bool,
+
+        /// With --changes: compare with this commit id instead
+        #[arg(long, requires = "changes")]
+        base: Option<String>,
+    },
+
     #[command(
         name = "cost",
         about = crate::harness::help_with_providers("Query session cost data", |c| c.cost)
@@ -555,6 +591,24 @@ pub fn run(cli: Cli) {
             session_id,
             compact,
         } => cmd_activity(&session_id, compact, cli.pretty),
+        Commands::Review {
+            session_id,
+            mark,
+            unmark,
+            since_hours,
+            changes,
+            base,
+        } => {
+            if changes {
+                review::cmd_review_changes(
+                    session_id.as_deref().unwrap_or_default(),
+                    base.as_deref(),
+                    cli.pretty,
+                )
+            } else {
+                review::cmd_review(session_id.as_deref(), mark, unmark, since_hours, cli.pretty)
+            }
+        }
         Commands::Cost {
             daily,
             weekly,

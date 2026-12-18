@@ -236,6 +236,124 @@ async fn get_session_activity(
     .map_err(|error| format!("Failed to read session activity: {error}"))?
 }
 
+/// The REVIEW tab's queue: Claude Code and Codex sessions whose last record
+/// is at most `since_hours` old, with their review cards
+/// (`c9watch review`). Reads each session's records, so it runs off the
+/// async runtime.
+#[cfg(all(not(mobile), feature = "gui"))]
+#[tauri::command]
+async fn get_review_queue(since_hours: u32) -> Result<session::review::ReviewQueue, String> {
+    tauri::async_runtime::spawn_blocking(move || session::review::user_review_queue(since_hours))
+        .await
+        .map_err(|error| format!("Failed to read the review queue: {error}"))?
+}
+
+/// Marks a session reviewed (or takes the mark off) in `reviewed.json`, the
+/// file `c9watch review --mark` writes. Returns the session's card.
+#[cfg(all(not(mobile), feature = "gui"))]
+#[tauri::command]
+async fn mark_session_reviewed(
+    session_id: String,
+    provider: session::SessionProvider,
+    reviewed: bool,
+    ended_at: Option<String>,
+) -> Result<session::review::SessionReview, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        session::review::set_user_reviewed(&session_id, provider, reviewed, ended_at.as_deref())
+    })
+    .await
+    .map_err(|error| format!("Failed to mark the session: {error}"))?
+}
+
+/// Marks several sessions reviewed at once, each as of the card the person
+/// saw. Returns how many were marked.
+#[cfg(all(not(mobile), feature = "gui"))]
+#[tauri::command]
+async fn mark_sessions_reviewed(
+    sessions: Vec<session::review::SeenSession>,
+) -> Result<u32, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        session::review::mark_user_sessions_reviewed(&sessions)
+    })
+    .await
+    .map_err(|error| format!("Failed to mark the sessions: {error}"))?
+}
+
+/// What a session changed in its git repository, file by file, against
+/// `base` (a commit id) or the commit before the session
+/// (`c9watch review <session> --changes`).
+#[cfg(all(not(mobile), feature = "gui"))]
+#[tauri::command]
+async fn get_session_changes(
+    session_id: String,
+    provider: session::SessionProvider,
+    base: Option<String>,
+) -> Result<session::changes::SessionChanges, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        session::changes::user_session_changes(&session_id, provider, base.as_deref())
+    })
+    .await
+    .map_err(|error| format!("Failed to read the changes: {error}"))?
+}
+
+/// Opens `path` at `line` in the person's editor. `pid`: the live
+/// session's process, for "Auto" (the editor the session runs in).
+#[cfg(all(not(mobile), feature = "gui"))]
+#[tauri::command]
+async fn open_in_editor(
+    path: String,
+    line: Option<u32>,
+    editor: session::changes::EditorChoice,
+    pid: Option<u32>,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let host = match (&editor, pid) {
+            (session::changes::EditorChoice::Auto, Some(pid)) => actions::host_app_of(pid),
+            _ => None,
+        };
+        session::changes::open_in_editor(
+            std::path::Path::new(&path),
+            line,
+            &editor,
+            host.as_deref(),
+        )
+    })
+    .await
+    .map_err(|error| format!("Failed to open the file: {error}"))?
+}
+
+/// Opens the diff of `paths` (relative to `root`) between `base` and the
+/// working tree in the person's diff tool.
+#[cfg(all(not(mobile), feature = "gui"))]
+#[tauri::command]
+async fn open_diff_tool(
+    root: String,
+    base: String,
+    paths: Vec<String>,
+    tool: session::changes::DiffToolChoice,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        session::changes::open_diff_tool(std::path::Path::new(&root), &base, &paths, &tool)
+    })
+    .await
+    .map_err(|error| format!("Failed to open the diff: {error}"))?
+}
+
+/// The diff tool git is set to use in `root`, if any (Settings shows it).
+#[cfg(all(not(mobile), feature = "gui"))]
+#[tauri::command]
+async fn get_git_diff_tool(root: Option<String>) -> Option<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = root
+            .map(std::path::PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(std::path::PathBuf::from))?;
+        session::changes::git_diff_tool(&root)
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 #[cfg(all(not(mobile), feature = "gui"))]
 #[tauri::command]
 async fn get_session_history() -> Result<Vec<session::HistoryEntry>, String> {
@@ -993,6 +1111,13 @@ pub fn run() {
             get_conversation,
             get_away_activity,
             get_session_activity,
+            get_review_queue,
+            mark_session_reviewed,
+            mark_sessions_reviewed,
+            get_session_changes,
+            open_in_editor,
+            open_diff_tool,
+            get_git_diff_tool,
             get_session_history,
             deep_search_sessions,
             get_cost_data,

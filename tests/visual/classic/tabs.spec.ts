@@ -121,6 +121,17 @@ test.describe('settings tab', () => {
 		});
 	}
 
+	// The REVIEW tab's editor and diff tool. New screen: skipped until its
+	// baseline is committed.
+	test('Review', async ({ page }, testInfo) => {
+		await openClassic(page);
+		await openTab(page, 'SETTINGS');
+		await page.locator('.settings-nav button', { hasText: 'Review' }).click();
+		await settle(page);
+		await expect(page.getByText('Open diffs in')).toBeVisible();
+		await snapOrSkipWithoutBaseline(page, testInfo, 'settings-review');
+	});
+
 	// Behaviour only: the history index group is below the fold of the
 	// Integration screenshot.
 	test('history index asks before a shorter retention removes sessions', async ({ page }) => {

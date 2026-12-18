@@ -25,9 +25,11 @@
 		run?: ToolRun | null;
 		/** This row ends its run. */
 		last?: boolean;
+		/** Start open (the REVIEW tab's change panel). Default: only a failed call. */
+		open?: boolean;
 	}
 
-	let { message, result = null, facts = null, projectPath = null, run = null, last = false }: Props = $props();
+	let { message, result = null, facts = null, projectPath = null, run = null, last = false, open = false }: Props = $props();
 
 	/** Lines of an output shown before "Show all". */
 	const PREVIEW_LINES = 12;
@@ -42,7 +44,7 @@
 	});
 
 	let userToggled = $state<boolean | null>(null);
-	let expanded = $derived(userToggled ?? view.failed);
+	let expanded = $derived(userToggled ?? (open || view.failed));
 	let showRaw = $state(false);
 	let fullOutputs = $state<Record<number, boolean>>({});
 	let expandable = $derived(view.sections.length > 0 || !!message.content);

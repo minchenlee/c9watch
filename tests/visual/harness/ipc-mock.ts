@@ -8,6 +8,7 @@
  */
 import { mockIPC, mockWindows } from '@tauri-apps/api/mocks';
 import * as fx from '../classic/fixtures';
+import { reviewActivity, reviewChanges, reviewConversation, reviewQueue, markReviewed, markManyReviewed } from '../classic/fixtures/review';
 import { activity, activityConversations, activitySubagents, largeActivity, richActivity } from '../classic/fixtures/activity';
 import { harnessDoctor, harnessDoctorAttention, uncertainReason } from '../classic/fixtures/harness';
 import { goneActivity, goneSessionId, historyWithGoneRow, localIndexStatus, retentionChange, retentionPreview } from '../classic/fixtures/local-index';
@@ -46,6 +47,8 @@ export interface VisualOptions {
 	tree?: boolean;
 	/** Serve a conversation with messages other agents sent (Herdr Core, teammates). */
 	agentMessages?: boolean;
+	/** Serve the review queue fixture. Default: an empty queue. */
+	review?: boolean;
 }
 
 declare global {
@@ -115,6 +118,10 @@ function handle(cmd: string, args: Args): unknown {
 			if (options.agentMessages && id === agentMessagesSessionId) return agentMessagesConversation;
 			if (options.activity && options.activityRich && richActivity.conversation.sessionId === id) return richActivity.conversation;
 			if (options.activity && activityConversations[id]) return activityConversations[id];
+			if (options.review) {
+				const found = reviewConversation(id);
+				if (found) return found;
+			}
 			return fx.conversations[id] ?? { sessionId: id, provider: args?.provider, messages: [] };
 		}
 		case 'get_away_activity': {
@@ -125,7 +132,25 @@ function handle(cmd: string, args: Args): unknown {
 			}
 			return out;
 		}
+		case 'get_review_queue':
+			return reviewQueue(options.review === true);
+		case 'get_session_changes':
+			return options.review ? reviewChanges(String(args?.sessionId)) : null;
+		case 'get_git_diff_tool':
+			return null;
+		case 'open_in_editor':
+			return 'VS Code';
+		case 'open_diff_tool':
+			return 'opendiff';
+		case 'mark_session_reviewed':
+			return markReviewed(String(args?.sessionId), String(args?.provider), args?.reviewed === true);
+		case 'mark_sessions_reviewed':
+			return markManyReviewed((args?.sessions ?? []) as { sessionId: string; provider: string }[]);
 		case 'get_session_activity':
+			if (options.review) {
+				const found = reviewActivity(String(args?.sessionId), String(args?.provider));
+				if (found) return found;
+			}
 			// A session without activity rejects in the app; the panel then shows nothing.
 			if (!options.activity) throw 'No activity fixture';
 			{
