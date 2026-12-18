@@ -19,10 +19,14 @@ export function projectLabel(path: string): string {
 
 /**
  * The worktree name to show beside the branch, or null when there is none
- * (the main checkout) or it would only repeat the branch's last segment.
+ * (the main checkout) or it would only repeat the branch's last segment
+ * (`feat/x` in worktree `x`, or Claude Code's `worktree-x`).
  */
 export function worktreeLabel(worktree: string | null | undefined, branch: string | null | undefined): string | null {
 	if (!worktree) return null;
-	if (branch && (branch === worktree || branch.split('/').pop() === worktree)) return null;
+	if (!branch) return worktree;
+	// Claude Code names a worktree's branch `worktree-<name>`.
+	const last = branch.split('/').pop();
+	if (branch === worktree || last === worktree || last === `worktree-${worktree}`) return null;
 	return worktree;
 }

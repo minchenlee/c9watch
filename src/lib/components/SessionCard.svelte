@@ -5,7 +5,7 @@
 	import { formatCostOrTokens } from '$lib/cost-utils';
 	import { isCostAvailable } from '$lib/cost-semantics';
 	import SessionModelLabel from './SessionModelLabel.svelte';
-	import { worktreeLabel } from '$lib/project-group';
+	import { projectLabel, worktreeLabel } from '$lib/project-group';
 	import WorkingDuration from './WorkingDuration.svelte';
 	import { monitorCardPreferences } from '$lib/stores/monitor-card-preferences';
 	import ProviderBadge from './ProviderBadge.svelte';
@@ -230,7 +230,7 @@
 					{#if $monitorCardPreferences.workingDuration && session.status === SessionStatus.Working}
 						<WorkingDuration sessionKey={sessionKeyOf(session)} turnStartedAt={session.turnStartedAtMs} {compact} />
 					{/if}
-					<span class="session-name-badge">{session.sessionName}</span>
+					<span class="session-name-badge">{session.repoRoot ? projectLabel(session.repoRoot) : session.sessionName}</span>
 				{#if isBackground}
 					<span class="kind-badge" aria-label="Background-pinned session" title="Background-pinned session">BG</span>
 				{/if}

@@ -31,7 +31,7 @@
 </script>
 
 <script lang="ts">
-	import { worktreeLabel } from '$lib/project-group';
+	import { projectLabel, worktreeLabel } from '$lib/project-group';
 	import { onMount, tick, untrack } from 'svelte';
 	import { fade, flyIn, flyInX } from '$lib/transitions';
 	import { getSubagentTranscript } from '$lib/data/api';
@@ -453,7 +453,7 @@
 						<span class="status-label" style="color: {getSessionStatusColor(session.status)}">{getSessionStatusLabel(session.status, session.pendingToolName)}</span>
 					{/if}
 					<span class="separator">·</span>
-					<span class="session-name-badge">{session.sessionName}</span>
+					<span class="session-name-badge">{session.repoRoot ? projectLabel(session.repoRoot) : session.sessionName}</span>
 					<span class="separator">·</span>
 					<ConversationMetadata {...target} total={conversation?.messages.length ?? 0} start={sw.startIndex} end={sw.endIndex} />
 					{#if session.gitBranch}
