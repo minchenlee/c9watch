@@ -977,10 +977,16 @@
 		background: var(--accent-green);
 	}
 
+	.provider-usage-swatch.omp {
+		color: var(--accent-pink);
+		background: var(--accent-pink);
+	}
+
 	.rect.claude { background: var(--accent-amber); }
 	.rect.codex { background: var(--accent-blue); }
 	.rect.cursor { background: var(--accent-purple); }
 	.rect.pi { background: var(--accent-green); }
+	.rect.omp { background: var(--accent-pink); }
 
 	.cost-section {
 		display: flex;

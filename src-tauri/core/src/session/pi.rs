@@ -1444,15 +1444,23 @@ pub(crate) fn cost_records(
             let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
                 continue;
             };
-            if value.get("type").and_then(|v| v.as_str()) != Some("message") {
-                continue;
-            }
-            let Some(message) = value.get("message") else {
-                continue;
+            // omp journals its off-transcript model calls (titles, recaps,
+            // composer predictions, ...) as `model_usage` records with the
+            // usage and model at the top level, so that their spend counts
+            // in the session total (omp src/session/model-usage-journal.ts).
+            let message = match value.get("type").and_then(|v| v.as_str()) {
+                Some("message") => match value.get("message") {
+                    Some(message)
+                        if message.get("role").and_then(|v| v.as_str()) == Some("assistant") =>
+                    {
+                        message
+                    }
+                    _ => continue,
+                },
+                Some("model_usage") if flavor == PiFlavor::Omp => &value,
+                _ => continue,
             };
-            if message.get("role").and_then(|v| v.as_str()) != Some("assistant")
-                || message.get("usage").is_none()
-            {
+            if message.get("usage").is_none() {
                 continue;
             }
             let timestamp = value
@@ -2580,6 +2588,25 @@ mod tests {
         );
         assert_eq!(summary.record_health.unreadable_records, 0);
         assert_eq!(summary.record_health.uncertain, None);
+    }
+
+    /// omp's off-transcript model calls (`model_usage`: titles, recaps,
+    /// composer predictions) count in its cost; the same records in a Pi
+    /// log would not be read.
+    #[test]
+    fn real_omp_cost_counts_model_usage_records() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = PiFlavor::Omp
+            .sessions_root(home.path())
+            .join("--tmp-omp-probe-proj--");
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = omp_fixture(OMP_LOG);
+        std::fs::copy(&log, dir.join(log.file_name().unwrap())).unwrap();
+        let records = cost_records(PiFlavor::Omp, home.path());
+        assert!(records.iter().all(|r| r.provider == "omp"));
+        let tokens: u64 = records.iter().map(|r| r.total_tokens).sum();
+        // 75 in assistant messages, 105 in seven model_usage records.
+        assert_eq!(tokens, 180);
     }
 
     /// Cut while the prompt was on screen: waiting, for `bash`. Read as
