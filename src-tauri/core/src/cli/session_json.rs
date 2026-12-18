@@ -12,6 +12,8 @@ pub(crate) fn compact_session(s: &session::enrichment::Session) -> serde_json::V
         "pid": s.pid,
         "status": s.status,
         "projectPath": s.project_path,
+        "repoRoot": s.repo_root,
+        "worktree": s.worktree,
         "sessionName": s.session_name,
         "sessionKey": s.session_key,
         "provider": s.provider,

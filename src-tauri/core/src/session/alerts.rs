@@ -1428,6 +1428,8 @@ mod tests {
         let record = |provider: &str, id: &str, cost: f64, priced: bool| {
             crate::session::cost::SessionCostRecord {
                 session_id: id.into(),
+                repo_root: None,
+                worktree: None,
                 project: String::new(),
                 project_name: String::new(),
                 model: String::new(),

@@ -20,6 +20,7 @@
 pub mod clock;
 pub mod import;
 pub mod read;
+pub mod relations;
 mod schema;
 mod store;
 
@@ -231,6 +232,14 @@ pub struct SessionMetaInput {
     pub started_ms: Option<i64>,
     pub last_activity_ms: Option<i64>,
     pub source: Option<SourceRef>,
+    /// The git repository of `project` (`session::repo`). Kept once
+    /// stored: a worktree folder is often deleted when its task is done.
+    pub repo_root: Option<String>,
+    /// The linked worktree's folder name; `None` with a `repo_root` is the
+    /// main checkout.
+    pub worktree: Option<String>,
+    /// The orchestration tool the session ran in (`session::orchestrator`).
+    pub orchestrator: Option<crate::session::orchestrator::Orchestrator>,
 }
 
 impl SessionMetaInput {
@@ -247,6 +256,9 @@ impl SessionMetaInput {
             started_ms: None,
             last_activity_ms: None,
             source: None,
+            repo_root: None,
+            worktree: None,
+            orchestrator: None,
         }
     }
 
@@ -264,28 +276,57 @@ impl SessionMetaInput {
         ]
         .into_iter()
         .find_map(|(text, source)| text.and_then(|text| IndexTitle::new(text, source)));
-        Some(Self {
-            project: non_empty(&entry.project),
-            project_name: non_empty(&entry.project_name),
-            surface: entry.surface.clone(),
-            agent_kind: entry.agent_kind.clone(),
-            title,
-            last_activity_ms: i64::try_from(entry.timestamp).ok(),
-            ..Self::new(SessionIdentity::new(provider, entry.session_id.clone()))
-        })
+        Some(
+            Self {
+                project: non_empty(&entry.project),
+                project_name: non_empty(&entry.project_name),
+                surface: entry.surface.clone(),
+                agent_kind: entry.agent_kind.clone(),
+                title,
+                last_activity_ms: i64::try_from(entry.timestamp).ok(),
+                ..Self::new(SessionIdentity::new(provider, entry.session_id.clone()))
+            }
+            .with_repo(&entry.repo_root, &entry.worktree, &entry.project),
+        )
+    }
+
+    /// `self` with the repository given, else the one `project` is in
+    /// while the folder exists.
+    fn with_repo(
+        mut self,
+        repo_root: &Option<String>,
+        worktree: &Option<String>,
+        project: &str,
+    ) -> Self {
+        match repo_root.as_ref().filter(|r| !r.is_empty()) {
+            Some(root) => {
+                self.repo_root = Some(root.clone());
+                self.worktree = worktree.clone();
+            }
+            None => {
+                if let Some(identity) = crate::session::repo::resolve_cached(project) {
+                    self.repo_root = Some(identity.root);
+                    self.worktree = identity.worktree;
+                }
+            }
+        }
+        self
     }
 
     /// The session metadata a cost record carries. `session_name` is never
     /// read. `None` when the provider key is unknown.
     pub fn from_cost_record(record: &SessionCostRecord) -> Option<Self> {
         let provider = SessionProvider::from_key(&record.provider)?;
-        Some(Self {
-            project: non_empty(&record.project),
-            project_name: non_empty(&record.project_name),
-            surface: record.surface.clone(),
-            agent_kind: record.agent_kind.clone(),
-            ..Self::new(SessionIdentity::new(provider, record.session_id.clone()))
-        })
+        Some(
+            Self {
+                project: non_empty(&record.project),
+                project_name: non_empty(&record.project_name),
+                surface: record.surface.clone(),
+                agent_kind: record.agent_kind.clone(),
+                ..Self::new(SessionIdentity::new(provider, record.session_id.clone()))
+            }
+            .with_repo(&record.repo_root, &record.worktree, &record.project),
+        )
     }
 }
 
@@ -419,6 +460,9 @@ pub struct IndexedSession {
     pub activity_unreadable: bool,
     /// Opaque, written with the summary by the importer.
     pub activity_fingerprint: Option<String>,
+    pub repo_root: Option<String>,
+    pub worktree: Option<String>,
+    pub orchestrator: Option<crate::session::orchestrator::Orchestrator>,
 }
 
 impl IndexedSession {
@@ -438,6 +482,9 @@ impl IndexedSession {
         };
         HistoryEntry {
             session_id: self.identity.session_id.clone(),
+            repo_root: self.repo_root.clone(),
+            worktree: self.worktree.clone(),
+            tree: None,
             display: String::new(),
             timestamp: self
                 .last_activity_ms
@@ -489,6 +536,8 @@ impl IndexedCostDay {
         let day = &self.day;
         SessionCostRecord {
             session_id: self.identity.session_id.clone(),
+            repo_root: session.and_then(|s| s.repo_root.clone()),
+            worktree: session.and_then(|s| s.worktree.clone()),
             project: session.and_then(|s| s.project.clone()).unwrap_or_default(),
             project_name: session
                 .and_then(|s| s.project_name.clone())

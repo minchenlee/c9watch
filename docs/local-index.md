@@ -35,7 +35,7 @@ creates the database file with mode 0600, and SQLite gives the `-wal` and
 
 ## What is stored
 
-Three tables (schema version 1):
+Four tables (schema version 2; version 1 had no `relations` and none of the three `sessions` columns marked v2):
 
 **`sessions`**, one row per session:
 
@@ -45,6 +45,8 @@ Three tables (schema version 1):
 | `project`, `project_name` | The working directory and its last path part |
 | `surface`, `agent_kind` | Where the session ran (for example `cli`) and whether it is a root session or a subagent |
 | `parent_session_id` | The parent thread of a Codex subagent |
+| `repo_root`, `worktree` (v2) | The main checkout of the git repository `project` is in, and the linked worktree's folder name. Kept so a gone session still groups with its repository. Empty outside a repository |
+| `orchestrator_json` (v2) | The orchestration tool's id the session ran under, from its environment (for example Herdr Core's terminal or an Orca worktree): `{"tool", "kind", "id"}`. Never its name or any text |
 | `title`, `title_source` | Empty: no title is stored today (see below) |
 | `started_ms`, `last_activity_ms` | Earliest start and latest activity seen, in milliseconds |
 | `first_indexed_ms`, `updated_ms` | When the row was first written and last changed |
@@ -86,6 +88,18 @@ cost when one file is deleted, also when both files have the same date.
 This is not exact: the kept day is the larger of the two, not their union.
 When a day lost one file and gained new usage in the other, it shows
 whichever side has more tokens.
+
+**`relations`** (v2), one row per pair of sessions and kind of link:
+`parent_provider`, `parent_session`, `child_provider`, `child_session`,
+`kind` (`launched`, `teammate`, `thread` or `message`), `via` (the field
+it came from, such as `launchedBy` or `messagePeers`), `inferred` (matched,
+not recorded), `messages` (for `message`: how many both ways, the most seen)
+and `first_seen_ms`, `last_seen_ms`. The app writes them while the sessions
+are live, from what detection sees, so History can still show who started
+or messaged whom after the orchestration tool forgot it. Only keys are
+stored, never a message. A `message` row has one row per pair: the smaller
+key is the parent. Retention removes a relation once neither session is in
+`sessions` and it was last seen before the cutoff; clearing removes all.
 
 **`meta`**: `retention_days`, `last_prune_ms`, `last_import_ms`, and the
 clock state pruning goes by (see [When it is filled](#when-it-is-filled)):

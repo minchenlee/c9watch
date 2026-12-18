@@ -115,6 +115,27 @@
           }
         }
       }
+    },
+    "groupBy": {
+      "enum": [
+        "project",
+        "tree"
+      ],
+      "description": "With `--group`: what `groups` groups by."
+    },
+    "groups": {
+      "type": "array",
+      "description": "With `--group`: every listed session in exactly one group, groups in the order their first session is listed.",
+      "items": {
+        "oneOf": [
+          {
+            "$ref": "#/$defs/projectGroup"
+          },
+          {
+            "$ref": "#/$defs/treeGroup"
+          }
+        ]
+      }
     }
   },
   "$defs": {
@@ -314,6 +335,14 @@
           "type": "string",
           "description": "Project directory."
         },
+        "repoRoot": {
+          "type": "string",
+          "description": "Main checkout of the git repository projectPath is in (a linked worktree's repository included). Left out outside a repository. Sessions with the same repoRoot are one project."
+        },
+        "worktree": {
+          "type": "string",
+          "description": "Folder name of the linked git worktree projectPath is in. Left out in the main checkout and outside a repository."
+        },
         "sessionName": {
           "type": "string",
           "description": "Project directory name, or the session name."
@@ -463,6 +492,105 @@
         },
         "taskProgress": {
           "$ref": "#/$defs/taskProgress"
+        }
+      }
+    },
+    "projectGroup": {
+      "type": "object",
+      "description": "`--group project`: the sessions of one git repository (all its worktrees), or of one folder outside any repository.",
+      "required": [
+        "key",
+        "name",
+        "repository",
+        "worktrees",
+        "sessions"
+      ],
+      "properties": {
+        "key": {
+          "type": "string",
+          "description": "repoRoot, or projectPath outside a repository."
+        },
+        "name": {
+          "type": "string",
+          "description": "The key's last folder name, without a bare repository's .git."
+        },
+        "repository": {
+          "type": "boolean",
+          "description": "The key is a git repository."
+        },
+        "worktrees": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Linked worktrees its sessions run in, sorted."
+        },
+        "sessions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "sessionKey of each session."
+        }
+      }
+    },
+    "treeGroup": {
+      "type": "object",
+      "description": "`--group tree`: live sessions that hang together through launches, messages, teammates or provider threads, as detection sees them now and as the local index kept them. A session in no tree is a group of its own.",
+      "required": [
+        "root",
+        "rootLive",
+        "size",
+        "sessions"
+      ],
+      "properties": {
+        "root": {
+          "type": "string",
+          "description": "sessionKey of the tree's root: the earliest session nothing in the tree started. It may have ended."
+        },
+        "rootLive": {
+          "type": "boolean",
+          "description": "The root is one of the listed sessions."
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Sessions in the whole tree as far as c9watch knows, ended ones included (those the local index kept). More than the listed sessions when some ended: `c9watch review <root> --tree` shows them."
+        },
+        "sessions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "sessionKey",
+              "status"
+            ],
+            "properties": {
+              "sessionKey": {
+                "type": "string"
+              },
+              "status": {
+                "$ref": "#/$defs/status"
+              },
+              "parent": {
+                "type": "string",
+                "description": "sessionKey of the session it hangs under (may have ended)."
+              },
+              "relation": {
+                "enum": [
+                  "launched",
+                  "teammate",
+                  "thread",
+                  "message"
+                ],
+                "description": "How it hangs under parent."
+              },
+              "inferred": {
+                "const": true,
+                "description": "The link was matched, not recorded."
+              }
+            }
+          }
         }
       }
     }

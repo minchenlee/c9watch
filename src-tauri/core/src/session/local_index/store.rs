@@ -123,7 +123,7 @@ pub struct IndexStats {
 /// Not `Sync`: share one behind a `Mutex`, or open one per thread (several
 /// handles, in one process or several, may write the same file).
 pub struct LocalIndex {
-    conn: Connection,
+    pub(super) conn: Connection,
     path: PathBuf,
     read_only: bool,
     schema_version: i64,
@@ -234,7 +234,12 @@ impl LocalIndex {
         self.schema_version >= 1
     }
 
-    fn writer(&mut self) -> Result<&mut Connection, IndexError> {
+    /// Whether the v2 tables (`relations`) exist.
+    pub(super) fn has_v2_tables(&self) -> bool {
+        self.schema_version >= 2
+    }
+
+    pub(super) fn writer(&mut self) -> Result<&mut Connection, IndexError> {
         if self.read_only {
             return Err(IndexError::ReadOnly {
                 path: self.path.clone(),
@@ -619,6 +624,7 @@ impl LocalIndex {
         let conn = self.writer()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute("DELETE FROM cost_days", [])?;
+        tx.execute("DELETE FROM relations", [])?;
         let removed = tx.execute("DELETE FROM sessions", [])?;
         tx.commit()?;
         let _ = checkpoint(conn);
@@ -637,7 +643,8 @@ impl LocalIndex {
         if !self.has_tables() {
             return Ok(None);
         }
-        Ok(select_row(&self.conn, identity)?.and_then(SessionRow::into_indexed))
+        Ok(select_row_of(&self.conn, identity, self.schema_version)?
+            .and_then(SessionRow::into_indexed))
     }
 
     /// Every session, most recent activity first.
@@ -654,8 +661,9 @@ impl LocalIndex {
         if !self.has_tables() {
             return Ok(Vec::new());
         }
+        let columns = read_columns(self.schema_version);
         let sql = format!(
-            "SELECT {SESSION_COLUMNS} FROM sessions {filter} \
+            "SELECT {columns} FROM sessions {filter} \
              ORDER BY COALESCE(last_activity_ms, started_ms, first_indexed_ms) DESC, \
              provider, session_id"
         );
@@ -975,11 +983,22 @@ fn delete_older_than(conn: &Connection, cutoff: i64) -> Result<usize, IndexError
          AND COALESCE(s.last_activity_ms, s.started_ms, s.first_indexed_ms) < ?1)",
         params![cutoff],
     )?;
-    Ok(conn.execute(
+    let removed = conn.execute(
         "DELETE FROM sessions \
          WHERE COALESCE(last_activity_ms, started_ms, first_indexed_ms) < ?1",
         params![cutoff],
-    )?)
+    )?;
+    // A relation goes with the last of its two sessions, or by its own age
+    // when neither was ever indexed.
+    conn.execute(
+        "DELETE FROM relations WHERE last_seen_ms < ?1 \
+         AND NOT EXISTS (SELECT 1 FROM sessions s \
+             WHERE s.provider = relations.parent_provider AND s.session_id = relations.parent_session) \
+         AND NOT EXISTS (SELECT 1 FROM sessions s \
+             WHERE s.provider = relations.child_provider AND s.session_id = relations.child_session)",
+        params![cutoff],
+    )?;
+    Ok(removed)
 }
 
 /// Write `NULL` over every stored title whose source the title policy
@@ -1066,7 +1085,20 @@ fn cutoff(retention_days: Option<u32>, now_ms: i64) -> Option<i64> {
 const SESSION_COLUMNS: &str = "provider, session_id, project, project_name, surface, agent_kind, \
      parent_session_id, title, title_source, started_ms, last_activity_ms, first_indexed_ms, \
      updated_ms, source_path, source_size, source_mtime_ns, source_gone_ms, activity_schema, \
-     activity_json, activity_fingerprint";
+     activity_json, activity_fingerprint, repo_root, worktree, orchestrator_json";
+
+/// [`SESSION_COLUMNS`] for reading a file of schema `version`: a version-1
+/// file (opened read-only, so never migrated) has no v2 columns.
+fn read_columns(version: i64) -> &'static str {
+    if version >= 2 {
+        SESSION_COLUMNS
+    } else {
+        "provider, session_id, project, project_name, surface, agent_kind, \
+         parent_session_id, title, title_source, started_ms, last_activity_ms, first_indexed_ms, \
+         updated_ms, source_path, source_size, source_mtime_ns, source_gone_ms, activity_schema, \
+         activity_json, activity_fingerprint, NULL, NULL, NULL"
+    }
+}
 
 /// A `sessions` row as stored.
 #[derive(Debug, Clone, PartialEq)]
@@ -1091,6 +1123,9 @@ struct SessionRow {
     activity_schema: Option<i64>,
     activity_json: Option<String>,
     activity_fingerprint: Option<String>,
+    repo_root: Option<String>,
+    worktree: Option<String>,
+    orchestrator_json: Option<String>,
 }
 
 impl SessionRow {
@@ -1116,6 +1151,9 @@ impl SessionRow {
             activity_schema: None,
             activity_json: None,
             activity_fingerprint: None,
+            repo_root: None,
+            worktree: None,
+            orchestrator_json: None,
         }
     }
 
@@ -1141,6 +1179,9 @@ impl SessionRow {
             activity_schema: row.get(17)?,
             activity_json: row.get(18)?,
             activity_fingerprint: row.get(19)?,
+            repo_root: row.get(20)?,
+            worktree: row.get(21)?,
+            orchestrator_json: row.get(22)?,
         })
     }
 
@@ -1156,6 +1197,15 @@ impl SessionRow {
         set(&mut self.surface, &input.surface);
         set(&mut self.agent_kind, &input.agent_kind);
         set(&mut self.parent_session_id, &input.parent_session_id);
+        // The worktree is only known with its repository: a repository
+        // without one is the main checkout.
+        if input.repo_root.as_ref().is_some_and(|r| !r.is_empty()) {
+            self.repo_root = input.repo_root.clone();
+            self.worktree = input.worktree.clone().filter(|w| !w.is_empty());
+        }
+        if let Some(tool) = input.orchestrator.as_ref() {
+            self.orchestrator_json = serde_json::to_string(tool).ok();
+        }
         // `IndexTitle` already passed the policy; checked again here so the
         // store alone keeps it.
         if let Some(title) = input
@@ -1250,6 +1300,12 @@ impl SessionRow {
             activity,
             activity_unreadable,
             activity_fingerprint: self.activity_fingerprint,
+            repo_root: self.repo_root,
+            worktree: self.worktree,
+            orchestrator: self
+                .orchestrator_json
+                .as_deref()
+                .and_then(|json| serde_json::from_str(json).ok()),
         })
     }
 }
@@ -1258,8 +1314,18 @@ fn select_row(
     conn: &Connection,
     identity: &SessionIdentity,
 ) -> rusqlite::Result<Option<SessionRow>> {
+    select_row_of(conn, identity, SCHEMA_VERSION)
+}
+
+/// [`select_row`] from a file of schema `version`.
+fn select_row_of(
+    conn: &Connection,
+    identity: &SessionIdentity,
+    version: i64,
+) -> rusqlite::Result<Option<SessionRow>> {
+    let columns = read_columns(version);
     conn.query_row(
-        &format!("SELECT {SESSION_COLUMNS} FROM sessions WHERE provider = ?1 AND session_id = ?2"),
+        &format!("SELECT {columns} FROM sessions WHERE provider = ?1 AND session_id = ?2"),
         params![identity.provider.as_key(), identity.session_id],
         SessionRow::from_sql,
     )
@@ -1272,7 +1338,8 @@ fn write_row(conn: &Connection, row: &SessionRow) -> rusqlite::Result<()> {
     conn.execute(
         &format!(
             "INSERT INTO sessions ({SESSION_COLUMNS}) VALUES \
-             (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20) \
+             (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, \
+             ?21, ?22, ?23) \
              ON CONFLICT (provider, session_id) DO UPDATE SET \
              project = excluded.project, project_name = excluded.project_name, \
              surface = excluded.surface, agent_kind = excluded.agent_kind, \
@@ -1282,7 +1349,9 @@ fn write_row(conn: &Connection, row: &SessionRow) -> rusqlite::Result<()> {
              source_path = excluded.source_path, source_size = excluded.source_size, \
              source_mtime_ns = excluded.source_mtime_ns, source_gone_ms = excluded.source_gone_ms, \
              activity_schema = excluded.activity_schema, activity_json = excluded.activity_json, \
-             activity_fingerprint = excluded.activity_fingerprint"
+             activity_fingerprint = excluded.activity_fingerprint, \
+             repo_root = excluded.repo_root, worktree = excluded.worktree, \
+             orchestrator_json = excluded.orchestrator_json"
         ),
         params![
             row.provider,
@@ -1305,6 +1374,9 @@ fn write_row(conn: &Connection, row: &SessionRow) -> rusqlite::Result<()> {
             row.activity_schema,
             row.activity_json,
             row.activity_fingerprint,
+            row.repo_root,
+            row.worktree,
+            row.orchestrator_json,
         ],
     )?;
     Ok(())

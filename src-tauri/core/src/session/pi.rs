@@ -976,6 +976,9 @@ pub(crate) fn pi_history_entries(home: &Path) -> Vec<crate::session::history::Hi
         let project_name = project_name_from_path(&project);
         entries.push(crate::session::history::HistoryEntry {
             session_id: summary.session_id,
+            repo_root: None,
+            worktree: None,
+            tree: None,
             display: summary.first_prompt.unwrap_or_default(),
             // Header-less transcripts fall back to file mtime so they
             // do not all cluster at epoch in sorted history.
@@ -1310,6 +1313,8 @@ pub(crate) fn pi_cost_records(home: &Path) -> Vec<crate::session::cost::SessionC
                 .unwrap_or_default();
             records.push(crate::session::cost::SessionCostRecord {
                 session_id: summary.session_id.clone(),
+                repo_root: None,
+                worktree: None,
                 project: project.clone(),
                 project_name: project_name.clone(),
                 model,

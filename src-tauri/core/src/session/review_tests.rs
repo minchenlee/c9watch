@@ -800,6 +800,9 @@ fn the_queue_lists_recent_sessions_and_splits_off_the_reviewed() {
     let id = corpus_session_id(SessionProvider::Codex);
     let entry = HistoryEntry {
         session_id: id.clone(),
+        repo_root: None,
+        worktree: None,
+        tree: None,
         display: "  Fix   the upload\ntest ".to_string(),
         timestamp: 1_767_225_773_743,
         project: "/Users/dev/project".to_string(),
@@ -836,4 +839,57 @@ fn the_queue_lists_recent_sessions_and_splits_off_the_reviewed() {
     let later = millis("2026-01-03T00:00:00.000Z").unwrap();
     let queue = review_queue_from(&home, &[entry], &store, later, later);
     assert!(queue.to_review.is_empty() && queue.reviewed.is_empty());
+}
+
+#[test]
+fn queue_sessions_in_one_kept_tree_get_their_membership() {
+    use crate::session::local_index::relations::RelationInput;
+    use crate::session::local_index::LocalIndex;
+    use crate::session::source::SessionIdentity;
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("index.sqlite");
+    let id = |s: &str| SessionIdentity::new(SessionProvider::ClaudeCode, s.to_string());
+    let mut index = LocalIndex::open(&path).unwrap();
+    index
+        .record_relations(
+            &[RelationInput {
+                parent: id("lead"),
+                child: id("worker"),
+                kind: "launched".into(),
+                via: "launchedBy".into(),
+                inferred: false,
+                messages: None,
+            }],
+            1_000,
+        )
+        .unwrap();
+    drop(index);
+    let card = |sid: &str, started: &str| {
+        let mut r = oauth_session("All tests pass.");
+        r.session_id = sid.to_string();
+        r.session_key = format!("claudeCode:{sid}");
+        r.started_at = Some(started.to_string());
+        r
+    };
+    let mut queue = ReviewQueue {
+        to_review: vec![
+            card("worker", "2026-12-18T10:05:00Z"),
+            card("alone", "2026-12-18T09:00:00Z"),
+        ],
+        reviewed: vec![card("lead", "2026-12-18T10:00:00Z")],
+        ..ReviewQueue::default()
+    };
+    annotate_queue_trees(&mut queue, Some(&path));
+    let worker = queue.to_review[0]
+        .tree
+        .as_ref()
+        .expect("worker is in the tree");
+    assert_eq!(worker.root, "claudeCode:lead");
+    assert_eq!(worker.parent.as_deref(), Some("claudeCode:lead"));
+    assert_eq!(worker.relation.as_deref(), Some("launched"));
+    assert!(queue.to_review[1].tree.is_none());
+    assert_eq!(
+        queue.reviewed[0].tree.as_ref().unwrap().root,
+        "claudeCode:lead"
+    );
 }

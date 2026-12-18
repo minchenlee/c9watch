@@ -12,6 +12,7 @@ import { reviewActivity, reviewChanges, reviewConversation, reviewQueue, markRev
 import { activity, activityConversations, activitySubagents, largeActivity, richActivity } from '../classic/fixtures/activity';
 import { harnessDoctor, harnessDoctorAttention, uncertainReason } from '../classic/fixtures/harness';
 import { goneActivity, goneSessionId, historyWithGoneRow, localIndexStatus, retentionChange, retentionPreview } from '../classic/fixtures/local-index';
+import { orchestrationHistory, orchestrationReviews, orchestrationSessions } from '../classic/fixtures/orchestration';
 import { treeEndedLaunches, treeMessagePeers, treeSessions } from '../classic/fixtures/tree';
 import { agentMessagesConversation, agentMessagesSessionId } from '../classic/fixtures/agent-messages';
 
@@ -47,6 +48,8 @@ export interface VisualOptions {
 	tree?: boolean;
 	/** Serve a conversation with messages other agents sent (Herdr Core, teammates). */
 	agentMessages?: boolean;
+	/** Add sessions in git worktrees, and History rows that form a tree. */
+	orchestration?: boolean;
 	/** Serve the review queue fixture. Default: an empty queue. */
 	review?: boolean;
 }
@@ -66,6 +69,7 @@ const live = options.sessions === 'empty' || options.sessions === 'scanning' ? [
 	...fx.sessions,
 	...(options.reportedSession ? [fx.reportedSession] : []),
 	...(options.tree ? treeSessions : []),
+	...(options.orchestration ? orchestrationSessions : []),
 ].map((session) =>
 	options.tree && (treeMessagePeers[session.id] || treeEndedLaunches[session.id]) ? {
 		...session,
@@ -132,8 +136,11 @@ function handle(cmd: string, args: Args): unknown {
 			}
 			return out;
 		}
-		case 'get_review_queue':
-			return reviewQueue(options.review === true);
+		case 'get_review_queue': {
+			const queue = reviewQueue(options.review === true);
+			if (!options.orchestration || !options.review) return queue;
+			return { ...queue, toReview: [...orchestrationReviews(queue.toReview), ...queue.toReview] };
+		}
 		case 'get_session_changes':
 			return options.review ? reviewChanges(String(args?.sessionId)) : null;
 		case 'get_git_diff_tool':
@@ -172,8 +179,10 @@ function handle(cmd: string, args: Args): unknown {
 			return fx.tasks[String(args?.sessionId)] ?? [];
 		case 'get_subagent_transcript':
 			return { messages: [] };
-		case 'get_session_history':
-			return options.historyGone ? historyWithGoneRow(fx.history) : fx.history;
+		case 'get_session_history': {
+			const rows = options.orchestration ? [...orchestrationHistory, ...fx.history] : fx.history;
+			return options.historyGone ? historyWithGoneRow(rows) : rows;
+		}
 		case 'deep_search_sessions':
 			return [];
 		case 'get_cost_data':

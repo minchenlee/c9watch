@@ -31,6 +31,14 @@ pub struct Session {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ai_title: Option<String>,
     pub project_path: String,
+    /// The main checkout of the git repository `project_path` is in, so the
+    /// sessions of one repository group together across its worktrees
+    /// (`session::repo`). Absent outside a repository.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_root: Option<String>,
+    /// The linked worktree's folder name when `project_path` is in one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<String>,
     pub git_branch: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -315,6 +323,7 @@ fn enrich_detected_sessions_in(
     }
 
     let mut sessions = dedup_newest_wins(sessions);
+    crate::session::repo::fill(&mut sessions);
     crate::session::launched_by::fill(&mut sessions);
     crate::session::derived_from::fill(&mut sessions);
     crate::session::agent_messages::fill(&mut sessions);
@@ -449,6 +458,8 @@ pub(crate) fn base_session(detected: DetectedSession, identity: SessionIdentity)
         reasoning_effort: None,
         turn_started_at_ms: None,
         project_path: detected.cwd.to_string_lossy().to_string(),
+        repo_root: None,
+        worktree: None,
         git_branch: None,
         first_prompt: String::new(),
         summary: None,

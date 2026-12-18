@@ -70,10 +70,36 @@ c9watch list --status Working                   # Filter by status
 c9watch list --status NeedsAttention --compact  # Combine filters
 c9watch list --compact --pretty                 # Readable compact output
 c9watch list --provider codex                   # Read only Codex (see Provider Filter)
+c9watch list --group project --compact          # Also group by git repository
+c9watch list --group tree --compact             # Also group by tree of related sessions
 ```
 
 The output is one object: `schema` (`1`), `sessions` (the sessions below) and
 `diagnostics` (what detection saw). Schema: `c9watch schema list`.
+
+`--project` matches a session's folder or its repository (`repoRoot`).
+
+**Groups** (`--group project|tree`) add `groupBy` and `groups`; `sessions`
+stays as it is. Every listed session is in exactly one group, and groups come
+in the order their first session is listed.
+
+- `project`: one group per git repository, whatever worktree its sessions run
+  in, and one per folder outside any repository: `key` (`repoRoot`, else the
+  folder), `name`, `repository` (bool), `worktrees` (sorted) and `sessions`
+  (session keys). This is how the app's Monitor and History group projects.
+- `tree`: sessions that hang together through a launch (`launchedBy`), a
+  teammate, a provider's parent thread, or messages (`messagePeers` with a
+  key), as detection sees them now and as the
+  [local index](local-index.md) kept them while they were live: `root` (the
+  earliest session nothing in the tree started; it may have ended),
+  `rootLive`, `size` (sessions in the whole tree, ended ones the index kept
+  included) and `sessions`, each with `sessionKey`, `status` and, under a
+  parent, `parent`, `relation` and `inferred` (when matched, not recorded). A
+  session in no tree is a group of its own with `size` 1. A coordinator agent
+  can use this to see which of its workers are still running: `size` larger
+  than the listed sessions means some ended, and
+  `c9watch review <root> --tree` shows them. In `project` groups, each
+  session's own `worktree` says which worktree it runs in.
 
 **Full output fields:**
 
@@ -113,7 +139,7 @@ Every session also has `provider` (<!-- harness:keys -->`claudeCode`, `codex`, `
 
 These are the only four values. `--status` matches them without regard to case; any other value is a usage error (exit 2) that names the four (up to v0.12.0 it printed an empty list). `watch` and `wait` use the same values ([cli-events.md](cli-events.md)).
 
-**Compact output** (`--compact`) leaves out the conversation text and the per-session details: `firstPrompt`, `latestMessage`, `messageCount`, `modified`, `customTitle`, `gitBranch`, `summary`, `pendingToolInput` and `taskProgress`. It keeps identity and state: `id`, `pid`, `status`, `projectPath`, `sessionName`, `sessionKey`, `provider`, `surface`, `kind`, `agentKind`, `canOpen`, `canStop`, `canRename`, `sourceHealth`, `pendingToolName`, and, when they are set, `statusCertainty`, `statusCertaintyReason`, `entrypoint`, the parent and subagent fields (`parentThreadId`, `rootSessionId`, `agentPath`, `agentNickname`, `agentRole`, `internalKind`, `teammate`, `launchedBy`, `messagePeers`, `endedLaunches` without their `title`) and the agent's own titles (`codexTitle`, `cursorTitle`, `aiTitle`).
+**Compact output** (`--compact`) leaves out the conversation text and the per-session details: `firstPrompt`, `latestMessage`, `messageCount`, `modified`, `customTitle`, `gitBranch`, `summary`, `pendingToolInput` and `taskProgress`. It keeps identity and state: `id`, `pid`, `status`, `projectPath`, `repoRoot` and `worktree` (when set), `sessionName`, `sessionKey`, `provider`, `surface`, `kind`, `agentKind`, `canOpen`, `canStop`, `canRename`, `sourceHealth`, `pendingToolName`, and, when they are set, `statusCertainty`, `statusCertaintyReason`, `entrypoint`, the parent and subagent fields (`parentThreadId`, `rootSessionId`, `agentPath`, `agentNickname`, `agentRole`, `internalKind`, `teammate`, `launchedBy`, `messagePeers`, `endedLaunches` without their `title`) and the agent's own titles (`codexTitle`, `cursorTitle`, `aiTitle`).
 
 ### `view` — Read a Conversation
 
@@ -736,7 +762,16 @@ c9watch review <key> --mark              # Mark it reviewed
 c9watch review <key> --unmark            # Take the mark off
 c9watch review <key> --changes           # What the session changed in git
 c9watch review <key> --changes --base a41c9e2   # Compared with another commit
+c9watch review <key> --tree              # The cards of the session's whole tree
 ```
+
+**`--tree`** prints one object: `schema`, `root`, `summary` (`sessions`,
+`flagged`: sessions with a flag, `flags`, `reviewed`) and `sessions`, root
+first, then by start time. Each has `sessionKey`, `parent`, `relation` and
+`inferred` as in [`list --group tree`](#list--active-sessions), and `review`
+(the card, as without `--tree`) or `error` (for example a Cursor session in
+the tree). The tree comes from what detection sees now and the relations the
+[local index](local-index.md) kept; a session in no tree is printed alone.
 
 The session reference is resolved as for [`activity`](#activity--what-a-session-did),
 with the same errors. Other providers get

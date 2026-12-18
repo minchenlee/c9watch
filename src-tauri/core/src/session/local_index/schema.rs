@@ -9,10 +9,10 @@
 use rusqlite::{Connection, TransactionBehavior};
 
 /// Schema version this build writes. Bump it by appending to [`MIGRATIONS`].
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 /// `MIGRATIONS[n]` takes a database from version `n` to version `n + 1`.
-const MIGRATIONS: [&str; SCHEMA_VERSION as usize] = [V1];
+const MIGRATIONS: [&str; SCHEMA_VERSION as usize] = [V1, V2];
 
 /// Version 1: session metadata, per-day cost rows and settings.
 ///
@@ -67,6 +67,33 @@ CREATE TABLE cost_days (
     PRIMARY KEY (provider, session_id, date, model)
 );
 CREATE INDEX cost_days_by_date ON cost_days (date);
+";
+
+/// Version 2: the git repository of each session and the tool it ran in,
+/// and the relations between sessions, so a session that is no longer live
+/// keeps its place in its tree (who launched it, whose subagent or
+/// teammate it was, who it exchanged agent messages with).
+///
+/// Ids and names only: still no conversation content.
+pub const V2: &str = "
+ALTER TABLE sessions ADD COLUMN repo_root TEXT;
+ALTER TABLE sessions ADD COLUMN worktree TEXT;
+ALTER TABLE sessions ADD COLUMN orchestrator_json TEXT;
+
+CREATE TABLE relations (
+    parent_provider TEXT    NOT NULL,
+    parent_session  TEXT    NOT NULL,
+    child_provider  TEXT    NOT NULL,
+    child_session   TEXT    NOT NULL,
+    kind            TEXT    NOT NULL,
+    via             TEXT    NOT NULL,
+    inferred        INTEGER NOT NULL DEFAULT 0,
+    messages        INTEGER,
+    first_seen_ms   INTEGER NOT NULL,
+    last_seen_ms    INTEGER NOT NULL,
+    PRIMARY KEY (parent_provider, parent_session, child_provider, child_session, kind)
+);
+CREATE INDEX relations_by_child ON relations (child_provider, child_session);
 ";
 
 /// `PRAGMA user_version` of `conn`.

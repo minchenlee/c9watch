@@ -86,6 +86,12 @@ export interface Session {
   /** Full path to project directory */
   projectPath: string;
 
+  /** Main checkout of the git repository `projectPath` is in; absent outside a repository. */
+  repoRoot?: string | null;
+
+  /** Folder name of the linked worktree `projectPath` is in; absent in the main checkout. */
+  worktree?: string | null;
+
   /** Git branch name (if available) */
   gitBranch: string | null;
 
@@ -264,6 +270,20 @@ export interface DeepSearchHit {
   snippet: string;
 }
 
+/** Where a History session sits among the sessions it is related to. */
+export interface HistoryTree {
+  /** `provider:id` of the tree's root (equal to the session's own key for the root). */
+  root: string;
+  /** `provider:id` of the session it hangs under. */
+  parent?: string | null;
+  /** How it hangs under `parent`: `launched`, `teammate` or `thread`. */
+  relation?: string | null;
+  /** The link was matched, not recorded. */
+  inferred?: boolean;
+  /** Sessions in the tree, this one included. */
+  size: number;
+}
+
 /**
  * A single entry from ~/.claude/history.jsonl (deduplicated by sessionId)
  */
@@ -290,6 +310,15 @@ export interface HistoryEntry {
   /** Last path segment of project, e.g. "myproject" */
   projectName: string;
 
+  /** Main checkout of the git repository `project` is in (kept by the local index once the folder is gone). */
+  repoRoot?: string | null;
+
+  /** Folder name of the linked worktree `project` was in. */
+  worktree?: string | null;
+
+  /** The tree of related sessions this one belongs to, from the relations the local index kept. */
+  tree?: HistoryTree | null;
+
   /** Custom title override — if set, shown instead of the first prompt */
   customTitle: string | null;
 
@@ -315,6 +344,10 @@ export interface SessionCostRecord {
   sessionId: string;
   project: string;
   projectName: string;
+  /** Main checkout of the git repository `project` is in. */
+  repoRoot?: string | null;
+  /** Folder name of the linked worktree `project` was in. */
+  worktree?: string | null;
   /** Primary model (highest cost contributor) */
   model: string;
   cost: number;
@@ -719,6 +752,9 @@ export interface SessionReview {
     lastCheck?: ReviewLastRun;
   };
   reviewedAt?: string;
+  /** In the queue: the tree of related sessions it shares with another
+   *  session of the queue. */
+  tree?: HistoryTree;
 }
 
 export type ReviewFlagKind =

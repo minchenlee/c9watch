@@ -22,6 +22,18 @@ struct RawHistoryLine {
 #[serde(rename_all = "camelCase")]
 pub struct HistoryEntry {
     pub session_id: String,
+    /// The git repository `project` is in (`session::repo`): read from the
+    /// folder while it exists, kept in the local index after.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_root: Option<String>,
+    /// The linked worktree's folder name, when `project` was one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<String>,
+    /// The tree of related sessions this one is in, from the relations the
+    /// local index kept (`local_index::relations`). Absent for a session
+    /// with no known relation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tree: Option<super::local_index::relations::TreeMembership>,
     pub display: String,
     pub timestamp: u64,
     pub project: String,
@@ -105,6 +117,9 @@ pub fn parse_history_jsonl(content: &str) -> Vec<HistoryEntry> {
             let project_name = project_name_from_path(&accum.first.project);
             HistoryEntry {
                 session_id: accum.first.session_id,
+                repo_root: None,
+                worktree: None,
+                tree: None,
                 display: accum.last.display,
                 timestamp: accum.last.timestamp,
                 project: accum.first.project,
@@ -144,7 +159,9 @@ pub fn get_history_with_index(
     index_path: Option<&Path>,
 ) -> Result<Vec<HistoryEntry>, String> {
     let entries = get_history_in(home_dir)?;
-    Ok(super::local_index::read::merge_history(entries, index_path))
+    let mut entries = super::local_index::read::merge_history(entries, index_path);
+    super::local_index::read::annotate_history(&mut entries, index_path);
+    Ok(entries)
 }
 
 /// `get_history` for the user home `home_dir`.
@@ -190,6 +207,9 @@ pub(crate) fn codex_history_entries(home_dir: &std::path::Path) -> Vec<HistoryEn
             let codex_title = super::codex::get_cached_codex_thread_title(&snapshot.thread_id);
             HistoryEntry {
                 session_id: snapshot.thread_id,
+                repo_root: None,
+                worktree: None,
+                tree: None,
                 display: snapshot.display,
                 timestamp: snapshot.updated_at_ms.max(snapshot.created_at_ms),
                 project: snapshot.cwd,
@@ -766,6 +786,9 @@ mod tests {
         let entries = vec![
             HistoryEntry {
                 session_id: "keep-sid".into(),
+                repo_root: None,
+                worktree: None,
+                tree: None,
                 display: "kept".into(),
                 timestamp: 2,
                 project: project.into(),
@@ -781,6 +804,9 @@ mod tests {
             },
             HistoryEntry {
                 session_id: "drop-sid".into(),
+                repo_root: None,
+                worktree: None,
+                tree: None,
                 display: "cleared".into(),
                 timestamp: 1,
                 project: project.into(),
@@ -824,6 +850,9 @@ mod tests {
         .unwrap();
         let entry = |session_id: &str| HistoryEntry {
             session_id: session_id.into(),
+            repo_root: None,
+            worktree: None,
+            tree: None,
             display: "prompt".into(),
             timestamp: 1,
             project: project.into(),
@@ -850,6 +879,9 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let entries = vec![HistoryEntry {
             session_id: "orphan".into(),
+            repo_root: None,
+            worktree: None,
+            tree: None,
             display: "x".into(),
             timestamp: 1,
             project: "/p/gone".into(),

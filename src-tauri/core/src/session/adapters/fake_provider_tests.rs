@@ -219,6 +219,9 @@ impl ProviderAdapter for FakeAdapter {
                 let prompt = line_of(&path, "prompt").unwrap_or_default();
                 HistoryEntry {
                     session_id: id,
+                    repo_root: None,
+                    worktree: None,
+                    tree: None,
                     display: prompt["text"].as_str().unwrap_or_default().to_string(),
                     timestamp: prompt["ts"].as_u64().unwrap_or_default(),
                     project: "/tmp/fake-project".to_string(),
@@ -265,6 +268,8 @@ impl ProviderAdapter for FakeAdapter {
                 let usage = line_of(&path, "usage")?;
                 Some(SessionCostRecord {
                     session_id: id,
+                    repo_root: None,
+                    worktree: None,
                     project: "/tmp/fake-project".to_string(),
                     project_name: "fake-project".to_string(),
                     model: "fake-model".to_string(),

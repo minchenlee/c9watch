@@ -75,6 +75,9 @@ impl Fixture {
 fn live_entry(provider: &str, id: &str, timestamp: u64) -> HistoryEntry {
     HistoryEntry {
         session_id: id.into(),
+        repo_root: None,
+        worktree: None,
+        tree: None,
         display: "live prompt".into(),
         timestamp,
         project: "/work/app".into(),
@@ -93,6 +96,8 @@ fn live_entry(provider: &str, id: &str, timestamp: u64) -> HistoryEntry {
 fn live_record(provider: &str, id: &str, cost: f64) -> SessionCostRecord {
     SessionCostRecord {
         session_id: id.into(),
+        repo_root: None,
+        worktree: None,
         project: "/work/app".into(),
         project_name: "app".into(),
         model: "claude-sonnet-4-5".into(),

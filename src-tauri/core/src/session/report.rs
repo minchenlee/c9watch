@@ -2116,6 +2116,8 @@ fn reported_session(record: &ReportRecord, status: SessionStatus) -> Session {
         cursor_title: None,
         ai_title: None,
         project_path,
+        repo_root: None,
+        worktree: None,
         git_branch: None,
         model: None,
         reasoning_effort: None,

@@ -263,6 +263,14 @@
           "type": "string",
           "description": "Project directory."
         },
+        "repoRoot": {
+          "type": "string",
+          "description": "Main checkout of the git repository projectPath is in (a linked worktree's repository included). Left out outside a repository. Sessions with the same repoRoot are one project."
+        },
+        "worktree": {
+          "type": "string",
+          "description": "Folder name of the linked git worktree projectPath is in. Left out in the main checkout and outside a repository."
+        },
         "sessionName": {
           "type": "string",
           "description": "Project directory name, or the session name."

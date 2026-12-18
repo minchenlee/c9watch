@@ -126,3 +126,83 @@ pub(super) fn cmd_review_changes(
     }
     super::print_json(&changes, pretty)
 }
+
+/// `c9watch review <session> --tree`: the card of each session in the
+/// session's tree, root first, and how many of them have flags.
+pub(super) fn cmd_review_tree(reference: &str, pretty: bool) -> Result<(), String> {
+    use crate::session::SessionProvider;
+    if super::report::is_reported_reference(reference) {
+        return Err(super::report::NO_CONVERSATION.into());
+    }
+    let home = dirs::home_dir().ok_or("Failed to get home directory")?;
+    let store_path = default_store_path().ok_or("Failed to find the data folder")?;
+    let store = ReviewStore::read(&store_path)?;
+    let (session_id, provider) = super::activity::resolve(&home, reference)
+        .map_err(|error| unsupported_match(&home, reference).unwrap_or(error))?;
+    let key = crate::session::source::SessionIdentity::new(provider, session_id.clone()).key();
+    // Live relations count too: the app records them, the CLI alone may not have.
+    let live = crate::session::enrichment::detect_and_enrich_sessions_for(
+        crate::session::ProviderFilter::ALL,
+    )
+    .map(|(sessions, _)| sessions)
+    .unwrap_or_default();
+    let index_path = crate::session::local_index::default_index_path();
+    let members = super::groups::tree_members(&key, &live, index_path.as_deref());
+    let root = members.first().map(|(k, _)| k.clone()).unwrap_or(key);
+    let mut flagged = 0usize;
+    let mut flags = 0usize;
+    let mut reviewed = 0usize;
+    let sessions: Vec<serde_json::Value> = members
+        .iter()
+        .map(|(member, membership)| {
+            let mut out = serde_json::json!({ "sessionKey": member });
+            if let Some(m) = membership {
+                if let Some(parent) = &m.parent {
+                    out["parent"] = serde_json::json!(parent);
+                }
+                if let Some(relation) = &m.relation {
+                    out["relation"] = serde_json::json!(relation);
+                }
+                if m.inferred {
+                    out["inferred"] = serde_json::json!(true);
+                }
+            }
+            let card = member
+                .split_once(':')
+                .and_then(|(p, id)| Some((SessionProvider::from_key(p)?, id)))
+                .ok_or_else(|| format!("not a session key: {member}"))
+                .and_then(|(provider, id)| {
+                    let mut review = session_review_in(&home, id, provider)?;
+                    review.title = history_title(&home, provider, id);
+                    review.reviewed_at = store.reviewed_at(&review).map(str::to_string);
+                    Ok(review)
+                });
+            match card {
+                Ok(review) => {
+                    flags += review.flags.len();
+                    flagged += usize::from(!review.flags.is_empty());
+                    reviewed += usize::from(review.reviewed_at.is_some());
+                    out["review"] = serde_json::to_value(&review).unwrap_or_default();
+                }
+                // A member this command cannot read (a provider review does
+                // not support, or a record that is gone) stays listed.
+                Err(error) => out["error"] = serde_json::json!(error),
+            }
+            out
+        })
+        .collect();
+    super::print_json(
+        &serde_json::json!({
+            "schema": REVIEW_SCHEMA,
+            "root": root,
+            "summary": {
+                "sessions": sessions.len(),
+                "flagged": flagged,
+                "flags": flags,
+                "reviewed": reviewed,
+            },
+            "sessions": sessions,
+        }),
+        pretty,
+    )
+}

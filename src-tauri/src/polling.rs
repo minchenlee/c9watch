@@ -233,6 +233,10 @@ pub fn start_polling(
         // Sessions whose start c9watch saw: their repository's HEAD is
         // written down as the review's base (`baselines.json`).
         let mut baseline_seen: HashSet<String> = HashSet::new();
+        // Writes the live sessions' relations, repository and tool into
+        // the local index while they are live (`local_index::relations`).
+        let mut live_recorder = crate::session::local_index::relations::LiveRecorder::default();
+        let index_path = crate::session::local_index::default_index_path();
         let alert_costs = crate::session::alerts::CostReader::for_user_home()
             .map_err(|e| crate::debug_log::log_warn(&format!("Alert rules: {e}")))
             .ok();
@@ -276,6 +280,14 @@ pub fn start_polling(
 
                     crate::session::away::refresh_index(&sessions);
                     record_new_baselines(&mut baseline_seen, &sessions, is_first_cycle);
+                    if let Some(path) = index_path.as_deref() {
+                        let now_ms = chrono::Utc::now().timestamp_millis();
+                        if let Err(e) = live_recorder.record(path, &sessions, now_ms) {
+                            crate::debug_log::log_warn(&format!(
+                                "[local-index] live relations not recorded: {e}"
+                            ));
+                        }
+                    }
 
                     // Alert rules first: an error alert delivered natively
                     // replaces this poll's "Reply ready" for its session.

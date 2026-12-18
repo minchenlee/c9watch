@@ -137,6 +137,9 @@
 			{#if $monitorCardPreferences.gitBranch && session.gitBranch}
 				<span class="branch" title={`Branch: ${session.gitBranch}`}>{session.gitBranch}</span>
 			{/if}
+			{#if $monitorCardPreferences.gitBranch && session.worktree}
+				<span class="worktree" title={`Worktree: ${session.projectPath}`}>worktree {session.worktree}</span>
+			{/if}
 			<SessionModelLabel
 				model={$monitorCardPreferences.model ? session.model : null}
 				reasoningEffort={$monitorCardPreferences.reasoningEffort ? session.reasoningEffort : null}
@@ -330,6 +333,18 @@
 	}
 
 	.branch::before { content: '⎇ '; }
+
+	.worktree {
+		flex: 0 10 auto;
+		min-width: 0;
+		max-width: 14ch;
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+		font-family: var(--font-mono);
+		font-size: 1em;
+		color: var(--text-muted);
+	}
 
 	.meta {
 		margin-left: auto;

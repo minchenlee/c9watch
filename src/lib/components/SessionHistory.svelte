@@ -1,5 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { projectKey, projectLabel } from '$lib/project-group';
+	import { arrangeByTree, type TreeRowMeta } from '$lib/history-tree';
 	import { browser } from '$app/environment';
 	import { deepSearchSessions } from '$lib/api';
 	import { acceptsConversation, loadPreviewConversation } from '$lib/stores/conversation-loader';
@@ -12,6 +14,7 @@
 	import { providerFilter } from '$lib/stores/provider-filter';
 	import { matchesProvider, providerFilterLabel, providerSessionKey } from '$lib/provider';
 	import ProviderBadge from './ProviderBadge.svelte';
+	import TreeRails from './TreeRails.svelte';
 	import ReviewMark from './ReviewMark.svelte';
 
 	// ── Props ────────────────────────────────────────────────────────
@@ -25,6 +28,8 @@
 	let query = $state('');
 	let sortOrder = $state<'newest' | 'oldest'>('newest');
 	let groupByProject = $state(false);
+	// BY TREE: grouped by project, related sessions drawn as trees.
+	let byTree = $state(false);
 	let collapsedProjects = $state<Set<string>>(new Set());
 	let caseSensitive = $state(false);
 	let wholeWord = $state(false);
@@ -50,6 +55,10 @@
 			if (savedSort === 'newest' || savedSort === 'oldest') sortOrder = savedSort;
 			const savedGroup = localStorage.getItem('historyGroup');
 			if (savedGroup === 'true') groupByProject = true;
+			if (savedGroup === 'tree') {
+				groupByProject = true;
+				byTree = true;
+			}
 			if (localStorage.getItem('c9watch.historySearch.caseSensitive') === 'true')
 				caseSensitive = true;
 			if (localStorage.getItem('c9watch.historySearch.wholeWord') === 'true') wholeWord = true;
@@ -64,7 +73,7 @@
 	});
 
 	$effect(() => {
-		if (browser) localStorage.setItem('historyGroup', String(groupByProject));
+		if (browser) localStorage.setItem('historyGroup', byTree ? 'tree' : String(groupByProject));
 	});
 
 	$effect(() => {
@@ -139,6 +148,12 @@
 		return entry.customTitle || entry.codexTitle || entry.cursorTitle || entry.aiTitle || '';
 	}
 
+	/** The project a row names: its repository, and the worktree it ran in. */
+	function rowProject(entry: HistoryEntry): string {
+		const name = entry.repoRoot ? projectLabel(entry.repoRoot) : entry.projectName;
+		return entry.worktree ? `${name} · ${entry.worktree}` : name;
+	}
+
 	// ── Filtering & sorting ──────────────────────────────────────────
 	let filtered = $derived.by(() => {
 		let entries = allEntries.filter((entry) => matchesProvider(entry, $providerFilter));
@@ -147,7 +162,7 @@
 			const needle = norm(query);
 			entries = entries.filter((e) => {
 				const display = norm(e.display);
-				const project = norm(e.projectName);
+				const project = norm(`${e.projectName} ${rowProject(e)}`);
 				const title = norm(entryTitle(e));
 				return (
 					phraseMatch(display, needle) ||
@@ -178,15 +193,32 @@
 	let groups = $derived.by(() => {
 		if (!groupByProject) return null;
 
-		const map = new Map<string, { project: string; projectName: string; entries: HistoryEntry[] }>();
+		// A project is the git repository, so its worktrees share a group.
+		type Group = {
+			project: string;
+			projectName: string;
+			entries: HistoryEntry[];
+			meta: Map<string, TreeRowMeta> | null;
+			trees: number;
+		};
+		const map = new Map<string, Group>();
 		for (const entry of filtered) {
-			if (!map.has(entry.project)) {
-				map.set(entry.project, { project: entry.project, projectName: entry.projectName, entries: [] });
+			const key = projectKey(entry);
+			if (!map.has(key)) {
+				map.set(key, { project: key, projectName: entry.repoRoot ? projectLabel(key) : entry.projectName, entries: [], meta: null, trees: 0 });
 			}
-			map.get(entry.project)!.entries.push(entry);
+			map.get(key)!.entries.push(entry);
 		}
-
-		return [...map.values()];
+		const out = [...map.values()];
+		if (byTree) {
+			for (const g of out) {
+				const arranged = arrangeByTree(g.entries, sortOrder);
+				g.entries = arranged.entries;
+				g.meta = arranged.meta;
+				g.trees = arranged.trees;
+			}
+		}
+		return out;
 	});
 
 	// Running-offset array so entry animations share a single index namespace
@@ -209,6 +241,7 @@
 	$effect(() => {
 		void filtered;
 		void groupByProject;
+		void byTree;
 		visibleRows = PAGE_ROWS;
 	});
 
@@ -381,13 +414,19 @@
 				<button
 					class="option-btn"
 					class:active={!groupByProject}
-					onclick={() => (groupByProject = false)}
+					onclick={() => { groupByProject = false; byTree = false; }}
 				>FLAT</button>
 				<button
 					class="option-btn"
-					class:active={groupByProject}
-					onclick={() => (groupByProject = true)}
+					class:active={groupByProject && !byTree}
+					onclick={() => { groupByProject = true; byTree = false; }}
 				>BY PROJECT</button>
+				<button
+					class="option-btn"
+					class:active={byTree}
+					title="Within each project, sessions that launched or messaged each other, as a tree"
+					onclick={() => { groupByProject = true; byTree = true; }}
+				>BY TREE</button>
 			</div>
 
 			{#if groupByProject}
@@ -433,21 +472,34 @@
 					>
 						<span class="collapse-toggle" aria-hidden="true">{collapsedProjects.has(group.project) ? '▶' : '▼'}</span>
 						<span class="group-name">{group.projectName}</span>
-						<span class="group-count">{groups?.[gi]?.entries.length ?? group.entries.length}</span>
+						<span class="group-count">{groups?.[gi]?.entries.length ?? group.entries.length}{#if byTree && group.trees > 0}<span class="group-trees">&nbsp;· {group.trees} {group.trees === 1 ? 'tree' : 'trees'}</span>{/if}</span>
 					</div>
 					{#if !collapsedProjects.has(group.project)}
 						{#each group.entries as entry, i (entryKey(entry))}
 							{@const snippet = query.trim() ? (deepSearchResults?.get(entryKey(entry)) ?? null) : null}
+							{@const tm = group.meta?.get(entryKey(entry)) ?? null}
+							{@const nextTm = group.entries[i + 1] ? (group.meta?.get(entryKey(group.entries[i + 1])) ?? null) : null}
+							{#if tm?.treeHeader}
+								<div class="tree-header"><span class="tree-label">TREE</span>&nbsp;· {tm.treeHeader.shown < tm.treeHeader.size ? `${tm.treeHeader.shown} of ${tm.treeHeader.size} sessions shown` : `${tm.treeHeader.size} sessions`} · {relativeTime(tm.treeHeader.timestamp)}</div>
+							{:else if tm?.ownHeader}
+								<div class="tree-header"><span class="tree-label">ON THEIR OWN</span> · {tm.ownHeader}</div>
+							{/if}
 							<button
 								class="session-row session-row-grid"
 								class:has-snippet={!!snippet}
+								class:tree-child={!!tm?.connector}
+								class:tree-row={!!tm && (tm.depth > 0 || (nextTm?.depth ?? 0) > 0)}
 								onclick={() => handleSelectEntry(entry)}
 								in:flyIn|global={{ index: baseIdx + 1 + i, duration: 350, stride: 25 }}
 							>
-								<span class="row-number">{i + 1}</span>
+								{#if tm}<TreeRails depth={tm.depth} last={tm.last} rails={tm.rails} base={46} step={20} reach={11} mid={21} gap={6} opens={tm.depth === 0 && (nextTm?.depth ?? 0) > 0 ? 32 : false} inferred={tm.inferred} />{/if}
+								<span class="row-number">{tm ? (tm.number ?? '') : i + 1}</span>
 								<span class="row-prompt">
+									{#if tm?.connector}<span class="tree-indent" style:width="{tm.depth * 20}px" aria-hidden="true"></span>{#if tm.relation}<span class="tree-relation" class:inferred={tm.inferred} title={tm.inferred ? 'Matched, not recorded' : undefined}>{tm.inferred ? 'INFERRED' : tm.relation.toUpperCase()}</span>{/if}{/if}
 									{#if entryTitle(entry)}<span class="row-title">{@html highlight(entryTitle(entry), query)}</span>{/if}
 									<span class="row-display">{@html highlight((snippet ?? entry.display) || (isSourceGone(entry) ? PROMPT_NOT_KEPT : '(no prompt)'), query)}</span>
+									{#if entry.worktree}<span class="row-worktree" title={`Worktree: ${entry.project}`}>{entry.worktree}</span>{/if}
+									{#if tm?.partOf}<span class="row-worktree" title={query.trim() ? 'The search hides the other sessions of its tree' : 'The other sessions of its tree are in other projects or not in History'}>in a tree of {tm.partOf}</span>{/if}
 								</span>
 								<span class="row-badge-slot"><ReviewMark sessionKey={entryKey(entry)} as="span" />{#if activeSessionIds.has(entryKey(entry))}<span class="active-badge">ACTIVE</span>{/if}{#if isSourceGone(entry)}<span class="gone-badge">{SOURCE_GONE_BADGE}</span>{/if}<ProviderBadge provider={entry.provider} surface={entry.surface} compact /></span>
 								<span class="row-time">{relativeTime(entry.timestamp)}</span>
@@ -468,7 +520,7 @@
 					<span class="row-number">{i + 1}</span>
 					<div class="row-content">
 						<div class="row-top-grid">
-							<span class="row-project">{entry.projectName}</span>
+							<span class="row-project" title={entry.project}>{rowProject(entry)}</span>
 								<span class="row-badge-slot"><ReviewMark sessionKey={entryKey(entry)} as="span" />{#if activeSessionIds.has(entryKey(entry))}<span class="active-badge">ACTIVE</span>{/if}{#if isSourceGone(entry)}<span class="gone-badge">{SOURCE_GONE_BADGE}</span>{/if}<ProviderBadge provider={entry.provider} surface={entry.surface} compact /></span>
 							<span class="row-time">{relativeTime(entry.timestamp)}</span>
 						</div>
@@ -787,6 +839,52 @@
 		font-family: var(--font-mono);
 		font-size: 13px;
 		color: var(--text-muted);
+	}
+
+	/* ── BY TREE ── */
+	.tree-header {
+		font-family: var(--font-mono);
+		font-size: 11px;
+		letter-spacing: 0.06em;
+		color: var(--text-muted);
+		padding: var(--space-sm) var(--space-xs) var(--space-xs);
+	}
+
+	.tree-label {
+		color: var(--text-secondary);
+	}
+
+	.tree-indent {
+		display: inline-block;
+	}
+
+	/* Tree lines (TreeRails) reach into the gap between rows. */
+	.session-row.tree-row {
+		position: relative;
+		overflow: visible;
+	}
+
+	.tree-relation {
+		font-size: 9px;
+		letter-spacing: 0.08em;
+		color: var(--text-description);
+		border: 1px solid var(--border-default);
+		padding: 0 5px;
+		margin-right: var(--space-sm);
+		vertical-align: 1px;
+	}
+
+	.tree-relation.inferred {
+		border-style: dashed;
+		color: var(--text-muted);
+	}
+
+	.row-worktree {
+		font-size: 11px;
+		color: var(--text-secondary);
+		border: 1px solid var(--border-default);
+		padding: 0 6px;
+		margin-left: var(--space-sm);
 	}
 
 	.searching-indicator {

@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { fade } from '$lib/transitions';
+	import { projectKey, projectLabel } from '$lib/project-group';
 	import { fadeIn, flyIn, listFlip } from '$lib/transitions';
 	import { onMount, untrack } from 'svelte';
 	import { browser } from '$app/environment';
@@ -330,7 +331,7 @@
 	};
 
 	function projectName(path: string): string {
-		return path.split(/[/\\]/).filter(Boolean).pop() || path;
+		return projectLabel(path);
 	}
 
 	function byLastActive(a: Session, b: Session): number {
@@ -338,20 +339,22 @@
 	}
 
 	function byProject(a: Session, b: Session): number {
-		return projectName(a.projectPath).localeCompare(projectName(b.projectPath)) ||
-			a.projectPath.localeCompare(b.projectPath);
+		return projectName(projectKey(a)).localeCompare(projectName(projectKey(b))) ||
+			projectKey(a).localeCompare(projectKey(b));
 	}
 
-	// Helper function to group sessions by project path, then by status
+	// Group sessions by project (the git repository, so its worktrees
+	// share one group; a folder outside a repository is its own), then by status
 	function groupByProjectAndStatus(sessions: Session[]) {
 		const groups: ProjectGroup[] = [];
 
 		sessions.forEach(session => {
-			let group = groups.find(g => g.path === session.projectPath);
+			const key = projectKey(session);
+			let group = groups.find(g => g.path === key);
 			if (!group) {
 				group = {
-					path: session.projectPath,
-					displayName: projectName(session.projectPath),
+					path: key,
+					displayName: projectName(key),
 					attention: [],
 					idle: [],
 					working: [],
@@ -908,7 +911,7 @@
 						{@const baseIdx = projectOffsets[gi] ?? 0}
 						<section class="project-section" in:flyIn|global={{ index: baseIdx }} animate:listFlip={{ duration: 400 }}>
 							<div class="project-header">
-								<span class="project-name">{group.displayName}</span>
+								<span class="project-name" title={group.path}>{group.displayName}</span>
 								<span class="project-count">
 									{group.attention.length + group.idle.length + group.working.length + group.unknown.length}
 								</span>

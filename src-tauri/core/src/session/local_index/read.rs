@@ -112,6 +112,134 @@ pub fn merge_history(
     entries
 }
 
+/// Fill in what History shows beside each entry: the git repository of
+/// its folder (read from the folder while it exists, else the one the
+/// index kept), and the tree of related sessions it belongs to, from the
+/// relations the index kept (`super::relations`) and the parent threads it
+/// recorded. `index_path: None` or an unreadable index: repositories from
+/// the folders only, no trees.
+pub fn annotate_history(entries: &mut [HistoryEntry], index_path: Option<&Path>) {
+    for entry in entries.iter_mut().filter(|e| e.repo_root.is_none()) {
+        if let Some(identity) = crate::session::repo::resolve_cached(&entry.project) {
+            entry.repo_root = Some(identity.root);
+            entry.worktree = identity.worktree;
+        }
+    }
+    let Some(index) = index_path.and_then(open_for_read) else {
+        return;
+    };
+    let links = match index.session_links() {
+        Ok(links) => links,
+        Err(error) => {
+            log_read_error(&error);
+            return;
+        }
+    };
+    let by_key: HashMap<String, &super::relations::SessionLinks> =
+        links.iter().map(|l| (l.identity.key(), l)).collect();
+    for entry in entries.iter_mut().filter(|e| e.repo_root.is_none()) {
+        let key = format!("{}:{}", entry.provider, entry.session_id);
+        if let Some(stored) = by_key.get(&key).filter(|l| l.repo_root.is_some()) {
+            entry.repo_root = stored.repo_root.clone();
+            entry.worktree = stored.worktree.clone();
+        }
+    }
+    let edges = stored_edges(&index, &links);
+    let nodes: Vec<(String, i64)> = entries
+        .iter()
+        .map(|e| {
+            (
+                format!("{}:{}", e.provider, e.session_id),
+                i64::try_from(e.timestamp).unwrap_or(i64::MAX),
+            )
+        })
+        .collect();
+    let mut trees = super::relations::group_trees(&nodes, &edges);
+    for entry in entries.iter_mut() {
+        entry.tree = trees.remove(&format!("{}:{}", entry.provider, entry.session_id));
+    }
+}
+
+/// The edges the index keeps: its relations, and each session's
+/// provider parent thread.
+fn stored_edges(
+    index: &LocalIndex,
+    links: &[super::relations::SessionLinks],
+) -> Vec<super::relations::TreeEdge> {
+    let relations = index.relations().unwrap_or_else(|error| {
+        log_read_error(&error);
+        Vec::new()
+    });
+    let mut edges: Vec<super::relations::TreeEdge> = relations
+        .iter()
+        .map(super::relations::TreeEdge::from)
+        .collect();
+    edges.extend(links.iter().filter_map(|l| {
+        let parent = l.parent_session_id.as_ref()?;
+        Some(super::relations::TreeEdge {
+            parent: SessionIdentity::new(l.identity.provider, parent.clone()).key(),
+            child: l.identity.key(),
+            kind: crate::session::tree::Relation::Thread.as_str().to_string(),
+            inferred: false,
+        })
+    }));
+    edges
+}
+
+/// What the index knows of trees: every indexed session (`key`, start ms)
+/// and the edges between them. Empty without an index.
+pub fn stored_tree_graph(
+    index_path: Option<&Path>,
+) -> (Vec<(String, i64)>, Vec<super::relations::TreeEdge>) {
+    let Some(index) = index_path.and_then(open_for_read) else {
+        return (Vec::new(), Vec::new());
+    };
+    let links = match index.session_links() {
+        Ok(links) => links,
+        Err(error) => {
+            log_read_error(&error);
+            return (Vec::new(), Vec::new());
+        }
+    };
+    let edges = stored_edges(&index, &links);
+    let nodes = links
+        .iter()
+        .map(|l| (l.identity.key(), l.started_ms))
+        .collect();
+    (nodes, edges)
+}
+
+/// The git repository of each cost record's folder: from the folder
+/// while it exists, else the one the index kept.
+pub fn annotate_cost_records(records: &mut [SessionCostRecord], index_path: Option<&Path>) {
+    for record in records.iter_mut().filter(|r| r.repo_root.is_none()) {
+        if let Some(identity) = crate::session::repo::resolve_cached(&record.project) {
+            record.repo_root = Some(identity.root);
+            record.worktree = identity.worktree;
+        }
+    }
+    if records.iter().all(|r| r.repo_root.is_some()) {
+        return;
+    }
+    let Some(index) = index_path.and_then(open_for_read) else {
+        return;
+    };
+    let Ok(links) = index.session_links() else {
+        return;
+    };
+    let by_key: HashMap<String, &super::relations::SessionLinks> = links
+        .iter()
+        .filter(|l| l.repo_root.is_some())
+        .map(|l| (l.identity.key(), l))
+        .collect();
+    for record in records.iter_mut().filter(|r| r.repo_root.is_none()) {
+        if let Some(stored) = by_key.get(&format!("{}:{}", record.provider, record.session_id)) {
+            record.repo_root = stored.repo_root.clone();
+            record.worktree = stored.worktree.clone();
+        }
+    }
+}
+
 /// `records` (the live flat cost records) with the index's cost rows that
 /// live data no longer has, marked `source_gone`. The unit is the date:
 ///
