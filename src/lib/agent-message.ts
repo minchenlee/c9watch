@@ -87,6 +87,9 @@ const T3_NOTES: { pattern: RegExp; from: (match: RegExpExecArray) => string }[] 
 	}
 ];
 
+/** Bounded: a long run of unclosed tags must not make the match slow. */
+const PASTE_TAG = /<\/?pasted_content(?:\s[^<>]{0,200})?>/g;
+
 const ORCA_LEAD = 'Please carry out this task from my Orca coordinator by following the brief I pasted below.';
 const ORCA_BRIEF = 'You are working inside Orca, a multi-agent IDE.';
 const ORCA_TASK = '=== TASK ===';
@@ -99,8 +102,10 @@ function markedTurn(content: string): AgentMessagePart[] | null {
 		if (match) return [{ from: note.from(match), source: 't3Code', body: text.slice(match[0].length).trim() }];
 	}
 	let brief = text.startsWith(ORCA_LEAD) ? text.slice(ORCA_LEAD.length) : text;
-	brief = brief.replace(/<\/?pasted_content(?:\s[^>]*)?>/g, '').trim();
-	if (!brief.startsWith(ORCA_BRIEF)) return null;
+	if (!brief.includes(ORCA_BRIEF)) return null;
+	brief = brief.replace(PASTE_TAG, '').trim();
+	// Orca's own brief always holds the task marker: a person who only starts with the sentence wrote the turn.
+	if (!brief.startsWith(ORCA_BRIEF) || !brief.includes(ORCA_TASK)) return null;
 	const coordinator = /^Your coordinator's Orca session ID is: (\S+)$/m.exec(brief);
 	const task = brief.indexOf(ORCA_TASK);
 	return [
@@ -118,11 +123,23 @@ function markedTurn(content: string): AgentMessagePart[] | null {
  */
 export function parseAgentMessage(content: string | null | undefined): AgentMessagePart[] | null {
 	if (!content) return null;
+	const known = parsed.get(content);
+	if (known !== undefined) return known;
+	const parts = parse(content);
+	if (parsed.size >= 500) parsed.clear();
+	parsed.set(content, parts);
+	return parts;
+}
+
+/** The views ask about the same turn several times per render. */
+const parsed = new Map<string, AgentMessagePart[] | null>();
+
+function parse(content: string): AgentMessagePart[] | null {
 	const marked = markedTurn(content);
 	if (marked) return marked;
 	if (!content.includes('<')) return null;
 	// Unwrap pasted input: the block is what was pasted.
-	let rest = content.replace(/<\/?pasted_content(?:\s[^>]*)?>/g, '').trim();
+	let rest = content.replace(PASTE_TAG, '').trim();
 	const parts: AgentMessagePart[] = [];
 	while (rest.length > 0) {
 		const open = /^<([a-z-]+)(\s[^>]*)?>/.exec(rest);

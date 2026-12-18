@@ -145,7 +145,8 @@ impl ToolScan {
             return;
         }
         let brief = without_paste_tag(text.strip_prefix(ORCA_LEAD).unwrap_or(text));
-        if brief.starts_with(ORCA_BRIEF) {
+        // Orca's own brief always holds the task marker.
+        if brief.starts_with(ORCA_BRIEF) && brief.contains("=== TASK ===") {
             if let Some(id) = word_after(brief, "--dispatch-id ") {
                 self.orca_own = Some(id.to_string());
             }
@@ -349,7 +350,7 @@ fn scan_user(scan: &mut ToolScan, entry: &serde_json::Value) {
     }
 }
 
-static THREADS: LazyLock<Mutex<HashMap<u32, Option<String>>>> =
+static THREADS: LazyLock<Mutex<HashMap<(u32, String), Option<String>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// The T3 Code thread of a session's process, from its starting
@@ -363,7 +364,8 @@ fn thread_of(session: &Session) -> Option<String> {
         cache.clear();
     }
     cache
-        .entry(session.pid)
+        // With the session: a pid is used again.
+        .entry((session.pid, session.id.clone()))
         .or_insert_with(|| {
             crate::actions::process_env(session.pid)
                 .get(T3_THREAD_VAR)

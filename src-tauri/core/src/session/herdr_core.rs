@@ -101,7 +101,9 @@ impl HcScan {
     fn peer(&mut self, address: Option<&str>, name: Option<&str>) -> &mut HcPeer {
         if let (Some(address), Some(name)) = (address, name) {
             self.names.insert(name.to_string(), address.to_string());
-            if let Some(by_name) = self.peers.remove(name).filter(|p| p.address.is_none()) {
+            // A name can look like another terminal's address: keep that one.
+            let by_name = self.peers.get(name).is_some_and(|p| p.address.is_none());
+            if let Some(by_name) = by_name.then(|| self.peers.remove(name)).flatten() {
                 let peer = self.peers.entry(address.to_string()).or_default();
                 peer.sent += by_name.sent;
                 peer.received += by_name.received;
@@ -323,7 +325,7 @@ pub(crate) struct Terminal {
     pub socket: Option<String>,
 }
 
-static TERMINALS: LazyLock<Mutex<HashMap<u32, Option<Terminal>>>> =
+static TERMINALS: LazyLock<Mutex<HashMap<(u32, String), Option<Terminal>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// The terminal of a session's process, from its starting environment.
@@ -338,7 +340,8 @@ fn terminal_of(session: &Session) -> Option<Terminal> {
     };
     let mut cache = TERMINALS.lock().ok()?;
     cache
-        .entry(pid)
+        // With the session: a pid is used again.
+        .entry((pid, session.id.clone()))
         .or_insert_with(|| {
             let env = crate::actions::process_env(pid);
             let address = env.get(TERMINAL_VAR).filter(|a| is_address(a))?.clone();

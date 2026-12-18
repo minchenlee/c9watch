@@ -87,3 +87,10 @@ test('an Orca worker brief is the coordinator\'s, and shows only the task', () =
   assert.equal(parseAgentMessage(chat)[0].from, 'orca_session_id:abc');
   assert.equal(parseAgentMessage('I read "You are working inside Orca, a multi-agent IDE." somewhere'), null);
 });
+
+test('a person who starts with Orca\'s sentence wrote the turn; unclosed paste tags stay fast', () => {
+  assert.equal(parseAgentMessage('You are working inside Orca, a multi-agent IDE. Is that true?'), null);
+  const started = Date.now();
+  assert.equal(parseAgentMessage('<pasted_content '.repeat(40000)), null);
+  assert.ok(Date.now() - started < 500);
+});
