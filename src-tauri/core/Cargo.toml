@@ -39,6 +39,9 @@ regex = "1"
 # The local index digests the sessions a retention change removes; the
 # gateway hashes its inline scripts.
 sha2 = "0.10"
+# Ends the wait between two polls when a harness writes a record
+# (`session::file_events`).
+notify = { version = "8", default-features = false, features = ["macos_fsevent"] }
 
 tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "io-util", "process", "signal", "fs", "time", "macros"], optional = true }
 rand = { version = "0.8", optional = true }

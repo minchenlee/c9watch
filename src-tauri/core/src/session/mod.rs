@@ -19,6 +19,7 @@ pub mod cursor;
 pub mod custom_names;
 pub mod derived_from;
 pub mod detector;
+pub mod file_events;
 #[cfg(test)]
 mod health_replay;
 pub mod herdr_core;

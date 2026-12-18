@@ -230,7 +230,7 @@ Details, limits, and how each cell was checked: [docs/jump-matrix.md](docs/jump-
 
 ## How it works
 
-**Live monitoring** -- A background thread polls every 2 seconds, scanning for running `claude` processes using `sysinfo`. Each process is matched to its session file in `~/.claude/projects/` via path encoding and timestamp correlation. The last N entries of each session's JSONL file are parsed to determine status:
+**Live monitoring** -- A background thread polls every 3.5 seconds, and sooner when an agent writes to its session files, scanning for running `claude` processes using `sysinfo`. Each process is matched to its session file in `~/.claude/projects/` via path encoding and timestamp correlation. The last N entries of each session's JSONL file are parsed to determine status:
 - **Working** -- Claude is generating a response or executing tools
 - **Needs Attention** -- A tool requires user approval, or Claude is asking the user a question
 
