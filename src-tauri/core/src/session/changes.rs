@@ -188,9 +188,13 @@ fn is_false(value: &bool) -> bool {
 // ── git ─────────────────────────────────────────────────────────────
 
 /// Runs `git -C root args`; stdout when it exits with one of `ok` codes.
+/// Paths are literal (`[slug]` is not a pattern) and git takes no optional
+/// lock, so it never refreshes `.git/index` under an agent's `git add`.
 fn git(root: &Path, args: &[&str], ok: &[i32]) -> Result<Vec<u8>, String> {
     use wait_timeout::ChildExt;
     let mut child = Command::new("git")
+        .env("GIT_LITERAL_PATHSPECS", "1")
+        .env("GIT_OPTIONAL_LOCKS", "0")
         .arg("-C")
         .arg(root)
         .args(["-c", "core.quotePath=false", "-c", "diff.noprefix=false"])
@@ -318,7 +322,9 @@ impl BaselineStore {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+        static SAVES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = SAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = path.with_extension(format!("json.{}.{n}.tmp", std::process::id()));
         std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
         std::fs::rename(&tmp, path).map_err(|e| {
             let _ = std::fs::remove_file(&tmp);
@@ -375,16 +381,23 @@ pub fn take_baseline(project: &Path, now: &str) -> Option<Baseline> {
 /// `baselines.json`. Sessions already there are kept; old entries are
 /// dropped. Returns how many were written.
 pub fn record_baselines(path: &Path, sessions: &[(String, PathBuf)]) -> Result<usize, String> {
+    // Only the app writes this file; one writer at a time inside it, and
+    // git runs before the lock is taken.
+    static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let now = chrono::Utc::now();
     let stamp = now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let known = BaselineStore::load(path);
+    let taken: Vec<(String, Baseline)> = sessions
+        .iter()
+        .filter(|(key, _)| !known.sessions.contains_key(key))
+        .filter_map(|(key, project)| take_baseline(project, &stamp).map(|b| (key.clone(), b)))
+        .collect();
+    let _guard = WRITE.lock().unwrap_or_else(|e| e.into_inner());
     let mut store = BaselineStore::load(path);
     let mut added = 0;
-    for (key, project) in sessions {
-        if store.sessions.contains_key(key) {
-            continue;
-        }
-        if let Some(baseline) = take_baseline(project, &stamp) {
-            store.sessions.insert(key.clone(), baseline);
+    for (key, baseline) in taken {
+        if let std::collections::btree_map::Entry::Vacant(slot) = store.sessions.entry(key) {
+            slot.insert(baseline);
             added += 1;
         }
     }
@@ -990,12 +1003,19 @@ pub fn open_in_editor(
             launch(program, &args, None)?;
         }
         EditorChoice::System | EditorChoice::Auto => {
-            let opener = if cfg!(target_os = "macos") {
-                "open"
+            // The agent may have written the file: open it as text, never
+            // run it (`open` alone runs a `.command` or `.app`).
+            if cfg!(target_os = "macos") {
+                launch("open", &["-t".to_string(), file], None)?;
             } else {
-                "xdg-open"
-            };
-            launch(opener, &[file], None)?;
+                if file.ends_with(".desktop") {
+                    return Err(
+                        "Opening a .desktop file would run it: pick an editor in Settings › Review."
+                            .into(),
+                    );
+                }
+                launch("xdg-open", &[file], None)?;
+            }
         }
     }
     Ok(editor_label(&choice).to_string())
@@ -1010,11 +1030,14 @@ pub fn git_diff_tool(root: &Path) -> Option<String> {
 
 /// A folder under the temp folder for one diff, removed after a day.
 fn diff_scratch() -> Result<PathBuf, String> {
-    let parent = std::env::temp_dir().join("c9watch-diff");
+    // The person's own cache folder, not the shared /tmp: the copies are
+    // their source files.
+    let parent = dirs::cache_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("c9watch-diff");
     if let Ok(entries) = std::fs::read_dir(&parent) {
         for entry in entries.flatten() {
-            let old = entry
-                .metadata()
+            let old = std::fs::symlink_metadata(entry.path())
                 .and_then(|m| m.modified())
                 .ok()
                 .and_then(|t| t.elapsed().ok())
@@ -1026,6 +1049,11 @@ fn diff_scratch() -> Result<PathBuf, String> {
     }
     let dir = parent.join(uuid::Uuid::new_v4().to_string());
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700));
+    }
     Ok(dir)
 }
 
@@ -1086,6 +1114,8 @@ pub fn open_diff_tool(
                 return Err("git difftool needs a commit to compare with.".into());
             }
             let mut args: Vec<String> = vec![
+                "--literal-pathspecs".into(),
+                "--no-optional-locks".into(),
                 "-C".into(),
                 root.to_string_lossy().into_owned(),
                 "difftool".into(),

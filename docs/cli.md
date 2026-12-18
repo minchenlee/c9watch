@@ -727,7 +727,7 @@ as `history` does, and runs `git status` in each session's repository.
 
 **Changes** (`--changes`, same schema, `changes` shape): the session's whole
 change in git, from a base commit to the working tree, file by file with
-hunks. The base is the commit given with `--base` (it must be a commit id),
+hunks. The base is the commit given with `--base` (a commit id; anything else is an error),
 else the `HEAD` the app wrote down when it first saw the session (in
 `baselines.json` in the data folder, kept 14 days), else the last commit from
 before the session's first record, else `HEAD`, else the empty tree. Files are

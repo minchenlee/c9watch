@@ -162,15 +162,6 @@ fn publish_diagnostics(app_handle: &AppHandle, diagnostics: &crate::session::Det
 /// `diagnostic-update` after it was emitted.
 #[derive(Default)]
 pub struct LatestDiagnostics(pub Mutex<crate::session::DetectionDiagnostics>);
-
-/// Start the background polling loop
-///
-/// This function spawns a background thread that:
-/// 1. Detects active Claude sessions every 2-3 seconds
-/// 2. Enriches them with status information
-/// 3. Tracks status transitions and fires notifications
-/// 4. Emits "sessions-updated" events to the frontend
-/// 5. Broadcasts session data to WebSocket clients
 /// Writes down the repository `HEAD` of each session seen for the first
 /// time. Sessions already running at the first poll are only remembered:
 /// their start was missed, and the base would already hold their work.
@@ -199,6 +190,14 @@ fn record_new_baselines(seen: &mut HashSet<String>, sessions: &[Session], first_
     });
 }
 
+/// Start the background polling loop
+///
+/// This function spawns a background thread that:
+/// 1. Detects active Claude sessions every 2-3 seconds
+/// 2. Enriches them with status information
+/// 3. Tracks status transitions and fires notifications
+/// 4. Emits "sessions-updated" events to the frontend
+/// 5. Broadcasts session data to WebSocket clients
 pub fn start_polling(
     app: AppHandle,
     detector: Arc<Mutex<DetectorState>>,

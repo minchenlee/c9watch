@@ -436,7 +436,7 @@ pub enum Commands {
 
         /// Print what the session changed in its git repository instead of
         /// the card: the diff of each file against the commit before the
-        /// session (`schema: 1`, docs/schema/changes.schema.json)
+        /// session (`schema: 1`, docs/schema/review.schema.json)
         #[arg(long, requires = "session_id", conflicts_with_all = ["mark", "unmark"])]
         changes: bool,
 

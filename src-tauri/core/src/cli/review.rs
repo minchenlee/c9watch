@@ -113,5 +113,16 @@ pub(super) fn cmd_review_changes(
     let (session_id, provider) = super::activity::resolve(&home, reference)
         .map_err(|error| unsupported_match(&home, reference).unwrap_or(error))?;
     let changes = crate::session::changes::user_session_changes(&session_id, provider, base)?;
+    if let Some(wanted) = base {
+        let chosen = changes
+            .base
+            .as_ref()
+            .is_some_and(|b| b.source == crate::session::changes::BaseSource::Chosen);
+        if !chosen && changes.repo_root.is_some() {
+            return Err(format!(
+                "--base {wanted} is not a commit of this repository (give a commit id)"
+            ));
+        }
+    }
     super::print_json(&changes, pretty)
 }

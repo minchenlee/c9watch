@@ -5,6 +5,7 @@
 	// recorded edit of the file, from the conversation. Flags sit under the
 	// lines their edit changed. "Open in …" and "Diff in …" hand the file to
 	// the person's own editor and diff tool (Settings › Review).
+	import { untrack } from 'svelte';
 	import type { Conversation, DiffHunk, FileChange, Message, ReviewFlag, SessionActivity, SessionChanges, SessionReview } from '$lib/types';
 	import { getSessionChanges, openDiffTool, openInEditor, getGitDiffTool } from '$lib/api';
 	import { diffAll, splitRows, toHunks } from '$lib/diff-hunks';
@@ -50,24 +51,33 @@
 
 	// ── Data ─────────────────────────────────────────────────────────
 
+	let request = 0;
 	async function load(commit: string | null) {
+		const mine = ++request;
+		const { sessionId, provider } = review;
 		loading = true;
 		loadError = null;
 		try {
-			const read = await getSessionChanges(review.sessionId, review.provider, commit);
+			const read = await getSessionChanges(sessionId, provider, commit);
+			if (mine !== request) return;
 			changes = read;
 			if (!read) loadError = 'Changes are not available here.';
 		} catch (error) {
-			loadError = error instanceof Error ? error.message : String(error);
+			if (mine === request) loadError = error instanceof Error ? error.message : String(error);
 		} finally {
-			loading = false;
+			if (mine === request) loading = false;
 		}
 	}
 
+	// The queue refresh hands in a new card object for the same session:
+	// only another session reloads (and drops the picked base).
+	const sessionKey = $derived(review.sessionKey);
 	$effect(() => {
-		void review.sessionKey;
-		base = null;
-		void load(null);
+		void sessionKey;
+		untrack(() => {
+			base = null;
+			void load(null);
+		});
 	});
 
 	$effect(() => {

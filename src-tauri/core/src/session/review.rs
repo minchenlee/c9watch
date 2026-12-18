@@ -1311,7 +1311,10 @@ fn git_status(root: &Path) -> Option<Vec<(String, String)>> {
     use std::io::Read;
     use std::process::{Command, Stdio};
     use wait_timeout::ChildExt;
+    // No optional lock: reading must not rewrite `.git/index` under the
+    // agent's own git commands.
     let mut child = Command::new("git")
+        .env("GIT_OPTIONAL_LOCKS", "0")
         .arg("-C")
         .arg(root)
         .args([

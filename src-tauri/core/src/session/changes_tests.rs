@@ -261,3 +261,51 @@ fn choices_round_trip_as_json() {
     let vscode: DiffToolChoice = serde_json::from_str(r#"{"kind":"vsCode"}"#).unwrap();
     assert_eq!(vscode, DiffToolChoice::VsCode);
 }
+
+#[test]
+fn bracketed_paths_are_literal_and_reading_takes_no_index_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    run(dir.path(), &["init", "-q", "-b", "main"]);
+    for path in ["r/[id]/p.txt", "r/i/p.txt"] {
+        std::fs::create_dir_all(dir.path().join(path).parent().unwrap()).unwrap();
+        std::fs::write(dir.path().join(path), "one\n").unwrap();
+    }
+    run(dir.path(), &["add", "."]);
+    run(dir.path(), &["commit", "-q", "-m", "first"]);
+    let started = (chrono::Utc::now() - chrono::Duration::seconds(30))
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    std::fs::write(dir.path().join("r/[id]/p.txt"), "one\ntwo\n").unwrap();
+    std::fs::write(dir.path().join("r/i/p.txt"), "one\nthree\n").unwrap();
+    let index = dir.path().join(".git/index");
+    let before = std::fs::metadata(&index).unwrap().modified().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let review = review(dir.path(), &started, &["r/[id]/p.txt"]);
+    let changes = session_changes(
+        &review,
+        None,
+        &BaselineStore::default(),
+        None,
+        chrono::Utc::now().timestamp_millis(),
+    );
+    let file = changes
+        .files
+        .iter()
+        .find(|f| f.path == "r/[id]/p.txt")
+        .unwrap();
+    assert_eq!(
+        (file.added, file.removed),
+        (1, 0),
+        "only its own hunk, not r/i/p.txt"
+    );
+    let texts: Vec<&str> = file.hunks[0]
+        .lines
+        .iter()
+        .map(|l| l.text.as_str())
+        .collect();
+    assert_eq!(texts, ["one", "two"]);
+    assert_eq!(
+        std::fs::metadata(&index).unwrap().modified().unwrap(),
+        before,
+        "git did not refresh the index"
+    );
+}
