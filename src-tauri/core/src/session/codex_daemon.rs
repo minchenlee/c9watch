@@ -132,7 +132,8 @@ mod exchange {
     use tungstenite::{Message, WebSocket};
 
     /// Sockets with a connect still running on its helper thread.
-    static CONNECTING: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+    static CONNECTING: std::sync::Mutex<Vec<std::path::PathBuf>> =
+        std::sync::Mutex::new(Vec::new());
 
     /// Marks `socket` as connecting; false when a connect to it still runs.
     fn start_connecting(socket: &Path) -> bool {
