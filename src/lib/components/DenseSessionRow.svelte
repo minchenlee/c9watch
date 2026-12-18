@@ -1,5 +1,6 @@
 <script lang="ts">
 	import ReviewMark from './ReviewMark.svelte';
+	import { worktreeLabel } from '$lib/project-group';
 	import type { Session } from '$lib/types';
 	import { SessionStatus } from '$lib/types';
 	import { sessionCostMap, costMode } from '$lib/stores/cost';
@@ -136,6 +137,9 @@
 			<span class="title" title={`${title}\n${session.id}`}>{title}</span>
 			{#if $monitorCardPreferences.gitBranch && session.gitBranch}
 				<span class="branch" title={`Branch: ${session.gitBranch}`}>{session.gitBranch}</span>
+			{/if}
+			{#if $monitorCardPreferences.gitBranch && worktreeLabel(session.worktree, session.gitBranch)}
+				<span class="worktree" title={`Worktree: ${session.projectPath}`}>{worktreeLabel(session.worktree, session.gitBranch)}</span>
 			{/if}
 			<SessionModelLabel
 				model={$monitorCardPreferences.model ? session.model : null}
@@ -330,6 +334,18 @@
 	}
 
 	.branch::before { content: '⎇ '; }
+
+	.worktree {
+		flex: 0 10 auto;
+		min-width: 0;
+		max-width: 14ch;
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+		font-family: var(--font-mono);
+		font-size: 1em;
+		color: var(--text-muted);
+	}
 
 	.meta {
 		margin-left: auto;

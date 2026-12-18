@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { projectKey, projectLabel } from '$lib/project-group';
 	import { browser } from '$app/environment';
 	import { deepSearchSessions } from '$lib/api';
 	import { acceptsConversation, loadPreviewConversation } from '$lib/stores/conversation-loader';
@@ -139,6 +140,12 @@
 		return entry.customTitle || entry.codexTitle || entry.cursorTitle || entry.aiTitle || '';
 	}
 
+	/** The project a row names: its repository, and the worktree it ran in. */
+	function rowProject(entry: HistoryEntry): string {
+		const name = entry.repoRoot ? projectLabel(entry.repoRoot) : entry.projectName;
+		return entry.worktree ? `${name} · ${entry.worktree}` : name;
+	}
+
 	// ── Filtering & sorting ──────────────────────────────────────────
 	let filtered = $derived.by(() => {
 		let entries = allEntries.filter((entry) => matchesProvider(entry, $providerFilter));
@@ -147,7 +154,7 @@
 			const needle = norm(query);
 			entries = entries.filter((e) => {
 				const display = norm(e.display);
-				const project = norm(e.projectName);
+				const project = norm(`${e.projectName} ${rowProject(e)}`);
 				const title = norm(entryTitle(e));
 				return (
 					phraseMatch(display, needle) ||
@@ -178,12 +185,14 @@
 	let groups = $derived.by(() => {
 		if (!groupByProject) return null;
 
+		// A project is the git repository, so its worktrees share a group.
 		const map = new Map<string, { project: string; projectName: string; entries: HistoryEntry[] }>();
 		for (const entry of filtered) {
-			if (!map.has(entry.project)) {
-				map.set(entry.project, { project: entry.project, projectName: entry.projectName, entries: [] });
+			const key = projectKey(entry);
+			if (!map.has(key)) {
+				map.set(key, { project: key, projectName: entry.repoRoot ? projectLabel(key) : entry.projectName, entries: [] });
 			}
-			map.get(entry.project)!.entries.push(entry);
+			map.get(key)!.entries.push(entry);
 		}
 
 		return [...map.values()];
@@ -468,7 +477,7 @@
 					<span class="row-number">{i + 1}</span>
 					<div class="row-content">
 						<div class="row-top-grid">
-							<span class="row-project">{entry.projectName}</span>
+							<span class="row-project" title={entry.project}>{rowProject(entry)}</span>
 								<span class="row-badge-slot"><ReviewMark sessionKey={entryKey(entry)} as="span" />{#if activeSessionIds.has(entryKey(entry))}<span class="active-badge">ACTIVE</span>{/if}{#if isSourceGone(entry)}<span class="gone-badge">{SOURCE_GONE_BADGE}</span>{/if}<ProviderBadge provider={entry.provider} surface={entry.surface} compact /></span>
 							<span class="row-time">{relativeTime(entry.timestamp)}</span>
 						</div>

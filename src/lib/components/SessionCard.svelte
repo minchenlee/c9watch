@@ -5,6 +5,7 @@
 	import { formatCostOrTokens } from '$lib/cost-utils';
 	import { isCostAvailable } from '$lib/cost-semantics';
 	import SessionModelLabel from './SessionModelLabel.svelte';
+	import { worktreeLabel } from '$lib/project-group';
 	import WorkingDuration from './WorkingDuration.svelte';
 	import { monitorCardPreferences } from '$lib/stores/monitor-card-preferences';
 	import ProviderBadge from './ProviderBadge.svelte';
@@ -274,7 +275,8 @@
 
 		{#if !compact}
 			<!-- Git Branch -->
-			{#if $monitorCardPreferences.gitBranch && session.gitBranch}
+			{@const worktree = worktreeLabel(session.worktree, session.gitBranch)}
+			{#if $monitorCardPreferences.gitBranch && (session.gitBranch || worktree)}
 				<div class="git-branch">
 					<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
 						<line x1="6" y1="3" x2="6" y2="15" />
@@ -282,7 +284,10 @@
 						<circle cx="6" cy="18" r="3" />
 						<path d="M18 9a9 9 0 0 1-9 9" />
 					</svg>
-					<span class="branch-name">{session.gitBranch}</span>
+					{#if session.gitBranch}<span class="branch-name">{session.gitBranch}</span>{/if}
+					{#if worktree}
+						<span class="worktree-name" title={`Worktree ${worktree}: ${session.projectPath}`}>{session.gitBranch ? '· ' : ''}{worktree}</span>
+					{/if}
 				</div>
 			{/if}
 
@@ -614,6 +619,15 @@
 		text-overflow: ellipsis;
 		min-width: 0;
 		max-width: 200px;
+	}
+
+	.worktree-name {
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+		min-width: 0;
+		max-width: 140px;
+		flex-shrink: 1;
 	}
 
 	.time-badge {

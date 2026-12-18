@@ -31,6 +31,7 @@
 </script>
 
 <script lang="ts">
+	import { worktreeLabel } from '$lib/project-group';
 	import { onMount, tick, untrack } from 'svelte';
 	import { fade, flyIn, flyInX } from '$lib/transitions';
 	import { getSubagentTranscript } from '$lib/data/api';
@@ -466,6 +467,10 @@
 							</svg>
 							<span class="branch-name" title={session.gitBranch}>{session.gitBranch}</span>
 						</div>
+					{/if}
+					{#if worktreeLabel(session.worktree, session.gitBranch)}
+						<span class="separator">·</span>
+						<span class="branch-name" title={`Worktree: ${session.projectPath}`}>worktree {worktreeLabel(session.worktree, session.gitBranch)}</span>
 					{/if}
 				</div>
 			</div>
