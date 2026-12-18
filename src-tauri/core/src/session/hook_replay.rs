@@ -343,6 +343,8 @@ fn replay(set: &Path, case: &Case) {
         Harness::Codex => codex_detected(tmp.path(), &ids),
         Harness::Cursor => cursor_detected(tmp.path(), &id),
         Harness::Grok => grok_detected(tmp.path(), &id),
+        // No adapter: its rows are tested in `cli::report`.
+        Harness::Qwen => unreachable!("no replay set for Qwen Code"),
     };
     let start = chrono::Utc::now().timestamp_millis();
     let mut asserted = 0;
