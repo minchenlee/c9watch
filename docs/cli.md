@@ -349,7 +349,7 @@ A Claude Code session started by a Bash tool call of another Claude Code
 session writes `{"type":"derived-from","sessions":[{"type":"claude_code_session","id":"<launcher>","via":"subprocess"}]}`
 at the top of its transcript. c9watch reads it (only `via: subprocess`; the
 other values continue one conversation) from the transcripts written since
-the oldest live Claude Code session started:
+the oldest live Claude Code session started, and at most 7 days ago:
 
 - A live session that no process ties to its launcher (for example one
   started with `nohup … &`) gets `launchedBy` from it, when the launcher is
