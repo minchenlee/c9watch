@@ -21,6 +21,7 @@ pub mod derived_from;
 pub mod detector;
 #[cfg(test)]
 mod health_replay;
+pub mod herdr_core;
 pub mod hidden_sessions;
 #[cfg(test)]
 mod hook_replay;
