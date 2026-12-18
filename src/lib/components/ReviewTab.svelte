@@ -57,7 +57,10 @@
 	let changesOpen = $state(false);
 	let changesPath = $state<string | null>(null);
 	let changesSeq = $state<number | null>(null);
-	let changesView = $state<{ moveFile: (d: number) => void; moveEdit: (d: number) => void; toggleScope: () => void; openEditor: () => Promise<void>; diffFile: () => void }>();
+	let changesScope = $state<'session' | 'edit' | null>(null);
+	/** Set when the timeline was opened from Changes: Esc goes back there. */
+	let changesReturn = $state<{ path: string | null; seq: number | null; scope: 'session' | 'edit' } | null>(null);
+	let changesView = $state<{ moveFile: (d: number) => void; moveEdit: (d: number) => void; toggleScope: () => void; openEditor: () => Promise<void>; diffFile: () => void; position: () => { path: string | null; seq: number | null; scope: 'session' | 'edit' } }>();
 
 	// Timeline view of the selected session.
 	let timelineOpen = $state(false);
@@ -267,7 +270,7 @@
 				savedScroll = 0;
 				closeTimeline();
 				closeChanges();
-				if (marking) offerUndo(`Marked “${current.title ?? current.sessionId}” reviewed.`, [current]);
+				if (marking) offerUndo(`Marked “${titleOf(current)}” reviewed.`, [current]);
 			} else actionError = 'Marking is not available here.';
 		} catch (error) {
 			actionError = error instanceof Error ? error.message : String(error);
@@ -342,14 +345,15 @@
 		if (cardScroll) cardScroll.scrollTop = savedScroll;
 	}
 
-	function openChanges(options: { path?: string | null; seq?: number | null } = {}) {
+	function openChanges(options: { path?: string | null; seq?: number | null; scope?: 'session' | 'edit' | null } = {}) {
 		if (!selected) return;
-		rememberScroll();
+		if (!timelineOpen) rememberScroll();
 		selectedKey = selected.sessionKey;
 		timelineOpen = false;
 		changesOpen = true;
 		changesPath = options.path ?? null;
 		changesSeq = options.seq ?? null;
+		changesScope = options.scope ?? null;
 		void loadActivity(selected);
 		void readConversation(selected);
 	}
@@ -359,6 +363,7 @@
 		changesOpen = false;
 		changesPath = null;
 		changesSeq = null;
+		changesScope = null;
 		if (restore) void restoreScroll();
 	}
 
@@ -376,10 +381,11 @@
 		}
 	}
 
-	async function openTimeline(seq: number | null = null, options: { flag?: number; context?: string } = {}) {
+	async function openTimeline(seq: number | null = null, options: { flag?: number; context?: string; fromChanges?: boolean } = {}) {
 		if (!selected) return;
 		const review = selected;
-		rememberScroll();
+		changesReturn = options.fromChanges ? (changesView?.position() ?? null) : null;
+		if (!changesOpen) rememberScroll();
 		changesOpen = false;
 		// Hold the session: a refresh that puts another one on top must not
 		// swap the card under the open timeline.
@@ -414,6 +420,17 @@
 	}
 
 	function closeTimeline(restore = false) {
+		const back = restore && timelineOpen ? changesReturn : null;
+		changesReturn = null;
+		if (back) {
+			// Opened from Changes: go back to the same file and edit.
+			openChanges(back);
+			focusId = null;
+			inspected = null;
+			flagIndex = null;
+			context = null;
+			return;
+		}
 		if (restore && timelineOpen) void restoreScroll();
 		timelineOpen = false;
 		focusId = null;
@@ -486,6 +503,11 @@
 		const target = event.target as HTMLElement | null;
 		if (target && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))) return;
 		let handled = true;
+		if (confirmBulk && event.key === 'Escape') {
+			confirmBulk = false;
+			event.preventDefault();
+			return;
+		}
 		if (changesOpen) {
 			switch (event.key) {
 				case 'ArrowDown': case 'j': changesView?.moveFile(1); break;
@@ -497,6 +519,7 @@
 				case 'd': changesView?.diffFile(); break;
 				case 'Escape': closeChanges(true); break;
 				case 'm': void toggleReviewed(); break;
+				case 'z': if (undo) void undoMark(); else handled = false; break;
 				default: handled = false;
 			}
 			if (handled) event.preventDefault();
@@ -581,7 +604,7 @@
 						{#each unflagged as review (review.sessionKey)}<li>{titleOf(review)}</li>{/each}
 					</ul>
 					<div class="confirm-act">
-						<button type="button" class="btn pri" onclick={markUnflagged} disabled={marking}>Mark reviewed</button>
+						<button type="button" class="btn pri" onclick={markUnflagged} disabled={marking}>Mark {unflagged.length} reviewed</button>
 						<button type="button" class="btn" onclick={() => (confirmBulk = false)}>Cancel</button>
 					</div>
 				</div>
@@ -642,7 +665,7 @@
 		{@const flag = flagIndex !== null ? selected.flags[flagIndex] : null}
 		<section class="timeline" aria-label="Timeline">
 			<header class="timeline-head">
-				<button type="button" class="btn" onclick={() => closeTimeline(true)} title="Back to the card (Esc)">← Review card</button>
+				<button type="button" class="btn" onclick={() => closeTimeline(true)} title={changesReturn ? 'Back to Changes (Esc)' : 'Back to the card (Esc)'}>{changesReturn ? '← Changes' : '← Review card'}</button>
 				<span class="timeline-title">{titleOf(selected)}</span>
 				<ProviderBadge provider={selected.provider} compact />
 				<span class="keys">j k step · ] [ flags · m mark · Esc back</span>
@@ -703,9 +726,10 @@
 			{conversation}
 			initialPath={changesPath}
 			initialSeq={changesSeq}
+			initialScope={changesScope}
 			pid={liveSession?.pid ?? null}
 			onBack={() => closeChanges(true)}
-			onTimeline={(seq) => openTimeline(seq)}
+			onTimeline={(seq) => openTimeline(seq, { fromChanges: true })}
 		/>
 	{:else if selected}
 		{@const r = selected}

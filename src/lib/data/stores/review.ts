@@ -92,7 +92,9 @@ export async function setReviewed(review: SessionReview, reviewed: boolean): Pro
 	reviewQueue.update((queue) => {
 		if (!queue) return queue;
 		const others = (list: SessionReview[]) => list.filter((item) => item.sessionKey !== updated.sessionKey);
-		const card = { ...review, ...updated, title: updated.title ?? review.title };
+		// The answer omits `reviewedAt` once the mark is off, so it never
+		// comes from the card that was passed in.
+		const card = { ...review, ...updated, title: updated.title ?? review.title, reviewedAt: updated.reviewedAt };
 		return card.reviewedAt
 			? { ...queue, toReview: others(queue.toReview), reviewed: [card, ...others(queue.reviewed)].sort(byEnd) }
 			: { ...queue, toReview: [card, ...others(queue.toReview)].sort(byFlags), reviewed: others(queue.reviewed) };

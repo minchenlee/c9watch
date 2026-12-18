@@ -98,7 +98,7 @@ test.describe('review tab', () => {
 		await expect(page.locator('.item:not(.done)')).toHaveCount(5);
 		await page.getByRole('button', { name: /only flagged/ }).click();
 		await page.getByRole('button', { name: 'mark 1 unflagged reviewed' }).click();
-		await page.getByRole('button', { name: 'Mark reviewed', exact: true }).first().click();
+		await page.getByRole('button', { name: 'Mark 1 reviewed', exact: true }).click();
 		await settle(page);
 		await expect(page.locator('.tab-count')).toHaveText('5');
 		await expectNoUnhandledCommands(page);

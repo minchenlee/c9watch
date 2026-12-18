@@ -28,13 +28,15 @@
 		initialPath?: string | null;
 		/** Show this recorded edit (activity `seq`) first, as "Each edit". */
 		initialSeq?: number | null;
+		/** Open in this scope (back from the timeline). */
+		initialScope?: 'session' | 'edit' | null;
 		/** The live session's process, for "Auto" (the editor it runs in). */
 		pid?: number | null;
 		onBack: () => void;
 		onTimeline: (seq: number) => void;
 	}
 
-	let { review, activity, conversation, initialPath = null, initialSeq = null, pid = null, onBack, onTimeline }: Props = $props();
+	let { review, activity, conversation, initialPath = null, initialSeq = null, initialScope = null, pid = null, onBack, onTimeline }: Props = $props();
 
 	let changes = $state.raw<SessionChanges | null>(null);
 	let loading = $state(true);
@@ -189,7 +191,15 @@
 				scope = item.edits[index].flags.length > 0 && !initialPath ? 'edit' : 'session';
 			}
 		}
+		// A file git has no diff for (outside the repository) shows its edits.
+		if (item && !item.change && item.edits.length > 0) scope = 'edit';
+		else if (initialScope) scope = initialScope;
 	});
+
+	/** Where the person is, to come back to it from the timeline. */
+	export function position(): { path: string | null; seq: number | null; scope: 'session' | 'edit' } {
+		return { path: selected?.key ?? null, seq: scope === 'edit' ? (edit?.seq ?? null) : null, scope };
+	}
 
 	function selectItem(item: Item) {
 		selectedKey = item.key;
@@ -308,7 +318,11 @@
 	}
 
 	let firstLine = $derived.by(() => {
-		if (scope === 'edit' && editLine !== null) return editLine;
+		if (scope === 'edit' && editLine !== null) {
+			// The first line the edit added, not the context before it.
+			for (const hunk of editHunks) for (const line of hunk.lines) if (line.kind === 'add' && line.new !== undefined) return line.new;
+			return editLine;
+		}
 		for (const hunk of selected?.change?.hunks ?? []) for (const line of hunk.lines) if (line.kind === 'add' && line.new !== undefined) return line.new;
 		return selected?.change?.hunks[0]?.newStart ?? null;
 	});
@@ -371,7 +385,7 @@
 {#snippet unified(hunks: DiffHunk[], notes: Map<number, string[]> | null, single: boolean)}
 	{#each hunks as hunk, index (index)}
 		<div class="hunk-head">@@ −{hunk.oldStart},{hunk.oldLines} +{hunk.newStart},{hunk.newLines} @@{#if hunk.section}<span>{hunk.section}</span>{/if}</div>
-		{#if $reviewToolPreferences.diffLayout === 'split' && !single}
+		{#if $reviewToolPreferences.diffLayout === 'split' && !single && selected?.change?.status === 'modified'}
 			{#each splitRows(hunk) as row, r (r)}
 				<div class="ln split">
 					<i>{row.left?.old ?? ''}</i><span class={row.left ? row.left.kind : 'none'}>{row.left ? (row.left.kind === 'del' ? '−' : ' ') : ''} {row.left?.text ?? ''}</span>
@@ -397,7 +411,7 @@
 		<span class="title">{review.title ?? review.sessionId} · changes</span>
 		<span class="sp"></span>
 		{#if changes?.repoRoot && (changes.files.length ?? 0) > 0}
-			<button type="button" class="btn" onclick={diffAllFiles} title="Every file of the diff in your diff tool (Settings › Review)">Open all in {toolLabel}</button>
+			<button type="button" class="btn" onclick={diffAllFiles} title="Every file of the diff in your diff tool (Settings › Review)">Open all<span class="wide">&nbsp;in {toolLabel}</span></button>
 		{/if}
 	</header>
 
@@ -417,7 +431,7 @@
 				</div>
 				<div class="lists">
 					{#if agentItems.length > 0}
-						<div class="sh">Edited by the agent · {agentItems.length}</div>
+						<div class="sh">Edited by the agent · {agentItems.length}{outsideItems.length > 0 ? ` + ${outsideItems.length} outside` : ''}</div>
 						{#each agentItems as item (item.key)}{@render fileRow(item)}{/each}
 					{/if}
 					{#if otherItems.length > 0}
@@ -434,7 +448,7 @@
 					{#if changes?.truncated}<div class="note-line">More files changed than are listed.</div>{/if}
 				</div>
 				{#if changes?.base}
-					<div class="base">
+					<div class="base" class:has-pick={(changes.baseChoices?.length ?? 0) > 0}>
 						<div class="sh">Compared with</div>
 						<div class="base-line" title={changes.base.commit}><b>{changes.base.short}</b> {changes.base.subject ?? ''}</div>
 						<div class="base-src">{sourceText(changes.base.source)}{changes.base.committedAt ? ` · ${day(changes.base.committedAt)}` : ''}</div>
@@ -459,7 +473,7 @@
 						{#if selected.edits.length > 0}<span class="chip" title="Edits the agent made to this file">{selected.edits.length} edit{selected.edits.length === 1 ? '' : 's'}</span>{/if}
 						{#if selected.change?.dirtyBefore}<span class="chip warn" title="It had uncommitted changes when the session started: some lines may be yours.">changed before the session</span>{/if}
 						<span class="sp"></span>
-						{#if scope === 'session' && selected.change}
+						{#if scope === 'session' && selected.change?.status === 'modified'}
 							<div class="layout" role="group" aria-label="Layout">
 								<button type="button" class:on={$reviewToolPreferences.diffLayout === 'unified'} aria-pressed={$reviewToolPreferences.diffLayout === 'unified'} onclick={() => saveReviewToolPreferences({ diffLayout: 'unified' })}>Unified</button>
 								<button type="button" class:on={$reviewToolPreferences.diffLayout === 'split'} aria-pressed={$reviewToolPreferences.diffLayout === 'split'} onclick={() => saveReviewToolPreferences({ diffLayout: 'split' })}>Split</button>
@@ -537,7 +551,8 @@
 <style>
 	.changes { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 	.head { display: flex; align-items: center; gap: 12px; padding: 12px 20px; border-bottom: 1px solid var(--border-muted); }
-	.title { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+	.title { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; min-width: 0; }
+	.head > .btn { flex: none; white-space: nowrap; }
 	.sp { flex: 1; }
 	.body { flex: 1; min-height: 0; display: grid; grid-template-columns: 300px minmax(0, 1fr); }
 	.files { border-right: 1px solid var(--border-muted); display: flex; flex-direction: column; min-height: 0; }
@@ -583,11 +598,12 @@
 	.lines { flex: 1; min-height: 0; overflow: auto; padding-bottom: 20px; font: 12px/1.6 var(--font-mono); }
 	.hunk-head { padding: 5px 18px; color: #7f9cf5; background: rgba(127, 156, 245, 0.06); white-space: pre; }
 	.hunk-head span { margin-left: 10px; color: var(--text-muted); }
-	.ln { display: grid; grid-template-columns: 46px 46px minmax(0, 1fr); padding: 0 18px; white-space: pre; }
+	/* Long lines wrap (with the +/− marker hanging) so every line reads whole. */
+	.ln { display: grid; grid-template-columns: 46px 46px minmax(0, 1fr); padding: 0 18px; white-space: pre-wrap; }
 	.ln.single { grid-template-columns: 46px minmax(0, 1fr); }
 	.ln.split { grid-template-columns: 40px minmax(0, 1fr) 40px minmax(0, 1fr); }
 	.ln i { font-style: normal; color: var(--text-muted); text-align: right; padding-right: 10px; user-select: none; }
-	.ln span { overflow: hidden; text-overflow: ellipsis; }
+	.ln span { overflow-wrap: anywhere; padding-left: 2ch; text-indent: -2ch; }
 	.ln.add, .ln span.add { background: rgba(91, 227, 160, 0.1); color: #b9f5d6; }
 	.ln.del, .ln span.del { background: rgba(255, 122, 122, 0.1); color: #ffc4c4; }
 	.ln span.none { background: rgba(255, 255, 255, 0.02); }
@@ -611,7 +627,13 @@
 	@media (max-width: 900px) {
 		.body { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); }
 		.files { border-right: 0; border-bottom: 1px solid var(--border-muted); }
-		.lists, .base { display: none; }
+		.lists { display: none; }
+		/* The base stays: one line with its picker. */
+		.base { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; border-top: 0; padding: 0 14px 10px; }
+		.base-src, .base.has-pick .base-line { display: none; }
+		.base .sh { padding: 0; }
+		.base-line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 50%; }
+		.wide { display: none; }
 		.pick-file { display: block; }
 		.head { padding: 10px 14px; }
 		.bar, .steps { padding-left: 14px; padding-right: 14px; }
