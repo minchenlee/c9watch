@@ -62,7 +62,7 @@ pub mod transitions;
 // Readers that the GUI and the engine both call; both need tokio.
 #[cfg(feature = "gui")]
 pub mod blocking;
-#[cfg(feature = "gui")]
+#[cfg(any(feature = "gui", feature = "cli"))]
 pub mod subscription_usage;
 pub use parser::{
     extract_messages, parse_all_entries, parse_last_n_entries, parse_sessions_index, ImageBlock,

@@ -158,6 +158,34 @@ Each message includes:
 - `toolUseId` — Tool rows: the call id, where the transcript records it apart from the text (Claude Code). Omitted otherwise
 - `isError` — Tool results the transcript marks as an error: `true`. Omitted otherwise
 
+**One subagent.** `--subagent <id>` prints one subagent of a Claude Code
+session instead of the conversation: the prompt it was given, its final text
+once it finished, and its totals, as the app's subagent panel shows them. The
+id is the `id` of the subagent's node in [`tree`](#tree--who-started-whom)
+(the Agent call's `tool_use` id). It cannot be combined with `--last`.
+
+```bash
+c9watch view claudeCode:<session-id> --subagent toolu_01abc --pretty
+```
+
+```json
+{
+  "schema": 1,
+  "sessionKey": "claudeCode:46fe2af3-...",
+  "subagent": {
+    "id": "toolu_01abc", "agentType": "Explore", "description": "Find the callers",
+    "parentSessionId": "46fe2af3-...", "startedAt": "2026-12-18T09:00:01.000Z",
+    "completedAt": "2026-12-18T09:02:40.000Z", "status": "completed",
+    "prompt": "...", "result": "...", "agentId": "a1b2...",
+    "totalTokens": 18234, "toolUses": 12, "durationMs": 159000
+  }
+}
+```
+
+`status` is `running` or `completed`; `result`, `completedAt` and the totals
+are `null` until the records hold them. A session of another provider, or an
+id the session has no Agent call for, exits 1.
+
 ### `search` — Find Past Sessions
 
 Full-text search across past sessions of Claude Code, Codex, Cursor Agent and Pi. Multi-word queries use AND matching.
@@ -197,6 +225,23 @@ c9watch history --envelope   # {"schema": 1, "items": [...]}
 ```
 
 Each entry includes `firstPrompt` (read from JSONL, not the raw `/resume` command) and `date` (ISO 8601).
+
+Each entry also has what the app's History groups by:
+
+- `sessionKey` — `provider:id`, as `list` prints it.
+- `repoRoot` — the git repository the project folder is in; a linked
+  worktree rolls up into its repository. `worktree` names the worktree's
+  folder when the project folder was one. Both are left out when unknown.
+- `tree` — the tree of related sessions the entry is in, from the links the
+  [local index](local-index.md) kept: `root` and `parent` (session keys),
+  `relation` (`launched`, `teammate`, `thread`), `inferred: true` when the
+  link was matched rather than recorded, and `size`. Left out for a session
+  with no known relation.
+
+```bash
+c9watch history | jq 'group_by(.repoRoot // .project)'          # by repository
+c9watch history | jq 'group_by(.tree.root // .sessionKey)'      # by tree
+```
 
 The output is a JSON array, as before contract v1, so `c9watch history | jq '.[]'`
 keeps working. `--envelope` prints the same entries as
@@ -491,6 +536,23 @@ providers with `activity` in [Provider coverage](#provider-coverage). For any
 other provider the command exits 1 with, for example,
 `activity is not supported for Cursor sessions (supported: Claude Code, Codex)`.
 An OpenCode key is not resolved at all, so no server is contacted.
+
+**Since a time.** `--since <time>` keeps only the events at or after that
+time and adds `window`, their totals: what the session did while you were
+away. `<time>` is an RFC 3339 time, Unix milliseconds, or an age counted
+back from now (`45s`, `30m`, `2h`, `1d`). `summary` stays the whole
+session's.
+
+```bash
+c9watch activity claudeCode:<session-id> --since 30m --compact
+```
+
+```json
+{"window": {"since": "2026-12-18T09:30:00.000Z", "events": 9, "prompts": 0,
+  "fileEdits": 3, "filesChanged": ["/repo/src/a.rs", "/repo/src/b.rs"],
+  "commands": 4, "failedCommands": 1, "subagents": 1, "toolCalls": 0,
+  "waits": 0, "turnEnds": 1}}
+```
 
 **Session reference.** A session key (`claudeCode:<id>`, `codex:<id>`), a bare
 ID, or a unique prefix of either.
@@ -899,6 +961,81 @@ twice; `list` shows one row for it), the key form signals none of them:
 `claudeCode:<id> matches 2 processes (PIDs 4242, 5353); not stopping any: stop one by PID`.
 Refusals exit 1 with `{"error": "..."}` on stderr.
 
+### `open` — Jump to a Session
+
+Focuses the terminal tab, multiplexer pane or editor window a live session runs
+in, as the app's Open button does (the same code). macOS only in practice: the
+jump uses AppleScript and the apps' own command-line tools.
+
+```bash
+c9watch open claudeCode:<session-id>     # session key from `list`
+c9watch open 46fe                        # unique id prefix of a live session
+c9watch open 4242                        # PID from `list`
+```
+
+```json
+{"schema": 1, "opened": true, "sessionKey": "claudeCode:46fe2af3-..."}
+```
+
+Only live sessions count, and c9watch takes the process and folder from its
+own detection, never from the argument. A session `list` shows with
+`canOpen: false` is refused. When the same id is live under two providers,
+pass the key. macOS asks for Automation permission for the app that runs
+`c9watch` (your terminal), not for c9watch. Refusals exit 1 with
+`{"error": "..."}` on stderr.
+
+### `rename` — Title a Session
+
+Gives a Claude Code session a title, as the app's rename does: a
+`custom-title` record in the session's transcript (Claude Code shows it in
+`/resume`) and c9watch's own titles file. Past sessions work too.
+
+```bash
+c9watch rename claudeCode:<session-id> "Fix the login redirect"
+```
+
+```json
+{"schema": 1, "renamed": true, "sessionKey": "claudeCode:46fe2af3-...", "name": "Fix the login redirect"}
+```
+
+The title is trimmed and must be one line of at most 200 characters. Other
+providers are refused (`renaming is only supported for Claude Code sessions`).
+An id c9watch cannot tie to a provider must be given as `claudeCode:<id>`.
+
+### `usage` — Subscription Limits
+
+Prints the subscription limits the app's usage bar shows: the 5-hour and
+weekly windows of Claude Code, Codex and Cursor.
+
+```bash
+c9watch usage --pretty
+```
+
+```json
+{
+  "schema": 1,
+  "providers": [
+    {"provider": "claudeCode", "name": "Claude Code", "plan": "Max", "updatedAt": 1766048400,
+     "message": null, "windows": [
+       {"label": "5-hour", "usedPercent": 23.5, "resetsAt": 1766055600, "windowSeconds": 18000},
+       {"label": "Weekly", "usedPercent": 67, "resetsAt": 1766307600, "windowSeconds": 604800}]},
+    {"provider": "codex", "name": "Codex", "plan": null, "updatedAt": null,
+     "message": "No subscription limits returned. Sign in to Codex with your ChatGPT account.", "windows": []}
+  ]
+}
+```
+
+Where each number comes from:
+
+- **Claude Code** — the quota fields the status-line bridge saved
+  (`c9watch usage-bridge --install`). Nothing is requested.
+- **Codex** — `codex app-server`, asked for its rate limits (15 s timeout).
+- **Cursor** — Cursor's dashboard endpoint, with the sign-in token Cursor keeps
+  on this machine. This is the one network request.
+
+A provider that cannot be read stays in the list with `message` and no
+`windows`. Times are Unix seconds.
+
 ### `schema` — Field Definitions
 
 ```bash
@@ -1260,6 +1397,9 @@ If the prefix is ambiguous (matches multiple sessions), an error is returned. Pr
 | `cost` | yes | yes | no | yes | no | no | no |
 | `activity` | yes | yes | no | no | no | no | no |
 | `tasks`, `stop`, `self` | yes | no | no | no | no | no | no |
+| `view --subagent` | yes | no | no | no | no | no | no |
+| `open` | yes | no | no | no | no | no | no |
+| `rename` | yes | no | no | no | no | no | no |
 <!-- harness:coverage:end -->
 
 The table is generated from each provider's adapter (a test compares it).
