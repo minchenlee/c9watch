@@ -12,13 +12,23 @@
  *
  * Claude Code may wrap pasted input in `<pasted_content id="…">`.
  *
+ * Two tools mark the text without a block. Both formats are read from the
+ * tool's source and were not checked against a real record:
+ *
+ * - T3 Code puts a note before the text:
+ *   `[T3 Code: the agent in T3 thread "<id>" sent this message, not the user.]`
+ *   (also for a scheduled task, and for its tools in general).
+ * - Orca starts a worker with a brief that begins
+ *   `You are working inside Orca, a multi-agent IDE.` and holds the task
+ *   after `=== TASK ===`.
+ *
  * A turn counts as an agent's only when it is nothing but such blocks: a
  * person who quotes a block in their own message is still the author.
  *
  * Pure (no imports), so scripts/test-agent-message.mjs can run it directly.
  */
 
-export type AgentMessageSource = 'herdrCore' | 'teammate' | 'crossSession';
+export type AgentMessageSource = 'herdrCore' | 'teammate' | 'crossSession' | 't3Code' | 'orca';
 
 export interface AgentMessagePart {
 	/** The sender as the record names it: a terminal or teammate name, else an address or ID. */
@@ -62,12 +72,55 @@ function sender(source: AgentMessageSource, attributes: string): Pick<AgentMessa
 	return from ? { from } : null;
 }
 
+const T3_NOTES: { pattern: RegExp; from: (match: RegExpExecArray) => string }[] = [
+	{
+		pattern: /^\[T3 Code: the agent in T3 thread "([^"]+)"(?: on linked environment "[^"]+")? sent this message, not the user\.\]/,
+		from: (m) => m[1]
+	},
+	{
+		pattern: /^\[T3 Code: scheduled task "([^"]+)" sent this prompt, not the user typing in this chat\.\]/,
+		from: (m) => `scheduled task ${m[1]}`
+	},
+	{
+		pattern: /^\[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat\.\]/,
+		from: () => 'T3 Code'
+	}
+];
+
+const ORCA_LEAD = 'Please carry out this task from my Orca coordinator by following the brief I pasted below.';
+const ORCA_BRIEF = 'You are working inside Orca, a multi-agent IDE.';
+const ORCA_TASK = '=== TASK ===';
+
+/** A turn T3 Code or Orca marked as an agent's, which has no block around it. */
+function markedTurn(content: string): AgentMessagePart[] | null {
+	const text = content.trim();
+	for (const note of T3_NOTES) {
+		const match = note.pattern.exec(text);
+		if (match) return [{ from: note.from(match), source: 't3Code', body: text.slice(match[0].length).trim() }];
+	}
+	let brief = text.startsWith(ORCA_LEAD) ? text.slice(ORCA_LEAD.length) : text;
+	brief = brief.replace(/<\/?pasted_content(?:\s[^>]*)?>/g, '').trim();
+	if (!brief.startsWith(ORCA_BRIEF)) return null;
+	const coordinator = /^Your coordinator's Orca session ID is: (\S+)$/m.exec(brief);
+	const task = brief.indexOf(ORCA_TASK);
+	return [
+		{
+			from: coordinator?.[1] ?? 'Orca coordinator',
+			source: 'orca',
+			body: (task < 0 ? brief : brief.slice(task + ORCA_TASK.length)).trim()
+		}
+	];
+}
+
 /**
  * The agent messages a user turn consists of, or null when a person wrote
  * it (or any part of it).
  */
 export function parseAgentMessage(content: string | null | undefined): AgentMessagePart[] | null {
-	if (!content || !content.includes('<')) return null;
+	if (!content) return null;
+	const marked = markedTurn(content);
+	if (marked) return marked;
+	if (!content.includes('<')) return null;
 	// Unwrap pasted input: the block is what was pasted.
 	let rest = content.replace(/<\/?pasted_content(?:\s[^>]*)?>/g, '').trim();
 	const parts: AgentMessagePart[] = [];

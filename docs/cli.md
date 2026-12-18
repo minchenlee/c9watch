@@ -384,6 +384,20 @@ name, else its address, and gets `sessionKey` when one live session is at
 that address. Messages a Codex session received, and commands a Codex
 session ran, are not read yet.
 
+T3 Code and Orca are read the same way, from each tool's source only: no
+real record of either was available, so treat both as unverified. For T3
+Code, `launchedBy` follows the thread a `delegate_task` or
+`t3_thread_launch` result names to the live session whose process has that
+`T3CODE_THREAD_ID`; `messagePeers` counts `t3_thread_send` calls (`sent`)
+and inputs that begin with T3 Code's `[T3 Code: the agent in T3 thread "…"
+sent this message, not the user.]` note (`received`), by thread ID. For
+Orca, a worker's first input is Orca's brief, which holds its dispatch ID;
+`launchedBy` points at the live session whose `orca orchestration
+worker-start` result names that ID. `messagePeers` counts `orca
+orchestration send` and `ask` (`sent`; without `--to` the peer is the
+`coordinator`), the brief, and the senders an `orca orchestration check`
+result lists (`received`).
+
 `messagePeers` (live Claude Code sessions, when not empty) counts the agent
 messages in the session's transcript: `SendMessage` calls it made (`sent`, by
 recipient; broadcasts to `*` are not counted) and `<teammate-message>` /

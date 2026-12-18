@@ -207,6 +207,27 @@ fn timestamp_ms(entry: &serde_json::Value) -> Option<i64> {
         .map(|t| t.timestamp_millis())
 }
 
+/// The output a `tool_result` item recorded. A call the REPL made records
+/// its output only in `toolUseResult.stdout`.
+pub(super) fn result_text(entry: &serde_json::Value, item: &serde_json::Value) -> Option<String> {
+    let stdout = entry
+        .pointer("/toolUseResult/stdout")
+        .and_then(|s| s.as_str())
+        .filter(|s| !s.is_empty());
+    let content = match item.get("content") {
+        Some(serde_json::Value::String(text)) => Some(text.clone()),
+        Some(serde_json::Value::Array(parts)) => Some(
+            parts
+                .iter()
+                .filter_map(|p| p.get("text").and_then(|t| t.as_str()))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ),
+        _ => None,
+    };
+    stdout.map(str::to_string).or(content)
+}
+
 /// Reads one transcript entry.
 pub(crate) fn scan_entry(scan: &mut HcScan, entry: &serde_json::Value) {
     match entry.get("type").and_then(|t| t.as_str()) {
@@ -283,24 +304,7 @@ fn scan_user(scan: &mut HcScan, entry: &serde_json::Value) {
                         else {
                             continue;
                         };
-                        // A call the REPL made records its output only in
-                        // `toolUseResult.stdout`.
-                        let stdout = entry
-                            .pointer("/toolUseResult/stdout")
-                            .and_then(|s| s.as_str())
-                            .filter(|s| !s.is_empty());
-                        let content = match item.get("content") {
-                            Some(serde_json::Value::String(text)) => Some(text.clone()),
-                            Some(serde_json::Value::Array(parts)) => Some(
-                                parts
-                                    .iter()
-                                    .filter_map(|p| p.get("text").and_then(|t| t.as_str()))
-                                    .collect::<Vec<_>>()
-                                    .join("\n"),
-                            ),
-                            _ => None,
-                        };
-                        if let Some(output) = stdout.map(str::to_string).or(content) {
+                        if let Some(output) = result_text(entry, item) {
                             scan.started(&output, at_ms);
                         }
                     }

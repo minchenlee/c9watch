@@ -84,6 +84,8 @@ struct Scan {
     launches: Vec<Launch>,
     /// What it recorded of Herdr Core (`session::herdr_core`).
     hc: super::herdr_core::HcScan,
+    /// What it recorded of T3 Code and Orca (`session::orchestrators`).
+    tools: super::orchestrators::ToolScan,
 }
 
 static SCANS: LazyLock<Mutex<HashMap<PathBuf, Scan>>> =
@@ -136,7 +138,8 @@ fn scan_lines(scan: &mut Scan, text: &str) {
             || line.contains("teammate-message")
             || line.contains("cross-session-message")
             || line.contains("codex")
-            || super::herdr_core::wants(line, &scan.hc))
+            || super::herdr_core::wants(line, &scan.hc)
+            || super::orchestrators::wants(line, &scan.tools))
         {
             continue;
         }
@@ -144,6 +147,7 @@ fn scan_lines(scan: &mut Scan, text: &str) {
             continue;
         };
         super::herdr_core::scan_entry(&mut scan.hc, &entry);
+        super::orchestrators::scan_entry(&mut scan.tools, &entry);
         match entry.get("type").and_then(|t| t.as_str()) {
             Some("assistant") => scan_assistant(scan, &entry),
             Some("user") => scan_user(scan, &entry),
@@ -470,6 +474,12 @@ pub(crate) fn fill(sessions: &mut [Session]) {
             .then(|| s.transcript_path.as_ref().and_then(|p| scans.get(p)))
             .flatten()
             .map(|scan| &scan.hc)
+    });
+    super::orchestrators::fill(sessions, |s| {
+        (s.provider == SessionProvider::ClaudeCode)
+            .then(|| s.transcript_path.as_ref().and_then(|p| scans.get(p)))
+            .flatten()
+            .map(|scan| &scan.tools)
     });
 }
 

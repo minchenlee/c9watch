@@ -55,3 +55,35 @@ test('a turn a person wrote, or wrote part of, is theirs', () => {
     assert.equal(parseAgentMessage(content), null, String(content));
   }
 });
+
+test('a T3 Code note names the thread, task or tool that sent the text', () => {
+  assert.deepEqual(
+    parseAgentMessage('[T3 Code: the agent in T3 thread "thr_parent" sent this message, not the user.]\n\nplease review'),
+    [{ from: 'thr_parent', source: 't3Code', body: 'please review' }]
+  );
+  assert.equal(
+    parseAgentMessage('[T3 Code: the agent in T3 thread "thr_far" on linked environment "box" sent this message, not the user.]\n\nhi')[0].from,
+    'thr_far'
+  );
+  assert.equal(
+    parseAgentMessage('[T3 Code: scheduled task "nightly" sent this prompt, not the user typing in this chat.]\n\nrun')[0].from,
+    'scheduled task nightly'
+  );
+  assert.equal(
+    parseAgentMessage("[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]\n\nx")[0].from,
+    'T3 Code'
+  );
+  // A person who quotes the note further down wrote the turn.
+  assert.equal(parseAgentMessage('what is [T3 Code: the agent in T3 thread "x" sent this message, not the user.]?'), null);
+});
+
+test('an Orca worker brief is the coordinator\'s, and shows only the task', () => {
+  const brief =
+    'Please carry out this task from my Orca coordinator by following the brief I pasted below.\n\n' +
+    '<pasted_content id="1">\nYou are working inside Orca, a multi-agent IDE. You are a dispatched worker.\n' +
+    'Your coordinator receives mail you send with no recipient.\nYour task ID is: task_9\n\n=== CLI COMMANDS ===\n…\n\n=== TASK ===\nfix the tests\n</pasted_content id="1">';
+  assert.deepEqual(parseAgentMessage(brief), [{ from: 'Orca coordinator', source: 'orca', body: 'fix the tests' }]);
+  const chat = "You are working inside Orca, a multi-agent IDE. You are a dispatched worker.\nYour coordinator's Orca session ID is: orca_session_id:abc\nYour task ID is: t\n\n=== TASK ===\ngo";
+  assert.equal(parseAgentMessage(chat)[0].from, 'orca_session_id:abc');
+  assert.equal(parseAgentMessage('I read "You are working inside Orca, a multi-agent IDE." somewhere'), null);
+});
