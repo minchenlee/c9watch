@@ -24,6 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Sessions stay in History and Cost after their transcripts are deleted.** c9watch keeps a local index (a SQLite file in its data folder) of each session's metadata, cost per day and activity summary, and never its prompts, messages or command text. History shows such a session with a "Transcript removed" badge; `history`, `cost` and `activity` mark it `"sourceGone": true`. The app fills the index in the background; `c9watch index update|status|clear --yes` does it from the CLI. Retention (365 days by default) and Clear index are in Settings › Integration. See [docs/local-index.md](docs/local-index.md).
 
 ### Fixed
+- **OpenCode shows when it waits for you.** An OpenCode 2.6 session that waits for a permission reply or a question answer now shows as needs-you instead of Working. OpenCode keeps those prompts in memory only, so c9watch asks OpenCode's own local background service (found from its `service.json` registration file under `~/.local/state/opencode`, loopback only) about the folders with a turn in flight. A TUI started with `--standalone` keeps its prompts to itself and still shows Working.
+- **OpenCode installed from npm is seen running.** The `@opencode/cli` 2.6 npm package runs as `opencode.exe`, which c9watch did not count as OpenCode, so its sessions could be hidden.
 - **Running Agent SDK programs show up.** A Python or TypeScript program built on the Claude Agent SDK (`sdk-py`, `sdk-ts`) is now listed in `list`, `watch` and the Monitor while it runs, with its waits, when it writes a project transcript (the SDK's default). Integrations that keep none, such as editors or `persistSession: false`, stay out as before.
 
 ### Changed
