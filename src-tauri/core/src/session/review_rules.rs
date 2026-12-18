@@ -250,10 +250,12 @@ pub fn status_unknown_because(command: &str) -> Option<&'static str> {
                 .iter()
                 .any(|w| w == "pipefail" || w.contains("o pipefail"))
     });
-    let last_check = segments
+    // From the first test or check on: `npm test; npm run lint` exits with
+    // the lint's status, so a failing test would read as passed.
+    let first_check = segments
         .iter()
-        .rposition(|s| segment_check_kind(&s.words).is_some())?;
-    let after = &segments[last_check..];
+        .position(|s| segment_check_kind(&s.words).is_some())?;
+    let after = &segments[first_check..];
     for (index, segment) in after.iter().enumerate() {
         let is_last = index + 1 == after.len();
         match segment.op {
