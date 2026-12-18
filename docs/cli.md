@@ -92,10 +92,14 @@ in the order their first session is listed.
   key), as detection sees them now and as the
   [local index](local-index.md) kept them while they were live: `root` (the
   earliest session nothing in the tree started; it may have ended),
-  `rootLive`, and `sessions`, each with `sessionKey` and, under a parent,
-  `parent`, `relation` and `inferred` (when matched, not recorded). A session
-  in no tree is a group of its own. A coordinator agent can use this to see
-  which of its workers are still running.
+  `rootLive`, `size` (sessions in the whole tree, ended ones the index kept
+  included) and `sessions`, each with `sessionKey`, `status` and, under a
+  parent, `parent`, `relation` and `inferred` (when matched, not recorded). A
+  session in no tree is a group of its own with `size` 1. A coordinator agent
+  can use this to see which of its workers are still running: `size` larger
+  than the listed sessions means some ended, and
+  `c9watch review <root> --tree` shows them. In `project` groups, each
+  session's own `worktree` says which worktree it runs in.
 
 **Full output fields:**
 

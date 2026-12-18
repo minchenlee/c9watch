@@ -13,8 +13,12 @@ export interface TreeRowMeta {
 	connector: string | null;
 	relation: string | null;
 	inferred: boolean;
-	/** On a tree's first row: its title row. */
-	treeHeader: { title: string; size: number; timestamp: number } | null;
+	/** On a tree's first row: its title row (`shown` of the tree's `size`
+	 *  sessions are listed; fewer when a search hides some). */
+	treeHeader: { shown: number; size: number; timestamp: number } | null;
+	/** A session on its own here whose tree has other sessions a search
+	 *  hides: how many sessions the tree has. */
+	partOf: number | null;
 	/** On the first session on its own after trees: how many there are. */
 	ownHeader: number | null;
 	/** Rows that get a number: tops of trees and sessions on their own. */
@@ -27,12 +31,11 @@ const keyOf = (e: HistoryEntry) => `${e.provider}:${e.sessionId}`;
 
 /**
  * `entries` (already sorted newest or oldest first) in tree order, with how
- * to draw each row. `title` names an entry (its title or first prompt).
+ * to draw each row.
  */
 export function arrangeByTree(
 	entries: HistoryEntry[],
-	order: 'newest' | 'oldest',
-	title: (e: HistoryEntry) => string
+	order: 'newest' | 'oldest'
 ): { entries: HistoryEntry[]; meta: Map<string, TreeRowMeta>; trees: number } {
 	const byRoot = new Map<string, HistoryEntry[]>();
 	const lone: HistoryEntry[] = [];
@@ -42,10 +45,12 @@ export function arrangeByTree(
 		else byRoot.set(root, [...(byRoot.get(root) ?? []), e]);
 	}
 	// A "tree" with one shown member (the others filtered out) is on its own.
+	const partOf = new Map<string, number>();
 	for (const [root, members] of [...byRoot]) {
 		if (members.length < 2) {
 			byRoot.delete(root);
 			lone.push(...members);
+			for (const m of members) partOf.set(keyOf(m), m.tree!.size);
 		}
 	}
 	const newer = (a: number, b: number) => (order === 'newest' ? b - a : a - b);
@@ -68,7 +73,8 @@ export function arrangeByTree(
 				tops.push(e);
 			}
 		}
-		tops.sort((a, b) => a.timestamp - b.timestamp);
+		const rootKey = members[0].tree!.root;
+		tops.sort((a, b) => Number(keyOf(b) === rootKey) - Number(keyOf(a) === rootKey) || a.timestamp - b.timestamp);
 		for (const list of children.values()) list.sort((a, b) => a.timestamp - b.timestamp);
 		const first = tops[0];
 		const seen = new Set<string>();
@@ -84,8 +90,13 @@ export function arrangeByTree(
 				inferred: depth > 0 && !!e.tree?.inferred,
 				treeHeader:
 					e === first
-						? { title: title(first), size: members.length, timestamp: Math.max(...members.map((m) => m.timestamp)) }
+						? {
+								shown: members.length,
+								size: Math.max(members.length, first.tree?.size ?? 0),
+								timestamp: Math.max(...members.map((m) => m.timestamp))
+							}
 						: null,
+				partOf: null,
 				ownHeader: null,
 				numbered: depth === 0,
 				number: null
@@ -93,8 +104,19 @@ export function arrangeByTree(
 			const kids = children.get(key) ?? [];
 			kids.forEach((kid, i) => walk(kid, depth + 1, i === kids.length - 1));
 		};
-		// Members under a parent that is filtered out hang under the first top.
-		tops.forEach((top, i) => walk(top, i === 0 ? 0 : 1, i === tops.length - 1));
+		// With the root shown, members whose parent a search hides hang under
+		// it with no relation; without it, the tops stand side by side, so
+		// no launch is drawn that did not happen.
+		const rootShown = present.has(rootKey);
+		tops.forEach((top, i) => {
+			const nested = rootShown && i > 0;
+			walk(top, nested ? 1 : 0, i === tops.length - 1);
+			if (nested || !rootShown) {
+				const m = meta.get(keyOf(top))!;
+				m.relation = null;
+				m.inferred = false;
+			}
+		});
 	}
 	lone.forEach((e, i) => {
 		out.push(e);
@@ -104,6 +126,7 @@ export function arrangeByTree(
 			relation: null,
 			inferred: false,
 			treeHeader: null,
+			partOf: partOf.get(keyOf(e)) ?? null,
 			ownHeader: i === 0 && blocks.length > 0 ? lone.length : null,
 			numbered: true,
 			number: null

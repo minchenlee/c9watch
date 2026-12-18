@@ -138,7 +138,7 @@
 				<span class="branch" title={`Branch: ${session.gitBranch}`}>{session.gitBranch}</span>
 			{/if}
 			{#if $monitorCardPreferences.gitBranch && session.worktree}
-				<span class="worktree" title={`Worktree: ${session.projectPath}`}>{session.worktree}</span>
+				<span class="worktree" title={`Worktree: ${session.projectPath}`}>worktree {session.worktree}</span>
 			{/if}
 			<SessionModelLabel
 				model={$monitorCardPreferences.model ? session.model : null}

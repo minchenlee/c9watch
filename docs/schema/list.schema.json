@@ -540,6 +540,7 @@
       "required": [
         "root",
         "rootLive",
+        "size",
         "sessions"
       ],
       "properties": {
@@ -551,16 +552,25 @@
           "type": "boolean",
           "description": "The root is one of the listed sessions."
         },
+        "size": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Sessions in the whole tree as far as c9watch knows, ended ones included (those the local index kept). More than the listed sessions when some ended: `c9watch review <root> --tree` shows them."
+        },
         "sessions": {
           "type": "array",
           "items": {
             "type": "object",
             "required": [
-              "sessionKey"
+              "sessionKey",
+              "status"
             ],
             "properties": {
               "sessionKey": {
                 "type": "string"
+              },
+              "status": {
+                "$ref": "#/$defs/status"
               },
               "parent": {
                 "type": "string",

@@ -23,7 +23,6 @@ test.describe('projects and trees', () => {
 		const group = page.locator('.project-group').first();
 		await expect(group.locator('.group-header')).toContainText('web-app');
 		await expect(group.locator('.group-header')).toContainText('1 tree');
-		await expect(group.locator('.tree-header').first()).toContainText('Billing rewrite lead');
 		await expect(group.locator('.tree-header').first()).toContainText('3 sessions');
 		const rows = group.locator('.session-row');
 		await expect(rows.nth(0)).toContainText('Billing rewrite lead');
@@ -31,6 +30,13 @@ test.describe('projects and trees', () => {
 		await expect(rows.nth(1)).toContainText('porto');
 		await expect(rows.nth(2)).toContainText('invoice-ui');
 		await expect(group.locator('.tree-header').nth(1)).toContainText('ON THEIR OWN');
+		// A search that hides the lead draws no launch between the workers.
+		await page.getByPlaceholder(/search sessions/i).fill('invoice');
+		await settle(page);
+		await expect(group.locator('.tree-header').first()).toContainText('2 of 3 sessions shown');
+		await expect(group.locator('.tree-relation')).toHaveCount(0);
+		await page.getByPlaceholder(/search sessions/i).fill('');
+		await settle(page);
 		// The choice is kept.
 		expect(await page.evaluate(() => localStorage.getItem('historyGroup'))).toBe('tree');
 		await expectNoUnhandledCommands(page);
@@ -43,6 +49,7 @@ test.describe('projects and trees', () => {
 		await openTab(page, 'REVIEW');
 		const top = page.locator('.item', { hasText: 'Billing rewrite lead' });
 		await expect(top.locator('.tree-chip')).toHaveText('Tree · 3');
+		await expect(top).toContainText('2 of 3 flagged');
 		await expect(page.locator('.item.kid')).toHaveCount(2);
 		await top.click();
 		await settle(page);
@@ -64,12 +71,17 @@ test.describe('projects and trees', () => {
 		await card.locator('.member', { hasText: 'Server-side invoice totals' }).click();
 		const own = page.getByRole('region', { name: 'Review card' });
 		await expect(own.locator('.tree-back')).toContainText('Part of the tree of Billing rewrite lead');
-		await own.locator('.tree-back').click();
+		// Esc goes back to the tree it was opened from.
+		await page.keyboard.press('Escape');
 		await expect(page.getByRole('region', { name: 'Tree review card' })).toBeVisible();
 
 		// m marks every session of the tree; they move to Reviewed.
 		await page.keyboard.press('m');
 		await expect(page.locator('.item.done', { hasText: 'Server-side invoice totals' })).toBeVisible();
+		// The reviewed tree keeps its shape, and the next session to review is shown.
+		await expect(page.locator('.item.done .tree-chip')).toHaveText('Tree · 3');
+		await expect(page.getByRole('region', { name: 'Review card' })).toBeVisible();
+		await expect(page.locator('.item.sel')).not.toHaveClass(/done/);
 		await expectNoUnhandledCommands(page);
 	});
 });

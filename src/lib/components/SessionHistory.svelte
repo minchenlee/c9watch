@@ -211,7 +211,7 @@
 		const out = [...map.values()];
 		if (byTree) {
 			for (const g of out) {
-				const arranged = arrangeByTree(g.entries, sortOrder, (e) => entryTitle(e) || e.display || '(no prompt)');
+				const arranged = arrangeByTree(g.entries, sortOrder);
 				g.entries = arranged.entries;
 				g.meta = arranged.meta;
 				g.trees = arranged.trees;
@@ -478,7 +478,7 @@
 							{@const snippet = query.trim() ? (deepSearchResults?.get(entryKey(entry)) ?? null) : null}
 							{@const tm = group.meta?.get(entryKey(entry)) ?? null}
 							{#if tm?.treeHeader}
-								<div class="tree-header"><span class="tree-label">TREE</span> <span class="tree-title">{tm.treeHeader.title}</span> · {tm.treeHeader.size} sessions · {relativeTime(tm.treeHeader.timestamp)}</div>
+								<div class="tree-header"><span class="tree-label">TREE</span>&nbsp;· {tm.treeHeader.shown < tm.treeHeader.size ? `${tm.treeHeader.shown} of ${tm.treeHeader.size} sessions shown` : `${tm.treeHeader.size} sessions`} · {relativeTime(tm.treeHeader.timestamp)}</div>
 							{:else if tm?.ownHeader}
 								<div class="tree-header"><span class="tree-label">ON THEIR OWN</span> · {tm.ownHeader}</div>
 							{/if}
@@ -495,6 +495,7 @@
 									{#if entryTitle(entry)}<span class="row-title">{@html highlight(entryTitle(entry), query)}</span>{/if}
 									<span class="row-display">{@html highlight((snippet ?? entry.display) || (isSourceGone(entry) ? PROMPT_NOT_KEPT : '(no prompt)'), query)}</span>
 									{#if entry.worktree}<span class="row-worktree" title={`Worktree: ${entry.project}`}>{entry.worktree}</span>{/if}
+									{#if tm?.partOf}<span class="row-worktree" title="The search hides the other sessions of its tree">in a tree of {tm.partOf}</span>{/if}
 								</span>
 								<span class="row-badge-slot"><ReviewMark sessionKey={entryKey(entry)} as="span" />{#if activeSessionIds.has(entryKey(entry))}<span class="active-badge">ACTIVE</span>{/if}{#if isSourceGone(entry)}<span class="gone-badge">{SOURCE_GONE_BADGE}</span>{/if}<ProviderBadge provider={entry.provider} surface={entry.surface} compact /></span>
 								<span class="row-time">{relativeTime(entry.timestamp)}</span>
@@ -847,11 +848,6 @@
 
 	.tree-label {
 		color: var(--text-secondary);
-	}
-
-	.tree-title {
-		color: var(--text-primary);
-		letter-spacing: normal;
 	}
 
 	.tree-connector {

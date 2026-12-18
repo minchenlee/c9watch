@@ -31,6 +31,7 @@
 	import ToolCallRow from './ToolCallRow.svelte';
 	import ChangesView from './ChangesView.svelte';
 	import { treeListRows, type TreeListRow } from '$lib/history-tree';
+	import { worktreeLabel } from '$lib/project-group';
 
 	/** Rows a card section shows before "more". */
 	const SECTION_ROWS = 5;
@@ -109,9 +110,25 @@
 	let reviewed = $derived(($reviewQueue?.reviewed ?? []).filter(shownProvider));
 	const startedMs = (review: SessionReview) => Date.parse(review.startedAt ?? review.endedAt ?? '') || 0;
 	let toReviewRows = $derived(treeListRows(toReview, (r) => r.sessionKey, (r) => r.tree, startedMs));
-	let listed = $derived([...toReviewRows.map((row) => row.item), ...reviewed]);
+	let reviewedRows = $derived(treeListRows(reviewed, (r) => r.sessionKey, (r) => r.tree, startedMs));
+	let listed = $derived([...toReviewRows.map((row) => row.item), ...reviewedRows.map((row) => row.item)]);
+	/** Flags across the listed members of each tree, for its top row. */
+	let treeFlagged = $derived.by(() => {
+		const out = new Map<string, { flagged: number; total: number }>();
+		for (const review of everything) {
+			const root = review.tree?.root;
+			if (!root) continue;
+			const t = out.get(root) ?? { flagged: 0, total: 0 };
+			t.total++;
+			if (review.flags.length > 0) t.flagged++;
+			out.set(root, t);
+		}
+		return out;
+	});
 	/** Keys of the list rows that open a tree's roll-up card. */
-	let topRoots = $derived(new Map(toReviewRows.filter((row) => row.top).map((row) => [row.item.sessionKey, row.top!.root])));
+	let topRoots = $derived(new Map([...toReviewRows, ...reviewedRows].filter((row) => row.top).map((row) => [row.item.sessionKey, row.top!.root])));
+	/** The tree a member card was opened from: Esc goes back to it. */
+	let treeReturn = $state<string | null>(null);
 	let everything = $derived([...($reviewQueue?.toReview ?? []), ...($reviewQueue?.reviewed ?? [])]);
 	// The card shown: the one picked, if the list shows it (or a ▲ asked for
 	// it), else the first to review. With nothing to review, none: the
@@ -141,6 +158,7 @@
 
 	function select(review: SessionReview) {
 		if (review.sessionKey === selected?.sessionKey && !treeView) return;
+		treeReturn = null;
 		treeRoot = null;
 		selectedKey = review.sessionKey;
 		requestedKey = null;
@@ -154,6 +172,7 @@
 
 	/** Show the roll-up card of the tree `review` leads in the list. */
 	function openTree(root: string, review: SessionReview) {
+		treeReturn = null;
 		selectedKey = review.sessionKey;
 		requestedKey = null;
 		treeRoot = root;
@@ -192,10 +211,19 @@
 		if (marking || open.length === 0) return;
 		marking = true;
 		actionError = null;
+		// Next: the first row to review after the tree, as `m` on one session.
+		const root = treeRoot;
+		const rows = toReviewRows;
+		const last = rows.reduce((at, row, i) => (row.root === root ? i : at), -1);
+		const next = rows.slice(last + 1).find((row) => row.root !== root) ?? [...rows].reverse().find((row) => row.root !== root) ?? null;
 		try {
 			const done = await setManyReviewed(open);
 			if (done === null) actionError = 'Marking is not available here.';
-			else offerUndo(`Marked ${plural(open.length, 'session')} of the tree reviewed.`, open);
+			else {
+				offerUndo(`Marked ${plural(open.length, 'session')} of the tree reviewed.`, open);
+				if (next?.top) openTree(next.top.root, next.item);
+				else if (next) select(next.item);
+			}
 		} catch (error) {
 			actionError = error instanceof Error ? error.message : String(error);
 		} finally {
@@ -330,8 +358,9 @@
 		marking = true;
 		actionError = null;
 		const current = selected;
-		const index = toReview.findIndex((r) => r.sessionKey === current.sessionKey);
-		const next = toReview[index + 1] ?? toReview[index - 1] ?? null;
+		const order = toReviewRows.map((row) => row.item);
+		const index = order.findIndex((r) => r.sessionKey === current.sessionKey);
+		const next = order[index + 1] ?? order[index - 1] ?? null;
 		const nextKey = current.reviewedAt ? current.sessionKey : (next?.sessionKey ?? current.sessionKey);
 		try {
 			const marking = !current.reviewedAt;
@@ -627,7 +656,14 @@
 				} else handled = false;
 				break;
 			case 'c': if (!timelineOpen) openChanges(); else handled = false; break;
-			case 'Escape': if (timelineOpen) closeTimeline(true); else handled = false; break;
+			case 'Escape':
+				if (timelineOpen) closeTimeline(true);
+				else if (treeReturn && !treeView) {
+					const lead = everything.find((r) => r.tree?.root === treeReturn && topRoots.has(r.sessionKey));
+					if (lead) openTree(treeReturn, lead);
+					else handled = false;
+				} else handled = false;
+				break;
 			case 'm': if (treeView) void markTree(); else void toggleReviewed(); break;
 			case 'z': if (undo) void undoMark(); else handled = false; break;
 			case ']': case 'n': stepFlag(1); break;
@@ -725,7 +761,8 @@
 				class="item"
 				class:kid={row.depth > 0}
 				style:--depth={row.depth}
-				class:sel={top ? treeView && treeRoot === top.root : !treeView && selected?.sessionKey === review.sessionKey}
+				class:sel={top ? (treeView ? treeRoot === top.root : selected?.sessionKey === review.sessionKey) : !treeView && selected?.sessionKey === review.sessionKey}
+				class:tree-open={!!top && treeView && treeRoot === top.root}
 				data-review-key={review.sessionKey}
 				onclick={() => (top ? openTree(top.root, review) : select(review))}
 				title={top ? 'Show the whole tree; its sessions are listed under it' : undefined}
@@ -736,7 +773,12 @@
 					{#if top}<span class="tree-chip">Tree · {top.count}</span>{:else}<ProviderBadge provider={review.provider} compact />{/if}
 				</span>
 				<span class="r2">
-					{#if review.flags.length > 0}
+					{#if top && (treeFlagged.get(top.root)?.flagged ?? 0) > 0}
+						{@const tf = treeFlagged.get(top.root)!}
+						<span class="bad" title="Sessions of the tree with flags">▲ {tf.flagged} of {tf.total} flagged</span>
+					{:else if top}
+						<span>no flag in the tree</span>
+					{:else if review.flags.length > 0}
 						<span class:fl={review.verdict.level === 'look'} class:bad={review.verdict.level === 'check'}>▲ {plural(review.flags.length, 'flag')}</span>
 					{:else if review.verdict.level === 'passed'}
 						<span class="ok">✓ tests passed</span>
@@ -750,11 +792,13 @@
 		{/each}
 		{#if reviewed.length > 0}
 			<div class="list-head reviewed-head"><span>Reviewed · {reviewed.length}</span></div>
-			{#each reviewed as review (review.sessionKey)}
-				<button type="button" class="item done" class:sel={selected?.sessionKey === review.sessionKey} data-review-key={review.sessionKey} onclick={() => select(review)}>
+			{#each reviewedRows as row (row.item.sessionKey)}
+				{@const review = row.item}
+				<button type="button" class="item done" class:kid={row.depth > 0} style:--depth={row.depth} class:sel={row.top ? treeView && treeRoot === row.top.root : !treeView && selected?.sessionKey === review.sessionKey} data-review-key={review.sessionKey} onclick={() => (row.top ? openTree(row.top.root, review) : select(review))}>
 					<span class="r1">
+						{#if row.connector}<span class="conn" aria-hidden="true">{row.connector}</span>{/if}
 						<span class="ti">{titleOf(review)}</span>
-						<ProviderBadge provider={review.provider} compact />
+						{#if row.top}<span class="tree-chip">Tree · {row.top.count}</span>{:else}<ProviderBadge provider={review.provider} compact />{/if}
 					</span>
 					<span class="r2">
 						<span>✓ reviewed {clock(review.reviewedAt)}</span>
@@ -790,10 +834,10 @@
 					<div class="sh">Sessions in this tree <i>click one for its own card</i></div>
 					{#each treeRows as row (row.item.sessionKey)}
 						{@const m = row.item}
-						<button type="button" class="member" data-review-key={m.sessionKey} onclick={() => select(m)}>
+						<button type="button" class="member" data-review-key={m.sessionKey} onclick={() => { const back = treeRoot; select(m); treeReturn = back; }} title="Its own card (Esc comes back here)">
 							<span class="conn" aria-hidden="true">{row.connector ?? ''}</span>
 							<span class="ti">{titleOf(m)}</span>
-							<span class="how">{m.tree?.parent && row.depth > 0 ? (m.tree.inferred ? 'inferred' : (m.tree.relation ?? 'linked')) : 'root'}{#if projectName(m)}{' · '}{projectName(m)}{/if}{#if m.gitBranch}{' · '}{m.gitBranch}{/if}</span>
+							<span class="how">{m.tree?.parent && row.depth > 0 ? (m.tree.inferred ? 'inferred' : (m.tree.relation ?? 'linked')) : 'root'}{#if projectName(m)}{' · '}{projectName(m)}{/if}{#if m.gitBranch && worktreeLabel(projectName(m), m.gitBranch) !== null}{' · '}{m.gitBranch}{/if}</span>
 							<ProviderBadge provider={m.provider} compact />
 							<span class="state">
 								{#if m.flags.length > 0}<span class="bad">▲ {m.flags[0].title}{#if m.flags.length > 1} +{m.flags.length - 1}{/if}</span>
@@ -905,7 +949,8 @@
 				{#if liveTitle && r.title && liveTitle !== r.title}<div class="also-title">First prompt: {r.title}</div>{/if}
 				{#if r.tree && everything.filter((x) => x.tree?.root === r.tree?.root).length > 1}
 					{@const treeLead = everything.find((x) => x.sessionKey === r.tree?.root) ?? everything.find((x) => x.tree?.root === r.tree?.root)}
-					<button type="button" class="tree-back" onclick={() => treeLead && openTree(r.tree!.root, treeLead)} title="Show the whole tree">↑ Part of the tree of {treeLead ? titleOf(treeLead) : r.tree.root}{#if r.tree.relation && r.tree.parent}{' · '}{r.tree.inferred ? 'inferred' : r.tree.relation}{/if}</button>
+					{@const treeCount = everything.filter((x) => x.tree?.root === r.tree?.root).length}
+					<button type="button" class="tree-back" onclick={() => treeLead && openTree(r.tree!.root, treeLead)} title={treeReturn ? 'Show the whole tree (Esc)' : 'Show the whole tree'}>{#if r.sessionKey === r.tree.root}↑ Leads a tree of {treeCount} · show the tree{:else}↑ Part of the tree of {treeLead ? titleOf(treeLead) : r.tree.root}{#if r.tree.relation && r.tree.parent}{' · '}{r.tree.inferred ? 'inferred' : r.tree.relation}{/if}{/if}</button>
 				{/if}
 				<div class="meta">
 					{#if r.projectPath}<span>{homePath(r.projectPath)}</span>{/if}
@@ -1139,6 +1184,7 @@
 	}
 	.item:hover { background: var(--bg-elevated); }
 	.item.sel { background: var(--bg-card); border-left-color: var(--text-primary); }
+	.item.sel.tree-open .tree-chip { color: var(--text-primary); border-color: var(--text-primary); }
 	.item.kid { padding: 8px 20px 8px calc(20px + var(--depth, 1) * 14px); }
 	.item.kid .ti { font-size: 13px; color: var(--text-description); }
 	.conn { font-family: var(--font-mono); color: var(--text-muted); margin-right: 6px; white-space: pre; }

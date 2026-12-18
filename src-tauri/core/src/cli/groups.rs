@@ -113,8 +113,8 @@ fn tree_edges(
     (nodes, edges)
 }
 
-fn member_json(key: &str, membership: Option<&TreeMembership>) -> Value {
-    let mut out = json!({ "sessionKey": key });
+fn member_json(session: &Session, membership: Option<&TreeMembership>) -> Value {
+    let mut out = json!({ "sessionKey": session.session_key, "status": session.status });
     if let Some(m) = membership {
         if let Some(parent) = &m.parent {
             out["parent"] = json!(parent);
@@ -151,12 +151,20 @@ fn tree_groups(sessions: &[&Session], index_path: Option<&Path>) -> Vec<Value> {
         .into_iter()
         .map(|root| {
             let group = &members[&root];
+            // The whole tree, ended sessions included, as far as known.
+            let size = group
+                .iter()
+                .filter_map(|s| trees.get(&s.session_key).map(|m| m.size as usize))
+                .max()
+                .unwrap_or(1)
+                .max(group.len());
             json!({
                 "root": root,
                 "rootLive": group.iter().any(|s| s.session_key == root),
+                "size": size,
                 "sessions": group
                     .iter()
-                    .map(|s| member_json(&s.session_key, trees.get(&s.session_key)))
+                    .map(|s| member_json(s, trees.get(&s.session_key)))
                     .collect::<Vec<_>>(),
             })
         })
@@ -235,6 +243,8 @@ mod tests {
         assert_eq!(out.len(), 2);
         assert_eq!(out[0]["root"], "claudeCode:a");
         assert_eq!(out[0]["rootLive"], true);
+        assert_eq!(out[0]["size"], 1);
+        assert!(out[0]["sessions"][0]["status"].is_string());
         assert_eq!(tree_members("claudeCode:a", &[a, b], None).len(), 1);
     }
 
