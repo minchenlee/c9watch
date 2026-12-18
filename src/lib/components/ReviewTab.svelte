@@ -7,6 +7,7 @@
 	// (diff or output) beside it when the conversation holds it. A file, or
 	// "Changes", opens what the session changed in git, file by file.
 	import { onMount, tick } from 'svelte';
+	import TreeRails from './TreeRails.svelte';
 	import type { Conversation, Message, ReviewChangedFile, ReviewCommand, ReviewFlag, SessionActivity, SessionReview } from '$lib/types';
 	import { getConversation, getSessionActivity, openSession, revealInFileManager } from '$lib/api';
 	import {
@@ -672,6 +673,9 @@
 		}
 		if (handled) event.preventDefault();
 	}
+
+	/** Where the REVIEW list draws its tree lines (px): trunks sit 6px into the parent's title, kids indent 16px a level. */
+	const LIST_RAIL = { base: 26, step: 16, reach: 7, mid: 17, opens: 32 };
 </script>
 
 <svelte:window onkeydown={handleKey} />
@@ -753,7 +757,7 @@
 						: `Nothing to review. Claude Code and Codex sessions that changed files or ran commands in the last ${REVIEW_WINDOW_HOURS} hours show up here once they end.`}
 			</div>
 		{/if}
-		{#each toReviewRows as row (row.item.sessionKey)}
+		{#each toReviewRows as row, i (row.item.sessionKey)}
 			{@const review = row.item}
 			{@const top = row.top}
 			<button
@@ -767,8 +771,8 @@
 				onclick={() => (top ? openTree(top.root, review) : select(review))}
 				title={top ? 'Show the whole tree; its sessions are listed under it' : undefined}
 			>
+				<TreeRails depth={row.depth} last={row.last} rails={row.rails} base={LIST_RAIL.base} step={LIST_RAIL.step} reach={LIST_RAIL.reach} mid={LIST_RAIL.mid} gap={1} opens={(toReviewRows[i + 1]?.depth ?? 0) > 0 ? LIST_RAIL.opens : false} inferred={!!review.tree?.inferred && row.depth > 0} />
 				<span class="r1">
-					{#if row.connector}<span class="conn" aria-hidden="true">{row.connector}</span>{/if}
 					<span class="ti">{titleOf(review)}</span>
 					{#if top}<span class="tree-chip">Tree · {top.count}</span>{:else}<ProviderBadge provider={review.provider} compact />{/if}
 				</span>
@@ -792,11 +796,11 @@
 		{/each}
 		{#if reviewed.length > 0}
 			<div class="list-head reviewed-head"><span>Reviewed · {reviewed.length}</span></div>
-			{#each reviewedRows as row (row.item.sessionKey)}
+			{#each reviewedRows as row, i (row.item.sessionKey)}
 				{@const review = row.item}
 				<button type="button" class="item done" class:kid={row.depth > 0} style:--depth={row.depth} class:sel={row.top ? treeView && treeRoot === row.top.root : !treeView && selected?.sessionKey === review.sessionKey} data-review-key={review.sessionKey} onclick={() => (row.top ? openTree(row.top.root, review) : select(review))}>
+					<TreeRails depth={row.depth} last={row.last} rails={row.rails} base={LIST_RAIL.base} step={LIST_RAIL.step} reach={LIST_RAIL.reach} mid={LIST_RAIL.mid} gap={1} opens={(reviewedRows[i + 1]?.depth ?? 0) > 0 ? LIST_RAIL.opens : false} inferred={!!review.tree?.inferred && row.depth > 0} />
 					<span class="r1">
-						{#if row.connector}<span class="conn" aria-hidden="true">{row.connector}</span>{/if}
 						<span class="ti">{titleOf(review)}</span>
 						{#if row.top}<span class="tree-chip">Tree · {row.top.count}</span>{:else}<ProviderBadge provider={review.provider} compact />{/if}
 					</span>
@@ -832,10 +836,11 @@
 
 				<div class="sec">
 					<div class="sh">Sessions in this tree <i>click one for its own card</i></div>
-					{#each treeRows as row (row.item.sessionKey)}
+					{#each treeRows as row, i (row.item.sessionKey)}
 						{@const m = row.item}
 						<button type="button" class="member" data-review-key={m.sessionKey} onclick={() => { const back = treeRoot; select(m); treeReturn = back; }} title="Its own card (Esc comes back here)">
-							<span class="conn" aria-hidden="true">{row.connector ?? ''}</span>
+							<TreeRails depth={row.depth} last={row.last} rails={row.rails} base={30} step={20} reach={10} mid={18} gap={5} opens={(treeRows[i + 1]?.depth ?? 0) > 0 ? 28 : false} inferred={!!m.tree?.inferred && row.depth > 0} />
+							<span class="indent" style:width="{row.depth * 20}px" aria-hidden="true"></span>
 							<span class="ti">{titleOf(m)}</span>
 							<span class="how">{m.tree?.parent && row.depth > 0 ? (m.tree.inferred ? 'inferred' : (m.tree.relation ?? 'linked')) : 'root'}{#if projectName(m)}{' · '}{projectName(m)}{/if}{#if m.gitBranch && worktreeLabel(projectName(m), m.gitBranch) !== null}{' · '}{m.gitBranch}{/if}</span>
 							<ProviderBadge provider={m.provider} compact />
@@ -1185,9 +1190,9 @@
 	.item:hover { background: var(--bg-elevated); }
 	.item.sel { background: var(--bg-card); border-left-color: var(--text-primary); }
 	.item.sel.tree-open .tree-chip { color: var(--text-primary); border-color: var(--text-primary); }
-	.item.kid { padding: 8px 20px 8px calc(20px + var(--depth, 1) * 14px); }
+	.item { position: relative; }
+	.item.kid { padding: 8px 20px 8px calc(20px + var(--depth, 1) * 16px); }
 	.item.kid .ti { font-size: 13px; color: var(--text-description); }
-	.conn { font-family: var(--font-mono); color: var(--text-muted); margin-right: 6px; white-space: pre; }
 	.tree-chip {
 		flex: none;
 		font-family: var(--font-mono);
@@ -1200,6 +1205,7 @@
 	}
 	h2 .tree-chip { font-size: 12px; vertical-align: 3px; }
 	.member {
+		position: relative;
 		display: grid;
 		grid-template-columns: auto minmax(0, max-content) minmax(0, 1fr) auto auto;
 		align-items: center;

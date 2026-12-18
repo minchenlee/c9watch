@@ -11,6 +11,10 @@ export interface TreeRowMeta {
 	depth: number;
 	/** Connector drawn before a child: `├─` or `└─`, indented by depth. */
 	connector: string | null;
+	/** The last child of its parent. */
+	last: boolean;
+	/** Levels above this one whose trunk passes this row. */
+	rails: number[];
 	relation: string | null;
 	inferred: boolean;
 	/** On a tree's first row: its title row (`shown` of the tree's `size`
@@ -78,7 +82,7 @@ export function arrangeByTree(
 		for (const list of children.values()) list.sort((a, b) => a.timestamp - b.timestamp);
 		const first = tops[0];
 		const seen = new Set<string>();
-		const walk = (e: HistoryEntry, depth: number, last: boolean) => {
+		const walk = (e: HistoryEntry, depth: number, last: boolean, rails: number[]) => {
 			const key = keyOf(e);
 			if (seen.has(key)) return;
 			seen.add(key);
@@ -86,6 +90,8 @@ export function arrangeByTree(
 			meta.set(key, {
 				depth,
 				connector: depth > 0 ? `${'   '.repeat(depth - 1)}${last ? '└─' : '├─'}` : null,
+				last,
+				rails,
 				relation: depth > 0 ? (e.tree?.relation ?? null) : null,
 				inferred: depth > 0 && !!e.tree?.inferred,
 				treeHeader:
@@ -102,7 +108,8 @@ export function arrangeByTree(
 				number: null
 			});
 			const kids = children.get(key) ?? [];
-			kids.forEach((kid, i) => walk(kid, depth + 1, i === kids.length - 1));
+			const below = depth > 0 && !last ? [...rails, depth] : rails;
+			kids.forEach((kid, i) => walk(kid, depth + 1, i === kids.length - 1, below));
 		};
 		// With the root shown, members whose parent a search hides hang under
 		// it with no relation; without it, the tops stand side by side, so
@@ -110,7 +117,7 @@ export function arrangeByTree(
 		const rootShown = present.has(rootKey);
 		tops.forEach((top, i) => {
 			const nested = rootShown && i > 0;
-			walk(top, nested ? 1 : 0, i === tops.length - 1);
+			walk(top, nested ? 1 : 0, i === tops.length - 1, []);
 			if (nested || !rootShown) {
 				const m = meta.get(keyOf(top))!;
 				m.relation = null;
@@ -123,6 +130,8 @@ export function arrangeByTree(
 		meta.set(keyOf(e), {
 			depth: 0,
 			connector: null,
+			last: true,
+			rails: [],
 			relation: null,
 			inferred: false,
 			treeHeader: null,
@@ -145,6 +154,10 @@ export interface TreeListRow<T> {
 	/** 0 for a tree's top and for items in no tree. */
 	depth: number;
 	connector: string | null;
+	/** The last child of its parent. */
+	last: boolean;
+	/** Levels above this one whose trunk passes this row. */
+	rails: number[];
 	/** On a tree's top: the tree's root key and how many of `items` it holds. */
 	top: { root: string; count: number } | null;
 	/** The tree's root key, for every member. */
@@ -174,7 +187,7 @@ export function treeListRows<T>(
 		const t = tree(item);
 		const members = t ? byRoot.get(t.root)! : null;
 		if (!t || !members || members.length < 2) {
-			out.push({ item, depth: 0, connector: null, top: null, root: null });
+			out.push({ item, depth: 0, connector: null, last: true, rails: [], top: null, root: null });
 			continue;
 		}
 		if (done.has(t.root)) continue;
@@ -191,18 +204,21 @@ export function treeListRows<T>(
 		// The root itself leads; else the earliest top.
 		tops.sort((a, b) => Number(key(b) === t.root) - Number(key(a) === t.root) || byTime(a, b));
 		for (const list of children.values()) list.sort(byTime);
-		const walk = (m: T, depth: number, last: boolean, first: boolean) => {
+		const walk = (m: T, depth: number, last: boolean, first: boolean, rails: number[]) => {
 			out.push({
 				item: m,
 				depth,
 				connector: depth > 0 ? `${'  '.repeat(depth - 1)}${last ? '└' : '├'}` : null,
+				last,
+				rails,
 				top: first ? { root: t.root, count: members.length } : null,
 				root: t.root
 			});
 			const kids = children.get(key(m)) ?? [];
-			kids.forEach((kid, i) => walk(kid, depth + 1, i === kids.length - 1, false));
+			const below = depth > 0 && !last ? [...rails, depth] : rails;
+			kids.forEach((kid, i) => walk(kid, depth + 1, i === kids.length - 1, false, below));
 		};
-		tops.forEach((m, i) => walk(m, i === 0 ? 0 : 1, i === tops.length - 1, i === 0));
+		tops.forEach((m, i) => walk(m, i === 0 ? 0 : 1, i === tops.length - 1, i === 0, []));
 	}
 	return out;
 }

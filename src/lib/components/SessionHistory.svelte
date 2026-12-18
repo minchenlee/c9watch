@@ -14,6 +14,7 @@
 	import { providerFilter } from '$lib/stores/provider-filter';
 	import { matchesProvider, providerFilterLabel, providerSessionKey } from '$lib/provider';
 	import ProviderBadge from './ProviderBadge.svelte';
+	import TreeRails from './TreeRails.svelte';
 	import ReviewMark from './ReviewMark.svelte';
 
 	// ── Props ────────────────────────────────────────────────────────
@@ -477,6 +478,7 @@
 						{#each group.entries as entry, i (entryKey(entry))}
 							{@const snippet = query.trim() ? (deepSearchResults?.get(entryKey(entry)) ?? null) : null}
 							{@const tm = group.meta?.get(entryKey(entry)) ?? null}
+							{@const nextTm = group.entries[i + 1] ? (group.meta?.get(entryKey(group.entries[i + 1])) ?? null) : null}
 							{#if tm?.treeHeader}
 								<div class="tree-header"><span class="tree-label">TREE</span>&nbsp;· {tm.treeHeader.shown < tm.treeHeader.size ? `${tm.treeHeader.shown} of ${tm.treeHeader.size} sessions shown` : `${tm.treeHeader.size} sessions`} · {relativeTime(tm.treeHeader.timestamp)}</div>
 							{:else if tm?.ownHeader}
@@ -486,12 +488,14 @@
 								class="session-row session-row-grid"
 								class:has-snippet={!!snippet}
 								class:tree-child={!!tm?.connector}
+								class:tree-row={!!tm && (tm.depth > 0 || (nextTm?.depth ?? 0) > 0)}
 								onclick={() => handleSelectEntry(entry)}
 								in:flyIn|global={{ index: baseIdx + 1 + i, duration: 350, stride: 25 }}
 							>
+								{#if tm}<TreeRails depth={tm.depth} last={tm.last} rails={tm.rails} base={46} step={20} reach={11} mid={21} gap={6} opens={tm.depth === 0 && (nextTm?.depth ?? 0) > 0 ? 32 : false} inferred={tm.inferred} />{/if}
 								<span class="row-number">{tm ? (tm.number ?? '') : i + 1}</span>
 								<span class="row-prompt">
-									{#if tm?.connector}<span class="tree-connector" aria-hidden="true">{tm.connector}</span>{#if tm.relation}<span class="tree-relation" class:inferred={tm.inferred} title={tm.inferred ? 'Matched, not recorded' : undefined}>{tm.inferred ? 'INFERRED' : tm.relation.toUpperCase()}</span>{/if}{/if}
+									{#if tm?.connector}<span class="tree-indent" style:width="{tm.depth * 20}px" aria-hidden="true"></span>{#if tm.relation}<span class="tree-relation" class:inferred={tm.inferred} title={tm.inferred ? 'Matched, not recorded' : undefined}>{tm.inferred ? 'INFERRED' : tm.relation.toUpperCase()}</span>{/if}{/if}
 									{#if entryTitle(entry)}<span class="row-title">{@html highlight(entryTitle(entry), query)}</span>{/if}
 									<span class="row-display">{@html highlight((snippet ?? entry.display) || (isSourceGone(entry) ? PROMPT_NOT_KEPT : '(no prompt)'), query)}</span>
 									{#if entry.worktree}<span class="row-worktree" title={`Worktree: ${entry.project}`}>{entry.worktree}</span>{/if}
@@ -850,10 +854,14 @@
 		color: var(--text-secondary);
 	}
 
-	.tree-connector {
-		color: var(--text-muted);
-		white-space: pre;
-		margin-right: var(--space-xs);
+	.tree-indent {
+		display: inline-block;
+	}
+
+	/* Tree lines (TreeRails) reach into the gap between rows. */
+	.session-row.tree-row {
+		position: relative;
+		overflow: visible;
 	}
 
 	.tree-relation {

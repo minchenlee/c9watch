@@ -83,3 +83,18 @@ test('review list pulls a tree together where its first member stands', () => {
   assert.equal(rows[1].root, 'a:lead');
   assert.equal(rows[3].top, null);
 });
+
+test('a deeper child keeps the trunk of an ancestor that has more children', () => {
+  const items = [
+    { k: 'a:lead', tree: { root: 'a:lead' }, t: 1 },
+    { k: 'a:mid', tree: { root: 'a:lead', parent: 'a:lead' }, t: 2 },
+    { k: 'a:leaf', tree: { root: 'a:lead', parent: 'a:mid' }, t: 3 },
+    { k: 'a:other', tree: { root: 'a:lead', parent: 'a:lead' }, t: 4 }
+  ];
+  const rows = treeListRows(items, (i) => i.k, (i) => i.tree, (i) => i.t);
+  const leaf = rows.find((r) => r.item.k === 'a:leaf');
+  assert.deepEqual(leaf.rails, [1]);
+  assert.equal(leaf.last, true);
+  assert.equal(rows.find((r) => r.item.k === 'a:mid').last, false);
+  assert.equal(rows.find((r) => r.item.k === 'a:other').last, true);
+});
