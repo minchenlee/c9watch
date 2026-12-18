@@ -272,7 +272,9 @@ session runs in `auto` or `ask` mode. So a check still open after 35 s (`GRACE_M
 guess) with no `permission_resolved`, outside yolo mode, counts as a prompt. Known errors: (a) a \
 prompt shows only 35 s after it opened, and one answered sooner is never shown; (b) a classifier \
 timeout raised in the config (up to 120 s) or a slow hook can show NeedsAttention for a check \
-that was never shown";
+that was never shown. Real 1.0.45 logs (built from that source) match: a check allowed without \
+asking is resolved within milliseconds, and the mode the user picks is saved only in the shared \
+`~/.grok/config.toml`, not per session";
 
 const GROK_V2_LONG_TURN_NOTE: &str = "a running Grok Build 2.x turn counts only while a process \
 named by the session's `sessionHost` key runs and started no later than the session's last \
