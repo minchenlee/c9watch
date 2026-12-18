@@ -216,7 +216,9 @@
 		const root = treeRoot;
 		const rows = toReviewRows;
 		const last = rows.reduce((at, row, i) => (row.root === root ? i : at), -1);
-		const next = rows.slice(last + 1).find((row) => row.root !== root) ?? [...rows].reverse().find((row) => row.root !== root) ?? null;
+		// A tree's top row or a lone session, never a member inside another tree.
+		const leads = (row: (typeof rows)[number]) => row.root !== root && (row.top !== null || row.root === null);
+		const next = rows.slice(last + 1).find(leads) ?? [...rows].reverse().find(leads) ?? null;
 		try {
 			const done = await setManyReviewed(open);
 			if (done === null) actionError = 'Marking is not available here.';
@@ -674,8 +676,8 @@
 		if (handled) event.preventDefault();
 	}
 
-	/** Where the REVIEW list draws its tree lines (px): trunks sit 6px into the parent's title, kids indent 16px a level. */
-	const LIST_RAIL = { base: 26, step: 16, reach: 7, mid: 17, opens: 32 };
+	/** Where the REVIEW list draws its tree lines (px): trunks sit 8px left of the parent's text, so they never cross its second line; kids indent 16px a level. */
+	const LIST_RAIL = { base: 12, step: 16, reach: 20, mid: 17, opens: 32 };
 </script>
 
 <svelte:window onkeydown={handleKey} />

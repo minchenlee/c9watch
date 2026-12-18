@@ -131,6 +131,10 @@ fn from_gitdir_file(top: &Path, dot_git: &Path) -> Option<RepoIdentity> {
     let common = normalize(&absolute_from(&admin, Path::new(common)));
     let root = if common.file_name().is_some_and(|n| n == ".git") {
         common.parent()?.to_path_buf()
+    } else if let Some(parent) = bare_owner(&common) {
+        // The "bare repo + worktrees" layout: `proj/.git` is a file naming
+        // `proj/.bare`, so `proj` is the repository.
+        parent
     } else {
         // A bare repository: the shared folder is the repository.
         common
@@ -142,6 +146,20 @@ fn from_gitdir_file(top: &Path, dot_git: &Path) -> Option<RepoIdentity> {
         root: path_string(&root),
         worktree: top.file_name().and_then(|n| n.to_str()).map(str::to_string),
     })
+}
+
+/// The folder whose `.git` file points at the bare repository `common`, when
+/// `common` sits directly inside it.
+fn bare_owner(common: &Path) -> Option<PathBuf> {
+    let parent = common.parent()?;
+    let text = std::fs::read_to_string(parent.join(".git")).ok()?;
+    let target = text
+        .lines()
+        .find_map(|l| l.strip_prefix("gitdir:"))
+        .map(str::trim)
+        .filter(|t| !t.is_empty())?;
+    (normalize(&absolute_from(parent, Path::new(target))) == normalize(common))
+        .then(|| parent.to_path_buf())
 }
 
 /// `path`, joined onto `base` when relative.
@@ -253,6 +271,24 @@ mod tests {
         let got = resolve(&sub).unwrap();
         assert_eq!(got.root, path_string(&sub));
         assert_eq!(got.worktree, None);
+    }
+
+    #[test]
+    fn bare_repo_beside_its_worktrees_is_one_repository() {
+        // proj/.bare is bare, proj/.git says `gitdir: ./.bare`, and the
+        // worktrees sit in proj/main and proj/feat.
+        let tmp = tempfile::tempdir().unwrap();
+        let proj = tmp.path().join("proj");
+        fs::create_dir_all(proj.join(".bare/worktrees/feat")).unwrap();
+        write(&proj.join(".git"), "gitdir: ./.bare\n");
+        write(&proj.join(".bare/worktrees/feat/commondir"), "../..\n");
+        write(&proj.join("feat/.git"), "gitdir: ../.bare/worktrees/feat\n");
+        let top = resolve(&proj).unwrap();
+        assert_eq!(top.root, path_string(&proj));
+        let wt = resolve(&proj.join("feat")).unwrap();
+        assert_eq!(wt.root, path_string(&proj));
+        assert_eq!(wt.name(), "proj");
+        assert_eq!(wt.worktree.as_deref(), Some("feat"));
     }
 
     #[test]
