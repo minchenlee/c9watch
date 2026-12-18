@@ -7,6 +7,7 @@ pub mod alerts;
 mod cache;
 pub mod claude_files;
 pub use claude_files::{find_claude_session_file, find_claude_session_file_under};
+pub mod agent_messages;
 pub mod codex;
 #[cfg(test)]
 mod corpus_replay;
@@ -16,12 +17,14 @@ mod corpus_replay;
 pub(crate) mod corpus_support;
 pub mod cursor;
 pub mod custom_names;
+pub mod derived_from;
 pub mod detector;
 #[cfg(test)]
 mod health_replay;
 pub mod hidden_sessions;
 #[cfg(test)]
 mod hook_replay;
+pub mod launched_by;
 mod open_files;
 pub mod opencode;
 pub(crate) mod opencode_db;

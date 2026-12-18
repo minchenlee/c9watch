@@ -9,6 +9,97 @@
       "type": "string",
       "x-open-enum": true
     },
+    "EndedLaunch": {
+      "properties": {
+        "endedAt": {
+          "type": "string",
+          "x-sensitivity": "metadata"
+        },
+        "id": {
+          "type": "string",
+          "x-sensitivity": "public"
+        },
+        "projectPath": {
+          "type": "string",
+          "x-sensitivity": "metadata"
+        },
+        "startedAt": {
+          "type": "string",
+          "x-sensitivity": "metadata"
+        },
+        "title": {
+          "type": "string",
+          "x-sensitivity": "conversation"
+        }
+      },
+      "required": [
+        "id",
+        "startedAt",
+        "endedAt"
+      ],
+      "type": "object"
+    },
+    "LaunchedBy": {
+      "properties": {
+        "provider": {
+          "$ref": "#/$defs/SessionProvider",
+          "x-sensitivity": "public"
+        },
+        "sessionId": {
+          "type": "string",
+          "x-sensitivity": "public"
+        },
+        "inferred": {
+          "type": "boolean",
+          "x-sensitivity": "public"
+        }
+      },
+      "required": [
+        "provider",
+        "sessionId"
+      ],
+      "type": "object"
+    },
+    "MessagePeer": {
+      "properties": {
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-sensitivity": "conversation"
+        },
+        "name": {
+          "type": "string",
+          "x-sensitivity": "conversation"
+        },
+        "received": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer",
+          "x-sensitivity": "metadata"
+        },
+        "sent": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer",
+          "x-sensitivity": "metadata"
+        },
+        "sessionKey": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-sensitivity": "public"
+        }
+      },
+      "required": [
+        "name",
+        "sent",
+        "received"
+      ],
+      "type": "object"
+    },
     "NotificationEvent": {
       "properties": {
         "alert": {
@@ -222,6 +313,13 @@
           ],
           "x-sensitivity": "conversation"
         },
+        "endedLaunches": {
+          "items": {
+            "$ref": "#/$defs/EndedLaunch"
+          },
+          "type": "array",
+          "x-sensitivity": "metadata"
+        },
         "entrypoint": {
           "type": [
             "string",
@@ -266,11 +364,29 @@
           "type": "string",
           "x-sensitivity": "conversation"
         },
+        "launchedBy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LaunchedBy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "x-sensitivity": "public"
+        },
         "messageCount": {
           "format": "uint32",
           "minimum": 0,
           "type": "integer",
           "x-sensitivity": "public"
+        },
+        "messagePeers": {
+          "items": {
+            "$ref": "#/$defs/MessagePeer"
+          },
+          "type": "array",
+          "x-sensitivity": "metadata"
         },
         "model": {
           "type": [
