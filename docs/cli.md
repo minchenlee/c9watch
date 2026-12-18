@@ -1,6 +1,6 @@
 # c9watch CLI
 
-A JSON-based CLI for monitoring and querying coding-agent sessions: <!-- harness:agents -->Claude Code, Codex, Cursor Agent, Pi, OpenCode, GitHub Copilot CLI (preview) and Grok Build CLI (preview)<!-- /harness:agents -->. Designed for agent-to-agent workflows — all output is structured JSON on stdout, with no stderr noise.
+A JSON-based CLI for monitoring and querying coding-agent sessions: <!-- harness:agents -->Claude Code, Codex, Cursor Agent, Pi, OpenCode, GitHub Copilot CLI (preview), Grok Build CLI (preview) and oh-my-pi (preview)<!-- /harness:agents -->. Designed for agent-to-agent workflows — all output is structured JSON on stdout, with no stderr noise.
 
 Not every command covers every provider. See [Provider coverage](#provider-coverage).
 
@@ -126,7 +126,7 @@ in the order their first session is listed.
 
 Null/empty optional fields are omitted to save tokens.
 
-Every session also has `provider` (<!-- harness:keys -->`claudeCode`, `codex`, `cursor`, `pi`, `opencode`, `copilot`, `grokBuild`<!-- /harness:keys -->) and `sessionKey` (`provider:id`).
+Every session also has `provider` (<!-- harness:keys -->`claudeCode`, `codex`, `cursor`, `pi`, `opencode`, `copilot`, `grokBuild`, `omp`<!-- /harness:keys -->) and `sessionKey` (`provider:id`).
 
 #### Status values
 
@@ -1203,7 +1203,7 @@ status for it.
 
 `list`, `status`, `self`, `watch`, `wait` and `tree` take `--provider <name>` to read
 only some providers. Names are the `provider` keys of the JSON output:
-<!-- harness:keys -->`claudeCode`, `codex`, `cursor`, `pi`, `opencode`, `copilot`, `grokBuild`<!-- /harness:keys -->. Repeat the flag or separate
+<!-- harness:keys -->`claudeCode`, `codex`, `cursor`, `pi`, `opencode`, `copilot`, `grokBuild`, `omp`<!-- /harness:keys -->. Repeat the flag or separate
 names with commas.
 
 ```bash
@@ -1251,21 +1251,21 @@ If the prefix is ambiguous (matches multiple sessions), an error is returned. Pr
 ## Provider coverage
 
 <!-- harness:coverage:start -->
-| Command | Claude Code | Codex | Cursor Agent | Pi | OpenCode | GitHub Copilot CLI (preview) | Grok Build CLI (preview) |
-|---|---|---|---|---|---|---|---|
-| `list`, `status`, `watch`, `wait` | yes | yes | yes | yes | yes | yes | yes |
-| `tree`, `wait --children` | yes (subagents, teammates) | yes (threads) | yes (subagent chats) | yes (no links) | yes (child sessions) | yes (no links) | yes (no links) |
-| `view` | yes | yes | yes | yes | yes | yes | no |
-| `history`, `search` | yes | yes | yes | yes | no | no | no |
-| `cost` | yes | yes | no | yes | no | no | no |
-| `activity` | yes | yes | no | no | no | no | no |
-| `tasks`, `stop`, `self` | yes | no | no | no | no | no | no |
+| Command | Claude Code | Codex | Cursor Agent | Pi | OpenCode | GitHub Copilot CLI (preview) | Grok Build CLI (preview) | oh-my-pi (preview) |
+|---|---|---|---|---|---|---|---|---|
+| `list`, `status`, `watch`, `wait` | yes | yes | yes | yes | yes | yes | yes | yes |
+| `tree`, `wait --children` | yes (subagents, teammates) | yes (threads) | yes (subagent chats) | yes (no links) | yes (child sessions) | yes (no links) | yes (no links) | yes (no links) |
+| `view` | yes | yes | yes | yes | yes | yes | no | yes |
+| `history`, `search` | yes | yes | yes | yes | no | no | no | yes |
+| `cost` | yes | yes | no | yes | no | no | no | yes |
+| `activity` | yes | yes | no | no | no | no | no | no |
+| `tasks`, `stop`, `self` | yes | no | no | no | no | no | no | no |
 <!-- harness:coverage:end -->
 
 The table is generated from each provider's adapter (a test compares it).
 What `tree` links for each provider is in [`tree`](#tree--who-started-whom).
 
-`NeedsAttention` is not reported for every provider: <!-- harness:needs-attention -->Claude Code, Codex, GitHub Copilot CLI and Grok Build CLI sessions can show it; Cursor Agent, Pi and OpenCode sessions never do<!-- /harness:needs-attention -->. For Codex an approval of an escalated command is a 35-second heuristic, and so is a GitHub Copilot CLI permission request. [accuracy-matrix.md](accuracy-matrix.md) says, for each provider, whether a test proves it. With the opt-in Codex hook ([report.md](report.md)) a Codex approval shows at once.
+`NeedsAttention` is not reported for every provider: <!-- harness:needs-attention -->Claude Code, Codex, GitHub Copilot CLI, Grok Build CLI and oh-my-pi sessions can show it; Cursor Agent, Pi and OpenCode sessions never do<!-- /harness:needs-attention -->. For Codex an approval of an escalated command is a 35-second heuristic, and so is a GitHub Copilot CLI permission request. [accuracy-matrix.md](accuracy-matrix.md) says, for each provider, whether a test proves it. With the opt-in Codex hook ([report.md](report.md)) a Codex approval shows at once.
 
 ### OpenCode
 
