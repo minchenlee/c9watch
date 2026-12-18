@@ -8,11 +8,11 @@
  */
 import { mockIPC, mockWindows } from '@tauri-apps/api/mocks';
 import * as fx from '../classic/fixtures';
+import { reviewActivity, reviewChanges, reviewConversation, reviewQueue, markReviewed, markManyReviewed } from '../classic/fixtures/review';
 import { activity, activityConversations, activitySubagents, largeActivity, richActivity } from '../classic/fixtures/activity';
 import { harnessDoctor, harnessDoctorAttention, uncertainReason } from '../classic/fixtures/harness';
 import { goneActivity, goneSessionId, historyWithGoneRow, localIndexStatus, retentionChange, retentionPreview } from '../classic/fixtures/local-index';
 import { treeEndedLaunches, treeMessagePeers, treeSessions } from '../classic/fixtures/tree';
-import { reviewActivity, reviewChanges, reviewConversation, reviewQueue, markReviewed, markManyReviewed } from '../classic/fixtures/review';
 
 export interface VisualOptions {
 	/** Tauri window label: `main` or `popover`. */
