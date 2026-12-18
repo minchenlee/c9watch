@@ -8,10 +8,10 @@
 //! shape is the session event schema shipped in the npm package
 //! `@github/copilot` 1.0.121 (`schemas/session-events.schema.json` and
 //! `copilot-sdk/generated/session-events.d.ts`), read without running it.
-//! No real Copilot CLI record has been read: the corpus has none yet
-//! (`corpusDir: null` in the harness registry) and the tests use a
-//! synthetic fixture (`tests/fixtures/copilot-synthetic.json`), so what
-//! follows is the schema's word, not an observation.
+//! The tests use a synthetic fixture (`tests/fixtures/copilot-synthetic.json`)
+//! and, since 2026-12-18, real 1.0.128 logs written by the real CLI against
+//! a stub model (`tests/fixtures/copilot-real/1.0.128`, see its README);
+//! the corpus has none yet (`corpusDir: null` in the harness registry).
 //!
 //! Each line is `{type, data, id, timestamp, parentId, agentId?, ...}`.
 //! Events the schema marks `ephemeral` are "not persisted to the session
@@ -26,10 +26,11 @@
 //!   `session.error` also marks the turn as ended with an error);
 //! - a pending `ask_user` tool: needs the user;
 //! - a `permission.requested` with no `permission.completed` for its
-//!   `requestId`: needs the user once it has been open for 35 s, working
-//!   before (a heuristic: a request that a permission rule or the allow-all
-//!   mode approves is written too, and the two look the same on disk). One
-//!   with `resolvedByHook: true` asks nothing. `abort`, `session.error`, a
+//!   `requestId`: needs the user. From 1.0.128 on at once (the real log
+//!   writes no request for a command a rule or `--allow-all-tools`
+//!   approves); for an older or unknown version only once it has been open
+//!   for 35 s, working before (the schema does not say whether such
+//!   requests are written). One with `resolvedByHook: true` asks nothing. `abort`, `session.error`, a
 //!   main-agent `assistant.turn_end` or a new `user.message` ends every
 //!   request still open;
 //! - `session.shutdown`: the session ended, no row;
@@ -43,12 +44,17 @@
 //! flight (working or waiting) with no write for 10 minutes; an idle
 //! session stays certain. A log with no complete record is not listed.
 //!
-//! Liveness: no process evidence. Whether the CLI keeps `events.jsonl`
-//! open, and the name of its per-session in-use lock, are not confirmed, so
-//! a session is shown while its log was written in the last 30 minutes
-//! (idle) or 4 hours (working or waiting), and not after `session.shutdown`.
-//! A killed Copilot CLI therefore stays listed until that window ends (an
-//! accuracy-matrix gap).
+//! Liveness: a session is shown while its log was written in the last 30
+//! minutes (idle) or 4 hours (working or waiting), and not after
+//! `session.shutdown`. Within that window the session folder's in-use locks
+//! decide when there are any: Copilot CLI writes `inuse.<pid>.lock` while a
+//! process has the session open and removes it on a normal exit, so a lock
+//! whose pid is gone, or now belongs to a process that started after the
+//! lock was written, means the session's process was killed: not listed.
+//! From 1.0.128 on a folder with no lock means the same once the log is 5 s
+//! old: the next Copilot CLI to start removes the locks a killed one left.
+//! A lock whose process runs also keeps a long silent turn certain. With no
+//! lock (an older release) the window alone decides.
 //!
 //! Each poll reads a log from where the last read stopped; a log that is
 //! shorter, another file (Unix: device and inode), or whose first 4 KiB or
@@ -99,6 +105,17 @@ const TAIL_BYTES: usize = 256;
 /// A permission request open this long counts as waiting for the user
 /// (the same guess as Codex's `CODEX_ESCALATION_APPROVAL_DELAY_MS`).
 pub(crate) const PERMISSION_GRACE_MS: i64 = 35_000;
+/// The first Copilot CLI release seen to write `permission.requested` only
+/// for a prompt the user has to answer (a real 1.0.128 log, 2026-12-18:
+/// commands a rule or `--allow-all-tools` approves write no request). From
+/// it on, an open request is a prompt at once.
+const PROMPT_ONLY_REQUESTS_SINCE: (u64, u64, u64) = (1, 0, 128);
+/// A process that started this long after the in-use lock was written
+/// still counts as its owner (clock and file-time rounding).
+const LOCK_START_MARGIN_MS: i64 = 5_000;
+/// A 1.0.128 or later log this old with no in-use lock beside it belongs to
+/// no running Copilot CLI.
+const NO_LOCK_GRACE_SECS: u64 = 5;
 /// A working or waiting session with no write for longer is uncertain.
 pub(crate) const STALE_SECS: u64 = 10 * 60;
 /// Why such a session is uncertain (roadmap M2 case (b)).
@@ -345,10 +362,14 @@ fn session_logs(root: &Path) -> Result<Vec<(String, PathBuf)>, String> {
 /// The live sessions under `home`: logs written within their window and
 /// not ended.
 pub(crate) fn detect_under(home: &Path) -> Result<Vec<DetectedSession>, String> {
-    detect_at(home, SystemTime::now())
+    detect_at(home, SystemTime::now(), &mut process_start)
 }
 
-fn detect_at(home: &Path, now: SystemTime) -> Result<Vec<DetectedSession>, String> {
+fn detect_at(
+    home: &Path,
+    now: SystemTime,
+    start: &mut dyn FnMut(u32) -> ProcessStart,
+) -> Result<Vec<DetectedSession>, String> {
     static CACHE: LazyLock<Mutex<LogCache>> = LazyLock::new(|| Mutex::new(LogCache::default()));
     let now_ms = system_ms(now);
     let mut sessions = Vec::new();
@@ -377,7 +398,7 @@ fn detect_at(home: &Path, now: SystemTime) -> Result<Vec<DetectedSession>, Strin
         if let Ok(mut cache) = CACHE.lock() {
             cache.insert(log.clone(), read);
         }
-        seen.insert(log);
+        seen.insert(log.clone());
         // No complete record yet: nothing to show (decision record, M9).
         if empty {
             continue;
@@ -390,9 +411,26 @@ fn detect_at(home: &Path, now: SystemTime) -> Result<Vec<DetectedSession>, Strin
         if age >= window {
             continue;
         }
+        let owner = match log.parent() {
+            Some(dir) => lock_owner(dir, start),
+            None => LockOwner::Unknown,
+        };
+        // The Copilot CLI that had the session open is gone (killed, or
+        // its pid reused): the session ended. From 1.0.128 on a folder with
+        // no lock means the same, once the log is a few seconds old (a
+        // Copilot CLI starting next removes the locks a killed one left,
+        // and writes its own just after the log's first record).
+        let unlocked = owner == LockOwner::NoLock
+            && requests_are_prompts(summary.copilot_version.as_deref())
+            && age >= NO_LOCK_GRACE_SECS;
+        if owner == LockOwner::Gone || unlocked {
+            continue;
+        }
         // A turn in flight with no write for this long may belong to a
-        // Copilot CLI that is gone: uncertain, not Working or waiting.
-        summary.stale = summary.phase != Phase::Idle && age > STALE_SECS;
+        // Copilot CLI that is gone: uncertain, not Working or waiting,
+        // unless a lock shows its process still runs.
+        summary.stale =
+            summary.phase != Phase::Idle && age > STALE_SECS && owner != LockOwner::Running;
         let cwd = summary.cwd.clone().unwrap_or_default();
         let project_name = crate::session::project_name_from_path(&cwd);
         let base = DetectedSession::read_only(
@@ -627,6 +665,8 @@ pub(crate) struct CopilotSummary {
     last_timestamp: String,
     started_at_ms: Option<i64>,
     pending_tool_name: Option<String>,
+    /// `copilotVersion` of the latest `session.start` or `session.resume`.
+    copilot_version: Option<String>,
     ended_with_error: bool,
     health: RecordHealth,
     /// Working or waiting with no write for over [`STALE_SECS`].
@@ -764,14 +804,21 @@ impl LogState {
         apply(&mut self.summary, &mut self.turn, &value, previous_ms);
     }
 
-    /// The card at `now_ms`, for a log last written at `written_ms`. A
-    /// permission request counts as waiting for the user only once it has
-    /// been open for [`PERMISSION_GRACE_MS`]: one that a rule or the
-    /// allow-all mode approves is written too, and nothing on disk tells
-    /// the two apart until its `permission.completed` follows.
+    /// The card at `now_ms`, for a log last written at `written_ms`. From
+    /// Copilot CLI 1.0.128 on, an open permission request is a prompt at
+    /// once ([`PROMPT_ONLY_REQUESTS_SINCE`]). For an older or unknown
+    /// version it counts as waiting for the user only once it has been
+    /// open for [`PERMISSION_GRACE_MS`]: the 1.0.121 schema does not say
+    /// whether a request that a rule or the allow-all mode approves is
+    /// written too.
     fn view(&self, now_ms: i64, written_ms: i64) -> CopilotSummary {
         let turn = &self.turn;
         let mut summary = self.summary.clone();
+        let grace_ms = if requests_are_prompts(summary.copilot_version.as_deref()) {
+            0
+        } else {
+            PERMISSION_GRACE_MS
+        };
         summary.phase = turn.phase;
         summary.pending_tool_name = None;
         if turn.phase == Phase::Ended {
@@ -781,7 +828,7 @@ impl LogState {
             // A time after the log's last write (a clock ahead) counts
             // as that write, so the grace period still ends.
             let at = p.at_ms.map_or(written_ms, |at| at.min(written_ms));
-            now_ms.saturating_sub(at) >= PERMISSION_GRACE_MS
+            now_ms.saturating_sub(at) >= grace_ms
         });
         if let Some(permission) = due {
             summary.phase = Phase::Waiting;
@@ -794,6 +841,142 @@ impl LogState {
             summary.phase = Phase::Working;
         }
         summary
+    }
+}
+
+/// `major.minor.patch` of a `copilotVersion` (a pre-release suffix is
+/// dropped).
+fn parse_version(version: &str) -> Option<(u64, u64, u64)> {
+    let core = version.trim().split(['-', '+']).next()?;
+    let mut parts = core.split('.').map(|p| p.parse::<u64>().ok());
+    Some((
+        parts.next()??,
+        parts.next()??,
+        parts.next().flatten().unwrap_or(0),
+    ))
+}
+
+/// Whether this Copilot CLI writes `permission.requested` only for a
+/// prompt (see [`PROMPT_ONLY_REQUESTS_SINCE`]).
+fn requests_are_prompts(version: Option<&str>) -> bool {
+    version
+        .and_then(parse_version)
+        .is_some_and(|v| v >= PROMPT_ONLY_REQUESTS_SINCE)
+}
+
+/// What a session folder's in-use locks say about the Copilot CLI that
+/// writes its log. Copilot CLI writes `inuse.<pid>.lock` (holding the pid)
+/// and keeps `inuse.<pid>.hold` open while a process has the session open,
+/// and removes both when it exits normally (real 1.0.128 runs,
+/// 2026-12-18); a killed process leaves them behind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LockOwner {
+    /// The folder holds no lock: no process has the session open (1.0.128
+    /// and later), or the release writes none (older ones, not checked).
+    NoLock,
+    /// The process table could not be read: the log's age decides, as
+    /// before.
+    Unknown,
+    /// A process named by a lock runs and started before the lock was
+    /// written.
+    Running,
+    /// Every lock names a process that is gone, or one that started after
+    /// its lock was written (the pid was reused).
+    Gone,
+}
+
+/// A running process's start time, as [`LockOwner`] needs it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProcessStart {
+    /// No process has that pid.
+    NotRunning,
+    /// Running; its start time (ms) if known.
+    Running(Option<i64>),
+    /// The process table could not be read.
+    Unknown,
+}
+
+/// `(pid, lock written at ms)` of each `inuse.<pid>.lock` in `dir`.
+fn session_locks(dir: &Path) -> Vec<(u32, Option<i64>)> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let pid = name
+                .to_str()?
+                .strip_prefix("inuse.")?
+                .strip_suffix(".lock")?
+                .parse::<u32>()
+                .ok()
+                .filter(|pid| *pid > 0)?;
+            let written = entry
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .map(system_ms);
+            Some((pid, written))
+        })
+        .collect()
+}
+
+/// [`LockOwner`] of a session folder, with `start` telling a process's
+/// start time.
+fn lock_owner(dir: &Path, start: &mut dyn FnMut(u32) -> ProcessStart) -> LockOwner {
+    let locks = session_locks(dir);
+    if locks.is_empty() {
+        return LockOwner::NoLock;
+    }
+    let mut unknown = false;
+    for (pid, written) in locks {
+        match start(pid) {
+            ProcessStart::NotRunning => {}
+            ProcessStart::Unknown => unknown = true,
+            ProcessStart::Running(started) => match (started, written) {
+                (Some(started), Some(written))
+                    if started > written.saturating_add(LOCK_START_MARGIN_MS) => {}
+                _ => return LockOwner::Running,
+            },
+        }
+    }
+    if unknown {
+        LockOwner::Unknown
+    } else {
+        LockOwner::Gone
+    }
+}
+
+/// Start times from the process table, read only for the pids asked
+/// about (sysinfo; `kill(pid, 0)` where it is not supported).
+fn process_start(pid: u32) -> ProcessStart {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate};
+    static SYSTEM: LazyLock<Mutex<sysinfo::System>> =
+        LazyLock::new(|| Mutex::new(sysinfo::System::new()));
+    if !sysinfo::IS_SUPPORTED_SYSTEM {
+        return if crate::session::pid_check::pid_is_alive(pid) {
+            ProcessStart::Running(None)
+        } else {
+            ProcessStart::NotRunning
+        };
+    }
+    let Ok(mut system) = SYSTEM.lock() else {
+        return ProcessStart::Unknown;
+    };
+    let pid = Pid::from_u32(pid);
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[pid]),
+        true,
+        ProcessRefreshKind::new(),
+    );
+    match system.process(pid) {
+        None => ProcessStart::NotRunning,
+        Some(process) => ProcessStart::Running(
+            Some(process.start_time())
+                .filter(|s| *s > 0)
+                .map(|s| (s as i64).saturating_mul(1000)),
+        ),
     }
 }
 
@@ -831,6 +1014,7 @@ fn apply(summary: &mut CopilotSummary, turn: &mut Turn, value: &Value, previous_
             if let Some(model) = data_str(value, "selectedModel") {
                 summary.model = Some(model.to_string());
             }
+            summary.copilot_version = data_str(value, "copilotVersion").map(str::to_string);
             if kind == "session.start" {
                 summary.started_at_ms = data_str(value, "startTime")
                     .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
@@ -2008,5 +2192,196 @@ mod tests {
         if !listable {
             assert!(result.is_err());
         }
+    }
+
+    fn real_log(name: &str) -> String {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/copilot-real/1.0.128")
+            .join(name);
+        std::fs::read_to_string(path).unwrap()
+    }
+
+    /// The time of the last record of a log, in ms.
+    fn last_record_ms(text: &str) -> i64 {
+        text.lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .filter_map(|v| record_ms(&v))
+            .max()
+            .unwrap()
+    }
+
+    #[test]
+    fn versions_from_1_0_128_write_requests_only_for_prompts() {
+        assert_eq!(parse_version("1.0.128"), Some((1, 0, 128)));
+        assert_eq!(parse_version("1.1.0-beta.2"), Some((1, 1, 0)));
+        assert_eq!(parse_version("2.0"), Some((2, 0, 0)));
+        assert_eq!(parse_version("x"), None);
+        assert!(requests_are_prompts(Some("1.0.128")));
+        assert!(requests_are_prompts(Some("1.2.0")));
+        assert!(!requests_are_prompts(Some("1.0.127")));
+        assert!(!requests_are_prompts(Some("1.0.121")));
+        assert!(!requests_are_prompts(None));
+    }
+
+    /// Every record type of the real 1.0.128 logs is one the registry
+    /// knows, and each log reads without a record c9watch cannot place.
+    #[test]
+    fn real_1_0_128_logs_use_known_record_types() {
+        let known = crate::harness::entry(SessionProvider::Copilot)
+            .known_record_types
+            .clone();
+        for name in [
+            "prompts-approved.jsonl",
+            "allow-all-killed.jsonl",
+            "prompt-open.jsonl",
+        ] {
+            let text = real_log(name);
+            for line in text.lines() {
+                let value: Value = serde_json::from_str(line).unwrap();
+                let kind = value["type"].as_str().unwrap();
+                assert!(known.iter().any(|k| k == kind), "{name}: {kind}");
+            }
+            let summary = summarize_at(&text, last_record_ms(&text));
+            assert!(summary.health.unknown_types.is_empty(), "{name}");
+            assert_eq!(summary.health.unreadable_records, 0, "{name}");
+            assert_eq!(summary.health.uncertain, None, "{name}");
+        }
+    }
+
+    /// A real 1.0.128 prompt is waiting as soon as its request is written;
+    /// the answered, rule-allowed and allow-all logs end idle or ended.
+    #[test]
+    fn real_1_0_128_logs_replay_to_their_statuses() {
+        let open = real_log("prompt-open.jsonl");
+        let at = last_record_ms(&open);
+        let summary = summarize_at(&open, at);
+        assert_eq!(summary.phase, Phase::Waiting);
+        assert_eq!(summary.pending_tool_name.as_deref(), Some("shell"));
+        assert_eq!(summary.copilot_version.as_deref(), Some("1.0.128"));
+
+        let approved = real_log("prompts-approved.jsonl");
+        let summary = summarize_at(&approved, last_record_ms(&approved));
+        assert_eq!(summary.phase, Phase::Ended);
+
+        let killed = real_log("allow-all-killed.jsonl");
+        let summary = summarize_at(&killed, last_record_ms(&killed));
+        assert_eq!(summary.phase, Phase::Idle);
+        assert_eq!(summary.pending_tool_name, None);
+
+        // The same open request in a log from an older release still waits
+        // out the grace period.
+        let older = open.replace(
+            "\"copilotVersion\":\"1.0.128\"",
+            "\"copilotVersion\":\"1.0.121\"",
+        );
+        assert_eq!(summarize_at(&older, at).phase, Phase::Working);
+        assert_eq!(
+            summarize_at(&older, at + PERMISSION_GRACE_MS).phase,
+            Phase::Waiting
+        );
+    }
+
+    fn write_lock(dir: &Path, pid: u32, age: Duration) {
+        let lock = dir.join(format!("inuse.{pid}.lock"));
+        std::fs::write(&lock, pid.to_string()).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&lock)
+            .unwrap()
+            .set_modified(SystemTime::now() - age)
+            .unwrap();
+    }
+
+    #[test]
+    fn in_use_locks_tell_a_running_process_from_a_gone_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let now = system_ms(SystemTime::now());
+        let mut table = |pid: u32| match pid {
+            // Started an hour ago: owns a lock written since.
+            10 => ProcessStart::Running(Some(now - 3_600_000)),
+            // Started a minute ago: a reused pid for an older lock.
+            11 => ProcessStart::Running(Some(now - 60_000)),
+            12 => ProcessStart::Running(None),
+            13 => ProcessStart::Unknown,
+            _ => ProcessStart::NotRunning,
+        };
+        assert_eq!(lock_owner(dir, &mut table), LockOwner::NoLock);
+        std::fs::write(dir.join("inuse.10.hold"), "").unwrap();
+        std::fs::write(dir.join("inuse.x.lock"), "").unwrap();
+        assert_eq!(lock_owner(dir, &mut table), LockOwner::NoLock);
+
+        write_lock(dir, 99, Duration::from_secs(600));
+        assert_eq!(lock_owner(dir, &mut table), LockOwner::Gone);
+        write_lock(dir, 11, Duration::from_secs(600));
+        assert_eq!(lock_owner(dir, &mut table), LockOwner::Gone);
+        write_lock(dir, 10, Duration::from_secs(600));
+        assert_eq!(lock_owner(dir, &mut table), LockOwner::Running);
+
+        let other = tempfile::tempdir().unwrap();
+        write_lock(other.path(), 12, Duration::from_secs(600));
+        assert_eq!(lock_owner(other.path(), &mut table), LockOwner::Running);
+        let unknown = tempfile::tempdir().unwrap();
+        write_lock(unknown.path(), 99, Duration::from_secs(600));
+        write_lock(unknown.path(), 13, Duration::from_secs(600));
+        assert_eq!(lock_owner(unknown.path(), &mut table), LockOwner::Unknown);
+    }
+
+    /// A killed Copilot CLI leaves its lock behind: its session is no
+    /// longer listed. One whose process runs stays, and a long silent
+    /// turn is not uncertain then.
+    #[test]
+    fn a_session_whose_locked_process_is_gone_is_not_listed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let records = |version: &str| {
+            vec![
+                json!({"type": "session.start", "id": "1", "parentId": null, "timestamp": "2026-01-01T00:00:00Z",
+                    "data": {"sessionId": "s", "version": 1, "producer": "p", "copilotVersion": version,
+                        "startTime": "2026-01-01T00:00:00Z", "context": {"cwd": "/tmp/p"}}}),
+                event("user.message", json!({"content": "go"})),
+                event(
+                    "tool.execution_start",
+                    json!({"toolCallId": "c", "toolName": "bash"}),
+                ),
+            ]
+        };
+        let now = SystemTime::now();
+        let now_ms = system_ms(now);
+        let mut gone = |_: u32| ProcessStart::NotRunning;
+        let mut running = |_: u32| ProcessStart::Running(Some(now_ms - 3_600_000));
+        let stale = |sessions: &[DetectedSession]| {
+            sessions[0]
+                .payload
+                .as_ref()
+                .unwrap()
+                .get::<CopilotSummary>()
+                .unwrap()
+                .stale
+        };
+
+        // An older release with no lock: listed, and uncertain after 10
+        // silent minutes.
+        let log = write_log(home, "s", &records("1.0.121"), Duration::from_secs(20 * 60));
+        let sessions = detect_at(home, now, &mut gone).unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert!(stale(&sessions));
+
+        // 1.0.128 with no lock: no process has it open.
+        write_log(home, "s", &records("1.0.128"), Duration::from_secs(20 * 60));
+        assert!(detect_at(home, now, &mut gone).unwrap().is_empty());
+        // ... unless the log is only just written (the lock follows).
+        write_log(home, "s", &records("1.0.128"), Duration::from_secs(1));
+        assert_eq!(detect_at(home, now, &mut gone).unwrap().len(), 1);
+
+        // A lock left by a killed process hides it; one whose process runs
+        // keeps it listed and certain.
+        write_log(home, "s", &records("1.0.121"), Duration::from_secs(20 * 60));
+        let dir = log.parent().unwrap();
+        write_lock(dir, 4242, Duration::from_secs(30 * 60));
+        assert!(detect_at(home, now, &mut gone).unwrap().is_empty());
+        let sessions = detect_at(home, now, &mut running).unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert!(!stale(&sessions));
     }
 }
