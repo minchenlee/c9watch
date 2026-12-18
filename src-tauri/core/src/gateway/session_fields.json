@@ -18,11 +18,48 @@
         "sessionId": {
           "type": "string",
           "x-sensitivity": "public"
+        },
+        "inferred": {
+          "type": "boolean",
+          "x-sensitivity": "public"
         }
       },
       "required": [
         "provider",
         "sessionId"
+      ],
+      "type": "object"
+    },
+    "MessagePeer": {
+      "properties": {
+        "name": {
+          "type": "string",
+          "x-sensitivity": "conversation"
+        },
+        "received": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer",
+          "x-sensitivity": "metadata"
+        },
+        "sent": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer",
+          "x-sensitivity": "metadata"
+        },
+        "sessionKey": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-sensitivity": "public"
+        }
+      },
+      "required": [
+        "name",
+        "sent",
+        "received"
       ],
       "type": "object"
     },
@@ -299,6 +336,13 @@
           "minimum": 0,
           "type": "integer",
           "x-sensitivity": "public"
+        },
+        "messagePeers": {
+          "items": {
+            "$ref": "#/$defs/MessagePeer"
+          },
+          "type": "array",
+          "x-sensitivity": "metadata"
         },
         "model": {
           "type": [

@@ -38,6 +38,10 @@ const CODEX_VAR: &str = "CODEX_THREAD_ID";
 pub struct LaunchedBy {
     pub provider: SessionProvider,
     pub session_id: String,
+    /// Matched by command, folder and start time (`session::launch_match`),
+    /// not read from the process environment.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub inferred: bool,
 }
 
 impl LaunchedBy {
@@ -91,6 +95,7 @@ pub(crate) fn decide(
                 return Some(LaunchedBy {
                     provider: SessionProvider::ClaudeCode,
                     session_id: id.clone(),
+                    inferred: false,
                 });
             }
         }
@@ -99,6 +104,7 @@ pub(crate) fn decide(
                 return Some(LaunchedBy {
                     provider: SessionProvider::Codex,
                     session_id: id.clone(),
+                    inferred: false,
                 });
             }
         }
@@ -131,12 +137,32 @@ fn read_facts(pid: u32) -> ProcessFacts {
     }
 }
 
-/// Set `launched_by` on the sessions that have a process (`pid` other than
-/// 0), reading each process once.
+/// Set `launched_by` on the sessions that have a process, reading each
+/// process once: the session's own `pid`, or for a Codex session the
+/// `codex` process that holds only its rollout open.
 pub(crate) fn fill(sessions: &mut [crate::session::enrichment::Session]) {
     if let Ok(mut decided) = DECIDED.lock() {
-        fill_with(sessions, &mut decided, read_facts);
+        fill_with(sessions, &mut decided, codex_holder, read_facts);
     }
+}
+
+/// The pid of the process that holds a Codex session's rollout alone.
+fn codex_holder(session: &crate::session::enrichment::Session) -> Option<u32> {
+    crate::session::agent_liveness::codex_thread_holder(&session.id)
+}
+
+/// The process to read for a session: its own pid, or a Codex rollout's
+/// holder.
+fn process_of(
+    session: &crate::session::enrichment::Session,
+    holder: &impl Fn(&crate::session::enrichment::Session) -> Option<u32>,
+) -> Option<u32> {
+    if session.pid != 0 {
+        return Some(session.pid);
+    }
+    (session.provider == SessionProvider::Codex)
+        .then(|| holder(session))
+        .flatten()
 }
 
 type Decided = HashMap<(u32, String), Option<LaunchedBy>>;
@@ -144,6 +170,7 @@ type Decided = HashMap<(u32, String), Option<LaunchedBy>>;
 fn fill_with(
     sessions: &mut [crate::session::enrichment::Session],
     decided: &mut Decided,
+    holder: impl Fn(&crate::session::enrichment::Session) -> Option<u32>,
     mut read: impl FnMut(u32) -> ProcessFacts,
 ) {
     let claude_code_pids: HashMap<String, u32> = sessions
@@ -153,15 +180,15 @@ fn fill_with(
         .collect();
     let mut seen = Vec::new();
     for session in sessions.iter_mut() {
-        if session.pid == 0 {
+        let Some(pid) = process_of(session, &holder) else {
             continue;
-        }
-        let cache_key = (session.pid, session.session_key.clone());
+        };
+        let cache_key = (pid, session.session_key.clone());
         let link = match decided.get(&cache_key) {
             Some(link) => link.clone(),
             None => {
                 let own = SessionIdentity::new(session.provider, session.id.clone());
-                let link = decide(&own, &read(session.pid), &claude_code_pids);
+                let link = decide(&own, &read(pid), &claude_code_pids);
                 decided.insert(cache_key.clone(), link.clone());
                 link
             }
@@ -206,7 +233,8 @@ mod tests {
             decide(&cc("child"), &f, &pids(&[("lead", 100)])),
             Some(LaunchedBy {
                 provider: SessionProvider::ClaudeCode,
-                session_id: "lead".into()
+                session_id: "lead".into(),
+                inferred: false,
             })
         );
     }
@@ -242,7 +270,8 @@ mod tests {
             decide(&cc("child"), &f, &HashMap::new()),
             Some(LaunchedBy {
                 provider: SessionProvider::Codex,
-                session_id: "thread-1".into()
+                session_id: "thread-1".into(),
+                inferred: false,
             })
         );
     }
@@ -341,20 +370,74 @@ mod tests {
                 ProcessFacts::default()
             }
         };
-        fill_with(&mut sessions, &mut decided, |pid| read(pid, &mut reads));
+        fill_with(
+            &mut sessions,
+            &mut decided,
+            |_| None,
+            |pid| read(pid, &mut reads),
+        );
         assert_eq!(
             sessions[1].launched_by.as_ref().map(|l| l.key()),
             Some("claudeCode:lead".into())
         );
         assert_eq!(sessions[0].launched_by, None);
         let mut again = vec![lead, child];
-        fill_with(&mut again, &mut decided, |pid| read(pid, &mut reads));
+        fill_with(
+            &mut again,
+            &mut decided,
+            |_| None,
+            |pid| read(pid, &mut reads),
+        );
         assert_eq!(
             again[1].launched_by.as_ref().map(|l| l.key()),
             Some("claudeCode:lead".into())
         );
         assert_eq!(reads, 2, "each process is read once");
-        fill_with(&mut again[..1], &mut decided, |pid| read(pid, &mut reads));
+        fill_with(
+            &mut again[..1],
+            &mut decided,
+            |_| None,
+            |pid| read(pid, &mut reads),
+        );
         assert_eq!(decided.len(), 1, "the gone process is dropped");
+    }
+
+    #[test]
+    fn a_codex_session_is_read_through_the_process_that_holds_its_rollout() {
+        use crate::session::enrichment::Session;
+        use crate::session::SessionStatus;
+        // claude (100) → zsh (200) → codex exec (500), which holds the rollout.
+        let mut lead = Session::fixture("lead", SessionStatus::Working);
+        lead.pid = 100;
+        let mut codex = Session::fixture("thread-1", SessionStatus::Working);
+        codex.provider = SessionProvider::Codex;
+        codex.session_key = "codex:thread-1".into();
+        codex.pid = 0;
+        let mut other = codex.clone();
+        other.id = "thread-2".into();
+        other.session_key = "codex:thread-2".into();
+        let mut sessions = vec![lead, codex, other];
+        let mut decided = Decided::new();
+        let holder = |s: &Session| (s.id == "thread-1").then_some(500);
+        let mut read = Vec::new();
+        fill_with(&mut sessions, &mut decided, holder, |pid| {
+            read.push(pid);
+            if pid == 500 {
+                facts(Some("lead"), None, &[(200, "zsh"), (100, "claude")])
+            } else {
+                ProcessFacts::default()
+            }
+        });
+        read.sort();
+        assert_eq!(
+            read,
+            vec![100, 500],
+            "the lead's own process and the holder"
+        );
+        assert_eq!(
+            sessions[1].launched_by.as_ref().map(|l| l.key()),
+            Some("claudeCode:lead".into())
+        );
+        assert_eq!(sessions[2].launched_by, None, "no holder, nothing read");
     }
 }

@@ -11,7 +11,7 @@ import * as fx from '../classic/fixtures';
 import { activity, activityConversations, activitySubagents, largeActivity, richActivity } from '../classic/fixtures/activity';
 import { harnessDoctor, harnessDoctorAttention, uncertainReason } from '../classic/fixtures/harness';
 import { goneActivity, goneSessionId, historyWithGoneRow, localIndexStatus, retentionChange, retentionPreview } from '../classic/fixtures/local-index';
-import { treeSessions } from '../classic/fixtures/tree';
+import { treeMessagePeers, treeSessions } from '../classic/fixtures/tree';
 
 export interface VisualOptions {
 	/** Tauri window label: `main` or `popover`. */
@@ -61,6 +61,7 @@ const live = options.sessions === 'empty' || options.sessions === 'scanning' ? [
 	...(options.reportedSession ? [fx.reportedSession] : []),
 	...(options.tree ? treeSessions : []),
 ].map((session) =>
+	options.tree && treeMessagePeers[session.id] ? { ...session, messagePeers: treeMessagePeers[session.id] } :
 	options.monitorMetadata && session.id === 'codex-thread-0007' ? {
 		...session,
 		model: 'gpt-6.1-sol',

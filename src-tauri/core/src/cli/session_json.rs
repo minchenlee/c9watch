@@ -31,6 +31,7 @@ pub(crate) fn compact_session(s: &session::enrichment::Session) -> serde_json::V
         "internalKind": s.internal_kind,
         "teammate": s.teammate,
         "launchedBy": s.launched_by,
+        "messagePeers": (!s.message_peers.is_empty()).then_some(&s.message_peers),
         "codexTitle": s.codex_title,
         "cursorTitle": s.cursor_title,
         "aiTitle": s.ai_title,
@@ -533,6 +534,7 @@ mod session_formatter_tests {
         s.launched_by = Some(session::launched_by::LaunchedBy {
             provider: session::SessionProvider::Codex,
             session_id: "thread-1".into(),
+            inferred: false,
         });
         let want = serde_json::json!({ "provider": "codex", "sessionId": "thread-1" });
         assert_eq!(compact_session(&s)["launchedBy"], want);

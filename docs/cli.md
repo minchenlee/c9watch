@@ -113,7 +113,7 @@ Every session also has `provider` (<!-- harness:keys -->`claudeCode`, `codex`, `
 
 These are the only four values. `--status` matches them without regard to case; any other value is a usage error (exit 2) that names the four (up to v0.12.0 it printed an empty list). `watch` and `wait` use the same values ([cli-events.md](cli-events.md)).
 
-**Compact output** (`--compact`) leaves out the conversation text and the per-session details: `firstPrompt`, `latestMessage`, `messageCount`, `modified`, `customTitle`, `gitBranch`, `summary`, `pendingToolInput` and `taskProgress`. It keeps identity and state: `id`, `pid`, `status`, `projectPath`, `sessionName`, `sessionKey`, `provider`, `surface`, `kind`, `agentKind`, `canOpen`, `canStop`, `canRename`, `sourceHealth`, `pendingToolName`, and, when they are set, `statusCertainty`, `statusCertaintyReason`, `entrypoint`, the parent and subagent fields (`parentThreadId`, `rootSessionId`, `agentPath`, `agentNickname`, `agentRole`, `internalKind`, `teammate`, `launchedBy`) and the agent's own titles (`codexTitle`, `cursorTitle`, `aiTitle`).
+**Compact output** (`--compact`) leaves out the conversation text and the per-session details: `firstPrompt`, `latestMessage`, `messageCount`, `modified`, `customTitle`, `gitBranch`, `summary`, `pendingToolInput` and `taskProgress`. It keeps identity and state: `id`, `pid`, `status`, `projectPath`, `sessionName`, `sessionKey`, `provider`, `surface`, `kind`, `agentKind`, `canOpen`, `canStop`, `canRename`, `sourceHealth`, `pendingToolName`, and, when they are set, `statusCertainty`, `statusCertaintyReason`, `entrypoint`, the parent and subagent fields (`parentThreadId`, `rootSessionId`, `agentPath`, `agentNickname`, `agentRole`, `internalKind`, `teammate`, `launchedBy`, `messagePeers`) and the agent's own titles (`codexTitle`, `cursorTitle`, `aiTitle`).
 
 ### `view` — Read a Conversation
 
@@ -298,12 +298,14 @@ c9watch tree --provider codex      # Only Codex (see Provider Filter)
 | `stale` | Subagent nodes, only when `true`: `running` (the call has no result), but the parent's transcript shows a turn boundary after the call (a prompt, an interrupt line, an end of turn), so the parent went on without it. Most likely not running any more; `wait --children` does not wait for it |
 | `relation` | Children only: `subagent`, `teammate`, `thread` or `launched` |
 | `via` | Children only: the recorded field the link comes from: `parentTranscript`, `teammate.leadSessionId`, `parentThreadId`, `rootSessionId` or `launchedBy` |
+| `inferred` | Children only, only when `true`: the `launched` link was matched by command, not recorded (see below) |
 | `missingParent` | Roots only: the parent key the session records, when that parent is not live |
 | `session` | Session nodes: the session as `list` prints it (`--compact`: as `list --compact` prints it) |
 | `agentType`, `description`, `startedAt`, `completedAt` | Subagent nodes, as the parent's transcript records them. `description` is left out with `--compact` and when empty; `completedAt` until the subagent is done |
 | `children` | Always present; session children sorted by `key`, then subagents in transcript order |
 
-**What links what.** Only links the providers record; nothing is guessed from
+**What links what.** Links the providers record. One link is matched by
+command instead (marked `inferred`, see below); nothing else is guessed from
 names, times or folders.
 
 | Child | Field | Parent |
@@ -326,14 +328,31 @@ ancestor of the session's process: the named Claude Code session is live
 and its process is an ancestor, or a `codex` process is an ancestor (the
 nearest one wins when both are set). So an app a session opened (`open -a
 Terminal`), which inherits the variable, does not make the sessions in it
-children. It is read once per process, and only for sessions with a process
-(`pid` other than 0): today Claude Code sessions.
+children. It is read once per process. Claude Code sessions use their own
+process; a Codex thread uses the `codex` process that holds its rollout file
+open, when that process holds only that one.
+
+When no process ties a Codex thread to its launcher (the `codex exec`
+process has ended, or holds several rollouts), `launchedBy` is matched by
+command and carries `"inferred": true`: exactly one live Claude Code session
+ran `codex exec` (or `codex e`) in a Bash tool call in the thread's folder, up
+to 2 minutes before the thread started, with the first 40 characters of the
+thread's first prompt in the command. With two such sessions nothing is
+linked. The Monitor draws an inferred link dashed, labelled INFERRED.
+
+`messagePeers` (live Claude Code sessions, when not empty) counts the agent
+messages in the session's transcript: `SendMessage` calls it made (`sent`, by
+recipient; broadcasts to `*` are not counted) and `<teammate-message>` /
+`<cross-session-message>` blocks it received (`received`, by sender). A peer
+gets `sessionKey` when the message names its live session or a live
+teammate of the same team has the name; otherwise it is a name only. The
+Monitor shows them as one MSGS row under the session. Peers are not tree
+links.
 
 Not linked: sessions of a provider that records no parent (not in the table
 above, such as Pi); sessions started by a program that is not a detected
-agent session; Codex threads started from Claude Code (`surface:
-integration`), which do not name the Claude Code session and have no
-process c9watch reads. Codex
+agent session; Codex threads started from Claude Code that neither a process
+nor a command matches. Codex
 internal threads (guardian, review) are not listed. A loop of links is cut at
 the session with the smallest key. Subagents are listed while they run and
 for 60 seconds after they complete, and only under a live parent.

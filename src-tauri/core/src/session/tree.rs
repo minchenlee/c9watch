@@ -182,6 +182,9 @@ pub struct TreeNode {
     pub link: Option<(Relation, Via)>,
     /// For a root: the parent key it records when that parent is not live.
     pub missing_parent: Option<String>,
+    /// The `launched` link was matched by command, not recorded
+    /// (`launchedBy.inferred`).
+    pub inferred: bool,
     pub children: Vec<TreeNode>,
 }
 
@@ -320,13 +323,18 @@ pub fn build_tree(sessions: &[TreeSession], subagents: &SubagentsByParent) -> Ve
                 item: NodeItem::Subagent(i, j),
                 link: Some((Relation::Subagent, Via::ParentTranscript)),
                 missing_parent: None,
+                inferred: false,
                 children: Vec::new(),
             }));
         }
+        let link = parent.get(&i).map(|(_, rel, via)| (*rel, *via));
+        let inferred = matches!(link, Some((_, Via::LaunchedBy)))
+            && sessions[i].launched_by.as_ref().is_some_and(|l| l.inferred);
         let node = TreeNode {
             key,
             item: NodeItem::Session(i),
-            link: parent.get(&i).map(|(_, rel, via)| (*rel, *via)),
+            link,
+            inferred,
             missing_parent: if parent.contains_key(&i) {
                 None
             } else {
@@ -397,6 +405,9 @@ pub fn tree_json(
         if let Some((rel, via)) = n.link {
             obj.insert("relation".into(), rel.as_str().into());
             obj.insert("via".into(), via.as_str().into());
+            if n.inferred {
+                obj.insert("inferred".into(), true.into());
+            }
         }
         if let Some(p) = &n.missing_parent {
             obj.insert("missingParent".into(), p.clone().into());
@@ -669,6 +680,9 @@ mod tests {
         if let Some((rel, via)) = n.link {
             obj.insert("relation".into(), rel.as_str().into());
             obj.insert("via".into(), via.as_str().into());
+        }
+        if n.inferred {
+            obj.insert("inferred".into(), true.into());
         }
         if let Some(p) = &n.missing_parent {
             obj.insert("missingParent".into(), p.clone().into());

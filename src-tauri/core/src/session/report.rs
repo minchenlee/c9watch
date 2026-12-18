@@ -2139,6 +2139,7 @@ fn reported_session(record: &ReportRecord, status: SessionStatus) -> Session {
         transcript_path: None,
         teammate: None,
         launched_by: None,
+        message_peers: Vec::new(),
         official_name: None,
         started_at_ms: None,
         provider: SessionProvider::Reported,

@@ -77,6 +77,10 @@ pub struct Session {
     /// process's starting environment (`session::launched_by`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launched_by: Option<crate::session::launched_by::LaunchedBy>,
+    /// Who this live Claude Code session exchanged agent messages with,
+    /// most messages first (`session::agent_messages`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub message_peers: Vec<crate::session::agent_messages::MessagePeer>,
     /// User-set name from `claude agents` (Ctrl+T background-pinned sessions).
     /// Only populated by the CLI backend; legacy backend leaves this None.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -308,6 +312,7 @@ fn enrich_detected_sessions_in(
 
     let mut sessions = dedup_newest_wins(sessions);
     crate::session::launched_by::fill(&mut sessions);
+    crate::session::agent_messages::fill(&mut sessions);
     fill_away_fields(&mut sessions);
     Ok((sessions, diagnostics))
 }
@@ -457,6 +462,7 @@ pub(crate) fn base_session(detected: DetectedSession, identity: SessionIdentity)
         transcript_path: None,
         teammate: detected.teammate,
         launched_by: None,
+        message_peers: Vec::new(),
         official_name: detected.official_name,
         started_at_ms: detected.started_at_ms,
         provider: detected.provider,

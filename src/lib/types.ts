@@ -155,7 +155,9 @@ export interface Session {
   /** For an agent-team teammate: its name, team and lead session. */
   teammate?: TeammateLink | null;
   /** The session whose command started this session's process (`claude -p`, an Agent SDK program, Claude Code run by Codex). */
-  launchedBy?: { provider: SessionProvider; sessionId: string } | null;
+  launchedBy?: { provider: SessionProvider; sessionId: string; inferred?: boolean } | null;
+  /** Who this session exchanged agent messages with (teammate and cross-session messages), most messages first. */
+  messagePeers?: MessagePeer[] | null;
   /** Backend-provided action capabilities (serialized from Rust snake_case fields). */
   openTarget?: 'terminal' | 'project' | 'application';
   canOpen?: boolean;
@@ -164,6 +166,18 @@ export interface Session {
 }
 
 /** The link from an agent-team teammate session to its team and lead. */
+/** One peer of a session's agent messages. */
+export interface MessagePeer {
+  /** The name the messages carry (teammate name, or the sender's session name). */
+  name: string;
+  /** `provider:id` of the peer's session, when the messages name it. */
+  sessionKey?: string | null;
+  /** Messages this session sent to the peer. */
+  sent: number;
+  /** Messages this session received from the peer. */
+  received: number;
+}
+
 export interface TeammateLink {
   agentName: string;
   teamName: string;

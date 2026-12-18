@@ -30,7 +30,7 @@ export interface TreeSessionInput {
 	rootSessionId?: string | null;
 	teammate?: { leadSessionId: string } | null;
 	/** The session whose command started this session's process. */
-	launchedBy?: { provider: string; sessionId: string } | null;
+	launchedBy?: { provider: string; sessionId: string; inferred?: boolean } | null;
 }
 
 /** What the tree reads of a Claude Code subagent (`SubagentInfo`). */
@@ -48,6 +48,8 @@ export type SessionTreeNode<S, A> =
 			session: S;
 			relation?: TreeRelation;
 			via?: TreeVia;
+			/** The `launched` link was matched by command, not recorded (`launchedBy.inferred`). */
+			inferred?: boolean;
 			/** For a root: the parent it records when that parent is not live. */
 			missingParent?: string;
 			children: SessionTreeNode<S, A>[];
@@ -177,6 +179,7 @@ export function buildSessionTree<S extends TreeSessionInput, A extends TreeSubag
 		if (link) {
 			out.relation = link.relation;
 			out.via = link.via;
+			if (link.via === 'launchedBy' && session.launchedBy?.inferred) out.inferred = true;
 		} else if (missing.has(i)) {
 			out.missingParent = missing.get(i);
 		}

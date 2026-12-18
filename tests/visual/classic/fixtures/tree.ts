@@ -97,5 +97,47 @@ export const treeSessions: Session[] = [
 		launchedBy: { provider: 'codex', sessionId: codexRoot.id },
 		canOpen: false,
 		canRename: false
+	},
+	{
+		...codexRoot,
+		id: 'codex-thread-0012',
+		pid: 0,
+		codexTitle: 'Review the OAuth callback for token leaks',
+		sessionName: 'web-app',
+		projectPath: webApp.projectPath,
+		gitBranch: webApp.gitBranch,
+		firstPrompt: 'Review the OAuth callback for token leaks',
+		messageCount: 3,
+		modified: iso(1),
+		startedAtMs: FIXED_NOW - 2 * MIN,
+		status: 'Working' as Session['status'],
+		latestMessage: 'Reading src/auth/callback.ts',
+		launchedBy: { provider: 'claudeCode', sessionId: webApp.id }
+	},
+	{
+		...codexRoot,
+		id: 'codex-thread-0013',
+		pid: 0,
+		codexTitle: 'Run clippy and fix the warnings',
+		sessionName: 'cli-tools',
+		firstPrompt: 'Run clippy and fix the warnings',
+		messageCount: 5,
+		modified: iso(3),
+		startedAtMs: FIXED_NOW - 8 * MIN,
+		status: 'WaitingForInput' as Session['status'],
+		latestMessage: 'Fixed 6 clippy warnings.',
+		launchedBy: { provider: 'claudeCode', sessionId: '0b6c1f0e-1111-4a2b-9c3d-000000000005', inferred: true }
 	}
 ];
+
+/** Agent messages of the tree sessions' leads (served only with `tree`). */
+export const treeMessagePeers: Record<string, Session['messagePeers']> = {
+	[longSessionId]: [
+		{ name: 'perf-reviewer', sessionKey: 'claudeCode:0b6c1f0e-1111-4a2b-9c3d-000000000008', sent: 3, received: 5 },
+		{ name: 'ui-tester', sent: 2, received: 3 },
+		{ name: 'docs-writer', sent: 2, received: 0 }
+	],
+	'0b6c1f0e-1111-4a2b-9c3d-000000000004': [
+		{ name: 'rate-limiter', sessionKey: 'claudeCode:0b6c1f0e-1111-4a2b-9c3d-000000000003', sent: 3, received: 0 }
+	]
+};

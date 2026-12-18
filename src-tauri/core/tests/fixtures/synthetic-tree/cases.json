@@ -820,6 +820,59 @@
           ]
         }
       ]
+    },
+    {
+      "name": "a launch matched by command is marked inferred",
+      "sessions": [
+        {
+          "id": "lead",
+          "provider": "claudeCode",
+          "status": "Working"
+        },
+        {
+          "id": "t-exact",
+          "provider": "codex",
+          "status": "Working",
+          "launchedBy": {
+            "provider": "claudeCode",
+            "sessionId": "lead"
+          }
+        },
+        {
+          "id": "t-guess",
+          "provider": "codex",
+          "status": "Working",
+          "launchedBy": {
+            "provider": "claudeCode",
+            "sessionId": "lead",
+            "inferred": true
+          }
+        }
+      ],
+      "subagents": {},
+      "roots": [
+        {
+          "key": "claudeCode:lead",
+          "type": "session",
+          "children": [
+            {
+              "key": "codex:t-exact",
+              "type": "session",
+              "relation": "launched",
+              "via": "launchedBy",
+              "children": []
+            },
+            {
+              "key": "codex:t-guess",
+              "type": "session",
+              "relation": "launched",
+              "via": "launchedBy",
+              "inferred": true,
+              "children": []
+            }
+          ]
+        }
+      ]
     }
   ]
 }
