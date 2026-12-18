@@ -589,6 +589,9 @@ pub fn cursor_history_entries(home_dir: &Path) -> Vec<crate::session::history::H
                 .max(0) as u64;
             crate::session::history::HistoryEntry {
                 session_id: item.session_id,
+                repo_root: None,
+                worktree: None,
+                tree: None,
                 display,
                 timestamp,
                 project: cwd.to_string_lossy().into_owned(),

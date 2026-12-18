@@ -482,6 +482,8 @@ mod cost_session_tests {
     fn rec(session_id: &str, date: &str, cost: f64, tokens: u64, model: &str) -> SessionCostRecord {
         SessionCostRecord {
             session_id: session_id.to_string(),
+            repo_root: None,
+            worktree: None,
             project: "/tmp/proj".to_string(),
             project_name: "proj".to_string(),
             model: model.to_string(),

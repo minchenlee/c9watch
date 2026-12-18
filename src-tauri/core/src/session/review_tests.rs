@@ -800,6 +800,9 @@ fn the_queue_lists_recent_sessions_and_splits_off_the_reviewed() {
     let id = corpus_session_id(SessionProvider::Codex);
     let entry = HistoryEntry {
         session_id: id.clone(),
+        repo_root: None,
+        worktree: None,
+        tree: None,
         display: "  Fix   the upload\ntest ".to_string(),
         timestamp: 1_767_225_773_743,
         project: "/Users/dev/project".to_string(),

@@ -215,9 +215,9 @@ fn newer_schema_opens_read_only_and_is_never_rewritten() {
         write_sample(&mut index, 1000);
     }
     {
-        // A later build: one more column, version 2.
+        // A later build: one more column, version 3.
         let conn = raw(&path);
-        conn.execute_batch("ALTER TABLE sessions ADD COLUMN future TEXT; PRAGMA user_version = 2;")
+        conn.execute_batch("ALTER TABLE sessions ADD COLUMN future TEXT; PRAGMA user_version = 3;")
             .unwrap();
     }
     let original = fs::read(&path).unwrap();
@@ -229,14 +229,14 @@ fn newer_schema_opens_read_only_and_is_never_rewritten() {
             LocalIndex::open(&path).unwrap()
         };
         assert!(index.is_read_only());
-        assert_eq!(index.schema_version(), 2);
+        assert_eq!(index.schema_version(), 3);
         assert_eq!(index.list_sessions().unwrap().len(), 2);
         assert_eq!(index.list_gone_sessions().unwrap().len(), 1);
         assert_eq!(index.stats().unwrap().cost_days, 2);
         let s1 = id(SessionProvider::ClaudeCode, "s1");
         assert!(matches!(
             index.upsert_session(&meta("s3", DAY), 5),
-            Err(IndexError::ReadOnly { found: 2, .. })
+            Err(IndexError::ReadOnly { found: 3, .. })
         ));
         assert!(index.mark_source_present(&s1, 5).is_err());
         assert!(index
@@ -518,6 +518,8 @@ fn cost_days_are_replaced_per_date_and_never_dropped() {
     // Round trip to a cost record, without the prompt-derived session name.
     let record = SessionCostRecord {
         session_id: "s9".into(),
+        repo_root: None,
+        worktree: None,
         project: "/p".into(),
         project_name: "p".into(),
         model: "m".into(),
@@ -1123,6 +1125,9 @@ fn conversation_content_never_reaches_the_file() {
     let entries = [
         HistoryEntry {
             session_id: "c1".into(),
+            repo_root: None,
+            worktree: None,
+            tree: None,
             display: "SECRET-DISPLAY-91c2 please refactor".into(),
             timestamp: 1_700_000_000_000,
             project: "/work/app".into(),
@@ -1138,6 +1143,9 @@ fn conversation_content_never_reaches_the_file() {
         },
         HistoryEntry {
             session_id: "x1".into(),
+            repo_root: None,
+            worktree: None,
+            tree: None,
             display: "SECRET-DISPLAY-91c2 codex prompt".into(),
             timestamp: 1_700_000_100_000,
             project: "/work/api".into(),
@@ -1157,6 +1165,8 @@ fn conversation_content_never_reaches_the_file() {
         index.upsert_session(&input, 1).unwrap();
         let record = SessionCostRecord {
             session_id: entry.session_id.clone(),
+            repo_root: None,
+            worktree: None,
             project: entry.project.clone(),
             project_name: entry.project_name.clone(),
             model: "claude-sonnet-4-5".into(),

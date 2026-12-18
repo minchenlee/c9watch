@@ -24,6 +24,8 @@ impl Session {
             reasoning_effort: None,
             turn_started_at_ms: None,
             project_path: "/tmp/project".to_string(),
+            repo_root: None,
+            worktree: None,
             git_branch: None,
             first_prompt: "investigate".to_string(),
             summary: None,

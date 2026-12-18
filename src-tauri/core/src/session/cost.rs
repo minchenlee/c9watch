@@ -284,6 +284,12 @@ fn parse_line(line: &str) -> Option<ParsedLine> {
 #[serde(rename_all = "camelCase")]
 pub struct SessionCostRecord {
     pub session_id: String,
+    /// The git repository `project` is in (`session::repo`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_root: Option<String>,
+    /// The linked worktree's folder name, when `project` was one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<String>,
     pub project: String,
     pub project_name: String,
     pub model: String, // primary model (highest cost)
@@ -531,6 +537,8 @@ fn scan_file(path: &std::path::Path) -> Vec<SessionCostRecord> {
 
         records.push(SessionCostRecord {
             session_id,
+            repo_root: None,
+            worktree: None,
             project: cwd,
             project_name,
             model: primary_model,
@@ -580,6 +588,8 @@ pub(crate) fn codex_cost_records(home_dir: &std::path::Path) -> Vec<SessionCostR
                 );
                 SessionCostRecord {
                     session_id: snapshot.thread_id.clone(),
+                    repo_root: None,
+                    worktree: None,
                     project: snapshot.cwd.clone(),
                     project_name: project_name.clone(),
                     model: day.model,
@@ -624,7 +634,8 @@ pub fn get_cost_data_with_index(
     index_path: Option<&std::path::Path>,
 ) -> Result<CostData, String> {
     let records = session_records_in(home_dir, cache_path)?;
-    let records = super::local_index::read::merge_cost_records(records, index_path);
+    let mut records = super::local_index::read::merge_cost_records(records, index_path);
+    super::local_index::read::annotate_cost_records(&mut records, index_path);
     Ok(aggregate(&records))
 }
 
@@ -933,10 +944,12 @@ pub(crate) fn aggregate(sessions: &[SessionCostRecord]) -> CostData {
     daily_costs.sort_by(|a, b| b.date.cmp(&a.date));
 
     // --- Project costs (sorted by total cost desc) ---
+    // A project is the git repository when the record knows it, so the
+    // worktrees of one repository add up together; else the folder.
     let mut by_project: HashMap<String, Vec<SessionCostRecord>> = HashMap::new();
     for s in sessions {
         by_project
-            .entry(s.project.clone())
+            .entry(s.repo_root.clone().unwrap_or_else(|| s.project.clone()))
             .or_default()
             .push(s.clone());
     }
@@ -945,10 +958,15 @@ pub(crate) fn aggregate(sessions: &[SessionCostRecord]) -> CostData {
         .map(|(project, mut sess)| {
             sess.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
             let total = sess.iter().map(|s| s.cost).sum();
-            let project_name = sess
-                .first()
-                .map(|s| s.project_name.clone())
-                .unwrap_or_default();
+            let project_name = match sess.first() {
+                Some(first) if first.repo_root.is_some() => super::repo::RepoIdentity {
+                    root: project.clone(),
+                    worktree: None,
+                }
+                .name(),
+                Some(first) => first.project_name.clone(),
+                None => String::new(),
+            };
             ProjectCost {
                 project,
                 project_name,
@@ -1268,6 +1286,8 @@ mod tests {
         let sessions = vec![
             SessionCostRecord {
                 session_id: "s1".into(),
+                repo_root: None,
+                worktree: None,
                 project: "/tmp/a".into(),
                 project_name: "a".into(),
                 model: "claude-sonnet-4-6".into(),
@@ -1288,6 +1308,8 @@ mod tests {
             },
             SessionCostRecord {
                 session_id: "s2".into(),
+                repo_root: None,
+                worktree: None,
                 project: "/tmp/a".into(),
                 project_name: "a".into(),
                 model: "claude-sonnet-4-6".into(),
@@ -1674,6 +1696,8 @@ mod tests {
         let sessions = vec![
             SessionCostRecord {
                 session_id: "s1".into(),
+                repo_root: None,
+                worktree: None,
                 project: "/tmp/a".into(),
                 project_name: "a".into(),
                 model: "claude-sonnet-4-6".into(),
@@ -1694,6 +1718,8 @@ mod tests {
             },
             SessionCostRecord {
                 session_id: "s1".into(),
+                repo_root: None,
+                worktree: None,
                 project: "/tmp/a".into(),
                 project_name: "a".into(),
                 model: "claude-sonnet-4-6".into(),
