@@ -32,7 +32,13 @@ fn is_plain_session_id(session_id: &str) -> bool {
 /// there. A scan now answers every lookup until one misses.
 static TRANSCRIPTS: std::sync::Mutex<Option<TranscriptIndex>> = std::sync::Mutex::new(None);
 
+/// How long a scan answers "not there" without scanning again. `history`
+/// asks for many sessions whose transcript was deleted; scanning for each
+/// of them was slower than the lookups this index replaced.
+const MISS_TRUSTED_FOR: std::time::Duration = std::time::Duration::from_millis(250);
+
 struct TranscriptIndex {
+    scanned: std::time::Instant,
     projects_dir: PathBuf,
     by_name: std::collections::HashMap<std::ffi::OsString, PathBuf>,
 }
@@ -61,6 +67,7 @@ fn scan_transcripts(projects_dir: &Path) -> TranscriptIndex {
         }
     }
     TranscriptIndex {
+        scanned: std::time::Instant::now(),
         projects_dir: projects_dir.to_path_buf(),
         by_name,
     }
@@ -72,9 +79,10 @@ fn scan_transcripts(projects_dir: &Path) -> TranscriptIndex {
 /// a caller's id can never reach outside the project directories.
 ///
 /// The answer comes from the last scan when the file it names is still
-/// there. Anything else (no scan yet, another folder, a name the scan did
-/// not see, a file that is gone) scans again, so a file is found as soon
-/// as it exists.
+/// there. A name the scan did not see is "not there" for
+/// [`MISS_TRUSTED_FOR`] after the scan, so a transcript is found at most
+/// that long after it is first written. Anything else (no scan yet,
+/// another folder, a file that is gone) scans again.
 pub(crate) fn find_session_file_in_projects_dir(
     projects_dir: &Path,
     session_id: &str,
@@ -85,8 +93,12 @@ pub(crate) fn find_session_file_in_projects_dir(
     let name = std::ffi::OsString::from(format!("{session_id}.jsonl"));
     let mut index = TRANSCRIPTS.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(known) = index.as_ref().filter(|i| i.projects_dir == projects_dir) {
-        if let Some(path) = known.by_name.get(&name).filter(|path| path.exists()) {
-            return Some(path.clone());
+        match known.by_name.get(&name) {
+            Some(path) if path.exists() => return Some(path.clone()),
+            // Moved or deleted: scan again.
+            Some(_) => {}
+            None if known.scanned.elapsed() < MISS_TRUSTED_FOR => return None,
+            None => {}
         }
     }
     let fresh = index.insert(scan_transcripts(projects_dir));
@@ -185,7 +197,7 @@ mod tests {
     }
 
     #[test]
-    fn a_file_is_found_as_soon_as_it_exists_and_not_after_it_is_gone() {
+    fn a_new_file_is_found_after_the_miss_window_and_a_gone_one_is_not() {
         let home = tempfile::tempdir().unwrap();
         let projects = home.path().join(".claude").join("projects");
         let first = projects.join("-first");
@@ -198,11 +210,14 @@ mod tests {
             Some(a.clone())
         );
 
-        // A file and a project directory made after the scan.
+        // A file and a project directory made after the scan are found
+        // once the scan's "not there" is no longer trusted.
         let second = projects.join("-second");
         std::fs::create_dir_all(&second).unwrap();
         let b = second.join("bbbbbbbb-0000-0000-0000-000000000002.jsonl");
         std::fs::write(&b, "").unwrap();
+        assert_eq!(find("bbbbbbbb-0000-0000-0000-000000000002"), None);
+        std::thread::sleep(super::MISS_TRUSTED_FOR + std::time::Duration::from_millis(50));
         assert_eq!(
             find("bbbbbbbb-0000-0000-0000-000000000002"),
             Some(b.clone())
