@@ -493,9 +493,30 @@ pub(crate) fn deep_search_with(
         case_sensitive,
         whole_word,
     };
+    // The providers are searched at the same time and joined in their
+    // order, so the result is the one a search of each in turn gives.
+    let adapters: Vec<_> = registry
+        .adapters()
+        .filter(|a| a.capabilities().history)
+        .collect();
+    let search = &search;
+    let found: Vec<Result<Vec<DeepSearchHit>, String>> = std::thread::scope(|scope| {
+        let running: Vec<_> = adapters
+            .iter()
+            .map(|adapter| scope.spawn(move || adapter.search(home_dir, search)))
+            .collect();
+        running
+            .into_iter()
+            .map(|handle| {
+                handle
+                    .join()
+                    .unwrap_or_else(|_| Err("a search thread panicked".to_string()))
+            })
+            .collect()
+    });
     let mut result = Vec::new();
-    for adapter in registry.adapters().filter(|a| a.capabilities().history) {
-        result.extend(adapter.search(home_dir, &search)?);
+    for hits in found {
+        result.extend(hits?);
     }
     result.sort_by(|left, right| {
         left.provider
@@ -557,13 +578,14 @@ pub(crate) fn claude_deep_search(
                 while let Some((session_id, path)) =
                     candidates.get(next.fetch_add(1, Ordering::Relaxed))
                 {
-                    let Ok(bytes) = std::fs::read(path) else {
-                        continue;
-                    };
-                    if filter.as_ref().is_some_and(|f| !f.may_hold(&bytes)) {
+                    // An unreadable file is skipped here as it is below.
+                    if filter
+                        .as_ref()
+                        .is_some_and(|f| !f.may_hold_file(path).unwrap_or(false))
+                    {
                         continue;
                     }
-                    let Ok(content) = String::from_utf8(bytes) else {
+                    let Ok(content) = std::fs::read_to_string(path) else {
                         continue;
                     };
                     if let Some(snippet) =
@@ -616,6 +638,9 @@ fn first_matching_snippet(
     None
 }
 
+/// How much of a file [`RawFilter::may_hold_file`] reads at a time.
+const RAW_FILTER_CHUNK: usize = 1 << 20;
+
 /// A test on a record file's raw bytes that is true whenever one of its
 /// messages can hold the query, so a file it rejects needs no parsing.
 /// Most files of a search hold no match, and parsing every line of every
@@ -631,6 +656,8 @@ fn first_matching_snippet(
 /// character outside ASCII.
 pub(crate) struct RawFilter {
     matcher: regex::bytes::Regex,
+    /// The most bytes one match can have.
+    longest: usize,
 }
 
 impl RawFilter {
@@ -680,12 +707,48 @@ impl RawFilter {
             .unicode(false)
             .build()
             .ok()?;
-        Some(Self { matcher })
+        // The piece, or one of the short sequences added above.
+        let longest = piece.len().max(8);
+        Some(Self { matcher, longest })
     }
 
     /// Whether a message of the file with these bytes can hold the query.
+    #[cfg(test)]
     pub(crate) fn may_hold(&self, bytes: &[u8]) -> bool {
         self.matcher.is_match(bytes)
+    }
+
+    /// [`may_hold`](Self::may_hold) for the file at `path`, read a piece
+    /// at a time so a transcript of a gigabyte is never in memory whole.
+    /// Each piece starts with the end of the one before, so a match across
+    /// two pieces is seen.
+    pub(crate) fn may_hold_file(&self, path: &Path) -> std::io::Result<bool> {
+        self.may_hold_reader(std::fs::File::open(path)?, RAW_FILTER_CHUNK)
+    }
+
+    fn may_hold_reader(
+        &self,
+        mut reader: impl std::io::Read,
+        chunk: usize,
+    ) -> std::io::Result<bool> {
+        let keep = self.longest.saturating_sub(1);
+        let mut buffer = vec![0u8; keep + chunk.max(1)];
+        let mut held = 0usize;
+        loop {
+            let read = match reader.read(&mut buffer[held..]) {
+                Ok(0) => return Ok(false),
+                Ok(read) => read,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            };
+            let filled = held + read;
+            if self.matcher.is_match(&buffer[..filled]) {
+                return Ok(true);
+            }
+            let start = filled.saturating_sub(keep);
+            buffer.copy_within(start..filled, 0);
+            held = filled - start;
+        }
     }
 }
 
@@ -711,9 +774,9 @@ fn codex_threads_that_may_hold(
         for _ in 0..workers {
             scope.spawn(|| {
                 while let Some(snapshot) = listing.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let may_hold = snapshot.rollout_paths().any(|path| {
-                        std::fs::read(path).map_or(true, |bytes| filter.may_hold(&bytes))
-                    });
+                    let may_hold = snapshot
+                        .rollout_paths()
+                        .any(|path| filter.may_hold_file(path).unwrap_or(true));
                     if may_hold {
                         found.lock().unwrap().insert(snapshot.thread_id.clone());
                     }
@@ -1311,6 +1374,30 @@ mod raw_filter_tests {
         assert_eq!(found("absent text"), Vec::<String>::new());
         // No piece to look for: every thread is still searched.
         assert_eq!(found("e"), ["t-event", "t-other", "t-parts"]);
+    }
+
+    #[test]
+    fn a_file_read_in_pieces_gives_the_answer_of_the_whole_file() {
+        let texts = [
+            "nothing to find in here at all",
+            "the needle sits here: retry-upload and more text after it",
+            "RETRY-UPLOAD at the very start",
+            "at the very end retry-upload",
+            "kelvin \u{212a} sign",
+            "an escape \\u4fee\\u6b63 in the bytes",
+        ];
+        for query in ["retry-upload", "修正", "backup", "zz"] {
+            let filter = RawFilter::for_query(query, false).unwrap();
+            for text in texts {
+                let whole = filter.may_hold(text.as_bytes());
+                for chunk in [1, 2, 3, 5, 7, 16, 1024] {
+                    let pieces = filter
+                        .may_hold_reader(std::io::Cursor::new(text.as_bytes()), chunk)
+                        .unwrap();
+                    assert_eq!(pieces, whole, "{query:?} in {text:?} by {chunk}");
+                }
+            }
+        }
     }
 
     #[test]

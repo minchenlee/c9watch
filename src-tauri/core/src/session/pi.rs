@@ -1091,19 +1091,53 @@ pub(crate) fn pi_deep_search(
         query.to_lowercase()
     };
     let root = pi_sessions_root(home);
-    let mut hits = Vec::new();
     let Some(transcripts) = pi_transcripts(&root) else {
-        return hits;
+        return Vec::new();
     };
-    'files: for (_, path) in transcripts {
-        let Ok(file) = File::open(&path) else {
-            continue;
-        };
+    let paths: Vec<PathBuf> = transcripts.into_iter().map(|(_, path)| path).collect();
+    // The files are searched on a few threads and the hits kept in the
+    // files' order.
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let found = std::sync::Mutex::new(Vec::new());
+    let workers = std::thread::available_parallelism()
+        .map_or(4, usize::from)
+        .clamp(1, 8)
+        .min(paths.len().max(1));
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(path) = paths.get(index) else {
+                    break;
+                };
+                if let Some(hit) =
+                    pi_search_file(home, path, query, &needle, case_sensitive, whole_word)
+                {
+                    found.lock().unwrap().push((index, hit));
+                }
+            });
+        }
+    });
+    let mut found = found.into_inner().unwrap_or_default();
+    found.sort_by_key(|(index, _)| *index);
+    found.into_iter().map(|(_, hit)| hit).collect()
+}
+
+/// The hit of one Pi transcript, when a message of it matches.
+fn pi_search_file(
+    home: &Path,
+    path: &Path,
+    query: &str,
+    needle: &str,
+    case_sensitive: bool,
+    whole_word: bool,
+) -> Option<crate::session::history::DeepSearchHit> {
+    {
+        let file = File::open(path).ok()?;
         let mut snippet: Option<String> = None;
         for line in BufReader::new(file).lines() {
-            let Ok(line) = line else {
-                continue 'files;
-            };
+            // A file that is not UTF-8 throughout gives no hit.
+            let line = line.ok()?;
             // Finish validating UTF-8 without decoding more JSON once a
             // match is found, preserving whole-file error semantics.
             if snippet.is_some() {
@@ -1155,20 +1189,16 @@ pub(crate) fn pi_deep_search(
                 }
             }
             for candidate in candidates {
-                if pi_text_matches(&candidate, &needle, case_sensitive, whole_word) {
+                if pi_text_matches(&candidate, needle, case_sensitive, whole_word) {
                     snippet = Some(pi_snippet(&candidate, query));
                     break;
                 }
             }
         }
-        let Some(snippet) = snippet else {
-            continue;
-        };
-        let Some(session_id) = pi_session_id_from_filename(&path) else {
-            continue;
-        };
+        let snippet = snippet?;
+        let session_id = pi_session_id_from_filename(path)?;
         let (project_path, modified) = pi_search_metadata(home, &session_id);
-        hits.push(crate::session::history::DeepSearchHit {
+        Some(crate::session::history::DeepSearchHit {
             session_id,
             snippet,
             project_path,
@@ -1176,9 +1206,8 @@ pub(crate) fn pi_deep_search(
             provider: "pi".to_string(),
             surface: Some("cli".to_string()),
             agent_kind: "root".to_string(),
-        });
+        })
     }
-    hits
 }
 
 fn pi_text_matches(text: &str, needle: &str, case_sensitive: bool, whole_word: bool) -> bool {
