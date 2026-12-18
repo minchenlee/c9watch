@@ -23,8 +23,9 @@
 
 use super::open_files::open_file_paths;
 use super::pi_liveness::{basename, current_uid, uid_matches, PROCESS_GRACE_MS};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::{LazyLock, Mutex};
 
 /// Transcript keys that some agent process has open.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,6 +88,7 @@ fn scan_open_files(
     needs_argv: bool,
     classify: fn(&AgentProcessRow<'_>) -> AgentProcess,
     key: fn(&Path) -> Option<String>,
+    mut holders: Option<&mut HashMap<String, u32>>,
 ) -> OpenFileEvidence {
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, UpdateKind};
     if !sysinfo::IS_SUPPORTED_SYSTEM {
@@ -144,7 +146,15 @@ fn scan_open_files(
         let Ok(paths) = open_file_paths(pid.as_u32()) else {
             return OpenFileEvidence::Unavailable;
         };
-        open.extend(paths.iter().filter_map(|path| key(path)));
+        let keys: HashSet<String> = paths.iter().filter_map(|path| key(path)).collect();
+        if let Some(holders) = holders.as_deref_mut() {
+            // Only a process that holds one transcript names its session:
+            // a server that runs many threads starts none of them.
+            if keys.len() == 1 {
+                holders.insert(keys.iter().next().unwrap().clone(), pid.as_u32());
+            }
+        }
+        open.extend(keys);
     }
     OpenFileEvidence::Open(open)
 }
@@ -185,15 +195,39 @@ impl SysinfoCodexOpenFileProbe {
     }
 }
 
+/// Rollout key → pid of the one `codex` process that holds only that
+/// rollout, from the last scan. `session::launched_by` reads a Codex
+/// session's starting environment through it (Codex sessions have no pid of
+/// their own here).
+static CODEX_ROLLOUT_HOLDERS: LazyLock<Mutex<HashMap<String, u32>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// The pid of the `codex` process that holds only the rollout of this
+/// thread, as of the last scan.
+pub(crate) fn codex_thread_holder(thread_id: &str) -> Option<u32> {
+    let holders = CODEX_ROLLOUT_HOLDERS.lock().ok()?;
+    holders.iter().find_map(|(key, pid)| {
+        let id = super::codex::thread_id_from_rollout_filename(Path::new(key))?;
+        (id == thread_id).then_some(*pid)
+    })
+}
+
 impl OpenFileProbe for SysinfoCodexOpenFileProbe {
     fn scan(&mut self) -> OpenFileEvidence {
-        scan_open_files(
+        let mut holders = HashMap::new();
+        let evidence = scan_open_files(
             &mut self.system,
             is_codex_candidate_name,
             false,
             classify_codex_process,
             codex_rollout_key,
-        )
+            Some(&mut holders),
+        );
+        if let (OpenFileEvidence::Open(_), Ok(mut last)) = (&evidence, CODEX_ROLLOUT_HOLDERS.lock())
+        {
+            *last = holders;
+        }
+        evidence
     }
 }
 
@@ -257,6 +291,7 @@ impl OpenFileProbe for SysinfoCursorOpenFileProbe {
             true,
             classify_cursor_process,
             cursor_chat_key,
+            None,
         )
     }
 }

@@ -30,6 +30,22 @@ pub(crate) fn compact_session(s: &session::enrichment::Session) -> serde_json::V
         "agentRole": s.agent_role,
         "internalKind": s.internal_kind,
         "teammate": s.teammate,
+        "launchedBy": s.launched_by,
+        "messagePeers": (!s.message_peers.is_empty()).then_some(&s.message_peers),
+        // Without the first prompts: compact leaves out conversation text.
+        "endedLaunches": (!s.ended_launches.is_empty()).then(|| {
+            s.ended_launches
+                .iter()
+                .map(|e| {
+                    serde_json::json!({
+                        "id": e.id,
+                        "projectPath": e.project_path,
+                        "startedAt": e.started_at,
+                        "endedAt": e.ended_at,
+                    })
+                })
+                .collect::<Vec<_>>()
+        }),
         "codexTitle": s.codex_title,
         "cursorTitle": s.cursor_title,
         "aiTitle": s.ai_title,
@@ -524,5 +540,24 @@ mod session_formatter_tests {
         assert!(compact_session(&session::Session::codex_subagent_fixture())
             .get("teammate")
             .is_none());
+    }
+
+    #[test]
+    fn both_formats_carry_the_launcher() {
+        let mut s = session::Session::fixture("child", session::SessionStatus::Working);
+        s.launched_by = Some(session::launched_by::LaunchedBy {
+            provider: session::SessionProvider::Codex,
+            session_id: "thread-1".into(),
+            inferred: false,
+        });
+        let want = serde_json::json!({ "provider": "codex", "sessionId": "thread-1" });
+        assert_eq!(compact_session(&s)["launchedBy"], want);
+        assert_eq!(full_session(s)["launchedBy"], want);
+        assert!(compact_session(&session::Session::fixture(
+            "x",
+            session::SessionStatus::Working
+        ))
+        .get("launchedBy")
+        .is_none());
     }
 }

@@ -154,6 +154,12 @@ export interface Session {
   internalKind?: string | null;
   /** For an agent-team teammate: its name, team and lead session. */
   teammate?: TeammateLink | null;
+  /** The session whose command started this session's process (`claude -p`, an Agent SDK program, Claude Code run by Codex). */
+  launchedBy?: { provider: SessionProvider; sessionId: string; inferred?: boolean } | null;
+  /** Who this session exchanged agent messages with (teammate and cross-session messages), most messages first. */
+  messagePeers?: MessagePeer[] | null;
+  /** Claude Code sessions this session started (`claude -p`) that are no longer live, newest first. */
+  endedLaunches?: EndedLaunch[] | null;
   /** Backend-provided action capabilities (serialized from Rust snake_case fields). */
   openTarget?: 'terminal' | 'project' | 'application';
   canOpen?: boolean;
@@ -162,6 +168,31 @@ export interface Session {
 }
 
 /** The link from an agent-team teammate session to its team and lead. */
+/** One peer of a session's agent messages. */
+/** A Claude Code session a live session started that is no longer live (its `derived-from` record). */
+export interface EndedLaunch {
+  id: string;
+  /** Its first prompt, one line. */
+  title: string;
+  projectPath: string;
+  startedAt: string;
+  /** When its transcript was last written. */
+  endedAt: string;
+}
+
+export interface MessagePeer {
+  /** The name the messages carry (teammate name, or the sender's session name). Absent in a remote view without conversation access. */
+  name?: string;
+  /** `provider:id` of the peer's session, when the messages name it. */
+  sessionKey?: string | null;
+  /** A readable name when `name` is an agent ID (the subagent's description). */
+  label?: string | null;
+  /** Messages this session sent to the peer. */
+  sent: number;
+  /** Messages this session received from the peer. */
+  received: number;
+}
+
 export interface TeammateLink {
   agentName: string;
   teamName: string;

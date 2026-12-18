@@ -20,6 +20,7 @@ function relations(node) {
   const out = { key: node.key, type: node.type };
   if (node.relation) out.relation = node.relation;
   if (node.via) out.via = node.via;
+  if (node.inferred) out.inferred = true;
   if (node.missingParent) out.missingParent = node.missingParent;
   out.children = node.children.map(relations);
   return out;

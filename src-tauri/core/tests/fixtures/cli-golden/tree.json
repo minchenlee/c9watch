@@ -6,6 +6,7 @@
     "hiddenClaudeSessions": [],
     "processesWithCwd": 0
   },
+  "ended": 0,
   "roots": [
     {
       "children": [

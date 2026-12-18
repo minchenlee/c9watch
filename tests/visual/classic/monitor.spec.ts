@@ -20,7 +20,8 @@ test.describe('monitor tab', () => {
 		await chooseOption(sort, 'Tree');
 		await settle(page);
 		const tree = page.getByRole('list', { name: 'Session tree' });
-		const rows = tree.locator('.tree-row');
+		// Session and subagent rows; the MSGS rows are checked on their own.
+		const rows = tree.locator('.tree-row:not(.messages)');
 		// Roots in attention order; children under their parent.
 		const lead = rows.filter({ hasText: 'Dashboard table perf' });
 		await expect(lead).not.toHaveClass(/child/);
@@ -38,7 +39,38 @@ test.describe('monitor tab', () => {
 		const at = (text: string) => texts.findIndex((t) => t.includes(text));
 		expect([at('perf-reviewer'), at('Benchmark the table')])
 			.toEqual([at('Dashboard table perf') + 1, at('Dashboard table perf') + 2]);
-		expect(at('style-checker')).toBe(at('Init wizard copy review') + 1);
+		// Child sessions in key order: the Claude Code session the Codex
+		// session started (`claudeCode:…`), then the Codex thread.
+		expect([at('Rewrite the init wizard prompts'), at('style-checker')])
+			.toEqual([at('Init wizard copy review') + 1, at('Init wizard copy review') + 2]);
+		// Sessions another session's command started, also across providers.
+		await expect(children('Summarize the failing test output')).toContainText('LAUNCHED');
+		await expect(children('Summarize the failing test output')).toHaveClass(/child/);
+		await expect(children('Rewrite the init wizard prompts')).toContainText('LAUNCHED');
+		expect(at('Summarize the failing test output')).toBe(at('OAuth2 login with Google and GitHub') + 1);
+		// A Codex thread matched by command only: dashed, labelled INFERRED.
+		await expect(children('Run clippy and fix the warnings')).toContainText('INFERRED');
+		await expect(children('Run clippy and fix the warnings')).toHaveClass(/inferred/);
+		// Agent messages: one MSGS row, last under the session. A peer with a
+		// live session shows its title; a name only is in italics.
+		const msgs = tree.locator(':scope > li').filter({ hasText: 'Dashboard table perf' })
+			.locator(':scope > ul > li.messages .tree-row');
+		await expect(msgs).toContainText('MSGS');
+		await expect(msgs.locator('.peer')).toHaveText(['perf-reviewer', 'ui-tester', 'docs-writer', 'Profile the virtual list', 'a7f03b2c…']);
+		await expect(msgs.locator('.peer.name-only')).toHaveText(['ui-tester', 'docs-writer', 'Profile the virtual list', 'a7f03b2c…']);
+		await expect(msgs).toContainText('perf-reviewer 8');
+		await expect(tree.locator('li.messages .tree-row', { hasText: 'Rate limiter cache backend 3' })).toHaveCount(1);
+		// An agent ID: the subagent's description when the backend found one,
+		// else the first 8 characters.
+		await expect(msgs.locator('.peer').nth(3)).toHaveText('Profile the virtual list');
+		await expect(msgs.locator('.peer').nth(4)).toHaveText('a7f03b2c…');
+		await expect(msgs.locator('.peer').nth(4)).toHaveAttribute('title', /a7f03b2c9d1e4f56/);
+		// Ended `claude -p` runs (derived-from): after the live children, newest first.
+		const ended = rows.filter({ hasText: 'Summarize the CI log for the flaky callback test' });
+		await expect(ended).toContainText('LAUNCHED');
+		await expect(ended).toContainText('Ended');
+		expect([at('Summarize the CI log'), at('List the OAuth scopes')])
+			.toEqual([at('Review the OAuth callback for token leaks') + 1, at('Review the OAuth callback for token leaks') + 2]);
 		await expect.poll(() => page.evaluate(() => localStorage.getItem('monitorSort'))).toBe('tree');
 		await expect
 			.poll(() => page.evaluate(() => localStorage.getItem('monitorSortBeforeTree')))
@@ -46,8 +78,8 @@ test.describe('monitor tab', () => {
 
 		// Nested lists: a child row sits in the list of its parent's item.
 		const leadItem = tree.locator(':scope > li').filter({ hasText: 'Dashboard table perf' });
-		await expect(leadItem.locator(':scope > ul > li').filter({ hasText: 'perf-reviewer' })).toHaveCount(1);
-		await expect(tree.locator(':scope > li > ul > li', { hasText: 'perf-reviewer' })).toHaveCount(1);
+		await expect(leadItem.locator(':scope > ul > li:not(.messages)').filter({ hasText: 'perf-reviewer' })).toHaveCount(1);
+		await expect(tree.locator(':scope > li > ul > li:not(.messages)', { hasText: 'perf-reviewer' })).toHaveCount(1);
 
 		// A view button leaves the tree view, back to the sort chosen before.
 		await page.getByTitle('Group by Project').click();
