@@ -1267,35 +1267,139 @@ struct PiCostDay {
     model_costs: HashMap<String, f64>,
 }
 
+/// Name of the Pi cost cache's section in `session::scan_store`. `cost`
+/// read and parsed every Pi transcript in full on each run.
+pub(crate) const COST_SECTION: &str = "piCostRecords.v1";
+
+type PiCostRecords = Vec<crate::session::cost::SessionCostRecord>;
+type PiCostCache = HashMap<PathBuf, (crate::session::cache::FileVersion, PiCostRecords)>;
+
+/// The cost records of each Pi transcript, with the stamp of the file they
+/// were worked out from. Used again only under the same strong stamp.
+static PI_COST_CACHE: std::sync::LazyLock<std::sync::Mutex<PiCostCache>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// One transcript's records as the store writes them: length, modification
+/// and change time in nanoseconds, identity.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct StoredPiCost {
+    path: PathBuf,
+    stamp: (u64, u64, u64, u64),
+    records: PiCostRecords,
+}
+
+fn stored_pi_costs(cache: &PiCostCache) -> Vec<StoredPiCost> {
+    let mut stored: Vec<StoredPiCost> = cache
+        .iter()
+        .filter(|(_, (stamp, _))| stamp.supports_unchanged_fast_path())
+        .filter_map(|(path, (stamp, records))| {
+            Some(StoredPiCost {
+                path: path.clone(),
+                stamp: (
+                    stamp.len,
+                    u64::try_from(stamp.modified_nanos).ok()?,
+                    u64::try_from(stamp.changed_nanos).ok()?,
+                    stamp.identity,
+                ),
+                records: records.clone(),
+            })
+        })
+        .collect();
+    stored.sort_by(|a, b| a.path.cmp(&b.path));
+    stored
+}
+
+fn seed_pi_costs(cache: &mut PiCostCache, stored: Vec<StoredPiCost>) {
+    for entry in stored {
+        let (len, modified_nanos, changed_nanos, identity) = entry.stamp;
+        let stamp = crate::session::cache::FileVersion {
+            len,
+            modified_nanos: modified_nanos.into(),
+            changed_nanos: changed_nanos.into(),
+            identity,
+        };
+        if stamp.supports_unchanged_fast_path() {
+            cache.entry(entry.path).or_insert((stamp, entry.records));
+        }
+    }
+}
+
+/// The Pi cost cache's section for the store: the entries of files that
+/// still exist. `None` when the cache cannot be read.
+pub(crate) fn stored_cost_section() -> Option<serde_json::Value> {
+    let cache = PI_COST_CACHE.lock().ok()?;
+    let mut stored = stored_pi_costs(&cache);
+    drop(cache);
+    stored.retain(|entry| entry.path.exists());
+    serde_json::to_value(stored).ok()
+}
+
 pub(crate) fn pi_cost_records(home: &Path) -> Vec<crate::session::cost::SessionCostRecord> {
     let root = pi_sessions_root(home);
     let mut records = Vec::new();
     let Some(transcripts) = pi_transcripts(&root) else {
         return records;
     };
-    'files: for (dir, path) in transcripts {
-        let Some(summary) = summarize_pi_transcript(&path) else {
-            continue;
+    let mut cache = PI_COST_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    static SEEDED: std::sync::Once = std::sync::Once::new();
+    SEEDED.call_once(|| {
+        if let Some(stored) = crate::session::scan_store::take_section(COST_SECTION) {
+            seed_pi_costs(&mut cache, stored);
+        }
+    });
+    for (dir, path) in transcripts {
+        // The stamp is read before the file, so a file that changes while
+        // it is read is read again next time.
+        let stamp = crate::session::cache::FileVersion::read(&path)
+            .ok()
+            .filter(|stamp| stamp.supports_unchanged_fast_path());
+        if let (Some(stamp), Some((kept, of_file))) = (stamp, cache.get(&path)) {
+            if *kept == stamp {
+                records.extend(of_file.iter().cloned());
+                continue;
+            }
+        }
+        let of_file = pi_cost_records_of(&dir, &path);
+        records.extend(of_file.iter().cloned());
+        match stamp {
+            Some(stamp) => {
+                cache.insert(path, (stamp, of_file));
+                crate::session::scan_store::mark_dirty();
+            }
+            None => {
+                cache.remove(&path);
+            }
+        }
+    }
+    records
+}
+
+/// The cost records of one Pi transcript: one for each day it has usage on.
+fn pi_cost_records_of(dir: &Path, path: &Path) -> PiCostRecords {
+    let mut records = Vec::new();
+    {
+        let Some(summary) = summarize_pi_transcript(path) else {
+            return records;
         };
         if summary.session_id.is_empty() {
-            continue;
+            return records;
         }
         let project = if summary.project_path.is_empty() {
-            decode_pi_cwd_dir(&dir)
+            decode_pi_cwd_dir(dir)
         } else {
             summary.project_path.clone()
         };
         let project_name = project_name_from_path(&project);
         let fallback_ms = summary
             .started_at_ms
-            .or_else(|| file_mtime_ms(&path).map(|ms| ms as i64));
-        let Ok(file) = File::open(&path) else {
-            continue;
+            .or_else(|| file_mtime_ms(path).map(|ms| ms as i64));
+        let Ok(file) = File::open(path) else {
+            return records;
         };
         let mut days: std::collections::BTreeMap<String, PiCostDay> = Default::default();
         for line in BufReader::new(file).lines() {
             let Ok(line) = line else {
-                continue 'files;
+                return records;
             };
             let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
                 continue;
@@ -1691,6 +1795,59 @@ mod tests {
             assert!(hits[0].snippet.contains("正式內容"));
         }
         assert!(pi_deep_search(dir.path(), "wrong fallback", true, false).is_empty());
+    }
+
+    #[test]
+    fn kept_cost_records_follow_the_file() {
+        let dir = TempDir::new().unwrap();
+        let usage = |day: &str, cost: f64| {
+            serde_json::json!({"type":"message","timestamp":format!("2026-09-{day}T01:00:00Z"),"message":{
+                "role":"assistant","model":"m","content":[],
+                "usage":{"input":10,"output":5,"cost":{"total":cost}}
+            }})
+            .to_string()
+        };
+        let header = r#"{"type":"session","cwd":"/tmp/demo","timestamp":"2026-09-01T00:00:00Z"}"#
+            .to_string();
+        let first = [header.clone(), usage("01", 1.0)];
+        let path = write_transcript(
+            &dir,
+            "t_kept.jsonl",
+            &first.iter().map(String::as_str).collect::<Vec<_>>(),
+        );
+        let before = pi_cost_records(dir.path());
+        assert_eq!(before.len(), 1);
+        // Unchanged file: the same records, whether kept or read again.
+        let again = pi_cost_records(dir.path());
+        assert_eq!(again.len(), 1);
+        assert_eq!(again[0].cost, before[0].cost);
+
+        // The file grows: the new day is there.
+        {
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap();
+            writeln!(file, "{}", usage("02", 4.0)).unwrap();
+        }
+        let after = pi_cost_records(dir.path());
+        assert_eq!(after.len(), 2);
+        assert_eq!(after[1].cost, 4.0);
+
+        // What the store writes comes back as it was.
+        let cache = PI_COST_CACHE.lock().unwrap();
+        let stored = stored_pi_costs(&cache);
+        drop(cache);
+        let json = serde_json::to_value(&stored).unwrap();
+        let mut seeded = PiCostCache::new();
+        seed_pi_costs(&mut seeded, serde_json::from_value(json).unwrap());
+        if let Some((_, records)) = seeded.get(&path) {
+            assert_eq!(records.len(), 2);
+            assert_eq!(records[1].cost, 4.0);
+        }
+
+        std::fs::remove_file(&path).unwrap();
+        assert!(pi_cost_records(dir.path()).is_empty());
     }
 
     #[test]

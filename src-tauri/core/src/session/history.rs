@@ -585,12 +585,12 @@ pub(crate) fn claude_deep_search(
                     {
                         continue;
                     }
-                    let Ok(content) = std::fs::read_to_string(path) else {
-                        continue;
-                    };
-                    if let Some(snippet) =
-                        first_matching_snippet(&content, &query_norm, case_sensitive, whole_word)
-                    {
+                    if let Some(snippet) = first_matching_snippet_in_file(
+                        path,
+                        &query_norm,
+                        case_sensitive,
+                        whole_word,
+                    ) {
                         matched.lock().unwrap().push(DeepSearchHit {
                             session_id: session_id.clone(),
                             snippet,
@@ -617,25 +617,61 @@ const SEARCH_WORKERS_MAX: usize = 8;
 /// transcript that holds `query_norm`. Only message text is searched:
 /// metadata entries (summary, file-history-snapshot, ...) carry fields
 /// like sessionId, cwd and gitBranch that would match most queries.
+#[cfg(test)]
 fn first_matching_snippet(
     content: &str,
     query_norm: &str,
     case_sensitive: bool,
     whole_word: bool,
 ) -> Option<String> {
-    for text in content.lines().filter_map(extract_message_text) {
-        let norm = if case_sensitive {
-            std::borrow::Cow::Borrowed(text.as_str())
-        } else {
-            std::borrow::Cow::Owned(text.to_lowercase())
-        };
-        if phrase_match(&norm, query_norm, whole_word) {
-            let snippet = extract_snippet(&text, &norm, query_norm);
-            // The first message that matches decides, as before.
-            return (!snippet.is_empty()).then_some(snippet);
+    content
+        .lines()
+        .find_map(|line| line_snippet(line, query_norm, case_sensitive, whole_word))
+        .flatten()
+}
+
+/// `Some` when the message of this transcript line holds `query_norm`:
+/// its snippet, or `None` inside when the snippet is empty. The first
+/// message that matches decides for the file.
+fn line_snippet(
+    line: &str,
+    query_norm: &str,
+    case_sensitive: bool,
+    whole_word: bool,
+) -> Option<Option<String>> {
+    let text = extract_message_text(line)?;
+    let norm = if case_sensitive {
+        std::borrow::Cow::Borrowed(text.as_str())
+    } else {
+        std::borrow::Cow::Owned(text.to_lowercase())
+    };
+    if !phrase_match(&norm, query_norm, whole_word) {
+        return None;
+    }
+    let snippet = extract_snippet(&text, &norm, query_norm);
+    Some((!snippet.is_empty()).then_some(snippet))
+}
+
+/// [`first_matching_snippet`] of the transcript at `path`, read a line at
+/// a time so a large file is never in memory whole. A file that cannot be
+/// read or is not UTF-8 to its end gives `None`, as it did when the file
+/// was read whole first: the lines after the match are still read.
+fn first_matching_snippet_in_file(
+    path: &Path,
+    query_norm: &str,
+    case_sensitive: bool,
+    whole_word: bool,
+) -> Option<String> {
+    use std::io::BufRead;
+    let file = std::fs::File::open(path).ok()?;
+    let mut found: Option<Option<String>> = None;
+    for line in std::io::BufReader::with_capacity(1 << 16, file).lines() {
+        let line = line.ok()?;
+        if found.is_none() {
+            found = line_snippet(&line, query_norm, case_sensitive, whole_word);
         }
     }
-    None
+    found.flatten()
 }
 
 /// How much of a file [`RawFilter::may_hold_file`] reads at a time.
@@ -1287,16 +1323,18 @@ mod raw_filter_tests {
             ("h-escaped", "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"\\u4fee\\u6b63 done\"}}\n".to_string()),
             ("i-quote", format!("{}\n", user("say \"retry\" and a\\b path"))),
             ("j-none", format!("{}\n", user("nothing to see"))),
+            // Windows line ends, and a last line without one.
+            ("k-crlf", format!("{}\r\n{}", user("first line"), user("retry at the end"))),
         ];
         let files: Vec<(&str, String)> = files.iter().map(|(id, c)| (*id, c.clone())).collect();
 
         assert_eq!(
             found(&files, "retry", false),
-            ["a-plain", "b-upper", "c-blocks", "g-cjk", "i-quote"]
+            ["a-plain", "b-upper", "c-blocks", "g-cjk", "i-quote", "k-crlf"]
         );
         assert_eq!(
             found(&files, "retry", true),
-            ["a-plain", "c-blocks", "g-cjk", "i-quote"]
+            ["a-plain", "c-blocks", "g-cjk", "i-quote", "k-crlf"]
         );
         assert_eq!(
             found(&files, "retry the upload", false),
@@ -1374,6 +1412,27 @@ mod raw_filter_tests {
         assert_eq!(found("absent text"), Vec::<String>::new());
         // No piece to look for: every thread is still searched.
         assert_eq!(found("e"), ["t-event", "t-other", "t-parts"]);
+    }
+
+    #[test]
+    fn a_file_that_is_not_utf8_to_its_end_gives_no_hit() {
+        let dir = tempfile::tempdir().unwrap();
+        let good = dir.path().join("good.jsonl");
+        let bad = dir.path().join("bad.jsonl");
+        let line = format!("{}\n", user("please retry"));
+        std::fs::write(&good, &line).unwrap();
+        let mut bytes = line.clone().into_bytes();
+        bytes.extend_from_slice(b"\xff\xfe not text\n");
+        std::fs::write(&bad, bytes).unwrap();
+        assert!(first_matching_snippet_in_file(&good, "retry", false, false).is_some());
+        assert_eq!(
+            first_matching_snippet_in_file(&bad, "retry", false, false),
+            None
+        );
+        assert_eq!(
+            first_matching_snippet_in_file(&dir.path().join("gone.jsonl"), "retry", false, false),
+            None
+        );
     }
 
     #[test]
