@@ -131,20 +131,34 @@ mod exchange {
     use std::os::unix::net::UnixStream;
     use tungstenite::{Message, WebSocket};
 
-    /// Set while a connect runs on its helper thread.
-    static CONNECTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    /// Sockets with a connect still running on its helper thread.
+    static CONNECTING: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+    /// Marks `socket` as connecting; false when a connect to it still runs.
+    fn start_connecting(socket: &Path) -> bool {
+        let mut pending = CONNECTING.lock().unwrap_or_else(|e| e.into_inner());
+        if pending.iter().any(|p| p == socket) {
+            return false;
+        }
+        pending.push(socket.to_path_buf());
+        true
+    }
+
+    fn done_connecting(socket: &Path) {
+        let mut pending = CONNECTING.lock().unwrap_or_else(|e| e.into_inner());
+        pending.retain(|p| p != socket);
+    }
 
     /// Connects within [`IO_TIMEOUT`] and the pass deadline. A Unix socket
     /// connect blocks with no timeout when the daemon stops accepting and its
-    /// listen queue is full, so it runs on a helper thread; a connect still
-    /// blocked from an earlier pass means no new one (no thread piles up),
+    /// listen queue is full, so it runs on a helper thread; a connect to the
+    /// same socket still blocked from an earlier pass means no new one (no thread piles up),
     /// and the session keeps its rollout status.
     fn connect(socket: &Path, deadline: Instant) -> Option<UnixStream> {
-        use std::sync::atomic::Ordering;
         let wait = deadline
             .saturating_duration_since(Instant::now())
             .min(IO_TIMEOUT);
-        if wait.is_zero() || CONNECTING.swap(true, Ordering::AcqRel) {
+        if wait.is_zero() || !start_connecting(socket) {
             return None;
         }
         let (tx, rx) = std::sync::mpsc::channel();
@@ -153,11 +167,11 @@ mod exchange {
             .name("c9watch-codex-daemon-connect".into())
             .spawn(move || {
                 let result = UnixStream::connect(&path);
-                CONNECTING.store(false, Ordering::Release);
+                done_connecting(&path);
                 let _ = tx.send(result);
             });
         if spawned.is_err() {
-            CONNECTING.store(false, Ordering::Release);
+            done_connecting(socket);
             return None;
         }
         rx.recv_timeout(wait).ok()?.ok()
