@@ -120,7 +120,8 @@
 	}
 
 	let activeTab = $state<'monitor' | 'review' | 'history' | 'cost' | 'memory' | 'settings'>('monitor');
-	let reviewCount = $derived($reviewQueue?.toReview.length ?? 0);
+	// Counts what the REVIEW list shows: the provider filter applies.
+	let reviewCount = $derived(($reviewQueue?.toReview ?? []).filter((review) => matchesProvider(review, $providerFilter)).length);
 
 	// The REVIEW tab's count and the ▲ marks: read the queue now, every
 	// minute while the tab is open (every few minutes otherwise), when the

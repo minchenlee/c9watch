@@ -4,8 +4,9 @@
 	// records (`c9watch review`), never a model's judgement, and no flag is
 	// not a pass. "Open timeline", a flag, a file or a command swap the card
 	// for the session's timeline at that moment, with the call's change
-	// (diff or output) beside it when the conversation holds it.
-	import { onMount } from 'svelte';
+	// (diff or output) beside it when the conversation holds it. A file, or
+	// "Changes", opens what the session changed in git, file by file.
+	import { onMount, tick } from 'svelte';
 	import type { Conversation, Message, ReviewChangedFile, ReviewCommand, ReviewFlag, SessionActivity, SessionReview } from '$lib/types';
 	import { getConversation, getSessionActivity, openSession, revealInFileManager } from '$lib/api';
 	import {
@@ -21,12 +22,14 @@
 	import { sessions } from '$lib/stores/sessions';
 	import { providerFilter } from '$lib/stores/provider-filter';
 	import { canSessionAction, matchesProvider, sessionKeyOf } from '$lib/provider';
+	import { sessionDisplayTitle } from '$lib/session-utils';
 	import { inspectTimelineEvent, timelineFromActivity, type InspectorTabId, type TimelineEvent } from '$lib/timeline';
 	import { parseToolUse, pairToolCalls } from '$lib/tool-calls';
 	import ProviderBadge from './ProviderBadge.svelte';
 	import SessionTimelineList from './SessionTimelineList.svelte';
 	import TimelineEventInspector from './TimelineEventInspector.svelte';
 	import ToolCallRow from './ToolCallRow.svelte';
+	import ChangesView from './ChangesView.svelte';
 
 	/** Rows a card section shows before "more". */
 	const SECTION_ROWS = 5;
@@ -38,6 +41,23 @@
 	let copied = $state(false);
 	let marking = $state(false);
 	let actionError = $state<string | null>(null);
+	/** A ▲ on Monitor or History asked for this session: shown even when
+	 *  the list's filters hide it. */
+	let requestedKey = $state<string | null>(null);
+	/** "Mark N unflagged reviewed" waits for a confirm. */
+	let confirmBulk = $state(false);
+	/** The last mark, for Undo. */
+	let undo = $state.raw<{ text: string; reviews: SessionReview[] } | null>(null);
+	let undoTimer: ReturnType<typeof setTimeout> | null = null;
+	// The card's scroll position, kept while the timeline or changes are open.
+	let cardScroll = $state<HTMLDivElement>();
+	let savedScroll = 0;
+	let timelineList = $state<{ step: (delta: number) => Promise<void> }>();
+	// Changes view of the selected session.
+	let changesOpen = $state(false);
+	let changesPath = $state<string | null>(null);
+	let changesSeq = $state<number | null>(null);
+	let changesView = $state<{ moveFile: (d: number) => void; moveEdit: (d: number) => void; toggleScope: () => void; openEditor: () => Promise<void>; diffFile: () => void }>();
 
 	// Timeline view of the selected session.
 	let timelineOpen = $state(false);
@@ -64,6 +84,7 @@
 		const wanted = $reviewRequest;
 		if (!wanted) return;
 		selectedKey = wanted;
+		requestedKey = wanted;
 		filesOpen = false;
 		commandsOpen = false;
 		actionError = null;
@@ -77,13 +98,21 @@
 	let unflagged = $derived(allToReview.filter((review) => review.flags.length === 0));
 	let reviewed = $derived(($reviewQueue?.reviewed ?? []).filter(shownProvider));
 	let listed = $derived([...toReview, ...reviewed]);
+	let everything = $derived([...($reviewQueue?.toReview ?? []), ...($reviewQueue?.reviewed ?? [])]);
+	// The card shown: the one picked, if the list shows it (or a ▲ asked for
+	// it), else the first to review. With nothing to review, none: the
+	// right side says so instead of showing a card the list does not.
 	let selected = $derived(
-		[...($reviewQueue?.toReview ?? []), ...($reviewQueue?.reviewed ?? [])].find((review) => review.sessionKey === selectedKey) ??
+		listed.find((review) => review.sessionKey === selectedKey) ??
+			(requestedKey !== null && requestedKey === selectedKey ? everything.find((review) => review.sessionKey === requestedKey) : undefined) ??
 			toReview[0] ??
-			reviewed[0] ??
 			null
 	);
 	let liveSession = $derived(selected ? ($sessions.find((s) => sessionKeyOf(s) === selected.sessionKey) ?? null) : null);
+	/** The title Monitor shows for a live session, so both read the same. */
+	let liveTitle = $derived(liveSession ? sessionDisplayTitle(liveSession) || null : null);
+	let unsupportedFilter = $derived(!['all', 'claudeCode', 'codex'].includes(String($providerFilter)));
+	let marked = $derived(new Map((selected?.flags ?? []).map((flag) => [`activity-${flag.seq}`, flag.title])));
 	let canJump = $derived(liveSession !== null && canSessionAction(liveSession, 'open'));
 	let timelineEvents = $derived(timelineFromActivity(activity).events);
 	let inspectorModel = $derived(inspected ? inspectTimelineEvent(inspected) : null);
@@ -91,10 +120,13 @@
 	function select(review: SessionReview) {
 		if (review.sessionKey === selected?.sessionKey) return;
 		selectedKey = review.sessionKey;
+		requestedKey = null;
 		filesOpen = false;
 		commandsOpen = false;
 		actionError = null;
+		savedScroll = 0;
 		closeTimeline();
+		closeChanges();
 	}
 
 	// ── Text ─────────────────────────────────────────────────────────
@@ -122,6 +154,12 @@
 		return path.replace(/^\/(Users|home)\/[^/]+/, '~');
 	}
 
+	/** Monitor's title while the session is live, else History's. */
+	function titleOf(review: SessionReview): string {
+		const live = $sessions.find((s) => sessionKeyOf(s) === review.sessionKey);
+		return (live ? sessionDisplayTitle(live) : '') || review.title || review.sessionId;
+	}
+
 	function projectName(review: SessionReview): string {
 		return review.projectPath?.replace(/\/+$/, '').split('/').pop() ?? '';
 	}
@@ -143,12 +181,14 @@
 		return `${n} ${word}${n === 1 ? '' : 's'}`;
 	}
 
-	function endedText(review: SessionReview): string {
+	function endedText(review: SessionReview, live: boolean): string {
+		// A live session can start another turn, so say how the last one ended.
+		const lead = live ? 'last turn' : 'ended';
 		switch (review.endedAs) {
-			case 'saidDone': return 'ended: said it was done';
-			case 'waitingForYou': return 'ended: waiting for you';
-			case 'stoppedByYou': return 'ended: you stopped it';
-			default: return 'ended mid-turn';
+			case 'saidDone': return `${lead}: said it was done`;
+			case 'waitingForYou': return `${lead}: waiting for you`;
+			case 'stoppedByYou': return `${lead}: you stopped it`;
+			default: return live ? 'last turn: stopped mid-turn' : 'ended mid-turn';
 		}
 	}
 
@@ -220,10 +260,14 @@
 		const next = toReview[index + 1] ?? toReview[index - 1] ?? null;
 		const nextKey = current.reviewedAt ? current.sessionKey : (next?.sessionKey ?? current.sessionKey);
 		try {
-			const updated = await setReviewed(current, !current.reviewedAt);
+			const marking = !current.reviewedAt;
+			const updated = await setReviewed(current, marking);
 			if (updated) {
 				selectedKey = nextKey;
+				savedScroll = 0;
 				closeTimeline();
+				closeChanges();
+				if (marking) offerUndo(`Marked “${current.title ?? current.sessionId}” reviewed.`, [current]);
 			} else actionError = 'Marking is not available here.';
 		} catch (error) {
 			actionError = error instanceof Error ? error.message : String(error);
@@ -232,13 +276,35 @@
 		}
 	}
 
-	async function markUnflagged() {
-		if (marking || unflagged.length === 0) return;
-		marking = true;
+	function offerUndo(text: string, reviews: SessionReview[]) {
+		if (undoTimer) clearTimeout(undoTimer);
+		undo = { text, reviews };
+		undoTimer = setTimeout(() => (undo = null), 10_000);
+	}
+
+	async function undoMark() {
+		const last = undo;
+		if (!last) return;
+		undo = null;
 		actionError = null;
 		try {
-			const marked = await setManyReviewed(unflagged);
+			for (const review of last.reviews) await setReviewed({ ...review, reviewedAt: new Date().toISOString() }, false);
+			selectedKey = last.reviews[0]?.sessionKey ?? selectedKey;
+		} catch (error) {
+			actionError = error instanceof Error ? error.message : String(error);
+		}
+	}
+
+	async function markUnflagged() {
+		if (marking || unflagged.length === 0) return;
+		confirmBulk = false;
+		marking = true;
+		actionError = null;
+		const batch = [...unflagged];
+		try {
+			const marked = await setManyReviewed(batch);
 			if (marked === null) actionError = 'Marking is not available here.';
+			else offerUndo(`Marked ${plural(batch.length, 'session')} with no flag reviewed.`, batch);
 		} catch (error) {
 			actionError = error instanceof Error ? error.message : String(error);
 		} finally {
@@ -267,9 +333,54 @@
 		}
 	}
 
+	function rememberScroll() {
+		if (!timelineOpen && !changesOpen && cardScroll) savedScroll = cardScroll.scrollTop;
+	}
+
+	async function restoreScroll() {
+		await tick();
+		if (cardScroll) cardScroll.scrollTop = savedScroll;
+	}
+
+	function openChanges(options: { path?: string | null; seq?: number | null } = {}) {
+		if (!selected) return;
+		rememberScroll();
+		selectedKey = selected.sessionKey;
+		timelineOpen = false;
+		changesOpen = true;
+		changesPath = options.path ?? null;
+		changesSeq = options.seq ?? null;
+		void loadActivity(selected);
+		void readConversation(selected);
+	}
+
+	function closeChanges(restore = false) {
+		if (!changesOpen) return;
+		changesOpen = false;
+		changesPath = null;
+		changesSeq = null;
+		if (restore) void restoreScroll();
+	}
+
+	async function loadActivity(review: SessionReview) {
+		if (activity?.sessionKey === review.sessionKey) return;
+		activity = null;
+		activityError = null;
+		try {
+			const read = await getSessionActivity(review.sessionId, review.provider);
+			if (selected?.sessionKey !== review.sessionKey) return;
+			activity = read;
+			if (!read) activityError = 'The timeline is not available here.';
+		} catch (error) {
+			activityError = error instanceof Error ? error.message : String(error);
+		}
+	}
+
 	async function openTimeline(seq: number | null = null, options: { flag?: number; context?: string } = {}) {
 		if (!selected) return;
 		const review = selected;
+		rememberScroll();
+		changesOpen = false;
 		// Hold the session: a refresh that puts another one on top must not
 		// swap the card under the open timeline.
 		selectedKey = review.sessionKey;
@@ -279,19 +390,13 @@
 		focusId = null;
 		inspected = null;
 		inspectorTab = 'summary';
-		if (activity?.sessionKey !== review.sessionKey) {
-			activity = null;
-			activityError = null;
-			try {
-				const read = await getSessionActivity(review.sessionId, review.provider);
-				if (selected?.sessionKey !== review.sessionKey) return;
-				activity = read;
-				if (!read) activityError = 'The timeline is not available here.';
-			} catch (error) {
-				activityError = error instanceof Error ? error.message : String(error);
-			}
-		}
-		focusId = seq === null ? null : `activity-${seq}`;
+		await loadActivity(review);
+		if (selected?.sessionKey !== review.sessionKey) return;
+		// A flag about the end of the session ("no test run") points past
+		// the last event: show the last one.
+		const last = activity?.events.at(-1)?.seq;
+		const at = seq !== null && last !== undefined && seq > last ? last : seq;
+		focusId = at === null ? null : `activity-${at}`;
 		void readConversation(review);
 	}
 
@@ -308,7 +413,8 @@
 		}
 	}
 
-	function closeTimeline() {
+	function closeTimeline(restore = false) {
+		if (restore && timelineOpen) void restoreScroll();
 		timelineOpen = false;
 		focusId = null;
 		inspected = null;
@@ -322,7 +428,22 @@
 	}
 
 	function showFile(file: ReviewChangedFile) {
-		void openTimeline(file.seq, { context: `Edited ${file.displayPath}${file.edits > 1 ? ` · first of ${file.edits} edits` : ''}` });
+		openChanges({ path: file.path, seq: file.seq });
+	}
+
+	/** The inspected event: the flag banner follows it, so it never names
+	 *  a flag the selected call is not. */
+	function inspect(event: TimelineEvent | null) {
+		inspected = event;
+		if (!event || !selected) return;
+		const index = selected.flags.findIndex((flag) => `activity-${flag.seq}` === event.id);
+		if (index >= 0) {
+			flagIndex = index;
+			context = null;
+		} else if (flagIndex !== null && `activity-${selected.flags[flagIndex]?.seq}` !== event.id) {
+			flagIndex = null;
+			context = null;
+		}
 	}
 
 	function showCommand(command: ReviewCommand) {
@@ -365,17 +486,35 @@
 		const target = event.target as HTMLElement | null;
 		if (target && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))) return;
 		let handled = true;
+		if (changesOpen) {
+			switch (event.key) {
+				case 'ArrowDown': case 'j': changesView?.moveFile(1); break;
+				case 'ArrowUp': case 'k': changesView?.moveFile(-1); break;
+				case 'ArrowRight': case 'l': changesView?.moveEdit(1); break;
+				case 'ArrowLeft': case 'h': changesView?.moveEdit(-1); break;
+				case 's': changesView?.toggleScope(); break;
+				case 'o': void changesView?.openEditor(); break;
+				case 'd': changesView?.diffFile(); break;
+				case 'Escape': closeChanges(true); break;
+				case 'm': void toggleReviewed(); break;
+				default: handled = false;
+			}
+			if (handled) event.preventDefault();
+			return;
+		}
 		switch (event.key) {
-			case 'ArrowDown': case 'j': move(1); break;
-			case 'ArrowUp': case 'k': move(-1); break;
+			case 'ArrowDown': case 'j': if (timelineOpen) void timelineList?.step(1); else move(1); break;
+			case 'ArrowUp': case 'k': if (timelineOpen) void timelineList?.step(-1); else move(-1); break;
 			case 'Enter': case 'o':
 				if (!timelineOpen) {
 					if (selected && selected.flags.length > 0) showFlag(0);
 					else void openTimeline();
 				} else handled = false;
 				break;
-			case 'Escape': if (timelineOpen) closeTimeline(); else handled = false; break;
+			case 'c': if (!timelineOpen) openChanges(); else handled = false; break;
+			case 'Escape': if (timelineOpen) closeTimeline(true); else handled = false; break;
 			case 'm': void toggleReviewed(); break;
+			case 'z': if (undo) void undoMark(); else handled = false; break;
 			case ']': case 'n': stepFlag(1); break;
 			case '[': case 'p': stepFlag(-1); break;
 			default: handled = false;
@@ -414,22 +553,39 @@
 <div class="review">
 	<aside class="list" aria-label="Sessions to review">
 		<div class="list-head">
-			<span>To review · {allToReview.length}</span>
-			<button type="button" class="refresh" onclick={() => refreshReviewQueue()} disabled={$reviewLoading} title="Read the sessions again">
-				{$reviewLoading ? 'reading…' : `last ${REVIEW_WINDOW_HOURS}h ↻`}
+			<span>To review · {allToReview.length} <i class="window">last {REVIEW_WINDOW_HOURS}h</i></span>
+			<button type="button" class="refresh-btn" onclick={() => refreshReviewQueue()} disabled={$reviewLoading} title="Read the sessions again">
+				{$reviewLoading ? 'reading…' : '↻ Refresh'}
 			</button>
 		</div>
+		{#if $reviewQueue?.storeError}
+			<div class="list-note bad store-error" role="alert">
+				The reviewed list could not be read, so every session shows as to review and marking is off until it is fixed: {$reviewQueue.storeError}
+			</div>
+		{/if}
 		{#if allToReview.length > 0}
 			<div class="list-tools">
 				<button type="button" class="tool" class:on={onlyFlagged} aria-pressed={onlyFlagged} onclick={() => (onlyFlagged = !onlyFlagged)}>
 					{onlyFlagged ? '■' : '□'} only flagged
 				</button>
 				{#if unflagged.length > 0}
-					<button type="button" class="tool" onclick={markUnflagged} disabled={marking} title="Mark every session with no flag reviewed">
-						mark {unflagged.length} unflagged reviewed
+					<button type="button" class="tool" onclick={() => (confirmBulk = !confirmBulk)} disabled={marking} aria-expanded={confirmBulk} title="Mark every session with no flag reviewed">
+						mark {unflagged.length} unflagged reviewed…
 					</button>
 				{/if}
 			</div>
+			{#if confirmBulk && unflagged.length > 0}
+				<div class="confirm" role="group" aria-label="Mark these reviewed">
+					<div class="confirm-text">Mark {plural(unflagged.length, 'session')} with no flag reviewed?</div>
+					<ul>
+						{#each unflagged as review (review.sessionKey)}<li>{titleOf(review)}</li>{/each}
+					</ul>
+					<div class="confirm-act">
+						<button type="button" class="btn pri" onclick={markUnflagged} disabled={marking}>Mark reviewed</button>
+						<button type="button" class="btn" onclick={() => (confirmBulk = false)}>Cancel</button>
+					</div>
+				</div>
+			{/if}
 		{/if}
 		{#if $reviewError}
 			<div class="list-note bad" role="alert">{$reviewError}</div>
@@ -439,15 +595,17 @@
 			<div class="list-note">Reading recent sessions…</div>
 		{:else if toReview.length === 0}
 			<div class="list-note">
-				{onlyFlagged && allToReview.length > 0
-					? 'No flagged session to review.'
-					: `Nothing to review. Claude Code and Codex sessions that changed files or ran commands in the last ${REVIEW_WINDOW_HOURS} hours show up here once they end.`}
+				{unsupportedFilter
+					? 'Review covers Claude Code and Codex sessions only. Pick All, Claude Code or Codex in Show.'
+					: onlyFlagged && allToReview.length > 0
+						? 'No flagged session to review.'
+						: `Nothing to review. Claude Code and Codex sessions that changed files or ran commands in the last ${REVIEW_WINDOW_HOURS} hours show up here once they end.`}
 			</div>
 		{/if}
 		{#each toReview as review (review.sessionKey)}
 			<button type="button" class="item" class:sel={selected?.sessionKey === review.sessionKey} data-review-key={review.sessionKey} onclick={() => select(review)}>
 				<span class="r1">
-					<span class="ti">{review.title ?? review.sessionId}</span>
+					<span class="ti">{titleOf(review)}</span>
 					<ProviderBadge provider={review.provider} compact />
 				</span>
 				<span class="r2">
@@ -468,7 +626,7 @@
 			{#each reviewed as review (review.sessionKey)}
 				<button type="button" class="item done" class:sel={selected?.sessionKey === review.sessionKey} data-review-key={review.sessionKey} onclick={() => select(review)}>
 					<span class="r1">
-						<span class="ti">{review.title ?? review.sessionId}</span>
+						<span class="ti">{titleOf(review)}</span>
 						<ProviderBadge provider={review.provider} compact />
 					</span>
 					<span class="r2">
@@ -484,9 +642,10 @@
 		{@const flag = flagIndex !== null ? selected.flags[flagIndex] : null}
 		<section class="timeline" aria-label="Timeline">
 			<header class="timeline-head">
-				<button type="button" class="btn" onclick={closeTimeline} title="Back to the card (Esc)">← Review card</button>
-				<span class="timeline-title">{selected.title ?? selected.sessionId}</span>
+				<button type="button" class="btn" onclick={() => closeTimeline(true)} title="Back to the card (Esc)">← Review card</button>
+				<span class="timeline-title">{titleOf(selected)}</span>
 				<ProviderBadge provider={selected.provider} compact />
+				<span class="keys">j k step · ] [ flags · m mark · Esc back</span>
 			</header>
 			{#if flag}
 				<div class="banner" class:high={flag.severity === 'high'}>
@@ -512,13 +671,15 @@
 					{:else if !activity}
 						<div class="list-note">Reading the timeline…</div>
 					{:else}
-						<SessionTimelineList events={timelineEvents} {focusId} onInspect={(event) => (inspected = event)} />
+						<SessionTimelineList bind:this={timelineList} events={timelineEvents} {focusId} {marked} onInspect={inspect} />
 					{/if}
 				</div>
 				<div class="timeline-inspector">
 					{#if inspected?.callId}
 						<div class="change">
-							<div class="sh">Change</div>
+							<div class="sh">Change
+								{#if inspected.category === 'file'}<button type="button" class="link" onclick={() => openChanges({ seq: Number(inspected?.id.replace('activity-', '')) })}>see it in Changes</button>{/if}
+							</div>
 							{#if change}
 								{#key change.message}<ToolCallRow message={change.message} result={change.result} projectPath={selected.projectPath ?? null} open />{/key}
 							{:else if conversationError}
@@ -534,16 +695,29 @@
 				</div>
 			</div>
 		</section>
+	{:else if selected && changesOpen}
+		<ChangesView
+			bind:this={changesView}
+			review={selected}
+			{activity}
+			{conversation}
+			initialPath={changesPath}
+			initialSeq={changesSeq}
+			pid={liveSession?.pid ?? null}
+			onBack={() => closeChanges(true)}
+			onTimeline={(seq) => openTimeline(seq)}
+		/>
 	{:else if selected}
 		{@const r = selected}
 		<section class="card" aria-label="Review card">
-			<div class="card-scroll">
-				<h2 class="h1"><span class="title">{r.title ?? r.sessionId}</span> <ProviderBadge provider={r.provider} compact /></h2>
+			<div class="card-scroll" bind:this={cardScroll}>
+				<h2 class="h1"><span class="title">{titleOf(r)}</span> <ProviderBadge provider={r.provider} compact />{#if liveSession}<span class="live" title="The session is still open">LIVE</span>{/if}</h2>
+				{#if liveTitle && r.title && liveTitle !== r.title}<div class="also-title">First prompt: {r.title}</div>{/if}
 				<div class="meta">
 					{#if r.projectPath}<span>{homePath(r.projectPath)}</span>{/if}
 					{#if r.gitBranch}<span>branch {r.gitBranch}</span>{/if}
 					{#if r.startedAt}<span>{clock(r.startedAt)} – {clock(r.endedAt)}</span>{/if}
-					<span>{endedText(r)}</span>
+					<span>{endedText(r, liveSession !== null)}</span>
 				</div>
 
 				<div class="verdict-row">
@@ -580,7 +754,7 @@
 						{#if r.files.items.length === 0}<div class="row empty"><span class="p">No file edited with the agent's edit tools.</span></div>{/if}
 						{#each filesOpen ? r.files.items : r.files.items.slice(0, SECTION_ROWS) as file (file.path)}
 							{@const n = lines(file.added, file.removed)}
-							<button type="button" class="row link" title={`${file.path}\nOpen the timeline at this edit`} onclick={() => showFile(file)}>
+							<button type="button" class="row link" title={`${file.path}\nSee its diff in Changes`} onclick={() => showFile(file)}>
 								<span class="p" class:out={file.outsideProject}>{file.displayPath}</span>
 								<span>
 									{#if file.deleted}<span class="del">deleted</span>
@@ -596,10 +770,10 @@
 						{#if r.files.unrecorded && r.files.unrecorded.length > 0}
 							<div class="sh sub">Also changed <i>not in the record: shell, installs, subagents</i></div>
 							{#each r.files.unrecorded.slice(0, filesOpen ? undefined : SECTION_ROWS) as file (file.displayPath)}
-								<div class="row" title={`git status ${file.status}, changed ${clock(file.modifiedAt)}`}>
+								<button type="button" class="row link" title={`git status ${file.status}, changed ${clock(file.modifiedAt)}\nSee its diff`} onclick={() => openChanges({ path: file.displayPath })}>
 									<span class="p out">{file.displayPath}</span>
 									<span class="x">{file.status} · {clock(file.modifiedAt)}</span>
-								</div>
+								</button>
 							{/each}
 						{/if}
 					</div>
@@ -627,19 +801,40 @@
 
 			<div class="act">
 				<button type="button" class="btn pri" onclick={toggleReviewed} disabled={marking} title="Mark reviewed (m)">{r.reviewedAt ? 'Mark not reviewed' : 'Mark reviewed'}</button>
+				<button type="button" class="btn" onclick={() => openChanges()} title="What the session changed, file by file (c)">Changes</button>
 				<button type="button" class="btn" onclick={() => (r.flags.length > 0 ? showFlag(0) : openTimeline())} title="Open the timeline (Enter)">Open timeline</button>
 				{#if canJump}
 					<button type="button" class="btn" onclick={jumpOrOpenFolder} title="Bring the session’s terminal or app to the front">Jump to session</button>
 				{:else if r.projectPath}
 					<button type="button" class="btn" onclick={jumpOrOpenFolder} title={`Open ${homePath(r.projectPath)}`}>Open project folder</button>
 				{/if}
-				<span class="keys">↑↓ select · ⏎ timeline · m mark</span>
-				<button type="button" class="btn icon" onclick={copyCommand} aria-label="Copy the CLI command" title={`Copy: c9watch review ${r.sessionKey}`}>{copied ? '✓' : '⧉'}</button>
+				<span class="keys">↑↓ select · c changes · ⏎ timeline · m mark</span>
+				<button type="button" class="btn" onclick={copyCommand} title={`Copy: c9watch review ${r.sessionKey}`}>{copied ? 'Copied' : 'Copy CLI'}</button>
 			</div>
 			{#if actionError}<div class="action-error" role="alert">{actionError}</div>{/if}
 		</section>
+	{:else if $reviewQueue && !$reviewError}
+		<section class="card empty-card">
+			<div class="done">
+				{#if allToReview.length === 0 && reviewed.length > 0}
+					<div class="done-t">All caught up</div>
+					<p>{plural(reviewed.length, 'session')} reviewed in the last {REVIEW_WINDOW_HOURS} hours. New ones show up here when they end.</p>
+				{:else if onlyFlagged && allToReview.length > 0}
+					<div class="done-t">No flagged session</div>
+					<p>{plural(allToReview.length, 'session')} to review had no flag. Turn off “only flagged” to see them.</p>
+				{:else}
+					<div class="done-t">Nothing to review</div>
+				{/if}
+			</div>
+		</section>
 	{:else}
 		<section class="card empty-card"></section>
+	{/if}
+	{#if undo}
+		<div class="undo" role="status">
+			<span>{undo.text}</span>
+			<button type="button" class="btn" onclick={undoMark} title="Undo (z)">Undo</button>
+		</div>
 	{/if}
 </div>
 
@@ -668,6 +863,47 @@
 		align-items: baseline;
 	}
 	.reviewed-head { margin-top: 14px; }
+	.window { font-style: normal; letter-spacing: 0.04em; text-transform: none; margin-left: 6px; color: var(--text-muted); }
+	.refresh-btn {
+		font: 11px var(--font-mono);
+		letter-spacing: 0.04em;
+		color: var(--text-secondary);
+		background: none;
+		border: 1px solid var(--border-default);
+		padding: 3px 8px;
+		cursor: pointer;
+		text-transform: none;
+	}
+	.refresh-btn:hover:not(:disabled) { color: var(--text-primary); border-color: var(--text-primary); }
+	.store-error { font-size: 12px; border-bottom: 1px solid var(--border-muted); }
+	.confirm { margin: 0 20px 10px; padding: 10px 12px; border: 1px solid var(--border-default); background: var(--bg-elevated); font-size: 12px; }
+	.confirm ul { margin: 6px 0 10px; padding-left: 18px; color: var(--text-secondary); max-height: 140px; overflow-y: auto; }
+	.confirm-act { display: flex; gap: 8px; }
+	.live { font: 10px var(--font-mono); letter-spacing: 0.08em; color: var(--accent-green); border: 1px solid rgba(0, 255, 136, 0.4); padding: 2px 6px; }
+	.also-title { margin-top: 4px; font-size: 12px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+	.link { font: 11px var(--font-mono); background: none; border: 0; color: var(--text-secondary); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; text-transform: none; letter-spacing: 0; margin-left: auto; }
+	.link:hover { color: var(--text-primary); }
+	.done { margin: auto; text-align: center; color: var(--text-secondary); max-width: 360px; padding: 40px 20px; }
+	.done-t { font: 600 13px var(--font-mono); letter-spacing: 0.1em; text-transform: uppercase; color: var(--text-primary); margin-bottom: 8px; }
+	.empty-card { align-items: center; justify-content: center; }
+	.review { position: relative; }
+	.undo {
+		position: absolute;
+		left: 50%;
+		bottom: 72px;
+		transform: translateX(-50%);
+		display: flex;
+		align-items: center;
+		gap: 14px;
+		padding: 8px 10px 8px 16px;
+		background: var(--bg-card);
+		border: 1px solid var(--border-default);
+		box-shadow: 0 6px 24px rgba(0, 0, 0, 0.5);
+		font: 12px var(--font-mono);
+		z-index: 5;
+		max-width: calc(100% - 40px);
+	}
+	.undo span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.refresh, .tool {
 		font: inherit;
 		letter-spacing: inherit;
@@ -919,6 +1155,7 @@
 		border-bottom: 1px solid var(--border-muted);
 	}
 	.timeline-title { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+	.timeline-head .keys { margin-left: auto; }
 	.banner {
 		display: grid;
 		grid-template-columns: 16px minmax(0, 1fr) auto;
@@ -947,7 +1184,9 @@
 		.keys { display: none; }
 		.verdict-row { grid-template-columns: 1fr; }
 		.cols { grid-template-columns: 1fr; gap: 12px; }
-		.timeline-body { grid-template-columns: 1fr; }
-		.timeline-inspector { display: none; }
+		/* The change and the call stay: below the list, not hidden. */
+		.timeline-body { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr) minmax(0, 45%); }
+		.timeline-inspector { border-left: 0; border-top: 1px solid var(--border-muted); }
+		.undo { bottom: 96px; }
 	}
 </style>

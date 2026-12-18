@@ -4,8 +4,8 @@
  * to `Date.now()`, which the harness fixes, so they are the same every run.
  * Without the `review` option the queue is empty.
  */
-import type { Conversation, ReviewQueue, SessionActivity, SessionProvider, SessionReview } from '../../../../src/lib/types';
-import { getDemoReviewActivity, getDemoReviewConversation, getDemoReviewQueue, markDemoManyReviewed, markDemoReviewed } from '../../../../src/lib/data/demo/review';
+import type { Conversation, ReviewQueue, SessionActivity, SessionChanges, SessionProvider, SessionReview } from '../../../../src/lib/types';
+import { getDemoReviewActivity, getDemoReviewChanges, getDemoReviewConversation, getDemoReviewQueue, markDemoManyReviewed, markDemoReviewed } from '../../../../src/lib/data/demo/review';
 
 export function reviewQueue(full: boolean): ReviewQueue {
 	if (full) return getDemoReviewQueue();
@@ -26,4 +26,8 @@ export function markManyReviewed(sessions: { sessionId: string; provider: string
 
 export function reviewConversation(sessionId: string): Conversation | null {
 	return getDemoReviewConversation(sessionId);
+}
+
+export function reviewChanges(sessionId: string): SessionChanges | null {
+	return getDemoReviewChanges(sessionId);
 }

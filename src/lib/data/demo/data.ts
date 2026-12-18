@@ -283,6 +283,13 @@ export function getDemoHistoryEntries(): HistoryEntry[] {
 			customTitle: 'Codex monitoring rollout', provider: 'codex', surface: 'app'
 		},
 		{
+			// The REVIEW demo's flagged session: its row shows the ▲ that
+			// opens the review card.
+			sessionId: 'demo-review-oauth', display: 'Add OAuth2 login',
+			timestamp: Date.now() - 20 * 60_000, project: '/Users/demo/code/sample-project', projectName: 'sample-project',
+			customTitle: null, provider: 'claudeCode', surface: 'claudeCode'
+		},
+		{
 			sessionId: 'demo-cursor-root', display: 'Detect Cursor Agent sessions and their Task subagents',
 			timestamp: Date.now() - 4 * 60_000, project: '/Users/demo/projects/c9watch', projectName: 'c9watch',
 			customTitle: 'Cursor agent detection', provider: 'cursor', surface: 'cursor'

@@ -1,4 +1,4 @@
-import type { ReviewQueue, SessionReview, Session, Conversation, AwayActivity, SessionActivity, AwayRequest, HistoryEntry, DeepSearchHit, CostData, ProjectMemory, SessionProvider, DetectionDiagnostics, HarnessDoctorReport } from '../types';
+import type { ReviewQueue, SessionReview, SessionChanges, Session, Conversation, AwayActivity, SessionActivity, AwayRequest, HistoryEntry, DeepSearchHit, CostData, ProjectMemory, SessionProvider, DetectionDiagnostics, HarnessDoctorReport } from '../types';
 import { request, transport } from './client';
 import { CapabilityDisabledError } from '../ws';
 import { sessionKeyOf } from '../provider';
@@ -61,6 +61,27 @@ export async function markSessionReviewed(sessionId: string, provider: SessionPr
  *  returns how many were marked (`null` where review is not available). */
 export async function markSessionsReviewed(sessions: Array<{ sessionId: string; provider: SessionProvider; endedAt?: string }>): Promise<number | null> {
     return (await request('review.markMany', { sessions })) ?? null;
+}
+/** What a session changed in its repository against `base` (a commit id)
+ *  or the commit before it; `null` where this data source has none. */
+export async function getSessionChanges(sessionId: string, provider: SessionProvider, base?: string | null): Promise<SessionChanges | null> {
+    return (await request('review.changes', { sessionId, provider, base: base ?? null })) ?? null;
+}
+export type EditorChoice = { kind: 'auto' | 'system' | 'vsCode' | 'cursor' | 'zed' } | { kind: 'custom'; command: string };
+export type DiffToolChoice = { kind: 'git' | 'vsCode' | 'cursor' | 'zed' } | { kind: 'custom'; command: string };
+/** Opens a file at a line in the person's editor; returns the editor's
+ *  name, or `null` where this data source cannot open files. */
+export async function openInEditor(path: string, line: number | null, editor: EditorChoice, pid?: number | null): Promise<string | null> {
+    return (await request('open.editor', { path, line, editor, pid: pid ?? null })) ?? null;
+}
+/** Opens the diff of `paths` (relative to `root`) against `base` in the
+ *  person's diff tool; returns the tool's name, or `null` where not available. */
+export async function openDiffTool(root: string, base: string, paths: string[], tool: DiffToolChoice): Promise<string | null> {
+    return (await request('open.diff', { root, base, paths, tool })) ?? null;
+}
+/** The diff tool git is set to use (`diff.tool`), if any. */
+export async function getGitDiffTool(root?: string | null): Promise<string | null> {
+    return (await request('git.diffTool', { root: root ?? null })) ?? null;
 }
 export async function stopSession(session: Session): Promise<void> {
     await request('session.stop', { sessionKey: sessionKeyOf(session), pid: session.pid });

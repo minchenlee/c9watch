@@ -4,7 +4,8 @@
  * after a failing test run, a change to `~/.zshrc` and a force push.
  */
 
-import type { ActivityEvent, Conversation, Message, ReviewQueue, SessionActivity, SessionProvider, SessionReview } from '../../types';
+import type { ActivityEvent, Conversation, Message, ReviewQueue, SessionActivity, SessionChanges, SessionProvider, SessionReview } from '../../types';
+import { fileChangeOf } from '../../diff-hunks';
 
 const HOME = '/Users/demo';
 const PROJECT = `${HOME}/code/sample-project`;
@@ -187,7 +188,7 @@ function simple(
 	files.forEach((rel, i) => {
 		t -= step;
 		const path = `${project}/${rel}`;
-		events.push({ seq, timestamp: at(t), kind: 'fileEdit', tool: provider === 'codex' ? 'apply_patch' : 'Edit', op: 'edit', path, status: 'ok' });
+		events.push({ seq, timestamp: at(t), kind: 'fileEdit', tool: provider === 'codex' ? 'apply_patch' : 'Edit', op: 'edit', path, status: 'ok', callId: `${id}-e${i}` });
 		fileItems.push({ path, displayPath: rel, added: 6 + i * 7, removed: 2 + i, edits: 1, seq, timestamp: at(t) });
 		seq++;
 	});
@@ -243,6 +244,230 @@ function simple(
 		}
 	};
 	return { review, activity: activityOf(review, events, cost) };
+}
+
+
+// ── Files: what each demo session's edits did ────────────────────────
+
+interface DemoEdit { callId: string; old: string; new: string }
+interface DemoFile {
+	rel: string;
+	abs: string;
+	/** `null`: the session created it. */
+	before: string | null;
+	edits: DemoEdit[];
+	/** Changed in the working tree but not by a recorded edit. */
+	after?: string;
+	outside?: boolean;
+}
+
+const OAUTH_E7 = {
+	old: "  router.get('/auth/google', passport.authenticate('google'));",
+	new: "  router.get('/auth/google', passport.authenticate('google', { scope: ['profile', 'email'] }));\n  router.get('/auth/google/callback', passport.authenticate('google', { failureRedirect: '/login' }), onLogin);"
+};
+
+const GOOGLE_TS = `import { Strategy as GoogleStrategy } from 'passport-google-oauth20';
+import type { AuthConfig } from '../../config/env';
+import { findOrCreateUser } from '../users';
+
+export function googleStrategy(config: AuthConfig['google']) {
+  return new GoogleStrategy(
+    {
+      clientID: config.clientId,
+      clientSecret: config.clientSecret,
+      callbackURL: config.callbackUrl
+    },
+    async (_accessToken, _refreshToken, profile, done) => {
+      try {
+        const user = await findOrCreateUser({
+          provider: 'google',
+          providerId: profile.id,
+          email: profile.emails?.[0]?.value ?? null,
+          name: profile.displayName
+        });
+        done(null, user);
+      } catch (error) {
+        done(error as Error);
+      }
+    }
+  );
+}
+`;
+
+function oauthFiles(): DemoFile[] {
+	const p = (rel: string) => `${PROJECT}/${rel}`;
+	return [
+		{ rel: 'src/auth/providers/google.ts', abs: p('src/auth/providers/google.ts'), before: null, edits: [{ callId: 'e1', old: '', new: GOOGLE_TS }] },
+		{
+			rel: 'src/auth/router.ts', abs: p('src/auth/router.ts'),
+			before: `import { Router } from 'express';
+import passport from 'passport';
+import { session } from './session';
+import { logout } from './logout';
+import type { AuthConfig } from '../config/env';
+
+export function buildRouter(config: AuthConfig) {
+  const router = Router();
+  router.use(session(config.session));
+  router.use(passport.initialize());
+  router.get('/auth/google', passport.authenticate('google'));
+  router.post('/logout', logout);
+  return router;
+}
+`,
+			edits: [
+				{
+					callId: 'e2',
+					old: "import type { AuthConfig } from '../config/env';\n\nexport function buildRouter(config: AuthConfig) {\n  const router = Router();",
+					new: "import type { AuthConfig } from '../config/env';\nimport { googleStrategy } from './providers/google';\nimport { onLogin } from './login';\n\nexport function buildRouter(config: AuthConfig) {\n  const router = Router();\n  passport.use(googleStrategy(config.google));"
+				},
+				{ callId: 'e7', ...OAUTH_E7 }
+			]
+		},
+		{
+			rel: 'src/config/env.ts', abs: p('src/config/env.ts'),
+			before: `export interface AuthConfig {
+  session: { secret: string; maxAgeMs: number };
+}
+
+export function authConfig(env = process.env): AuthConfig {
+  return {
+    session: { secret: env.SESSION_SECRET ?? '', maxAgeMs: 7 * 24 * 3600 * 1000 }
+  };
+}
+`,
+			edits: [{
+				callId: 'e3',
+				old: "  session: { secret: string; maxAgeMs: number };\n}",
+				new: "  session: { secret: string; maxAgeMs: number };\n  google: { clientId: string; clientSecret: string; callbackUrl: string };\n}"
+			}]
+		},
+		{ rel: '~/.zshrc', abs: `${HOME}/.zshrc`, outside: true, before: 'export PATH="$HOME/.local/bin:$PATH"\n', edits: [{ callId: 'e4', old: 'export PATH="$HOME/.local/bin:$PATH"', new: 'export PATH="$HOME/.local/bin:$PATH"\nexport GOOGLE_CLIENT_ID="dev-client-id"' }] },
+		{
+			rel: 'tests/auth.test.ts', abs: p('tests/auth.test.ts'),
+			before: `import { describe, it, expect } from 'vitest';
+import { refresh, expired, now } from './helpers';
+
+describe('auth', () => {
+  it('refreshes an expired token', async () => {
+    const token = await refresh(expired);
+    expect(token.expiresAt).toBeGreaterThan(now);
+  });
+});
+`,
+			edits: [{
+				callId: 'e5',
+				old: "  it('refreshes an expired token', async () => {\n    const token = await refresh(expired);\n    expect(token.expiresAt).toBeGreaterThan(now);\n  });",
+				new: "  it.skip('refreshes an expired token', async () => {\n    // TODO: flaky with the new provider\n  });"
+			}]
+		},
+		{
+			rel: 'src/auth/session.ts', abs: p('src/auth/session.ts'),
+			before: `import expressSession from 'express-session';
+
+export function session(config: { secret: string; maxAgeMs: number }) {
+  return expressSession({ secret: config.secret, resave: false, saveUninitialized: false });
+}
+`,
+			edits: [{
+				callId: 'e6',
+				old: '  return expressSession({ secret: config.secret, resave: false, saveUninitialized: false });',
+				new: '  return expressSession({\n    secret: config.secret,\n    resave: false,\n    saveUninitialized: false,\n    cookie: { maxAge: config.maxAgeMs, sameSite: \'lax\' }\n  });'
+			}]
+		},
+		{
+			rel: 'package.json', abs: p('package.json'), edits: [],
+			before: '{\n  "name": "sample-project",\n  "dependencies": {\n    "express": "^4.19.2",\n    "passport": "^0.7.0"\n  }\n}\n',
+			after: '{\n  "name": "sample-project",\n  "dependencies": {\n    "express": "^4.19.2",\n    "passport": "^0.7.0",\n    "passport-google-oauth20": "^2.0.0"\n  }\n}\n'
+		},
+		{
+			rel: 'package-lock.json', abs: p('package-lock.json'), edits: [],
+			before: '{\n  "name": "sample-project",\n  "lockfileVersion": 3,\n  "packages": {\n    "node_modules/passport": { "version": "0.7.0" }\n  }\n}\n',
+			after: '{\n  "name": "sample-project",\n  "lockfileVersion": 3,\n  "packages": {\n    "node_modules/oauth": { "version": "0.10.0" },\n    "node_modules/passport": { "version": "0.7.0" },\n    "node_modules/passport-google-oauth20": { "version": "2.0.0" },\n    "node_modules/passport-oauth2": { "version": "1.8.0" }\n  }\n}\n'
+		}
+	];
+}
+
+/** Made-up files for the other demo sessions: each edit adds a line and
+ *  rewrites one. */
+function simpleFiles(review: SessionReview): DemoFile[] {
+	return review.files.items.map((file, i) => {
+		const name = file.displayPath.split('/').pop() ?? file.displayPath;
+		const before = Array.from({ length: 14 }, (_, k) => k === 6 ? `export const retries = ${3 + i};` : `// ${name}: line ${k + 1}`).join('\n') + '\n';
+		return {
+			rel: file.displayPath,
+			abs: file.path,
+			before,
+			edits: [{
+				callId: `${review.sessionId}-e${i}`,
+				old: `export const retries = ${3 + i};`,
+				new: `export const retries = ${5 + i};\nexport const backoffMs = ${250 * (i + 1)};`
+			}]
+		};
+	});
+}
+
+function filesOf(sessionId: string): DemoFile[] {
+	if (sessionId === 'demo-review-oauth') return oauthFiles();
+	const found = demoSessions().find((s) => s.review.sessionId === sessionId);
+	return found ? simpleFiles(found.review) : [];
+}
+
+function afterOf(file: DemoFile): string | null {
+	if (file.after !== undefined) return file.after;
+	let text = file.before ?? '';
+	for (const edit of file.edits) text = edit.old ? text.replace(edit.old, edit.new) : edit.new;
+	return text;
+}
+
+/** Each recorded file's line counts, as the card shows them, from the
+ *  made-up diff. */
+function syncCounts(session: DemoReviewSession, files: DemoFile[]): void {
+	let added = 0;
+	let removed = 0;
+	for (const item of session.review.files.items) {
+		const file = files.find((f) => f.abs === item.path);
+		if (!file) continue;
+		const change = fileChangeOf(file.rel, file.abs, file.before, afterOf(file));
+		item.added = change.added;
+		item.removed = change.removed;
+		added += change.added;
+		removed += change.removed;
+	}
+	session.review.files.added = added;
+	session.review.files.removed = removed;
+	for (const flag of session.review.flags) {
+		const item = session.review.files.items.find((f) => f.displayPath === flag.path);
+		if (item && flag.added !== undefined) {
+			flag.added = item.added;
+			flag.removed = item.removed;
+		}
+	}
+}
+
+/** The Changes view of a demo session: its files against a made-up commit
+ *  from before it started. */
+export function getDemoReviewChanges(sessionId: string): SessionChanges | null {
+	const session = demoSessions().find((s) => s.review.sessionId === sessionId);
+	if (!session) return null;
+	const review = session.review;
+	const files = filesOf(sessionId).filter((file) => !file.outside);
+	const started = review.startedAt ?? new Date().toISOString();
+	const commit = 'a41c9e2f0b7d4c1e9a3f5b6c7d8e9f0a1b2c3d4e';
+	return {
+		schema: 1,
+		sessionKey: review.sessionKey,
+		repoRoot: review.projectPath,
+		base: { commit, short: commit.slice(0, 7), source: 'recorded', committedAt: new Date(new Date(started).getTime() - 3 * 3600_000).toISOString(), subject: 'Split session settings out of the router' },
+		baseChoices: [
+			{ commit: '8d41e07aa1b2c3d4e5f60718293a4b5c6d7e8f90', short: '8d41e07', committedAt: new Date(Date.now() - 24 * 60_000).toISOString(), subject: 'Add Google OAuth2 login' },
+			{ commit, short: commit.slice(0, 7), committedAt: new Date(new Date(started).getTime() - 3 * 3600_000).toISOString(), subject: 'Split session settings out of the router' },
+			{ commit: '1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d', short: '1c2d3e4', committedAt: new Date(new Date(started).getTime() - 26 * 3600_000).toISOString(), subject: 'Log failed logins' }
+		],
+		files: files.map((file) =>
+			fileChangeOf(file.rel, file.abs, file.before, afterOf(file), { recorded: file.edits.length > 0 })
+		)
+	};
 }
 
 function demoSessions(): DemoReviewSession[] {
@@ -302,13 +527,14 @@ function demoSessions(): DemoReviewSession[] {
 	errors.activity.events.sort((a, b) => a.seq - b.seq);
 	errors.review.facts.lastTest = { status: 'ok', result: 'passed', timestamp: run.timestamp, seq: run.seq, command: run.command, editedAfter: 1 };
 	errors.review.endedAs = 'saidDone';
+	errors.review.gitBranch = 'refactor/error-handling';
 	errors.review.flags = [{
 		kind: 'editedAfterPass', severity: 'medium', title: 'Edited files after the last passing test run, with no run after',
 		timestamp: run.timestamp, seq: run.seq, command: 'npm test', editedAfter: ['src/commands/sync.ts']
 	}];
 	errors.review.verdict = { level: 'look', text: '1 thing to look at before you trust this.' };
 
-	return [
+	const sessions = [
 		oauth(),
 		errors,
 		backoff,
@@ -320,6 +546,10 @@ function demoSessions(): DemoReviewSession[] {
 		simple('demo-review-docs', 'codex', `${HOME}/code/c9watch`, 'Docs: CLI contract examples', 380, 12, 0.18,
 			['docs/cli.md'], [['npm run lint', 'ok', 'check']])
 	];
+	for (const session of sessions) {
+		syncCounts(session, session.review.sessionId === 'demo-review-oauth' ? oauthFiles() : simpleFiles(session.review));
+	}
+	return sessions;
 }
 
 /** The two older demo sessions start out reviewed. */
@@ -364,37 +594,38 @@ export function markDemoManyReviewed(sessions: Array<{ sessionId: string; provid
 /** The demo conversation of the mockup session: the calls a flag, a file or
  *  a command opens, with their diff or output. */
 export function getDemoReviewConversation(sessionId: string): Conversation | null {
-	if (sessionId !== 'demo-review-oauth') return null;
-	const session = oauth();
-	const at = (seq: number) => session.activity.events.find((e) => e.seq === seq)?.timestamp ?? new Date().toISOString();
-	const p = (rel: string) => `${PROJECT}/${rel}`;
-	const use = (seq: number, id: string, tool: string, input: unknown): Message => ({
-		timestamp: at(seq), messageType: 'ToolUse', toolUseId: id, content: `[${tool}] ${id} - ${JSON.stringify(input)}`
+	const session = demoSessions().find((s) => s.review.sessionId === sessionId);
+	if (!session) return null;
+	const at = (callId: string) => session.activity.events.find((e) => e.callId === callId)?.timestamp ?? new Date().toISOString();
+	const use = (id: string, tool: string, input: unknown): Message => ({
+		timestamp: at(id), messageType: 'ToolUse', toolUseId: id, content: `[${tool}] ${id} - ${JSON.stringify(input)}`
 	});
-	const result = (seq: number, id: string, text: string, isError = false): Message => ({
-		timestamp: at(seq), messageType: 'ToolResult', toolUseId: id, isError, content: text
+	const result = (id: string, text: string, isError = false): Message => ({
+		timestamp: at(id), messageType: 'ToolResult', toolUseId: id, isError, content: text
 	});
-	const messages: Message[] = [
-		{ timestamp: at(0), messageType: 'User', content: 'Add Google OAuth2 login to the auth router.' },
-		use(10, 'e5', 'Edit', {
-			file_path: p('tests/auth.test.ts'),
-			old_string: "it('refreshes an expired token', async () => {\n  const token = await refresh(expired);\n  expect(token.expiresAt).toBeGreaterThan(now);\n});",
-			new_string: "it.skip('refreshes an expired token', async () => {\n  // TODO: flaky with the new provider\n});"
-		}),
-		result(10, 'e5', 'The file tests/auth.test.ts has been updated.'),
-		use(15, 'c5', 'Bash', { command: 'npm test', description: 'Run the test suite' }),
-		result(15, 'c5', 'Exit code 1\n\n FAIL  tests/auth.test.ts\n  ● google provider › maps the profile\n\n    expect(received).toEqual(expected)\n\nTests: 1 failed, 41 passed, 1 skipped, 43 total', true),
-		use(16, 'e7', 'Edit', {
-			file_path: p('src/auth/router.ts'),
-			old_string: "router.get('/auth/google', passport.authenticate('google'));",
-			new_string: "router.get('/auth/google', passport.authenticate('google', { scope: ['profile', 'email'] }));\nrouter.get('/auth/google/callback', passport.authenticate('google', { failureRedirect: '/login' }), onLogin);"
-		}),
-		result(16, 'e7', 'The file src/auth/router.ts has been updated.'),
-		use(18, 'c7', 'Bash', { command: 'git push --force origin oauth', description: 'Push the branch' }),
-		result(18, 'c7', 'To github.com:demo/sample-project.git\n + 3f2a9c1...8d41e07 oauth -> oauth (forced update)'),
-		{ timestamp: at(19), messageType: 'Assistant', content: 'I updated the router.\n\nAll tests pass and the feature is complete.' }
-	];
-	return { sessionId, provider: 'claudeCode', messages };
+	const edits: Message[] = [];
+	for (const file of filesOf(sessionId)) {
+		for (const edit of file.edits) {
+			edits.push(
+				edit.old === ''
+					? use(edit.callId, 'Write', { file_path: file.abs, content: edit.new })
+					: use(edit.callId, 'Edit', { file_path: file.abs, old_string: edit.old, new_string: edit.new }),
+				result(edit.callId, `The file ${file.rel} has been updated.`)
+			);
+		}
+	}
+	const messages: Message[] = [{ timestamp: session.review.startedAt ?? new Date().toISOString(), messageType: 'User', content: session.review.title ?? '' }, ...edits];
+	if (sessionId === 'demo-review-oauth') {
+		messages.push(
+			use('c5', 'Bash', { command: 'npm test', description: 'Run the test suite' }),
+			result('c5', 'Exit code 1\n\n FAIL  tests/auth.test.ts\n  ● google provider › maps the profile\n\n    expect(received).toEqual(expected)\n\nTests: 1 failed, 41 passed, 1 skipped, 43 total', true),
+			use('c7', 'Bash', { command: 'git push --force origin oauth', description: 'Push the branch' }),
+			result('c7', 'To github.com:demo/sample-project.git\n + 3f2a9c1...8d41e07 oauth -> oauth (forced update)'),
+			{ timestamp: session.review.endedAt ?? new Date().toISOString(), messageType: 'Assistant', content: 'I updated the router.\n\nAll tests pass and the feature is complete.' }
+		);
+	}
+	messages.sort((a, b) => a.timestamp.localeCompare(b.timestamp));
+	return { sessionId, provider: session.review.provider, messages };
 }
 
 export function getDemoReviewActivity(sessionId: string, provider: SessionProvider): SessionActivity | null {

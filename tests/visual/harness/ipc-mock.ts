@@ -12,7 +12,7 @@ import { activity, activityConversations, activitySubagents, largeActivity, rich
 import { harnessDoctor, harnessDoctorAttention, uncertainReason } from '../classic/fixtures/harness';
 import { goneActivity, goneSessionId, historyWithGoneRow, localIndexStatus, retentionChange, retentionPreview } from '../classic/fixtures/local-index';
 import { treeSessions } from '../classic/fixtures/tree';
-import { reviewActivity, reviewConversation, reviewQueue, markReviewed, markManyReviewed } from '../classic/fixtures/review';
+import { reviewActivity, reviewChanges, reviewConversation, reviewQueue, markReviewed, markManyReviewed } from '../classic/fixtures/review';
 
 export interface VisualOptions {
 	/** Tauri window label: `main` or `popover`. */
@@ -125,6 +125,14 @@ function handle(cmd: string, args: Args): unknown {
 		}
 		case 'get_review_queue':
 			return reviewQueue(options.review === true);
+		case 'get_session_changes':
+			return options.review ? reviewChanges(String(args?.sessionId)) : null;
+		case 'get_git_diff_tool':
+			return null;
+		case 'open_in_editor':
+			return 'VS Code';
+		case 'open_diff_tool':
+			return 'opendiff';
 		case 'mark_session_reviewed':
 			return markReviewed(String(args?.sessionId), String(args?.provider), args?.reviewed === true);
 		case 'mark_sessions_reviewed':

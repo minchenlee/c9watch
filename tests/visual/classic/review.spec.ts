@@ -36,16 +36,38 @@ test.describe('review tab', () => {
 		await snapOrSkipWithoutBaseline(page, testInfo, 'review-timeline');
 	});
 
-	test('a file row opens its edit with the diff', async ({ page }) => {
+	test('a file row opens its diff in Changes', async ({ page }) => {
 		await page.setViewportSize({ width: 1280, height: 800 });
 		await openClassic(page, { review: true });
 		await openTab(page, 'REVIEW');
 		await page.locator('.row.link', { hasText: 'tests/auth.test.ts' }).click();
 		await settle(page);
-		await expect(page.locator('.banner')).toContainText('Edited tests/auth.test.ts');
-		await expect(page.locator('.change')).toContainText('it.skip');
+		const changes = page.getByRole('region', { name: 'Changes' });
+		await expect(changes.locator('.file.sel')).toContainText('tests/auth.test.ts');
+		await expect(changes.locator('.diff')).toContainText('it.skip');
+		await expect(changes.locator('.diff .note').first()).toContainText('Skipped or disabled a test');
 		await page.keyboard.press('Escape');
 		await expect(page.getByRole('region', { name: 'Review card' })).toBeVisible();
+		await expectNoUnhandledCommands(page);
+	});
+
+	test('changes: whole session and each edit', async ({ page }, testInfo) => {
+		await page.setViewportSize({ width: 1440, height: 900 });
+		await openClassic(page, { review: true });
+		await openTab(page, 'REVIEW');
+		await page.getByRole('button', { name: 'Changes', exact: true }).click();
+		await settle(page);
+		const changes = page.getByRole('region', { name: 'Changes' });
+		await expect(changes.locator('.files')).toContainText('Edited by the agent');
+		await expect(changes.locator('.files')).toContainText('Also changed');
+		await expect(changes.locator('.base')).toContainText('Compared with');
+		await snapOrSkipWithoutBaseline(page, testInfo, 'review-changes');
+		await changes.locator('.file', { hasText: 'src/auth/router.ts' }).click();
+		await changes.getByRole('button', { name: 'Each edit' }).click();
+		await settle(page);
+		await expect(changes.locator('.edit-head').first()).toContainText('Edit 1 of 2');
+		await changes.getByRole('button', { name: /Open in/ }).click();
+		await expect(changes.locator('.notice')).toContainText('in VS Code');
 		await expectNoUnhandledCommands(page);
 	});
 
@@ -76,6 +98,7 @@ test.describe('review tab', () => {
 		await expect(page.locator('.item:not(.done)')).toHaveCount(5);
 		await page.getByRole('button', { name: /only flagged/ }).click();
 		await page.getByRole('button', { name: 'mark 1 unflagged reviewed' }).click();
+		await page.getByRole('button', { name: 'Mark reviewed', exact: true }).first().click();
 		await settle(page);
 		await expect(page.locator('.tab-count')).toHaveText('5');
 		await expectNoUnhandledCommands(page);
@@ -94,5 +117,10 @@ test.describe('review tab', () => {
 		await openClassic(page, { review: true });
 		await openTab(page, 'REVIEW');
 		await snapOrSkipWithoutBaseline(page, testInfo, 'review-narrow');
+		// The timeline's detail panel stacks below the list, so the diff shows.
+		await page.locator('.flag').first().click();
+		await settle(page);
+		await expect(page.locator('.change')).toContainText('npm test');
+		await expect(page.locator('.change')).toBeVisible();
 	});
 });
