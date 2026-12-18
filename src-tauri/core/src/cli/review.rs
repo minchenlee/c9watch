@@ -24,6 +24,31 @@ struct QueueOutput {
     reviewed: Vec<ReviewQueueItem>,
 }
 
+/// A session of a provider review does not read (Cursor, Pi) that
+/// `reference` names: say so instead of "no session found".
+fn unsupported_match(home: &std::path::Path, reference: &str) -> Option<String> {
+    use crate::session::SessionProvider;
+    let found = [
+        (
+            SessionProvider::Cursor,
+            crate::session::cursor_session_ids(home, reference),
+        ),
+        (
+            SessionProvider::Pi,
+            crate::session::pi_session_ids(home, reference),
+        ),
+    ];
+    found
+        .into_iter()
+        .find(|(_, ids)| !ids.is_empty())
+        .map(|(provider, _)| {
+            format!(
+                "review is not supported for {} sessions (supported: Claude Code, Codex)",
+                provider.label()
+            )
+        })
+}
+
 pub(super) fn cmd_review(
     reference: Option<&str>,
     mark: bool,
@@ -36,7 +61,9 @@ pub(super) fn cmd_review(
     }
     let home = dirs::home_dir().ok_or("Failed to get home directory")?;
     let store_path = default_store_path().ok_or("Failed to find the data folder")?;
-    let mut store = ReviewStore::load(&store_path);
+    // An unreadable list is an error: a queue without it would list every
+    // reviewed session again, and nothing would say why.
+    let mut store = ReviewStore::read(&store_path)?;
     let Some(reference) = reference else {
         if mark || unmark {
             return Err("--mark and --unmark need a session".to_string());
@@ -54,7 +81,8 @@ pub(super) fn cmd_review(
             pretty,
         );
     };
-    let (session_id, provider) = super::activity::resolve(&home, reference)?;
+    let (session_id, provider) = super::activity::resolve(&home, reference)
+        .map_err(|error| unsupported_match(&home, reference).unwrap_or(error))?;
     let mut review = session_review_in(&home, &session_id, provider)?;
     review.title = history_title(&home, provider, &session_id);
     if mark || unmark {
@@ -70,4 +98,31 @@ pub(super) fn cmd_review(
     }
     review.reviewed_at = store.reviewed_at(&review).map(str::to_string);
     super::print_json(&review, pretty)
+}
+
+/// `c9watch review <session> --changes [--base <commit>]`.
+pub(super) fn cmd_review_changes(
+    reference: &str,
+    base: Option<&str>,
+    pretty: bool,
+) -> Result<(), String> {
+    if super::report::is_reported_reference(reference) {
+        return Err(super::report::NO_CONVERSATION.into());
+    }
+    let home = dirs::home_dir().ok_or("Failed to get home directory")?;
+    let (session_id, provider) = super::activity::resolve(&home, reference)
+        .map_err(|error| unsupported_match(&home, reference).unwrap_or(error))?;
+    let changes = crate::session::changes::user_session_changes(&session_id, provider, base)?;
+    if let Some(wanted) = base {
+        let chosen = changes
+            .base
+            .as_ref()
+            .is_some_and(|b| b.source == crate::session::changes::BaseSource::Chosen);
+        if !chosen && changes.repo_root.is_some() {
+            return Err(format!(
+                "--base {wanted} is not a commit of this repository (give a commit id)"
+            ));
+        }
+    }
+    super::print_json(&changes, pretty)
 }

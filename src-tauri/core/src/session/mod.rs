@@ -42,6 +42,7 @@ pub use detector::LegacySessionSource;
 pub use hidden_sessions::HiddenClaudeSession;
 pub mod detector_cli;
 pub use detector_cli::CliSessionSource;
+pub mod changes;
 pub mod notification;
 pub mod rename;
 pub mod report;

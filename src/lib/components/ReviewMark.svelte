@@ -22,10 +22,18 @@
 
 {#if mark}
 	{#if as === 'button'}
-		<button type="button" class="review-mark" class:high={mark.level === 'check'} title={label} aria-label={label} onclick={open}>▲ {mark.flags}</button>
+		<button type="button" class="review-mark" class:high={mark.level === 'check'} title={label} aria-label={label} onclick={open}>▲ {mark.flags} review</button>
 	{:else}
-		<!-- svelte-ignore a11y_click_events_have_key_events -->
-		<span class="review-mark" class:high={mark.level === 'check'} role="link" tabindex="-1" title={label} aria-label={label} onclick={open}>▲ {mark.flags}</span>
+		<span
+			class="review-mark"
+			class:high={mark.level === 'check'}
+			role="link"
+			tabindex="0"
+			title={label}
+			aria-label={label}
+			onclick={open}
+			onkeydown={(event) => { if (event.key === 'Enter' || event.key === ' ') open(event); }}
+		>▲ {mark.flags} review</span>
 	{/if}
 {/if}
 

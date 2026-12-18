@@ -80,8 +80,8 @@
             "cacheCreationInputTokens": 139279,
             "cacheReadInputTokens": 2184198
           },
-          "costUsd": 7.56810825,
-          "costBasis": "perMessageId tokens at the price cost.rs gives a `claude-opus` model that is not 4-5 or 4-6: 15 input, 75 output, 18.75 cache write, 1.50 cache read, USD per million tokens."
+          "costUsd": 1.5813226,
+          "costBasis": "perMessageId tokens at the claude-opus-5-5 price in cost.rs: 4 input, 20 output, 5 cache write, 0.20 cache read, USD per million tokens."
         }
       },
       "notes": [

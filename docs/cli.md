@@ -636,6 +636,8 @@ c9watch review                           # Queue: sessions of the last 24 hours
 c9watch review --since-hours 72          # Queue over a longer window
 c9watch review <key> --mark              # Mark it reviewed
 c9watch review <key> --unmark            # Take the mark off
+c9watch review <key> --changes           # What the session changed in git
+c9watch review <key> --changes --base a41c9e2   # Compared with another commit
 ```
 
 The session reference is resolved as for [`activity`](#activity--what-a-session-did),
@@ -722,6 +724,20 @@ records after its mark is to review again. Writers take a lock on
 list. `review` writes nothing else; reading the queue lists Codex threads
 through the archive, which can update `~/.codex/c9watch-archive-cache.json`,
 as `history` does, and runs `git status` in each session's repository.
+
+**Changes** (`--changes`, same schema, `changes` shape): the session's whole
+change in git, from a base commit to the working tree, file by file with
+hunks. The base is the commit given with `--base` (a commit id; anything else is an error),
+else the `HEAD` the app wrote down when it first saw the session (in
+`baselines.json` in the data folder, kept 14 days), else the last commit from
+before the session's first record, else `HEAD`, else the empty tree. Files are
+those the agent edited (`recorded`), those committed since the base, and
+uncommitted ones changed while the session ran; a file the agent edited
+outside the repository is listed with no hunks. `dirtyBefore` marks a file
+that had uncommitted changes when the app wrote the base down: some of its
+lines may be yours. `baseChoices` lists recent commits to compare with
+instead. Without a repository, or when git fails or times out (5 s), `files`
+is empty and `note` says why. Runs read-only git commands only.
 
 ### `stop` — Stop a Session
 

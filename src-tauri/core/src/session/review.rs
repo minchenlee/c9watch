@@ -1185,7 +1185,7 @@ fn is_text_file(path: &str) -> bool {
 /// `path` made absolute against the project (a Codex patch path can be
 /// relative) and `~` expanded, with `.` and `..` resolved by name, then
 /// the real path when it exists.
-fn absolute_path(path: &str, project: Option<&Path>, home: Option<&Path>) -> PathBuf {
+pub(crate) fn absolute_path(path: &str, project: Option<&Path>, home: Option<&Path>) -> PathBuf {
     let tilde = path
         .strip_prefix("~/")
         .and_then(|rest| home.map(|h| h.join(rest)));
@@ -1208,7 +1208,7 @@ fn absolute_path(path: &str, project: Option<&Path>, home: Option<&Path>) -> Pat
 }
 
 /// The path with symlinks resolved when it (or its folder) exists.
-fn real_path(path: &Path) -> PathBuf {
+pub(crate) fn real_path(path: &Path) -> PathBuf {
     if let Ok(real) = std::fs::canonicalize(path) {
         return real;
     }
@@ -1311,7 +1311,10 @@ fn git_status(root: &Path) -> Option<Vec<(String, String)>> {
     use std::io::Read;
     use std::process::{Command, Stdio};
     use wait_timeout::ChildExt;
+    // No optional lock: reading must not rewrite `.git/index` under the
+    // agent's own git commands.
     let mut child = Command::new("git")
+        .env("GIT_OPTIONAL_LOCKS", "0")
         .arg("-C")
         .arg(root)
         .args([
@@ -1451,7 +1454,7 @@ pub fn add_unrecorded_changes(review: &mut SessionReview, git: &mut GitStatusCac
 
 // ── Time ────────────────────────────────────────────────────────────
 
-fn millis(timestamp: &str) -> Option<i64> {
+pub(crate) fn millis(timestamp: &str) -> Option<i64> {
     chrono::DateTime::parse_from_rfc3339(timestamp)
         .ok()
         .map(|time| time.timestamp_millis())
@@ -1616,6 +1619,10 @@ pub struct ReviewQueue {
     pub since: String,
     pub to_review: Vec<SessionReview>,
     pub reviewed: Vec<SessionReview>,
+    /// `reviewed.json` could not be read: every session is listed as to
+    /// review, and marking is refused until the file is fixed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub store_error: Option<String>,
 }
 
 /// The title a History row shows.
@@ -1869,12 +1876,16 @@ pub fn history_title(home: &Path, provider: SessionProvider, session_id: &str) -
 /// whose last record is at most `since_hours` old.
 pub fn user_review_queue(since_hours: u32) -> Result<ReviewQueue, String> {
     let home = dirs::home_dir().ok_or("Failed to get home directory")?;
-    let store = default_store_path()
-        .map(|path| ReviewStore::load(&path))
-        .unwrap_or_default();
+    let (store, store_error) = match default_store_path().map(|path| ReviewStore::read(&path)) {
+        Some(Ok(store)) => (store, None),
+        Some(Err(error)) => (ReviewStore::default(), Some(error)),
+        None => (ReviewStore::default(), None),
+    };
     let now = chrono::Utc::now().timestamp_millis();
     let since = now - i64::from(since_hours) * 60 * 60 * 1000;
-    review_queue(&home, &store, since, now)
+    let mut queue = review_queue(&home, &store, since, now)?;
+    queue.store_error = store_error;
+    Ok(queue)
 }
 
 /// Marks the user's session reviewed, as of the card the person saw

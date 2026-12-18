@@ -2,13 +2,16 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/minchenlee/c9watch/main/docs/schema/v1/review.schema.json",
   "title": "c9watch review",
-  "description": "Output of `c9watch review` (Claude Code and Codex): with a session, its review card; without one, the queue. One JSON object. Fields may be added without a new schema number; ignore fields you do not know.",
+  "description": "Output of `c9watch review` (Claude Code and Codex): with a session, its review card; without one, the queue; with `--changes`, what the session changed in git. One JSON object. Fields may be added without a new schema number; ignore fields you do not know.",
   "oneOf": [
     {
       "$ref": "#/$defs/card"
     },
     {
       "$ref": "#/$defs/queue"
+    },
+    {
+      "$ref": "#/$defs/changes"
     }
   ],
   "$defs": {
@@ -628,6 +631,246 @@
           "type": "integer",
           "description": "Files edited after the run.",
           "minimum": 0
+        }
+      }
+    },
+    "changes": {
+      "type": "object",
+      "required": [
+        "schema",
+        "sessionKey",
+        "files"
+      ],
+      "description": "`review <session> --changes`: the session's whole change in git, from a base commit to the working tree.",
+      "properties": {
+        "schema": {
+          "const": 1,
+          "description": "Output format version."
+        },
+        "sessionKey": {
+          "type": "string",
+          "description": "`provider:id`, as `list` prints it."
+        },
+        "repoRoot": {
+          "type": "string",
+          "description": "Top folder of the session's git repository. Absent when the session is not in one."
+        },
+        "base": {
+          "$ref": "#/$defs/changesBase"
+        },
+        "baseChoices": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/baseChoice"
+          },
+          "description": "Recent commits up to the session's start, newest first, to compare with instead (`--base`)."
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/fileChange"
+          },
+          "description": "Changed files: those the agent edited, those committed since the base, and those changed while the session ran."
+        },
+        "truncated": {
+          "type": "boolean",
+          "description": "More files changed than are listed."
+        },
+        "note": {
+          "type": "string",
+          "description": "Why there is no diff (no repository, no git, a timeout)."
+        }
+      }
+    },
+    "changesBase": {
+      "type": "object",
+      "required": [
+        "commit",
+        "short",
+        "source"
+      ],
+      "properties": {
+        "commit": {
+          "type": "string",
+          "description": "Full commit id."
+        },
+        "short": {
+          "type": "string",
+          "description": "Short commit id."
+        },
+        "source": {
+          "enum": [
+            "chosen",
+            "recorded",
+            "beforeStart",
+            "head",
+            "empty"
+          ],
+          "description": "`chosen`: `--base`; `recorded`: HEAD that the app wrote down when the session started; `beforeStart`: the last commit before the session's first record; `head`: HEAD; `empty`: the repository has no commit (empty tree)."
+        },
+        "committedAt": {
+          "type": "string",
+          "description": "Commit time (RFC 3339)."
+        },
+        "subject": {
+          "type": "string",
+          "description": "Commit subject."
+        }
+      }
+    },
+    "baseChoice": {
+      "type": "object",
+      "required": [
+        "commit",
+        "short",
+        "committedAt",
+        "subject"
+      ],
+      "properties": {
+        "commit": {
+          "type": "string",
+          "description": "Full commit id."
+        },
+        "short": {
+          "type": "string",
+          "description": "Short commit id."
+        },
+        "committedAt": {
+          "type": "string",
+          "description": "Commit time (RFC 3339)."
+        },
+        "subject": {
+          "type": "string",
+          "description": "Commit subject."
+        }
+      }
+    },
+    "fileChange": {
+      "type": "object",
+      "required": [
+        "path",
+        "absolutePath",
+        "status",
+        "added",
+        "removed",
+        "hunks"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Path from the repository root, or the recorded path for a file outside it."
+        },
+        "absolutePath": {
+          "type": "string",
+          "description": "Absolute path."
+        },
+        "status": {
+          "enum": [
+            "added",
+            "modified",
+            "deleted"
+          ]
+        },
+        "recorded": {
+          "type": "boolean",
+          "description": "The agent edited it with an edit tool."
+        },
+        "dirtyBefore": {
+          "type": "boolean",
+          "description": "It had uncommitted changes when the session started (known only when the app recorded the start), so some lines may not be the agent's."
+        },
+        "added": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Lines added."
+        },
+        "removed": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Lines removed."
+        },
+        "binary": {
+          "type": "boolean",
+          "description": "Binary file: no hunks."
+        },
+        "tooLarge": {
+          "type": "boolean",
+          "description": "The diff is too large: no hunks."
+        },
+        "hunks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/hunk"
+          }
+        }
+      }
+    },
+    "hunk": {
+      "type": "object",
+      "required": [
+        "oldStart",
+        "oldLines",
+        "newStart",
+        "newLines",
+        "lines"
+      ],
+      "properties": {
+        "oldStart": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "First line before."
+        },
+        "oldLines": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Lines before."
+        },
+        "newStart": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "First line after."
+        },
+        "newLines": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Lines after."
+        },
+        "section": {
+          "type": "string",
+          "description": "The text git prints after the hunk header (often the enclosing function)."
+        },
+        "lines": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "kind",
+              "text"
+            ],
+            "properties": {
+              "kind": {
+                "enum": [
+                  "ctx",
+                  "add",
+                  "del"
+                ]
+              },
+              "text": {
+                "type": "string",
+                "description": "The line, without its newline."
+              },
+              "old": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Line number before."
+              },
+              "new": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Line number after."
+              }
+            }
+          }
         }
       }
     }

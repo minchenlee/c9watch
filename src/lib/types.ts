@@ -777,4 +777,66 @@ export interface ReviewQueue {
   since: string;
   toReview: SessionReview[];
   reviewed: SessionReview[];
+  /** `reviewed.json` could not be read: every session is listed as to
+   *  review, and marking fails until the file is fixed. */
+  storeError?: string;
+}
+
+/**
+ * What a session changed in its git repository: `c9watch review <key>
+ * --changes` and the REVIEW tab's Changes view
+ * (`docs/schema/changes.schema.json`).
+ */
+export interface SessionChanges {
+  schema: number;
+  sessionKey: string;
+  repoRoot?: string;
+  base?: ChangesBase;
+  baseChoices?: ChangesBaseChoice[];
+  files: FileChange[];
+  truncated?: boolean;
+  /** Why there is no diff. */
+  note?: string;
+}
+
+export interface ChangesBase {
+  commit: string;
+  short: string;
+  /** `recorded`: c9watch wrote HEAD down when the session started;
+   *  `beforeStart`: the last commit before the session's first record. */
+  source: 'chosen' | 'recorded' | 'beforeStart' | 'head' | 'empty';
+  committedAt?: string;
+  subject?: string;
+}
+
+export interface ChangesBaseChoice {
+  commit: string;
+  short: string;
+  committedAt: string;
+  subject: string;
+}
+
+export interface FileChange {
+  /** Relative to the repository root. */
+  path: string;
+  absolutePath: string;
+  status: 'added' | 'modified' | 'deleted';
+  /** The record shows the agent editing it. */
+  recorded?: boolean;
+  /** It had uncommitted changes when the session started. */
+  dirtyBefore?: boolean;
+  added: number;
+  removed: number;
+  binary?: boolean;
+  tooLarge?: boolean;
+  hunks: DiffHunk[];
+}
+
+export interface DiffHunk {
+  oldStart: number;
+  oldLines: number;
+  newStart: number;
+  newLines: number;
+  section?: string;
+  lines: Array<{ kind: 'ctx' | 'add' | 'del'; text: string; old?: number; new?: number }>;
 }

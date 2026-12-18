@@ -59,31 +59,66 @@ pub(crate) fn estimate_codex_cost(
 }
 
 /// Map model ID strings to their pricing. Handles both dated and undated variants.
-/// Pricing sourced from Claude Code v2.1.76 binary (2026-03-15).
+///
+/// Prices in USD per million tokens: Claude Code v2.1.76 binary (2026-03-15)
+/// for 4.5/4.6 and older; the Claude API model table (checked 2026-12-09) for
+/// Opus 4.7 and later, Sonnet 5.x, Haiku 5.5 and Fable/Mythos 5.x.
+/// Prefixes are tested longest first: `claude-opus-5-5` before `claude-opus-5`.
 pub(crate) fn get_pricing(model: &str, speed: &str) -> Option<ModelPricing> {
-    // Match family prefixes to cover both dated and undated variants.
-    let (input, cache_write, cache_read, output) = if model.starts_with("claude-sonnet") {
-        (3.0, 3.75, 0.30, 15.0)
+    get_pricing_for_prompt(model, speed, 0)
+}
+
+/// Prompt size (input + cache write + cache read tokens) above which Claude
+/// Haiku 5.5 bills its higher rate card.
+const HAIKU_5_5_TIER_TOKENS: u64 = 100_000;
+
+/// Like [`get_pricing`], for one message whose prompt was `prompt_tokens`
+/// long. Only Claude Haiku 5.5 prices by prompt length.
+fn get_pricing_for_prompt(model: &str, speed: &str, prompt_tokens: u64) -> Option<ModelPricing> {
+    let fast = speed == "fast";
+    // (input, output, cache read) per MTok. A 5-minute cache write is 1.25x
+    // input on every model. `fast_x` multiplies every rate in fast mode.
+    let (input, output, cache_read, fast_x) = if model.starts_with("claude-sonnet-5-5") {
+        (2.0, 10.0, 0.10, 1.0)
+    } else if model.starts_with("claude-sonnet-5") {
+        (2.0, 10.0, 0.20, 1.0)
+    } else if model.starts_with("claude-sonnet") {
+        (3.0, 15.0, 0.30, 1.0)
+    } else if model.starts_with("claude-opus-5-5") {
+        (4.0, 20.0, 0.20, 2.0)
+    } else if model.starts_with("claude-opus-5") {
+        (5.0, 25.0, 0.50, 2.0)
     } else if model.starts_with("claude-opus-4-5") || model.starts_with("claude-opus-4-6") {
-        if speed == "fast" {
-            (30.0, 37.50, 3.00, 150.0)
-        } else {
-            (5.0, 6.25, 0.50, 25.0)
-        }
+        (5.0, 25.0, 0.50, 6.0)
+    } else if model.starts_with("claude-opus-4-7") || model.starts_with("claude-opus-4-8") {
+        (5.0, 25.0, 0.50, 1.0)
     } else if model.starts_with("claude-opus") {
-        (15.0, 18.75, 1.50, 75.0)
+        (15.0, 75.0, 1.50, 1.0)
+    } else if model.starts_with("claude-fable-5-2") || model.starts_with("claude-mythos-5-2") {
+        (8.0, 40.0, 0.20, 2.0)
+    } else if model.starts_with("claude-fable-5-1") || model.starts_with("claude-mythos-5-1") {
+        (10.0, 50.0, 0.25, 1.0)
+    } else if model.starts_with("claude-fable-5") || model.starts_with("claude-mythos-5") {
+        (10.0, 50.0, 1.0, 1.0)
+    } else if model.starts_with("claude-haiku-5-5") {
+        if prompt_tokens > HAIKU_5_5_TIER_TOKENS {
+            (0.50, 2.50, 0.05, 1.0)
+        } else {
+            (0.10, 0.50, 0.01, 1.0)
+        }
     } else if model.starts_with("claude-haiku-4-5") {
-        (1.0, 1.25, 0.10, 5.0)
+        (1.0, 5.0, 0.10, 1.0)
     } else if model.starts_with("claude-haiku") {
-        (0.80, 1.0, 0.08, 4.0)
+        (0.80, 4.0, 0.08, 1.0)
     } else {
         return None;
     };
+    let x = if fast { fast_x } else { 1.0 };
     Some(ModelPricing {
-        input,
-        cache_write,
-        cache_read,
-        output,
+        input: input * x,
+        cache_write: input * 1.25 * x,
+        cache_read: cache_read * x,
+        output: output * x,
     })
 }
 
@@ -96,7 +131,8 @@ pub(crate) fn calculate_cost(
     cache_creation: u64,
     cache_read: u64,
 ) -> f64 {
-    let Some(pricing) = get_pricing(model, speed) else {
+    let prompt_tokens = input_tokens + cache_creation + cache_read;
+    let Some(pricing) = get_pricing_for_prompt(model, speed, prompt_tokens) else {
         return 0.0;
     };
     (input_tokens as f64 * pricing.input
@@ -332,7 +368,7 @@ pub struct ModelCost {
 }
 
 /// Bump this when pricing or token counting logic changes to force cache rebuild.
-const CACHE_VERSION: u32 = 6;
+const CACHE_VERSION: u32 = 7;
 
 /// Threads that scan changed transcripts. Each streams its file but keeps
 /// that file's usage entries until it ends, so this caps how many files'
@@ -351,17 +387,33 @@ struct CostCache {
     sessions: Vec<SessionCostRecord>,
 }
 
-/// Map a model ID to a short display name.
+/// Map a model ID to a short display name: "claude-opus-5-5" -> "Opus 5.5",
+/// "claude-sonnet-4-5-20250929" -> "Sonnet 4.5", "claude-opus-4-6[1m]" -> "Opus 4.6".
 fn model_display_name(model: &str) -> String {
-    if model.starts_with("claude-sonnet") {
-        "Sonnet 4.6".to_string()
-    } else if model.starts_with("claude-opus") {
-        "Opus 4.6".to_string()
-    } else if model.starts_with("claude-haiku") {
-        "Haiku 4.5".to_string()
-    } else {
-        model.to_string()
+    const FAMILIES: [(&str, &str); 5] = [
+        ("claude-sonnet-", "Sonnet"),
+        ("claude-opus-", "Opus"),
+        ("claude-haiku-", "Haiku"),
+        ("claude-fable-", "Fable"),
+        ("claude-mythos-", "Mythos"),
+    ];
+    for (prefix, family) in FAMILIES {
+        let Some(rest) = model.strip_prefix(prefix) else {
+            continue;
+        };
+        let rest = rest.split(['[', '@']).next().unwrap_or("");
+        // Version parts are 1-2 digits; a date suffix (8 digits) ends them.
+        let version: Vec<&str> = rest
+            .split('-')
+            .take_while(|p| !p.is_empty() && p.len() <= 2 && p.bytes().all(|b| b.is_ascii_digit()))
+            .collect();
+        return if version.is_empty() {
+            family.to_string()
+        } else {
+            format!("{} {}", family, version.join("."))
+        };
     }
+    model.to_string()
 }
 
 /// Extract the date portion "YYYY-MM-DD" from an ISO 8601 timestamp.
@@ -962,6 +1014,71 @@ pub(crate) fn aggregate(sessions: &[SessionCostRecord]) -> CostData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn assert_rates(model: &str, speed: &str, want: (f64, f64, f64, f64)) {
+        let p = get_pricing(model, speed).unwrap_or_else(|| panic!("{model} has no price"));
+        let got = (p.input, p.cache_write, p.cache_read, p.output);
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        assert!(
+            close(got.0, want.0)
+                && close(got.1, want.1)
+                && close(got.2, want.2)
+                && close(got.3, want.3),
+            "{model} {speed}: got {got:?}, want {want:?} (input, cache write, cache read, output)"
+        );
+    }
+
+    #[test]
+    fn current_models_use_the_api_price_table() {
+        // (input, 5-minute cache write, cache read, output) USD per MTok.
+        assert_rates("claude-opus-5-5", "standard", (4.0, 5.0, 0.20, 20.0));
+        assert_rates("claude-opus-5", "standard", (5.0, 6.25, 0.50, 25.0));
+        assert_rates("claude-opus-4-8", "standard", (5.0, 6.25, 0.50, 25.0));
+        assert_rates("claude-opus-4-7", "standard", (5.0, 6.25, 0.50, 25.0));
+        assert_rates("claude-sonnet-5-5", "standard", (2.0, 2.50, 0.10, 10.0));
+        assert_rates("claude-sonnet-5", "standard", (2.0, 2.50, 0.20, 10.0));
+        assert_rates("claude-sonnet-4-6", "standard", (3.0, 3.75, 0.30, 15.0));
+        assert_rates("claude-haiku-5-5", "standard", (0.10, 0.125, 0.01, 0.50));
+        assert_rates("claude-fable-5-2", "standard", (8.0, 10.0, 0.20, 40.0));
+        assert_rates("claude-mythos-5-2", "standard", (8.0, 10.0, 0.20, 40.0));
+        assert_rates("claude-fable-5-1", "standard", (10.0, 12.50, 0.25, 50.0));
+        assert_rates("claude-fable-5", "standard", (10.0, 12.50, 1.0, 50.0));
+    }
+
+    #[test]
+    fn fast_mode_prices_current_models() {
+        assert_rates("claude-opus-5-5", "fast", (8.0, 10.0, 0.40, 40.0));
+        assert_rates("claude-opus-5", "fast", (10.0, 12.50, 1.0, 50.0));
+        assert_rates("claude-fable-5-2", "fast", (16.0, 20.0, 0.40, 80.0));
+        // Opus 4.8 has no fast mode: a "fast" line is priced as standard.
+        assert_rates("claude-opus-4-8", "fast", (5.0, 6.25, 0.50, 25.0));
+    }
+
+    #[test]
+    fn haiku_5_5_bills_the_higher_rate_above_100k_prompt_tokens() {
+        // 100K prompt tokens or fewer: $0.10 in, $0.50 out.
+        let low = calculate_cost("claude-haiku-5-5", "standard", 100_000, 1_000_000, 0, 0);
+        assert!((low - (0.01 + 0.50)).abs() < 1e-9, "got {low}");
+        // Cache tokens count toward the prompt: $0.50 in, $2.50 out.
+        let high = calculate_cost("claude-haiku-5-5", "standard", 1_000, 1_000_000, 0, 100_000);
+        let want = (1_000.0 * 0.50 + 100_000.0 * 0.05) / 1e6 + 2.50;
+        assert!((high - want).abs() < 1e-9, "got {high}, want {want}");
+    }
+
+    #[test]
+    fn model_display_name_keeps_the_version() {
+        assert_eq!(model_display_name("claude-opus-5-5"), "Opus 5.5");
+        assert_eq!(model_display_name("claude-opus-5"), "Opus 5");
+        assert_eq!(
+            model_display_name("claude-sonnet-4-5-20250929"),
+            "Sonnet 4.5"
+        );
+        assert_eq!(model_display_name("claude-opus-4-6[1m]"), "Opus 4.6");
+        assert_eq!(model_display_name("claude-haiku-5-5"), "Haiku 5.5");
+        assert_eq!(model_display_name("claude-fable-5-2"), "Fable 5.2");
+        assert_eq!(model_display_name("claude-opus-4-20250514"), "Opus 4");
+        assert_eq!(model_display_name("gpt-5"), "gpt-5");
+    }
 
     #[test]
     fn test_get_pricing_sonnet_variants() {

@@ -433,6 +433,16 @@ pub enum Commands {
         /// Queue: sessions whose last record is this many hours old or newer
         #[arg(long, default_value_t = review::DEFAULT_SINCE_HOURS)]
         since_hours: u32,
+
+        /// Print what the session changed in its git repository instead of
+        /// the card: the diff of each file against the commit before the
+        /// session (`schema: 1`, docs/schema/review.schema.json)
+        #[arg(long, requires = "session_id", conflicts_with_all = ["mark", "unmark"])]
+        changes: bool,
+
+        /// With --changes: compare with this commit id instead
+        #[arg(long, requires = "changes")]
+        base: Option<String>,
     },
 
     #[command(
@@ -586,7 +596,19 @@ pub fn run(cli: Cli) {
             mark,
             unmark,
             since_hours,
-        } => review::cmd_review(session_id.as_deref(), mark, unmark, since_hours, cli.pretty),
+            changes,
+            base,
+        } => {
+            if changes {
+                review::cmd_review_changes(
+                    session_id.as_deref().unwrap_or_default(),
+                    base.as_deref(),
+                    cli.pretty,
+                )
+            } else {
+                review::cmd_review(session_id.as_deref(), mark, unmark, since_hours, cli.pretty)
+            }
+        }
         Commands::Cost {
             daily,
             weekly,
