@@ -213,16 +213,19 @@ as a decision and, per its docs, blocks on output that is not valid JSON.
 A Cursor forum thread (January 2026) reports that the Cursor CLI runs only
 some of these hooks; this was not checked here.
 
-## Grok Build (preview, not checked against Grok Build)
+## Grok Build (preview)
 
 `report --from grok` reads Grok Build 1.x hook events. It was written from
 the hook guide and hook code of the open-source CLI
 (github.com/xai-org/grok-build, commit 2bdd1d6,
 `crates/codegen/xai-grok-pager/docs/user-guide/10-hooks.md`), read
-2026-12-04. **No real Grok Build hook event has been read**; the replay
-tests use payloads written by hand
-(`src-tauri/core/tests/fixtures/hook-events/synthetic-grok-build/`). There
-is no install command. Whether Grok Build 2.x runs these hooks is not known.
+2026-12-04, and checked on 2026-12-18 against real hook events of that CLI
+built from source (1.0.45, a stub model, ask mode:
+`src-tauri/core/tests/fixtures/hook-events/captured-grok-build-1.0.45/`).
+They match the hand-written payloads
+(`src-tauri/core/tests/fixtures/hook-events/synthetic-grok-build/`), which
+still cover subagents; auto mode was not captured. There is no install
+command. Whether Grok Build 2.x runs these hooks is not known.
 
 Per that guide, a `Notification` of type `permission_prompt` "fires only
 when a permission UI is actually waiting", so the hook can show a Grok Build
