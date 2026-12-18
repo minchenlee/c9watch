@@ -41,7 +41,7 @@ const START_BEFORE_MS: i64 = 60_000;
 const START_AFTER_MS: i64 = 600_000;
 
 /// One peer of a session's Herdr Core messages.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct HcPeer {
     pub address: Option<String>,
     pub name: Option<String>,
@@ -50,14 +50,14 @@ pub(crate) struct HcPeer {
 }
 
 /// A terminal an `hc run` of this session started.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct HcChild {
     pub address: String,
     pub at_ms: i64,
 }
 
 /// What one transcript recorded of Herdr Core.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct HcScan {
     /// Peers by address, or by name while no address is known for it.
     pub peers: BTreeMap<String, HcPeer>,

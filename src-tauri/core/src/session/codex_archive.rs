@@ -853,6 +853,12 @@ struct ArchiveListing {
     merged: Vec<CodexRolloutSnapshot>,
 }
 
+/// The listing file beside the default cache of `home`.
+#[cfg(test)]
+pub(crate) fn default_listing_path(home: &Path) -> PathBuf {
+    listing_path(&default_cache_path(home))
+}
+
 fn listing_path(cache_path: &Path) -> PathBuf {
     cache_path.with_extension("listing.json")
 }
@@ -882,6 +888,10 @@ fn write_json_atomically<T: Serialize>(path: &Path, value: &T) {
 /// would leave alone are named, so one that has to be read again makes the
 /// listing miss.
 fn write_listing(cache_path: &Path, archive: &ProcessArchive) {
+    // No sessions: nothing to list, and no `.codex` folder to make for it.
+    if archive.merged.is_empty() {
+        return;
+    }
     let listing = ArchiveListing {
         version: LISTING_VERSION,
         cache_version: CACHE_VERSION,

@@ -55,6 +55,7 @@ pub mod repo;
 pub mod report;
 pub mod review;
 mod review_rules;
+pub mod scan_store;
 pub mod state;
 pub mod tasks;
 pub mod transitions;
@@ -227,6 +228,20 @@ pub fn probe_claude_supports_agents_json() -> bool {
         return false;
     }
     probe_command_works()
+}
+
+/// `(size, modified ns, changed ns, identity)` of the file at `path`, when
+/// that stamp is strong enough to tell an unchanged file from a replaced
+/// one (`cache::has_strong_file_stamp`).
+pub(crate) fn file_version(path: &std::path::Path) -> Option<(u64, u64, u64, u64)> {
+    let version = cache::FileVersion::read(path).ok()?;
+    version.supports_unchanged_fast_path().then_some(())?;
+    Some((
+        version.len,
+        u64::try_from(version.modified_nanos).ok()?,
+        u64::try_from(version.changed_nanos).ok()?,
+        version.identity,
+    ))
 }
 
 fn probe_version_supports() -> bool {

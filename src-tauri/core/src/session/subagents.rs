@@ -405,6 +405,8 @@ fn cached_active_subagents_for_path_at(
         Err(_) => return active_subagents_for_path(session_id, path),
     };
 
+    seed_subagent_cache_from_store(&mut cache, now);
+    let before = cache.get(path).map(|entry| (entry.stamp, entry.offset));
     let Some(entry) = refresh_incremental_entry(
         cache.remove(path),
         path,
@@ -415,10 +417,95 @@ fn cached_active_subagents_for_path_at(
     ) else {
         return Vec::new();
     };
+    if before != Some((entry.stamp, entry.offset)) {
+        super::scan_store::mark_dirty();
+    }
     let subagents = entry.value.clone();
     cache.insert(path.to_path_buf(), entry);
     evict_oldest_subagent_cache_entries(&mut cache);
     subagents
+}
+
+// ── Kept between CLI runs ───────────────────────────────────────────
+
+/// Name of this cache's section in `session::scan_store`. The number is the
+/// version of what a transcript's subagent list holds: bump it when that
+/// changes.
+pub(crate) const STORE_SECTION: &str = "claudeSubagents.v1";
+
+/// A [`SubagentInfo`] as the store writes it: its JSON leaves
+/// `turn_ended_after` out (`skip_serializing`), so it is kept beside it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredSubagent {
+    info: SubagentInfo,
+    turn_ended_after: bool,
+}
+
+type StoredSubagentEntries = Vec<(PathBuf, super::cache::StoredEntry<Vec<StoredSubagent>>)>;
+
+fn stored_subagent_entries(cache: &HashMap<PathBuf, SubagentCacheEntry>) -> StoredSubagentEntries {
+    let mut entries: StoredSubagentEntries = cache
+        .iter()
+        .filter_map(|(path, entry)| {
+            let stored = entry.to_stored(|subagents| {
+                subagents
+                    .iter()
+                    .map(|info| StoredSubagent {
+                        info: info.clone(),
+                        turn_ended_after: info.turn_ended_after,
+                    })
+                    .collect()
+            })?;
+            Some((path.clone(), stored))
+        })
+        .collect();
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    entries
+}
+
+fn seed_subagent_cache(
+    cache: &mut HashMap<PathBuf, SubagentCacheEntry>,
+    entries: StoredSubagentEntries,
+    now: Instant,
+) {
+    for (path, stored) in entries {
+        cache.entry(path).or_insert_with(|| {
+            IncrementalEntry::from_stored(
+                stored,
+                |subagents: Vec<StoredSubagent>| {
+                    subagents
+                        .into_iter()
+                        .map(|stored| SubagentInfo {
+                            turn_ended_after: stored.turn_ended_after,
+                            ..stored.info
+                        })
+                        .collect()
+                },
+                now,
+            )
+        });
+    }
+}
+
+/// This cache's section for the store: the entries of files that still
+/// exist. `None` when the cache cannot be read.
+pub(crate) fn stored_section() -> Option<serde_json::Value> {
+    let cache = SUBAGENT_CACHE.lock().ok()?;
+    let mut entries = stored_subagent_entries(&cache);
+    drop(cache);
+    entries.retain(|(path, _)| path.exists());
+    serde_json::to_value(entries).ok()
+}
+
+/// Starts the cache from the stored section, once per process.
+fn seed_subagent_cache_from_store(cache: &mut HashMap<PathBuf, SubagentCacheEntry>, now: Instant) {
+    static SEEDED: std::sync::Once = std::sync::Once::new();
+    SEEDED.call_once(|| {
+        if let Some(entries) = super::scan_store::take_section(STORE_SECTION) {
+            seed_subagent_cache(cache, entries, now);
+        }
+    });
 }
 
 /// Full transcript of a single subagent invocation — the prompt (Agent tool
@@ -2112,5 +2199,47 @@ mod tests {
         assert_eq!(ids, ["repl_1"]);
         // No folder: nothing.
         assert!(nested_subagents(&tmp.path().join("none"), "p", &known, None).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod store_tests {
+    use super::*;
+
+    #[test]
+    fn stored_subagents_keep_the_field_their_json_leaves_out() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("s1.jsonl");
+        let line = r#"{"type":"assistant","uuid":"u1","timestamp":"2026-01-01T00:00:00Z","sessionId":"s1","message":{"id":"m1","role":"assistant","model":"claude","content":[{"type":"tool_use","id":"toolu_running","name":"Agent","input":{"subagent_type":"general-purpose","description":"do thing","prompt":"..."}}],"stop_reason":null,"stop_sequence":null}}"#;
+        std::fs::write(&path, format!("{line}\n")).unwrap();
+        let now = Instant::now();
+        let stamp = FileVersion::read(&path).unwrap();
+        let mut entry = refresh_incremental_entry(
+            None,
+            path.as_path(),
+            stamp,
+            now,
+            |lines| build_subagents_from_lines("s1", lines),
+            |subagents, lines| fold_new_subagents(subagents, lines, "s1"),
+        )
+        .unwrap();
+        assert_eq!(entry.value.len(), 1);
+        entry.value[0].turn_ended_after = true;
+        let cache = HashMap::from([(path.clone(), entry)]);
+
+        let stored = stored_subagent_entries(&cache);
+        if !stamp.supports_unchanged_fast_path() {
+            assert!(stored.is_empty());
+            return;
+        }
+        let text = serde_json::to_string(&stored).unwrap();
+        let stored: StoredSubagentEntries = serde_json::from_str(&text).unwrap();
+        let mut later = HashMap::new();
+        seed_subagent_cache(&mut later, stored, now);
+        let subagent = &later[&path].value[0];
+        assert!(subagent.turn_ended_after);
+        assert_eq!(subagent.id, "toolu_running");
+        assert_eq!(subagent.description, "do thing");
+        assert_eq!(subagent.status, SubagentStatus::Running);
     }
 }

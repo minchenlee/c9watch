@@ -137,6 +137,44 @@ impl Entry {
             })
         )
     }
+
+    /// Whether this run may keep what it works out for the next one, in
+    /// the app's data folder: the `claude --version` it checked, and for
+    /// the session list what it read from the transcripts
+    /// ([`crate::session::scan_store`]). The app does, and so do the
+    /// commands people and scripts run over and over. The others stay as
+    /// they were: `doctor` and `activity` write nothing at all.
+    pub fn keeps_state(&self) -> bool {
+        match self {
+            Entry::Gui => true,
+            Entry::Run(cli) => cli.command.keeps_state(),
+            Entry::Exit(_) => false,
+        }
+    }
+}
+
+impl Commands {
+    fn keeps_state(&self) -> bool {
+        matches!(
+            self,
+            Commands::List { .. }
+                | Commands::Status { .. }
+                | Commands::Tree { .. }
+                | Commands::History { .. }
+                | Commands::Cost { .. }
+                | Commands::Search { .. }
+                | Commands::Review { .. }
+        )
+    }
+
+    /// Whether this command reads the live sessions' transcripts the way
+    /// the session list does.
+    fn reads_live_transcripts(&self) -> bool {
+        matches!(
+            self,
+            Commands::List { .. } | Commands::Status { .. } | Commands::Tree { .. }
+        )
+    }
 }
 
 /// Decides between the app and the CLI and parses the CLI arguments.
@@ -525,6 +563,11 @@ pub enum Commands {
 pub fn run(cli: Cli) {
     // Suppress debug log stderr noise — agents shouldn't see warnings
     crate::debug_log::set_quiet(true);
+    if cli.command.reads_live_transcripts() {
+        if let Some(path) = crate::session::scan_store::default_path() {
+            crate::session::scan_store::enable(path);
+        }
+    }
 
     let result = match cli.command {
         Commands::UsageBridge {
@@ -654,6 +697,7 @@ pub fn run(cli: Cli) {
         Commands::Doctor => crate::harness::doctor::doctor()
             .and_then(|r| print_json(&contract::versioned(&r), cli.pretty)),
     };
+    crate::session::scan_store::save();
 
     if let Err(e) = result {
         let err = serde_json::json!({ "error": e });

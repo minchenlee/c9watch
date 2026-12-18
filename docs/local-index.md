@@ -215,7 +215,8 @@ An import:
 Besides the index, an import writes the files that History and Cost already
 write when they load: the Claude Code cost cache (`~/.claude/cost-cache.json`)
 when a transcript changed, and the Codex archive cache
-(`~/.codex/c9watch-archive-cache.json`) when a rollout changed. It adds no
+(`~/.codex/c9watch-archive-cache.json`, with its listing file
+`~/.codex/c9watch-archive-cache.listing.json`) when a rollout changed. It adds no
 new content to them. The cost cache is written to a temporary file next to
 it and renamed into place, so no reader sees half a file. The cache keeps
 its file mode (a new one is readable by you only), a symbolic link at that

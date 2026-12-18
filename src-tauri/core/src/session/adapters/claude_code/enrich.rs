@@ -912,6 +912,8 @@ fn transcript_facts_cached(
         }
     };
 
+    seed_facts_cache_from_store(&mut cache, now);
+    let before = cache.get(path).map(|entry| (entry.stamp, entry.offset));
     let entry = refresh_incremental_entry(
         cache.remove(path),
         &file,
@@ -920,6 +922,9 @@ fn transcript_facts_cached(
         TranscriptFacts::from_lines,
         TranscriptFacts::with_lines,
     )?;
+    if before != Some((entry.stamp, entry.offset)) {
+        crate::session::scan_store::mark_dirty();
+    }
     let facts = entry.value.clone();
     let offset = entry.offset;
     cache.insert(path.to_path_buf(), entry);
@@ -941,6 +946,86 @@ fn unread_tail(file: &File, offset: u64, len: u64) -> Option<String> {
     let mut tail = String::new();
     file.take(len - offset).read_to_string(&mut tail).ok()?;
     Some(tail)
+}
+
+// ── Kept between CLI runs ───────────────────────────────────────────
+
+/// Name of this cache's section in `session::scan_store`. The number is the
+/// version of what [`TranscriptFacts`] counts: bump it when that changes.
+pub(crate) const STORE_SECTION: &str = "claudeTranscriptFacts.v1";
+
+/// [`TranscriptFacts`] as the store writes it.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredFacts {
+    message_count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    custom_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ai_title: Option<String>,
+}
+
+type StoredFactsEntries = Vec<(PathBuf, crate::session::cache::StoredEntry<StoredFacts>)>;
+
+fn stored_facts_entries(cache: &HashMap<PathBuf, TranscriptFactsCacheEntry>) -> StoredFactsEntries {
+    let mut entries: StoredFactsEntries = cache
+        .iter()
+        .filter_map(|(path, entry)| {
+            let stored = entry.to_stored(|facts| StoredFacts {
+                message_count: facts.message_count,
+                custom_title: facts.titles.custom.clone(),
+                ai_title: facts.titles.ai.clone(),
+            })?;
+            Some((path.clone(), stored))
+        })
+        .collect();
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    entries
+}
+
+fn seed_facts_cache(
+    cache: &mut HashMap<PathBuf, TranscriptFactsCacheEntry>,
+    entries: StoredFactsEntries,
+    now: Instant,
+) {
+    for (path, stored) in entries {
+        cache.entry(path).or_insert_with(|| {
+            IncrementalEntry::from_stored(
+                stored,
+                |facts| TranscriptFacts {
+                    message_count: facts.message_count,
+                    titles: NativeTitles {
+                        custom: facts.custom_title,
+                        ai: facts.ai_title,
+                    },
+                },
+                now,
+            )
+        });
+    }
+}
+
+/// This cache's section for the store: the entries of files that still
+/// exist. `None` when the cache cannot be read.
+pub(crate) fn stored_section() -> Option<serde_json::Value> {
+    let cache = TRANSCRIPT_FACTS_CACHE.lock().ok()?;
+    let mut entries = stored_facts_entries(&cache);
+    drop(cache);
+    entries.retain(|(path, _)| path.exists());
+    serde_json::to_value(entries).ok()
+}
+
+/// Starts the cache from the stored section, once per process.
+fn seed_facts_cache_from_store(
+    cache: &mut HashMap<PathBuf, TranscriptFactsCacheEntry>,
+    now: Instant,
+) {
+    static SEEDED: std::sync::Once = std::sync::Once::new();
+    SEEDED.call_once(|| {
+        if let Some(entries) = crate::session::scan_store::take_section(STORE_SECTION) {
+            seed_facts_cache(cache, entries, now);
+        }
+    });
 }
 
 /// Never expose thinking, tool results, or a previous turn as a reply preview.
@@ -2643,5 +2728,59 @@ mod ended_session_tests {
         let next = poll(&mut fx.detector);
         assert_eq!(active_pids(&next), vec![kept], "{next:?}");
         assert!(next.iter().all(|s| s.pid != ended));
+    }
+}
+
+#[cfg(test)]
+mod store_tests {
+    use super::*;
+
+    #[test]
+    fn stored_transcript_facts_come_back_as_they_were() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("s1.jsonl");
+        std::fs::write(
+            &path,
+            concat!(
+                r#"{"type":"user","message":{"role":"user","content":"hi"}}"#,
+                "\n",
+                r#"{"type":"custom-title","customTitle":"Named by hand","sessionId":"s1"}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        let now = Instant::now();
+        let stamp = FileVersion::read(&path).unwrap();
+        let entry = refresh_incremental_entry(
+            None,
+            path.as_path(),
+            stamp,
+            now,
+            TranscriptFacts::from_lines,
+            TranscriptFacts::with_lines,
+        )
+        .unwrap();
+        let facts = entry.value.clone();
+        assert_eq!(facts.message_count, 1);
+        assert_eq!(facts.titles.custom.as_deref(), Some("Named by hand"));
+        let mut cache = HashMap::from([(path.clone(), entry)]);
+
+        let stored = stored_facts_entries(&cache);
+        if !stamp.supports_unchanged_fast_path() {
+            assert!(stored.is_empty());
+            return;
+        }
+        let text = serde_json::to_string(&stored).unwrap();
+        let stored: StoredFactsEntries = serde_json::from_str(&text).unwrap();
+
+        // An entry the process already has wins over the stored one.
+        cache.get_mut(&path).unwrap().value.message_count = 7;
+        seed_facts_cache(&mut cache, stored.clone(), now);
+        assert_eq!(cache[&path].value.message_count, 7);
+
+        let mut later = HashMap::new();
+        seed_facts_cache(&mut later, stored, now);
+        assert_eq!(later[&path].value, facts);
+        assert_eq!(later[&path].stamp, stamp);
     }
 }
