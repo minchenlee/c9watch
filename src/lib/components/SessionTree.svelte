@@ -50,6 +50,7 @@
 				{#if depth > 0}
 					<span class="tree-connector" aria-hidden="true">{i === nodes.length - 1 ? '└─' : '├─'}</span>
 				{/if}
+				{#if relation}<span class="tree-relation">{relation}</span>{/if}
 				{#if node.type === 'session'}
 					{@const session = node.session}
 					{@const expandable = canSessionAction(session, 'conversation')}
@@ -62,19 +63,18 @@
 						disabled={!expandable}
 						onclick={() => onexpand?.(session)}
 					>{sessionDisplayTitle(session) || session.sessionName}</button>
-					{#if relation}<span class="tree-relation">{relation}</span>{/if}
-					<ProviderBadge provider={session.provider} surface={session.surface} compact />
-					<span class="tree-project">{session.sessionName}</span>
-					<span class="tree-status" style="color: {statusColor}" title={uncertain ? uncertainStatusTitle(session) : undefined}>
+					<span class="col col-prov"><ProviderBadge provider={session.provider} surface={session.surface} compact /></span>
+					<span class="tree-project col-proj">{session.sessionName}</span>
+					<span class="tree-status col-stat" style="color: {statusColor}" title={uncertain ? uncertainStatusTitle(session) : undefined}>
 						{uncertain ? 'Unknown' : getSessionStatusLabel(session.status, session.pendingToolName)}
 					</span>
 				{:else}
 					{@const subagent = node.subagent}
 					<span class="tree-dot" style="background: {getSubagentStatusColor(subagent.status)}"></span>
 					<span class="tree-title subagent">{subagent.description || subagent.agentType}</span>
-					{#if relation}<span class="tree-relation">{relation}</span>{/if}
-					<span class="tree-project">{subagent.agentType}</span>
-					<span class="tree-status" style="color: {getSubagentStatusColor(subagent.status)}">
+					<span class="col col-prov"></span>
+					<span class="tree-project col-proj">{subagent.agentType}</span>
+					<span class="tree-status col-stat" style="color: {getSubagentStatusColor(subagent.status)}">
 						{getSubagentStatusLabel(subagent.status)}
 					</span>
 				{/if}
@@ -208,4 +208,10 @@
 		text-transform: uppercase;
 		letter-spacing: 0.05em;
 	}
+
+	.col { flex-shrink: 0; display: flex; align-items: center; }
+	.col-prov { width: 82px; }
+	.tree-project.col-proj { width: 16ch; max-width: none; display: block; }
+	.tree-status.col-stat { width: 22ch; min-width: 0; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+	.tree-relation { width: 72px; text-align: center; }
 </style>
