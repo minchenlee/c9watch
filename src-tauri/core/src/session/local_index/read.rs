@@ -144,6 +144,28 @@ pub fn annotate_history(entries: &mut [HistoryEntry], index_path: Option<&Path>)
             entry.worktree = stored.worktree.clone();
         }
     }
+    let edges = stored_edges(&index, &links);
+    let nodes: Vec<(String, i64)> = entries
+        .iter()
+        .map(|e| {
+            (
+                format!("{}:{}", e.provider, e.session_id),
+                i64::try_from(e.timestamp).unwrap_or(i64::MAX),
+            )
+        })
+        .collect();
+    let mut trees = super::relations::group_trees(&nodes, &edges);
+    for entry in entries.iter_mut() {
+        entry.tree = trees.remove(&format!("{}:{}", entry.provider, entry.session_id));
+    }
+}
+
+/// The edges the index keeps: its relations, and each session's
+/// provider parent thread.
+fn stored_edges(
+    index: &LocalIndex,
+    links: &[super::relations::SessionLinks],
+) -> Vec<super::relations::TreeEdge> {
     let relations = index.relations().unwrap_or_else(|error| {
         log_read_error(&error);
         Vec::new()
@@ -161,19 +183,30 @@ pub fn annotate_history(entries: &mut [HistoryEntry], index_path: Option<&Path>)
             inferred: false,
         })
     }));
-    let nodes: Vec<(String, i64)> = entries
+    edges
+}
+
+/// What the index knows of trees: every indexed session (`key`, start ms)
+/// and the edges between them. Empty without an index.
+pub fn stored_tree_graph(
+    index_path: Option<&Path>,
+) -> (Vec<(String, i64)>, Vec<super::relations::TreeEdge>) {
+    let Some(index) = index_path.and_then(open_for_read) else {
+        return (Vec::new(), Vec::new());
+    };
+    let links = match index.session_links() {
+        Ok(links) => links,
+        Err(error) => {
+            log_read_error(&error);
+            return (Vec::new(), Vec::new());
+        }
+    };
+    let edges = stored_edges(&index, &links);
+    let nodes = links
         .iter()
-        .map(|e| {
-            (
-                format!("{}:{}", e.provider, e.session_id),
-                i64::try_from(e.timestamp).unwrap_or(i64::MAX),
-            )
-        })
+        .map(|l| (l.identity.key(), l.started_ms))
         .collect();
-    let mut trees = super::relations::group_trees(&nodes, &edges);
-    for entry in entries.iter_mut() {
-        entry.tree = trees.remove(&format!("{}:{}", entry.provider, entry.session_id));
-    }
+    (nodes, edges)
 }
 
 /// The git repository of each cost record's folder: from the folder

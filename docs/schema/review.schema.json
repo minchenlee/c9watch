@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/minchenlee/c9watch/main/docs/schema/v1/review.schema.json",
   "title": "c9watch review",
-  "description": "Output of `c9watch review` (Claude Code and Codex): with a session, its review card; without one, the queue; with `--changes`, what the session changed in git. One JSON object. Fields may be added without a new schema number; ignore fields you do not know.",
+  "description": "Output of `c9watch review` (Claude Code and Codex): with a session, its review card; without one, the queue; with `--changes`, what the session changed in git; with `--tree`, the cards of the session's tree. One JSON object. Fields may be added without a new schema number; ignore fields you do not know.",
   "oneOf": [
     {
       "$ref": "#/$defs/card"
@@ -12,6 +12,9 @@
     },
     {
       "$ref": "#/$defs/changes"
+    },
+    {
+      "$ref": "#/$defs/tree"
     }
   ],
   "$defs": {
@@ -868,6 +871,90 @@
                 "type": "integer",
                 "minimum": 0,
                 "description": "Line number after."
+              }
+            }
+          }
+        }
+      }
+    },
+    "tree": {
+      "type": "object",
+      "description": "`review <session> --tree`: every session in the session's tree (the sessions it launched, messaged or spawned, and the one that started it), root first, then by start time.",
+      "required": [
+        "schema",
+        "root",
+        "summary",
+        "sessions"
+      ],
+      "properties": {
+        "schema": {
+          "const": 1
+        },
+        "root": {
+          "type": "string",
+          "description": "sessionKey of the tree's root; the session itself when it is in no tree."
+        },
+        "summary": {
+          "type": "object",
+          "required": [
+            "sessions",
+            "flagged",
+            "flags",
+            "reviewed"
+          ],
+          "properties": {
+            "sessions": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "flagged": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Sessions with at least one flag."
+            },
+            "flags": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Flags of all sessions together."
+            },
+            "reviewed": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Sessions marked reviewed."
+            }
+          }
+        },
+        "sessions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "sessionKey"
+            ],
+            "properties": {
+              "sessionKey": {
+                "type": "string"
+              },
+              "parent": {
+                "type": "string"
+              },
+              "relation": {
+                "enum": [
+                  "launched",
+                  "teammate",
+                  "thread",
+                  "message"
+                ]
+              },
+              "inferred": {
+                "const": true
+              },
+              "review": {
+                "$ref": "#/$defs/card"
+              },
+              "error": {
+                "type": "string",
+                "description": "Instead of review: why the card could not be made (a provider review does not read, or a record that is gone)."
               }
             }
           }

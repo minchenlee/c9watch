@@ -20,6 +20,7 @@ pub enum CostSortDir {
 mod activity;
 pub mod contract;
 mod cost;
+mod groups;
 mod index;
 mod report;
 mod review;
@@ -239,6 +240,12 @@ pub enum Commands {
         #[arg(long)]
         compact: bool,
 
+        /// Also print `groups`: the sessions by git repository (`project`,
+        /// worktrees roll up into their repository) or by tree of related
+        /// sessions (`tree`)
+        #[arg(long, value_enum)]
+        group: Option<groups::GroupBy>,
+
         #[command(flatten)]
         detect: DetectArgs,
     },
@@ -443,6 +450,12 @@ pub enum Commands {
         /// With --changes: compare with this commit id instead
         #[arg(long, requires = "changes")]
         base: Option<String>,
+
+        /// Print the cards of every session in the session's tree (the
+        /// sessions it launched, messaged or spawned, and the one that
+        /// started it), root first, with a summary
+        #[arg(long, requires = "session_id", conflicts_with_all = ["mark", "unmark", "changes"])]
+        tree: bool,
     },
 
     #[command(
@@ -524,11 +537,13 @@ pub fn run(cli: Cli) {
             project,
             status,
             compact,
+            group,
             detect,
         } => cmd_list(
             project.as_deref(),
             status.as_deref(),
             compact,
+            group,
             cli.pretty,
             &detect,
         ),
@@ -598,8 +613,11 @@ pub fn run(cli: Cli) {
             since_hours,
             changes,
             base,
+            tree,
         } => {
-            if changes {
+            if tree {
+                review::cmd_review_tree(session_id.as_deref().unwrap_or_default(), cli.pretty)
+            } else if changes {
                 review::cmd_review_changes(
                     session_id.as_deref().unwrap_or_default(),
                     base.as_deref(),
@@ -661,19 +679,82 @@ fn cmd_list(
     project_filter: Option<&str>,
     status_filter: Option<&str>,
     compact: bool,
+    group: Option<groups::GroupBy>,
     pretty: bool,
     detect: &DetectArgs,
 ) -> Result<(), String> {
     let (sessions, diagnostics) =
         session::enrichment::detect_and_enrich_sessions_for(detect.filter())?;
-    let output = list_output(
+    let index_path = session::local_index::default_index_path();
+    let output = list_output_grouped(
         sessions,
         diagnostics,
         project_filter,
         status_filter,
         compact,
+        group,
+        index_path.as_deref(),
     );
     print_json(&output, pretty)
+}
+
+/// `list_output`, with `groupBy` and `groups` when `group` is given.
+pub(crate) fn list_output_grouped(
+    sessions: Vec<session::enrichment::Session>,
+    diagnostics: session::DetectionDiagnostics,
+    project_filter: Option<&str>,
+    status_filter: Option<&str>,
+    compact: bool,
+    group: Option<groups::GroupBy>,
+    index_path: Option<&std::path::Path>,
+) -> serde_json::Value {
+    let Some(by) = group else {
+        return list_output(
+            sessions,
+            diagnostics,
+            project_filter,
+            status_filter,
+            compact,
+        );
+    };
+    let kept: Vec<&session::enrichment::Session> = sessions
+        .iter()
+        .filter(|s| keep_listed(s, project_filter, status_filter))
+        .collect();
+    let grouped = groups::groups(&kept, by, index_path);
+    let mut output = list_output(
+        sessions.clone(),
+        diagnostics,
+        project_filter,
+        status_filter,
+        compact,
+    );
+    output["groupBy"] = serde_json::json!(by.as_str());
+    output["groups"] = serde_json::json!(grouped);
+    output
+}
+
+/// `list --project` matches the session's folder or its repository.
+fn keep_listed(
+    s: &session::enrichment::Session,
+    project_filter: Option<&str>,
+    status_filter: Option<&str>,
+) -> bool {
+    let project_ok = match project_filter {
+        Some(filter) => {
+            s.project_path.contains(filter)
+                || s.repo_root.as_deref().is_some_and(|r| r.contains(filter))
+        }
+        None => true,
+    };
+    let status_ok = match status_filter {
+        Some(filter) => {
+            let status_str = serde_json::to_string(&s.status).unwrap_or_default();
+            status_str.trim_matches('"').eq_ignore_ascii_case(filter)
+        }
+        None => true,
+    };
+    project_ok && status_ok
 }
 
 /// What `c9watch list` prints for `sessions` (the result of detection).
@@ -686,18 +767,7 @@ pub(crate) fn list_output(
 ) -> serde_json::Value {
     let sessions: Vec<serde_json::Value> = sessions
         .into_iter()
-        .filter(|s| match project_filter {
-            Some(filter) => s.project_path.contains(filter),
-            None => true,
-        })
-        .filter(|s| match status_filter {
-            Some(filter) => {
-                let status_str = serde_json::to_string(&s.status).unwrap_or_default();
-                let status_str = status_str.trim_matches('"');
-                status_str.eq_ignore_ascii_case(filter)
-            }
-            None => true,
-        })
+        .filter(|s| keep_listed(s, project_filter, status_filter))
         .map(|s| {
             if compact {
                 compact_session(&s)

@@ -252,9 +252,11 @@ impl LocalIndex {
         }
         let v2 = self.has_v2_tables();
         let sql = if v2 {
-            "SELECT provider, session_id, parent_session_id, repo_root, worktree FROM sessions"
+            "SELECT provider, session_id, parent_session_id, repo_root, worktree,
+                    COALESCE(started_ms, last_activity_ms, first_indexed_ms) FROM sessions"
         } else {
-            "SELECT provider, session_id, parent_session_id, NULL, NULL FROM sessions"
+            "SELECT provider, session_id, parent_session_id, NULL, NULL,
+                    COALESCE(started_ms, last_activity_ms, first_indexed_ms) FROM sessions"
         };
         let mut statement = self.conn.prepare(sql)?;
         let rows = statement.query_map([], |row| {
@@ -265,11 +267,12 @@ impl LocalIndex {
                 row.get::<_, Option<String>>(2)?,
                 row.get::<_, Option<String>>(3)?,
                 row.get::<_, Option<String>>(4)?,
+                row.get::<_, Option<i64>>(5)?,
             ))
         })?;
         let mut out = Vec::new();
         for row in rows {
-            let (Some(provider), id, parent, repo_root, worktree) = row? else {
+            let (Some(provider), id, parent, repo_root, worktree, started_ms) = row? else {
                 continue;
             };
             out.push(SessionLinks {
@@ -277,6 +280,7 @@ impl LocalIndex {
                 parent_session_id: parent.filter(|p| !p.is_empty()),
                 repo_root: repo_root.filter(|r| !r.is_empty()),
                 worktree: worktree.filter(|w| !w.is_empty()),
+                started_ms: started_ms.unwrap_or(0),
             });
         }
         Ok(out)
@@ -296,6 +300,9 @@ pub struct SessionLinks {
     pub parent_session_id: Option<String>,
     pub repo_root: Option<String>,
     pub worktree: Option<String>,
+    /// Start of the session (else its last activity, else when it was
+    /// indexed), in ms: orders a tree's members.
+    pub started_ms: i64,
 }
 
 struct RelationRest {
