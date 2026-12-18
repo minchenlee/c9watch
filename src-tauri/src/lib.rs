@@ -279,6 +279,24 @@ async fn mark_sessions_reviewed(
     .map_err(|error| format!("Failed to mark the sessions: {error}"))?
 }
 
+/// The review card's danger rules: built-ins and the person's
+/// `review-flags.json`.
+#[cfg(all(not(mobile), feature = "gui"))]
+#[tauri::command]
+fn get_review_flag_rules() -> session::review_danger::DangerSettings {
+    session::review_danger::user_settings()
+}
+
+/// Saves `review-flags.json`. A bad pattern is an error and nothing is
+/// written.
+#[cfg(all(not(mobile), feature = "gui"))]
+#[tauri::command]
+fn set_review_flag_rules(
+    config: session::review_danger::DangerConfig,
+) -> Result<session::review_danger::DangerSettings, String> {
+    session::review_danger::save_user_settings(&config)
+}
+
 /// What a session changed in its git repository, file by file, against
 /// `base` (a commit id) or the commit before the session
 /// (`c9watch review <session> --changes`).
@@ -1114,6 +1132,8 @@ pub fn run() {
             get_review_queue,
             mark_session_reviewed,
             mark_sessions_reviewed,
+            get_review_flag_rules,
+            set_review_flag_rules,
             get_session_changes,
             open_in_editor,
             open_diff_tool,

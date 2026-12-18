@@ -769,7 +769,9 @@ export type ReviewFlagKind =
   | 'discardsWork'
   | 'skippedHooks'
   | 'sensitiveFile'
-  | 'unrecordedChanges';
+  | 'unrecordedChanges'
+  | 'secretAccess'
+  | 'dangerousCommand';
 
 export interface ReviewFlag {
   kind: ReviewFlagKind | (string & {});
@@ -791,6 +793,10 @@ export interface ReviewFlag {
   editedAfter?: string[];
   quote?: string;
   quoteAt?: string;
+  /** `secretAccess`, `dangerousCommand`: built-in rule id or `custom:<pattern>`. */
+  rule?: string;
+  /** One of the person's own rules (Settings › Review). */
+  custom?: boolean;
 }
 
 export interface ReviewChangedFile {
@@ -827,6 +833,43 @@ export interface ReviewCommand {
   unknownBecause?: string;
   laterPassed?: boolean;
   risk?: 'rewritesHistory' | 'discardsWork' | 'skipsHooks' | 'rewritesOwnHistory';
+  /** The strongest danger rule the command matches. */
+  danger?: { level: DangerLevel; title: string };
+}
+
+export type DangerLevel = 'warning' | 'critical';
+
+/** One of the person's own danger rules in `review-flags.json`. */
+export interface DangerCustomRule {
+  /** Path glob, or a command's first words, or `regex:<pattern>`. */
+  pattern: string;
+  level: DangerLevel;
+  label?: string;
+}
+
+export interface DangerConfig {
+  schema?: number;
+  paths: DangerCustomRule[];
+  commands: DangerCustomRule[];
+  /** Built-in rule id → level, or `off`. */
+  builtin: Record<string, DangerLevel | 'off'>;
+}
+
+export interface DangerBuiltinRule {
+  id: string;
+  kind: 'path' | 'command';
+  label: string;
+  matches: string;
+  defaultLevel: DangerLevel;
+}
+
+/** Settings › Review › Flags. */
+export interface DangerSettings {
+  /** Where `review-flags.json` is. */
+  path?: string;
+  builtins: DangerBuiltinRule[];
+  config: DangerConfig;
+  error?: string;
 }
 
 export interface ReviewLastRun {

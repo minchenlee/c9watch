@@ -30,6 +30,8 @@ fn main() {
             "get_review_queue",
             "mark_session_reviewed",
             "mark_sessions_reviewed",
+            "get_review_flag_rules",
+            "set_review_flag_rules",
             "get_session_changes",
             "open_in_editor",
             "open_diff_tool",

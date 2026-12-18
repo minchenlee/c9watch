@@ -22,6 +22,8 @@ export const tauriTransport: Transport = {
             case 'review.queue': return invoke('get_review_queue', { sinceHours: p.sinceHours });
             case 'review.mark': return invoke('mark_session_reviewed', { sessionId: p.sessionId, provider: p.provider, reviewed: p.reviewed, endedAt: p.endedAt });
             case 'review.markMany': return invoke('mark_sessions_reviewed', { sessions: p.sessions });
+            case 'review.flagRules': return invoke('get_review_flag_rules');
+            case 'review.saveFlagRules': return invoke('set_review_flag_rules', { config: p.config });
             case 'review.changes': return invoke('get_session_changes', { sessionId: p.sessionId, provider: p.provider, base: p.base });
             case 'open.editor': return invoke('open_in_editor', { path: p.path, line: p.line, editor: p.editor, pid: p.pid });
             case 'open.diff': return invoke('open_diff_tool', { root: p.root, base: p.base, paths: p.paths, tool: p.tool });

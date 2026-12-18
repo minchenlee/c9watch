@@ -54,6 +54,7 @@ pub mod rename;
 pub mod repo;
 pub mod report;
 pub mod review;
+pub mod review_danger;
 mod review_rules;
 pub mod state;
 pub mod tasks;
