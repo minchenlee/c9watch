@@ -201,6 +201,8 @@ enum SnapshotView {
 struct ProcessArchive {
     cache: ArchiveCache,
     merged: Vec<CodexRolloutSnapshot>,
+    /// Whether the listing file matches `merged`.
+    listing_saved: bool,
 }
 
 static ARCHIVE_STATE: OnceLock<Mutex<HashMap<(PathBuf, PathBuf), ProcessArchive>>> =
@@ -696,24 +698,7 @@ pub(crate) fn scan_rollout(path: &Path) -> Option<CodexRolloutSnapshot> {
 }
 
 fn write_cache(path: &Path, cache: &ArchiveCache) {
-    let Some(parent) = path.parent() else {
-        return;
-    };
-    if std::fs::create_dir_all(parent).is_err() {
-        return;
-    }
-    let temporary = path.with_extension("json.tmp");
-    let Ok(file) = File::create(&temporary) else {
-        return;
-    };
-    let mut writer = BufWriter::new(file);
-    let ok = serde_json::to_writer(&mut writer, cache).is_ok() && writer.flush().is_ok();
-    drop(writer);
-    if ok {
-        let _ = std::fs::rename(temporary, path);
-    } else {
-        let _ = std::fs::remove_file(&temporary);
-    }
+    write_json_atomically(path, cache);
 }
 
 fn read_cache_file(path: &Path) -> ArchiveCache {
@@ -851,6 +836,208 @@ fn refresh_cache(cache: &mut ArchiveCache, root: &Path) -> bool {
     dirty
 }
 
+/// Version of the listing file's own layout.
+const LISTING_VERSION: u32 = 1;
+
+/// The merged listing as it was last computed from the cache, with the
+/// fingerprint of every rollout it was computed from. It is a few hundred
+/// bytes per session, where the cache holds message text and every token
+/// event. A caller that only lists sessions (History, Cost, the review
+/// queue) reads this file alone when no rollout changed since.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ArchiveListing {
+    version: u32,
+    cache_version: u32,
+    files: HashMap<String, FileFingerprint>,
+    merged: Vec<CodexRolloutSnapshot>,
+}
+
+fn listing_path(cache_path: &Path) -> PathBuf {
+    cache_path.with_extension("listing.json")
+}
+
+fn write_json_atomically<T: Serialize>(path: &Path, value: &T) {
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    if std::fs::create_dir_all(parent).is_err() {
+        return;
+    }
+    let temporary = path.with_extension("json.tmp");
+    let Ok(file) = File::create(&temporary) else {
+        return;
+    };
+    let mut writer = BufWriter::new(file);
+    let ok = serde_json::to_writer(&mut writer, value).is_ok() && writer.flush().is_ok();
+    drop(writer);
+    if ok {
+        let _ = std::fs::rename(temporary, path);
+    } else {
+        let _ = std::fs::remove_file(&temporary);
+    }
+}
+
+/// Writes the listing file for `archive`. Only rollouts the next refresh
+/// would leave alone are named, so one that has to be read again makes the
+/// listing miss.
+fn write_listing(cache_path: &Path, archive: &ProcessArchive) {
+    let listing = ArchiveListing {
+        version: LISTING_VERSION,
+        cache_version: CACHE_VERSION,
+        files: archive
+            .cache
+            .files
+            .iter()
+            .filter(|(_, entry)| entry.prefix_hash != 0)
+            .map(|(path, entry)| (path.clone(), entry.fingerprint))
+            .collect(),
+        merged: archive.merged.clone(),
+    };
+    write_json_atomically(&listing_path(cache_path), &listing);
+}
+
+/// How many changed rollouts a listing is brought up to date for by reading
+/// them again. Past this the cache is loaded, which also saves the result.
+const MAX_LISTING_RESCANS: usize = 8;
+
+/// `listing` brought up to date with the rollouts under `root`, without the
+/// cache. A rollout whose fingerprint is unchanged keeps its row, which is
+/// the condition under which `refresh_cache` leaves it alone. A changed or
+/// new rollout (a live session's, typically) is read again in full when its
+/// thread has no other rollout. Anything else returns `None`: a removed
+/// rollout, a thread spread over several rollouts, or too many changes.
+fn current_listing(root: &Path, listing: &ArchiveListing) -> Option<Vec<CodexRolloutSnapshot>> {
+    if listing.version != LISTING_VERSION
+        || listing.cache_version != CACHE_VERSION
+        || listing.merged.is_empty()
+    {
+        return None;
+    }
+    let candidates = collect_rollouts(root);
+    let mut changed = Vec::new();
+    let mut unchanged = 0usize;
+    for path in &candidates {
+        let current = fingerprint(path)?;
+        let same = has_strong_fingerprint(current)
+            && listing
+                .files
+                .get(path.to_string_lossy().as_ref())
+                .is_some_and(|stored| *stored == current);
+        if same {
+            unchanged += 1;
+        } else {
+            changed.push((path, current));
+        }
+    }
+    let known_changed = changed
+        .iter()
+        .filter(|(path, _)| listing.files.contains_key(path.to_string_lossy().as_ref()))
+        .count();
+    // Every rollout the listing names must still be there.
+    if unchanged + known_changed != listing.files.len() || changed.len() > MAX_LISTING_RESCANS {
+        return None;
+    }
+    let mut merged = listing.merged.clone();
+    for (path, current) in changed {
+        // Rows that were computed from this rollout, alone or with others.
+        let mut rows = merged
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row.path == *path || row.paths.iter().any(|other| other == path));
+        let previous = rows.next().map(|(index, _)| index);
+        if rows.next().is_some() {
+            return None;
+        }
+        if let Some(index) = previous {
+            let row = &merged[index];
+            if row.path != *path || row.paths.iter().any(|other| other != path) {
+                return None;
+            }
+        }
+        let fresh = match refresh_rollout(path, current, None) {
+            Some(mut cached) if !cached.snapshot.thread_id.is_empty() => {
+                hydrate_stream_ids(&mut cached);
+                Some(listing_snapshot(&cached.snapshot))
+            }
+            _ => None,
+        };
+        // Another rollout of the same thread means a merge, which needs
+        // the message text the listing does not hold.
+        if let Some(fresh) = &fresh {
+            let shared = merged
+                .iter()
+                .enumerate()
+                .any(|(index, row)| Some(index) != previous && row.thread_id == fresh.thread_id);
+            if shared {
+                return None;
+            }
+        }
+        match (previous, fresh) {
+            (Some(index), Some(fresh)) => merged[index] = fresh,
+            (Some(index), None) => {
+                merged.remove(index);
+            }
+            (None, Some(fresh)) => merged.push(fresh),
+            (None, None) => {}
+        }
+    }
+    Some(merged)
+}
+
+fn read_listing_file(cache_path: &Path) -> Option<ArchiveListing> {
+    let file = File::open(listing_path(cache_path)).ok()?;
+    serde_json::from_reader(BufReader::new(file)).ok()
+}
+
+/// What the listing fast path keeps per `(root, cache)` pair: the listing
+/// file as parsed, and the rows it last gave out (for `cached_thread_paths`).
+struct ListingMemo {
+    stored: ArchiveListing,
+    current: Vec<CodexRolloutSnapshot>,
+}
+
+static LISTING_STATE: OnceLock<Mutex<HashMap<(PathBuf, PathBuf), ListingMemo>>> = OnceLock::new();
+
+fn listing_state() -> &'static Mutex<HashMap<(PathBuf, PathBuf), ListingMemo>> {
+    LISTING_STATE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// The listing without loading the cache, or `None` when the cache is needed.
+fn listing_without_cache(
+    root: &Path,
+    cache_path: &Path,
+    key: &(PathBuf, PathBuf),
+) -> Option<Vec<CodexRolloutSnapshot>> {
+    let mut memos = listing_state()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(memo) = memos.get_mut(key) {
+        if let Some(current) = current_listing(root, &memo.stored) {
+            memo.current = current.clone();
+            return Some(current);
+        }
+    }
+    // Another process may have written a newer listing since.
+    let stored = read_listing_file(cache_path)?;
+    match current_listing(root, &stored) {
+        Some(current) => {
+            memos.insert(
+                key.clone(),
+                ListingMemo {
+                    stored,
+                    current: current.clone(),
+                },
+            );
+            Some(current)
+        }
+        None => {
+            memos.remove(key);
+            None
+        }
+    }
+}
+
 fn load_snapshots_with(
     root: &Path,
     cache_path: &Path,
@@ -860,9 +1047,18 @@ fn load_snapshots_with(
     let mut state = archive_state()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
+    // A listing asked for before this process loaded the cache: the stored
+    // listing answers it when no rollout changed, and the cache (message
+    // text, token events) stays on disk.
+    if matches!(view, SnapshotView::Listing) && !state.contains_key(&key) {
+        if let Some(merged) = listing_without_cache(root, cache_path, &key) {
+            return merged;
+        }
+    }
     let archive = state.entry(key).or_insert_with(|| ProcessArchive {
         cache: read_cache_file(cache_path),
         merged: Vec::new(),
+        listing_saved: false,
     });
     let refreshed = refresh_cache(&mut archive.cache, root);
     let trimmed = trim_message_cache(&mut archive.cache, MAX_PROCESS_MESSAGE_BYTES);
@@ -877,6 +1073,10 @@ fn load_snapshots_with(
         if dirty {
             write_cache(cache_path, &archive.cache);
         }
+    }
+    if dirty || !archive.listing_saved {
+        write_listing(cache_path, archive);
+        archive.listing_saved = true;
     }
     match view {
         SnapshotView::Full => merge_all(&archive.cache),
@@ -899,11 +1099,14 @@ pub(crate) fn cached_thread_paths(sessions_root: &Path, thread_id: &str) -> Opti
     let state = archive_state()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let snapshot = state
-        .get(&key)?
-        .merged
-        .iter()
-        .find(|item| item.thread_id == thread_id)?;
+    let listings = listing_state()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let merged = match state.get(&key) {
+        Some(archive) => &archive.merged,
+        None => &listings.get(&key)?.current,
+    };
+    let snapshot = merged.iter().find(|item| item.thread_id == thread_id)?;
     let mut paths = snapshot.paths.clone();
     if !paths.contains(&snapshot.path) {
         paths.push(snapshot.path.clone());
@@ -1785,6 +1988,199 @@ mod tests {
             !cache_path.exists(),
             "memory hit must not rewrite an unchanged cache"
         );
+    }
+
+    fn meta_line(id: &str) -> String {
+        format!(
+            r#"{{"timestamp":"2026-07-13T01:00:00Z","type":"session_meta","payload":{{"id":"{id}","cwd":"/tmp/p","source":"cli","originator":"codex-tui"}}}}"#
+        )
+    }
+
+    fn user_line(minute: u32, text: &str) -> String {
+        format!(
+            r#"{{"timestamp":"2026-07-13T01:{minute:02}:00Z","type":"event_msg","payload":{{"type":"user_message","message":"{text}"}}}}"#
+        )
+    }
+
+    fn tokens_line(minute: u32, total: u64) -> String {
+        format!(
+            r#"{{"timestamp":"2026-07-13T01:{minute:02}:30Z","type":"event_msg","payload":{{"type":"token_count","info":{{"total_token_usage":{{"input_tokens":{total},"output_tokens":0,"total_tokens":{total}}}}}}}}}"#
+        )
+    }
+
+    fn write_lines(path: &Path, lines: &[String]) {
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+        write_rollout(path, &lines);
+    }
+
+    /// What a later process starts with: the files on disk and nothing else.
+    fn forget_process_state(root: &Path, cache_path: &Path) {
+        let key = (root.to_path_buf(), cache_path.to_path_buf());
+        archive_state().lock().unwrap().remove(&key);
+        listing_state().lock().unwrap().remove(&key);
+    }
+
+    fn cache_is_loaded(root: &Path, cache_path: &Path) -> bool {
+        let key = (root.to_path_buf(), cache_path.to_path_buf());
+        archive_state().lock().unwrap().contains_key(&key)
+    }
+
+    fn by_thread(mut rows: Vec<CodexRolloutSnapshot>) -> Vec<CodexRolloutSnapshot> {
+        rows.sort_by(|left, right| left.thread_id.cmp(&right.thread_id));
+        // The cache merges a thread's rollouts in hash-map order.
+        for row in &mut rows {
+            row.paths.sort();
+        }
+        rows
+    }
+
+    /// The listing a process computes from the rollouts alone.
+    fn listing_from_scratch(root: &Path) -> Vec<CodexRolloutSnapshot> {
+        let scratch = tempfile::tempdir().unwrap();
+        by_thread(load_listing_snapshots(
+            root,
+            &scratch.path().join("cache.json"),
+        ))
+    }
+
+    fn listing_fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("sessions");
+        std::fs::create_dir_all(&root).unwrap();
+        for id in ["one", "two", "three"] {
+            write_lines(
+                &root.join(format!("{id}.jsonl")),
+                &[
+                    meta_line(id),
+                    user_line(1, &format!("prompt {id}")),
+                    tokens_line(1, 10),
+                ],
+            );
+        }
+        let cache_path = directory.path().join(ARCHIVE_CACHE_FILENAME);
+        (directory, root, cache_path)
+    }
+
+    #[test]
+    fn a_later_process_lists_from_the_listing_file_without_the_cache() {
+        let (_directory, root, cache_path) = listing_fixture();
+        let first = by_thread(load_listing_snapshots(&root, &cache_path));
+        assert_eq!(first.len(), 3);
+        assert!(listing_path(&cache_path).exists());
+
+        forget_process_state(&root, &cache_path);
+        // Without the cache file, only the listing can answer without a rescan.
+        std::fs::remove_file(&cache_path).unwrap();
+        let second = by_thread(load_listing_snapshots(&root, &cache_path));
+        assert_eq!(second, first);
+        assert!(!cache_is_loaded(&root, &cache_path));
+        assert!(!cache_path.exists());
+        assert_eq!(
+            cached_thread_paths(&root, "two"),
+            Some(vec![root.join("two.jsonl")])
+        );
+
+        // A third call reuses the parsed listing even if the file is gone.
+        std::fs::remove_file(listing_path(&cache_path)).unwrap();
+        let third = by_thread(load_listing_snapshots(&root, &cache_path));
+        assert_eq!(third, first);
+        assert!(!cache_is_loaded(&root, &cache_path));
+    }
+
+    #[test]
+    fn the_listing_file_follows_a_rollout_that_grew_and_a_new_one() {
+        let (_directory, root, cache_path) = listing_fixture();
+        load_listing_snapshots(&root, &cache_path);
+        forget_process_state(&root, &cache_path);
+
+        write_lines(
+            &root.join("two.jsonl"),
+            &[
+                meta_line("two"),
+                user_line(1, "prompt two"),
+                tokens_line(1, 10),
+                user_line(5, "a later prompt"),
+                tokens_line(5, 25),
+            ],
+        );
+        write_lines(
+            &root.join("four.jsonl"),
+            &[meta_line("four"), user_line(2, "prompt four")],
+        );
+        let listed = by_thread(load_listing_snapshots(&root, &cache_path));
+        assert!(!cache_is_loaded(&root, &cache_path));
+        assert_eq!(listed.len(), 4);
+        assert_eq!(listed, listing_from_scratch(&root));
+        let two = listed.iter().find(|row| row.thread_id == "two").unwrap();
+        assert_eq!(two.display, "a later prompt");
+        assert_eq!(two.token_days[0].usage.total_tokens, 25);
+    }
+
+    #[test]
+    fn the_listing_file_is_not_trusted_after_a_rollout_is_removed() {
+        let (_directory, root, cache_path) = listing_fixture();
+        load_listing_snapshots(&root, &cache_path);
+        forget_process_state(&root, &cache_path);
+
+        std::fs::remove_file(root.join("three.jsonl")).unwrap();
+        let listed = by_thread(load_listing_snapshots(&root, &cache_path));
+        assert!(cache_is_loaded(&root, &cache_path));
+        assert_eq!(listed, listing_from_scratch(&root));
+        assert_eq!(listed.len(), 2);
+
+        // The cache path wrote a listing that matches again.
+        forget_process_state(&root, &cache_path);
+        assert_eq!(
+            by_thread(load_listing_snapshots(&root, &cache_path)),
+            listed
+        );
+        assert!(!cache_is_loaded(&root, &cache_path));
+    }
+
+    #[test]
+    fn the_listing_file_is_not_trusted_for_a_thread_spread_over_rollouts() {
+        let (_directory, root, cache_path) = listing_fixture();
+        load_listing_snapshots(&root, &cache_path);
+        forget_process_state(&root, &cache_path);
+
+        // A second rollout of thread "one": merging needs the message text.
+        write_lines(
+            &root.join("one-resumed.jsonl"),
+            &[meta_line("one"), user_line(9, "resumed prompt")],
+        );
+        let listed = by_thread(load_listing_snapshots(&root, &cache_path));
+        assert!(cache_is_loaded(&root, &cache_path));
+        assert_eq!(listed, listing_from_scratch(&root));
+        assert_eq!(listed.len(), 3);
+
+        // And a change to either rollout of that thread loads the cache too.
+        forget_process_state(&root, &cache_path);
+        write_lines(
+            &root.join("one-resumed.jsonl"),
+            &[
+                meta_line("one"),
+                user_line(9, "resumed prompt"),
+                user_line(12, "one more"),
+            ],
+        );
+        let listed = by_thread(load_listing_snapshots(&root, &cache_path));
+        assert!(cache_is_loaded(&root, &cache_path));
+        assert_eq!(listed, listing_from_scratch(&root));
+    }
+
+    #[test]
+    fn a_listing_from_another_layout_version_is_ignored() {
+        let (_directory, root, cache_path) = listing_fixture();
+        let first = by_thread(load_listing_snapshots(&root, &cache_path));
+        forget_process_state(&root, &cache_path);
+        let path = listing_path(&cache_path);
+        let text = std::fs::read_to_string(&path).unwrap();
+        let needle = format!(r#""version":{LISTING_VERSION},"#);
+        assert!(text.contains(&needle));
+        std::fs::write(&path, text.replace(&needle, r#""version":0,"#)).unwrap();
+        let second = by_thread(load_listing_snapshots(&root, &cache_path));
+        assert!(cache_is_loaded(&root, &cache_path));
+        assert_eq!(second, first);
     }
 
     #[test]
