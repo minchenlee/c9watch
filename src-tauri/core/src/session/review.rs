@@ -1310,6 +1310,34 @@ impl GitStatusCache {
             .or_insert_with(|| git_status(root))
             .as_ref()
     }
+
+    /// Reads the status of `roots` that are not read yet, several at a
+    /// time: a queue of sessions in many repositories otherwise waits for
+    /// one `git status` after another.
+    fn read_ahead(&mut self, roots: impl IntoIterator<Item = PathBuf>) {
+        const AT_ONCE: usize = 8;
+        let mut missing: Vec<PathBuf> = Vec::new();
+        for root in roots {
+            if !self.roots.contains_key(&root) && !missing.contains(&root) {
+                missing.push(root);
+            }
+        }
+        for batch in missing.chunks(AT_ONCE) {
+            let read: Vec<_> = std::thread::scope(|scope| {
+                let running: Vec<_> = batch
+                    .iter()
+                    .map(|root| scope.spawn(move || git_status(root)))
+                    .collect();
+                running
+                    .into_iter()
+                    .map(|thread| thread.join().unwrap_or(None))
+                    .collect()
+            });
+            for (root, status) in batch.iter().zip(read) {
+                self.roots.insert(root.clone(), status);
+            }
+        }
+    }
 }
 
 fn git_status(root: &Path) -> Option<Vec<(String, String)>> {
@@ -1360,6 +1388,14 @@ fn git_status(root: &Path) -> Option<Vec<(String, String)>> {
     )
 }
 
+/// The repository whose status [`add_unrecorded_changes`] reads for
+/// `review`, when it reads one.
+fn unrecorded_root(review: &SessionReview) -> Option<PathBuf> {
+    review.started_at.as_deref().and_then(millis)?;
+    review.ended_at.as_deref().and_then(millis)?;
+    git_root(Path::new(review.project_path.as_deref()?))
+}
+
 /// Adds the files of the session's working tree that changed while the
 /// session ran (by their change time) and that no recorded edit shows, and
 /// a flag for them. Deleted files have no change time and are left out.
@@ -1371,7 +1407,7 @@ pub fn add_unrecorded_changes(review: &mut SessionReview, git: &mut GitStatusCac
     ) else {
         return;
     };
-    let Some(root) = git_root(Path::new(project)) else {
+    let Some(root) = unrecorded_root(review) else {
         return;
     };
     let Some(status) = git.status(&root) else {
@@ -1656,6 +1692,24 @@ pub fn review_queue_from(
     since_ms: i64,
     now_ms: i64,
 ) -> ReviewQueue {
+    queue_from(
+        home,
+        entries,
+        store,
+        since_ms,
+        now_ms,
+        &mut CardUse::default(),
+    )
+}
+
+fn queue_from(
+    home: &Path,
+    entries: &[HistoryEntry],
+    store: &ReviewStore,
+    since_ms: i64,
+    now_ms: i64,
+    used: &mut CardUse,
+) -> ReviewQueue {
     let mut queue = ReviewQueue {
         schema: REVIEW_SCHEMA,
         since: chrono::DateTime::from_timestamp_millis(since_ms)
@@ -1686,7 +1740,7 @@ pub fn review_queue_from(
         if reviews.len() >= QUEUE_MAX_SESSIONS {
             break;
         }
-        let Ok(mut review) = cached_review(home, entry, provider) else {
+        let Ok(mut review) = cached_review(home, entry, provider, used) else {
             continue;
         };
         let ended = review.ended_at.as_deref().and_then(millis);
@@ -1712,10 +1766,18 @@ pub fn review_queue_from(
         }
         review.title = entry_title(entry);
         review.reviewed_at = store.reviewed_at(&review).map(str::to_string);
-        if review.reviewed_at.is_none() {
-            add_unrecorded_changes(&mut review, &mut git);
-        }
         reviews.push(review);
+    }
+    git.read_ahead(
+        reviews
+            .iter()
+            .filter(|review| review.reviewed_at.is_none())
+            .filter_map(unrecorded_root),
+    );
+    for review in &mut reviews {
+        if review.reviewed_at.is_none() {
+            add_unrecorded_changes(review, &mut git);
+        }
     }
     // Flagged sessions first (high, then medium), each newest first.
     reviews.sort_by(|a, b| {
@@ -1788,6 +1850,7 @@ fn cached_review(
     home: &Path,
     entry: &HistoryEntry,
     provider: SessionProvider,
+    used: &mut CardUse,
 ) -> Result<SessionReview, String> {
     let key = (provider, entry.session_id.clone());
     let fingerprint = record_fingerprint(home, entry, provider);
@@ -1795,6 +1858,7 @@ fn cached_review(
         let cache = CARD_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((built_from, review)) = cache.as_ref().and_then(|cache| cache.get(&key)) {
             if built_from == fingerprint {
+                used.keys.insert(key);
                 return Ok(review.clone());
             }
         }
@@ -1804,9 +1868,193 @@ fn cached_review(
         let mut cache = CARD_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         cache
             .get_or_insert_with(Default::default)
-            .insert(key, (fingerprint, review.clone()));
+            .insert(key.clone(), (fingerprint, review.clone()));
+        used.keys.insert(key);
+        used.built = true;
     }
     Ok(review)
+}
+
+// ── Cards kept between runs ─────────────────────────────────────────
+
+/// File name of the stored cards, beside `reviewed.json`.
+pub const CARDS_FILE_NAME: &str = "review-cards.json";
+
+/// Layout of [`StoredCards`] and of what a card is built from. Bump it when
+/// a rule, a card field or the activity read changes what a card says for
+/// the same record: every stored card is then built again.
+const STORED_CARDS_VERSION: u32 = 1;
+
+/// The cards the last queue read used, each with the [`record_fingerprint`]
+/// it was built from. A one-shot `c9watch review` starts from these instead
+/// of reading every recent session again.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredCards {
+    version: u32,
+    /// The c9watch version that built the cards.
+    built_by: String,
+    cards: Vec<StoredCard>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredCard {
+    provider: SessionProvider,
+    session_id: String,
+    built_from: String,
+    review: SessionReview,
+    /// The card's fields that its JSON leaves out (`serde(skip)`), which a
+    /// later step still reads. A field added there must be added here too.
+    passed_after_last_edit: bool,
+    /// `no_test_needed` of each of `review.files.items`, in order.
+    no_test_needed: Vec<bool>,
+}
+
+impl StoredCard {
+    fn new(
+        provider: SessionProvider,
+        session_id: &str,
+        built_from: &str,
+        review: &SessionReview,
+    ) -> Self {
+        Self {
+            provider,
+            session_id: session_id.to_string(),
+            built_from: built_from.to_string(),
+            passed_after_last_edit: review.facts.passed_after_last_edit,
+            no_test_needed: review
+                .files
+                .items
+                .iter()
+                .map(|file| file.no_test_needed)
+                .collect(),
+            review: review.clone(),
+        }
+    }
+
+    /// The card as it was built, or `None` when the parts do not fit.
+    fn into_review(self) -> Option<(String, SessionReview)> {
+        let mut review = self.review;
+        if self.no_test_needed.len() != review.files.items.len() {
+            return None;
+        }
+        review.facts.passed_after_last_edit = self.passed_after_last_edit;
+        for (file, flag) in review.files.items.iter_mut().zip(self.no_test_needed) {
+            file.no_test_needed = flag;
+        }
+        Some((self.built_from, review))
+    }
+}
+
+/// The cards one queue read asked for, and whether any was built anew.
+#[derive(Default)]
+struct CardUse {
+    keys: std::collections::HashSet<(SessionProvider, String)>,
+    built: bool,
+}
+
+/// `review-cards.json` under the user's data folder.
+pub fn default_cards_path() -> Option<PathBuf> {
+    default_store_path().map(|path| path.with_file_name(CARDS_FILE_NAME))
+}
+
+/// Puts the cards stored at `path` into the process cache, for the sessions
+/// it has no card of yet. A file of another version, or one that cannot be
+/// read, is ignored.
+fn load_stored_cards(path: &Path) {
+    let Ok(bytes) = std::fs::read(path) else {
+        return;
+    };
+    let Ok(stored) = serde_json::from_slice::<StoredCards>(&bytes) else {
+        return;
+    };
+    if stored.version != STORED_CARDS_VERSION || stored.built_by != env!("CARGO_PKG_VERSION") {
+        return;
+    }
+    let mut cache = CARD_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let cache = cache.get_or_insert_with(Default::default);
+    for card in stored.cards {
+        let key = (card.provider, card.session_id.clone());
+        if cache.contains_key(&key) {
+            continue;
+        }
+        if let Some(entry) = card.into_review() {
+            cache.insert(key, entry);
+        }
+    }
+}
+
+/// Writes the cards of `keys` from the process cache to `path` in one step.
+fn save_stored_cards(path: &Path, keys: &std::collections::HashSet<(SessionProvider, String)>) {
+    let cards: Vec<StoredCard> = {
+        let cache = CARD_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(cache) = cache.as_ref() else {
+            return;
+        };
+        let mut keys: Vec<_> = keys.iter().collect();
+        keys.sort_by(|a, b| (a.0.as_key(), &a.1).cmp(&(b.0.as_key(), &b.1)));
+        keys.into_iter()
+            .filter_map(|key| {
+                let (built_from, review) = cache.get(key)?;
+                Some(StoredCard::new(key.0, &key.1, built_from, review))
+            })
+            .collect()
+    };
+    let stored = StoredCards {
+        version: STORED_CARDS_VERSION,
+        built_by: env!("CARGO_PKG_VERSION").to_string(),
+        cards,
+    };
+    let Ok(text) = serde_json::to_vec(&stored) else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        if std::fs::create_dir_all(parent).is_err() {
+            return;
+        }
+    }
+    let temporary = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    if std::fs::write(&temporary, text).is_ok() {
+        if std::fs::rename(&temporary, path).is_err() {
+            let _ = std::fs::remove_file(&temporary);
+        }
+    } else {
+        let _ = std::fs::remove_file(&temporary);
+    }
+}
+
+/// [`review_queue`], with the cards it builds kept in `cards_path` for the
+/// next process. The file is written only when a card was built anew.
+pub fn review_queue_keeping_cards(
+    home: &Path,
+    store: &ReviewStore,
+    since_ms: i64,
+    now_ms: i64,
+    cards_path: &Path,
+) -> Result<ReviewQueue, String> {
+    static LOADED: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+    {
+        let mut loaded = LOADED.lock().unwrap_or_else(|e| e.into_inner());
+        if loaded.as_deref() != Some(cards_path) {
+            load_stored_cards(cards_path);
+            *loaded = Some(cards_path.to_path_buf());
+        }
+    }
+    let mut used = CardUse::default();
+    let entries = queue_entries(home)?;
+    let queue = queue_from(home, &entries, store, since_ms, now_ms, &mut used);
+    if used.built || !cards_path.exists() {
+        save_stored_cards(cards_path, &used.keys);
+    }
+    Ok(queue)
+}
+
+fn queue_entries(home: &Path) -> Result<Vec<HistoryEntry>, String> {
+    let mut entries = super::history::claude_history_entries(home)?;
+    entries.extend(super::history::codex_history_entries(home));
+    entries.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+    Ok(entries)
 }
 
 /// [`review_queue_from`] over the user's Claude Code and Codex History.
@@ -1816,9 +2064,7 @@ pub fn review_queue(
     since_ms: i64,
     now_ms: i64,
 ) -> Result<ReviewQueue, String> {
-    let mut entries = super::history::claude_history_entries(home)?;
-    entries.extend(super::history::codex_history_entries(home));
-    entries.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+    let entries = queue_entries(home)?;
     Ok(review_queue_from(home, &entries, store, since_ms, now_ms))
 }
 
@@ -1888,7 +2134,10 @@ pub fn user_review_queue(since_hours: u32) -> Result<ReviewQueue, String> {
     };
     let now = chrono::Utc::now().timestamp_millis();
     let since = now - i64::from(since_hours) * 60 * 60 * 1000;
-    let mut queue = review_queue(&home, &store, since, now)?;
+    let mut queue = match default_cards_path() {
+        Some(cards) => review_queue_keeping_cards(&home, &store, since, now, &cards)?,
+        None => review_queue(&home, &store, since, now)?,
+    };
     queue.store_error = store_error;
     let index_path = super::local_index::default_index_path();
     annotate_queue_trees(&mut queue, index_path.as_deref());

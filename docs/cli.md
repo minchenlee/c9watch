@@ -527,7 +527,8 @@ Errors are printed as `{"error": "..."}` on stderr with exit code 1.
 
 `activity` only reads and writes nothing. It does not use the lookup of `view`
 and `tasks`: that one can write the Codex cache
-`~/.codex/c9watch-archive-cache.json`. `activity` lists record file names only
+`~/.codex/c9watch-archive-cache.json` and its listing file
+`~/.codex/c9watch-archive-cache.listing.json`. `activity` lists record file names only
 (Claude Code `~/.claude/projects/<project>/<id>.jsonl`, not `agent-*` files;
 Codex rollout file names). For a gone session it also reads the local index,
 opened read only (see [local index](local-index.md)).
@@ -854,9 +855,12 @@ reviewed" writes the same file, with the `endedAt` of the card on screen, so
 records the person has not seen keep the session to review. A session with
 records after its mark is to review again. Writers take a lock on
 `reviewed.json.lock`; an unreadable `reviewed.json` is an error, not an empty
-list. `review` writes nothing else; reading the queue lists Codex threads
-through the archive, which can update `~/.codex/c9watch-archive-cache.json`,
-as `history` does, and runs `git status` in each session's repository.
+list. Reading the queue also keeps the cards it built in `review-cards.json`
+beside `reviewed.json`, so the next read only builds the cards of sessions
+whose records changed; the file can be deleted at any time. `review` writes
+nothing else; reading the queue lists Codex threads
+through the archive, which can update `~/.codex/c9watch-archive-cache.json`
+and `~/.codex/c9watch-archive-cache.listing.json`, as `history` does, and runs `git status` in each session's repository.
 
 **Changes** (`--changes`, same schema, `changes` shape): the session's whole
 change in git, from a base commit to the working tree, file by file with

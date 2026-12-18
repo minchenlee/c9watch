@@ -893,3 +893,85 @@ fn queue_sessions_in_one_kept_tree_get_their_membership() {
         "claudeCode:lead"
     );
 }
+
+#[test]
+fn cards_are_kept_for_the_next_process_and_built_again_when_the_record_changes() {
+    use crate::session::activity::test_support::{corpus_session_id, staged_corpus_home};
+    let provider = SessionProvider::ClaudeCode;
+    let (tmp, home) = staged_corpus_home(provider);
+    let id = corpus_session_id(provider);
+    let entry = HistoryEntry {
+        session_id: id.clone(),
+        repo_root: None,
+        worktree: None,
+        tree: None,
+        display: "Fix the upload test".to_string(),
+        timestamp: 1_767_225_773_743,
+        project: "/Users/dev/project".to_string(),
+        project_name: "project".to_string(),
+        custom_title: None,
+        codex_title: None,
+        cursor_title: None,
+        ai_title: None,
+        provider: "claudeCode".to_string(),
+        surface: None,
+        agent_kind: None,
+        source_gone: false,
+    };
+    let key = (provider, id.clone());
+    let forget = || {
+        if let Some(cache) = CARD_CACHE.lock().unwrap().as_mut() {
+            cache.remove(&key);
+        }
+    };
+    let cards_path = tmp.path().join("data").join(CARDS_FILE_NAME);
+
+    let mut first_use = CardUse::default();
+    let built = cached_review(&home, &entry, provider, &mut first_use).unwrap();
+    assert!(first_use.built);
+    save_stored_cards(&cards_path, &first_use.keys);
+
+    // The next process: nothing in memory, the file on disk.
+    forget();
+    load_stored_cards(&cards_path);
+    let mut second_use = CardUse::default();
+    let stored = cached_review(&home, &entry, provider, &mut second_use).unwrap();
+    assert_eq!(stored, built);
+    assert!(!second_use.built, "the stored card answers");
+    assert!(second_use.keys.contains(&key));
+
+    // The record grew: the stored card no longer answers.
+    let record = crate::session::claude_files::find_claude_session_file_under(&home, &id).unwrap();
+    let mut text = std::fs::read_to_string(&record).unwrap();
+    text.push('\n');
+    std::fs::write(&record, text).unwrap();
+    forget();
+    load_stored_cards(&cards_path);
+    let mut third_use = CardUse::default();
+    cached_review(&home, &entry, provider, &mut third_use).unwrap();
+    assert!(third_use.built);
+
+    // A file of another layout version is ignored.
+    save_stored_cards(&cards_path, &third_use.keys);
+    let text = std::fs::read_to_string(&cards_path).unwrap();
+    let needle = format!(r#""version":{STORED_CARDS_VERSION},"#);
+    assert!(text.contains(&needle));
+    std::fs::write(&cards_path, text.replace(&needle, r#""version":0,"#)).unwrap();
+    forget();
+    load_stored_cards(&cards_path);
+    let mut fourth_use = CardUse::default();
+    cached_review(&home, &entry, provider, &mut fourth_use).unwrap();
+    assert!(fourth_use.built);
+}
+
+#[test]
+fn a_stored_card_keeps_the_fields_its_json_leaves_out() {
+    let mut review = oauth_session("All tests pass.");
+    review.facts.passed_after_last_edit = true;
+    assert!(!review.files.items.is_empty());
+    review.files.items[0].no_test_needed = true;
+    let stored = StoredCard::new(review.provider, &review.session_id, "stamp", &review);
+    let text = serde_json::to_string(&stored).unwrap();
+    let back: StoredCard = serde_json::from_str(&text).unwrap();
+    assert_eq!(back.into_review(), Some(("stamp".to_string(), review)));
+}
