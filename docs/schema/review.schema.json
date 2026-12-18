@@ -373,6 +373,32 @@
         "reviewedAt": {
           "type": "string",
           "description": "When the session was marked reviewed; left out when it was not, or has records since. RFC 3339, as recorded."
+        },
+        "tree": {
+          "type": "object",
+          "description": "In the app's queue only: the tree of related sessions this one shares with another session of the queue.",
+          "required": [
+            "root",
+            "size"
+          ],
+          "properties": {
+            "root": {
+              "type": "string"
+            },
+            "parent": {
+              "type": "string"
+            },
+            "relation": {
+              "type": "string"
+            },
+            "inferred": {
+              "const": true
+            },
+            "size": {
+              "type": "integer",
+              "minimum": 2
+            }
+          }
         }
       }
     },

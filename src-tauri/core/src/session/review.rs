@@ -132,6 +132,10 @@ pub struct SessionReview {
     /// When the session was marked reviewed, if it has no records since.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reviewed_at: Option<String>,
+    /// The tree of related sessions this one is in (the queue only, with
+    /// another of the queue's sessions in the same tree).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tree: Option<super::local_index::relations::TreeMembership>,
 }
 
 /// How the record ends.
@@ -795,6 +799,7 @@ pub fn build_review(
             passed_after_last_edit: positive,
         },
         reviewed_at: None,
+        tree: None,
     }
 }
 
@@ -1885,7 +1890,49 @@ pub fn user_review_queue(since_hours: u32) -> Result<ReviewQueue, String> {
     let since = now - i64::from(since_hours) * 60 * 60 * 1000;
     let mut queue = review_queue(&home, &store, since, now)?;
     queue.store_error = store_error;
+    let index_path = super::local_index::default_index_path();
+    annotate_queue_trees(&mut queue, index_path.as_deref());
     Ok(queue)
+}
+
+/// Sets `tree` on the queue's sessions that share a tree (relations the
+/// local index kept) with another session of the queue.
+pub fn annotate_queue_trees(queue: &mut ReviewQueue, index_path: Option<&Path>) {
+    use super::local_index::relations::group_trees;
+    let (mut nodes, edges) = super::local_index::read::stored_tree_graph(index_path);
+    if edges.is_empty() {
+        return;
+    }
+    let known: std::collections::HashSet<String> = nodes.iter().map(|(k, _)| k.clone()).collect();
+    for review in queue.to_review.iter().chain(queue.reviewed.iter()) {
+        if !known.contains(&review.session_key) {
+            let started = review
+                .started_at
+                .as_deref()
+                .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+                .map(|t| t.timestamp_millis())
+                .unwrap_or(0);
+            nodes.push((review.session_key.clone(), started));
+        }
+    }
+    let trees = group_trees(&nodes, &edges);
+    let mut per_root: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for review in queue.to_review.iter().chain(queue.reviewed.iter()) {
+        if let Some(m) = trees.get(&review.session_key) {
+            *per_root.entry(m.root.as_str()).or_default() += 1;
+        }
+    }
+    let shared: std::collections::HashSet<String> = per_root
+        .into_iter()
+        .filter(|(_, n)| *n > 1)
+        .map(|(root, _)| root.to_string())
+        .collect();
+    for review in queue.to_review.iter_mut().chain(queue.reviewed.iter_mut()) {
+        review.tree = trees
+            .get(&review.session_key)
+            .filter(|m| shared.contains(&m.root))
+            .cloned();
+    }
 }
 
 /// Marks the user's session reviewed, as of the card the person saw

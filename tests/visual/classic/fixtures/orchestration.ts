@@ -5,7 +5,7 @@
  * repository root, so they group under the "web-app" project. History adds
  * a small tree of related sessions (a lead that launched two workers) in worktrees of the same repository.
  */
-import type { HistoryEntry, Session } from '../../../../src/lib/types';
+import type { HistoryEntry, Session, SessionReview } from '../../../../src/lib/types';
 import { FIXED_NOW, sessions } from './index';
 
 const MIN = 60_000;
@@ -111,3 +111,38 @@ export const orchestrationHistory: HistoryEntry[] = [
 		tree: tree(3, lead, 'launched')
 	}
 ];
+
+/**
+ * REVIEW queue additions: the same tree as History (a lead and the two
+ * workers it launched), made from copies of demo review cards.
+ */
+export function orchestrationReviews(base: SessionReview[]): SessionReview[] {
+	const clean = base.find((r) => r.flags.length === 0) ?? base[0];
+	const flagged = base.filter((r) => r.flags.length > 0);
+	const make = (
+		review: SessionReview,
+		id: string,
+		title: string,
+		project: string,
+		branch: string,
+		parent: string | null,
+		flags = review.flags
+	): SessionReview => ({
+		...review,
+		sessionKey: `claudeCode:${id}`,
+		sessionId: id,
+		provider: 'claudeCode',
+		title,
+		projectPath: project,
+		gitBranch: branch,
+		flags,
+		verdict: flags.length ? { level: 'look', text: '1 thing to look at before you trust this.' } : clean.verdict,
+		reviewedAt: undefined,
+		tree: { root: 'claudeCode:rv-tree-lead', parent, relation: parent ? 'launched' : null, inferred: false, size: 3 }
+	});
+	return [
+		make(clean, 'rv-tree-lead', 'Billing rewrite lead', REPO, 'main', null, []),
+		make(flagged[0] ?? clean, 'rv-tree-api', 'Server-side invoice totals', '/Users/visual/conductor/workspaces/web-app/porto', 'minchen/invoice-totals', 'claudeCode:rv-tree-lead', (flagged[0] ?? clean).flags.slice(0, 1)),
+		make(flagged[1] ?? clean, 'rv-tree-ui', 'Invoice table reads server totals', `${REPO}/.claude/worktrees/invoice-ui`, 'worktree-invoice-ui', 'claudeCode:rv-tree-lead', (flagged[1] ?? clean).flags.slice(0, 1))
+	];
+}

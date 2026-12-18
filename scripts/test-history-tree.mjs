@@ -52,3 +52,20 @@ test('nested children indent', () => {
   assert.equal(out.meta.get('claudeCode:leaf').connector, '   └─');
   assert.equal(out.meta.get('claudeCode:leaf').relation, 'message');
 });
+
+const { treeListRows } = await import(moduleUrl('../src/lib/history-tree.ts'));
+
+test('review list pulls a tree together where its first member stands', () => {
+  const items = [
+    { k: 'a:worker', tree: { root: 'a:lead', parent: 'a:lead' }, t: 2 },
+    { k: 'a:solo', tree: null, t: 9 },
+    { k: 'a:lead', tree: { root: 'a:lead' }, t: 1 },
+    { k: 'a:other', tree: { root: 'a:x', parent: 'a:x' }, t: 3 }
+  ];
+  const rows = treeListRows(items, (i) => i.k, (i) => i.tree, (i) => i.t);
+  assert.deepEqual(rows.map((r) => r.item.k), ['a:lead', 'a:worker', 'a:solo', 'a:other']);
+  assert.deepEqual(rows[0].top, { root: 'a:lead', count: 2 });
+  assert.equal(rows[1].connector, '└');
+  assert.equal(rows[1].root, 'a:lead');
+  assert.equal(rows[3].top, null);
+});

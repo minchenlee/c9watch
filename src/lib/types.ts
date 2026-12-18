@@ -752,6 +752,9 @@ export interface SessionReview {
     lastCheck?: ReviewLastRun;
   };
   reviewedAt?: string;
+  /** In the queue: the tree of related sessions it shares with another
+   *  session of the queue. */
+  tree?: HistoryTree;
 }
 
 export type ReviewFlagKind =
