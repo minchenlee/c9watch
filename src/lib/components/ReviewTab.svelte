@@ -76,6 +76,9 @@
 	// The conversation, read once per session, for the calls' changes.
 	let conversation = $state.raw<Conversation | null>(null);
 	let conversationKey = $state<string | null>(null);
+	/** The card version (`sessionKey@endedAt`) the activity was read for:
+	 *  a session that gained records reads its timeline again. */
+	let activityKey: string | null = null;
 	let conversationError = $state<string | null>(null);
 
 	onMount(() => {
@@ -367,17 +370,23 @@
 		if (restore) void restoreScroll();
 	}
 
+	function versionOf(review: SessionReview): string {
+		return `${review.sessionKey}@${review.endedAt ?? ''}`;
+	}
+
 	async function loadActivity(review: SessionReview) {
-		if (activity?.sessionKey === review.sessionKey) return;
+		const version = versionOf(review);
+		if (activity && activityKey === version) return;
+		activityKey = version;
 		activity = null;
 		activityError = null;
 		try {
 			const read = await getSessionActivity(review.sessionId, review.provider);
-			if (selected?.sessionKey !== review.sessionKey) return;
+			if (activityKey !== version) return;
 			activity = read;
 			if (!read) activityError = 'The timeline is not available here.';
 		} catch (error) {
-			activityError = error instanceof Error ? error.message : String(error);
+			if (activityKey === version) activityError = error instanceof Error ? error.message : String(error);
 		}
 	}
 
@@ -407,15 +416,16 @@
 	}
 
 	async function readConversation(review: SessionReview) {
-		if (conversationKey === review.sessionKey) return;
-		conversationKey = review.sessionKey;
+		const version = versionOf(review);
+		if (conversationKey === version) return;
+		conversationKey = version;
 		conversation = null;
 		conversationError = null;
 		try {
 			const read = await getConversation(review.sessionId, review.provider, true);
-			if (conversationKey === review.sessionKey) conversation = read;
+			if (conversationKey === version) conversation = read;
 		} catch (error) {
-			if (conversationKey === review.sessionKey) conversationError = error instanceof Error ? error.message : String(error);
+			if (conversationKey === version) conversationError = error instanceof Error ? error.message : String(error);
 		}
 	}
 

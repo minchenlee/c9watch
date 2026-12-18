@@ -452,6 +452,11 @@ fn a_piped_or_backgrounded_run_has_no_known_result() {
         ("cargo test 2>&1 | grep -E 'FAILED|panicked'", Some("piped")),
         ("npm test || true", Some("followed by ||")),
         ("npm test; echo done", Some("followed by another command")),
+        (
+            "npm test; npm run lint",
+            Some("followed by another command"),
+        ),
+        ("npm test || true; npm run lint", Some("followed by ||")),
         ("npm test &", Some("in the background")),
         ("set -o pipefail; cargo test | tail", None),
         ("cd app && npm test", None),
