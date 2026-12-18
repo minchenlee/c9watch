@@ -232,6 +232,12 @@ pub fn probe_claude_supports_agents_json() -> bool {
 fn probe_version_supports() -> bool {
     use std::process::Stdio;
     use wait_timeout::ChildExt;
+    // The PATH check at startup has just run the same `claude --version`.
+    if let Some(output) = crate::claude_path::take_checked_version() {
+        return parse_semver(&output)
+            .map(semver_supports_agents_json)
+            .unwrap_or(false);
+    }
     let Ok(mut child) = Command::new("claude")
         .args(["--version"])
         .stdout(Stdio::piped())
@@ -274,45 +280,7 @@ fn probe_version_supports() -> bool {
 }
 
 fn probe_command_works() -> bool {
-    use std::process::Stdio;
-    use wait_timeout::ChildExt;
-    let Ok(mut child) = Command::new("claude")
-        .args(["agents", "--json"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
-        return false;
-    };
-    // Drain stdout on a bg thread to avoid pipe-buffer deadlock when the child
-    // writes more than the OS pipe buffer (typically 64KB) — without draining
-    // concurrently, the child blocks on write and wait_timeout falsely fires.
-    let stdout = match child.stdout.take() {
-        Some(s) => s,
-        None => return false,
-    };
-    let reader = std::thread::spawn(move || {
-        let mut stdout = stdout;
-        let mut buf = Vec::new();
-        let _ = std::io::Read::read_to_end(&mut stdout, &mut buf);
-        buf
-    });
-    match child.wait_timeout(Duration::from_secs(3)) {
-        Ok(Some(status)) if status.success() => {
-            let buf = match reader.join() {
-                Ok(b) => b,
-                Err(_) => return false,
-            };
-            serde_json::from_slice::<Vec<serde_json::Value>>(&buf).is_ok()
-        }
-        _ => {
-            let _ = child.kill();
-            // Reap to avoid leaving a zombie on Unix.
-            let _ = child.wait();
-            let _ = reader.join();
-            false
-        }
-    }
+    detector_cli::probe_agents_command()
 }
 
 pub fn create_session_source() -> Box<dyn SessionSource> {
