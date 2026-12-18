@@ -114,6 +114,11 @@ fn update(path: &Path, scan: &mut Scan) {
         return;
     }
     let Some(end) = bytes.iter().rposition(|b| *b == b'\n') else {
+        // One line longer than a whole read: skip it rather than read it
+        // again on every pass.
+        if bytes.len() as u64 >= READ_LIMIT {
+            scan.len += bytes.len() as u64;
+        }
         return;
     };
     let text = String::from_utf8_lossy(&bytes[..=end]);

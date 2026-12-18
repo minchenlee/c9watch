@@ -62,6 +62,8 @@
 	 */
 	function peerLabel(peer: MessagePeer): string {
 		const session = peerSession(peer);
+		// A remote view without conversation access gets no names.
+		if (!peer.name) return session && !session.teammate ? sessionDisplayTitle(session) || 'peer' : 'peer';
 		if (session && !session.teammate) return sessionDisplayTitle(session) || peer.name;
 		if (session) return peer.name;
 		if (peer.label) return peer.label;
@@ -89,7 +91,7 @@
 		if (peer.sent) parts.push(`sent ${peer.sent}`);
 		if (peer.received) parts.push(`received ${peer.received}`);
 		const where = peerSession(peer) ? '' : peer.label ? ' · subagent, no live session' : ' · name only, no live session found';
-		return `${peer.name}: ${parts.join(', ')}${where}`;
+		return `${peer.name || 'peer'}: ${parts.join(', ')}${where}`;
 	}
 </script>
 
@@ -147,7 +149,7 @@
 								<span class="tree-connector" aria-hidden="true"></span>
 								<span class="tree-relation">MSGS</span>
 								<span class="tree-peers">
-									{#each peers as peer, p (peer.name + (peer.sessionKey ?? ''))}
+									{#each peers as peer, p (p)}
 										{#if p > 0}<span class="peer-sep">·</span>{/if}<span class="peer" class:name-only={!peerSession(peer)} title={peerTitle(peer)}>{peerLabel(peer)}</span> {peer.sent + peer.received}
 									{/each}
 								</span>

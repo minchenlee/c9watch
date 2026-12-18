@@ -181,8 +181,8 @@ export interface EndedLaunch {
 }
 
 export interface MessagePeer {
-  /** The name the messages carry (teammate name, or the sender's session name). */
-  name: string;
+  /** The name the messages carry (teammate name, or the sender's session name). Absent in a remote view without conversation access. */
+  name?: string;
   /** `provider:id` of the peer's session, when the messages name it. */
   sessionKey?: string | null;
   /** A readable name when `name` is an agent ID (the subagent's description). */

@@ -40,6 +40,9 @@ const HEAD_BYTES: u64 = 256 << 10;
 pub const ENDED_LIMIT: usize = 20;
 /// How often the transcript folders are listed again.
 const RELIST_SECONDS: u64 = 10;
+/// Without a live session's start time (the legacy backend), or when the
+/// oldest is older, transcripts written longer ago than this are not read.
+const LOOKBACK_SECONDS: u64 = 7 * 24 * 3600;
 /// Most characters of an ended session's first prompt kept as its title.
 const TITLE_CHARS: usize = 200;
 
@@ -66,8 +69,11 @@ pub struct EndedLaunch {
 /// What the head of one transcript says.
 #[derive(Debug, Clone, Default)]
 struct Head {
-    /// Bytes read; the head is read again while it is not `done`.
+    /// Bytes read; the head is read again while it is not `done`, when the
+    /// file has changed.
     read: u64,
+    /// The file's modification time when it was read.
+    modified: Option<SystemTime>,
     /// A user turn or [`HEAD_BYTES`] was reached: nothing later can change
     /// what was read.
     done: bool,
@@ -90,26 +96,38 @@ struct State {
 
 static STATE: LazyLock<Mutex<State>> = LazyLock::new(|| Mutex::new(State::default()));
 
-/// Reads a transcript's head (whole lines, up to [`HEAD_BYTES`]).
+/// Reads a transcript's head, line by line, until its first typed prompt
+/// or [`HEAD_BYTES`]. A line still being written (no newline yet) is not
+/// read.
 fn read_head(path: &Path) -> Head {
+    use std::io::BufRead;
     let mut head = Head::default();
     let Ok(file) = std::fs::File::open(path) else {
         head.done = true;
         return head;
     };
-    let mut bytes = Vec::new();
-    if file.take(HEAD_BYTES).read_to_end(&mut bytes).is_err() {
-        head.done = true;
-        return head;
+    let mut reader = std::io::BufReader::new(file.take(HEAD_BYTES));
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match reader.read_until(b'\n', &mut line) {
+            Ok(0) => break,
+            Ok(_) if line.last() == Some(&b'\n') => {
+                head.read += line.len() as u64;
+                head_from_lines(&mut head, &String::from_utf8_lossy(&line));
+                if head.done {
+                    return head;
+                }
+            }
+            // The end of the file or of the head, inside a line.
+            Ok(_) => break,
+            Err(_) => {
+                head.done = true;
+                return head;
+            }
+        }
     }
-    let full = bytes.len() as u64 >= HEAD_BYTES;
-    let Some(end) = bytes.iter().rposition(|b| *b == b'\n') else {
-        head.done = full;
-        return head;
-    };
-    head.read = end as u64 + 1;
-    head_from_lines(&mut head, &String::from_utf8_lossy(&bytes[..=end]));
-    head.done = head.done || full;
+    head.done = head.read + line.len() as u64 >= HEAD_BYTES;
     head
 }
 
@@ -256,6 +274,10 @@ pub(crate) fn fill(sessions: &mut [Session]) {
         .filter_map(|s| s.started_at_ms)
         .min()
         .map(|ms| SystemTime::UNIX_EPOCH + Duration::from_millis(ms.max(0) as u64));
+    let floor = SystemTime::now()
+        .checked_sub(Duration::from_secs(LOOKBACK_SECONDS))
+        .unwrap_or(SystemTime::UNIX_EPOCH);
+    let since = since.map_or(floor, |since| since.max(floor));
     let Ok(mut state) = STATE.lock() else {
         return;
     };
@@ -270,15 +292,20 @@ pub(crate) fn fill(sessions: &mut [Session]) {
     let files: Vec<(PathBuf, SystemTime)> = state
         .files
         .iter()
-        .filter(|(_, modified)| since.is_none_or(|since| *modified >= since))
+        .filter(|(_, modified)| *modified >= since)
         .cloned()
         .collect();
     let wanted: HashSet<&PathBuf> = files.iter().map(|(p, _)| p).collect();
     state.heads.retain(|path, _| wanted.contains(path));
-    for (path, _) in &files {
-        let done = state.heads.get(path).is_some_and(|h| h.done);
-        if !done {
-            let head = read_head(path);
+    for (path, modified) in &files {
+        // Read again only while unfinished, and only once the file changed.
+        let fresh = state
+            .heads
+            .get(path)
+            .is_some_and(|h| h.done || h.modified == Some(*modified));
+        if !fresh {
+            let mut head = read_head(path);
+            head.modified = Some(*modified);
             state.heads.insert(path.clone(), head);
         }
     }
@@ -309,9 +336,11 @@ fn apply(sessions: &mut [Session], heads: &[(Head, SystemTime)]) {
             launcher_of.insert(id.clone(), launcher.clone());
             continue;
         }
-        let Some(started_at) = head.started_at.clone() else {
-            continue;
-        };
+        // A first line too long for the head has no time read: the file's.
+        let started_at = head
+            .started_at
+            .clone()
+            .unwrap_or_else(|| rfc3339(*modified));
         ended
             .entry(launcher.clone())
             .or_default()
@@ -337,13 +366,14 @@ fn apply(sessions: &mut [Session], heads: &[(Head, SystemTime)]) {
             }
         }
         let mut list = ended.remove(&s.id).unwrap_or_default();
-        // Newest first; the same session in two folders once.
+        // The same session in two folders once; newest first.
+        let mut seen = HashSet::new();
+        list.retain(|e| seen.insert(e.id.clone()));
         list.sort_by(|a, b| {
             b.started_at
                 .cmp(&a.started_at)
                 .then_with(|| a.id.cmp(&b.id))
         });
-        list.dedup_by(|a, b| a.id == b.id);
         list.truncate(ENDED_LIMIT);
         s.ended_launches = list;
     }
@@ -434,6 +464,24 @@ mod tests {
         assert!(!read_head(&path).done);
     }
 
+    #[test]
+    fn the_head_stops_at_the_first_prompt() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("child-1.jsonl");
+        let first = [
+            derived("child-1", "lead-1", "subprocess"),
+            user("child-1", "2026-12-18T08:00:00Z", "Summarize"),
+        ]
+        .join("\n")
+            + "\n";
+        let rest = user("child-1", "2026-12-18T08:01:00Z", &"x".repeat(1000)) + "\n";
+        std::fs::write(&path, first.clone() + &rest.repeat(50)).unwrap();
+        let head = read_head(&path);
+        assert!(head.done);
+        assert_eq!(head.read, first.len() as u64);
+        assert_eq!(head.title, "Summarize");
+    }
+
     fn at(secs: u64) -> SystemTime {
         SystemTime::UNIX_EPOCH + Duration::from_secs(secs)
     }
@@ -447,6 +495,7 @@ mod tests {
             started_at: Some(started.into()),
             done: true,
             read: 1,
+            modified: None,
         }
     }
 
