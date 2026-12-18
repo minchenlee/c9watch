@@ -22,13 +22,13 @@ use crate::session::source::{
 use crate::session::status::{
     determine_status_with, get_pending_tool_input_with, get_pending_tool_name_with,
 };
-use crate::session::{parse_last_n_entries, parse_sessions_index, SessionEntry, SessionStatus};
+use crate::session::{parse_sessions_index, SessionEntry, SessionStatus};
 use chrono::{DateTime, Utc};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Instant;
 
 /// Cache for native titles, keyed by file path.
@@ -262,8 +262,9 @@ pub(crate) fn enrich_claude_transcript(
             let parsed = match &pinned {
                 Some(p) => p
                     .read(|f| parse_last_n_entries_from(f, 20).ok())
+                    .map(Arc::new)
                     .ok_or_else(|| "unreadable".to_string()),
-                None => parse_last_n_entries(&session_file_path, 20),
+                None => tail_entries_cached(&session_file_path, Instant::now()),
             };
             match parsed {
                 Ok(entries) => entries,
@@ -272,11 +273,11 @@ pub(crate) fn enrich_claude_transcript(
                         "Failed to parse session file for {}: {}",
                         session_id, e
                     ));
-                    vec![]
+                    Arc::default()
                 }
             }
         } else {
-            vec![]
+            Arc::default()
         };
 
         // Hooks are complementary: missing events or schema errors must never
@@ -946,6 +947,93 @@ fn unread_tail(file: &File, offset: u64, len: u64) -> Option<String> {
     let mut tail = String::new();
     file.take(len - offset).read_to_string(&mut tail).ok()?;
     Some(tail)
+}
+
+// ── The last entries of an unchanged transcript ─────────────────────
+
+/// How many last entries the session list reads from a transcript.
+const TAIL_ENTRIES: usize = 20;
+
+/// Tails kept, and the size (as JSON text) up to which one is kept: a tail
+/// of long tool results is read again rather than held in memory.
+const TAIL_CACHE_MAX_ENTRIES: usize = 64;
+const TAIL_CACHE_MAX_BYTES: usize = 256 * 1024;
+
+struct TailCacheEntry {
+    stamp: FileVersion,
+    entries: Arc<Vec<SessionEntry>>,
+    last_access: Instant,
+}
+
+/// The parsed last [`TAIL_ENTRIES`] entries of each transcript, with the
+/// file stamp they were read at. Most live sessions wait for input most of
+/// the time, and every poll parsed the same twenty lines of each again
+/// (three quarters of a steady poll's CPU). A transcript whose stamp moved
+/// is read again, as before.
+static TAIL_CACHE: LazyLock<Mutex<HashMap<PathBuf, TailCacheEntry>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// `parse_last_n_entries(path, TAIL_ENTRIES)`, answered from [`TAIL_CACHE`]
+/// while the file's stamp is the one the entries were read at.
+fn tail_entries_cached(path: &Path, now: Instant) -> Result<Arc<Vec<SessionEntry>>, String> {
+    let file = crate::session::cache::open_regular(path)
+        .map_err(|e| format!("Failed to open JSONL file: {}", e))?;
+    // The stamp and the lines come from one open file.
+    let stamp = file
+        .metadata()
+        .ok()
+        .and_then(|meta| FileVersion::from_metadata(&meta).ok())
+        .filter(|stamp| stamp.supports_unchanged_fast_path());
+    if let (Some(stamp), Ok(mut cache)) = (stamp, TAIL_CACHE.lock()) {
+        if let Some(entry) = cache.get_mut(path) {
+            if entry.stamp == stamp {
+                entry.last_access = now;
+                return Ok(Arc::clone(&entry.entries));
+            }
+        }
+    }
+    let lines = crate::session::parser::read_last_n_lines_from(
+        file.try_clone().map_err(|e| e.to_string())?,
+        TAIL_ENTRIES,
+    )?;
+    let bytes: usize = lines.iter().map(String::len).sum();
+    let entries = Arc::new(crate::session::parser::parse_jsonl_entries(&lines));
+    // A file that changed while it was read is not kept: the lines may be
+    // of either state.
+    let unchanged = stamp.filter(|stamp| {
+        file.metadata()
+            .ok()
+            .and_then(|meta| FileVersion::from_metadata(&meta).ok())
+            == Some(*stamp)
+    });
+    if let Ok(mut cache) = TAIL_CACHE.lock() {
+        match unchanged {
+            Some(stamp) if bytes <= TAIL_CACHE_MAX_BYTES => {
+                cache.insert(
+                    path.to_path_buf(),
+                    TailCacheEntry {
+                        stamp,
+                        entries: Arc::clone(&entries),
+                        last_access: now,
+                    },
+                );
+                while cache.len() > TAIL_CACHE_MAX_ENTRIES {
+                    let Some(oldest) = cache
+                        .iter()
+                        .min_by_key(|(_, entry)| entry.last_access)
+                        .map(|(path, _)| path.clone())
+                    else {
+                        break;
+                    };
+                    cache.remove(&oldest);
+                }
+            }
+            _ => {
+                cache.remove(path);
+            }
+        }
+    }
+    Ok(entries)
 }
 
 // ── Kept between CLI runs ───────────────────────────────────────────
@@ -2782,5 +2870,63 @@ mod store_tests {
         seed_facts_cache(&mut later, stored, now);
         assert_eq!(later[&path].value, facts);
         assert_eq!(later[&path].stamp, stamp);
+    }
+}
+
+#[cfg(test)]
+mod tail_cache_tests {
+    use super::*;
+    use std::io::Write;
+
+    fn user_line(text: &str) -> String {
+        serde_json::json!({
+            "type": "user", "uuid": text, "timestamp": "2026-01-08T15:23:03.096Z",
+            "sessionId": "s1", "message": {"role": "user", "content": text}
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn an_unchanged_transcript_is_not_parsed_again_and_a_grown_one_is() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("s1.jsonl");
+        std::fs::write(&path, format!("{}\n", user_line("one"))).unwrap();
+        let now = Instant::now();
+        let first = tail_entries_cached(&path, now).unwrap();
+        assert_eq!(first.len(), 1);
+        let again = tail_entries_cached(&path, now).unwrap();
+        let strong = FileVersion::read(&path)
+            .unwrap()
+            .supports_unchanged_fast_path();
+        assert_eq!(Arc::ptr_eq(&first, &again), strong);
+
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        writeln!(file, "{}", user_line("two")).unwrap();
+        drop(file);
+        let grown = tail_entries_cached(&path, now).unwrap();
+        assert_eq!(grown.len(), 2);
+        assert_eq!(
+            grown.len(),
+            crate::session::parse_last_n_entries(&path, TAIL_ENTRIES)
+                .unwrap()
+                .len()
+        );
+
+        // A tail too large to keep is read each time.
+        let big = temp.path().join("big.jsonl");
+        std::fs::write(
+            &big,
+            format!("{}\n", user_line(&"x".repeat(TAIL_CACHE_MAX_BYTES + 1))),
+        )
+        .unwrap();
+        let first = tail_entries_cached(&big, now).unwrap();
+        let again = tail_entries_cached(&big, now).unwrap();
+        assert_eq!(first.len(), 1);
+        assert!(!Arc::ptr_eq(&first, &again));
+
+        assert!(tail_entries_cached(&temp.path().join("missing.jsonl"), now).is_err());
     }
 }
