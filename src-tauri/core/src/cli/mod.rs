@@ -167,15 +167,6 @@ impl Commands {
                 | Commands::Review { .. }
         )
     }
-
-    /// Whether this command reads the live sessions' transcripts the way
-    /// the session list does.
-    fn reads_live_transcripts(&self) -> bool {
-        matches!(
-            self,
-            Commands::List { .. } | Commands::Status { .. } | Commands::Tree { .. }
-        )
-    }
 }
 
 /// Decides between the app and the CLI and parses the CLI arguments.
@@ -573,7 +564,7 @@ pub fn run(cli: Cli) {
         println!("{answered}");
         return;
     }
-    if cli.command.reads_live_transcripts() {
+    if cli.command.keeps_state() {
         if let Some(path) = crate::session::scan_store::default_path() {
             crate::session::scan_store::enable(path);
         }

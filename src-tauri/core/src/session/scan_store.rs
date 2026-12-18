@@ -150,6 +150,9 @@ pub fn save() {
             super::adapters::claude_code::enrich::STORE_SECTION => {
                 super::adapters::claude_code::enrich::stored_section()
             }
+            super::adapters::claude_code::enrich::TITLES_SECTION => {
+                super::adapters::claude_code::enrich::stored_titles_section()
+            }
             super::agent_messages::STORE_SECTION => super::agent_messages::stored_section(),
             super::subagents::STORE_SECTION => super::subagents::stored_section(),
             // Handed over with `put_section`, or left as it was read.

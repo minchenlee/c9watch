@@ -975,10 +975,12 @@ pub(crate) fn aggregate(sessions: &[SessionCostRecord]) -> CostData {
             }
         })
         .collect();
+    // Projects of one cost by path, so two runs print the same order.
     project_costs.sort_by(|a, b| {
         b.total_cost
             .partial_cmp(&a.total_cost)
             .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.project.cmp(&b.project))
     });
 
     // --- Model costs (sorted by cost desc) ---
@@ -1013,10 +1015,13 @@ pub(crate) fn aggregate(sessions: &[SessionCostRecord]) -> CostData {
             },
         )
         .collect();
+    // Models of one cost by provider and name, for the same reason.
     model_costs.sort_by(|a, b| {
         b.cost
             .partial_cmp(&a.cost)
             .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.provider.cmp(&b.provider))
+            .then_with(|| a.model.cmp(&b.model))
     });
 
     CostData {

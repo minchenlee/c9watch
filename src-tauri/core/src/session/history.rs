@@ -180,7 +180,15 @@ pub(crate) fn get_history_with(
     for adapter in registry.adapters().filter(|a| a.capabilities().history) {
         entries.extend(adapter.history(home_dir)?);
     }
-    entries.sort_by(|left, right| right.timestamp.cmp(&left.timestamp));
+    // Sessions of one millisecond by provider and id, so two runs print
+    // the same order.
+    entries.sort_by(|left, right| {
+        right
+            .timestamp
+            .cmp(&left.timestamp)
+            .then_with(|| left.provider.cmp(&right.provider))
+            .then_with(|| left.session_id.cmp(&right.session_id))
+    });
     Ok(entries)
 }
 

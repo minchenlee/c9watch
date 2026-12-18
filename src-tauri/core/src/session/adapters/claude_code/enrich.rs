@@ -78,6 +78,7 @@ fn native_titles_cached(
     };
 
     if let Ok(mut cache) = NATIVE_TITLE_CACHE.lock() {
+        seed_titles_from_store(&mut cache);
         if let Some((cached_stamp, cached_titles)) = cache.get(path) {
             if *cached_stamp == stamp && stamp.supports_unchanged_fast_path() {
                 return cached_titles.clone();
@@ -92,11 +93,106 @@ fn native_titles_cached(
             }
         };
         cache.insert(path.to_path_buf(), (stamp, titles.clone()));
+        if stamp.supports_unchanged_fast_path() {
+            crate::session::scan_store::mark_dirty();
+        }
         titles
     } else {
         // Mutex poisoned — fallback to direct read
         read_titles(file).unwrap_or_default()
     }
+}
+
+/// Name of the native title cache's section in `session::scan_store`.
+/// `history` and the review queue read the titles of every transcript,
+/// which without the store meant reading every transcript in full on each
+/// run.
+pub(crate) const TITLES_SECTION: &str = "claudeNativeTitles.v1";
+
+/// One transcript's titles as the store writes them, with the stamp of the
+/// file they were read from: length, modification and change time in
+/// nanoseconds, identity.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredTitles {
+    path: std::path::PathBuf,
+    stamp: (u64, u64, u64, u64),
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    custom: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ai: Option<String>,
+}
+
+fn seed_titles(
+    cache: &mut HashMap<std::path::PathBuf, (NativeTitleStamp, NativeTitles)>,
+    stored: Vec<StoredTitles>,
+) {
+    for entry in stored {
+        let (len, modified_nanos, changed_nanos, identity) = entry.stamp;
+        let stamp = FileVersion {
+            len,
+            modified_nanos: modified_nanos.into(),
+            changed_nanos: changed_nanos.into(),
+            identity,
+        };
+        // Only a stamp the unchanged fast path trusts is ever compared.
+        if !stamp.supports_unchanged_fast_path() {
+            continue;
+        }
+        cache.entry(entry.path).or_insert((
+            stamp,
+            NativeTitles {
+                custom: entry.custom,
+                ai: entry.ai,
+            },
+        ));
+    }
+}
+
+/// Starts the title cache from the stored section, once per process.
+fn seed_titles_from_store(
+    cache: &mut HashMap<std::path::PathBuf, (NativeTitleStamp, NativeTitles)>,
+) {
+    static SEEDED: std::sync::Once = std::sync::Once::new();
+    SEEDED.call_once(|| {
+        if let Some(stored) = crate::session::scan_store::take_section(TITLES_SECTION) {
+            seed_titles(cache, stored);
+        }
+    });
+}
+
+fn stored_titles(
+    cache: &HashMap<std::path::PathBuf, (NativeTitleStamp, NativeTitles)>,
+) -> Vec<StoredTitles> {
+    let mut stored: Vec<StoredTitles> = cache
+        .iter()
+        .filter(|(_, (stamp, _))| stamp.supports_unchanged_fast_path())
+        .filter_map(|(path, (stamp, titles))| {
+            Some(StoredTitles {
+                path: path.clone(),
+                stamp: (
+                    stamp.len,
+                    u64::try_from(stamp.modified_nanos).ok()?,
+                    u64::try_from(stamp.changed_nanos).ok()?,
+                    stamp.identity,
+                ),
+                custom: titles.custom.clone(),
+                ai: titles.ai.clone(),
+            })
+        })
+        .collect();
+    stored.sort_by(|a, b| a.path.cmp(&b.path));
+    stored
+}
+
+/// The title cache's section for the store: the entries of files that
+/// still exist. `None` when the cache cannot be read.
+pub(crate) fn stored_titles_section() -> Option<serde_json::Value> {
+    let cache = NATIVE_TITLE_CACHE.lock().ok()?;
+    let mut stored = stored_titles(&cache);
+    drop(cache);
+    stored.retain(|entry| entry.path.exists());
+    serde_json::to_value(stored).ok()
 }
 
 /// Combines the existing heuristic-based SessionStatus with the CLI activity signal.
@@ -2928,5 +3024,43 @@ mod tail_cache_tests {
         assert!(!Arc::ptr_eq(&first, &again));
 
         assert!(tail_entries_cached(&temp.path().join("missing.jsonl"), now).is_err());
+    }
+
+    #[test]
+    fn stored_titles_come_back_only_under_the_same_strong_stamp() {
+        let strong = FileVersion {
+            len: 10,
+            modified_nanos: 1_700_000_000_123_456_789,
+            changed_nanos: 1_700_000_000_123_456_789,
+            identity: 42,
+        };
+        let weak = FileVersion {
+            identity: 0,
+            ..strong
+        };
+        let titles = NativeTitles {
+            custom: Some("renamed".to_string()),
+            ai: None,
+        };
+        let mut cache = HashMap::new();
+        cache.insert(
+            std::path::PathBuf::from("/p/a.jsonl"),
+            (strong, titles.clone()),
+        );
+        cache.insert(
+            std::path::PathBuf::from("/p/b.jsonl"),
+            (weak, titles.clone()),
+        );
+
+        let json = serde_json::to_value(stored_titles(&cache)).unwrap();
+        let stored: Vec<StoredTitles> = serde_json::from_value(json).unwrap();
+        assert_eq!(stored.len(), 1, "a weak stamp is not stored");
+
+        let mut seeded = HashMap::new();
+        seed_titles(&mut seeded, stored);
+        assert_eq!(
+            seeded.get(std::path::Path::new("/p/a.jsonl")),
+            Some(&(strong, titles))
+        );
     }
 }
