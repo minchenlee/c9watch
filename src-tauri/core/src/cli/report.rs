@@ -438,7 +438,9 @@ mod tests {
             ),
         ];
         for (case, want) in cases {
-            let tmp = tempfile::tempdir().unwrap();
+            // Canonical: on macOS the temp dir sits behind the /var symlink,
+            // and a hook directory must not contain symlinks.
+            let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
             let dir = tmp.path().join("reports");
             let text = std::fs::read_to_string(real.join(format!("{case}.jsonl"))).unwrap();
             let lines: Vec<&str> = text.lines().collect();
