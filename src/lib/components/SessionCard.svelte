@@ -8,6 +8,7 @@
 	import WorkingDuration from './WorkingDuration.svelte';
 	import { monitorCardPreferences } from '$lib/stores/monitor-card-preferences';
 	import ProviderBadge from './ProviderBadge.svelte';
+	import ReviewMark from './ReviewMark.svelte';
 	import { canSessionAction, sessionReturnKind, sessionKeyOf } from '$lib/provider';
 	import { awayActivity } from '$lib/stores/away';
 	import { awayActivityLabel, leadOf, sessionDisplayTitle, teammatesOf, waitingForLabel } from '$lib/session-utils';
@@ -204,6 +205,7 @@
 			</span>
 			<!-- Harness at the top-right, apart from the status badges below. -->
 			<span class="card-provider">
+				<ReviewMark sessionKey={sessionKeyOf(session)} />
 				<ProviderBadge provider={session.provider} surface={session.surface} reportedSource={session.reportedSource} {compact} />
 			</span>
 		</div>
@@ -407,6 +409,7 @@
 	/* Top-right, level with the title's first line. */
 	.card-provider {
 		display: inline-flex;
+		gap: 6px;
 		align-self: flex-start;
 		flex-shrink: 0;
 		margin-left: auto;

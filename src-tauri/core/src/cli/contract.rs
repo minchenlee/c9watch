@@ -104,6 +104,10 @@ pub const SCHEMAS: &[(&str, &str)] = &[
         include_str!("../../../../docs/schema/activity.schema.json"),
     ),
     (
+        "review",
+        include_str!("../../../../docs/schema/review.schema.json"),
+    ),
+    (
         "cost",
         include_str!("../../../../docs/schema/cost.schema.json"),
     ),

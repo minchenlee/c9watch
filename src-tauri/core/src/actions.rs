@@ -1219,6 +1219,12 @@ fn get_app_cli(_app_name: &str) -> Option<String> {
 }
 
 /// Find the parent GUI application for a given process ID
+/// The app a session's process runs in (a terminal or an editor), as
+/// "Open" finds it.
+pub fn host_app_of(pid: u32) -> Option<String> {
+    find_parent_app(pid).ok()
+}
+
 fn find_parent_app(pid: u32) -> Result<String, String> {
     find_parent_app_visiting(pid, &mut Vec::new())
 }

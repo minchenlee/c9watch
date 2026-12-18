@@ -95,7 +95,7 @@ fn gone_by_full_id(index_path: Option<&Path>, reference: &str) -> Option<Session
 ///   ids start with it.
 /// - An empty reference, or a provider key with no id (`codex:`), is an
 ///   error.
-fn resolve(home: &Path, reference: &str) -> Result<(String, SessionProvider), String> {
+pub(super) fn resolve(home: &Path, reference: &str) -> Result<(String, SessionProvider), String> {
     if reference.trim().is_empty() {
         return Err(
             "Empty session reference; pass a session key such as claudeCode:<id> or codex:<id>"

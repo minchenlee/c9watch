@@ -162,6 +162,33 @@ fn publish_diagnostics(app_handle: &AppHandle, diagnostics: &crate::session::Det
 /// `diagnostic-update` after it was emitted.
 #[derive(Default)]
 pub struct LatestDiagnostics(pub Mutex<crate::session::DetectionDiagnostics>);
+/// Writes down the repository `HEAD` of each session seen for the first
+/// time. Sessions already running at the first poll are only remembered:
+/// their start was missed, and the base would already hold their work.
+fn record_new_baselines(seen: &mut HashSet<String>, sessions: &[Session], first_cycle: bool) {
+    let fresh: Vec<(String, std::path::PathBuf)> = sessions
+        .iter()
+        .filter(|session| seen.insert(session.session_key.clone()))
+        .filter(|session| !session.project_path.is_empty())
+        .map(|session| {
+            (
+                session.session_key.clone(),
+                std::path::PathBuf::from(&session.project_path),
+            )
+        })
+        .collect();
+    if first_cycle || fresh.is_empty() {
+        return;
+    }
+    let Some(path) = crate::session::changes::default_baselines_path() else {
+        return;
+    };
+    thread::spawn(move || {
+        if let Err(error) = crate::session::changes::record_baselines(&path, &fresh) {
+            crate::debug_log::log_warn(&format!("Review base not written: {error}"));
+        }
+    });
+}
 
 /// Start the background polling loop
 ///
@@ -203,6 +230,9 @@ pub fn start_polling(
         // Alert rules (M11): which alerts were sent, and the session costs,
         // read on their own thread only while the cost rule is on.
         let mut alert_state = crate::session::alerts::AlertState::default();
+        // Sessions whose start c9watch saw: their repository's HEAD is
+        // written down as the review's base (`baselines.json`).
+        let mut baseline_seen: HashSet<String> = HashSet::new();
         let alert_costs = crate::session::alerts::CostReader::for_user_home()
             .map_err(|e| crate::debug_log::log_warn(&format!("Alert rules: {e}")))
             .ok();
@@ -245,6 +275,7 @@ pub fn start_polling(
                         sessions.iter().map(|s| s.session_key.clone()).collect();
 
                     crate::session::away::refresh_index(&sessions);
+                    record_new_baselines(&mut baseline_seen, &sessions, is_first_cycle);
 
                     // Alert rules first: an error alert delivered natively
                     // replaces this poll's "Reply ready" for its session.
