@@ -15,11 +15,11 @@ test('a tree comes first, root then children by start, then the rest', () => {
     entry('lead', 100, tree(3)),
     entry('solo-old', 50)
   ];
-  const out = arrangeByTree(rows, 'newest', (e) => e.display);
+  const out = arrangeByTree(rows, 'newest');
   assert.deepEqual(out.entries.map((e) => e.sessionId), ['lead', 'api', 'ui', 'solo-new', 'solo-old']);
   assert.equal(out.trees, 1);
   const lead = out.meta.get('claudeCode:lead');
-  assert.deepEqual(lead.treeHeader, { title: 'lead', size: 3, timestamp: 300 });
+  assert.deepEqual(lead.treeHeader, { shown: 3, size: 3, timestamp: 300 });
   assert.equal(out.meta.get('claudeCode:api').connector, '├─');
   assert.equal(out.meta.get('claudeCode:ui').connector, '└─');
   assert.equal(out.meta.get('claudeCode:ui').numbered, false);
@@ -27,19 +27,33 @@ test('a tree comes first, root then children by start, then the rest', () => {
 });
 
 test('a tree with one member left after a search is on its own', () => {
-  const out = arrangeByTree([entry('api', 200, tree(3, 'claudeCode:lead'))], 'newest', (e) => e.display);
+  const out = arrangeByTree([entry('api', 200, tree(3, 'claudeCode:lead'))], 'newest');
   assert.equal(out.trees, 0);
+  assert.equal(out.meta.get('claudeCode:api').partOf, 3);
   assert.equal(out.meta.get('claudeCode:api').ownHeader, null);
   assert.equal(out.meta.get('claudeCode:api').depth, 0);
 });
 
-test('a child whose parent is filtered out hangs under the top', () => {
+test('a child whose parent is filtered out hangs under the root, with no relation', () => {
   const rows = [
     entry('lead', 100, tree(4)),
     entry('grandchild', 300, tree(4, 'claudeCode:gone'))
   ];
-  const out = arrangeByTree(rows, 'newest', (e) => e.display);
+  const out = arrangeByTree(rows, 'newest');
   assert.equal(out.meta.get('claudeCode:grandchild').depth, 1);
+  assert.equal(out.meta.get('claudeCode:grandchild').relation, null);
+});
+
+test('without the root, the shown members stand side by side: no launch is made up', () => {
+  const rows = [
+    entry('ui', 300, tree(3, 'claudeCode:lead')),
+    entry('api', 200, tree(3, 'claudeCode:lead'))
+  ];
+  const out = arrangeByTree(rows, 'newest');
+  assert.equal(out.meta.get('claudeCode:api').depth, 0);
+  assert.equal(out.meta.get('claudeCode:ui').depth, 0);
+  assert.equal(out.meta.get('claudeCode:ui').relation, null);
+  assert.deepEqual(out.meta.get('claudeCode:api').treeHeader, { shown: 2, size: 3, timestamp: 300 });
 });
 
 test('nested children indent', () => {
@@ -48,7 +62,7 @@ test('nested children indent', () => {
     entry('mid', 200, tree(3, 'claudeCode:lead')),
     entry('leaf', 300, tree(3, 'claudeCode:mid', 'message'))
   ];
-  const out = arrangeByTree(rows, 'oldest', (e) => e.display);
+  const out = arrangeByTree(rows, 'oldest');
   assert.equal(out.meta.get('claudeCode:leaf').connector, '   └─');
   assert.equal(out.meta.get('claudeCode:leaf').relation, 'message');
 });
