@@ -9,6 +9,36 @@
       "type": "string",
       "x-open-enum": true
     },
+    "EndedLaunch": {
+      "properties": {
+        "endedAt": {
+          "type": "string",
+          "x-sensitivity": "metadata"
+        },
+        "id": {
+          "type": "string",
+          "x-sensitivity": "public"
+        },
+        "projectPath": {
+          "type": "string",
+          "x-sensitivity": "metadata"
+        },
+        "startedAt": {
+          "type": "string",
+          "x-sensitivity": "metadata"
+        },
+        "title": {
+          "type": "string",
+          "x-sensitivity": "conversation"
+        }
+      },
+      "required": [
+        "id",
+        "startedAt",
+        "endedAt"
+      ],
+      "type": "object"
+    },
     "LaunchedBy": {
       "properties": {
         "provider": {
@@ -32,6 +62,13 @@
     },
     "MessagePeer": {
       "properties": {
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-sensitivity": "conversation"
+        },
         "name": {
           "type": "string",
           "x-sensitivity": "conversation"
@@ -275,6 +312,13 @@
             "null"
           ],
           "x-sensitivity": "conversation"
+        },
+        "endedLaunches": {
+          "items": {
+            "$ref": "#/$defs/EndedLaunch"
+          },
+          "type": "array",
+          "x-sensitivity": "metadata"
         },
         "entrypoint": {
           "type": [

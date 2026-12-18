@@ -50,11 +50,33 @@
 		return peer.sessionKey ? liveByKey.get(peer.sessionKey) : undefined;
 	}
 
-	/** A peer by its live session's title (a teammate by its name), else the name the messages carry. */
+	/** An agent or session ID rather than a name: shown cut short. */
+	function looksLikeId(name: string): boolean {
+		return /^(local_|session_)?[0-9a-f][0-9a-f-]{7,}$/i.test(name) || /^(local_|session_)[0-9a-z]{8,}$/i.test(name);
+	}
+
+	/**
+	 * A peer by its live session's title (a teammate by its name), else the
+	 * subagent description the backend found for an agent ID, else the name
+	 * the messages carry; an ID with no name is cut to 8 characters.
+	 */
 	function peerLabel(peer: MessagePeer): string {
 		const session = peerSession(peer);
-		if (!session || session.teammate) return peer.name;
-		return sessionDisplayTitle(session) || peer.name;
+		if (session && !session.teammate) return sessionDisplayTitle(session) || peer.name;
+		if (session) return peer.name;
+		if (peer.label) return peer.label;
+		if (looksLikeId(peer.name)) return `${peer.name.replace(/^(local_|session_)/, '').slice(0, 8)}…`;
+		return peer.name;
+	}
+
+	function endedTitle(node: Extract<Node, { type: 'ended' }>): string {
+		const started = new Date(node.ended.startedAt).toLocaleString();
+		const ended = new Date(node.ended.endedAt).toLocaleString();
+		return `Started by this session's command (derived-from record) · ${started} – ${ended}`;
+	}
+
+	function projectName(path: string): string {
+		return path.replace(/\/+$/, '').split('/').pop() || path;
 	}
 
 	/** The message peers of a session row, or none. */
@@ -66,7 +88,7 @@
 		const parts = [];
 		if (peer.sent) parts.push(`sent ${peer.sent}`);
 		if (peer.received) parts.push(`received ${peer.received}`);
-		const where = peerSession(peer) ? '' : ' · name only, no live session found';
+		const where = peerSession(peer) ? '' : peer.label ? ' · subagent, no live session' : ' · name only, no live session found';
 		return `${peer.name}: ${parts.join(', ')}${where}`;
 	}
 </script>
@@ -99,6 +121,12 @@
 					<span class="tree-status col-stat" style="color: {statusColor}" title={uncertain ? uncertainStatusTitle(session) : undefined}>
 						{uncertain ? 'Unknown' : getSessionStatusLabel(session.status, session.pendingToolName)}
 					</span>
+				{:else if node.type === 'ended'}
+					<span class="tree-dot ended"></span>
+					<span class="tree-title ended" title={endedTitle(node)}>{node.ended.title || node.ended.id}</span>
+					<span class="col col-prov"><ProviderBadge provider="claudeCode" compact /></span>
+					<span class="tree-project col-proj">{projectName(node.ended.projectPath)}</span>
+					<span class="tree-status col-stat ended">Ended</span>
 				{:else}
 					{@const subagent = node.subagent}
 					<span class="tree-dot" style="background: {getSubagentStatusColor(subagent.status)}"></span>
@@ -298,9 +326,20 @@
 	}
 
 	.tree-title:disabled,
-	.tree-title.subagent {
+	.tree-title.subagent,
+	.tree-title.ended {
 		cursor: default;
 		color: var(--text-secondary);
+	}
+
+	/* A session that ran and is gone: hollow dot, muted status. */
+	.tree-dot.ended {
+		background: transparent;
+		border: 1px solid var(--text-muted);
+	}
+
+	.tree-status.ended {
+		color: var(--text-muted);
 	}
 
 	.tree-title:not(:disabled):hover {

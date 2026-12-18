@@ -17,6 +17,7 @@ mod corpus_replay;
 pub(crate) mod corpus_support;
 pub mod cursor;
 pub mod custom_names;
+pub mod derived_from;
 pub mod detector;
 #[cfg(test)]
 mod health_replay;

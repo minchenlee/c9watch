@@ -31,6 +31,13 @@ export interface TreeSessionInput {
 	teammate?: { leadSessionId: string } | null;
 	/** The session whose command started this session's process. */
 	launchedBy?: { provider: string; sessionId: string; inferred?: boolean } | null;
+	/** Sessions this Claude Code session started that are no longer live, newest first. */
+	endedLaunches?: readonly TreeEndedInput[] | null;
+}
+
+/** What the tree reads of an ended launch (`EndedLaunch`). */
+export interface TreeEndedInput {
+	id: string;
 }
 
 /** What the tree reads of a Claude Code subagent (`SubagentInfo`). */
@@ -39,7 +46,16 @@ export interface TreeSubagentInput {
 }
 
 export type TreeRelation = 'subagent' | 'teammate' | 'thread' | 'launched';
-export type TreeVia = 'parentTranscript' | 'teammate.leadSessionId' | 'parentThreadId' | 'rootSessionId' | 'launchedBy';
+export type TreeVia =
+	| 'parentTranscript'
+	| 'teammate.leadSessionId'
+	| 'parentThreadId'
+	| 'rootSessionId'
+	| 'launchedBy'
+	| 'derivedFrom';
+
+/** The ended-launch type of a session type. */
+type EndedOf<S> = S extends { endedLaunches?: readonly (infer E)[] | null } ? E : TreeEndedInput;
 
 export type SessionTreeNode<S, A> =
 	| {
@@ -52,6 +68,16 @@ export type SessionTreeNode<S, A> =
 			inferred?: boolean;
 			/** For a root: the parent it records when that parent is not live. */
 			missingParent?: string;
+			children: SessionTreeNode<S, A>[];
+	  }
+	| {
+			type: 'ended';
+			key: string;
+			/** The live Claude Code session that started it. */
+			parent: S;
+			ended: EndedOf<S>;
+			relation: 'launched';
+			via: 'derivedFrom';
 			children: SessionTreeNode<S, A>[];
 	  }
 	| {
@@ -162,6 +188,11 @@ export function buildSessionTree<S extends TreeSessionInput, A extends TreeSubag
 		const session = sessions[i];
 		const kids: SessionTreeNode<S, A>[] = (children.get(i) ?? []).map(node);
 		if (providerOf(session) === 'claudeCode') {
+			for (const ended of session.endedLaunches ?? []) {
+				const endedKey = `claudeCode:${ended.id}`;
+				if (index.has(endedKey)) continue;
+				kids.push({ type: 'ended', key: endedKey, parent: session, ended: ended as EndedOf<S>, relation: 'launched', via: 'derivedFrom', children: [] });
+			}
 			for (const subagent of subagentsOf(key)) {
 				kids.push({
 					type: 'subagent',

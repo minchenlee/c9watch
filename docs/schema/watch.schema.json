@@ -120,6 +120,10 @@
           "type": "string",
           "description": "provider:id of the peer's live session, when the messages name it or a live teammate of the same team has the name. Absent for a name only."
         },
+        "label": {
+          "type": "string",
+          "description": "When `name` is an agent ID (a SendMessage to a background subagent): the subagent's name, description or type from its `subagents/agent-<id>.meta.json`."
+        },
         "sent": {
           "type": "integer",
           "minimum": 0,
@@ -129,6 +133,37 @@
           "type": "integer",
           "minimum": 0,
           "description": "Messages from the peer in this session's transcript."
+        }
+      }
+    },
+    "endedLaunch": {
+      "type": "object",
+      "description": "A Claude Code session this session started (`claude -p` from a Bash tool call) that is no longer live, from the `derived-from` record (`via: subprocess`) at the top of its transcript.",
+      "required": [
+        "id",
+        "startedAt",
+        "endedAt"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Its Claude Code session ID."
+        },
+        "title": {
+          "type": "string",
+          "description": "Its first prompt, on one line, cut to 200 characters. Left out by --compact."
+        },
+        "projectPath": {
+          "type": "string",
+          "description": "Its working folder."
+        },
+        "startedAt": {
+          "type": "string",
+          "description": "Time of its first record (RFC 3339)."
+        },
+        "endedAt": {
+          "type": "string",
+          "description": "When its transcript was last written (RFC 3339)."
         }
       }
     },
@@ -314,6 +349,13 @@
           "description": "Live Claude Code sessions only, when not empty: who the session exchanged agent messages with, most messages first.",
           "items": {
             "$ref": "#/$defs/messagePeer"
+          }
+        },
+        "endedLaunches": {
+          "type": "array",
+          "description": "Live Claude Code sessions only, when not empty: the sessions it started that are no longer live, newest first, at most 20.",
+          "items": {
+            "$ref": "#/$defs/endedLaunch"
           }
         },
         "codexTitle": {

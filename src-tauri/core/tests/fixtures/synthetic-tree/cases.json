@@ -873,6 +873,116 @@
           ]
         }
       ]
+    },
+    {
+      "name": "ended launches hang under a live Claude Code launcher, after live children, before subagents",
+      "sessions": [
+        {
+          "id": "lead",
+          "provider": "claudeCode",
+          "status": "Working",
+          "endedLaunches": [
+            {
+              "id": "e-new",
+              "title": "task e-new",
+              "projectPath": "/w",
+              "startedAt": "2026-12-18T09:00:00Z",
+              "endedAt": "2026-12-18T09:00:00Z"
+            },
+            {
+              "id": "e-old",
+              "title": "task e-old",
+              "projectPath": "/w",
+              "startedAt": "2026-12-18T08:00:00Z",
+              "endedAt": "2026-12-18T08:00:00Z"
+            },
+            {
+              "id": "live",
+              "title": "task live",
+              "projectPath": "/w",
+              "startedAt": "2026-12-18T07:00:00Z",
+              "endedAt": "2026-12-18T07:00:00Z"
+            }
+          ]
+        },
+        {
+          "id": "live",
+          "provider": "claudeCode",
+          "status": "Working",
+          "launchedBy": {
+            "provider": "claudeCode",
+            "sessionId": "lead"
+          }
+        },
+        {
+          "id": "cx",
+          "provider": "codex",
+          "status": "Working",
+          "endedLaunches": [
+            {
+              "id": "nope",
+              "title": "task nope",
+              "projectPath": "/w",
+              "startedAt": "2026-12-18T09:00:00Z",
+              "endedAt": "2026-12-18T09:00:00Z"
+            }
+          ]
+        }
+      ],
+      "subagents": {
+        "claudeCode:lead": [
+          {
+            "id": "toolu_1",
+            "agentType": "general-purpose",
+            "description": "d",
+            "status": "running",
+            "startedAt": "2026-12-18T09:00:00Z",
+            "completedAt": null,
+            "parentSessionId": "lead"
+          }
+        ]
+      },
+      "roots": [
+        {
+          "key": "claudeCode:lead",
+          "type": "session",
+          "children": [
+            {
+              "key": "claudeCode:live",
+              "type": "session",
+              "relation": "launched",
+              "via": "launchedBy",
+              "children": []
+            },
+            {
+              "key": "claudeCode:e-new",
+              "type": "ended",
+              "relation": "launched",
+              "via": "derivedFrom",
+              "children": []
+            },
+            {
+              "key": "claudeCode:e-old",
+              "type": "ended",
+              "relation": "launched",
+              "via": "derivedFrom",
+              "children": []
+            },
+            {
+              "key": "claudeCode:lead#toolu_1",
+              "type": "subagent",
+              "relation": "subagent",
+              "via": "parentTranscript",
+              "children": []
+            }
+          ]
+        },
+        {
+          "key": "codex:cx",
+          "type": "session",
+          "children": []
+        }
+      ]
     }
   ]
 }

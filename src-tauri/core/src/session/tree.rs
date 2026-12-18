@@ -53,6 +53,9 @@ pub struct TreeSession {
     pub teammate: Option<TeammateLink>,
     #[serde(default)]
     pub launched_by: Option<crate::session::launched_by::LaunchedBy>,
+    /// Sessions it started that are no longer live (`derived-from`).
+    #[serde(default)]
+    pub ended_launches: Vec<crate::session::derived_from::EndedLaunch>,
     /// `uncertain` when c9watch cannot tell the status (roadmap M2).
     #[serde(default)]
     pub status_certainty: Option<crate::session::StatusCertainty>,
@@ -69,6 +72,7 @@ impl TreeSession {
             root_session_id: s.root_session_id.clone(),
             teammate: s.teammate.clone(),
             launched_by: s.launched_by.clone(),
+            ended_launches: s.ended_launches.clone(),
             status_certainty: s.status_certainty,
         }
     }
@@ -121,6 +125,9 @@ pub enum Via {
     RootSessionId,
     /// The variable the launcher set on the process (`session::launched_by`).
     LaunchedBy,
+    /// The child's `derived-from` record (`session::derived_from`), for a
+    /// child that is no longer live.
+    DerivedFrom,
 }
 
 impl Via {
@@ -131,6 +138,7 @@ impl Via {
             Self::ParentThreadId => "parentThreadId",
             Self::RootSessionId => "rootSessionId",
             Self::LaunchedBy => "launchedBy",
+            Self::DerivedFrom => "derivedFrom",
         }
     }
 }
@@ -164,12 +172,14 @@ pub(crate) fn recorded_parents(s: &TreeSession) -> Vec<(Relation, Via, String)> 
 }
 
 /// What a node stands for: an index into the sessions given to
-/// [`build_tree`], or a subagent `(index of its parent session, index in
-/// that parent's subagent list)`.
+/// [`build_tree`], a subagent `(index of its parent session, index in
+/// that parent's subagent list)`, or a session the parent started that is
+/// no longer live `(index of the parent, index in its ended_launches)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NodeItem {
     Session(usize),
     Subagent(usize, usize),
+    Ended(usize, usize),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -220,8 +230,11 @@ pub fn is_stale(sa: &SubagentInfo) -> bool {
 ///   key is left out.
 /// - A cycle is cut at the session with the smallest key in it, which then
 ///   becomes a root.
+/// - Claude Code sessions a live Claude Code session started that are no
+///   longer live (`ended_launches`) hang under it after its child sessions,
+///   newest first, unless a live session has the same key.
 /// - Claude Code subagents hang under their parent session when it is live,
-///   after its child sessions, in transcript order; others are left out.
+///   after those, in transcript order; others are left out.
 /// - Roots and child sessions are sorted by key (byte order).
 pub fn build_tree(sessions: &[TreeSession], subagents: &SubagentsByParent) -> Vec<TreeNode> {
     let mut index: HashMap<String, usize> = HashMap::new();
@@ -313,6 +326,23 @@ pub fn build_tree(sessions: &[TreeSession], subagents: &SubagentsByParent) -> Ve
         let calls = crate::session::adapters::registry()
             .find(sessions[i].provider)
             .is_some_and(|a| a.capabilities().subagent_calls);
+        if sessions[i].provider == SessionProvider::ClaudeCode {
+            for (j, ended) in sessions[i].ended_launches.iter().enumerate() {
+                let ended_key =
+                    SessionIdentity::new(SessionProvider::ClaudeCode, ended.id.clone()).key();
+                if index.contains_key(&ended_key) {
+                    continue;
+                }
+                kids.push(TreeNode {
+                    key: ended_key,
+                    item: NodeItem::Ended(i, j),
+                    link: Some((Relation::Launched, Via::DerivedFrom)),
+                    missing_parent: None,
+                    inferred: false,
+                    children: Vec::new(),
+                });
+            }
+        }
         if let Some(list) = subagents.get(&key).filter(|_| calls) {
             // `<parent key>#<tool use id>`: a label, not parsed back
             // (`#` may also be in the id). It could only equal a session
@@ -376,7 +406,7 @@ pub fn tree_json(
         payloads: &[serde_json::Value],
         subagents: &SubagentsByParent,
         compact: bool,
-        counts: &mut (usize, usize),
+        counts: &mut (usize, usize, usize),
     ) -> serde_json::Map<String, serde_json::Value> {
         let mut obj = serde_json::Map::new();
         obj.insert("key".into(), n.key.clone().into());
@@ -400,6 +430,16 @@ pub fn tree_json(
                 if is_stale(sa) {
                     obj.insert("stale".into(), true.into());
                 }
+            }
+            NodeItem::Ended(i, j) => {
+                counts.2 += 1;
+                let e = &sessions[i].ended_launches[j];
+                obj.insert("type".into(), "ended".into());
+                obj.insert(
+                    "provider".into(),
+                    serde_json::json!(SessionProvider::ClaudeCode),
+                );
+                obj.insert("id".into(), e.id.clone().into());
             }
         }
         if let Some((rel, via)) = n.link {
@@ -429,6 +469,17 @@ pub fn tree_json(
                     obj.insert("completedAt".into(), done.clone().into());
                 }
             }
+            NodeItem::Ended(i, j) => {
+                let e = &sessions[i].ended_launches[j];
+                if !compact && !e.title.is_empty() {
+                    obj.insert("title".into(), e.title.clone().into());
+                }
+                if !e.project_path.is_empty() {
+                    obj.insert("projectPath".into(), e.project_path.clone().into());
+                }
+                obj.insert("startedAt".into(), e.started_at.clone().into());
+                obj.insert("endedAt".into(), e.ended_at.clone().into());
+            }
         }
         obj
     }
@@ -439,7 +490,7 @@ pub fn tree_json(
         Enter(&'a TreeNode),
         Exit(&'a TreeNode),
     }
-    let mut counts = (0, 0);
+    let mut counts = (0, 0, 0);
     let mut steps: Vec<Step> = roots.iter().rev().map(Step::Enter).collect();
     let mut done: Vec<serde_json::Value> = Vec::new();
     while let Some(step) = steps.pop() {
@@ -461,6 +512,7 @@ pub fn tree_json(
         "roots": roots,
         "sessions": counts.0,
         "subagents": counts.1,
+        "ended": counts.2,
         "diagnostics": diagnostics,
     })
 }
@@ -481,6 +533,7 @@ mod tests {
             root_session_id: None,
             teammate: None,
             launched_by: None,
+            ended_launches: Vec::new(),
             status_certainty: None,
         }
     }
@@ -675,6 +728,7 @@ mod tests {
         let kind = match n.item {
             NodeItem::Session(_) => "session",
             NodeItem::Subagent(..) => "subagent",
+            NodeItem::Ended(..) => "ended",
         };
         obj.insert("type".into(), kind.into());
         if let Some((rel, via)) = n.link {

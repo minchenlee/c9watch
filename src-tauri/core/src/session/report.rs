@@ -2140,6 +2140,7 @@ fn reported_session(record: &ReportRecord, status: SessionStatus) -> Session {
         teammate: None,
         launched_by: None,
         message_peers: Vec::new(),
+        ended_launches: Vec::new(),
         official_name: None,
         started_at_ms: None,
         provider: SessionProvider::Reported,

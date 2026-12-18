@@ -9,11 +9,17 @@
 //!   is tied to a session only when a live session answers to that name
 //!   (a teammate of the same team) or the message names the session.
 //! - Launches. A Bash tool call that runs `codex exec` (or `codex e`), with
-//!   the transcript's working folder and time. A live Codex session that
+//!   its time and the folder Codex starts in: the transcript's working
+//!   folder, changed by a `cd` earlier in the command (`cd web && codex
+//!   exec …`) and by Codex's own `-C`/`--cd`. A live Codex session that
 //!   `session::launched_by` could not tie to its launcher (its process was
 //!   detached, or is gone) is tied to the one live Claude Code session whose
 //!   launch matches its folder, start time and prompt. Such a link is
 //!   marked `inferred`: the records do not say it.
+//!
+//! - Names. A peer named by an agent ID (a `SendMessage` to a background
+//!   subagent) is given the subagent's description from its
+//!   `subagents/agent-<id>.meta.json`, when the file is there.
 //!
 //! Each transcript is read once and then only what was appended.
 
@@ -42,6 +48,10 @@ pub struct MessagePeer {
     /// `provider:id` of the peer's live session, when one is known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_key: Option<String>,
+    /// A readable name when `name` is an agent ID: the subagent's
+    /// description (or type) from its meta file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     /// Messages this session sent to the peer.
     pub sent: u32,
     /// Messages this session received from the peer.
@@ -52,6 +62,8 @@ pub struct MessagePeer {
 struct PeerCount {
     /// A session ID the messages give (`from-session`).
     session_id: Option<String>,
+    /// The subagent's description, when the name is a subagent's ID.
+    label: Option<String>,
     sent: u32,
     received: u32,
 }
@@ -157,17 +169,17 @@ fn scan_assistant(scan: &mut Scan, entry: &serde_json::Value) {
                     .and_then(|i| i.get("command"))
                     .and_then(|c| c.as_str())
                     .unwrap_or("");
-                if runs_codex_exec(command) {
+                let cwd = entry.get("cwd").and_then(|c| c.as_str());
+                if let Some(cwd) = cwd.and_then(|cwd| codex_exec_folder(command, cwd)) {
                     let at_ms = entry
                         .get("timestamp")
                         .and_then(|t| t.as_str())
                         .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
                         .map(|t| t.timestamp_millis());
-                    let cwd = entry.get("cwd").and_then(|c| c.as_str());
-                    if let (Some(at_ms), Some(cwd)) = (at_ms, cwd) {
+                    if let Some(at_ms) = at_ms {
                         scan.launches.push(Launch {
                             at_ms,
-                            cwd: cwd.to_string(),
+                            cwd,
                             command: command.to_string(),
                         });
                     }
@@ -245,12 +257,148 @@ fn attr(tag: &str, name: &str) -> Option<String> {
     None
 }
 
+/// The simple commands of a shell command line, as words with their
+/// quotes removed. Split at `&&`, `||`, `;`, `|`, `&`, newlines and
+/// parentheses outside quotes (so `(codex exec …)` and `$(…)` are
+/// commands of their own). Not a shell: no expansion, and a heredoc's body
+/// is read as words, which only matters after the command that reads it.
+fn simple_commands(line: &str) -> Vec<Vec<String>> {
+    let mut commands = Vec::new();
+    let mut words: Vec<String> = Vec::new();
+    let mut word = String::new();
+    let mut in_word = false;
+    let mut chars = line.chars().peekable();
+    let end_word = |word: &mut String, in_word: &mut bool, words: &mut Vec<String>| {
+        if *in_word {
+            words.push(std::mem::take(word));
+            *in_word = false;
+        }
+    };
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' => {
+                in_word = true;
+                for c in chars.by_ref() {
+                    if c == '\'' {
+                        break;
+                    }
+                    word.push(c);
+                }
+            }
+            '"' => {
+                in_word = true;
+                while let Some(c) = chars.next() {
+                    match c {
+                        '"' => break,
+                        '\\' => {
+                            if let Some(next) = chars.next() {
+                                word.push(next);
+                            }
+                        }
+                        _ => word.push(c),
+                    }
+                }
+            }
+            '\\' => {
+                if let Some(next) = chars.next() {
+                    if next != '\n' {
+                        in_word = true;
+                        word.push(next);
+                    }
+                }
+            }
+            '&' | '|' | ';' | '\n' | '(' | ')' | '`' => {
+                end_word(&mut word, &mut in_word, &mut words);
+                if !words.is_empty() {
+                    commands.push(std::mem::take(&mut words));
+                }
+            }
+            '$' if chars.peek() == Some(&'(') => {}
+            c if c.is_whitespace() => end_word(&mut word, &mut in_word, &mut words),
+            c => {
+                in_word = true;
+                word.push(c);
+            }
+        }
+    }
+    end_word(&mut word, &mut in_word, &mut words);
+    if !words.is_empty() {
+        commands.push(words);
+    }
+    commands
+}
+
+/// `dir` joined with `to` (absolute, `~/…` or relative), `.` and `..`
+/// resolved by name.
+fn change_dir(dir: &Path, to: &str) -> PathBuf {
+    let target = if to == "~" || to.starts_with("~/") {
+        match dirs::home_dir() {
+            Some(home) => home.join(to.trim_start_matches('~').trim_start_matches('/')),
+            None => return dir.to_path_buf(),
+        }
+    } else {
+        dir.join(to)
+    };
+    let mut out = PathBuf::new();
+    for part in target.components() {
+        match part {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// The folder a `codex exec` (or `codex e`) in `command` starts in, when
+/// the command runs one: `cwd`, changed by each `cd <dir>` before it and by
+/// Codex's `-C`/`--cd <dir>`. `None` when the command runs no `codex exec`.
+fn codex_exec_folder(command: &str, cwd: &str) -> Option<String> {
+    let mut dir = PathBuf::from(cwd);
+    for words in simple_commands(command) {
+        if matches!(words.first().map(String::as_str), Some("cd" | "pushd")) {
+            let to = words
+                .get(1)
+                .map(String::as_str)
+                .filter(|to| *to != "-" && !to.starts_with('-'));
+            dir = match to {
+                Some(to) => change_dir(&dir, to),
+                None if words.len() == 1 => dirs::home_dir().unwrap_or(dir),
+                None => dir,
+            };
+            continue;
+        }
+        // `codex exec …`, also behind `env A=1`, `nohup`, `timeout 60`.
+        let Some(at) = words.windows(2).position(|pair| {
+            pair[0].rsplit('/').next() == Some("codex") && matches!(pair[1].as_str(), "exec" | "e")
+        }) else {
+            continue;
+        };
+        let mut rest = words[at + 2..].iter();
+        while let Some(word) = rest.next() {
+            // Options come before the prompt; stop at a heredoc or stdin.
+            if word == "-" || word.starts_with('<') {
+                break;
+            }
+            if let Some(to) = word.strip_prefix("--cd=") {
+                dir = change_dir(&dir, to);
+            } else if word == "-C" || word == "--cd" {
+                if let Some(to) = rest.next() {
+                    dir = change_dir(&dir, to);
+                }
+            }
+        }
+        return Some(dir.to_string_lossy().into_owned());
+    }
+    None
+}
+
 /// Whether a shell command runs `codex exec` (or its alias `codex e`).
+#[cfg(test)]
 fn runs_codex_exec(command: &str) -> bool {
-    let words: Vec<&str> = command.split_whitespace().collect();
-    words
-        .windows(2)
-        .any(|pair| pair[0].rsplit('/').next() == Some("codex") && matches!(pair[1], "exec" | "e"))
+    codex_exec_folder(command, "/").is_some()
 }
 
 /// `path` without a trailing slash, for comparing working folders.
@@ -303,9 +451,49 @@ pub(crate) fn fill(sessions: &mut [Session]) {
         .collect();
     scans.retain(|path, _| live.contains(path));
     for path in &live {
-        update(path, scans.entry(path.clone()).or_default());
+        let scan = scans.entry(path.clone()).or_default();
+        update(path, scan);
+        label_subagents(path, scan);
     }
     apply(sessions, &scans);
+}
+
+/// Whether `name` can be an agent ID (and a file name part): letters,
+/// digits, `-` and `_` only, with a digit in it.
+fn looks_like_agent_id(name: &str) -> bool {
+    name.len() >= 8
+        && name.len() <= 64
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        && name.chars().any(|c| c.is_ascii_digit())
+}
+
+/// Names the peers whose name is an ID of one of the transcript's
+/// subagents (`<transcript stem>/subagents/agent-<id>.meta.json`). A peer
+/// is looked up until its file is found.
+fn label_subagents(transcript: &Path, scan: &mut Scan) {
+    let (Some(parent), Some(stem)) = (transcript.parent(), transcript.file_stem()) else {
+        return;
+    };
+    let dir = parent.join(stem).join("subagents");
+    for (name, peer) in scan.peers.iter_mut() {
+        if peer.label.is_some() || peer.session_id.is_some() || !looks_like_agent_id(name) {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(dir.join(format!("agent-{name}.meta.json"))) else {
+            continue;
+        };
+        let Ok(meta) = serde_json::from_str::<serde_json::Value>(&text) else {
+            continue;
+        };
+        peer.label = ["name", "description", "agentType"]
+            .iter()
+            .filter_map(|key| meta.get(*key).and_then(|v| v.as_str()))
+            .map(str::trim)
+            .find(|v| !v.is_empty())
+            .map(str::to_string);
+    }
 }
 
 fn apply(sessions: &mut [Session], scans: &HashMap<PathBuf, Scan>) {
@@ -359,6 +547,7 @@ fn apply(sessions: &mut [Session], scans: &HashMap<PathBuf, Scan>) {
                 MessagePeer {
                     name: name.clone(),
                     session_key,
+                    label: count.label.clone(),
                     sent: count.sent,
                     received: count.received,
                 }
@@ -594,6 +783,90 @@ mod tests {
         }
         apply(&mut sessions, &scans);
         assert_eq!(sessions[2].launched_by, None);
+    }
+
+    #[test]
+    fn a_launch_starts_in_the_folder_the_command_moves_to() {
+        let f = |c: &str| codex_exec_folder(c, "/w/repo");
+        assert_eq!(f("codex exec 'go'").as_deref(), Some("/w/repo"));
+        assert_eq!(
+            f("cd web && codex exec 'go'").as_deref(),
+            Some("/w/repo/web")
+        );
+        assert_eq!(f("cd /tmp/x; codex e go").as_deref(), Some("/tmp/x"));
+        assert_eq!(
+            f("cd \"/a b/c\" && codex exec go").as_deref(),
+            Some("/a b/c")
+        );
+        assert_eq!(
+            f("cd .. && cd other && codex exec go").as_deref(),
+            Some("/w/other")
+        );
+        assert_eq!(
+            f("(cd web && codex exec go)").as_deref(),
+            Some("/w/repo/web")
+        );
+        assert_eq!(f("out=$(codex exec go)").as_deref(), Some("/w/repo"));
+        assert_eq!(f("(codex exec go &)").as_deref(), Some("/w/repo"));
+        assert_eq!(
+            f("FOO=1 codex exec -C sub go").as_deref(),
+            Some("/w/repo/sub")
+        );
+        assert_eq!(f("codex exec --cd=/abs go").as_deref(), Some("/abs"));
+        assert_eq!(
+            f("cd web && codex exec --cd ../api go").as_deref(),
+            Some("/w/repo/api")
+        );
+        assert_eq!(
+            f("nohup codex exec go > out.log 2>&1 &").as_deref(),
+            Some("/w/repo")
+        );
+        assert_eq!(
+            f("echo 'cd x && codex exec go'"),
+            None,
+            "quoted text is one word"
+        );
+        assert_eq!(f("codex --help"), None);
+        // The Bash call's folder before the `cd`, the Codex session's after.
+        let scan = scanned(&[bash(
+            "cd web && codex exec 'Run clippy and fix the warnings'",
+            "/p",
+        )]);
+        assert_eq!(scan.launches[0].cwd, "/p/web");
+        assert!(launch_matches(
+            &scan.launches[0],
+            "/p/web",
+            t0_ms() + 1_000,
+            "Run clippy and fix the warnings"
+        ));
+    }
+
+    #[test]
+    fn a_peer_named_by_a_subagent_id_gets_its_description() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lead.jsonl");
+        std::fs::write(
+            &path,
+            [send("a299cf8d41e2"), send("reviewer"), send("a0000000000x")].join("\n") + "\n",
+        )
+        .unwrap();
+        let subagents = dir.path().join("lead").join("subagents");
+        std::fs::create_dir_all(&subagents).unwrap();
+        std::fs::write(
+            subagents.join("agent-a299cf8d41e2.meta.json"),
+            r#"{"agentType":"Explore","description":"Find every caller of useRows"}"#,
+        )
+        .unwrap();
+        let mut scan = Scan::default();
+        update(&path, &mut scan);
+        label_subagents(&path, &mut scan);
+        assert_eq!(
+            scan.peers["a299cf8d41e2"].label.as_deref(),
+            Some("Find every caller of useRows")
+        );
+        assert_eq!(scan.peers["reviewer"].label, None, "a name is not an ID");
+        assert_eq!(scan.peers["a0000000000x"].label, None, "no meta file");
+        assert!(!looks_like_agent_id("../../etc"));
     }
 
     #[test]

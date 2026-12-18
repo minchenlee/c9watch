@@ -135,9 +135,36 @@ export const treeMessagePeers: Record<string, Session['messagePeers']> = {
 	[longSessionId]: [
 		{ name: 'perf-reviewer', sessionKey: 'claudeCode:0b6c1f0e-1111-4a2b-9c3d-000000000008', sent: 3, received: 5 },
 		{ name: 'ui-tester', sent: 2, received: 3 },
-		{ name: 'docs-writer', sent: 2, received: 0 }
+		{ name: 'docs-writer', sent: 2, received: 0 },
+		// SendMessage to background subagents by agent ID: one with a meta
+		// file (label), one without.
+		{ name: 'a299cf8d41e2b7c0', label: 'Profile the virtual list', sent: 2, received: 0 },
+		{ name: 'a7f03b2c9d1e4f56', sent: 1, received: 0 }
 	],
 	'0b6c1f0e-1111-4a2b-9c3d-000000000004': [
 		{ name: 'rate-limiter', sessionKey: 'claudeCode:0b6c1f0e-1111-4a2b-9c3d-000000000003', sent: 3, received: 0 }
+	]
+};
+
+/**
+ * `claude -p` runs that ended, by the live session that started them
+ * (`derived-from` records): two of the "web-app" session.
+ */
+export const treeEndedLaunches: Record<string, Session['endedLaunches']> = {
+	[webApp.id]: [
+		{
+			id: '5d2e9a10-2222-4b3c-8d4e-000000000021',
+			title: 'Summarize the CI log for the flaky callback test',
+			projectPath: webApp.projectPath,
+			startedAt: iso(12),
+			endedAt: iso(10)
+		},
+		{
+			id: '5d2e9a10-2222-4b3c-8d4e-000000000020',
+			title: 'List the OAuth scopes each provider needs',
+			projectPath: webApp.projectPath,
+			startedAt: iso(30),
+			endedAt: iso(27)
+		}
 	]
 };

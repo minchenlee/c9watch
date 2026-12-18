@@ -60,6 +60,7 @@ impl Session {
             teammate: None,
             launched_by: None,
             message_peers: Vec::new(),
+            ended_launches: Vec::new(),
             reported_source: None,
             turn_ended_with_error: false,
             last_message_ms: None,

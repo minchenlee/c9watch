@@ -56,10 +56,21 @@ test.describe('monitor tab', () => {
 		const msgs = tree.locator(':scope > li').filter({ hasText: 'Dashboard table perf' })
 			.locator(':scope > ul > li.messages .tree-row');
 		await expect(msgs).toContainText('MSGS');
-		await expect(msgs.locator('.peer')).toHaveText(['perf-reviewer', 'ui-tester', 'docs-writer']);
-		await expect(msgs.locator('.peer.name-only')).toHaveText(['ui-tester', 'docs-writer']);
+		await expect(msgs.locator('.peer')).toHaveText(['perf-reviewer', 'ui-tester', 'docs-writer', 'Profile the virtual list', 'a7f03b2c…']);
+		await expect(msgs.locator('.peer.name-only')).toHaveText(['ui-tester', 'docs-writer', 'Profile the virtual list', 'a7f03b2c…']);
 		await expect(msgs).toContainText('perf-reviewer 8');
 		await expect(tree.locator('li.messages .tree-row', { hasText: 'Rate limiter cache backend 3' })).toHaveCount(1);
+		// An agent ID: the subagent's description when the backend found one,
+		// else the first 8 characters.
+		await expect(msgs.locator('.peer').nth(3)).toHaveText('Profile the virtual list');
+		await expect(msgs.locator('.peer').nth(4)).toHaveText('a7f03b2c…');
+		await expect(msgs.locator('.peer').nth(4)).toHaveAttribute('title', /a7f03b2c9d1e4f56/);
+		// Ended `claude -p` runs (derived-from): after the live children, newest first.
+		const ended = rows.filter({ hasText: 'Summarize the CI log for the flaky callback test' });
+		await expect(ended).toContainText('LAUNCHED');
+		await expect(ended).toContainText('Ended');
+		expect([at('Summarize the CI log'), at('List the OAuth scopes')])
+			.toEqual([at('Review the OAuth callback for token leaks') + 1, at('Review the OAuth callback for token leaks') + 2]);
 		await expect.poll(() => page.evaluate(() => localStorage.getItem('monitorSort'))).toBe('tree');
 		await expect
 			.poll(() => page.evaluate(() => localStorage.getItem('monitorSortBeforeTree')))

@@ -9,6 +9,7 @@
     "roots",
     "sessions",
     "subagents",
+    "ended",
     "diagnostics"
   ],
   "properties": {
@@ -32,6 +33,11 @@
       "type": "integer",
       "minimum": 0,
       "description": "Number of subagent nodes."
+    },
+    "ended": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Number of ended nodes (sessions a live session started that are no longer live)."
     },
     "diagnostics": {
       "type": "object",
@@ -183,6 +189,10 @@
           "type": "string",
           "description": "provider:id of the peer's live session, when the messages name it or a live teammate of the same team has the name. Absent for a name only."
         },
+        "label": {
+          "type": "string",
+          "description": "When `name` is an agent ID (a SendMessage to a background subagent): the subagent's name, description or type from its `subagents/agent-<id>.meta.json`."
+        },
         "sent": {
           "type": "integer",
           "minimum": 0,
@@ -192,6 +202,37 @@
           "type": "integer",
           "minimum": 0,
           "description": "Messages from the peer in this session's transcript."
+        }
+      }
+    },
+    "endedLaunch": {
+      "type": "object",
+      "description": "A Claude Code session this session started (`claude -p` from a Bash tool call) that is no longer live, from the `derived-from` record (`via: subprocess`) at the top of its transcript.",
+      "required": [
+        "id",
+        "startedAt",
+        "endedAt"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Its Claude Code session ID."
+        },
+        "title": {
+          "type": "string",
+          "description": "Its first prompt, on one line, cut to 200 characters. Left out by --compact."
+        },
+        "projectPath": {
+          "type": "string",
+          "description": "Its working folder."
+        },
+        "startedAt": {
+          "type": "string",
+          "description": "Time of its first record (RFC 3339)."
+        },
+        "endedAt": {
+          "type": "string",
+          "description": "When its transcript was last written (RFC 3339)."
         }
       }
     },
@@ -379,6 +420,13 @@
             "$ref": "#/$defs/messagePeer"
           }
         },
+        "endedLaunches": {
+          "type": "array",
+          "description": "Live Claude Code sessions only, when not empty: the sessions it started that are no longer live, newest first, at most 20.",
+          "items": {
+            "$ref": "#/$defs/endedLaunch"
+          }
+        },
         "codexTitle": {
           "type": "string",
           "description": "Codex's own thread title."
@@ -438,7 +486,7 @@
     },
     "node": {
       "type": "object",
-      "description": "One node of the tree: a live session, or a Claude Code subagent (an Agent or Task tool call in its parent session's transcript; not a session).",
+      "description": "One node of the tree: a live session, a Claude Code subagent (an Agent or Task tool call in its parent session's transcript; not a session), or an ended Claude Code session that its live parent started.",
       "required": [
         "key",
         "type",
@@ -449,22 +497,23 @@
       "properties": {
         "key": {
           "type": "string",
-          "description": "A session node: its sessionKey. A subagent node: `<parent sessionKey>#<tool use id>`, a label that is not a session key and is not meant to be split."
+          "description": "A session node: its sessionKey. A subagent node: `<parent sessionKey>#<tool use id>`, a label that is not a session key and is not meant to be split. An ended node: its sessionKey (claudeCode:<id>)."
         },
         "type": {
           "type": "string",
           "enum": [
             "session",
-            "subagent"
+            "subagent",
+            "ended"
           ],
-          "description": "session or subagent."
+          "description": "session, subagent or ended."
         },
         "provider": {
           "$ref": "#/$defs/provider"
         },
         "id": {
           "type": "string",
-          "description": "The session ID, or the subagent's tool use ID."
+          "description": "The session ID (session and ended nodes), or the subagent's tool use ID."
         },
         "status": {
           "$ref": "#/$defs/status"
@@ -483,7 +532,7 @@
         },
         "via": {
           "type": "string",
-          "description": "Children only: the recorded field the link comes from. Known values: parentTranscript, teammate.leadSessionId, parentThreadId, rootSessionId, launchedBy."
+          "description": "Children only: the recorded field the link comes from. Known values: parentTranscript, teammate.leadSessionId, parentThreadId, rootSessionId, launchedBy, derivedFrom (ended nodes: the child's derived-from record)."
         },
         "inferred": {
           "type": "boolean",
@@ -507,11 +556,23 @@
         },
         "startedAt": {
           "type": "string",
-          "description": "Subagent nodes: time of the call, as recorded."
+          "description": "Subagent nodes: time of the call, as recorded. Ended nodes: time of the session's first record."
         },
         "completedAt": {
           "type": "string",
           "description": "Subagent nodes: time of the result, as recorded. Left out until there is one."
+        },
+        "title": {
+          "type": "string",
+          "description": "Ended nodes: the session's first prompt, one line, cut to 200 characters. Left out with --compact and when empty."
+        },
+        "projectPath": {
+          "type": "string",
+          "description": "Ended nodes: the session's working folder."
+        },
+        "endedAt": {
+          "type": "string",
+          "description": "Ended nodes: when its transcript was last written."
         },
         "children": {
           "type": "array",

@@ -32,6 +32,20 @@ pub(crate) fn compact_session(s: &session::enrichment::Session) -> serde_json::V
         "teammate": s.teammate,
         "launchedBy": s.launched_by,
         "messagePeers": (!s.message_peers.is_empty()).then_some(&s.message_peers),
+        // Without the first prompts: compact leaves out conversation text.
+        "endedLaunches": (!s.ended_launches.is_empty()).then(|| {
+            s.ended_launches
+                .iter()
+                .map(|e| {
+                    serde_json::json!({
+                        "id": e.id,
+                        "projectPath": e.project_path,
+                        "startedAt": e.started_at,
+                        "endedAt": e.ended_at,
+                    })
+                })
+                .collect::<Vec<_>>()
+        }),
         "codexTitle": s.codex_title,
         "cursorTitle": s.cursor_title,
         "aiTitle": s.ai_title,
