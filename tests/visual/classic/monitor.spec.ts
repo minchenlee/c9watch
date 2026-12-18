@@ -294,6 +294,29 @@ test.describe('expanded card overlay', () => {
 		await snap(page, 'overlay-approval');
 	});
 
+	test('messages other agents sent are not shown as the person\'s', async ({ page }, testInfo) => {
+		await openClassic(page, { agentMessages: true });
+		await card(page, 'OAuth2 login with Google and GitHub').click();
+		await settle(page);
+		const bubbles = page.locator('.message-bubble');
+		// Herdr Core: the sender's terminal name, without the wrapper.
+		const review = bubbles.filter({ hasText: 'The access token is written' });
+		await expect(review.locator('.message-role')).toHaveText('Agent message');
+		await expect(review.locator('.sender-name')).toHaveText('review');
+		await expect(review).not.toContainText('hc from');
+		// Two pasted in one turn: each under its sender.
+		const two = bubbles.filter({ hasText: '12 of 12 callback tests pass.' });
+		await expect(two.locator('.sender-name')).toHaveText(['tests', 'deploy']);
+		await expect(two).not.toContainText('pasted_content');
+		// A teammate's.
+		await expect(bubbles.filter({ hasText: 'The README has the new login steps.' }).locator('.sender-name')).toHaveText('docs-writer');
+		// A person who quotes a block is still the author.
+		const quoted = bubbles.filter({ hasText: 'Also add the GitHub provider' });
+		await expect(quoted.locator('.message-role')).toHaveText('You');
+		await expect(bubbles.filter({ hasText: 'Add OAuth2 login with Google and GitHub providers' }).locator('.message-role')).toHaveText('You');
+		await snapOrSkipWithoutBaseline(page, testInfo, 'overlay-agent-messages');
+	});
+
 	test('narrow window', async ({ page }) => {
 		await openClassic(page);
 		await page.setViewportSize({ width: 900, height: 1500 });

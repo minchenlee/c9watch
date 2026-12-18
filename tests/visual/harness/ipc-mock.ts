@@ -12,6 +12,7 @@ import { activity, activityConversations, activitySubagents, largeActivity, rich
 import { harnessDoctor, harnessDoctorAttention, uncertainReason } from '../classic/fixtures/harness';
 import { goneActivity, goneSessionId, historyWithGoneRow, localIndexStatus, retentionChange, retentionPreview } from '../classic/fixtures/local-index';
 import { treeEndedLaunches, treeMessagePeers, treeSessions } from '../classic/fixtures/tree';
+import { agentMessagesConversation, agentMessagesSessionId } from '../classic/fixtures/agent-messages';
 
 export interface VisualOptions {
 	/** Tauri window label: `main` or `popover`. */
@@ -43,6 +44,8 @@ export interface VisualOptions {
 	harness?: 'attention';
 	/** Add a teammate and a Codex child thread for the tree view. */
 	tree?: boolean;
+	/** Serve a conversation with messages other agents sent (Herdr Core, teammates). */
+	agentMessages?: boolean;
 }
 
 declare global {
@@ -109,6 +112,7 @@ function handle(cmd: string, args: Args): unknown {
 			return options.harness === 'attention' ? harnessDoctorAttention : harnessDoctor;
 		case 'get_conversation': {
 			const id = String(args?.sessionId);
+			if (options.agentMessages && id === agentMessagesSessionId) return agentMessagesConversation;
 			if (options.activity && options.activityRich && richActivity.conversation.sessionId === id) return richActivity.conversation;
 			if (options.activity && activityConversations[id]) return activityConversations[id];
 			return fx.conversations[id] ?? { sessionId: id, provider: args?.provider, messages: [] };
