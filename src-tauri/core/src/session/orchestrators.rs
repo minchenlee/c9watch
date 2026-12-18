@@ -356,18 +356,23 @@ static THREADS: LazyLock<Mutex<HashMap<(u32, String), Option<String>>>> =
 /// The T3 Code thread of a session's process, from its starting
 /// environment. Read once per process.
 fn thread_of(session: &Session) -> Option<String> {
-    if session.pid == 0 {
+    // A Codex session has no pid of its own: its thread's holder has.
+    let pid = if session.pid != 0 {
+        session.pid
+    } else if session.provider == SessionProvider::Codex {
+        crate::session::agent_liveness::codex_thread_holder(&session.id)?
+    } else {
         return None;
-    }
+    };
     let mut cache = THREADS.lock().ok()?;
     if cache.len() > 256 {
         cache.clear();
     }
     cache
         // With the session: a pid is used again.
-        .entry((session.pid, session.id.clone()))
+        .entry((pid, session.id.clone()))
         .or_insert_with(|| {
-            crate::actions::process_env(session.pid)
+            crate::actions::process_env(pid)
                 .get(T3_THREAD_VAR)
                 .filter(|t| !t.is_empty())
                 .cloned()
