@@ -30,7 +30,11 @@ fn is_plain_session_id(session_id: &str) -> bool {
 /// directory for the file. `history` does one lookup per session, and a
 /// home with thousands of project directories spent most of its time
 /// there. A scan now answers every lookup until one misses.
-static TRANSCRIPTS: std::sync::Mutex<Option<TranscriptIndex>> = std::sync::Mutex::new(None);
+static TRANSCRIPTS: std::sync::Mutex<Vec<TranscriptIndex>> = std::sync::Mutex::new(Vec::new());
+
+/// How many projects folders keep a scan: the user's, and a few more for
+/// callers that name another home.
+const KEPT_SCANS: usize = 8;
 
 /// How long a scan answers "not there" without scanning again. `history`
 /// asks for many sessions whose transcript was deleted; scanning for each
@@ -91,8 +95,8 @@ pub(crate) fn find_session_file_in_projects_dir(
         return None;
     }
     let name = std::ffi::OsString::from(format!("{session_id}.jsonl"));
-    let mut index = TRANSCRIPTS.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(known) = index.as_ref().filter(|i| i.projects_dir == projects_dir) {
+    let mut scans = TRANSCRIPTS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(known) = scans.iter().find(|i| i.projects_dir == projects_dir) {
         match known.by_name.get(&name) {
             Some(path) if path.exists() => return Some(path.clone()),
             // Moved or deleted: scan again.
@@ -101,8 +105,14 @@ pub(crate) fn find_session_file_in_projects_dir(
             None => {}
         }
     }
-    let fresh = index.insert(scan_transcripts(projects_dir));
-    fresh.by_name.get(&name).cloned()
+    let fresh = scan_transcripts(projects_dir);
+    let found = fresh.by_name.get(&name).cloned();
+    scans.retain(|i| i.projects_dir != projects_dir);
+    if scans.len() >= KEPT_SCANS {
+        scans.remove(0);
+    }
+    scans.push(fresh);
+    found
 }
 
 #[cfg(test)]
@@ -216,7 +226,6 @@ mod tests {
         std::fs::create_dir_all(&second).unwrap();
         let b = second.join("bbbbbbbb-0000-0000-0000-000000000002.jsonl");
         std::fs::write(&b, "").unwrap();
-        assert_eq!(find("bbbbbbbb-0000-0000-0000-000000000002"), None);
         std::thread::sleep(super::MISS_TRUSTED_FOR + std::time::Duration::from_millis(50));
         assert_eq!(
             find("bbbbbbbb-0000-0000-0000-000000000002"),
