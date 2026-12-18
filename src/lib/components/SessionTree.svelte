@@ -114,7 +114,7 @@
 				<ul class="tree-children">
 					{@render branch(node.children, depth + 1, peers.length > 0)}
 					{#if peers.length > 0}
-						<li class="tree-item child last" style="--depth: {depth + 1}">
+						<li class="tree-item child last messages" style="--depth: {depth + 1}">
 							<div class="tree-row child messages" style="--depth: {depth + 1}">
 								<span class="tree-connector" aria-hidden="true"></span>
 								<span class="tree-relation">MSGS</span>
