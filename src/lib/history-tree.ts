@@ -1,0 +1,118 @@
+/**
+ * History "BY TREE": inside a project, the sessions that hang together
+ * (a lead and the sessions it launched, messaged or spawned; `entry.tree`
+ * from the local index) are drawn as a tree, like the Monitor's tree view,
+ * and the rest follow under "On their own".
+ */
+import type { HistoryEntry } from './types';
+
+export interface TreeRowMeta {
+	/** 0 for a tree's top row and for sessions on their own. */
+	depth: number;
+	/** Connector drawn before a child: `├─` or `└─`, indented by depth. */
+	connector: string | null;
+	relation: string | null;
+	inferred: boolean;
+	/** On a tree's first row: its title row. */
+	treeHeader: { title: string; size: number; timestamp: number } | null;
+	/** On the first session on its own after trees: how many there are. */
+	ownHeader: number | null;
+	/** Rows that get a number: tops of trees and sessions on their own. */
+	numbered: boolean;
+	/** The row's number, counting numbered rows only; null for children. */
+	number: number | null;
+}
+
+const keyOf = (e: HistoryEntry) => `${e.provider}:${e.sessionId}`;
+
+/**
+ * `entries` (already sorted newest or oldest first) in tree order, with how
+ * to draw each row. `title` names an entry (its title or first prompt).
+ */
+export function arrangeByTree(
+	entries: HistoryEntry[],
+	order: 'newest' | 'oldest',
+	title: (e: HistoryEntry) => string
+): { entries: HistoryEntry[]; meta: Map<string, TreeRowMeta>; trees: number } {
+	const byRoot = new Map<string, HistoryEntry[]>();
+	const lone: HistoryEntry[] = [];
+	for (const e of entries) {
+		const root = e.tree && e.tree.size > 1 ? e.tree.root : null;
+		if (!root) lone.push(e);
+		else byRoot.set(root, [...(byRoot.get(root) ?? []), e]);
+	}
+	// A "tree" with one shown member (the others filtered out) is on its own.
+	for (const [root, members] of [...byRoot]) {
+		if (members.length < 2) {
+			byRoot.delete(root);
+			lone.push(...members);
+		}
+	}
+	const newer = (a: number, b: number) => (order === 'newest' ? b - a : a - b);
+	lone.sort((a, b) => newer(a.timestamp, b.timestamp));
+
+	const out: HistoryEntry[] = [];
+	const meta = new Map<string, TreeRowMeta>();
+	const blocks = [...byRoot.values()].sort((a, b) =>
+		newer(Math.max(...a.map((e) => e.timestamp)), Math.max(...b.map((e) => e.timestamp)))
+	);
+	for (const members of blocks) {
+		const present = new Map(members.map((e) => [keyOf(e), e]));
+		const children = new Map<string, HistoryEntry[]>();
+		const tops: HistoryEntry[] = [];
+		for (const e of members) {
+			const parent = e.tree?.parent;
+			if (parent && present.has(parent) && parent !== keyOf(e)) {
+				children.set(parent, [...(children.get(parent) ?? []), e]);
+			} else {
+				tops.push(e);
+			}
+		}
+		tops.sort((a, b) => a.timestamp - b.timestamp);
+		for (const list of children.values()) list.sort((a, b) => a.timestamp - b.timestamp);
+		const first = tops[0];
+		const seen = new Set<string>();
+		const walk = (e: HistoryEntry, depth: number, last: boolean) => {
+			const key = keyOf(e);
+			if (seen.has(key)) return;
+			seen.add(key);
+			out.push(e);
+			meta.set(key, {
+				depth,
+				connector: depth > 0 ? `${'   '.repeat(depth - 1)}${last ? '└─' : '├─'}` : null,
+				relation: depth > 0 ? (e.tree?.relation ?? null) : null,
+				inferred: depth > 0 && !!e.tree?.inferred,
+				treeHeader:
+					e === first
+						? { title: title(first), size: members.length, timestamp: Math.max(...members.map((m) => m.timestamp)) }
+						: null,
+				ownHeader: null,
+				numbered: depth === 0,
+				number: null
+			});
+			const kids = children.get(key) ?? [];
+			kids.forEach((kid, i) => walk(kid, depth + 1, i === kids.length - 1));
+		};
+		// Members under a parent that is filtered out hang under the first top.
+		tops.forEach((top, i) => walk(top, i === 0 ? 0 : 1, i === tops.length - 1));
+	}
+	lone.forEach((e, i) => {
+		out.push(e);
+		meta.set(keyOf(e), {
+			depth: 0,
+			connector: null,
+			relation: null,
+			inferred: false,
+			treeHeader: null,
+			ownHeader: i === 0 && blocks.length > 0 ? lone.length : null,
+			numbered: true,
+			number: null
+		});
+	});
+	let n = 0;
+	for (const e of out) {
+		const m = meta.get(keyOf(e))!;
+		if (m.numbered) m.number = ++n;
+	}
+	return { entries: out, meta, trees: blocks.length };
+}
