@@ -1200,6 +1200,13 @@ pub(crate) fn load_default_listing(home: &Path) -> Vec<CodexRolloutSnapshot> {
     load_listing_snapshots(&default_sessions_root(home), &default_cache_path(home))
 }
 
+impl CodexRolloutSnapshot {
+    /// Every rollout file this thread was read from.
+    pub(crate) fn rollout_paths(&self) -> impl Iterator<Item = &PathBuf> {
+        self.paths.iter().chain(std::iter::once(&self.path))
+    }
+}
+
 pub(crate) fn search_rollout<F>(
     snapshot: &CodexRolloutSnapshot,
     query: &str,
