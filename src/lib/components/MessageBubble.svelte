@@ -2,6 +2,7 @@
 	import type { Message } from '$lib/types';
 	import { renderMarkdown } from '$lib/markdown';
 	import { formatMessageTime } from '$lib/time-utils';
+	import { agentMessageSenders, parseAgentMessage } from '$lib/agent-message';
 
 	interface Props {
 		message: Message;
@@ -16,10 +17,15 @@
 	let isToolResult = $derived(message.messageType === 'ToolResult');
 	let isSystem = $derived(message.messageType === 'System');
 
+	// A user turn another agent sent (Herdr Core, teammates, cross-session):
+	// the transcript records it as input, the bubble names who sent it.
+	let agentParts = $derived(isUser ? parseAgentMessage(message.content) : null);
+	let agentSenders = $derived(agentParts ? agentMessageSenders(agentParts) : []);
+
 	let roleLabel = $derived.by(() => {
 		switch (message.messageType) {
 			case 'User':
-				return 'You';
+				return agentParts ? 'Agent message' : 'You';
 			case 'Assistant':
 				return 'Agent';
 			case 'Thinking':
@@ -38,7 +44,7 @@
 	let roleIcon = $derived.by(() => {
 		switch (message.messageType) {
 			case 'User':
-				return '→';
+				return agentParts ? '⇄' : '→';
 			case 'Assistant':
 				return '◆';
 			case 'Thinking':
@@ -61,7 +67,8 @@
 
 <div
 	class="message-bubble"
-	class:user={isUser}
+	class:user={isUser && !agentParts}
+	class:agent-message={!!agentParts}
 	class:assistant={isAssistant}
 	class:thinking={isThinking}
 	class:tool-use={isToolUse}
@@ -71,6 +78,10 @@
 	<div class="message-header">
 		<span class="message-icon">{roleIcon}</span>
 		<span class="message-role">{roleLabel}</span>
+		{#if agentParts && agentSenders.length === 1}
+			<span class="sender-from">from</span>
+			<span class="sender-name" title={agentParts[0].address}>{agentSenders[0]}</span>
+		{/if}
 		<span class="message-time">{formatMessageTime(message.timestamp)}</span>
 	</div>
 
@@ -82,7 +93,16 @@
 		</div>
 	{/if}
 
-	{#if message.content}
+	{#if agentParts}
+		{#each agentParts as part, i (i)}
+			{#if agentSenders.length > 1}
+				<div class="sender-line"><span class="sender-from">from</span> <span class="sender-name" title={part.address}>{part.from}</span></div>
+			{/if}
+			<div class="message-content agent-part">
+				{@html renderMarkdown(part.body, { codeDots: true })}
+			</div>
+		{/each}
+	{:else if message.content}
 		<div class="message-content">
 			{#if isAssistant || isUser}
 				{@html renderedContent}
@@ -138,6 +158,38 @@
 		border-left: 1px solid var(--accent-purple);
 		background: color-mix(in srgb, var(--accent-purple) 3%, transparent);
 		opacity: 0.7;
+	}
+
+	.message-bubble.agent-message {
+		border-left: 2px solid var(--text-muted);
+		background: rgba(255, 255, 255, 0.01);
+	}
+
+	.message-bubble.agent-message .message-role {
+		color: var(--text-secondary);
+	}
+
+	.sender-from,
+	.sender-name {
+		font-family: var(--font-mono);
+		font-size: 12px;
+		color: var(--text-muted);
+	}
+
+	.sender-name {
+		color: var(--text-primary);
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.sender-line {
+		margin-bottom: var(--space-xs);
+	}
+
+	.agent-part + .sender-line {
+		margin-top: var(--space-md);
 	}
 
 	.message-header {

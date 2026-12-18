@@ -2,6 +2,7 @@
 	import type { Conversation, Message } from '$lib/types';
 	import { flyIn } from '$lib/transitions';
 	import { isNavItem } from '$lib/message-filters';
+	import { parseAgentMessage } from '$lib/agent-message';
 	import { toolCallTitle } from '$lib/tool-calls';
 
 	interface Props {
@@ -26,10 +27,16 @@
 			.filter(({ msg }) => isNavItem(msg, showTools, showThinking));
 	});
 
+	/** An agent's message by its sender and text, without the wrapper. */
+	function navText(message: Message): string {
+		const parts = message.messageType === 'User' ? parseAgentMessage(message.content) : null;
+		return parts ? `${parts[0].from}: ${parts[0].body}` : message.content;
+	}
+
 	function getMessageIcon(message: Message): string {
 		switch (message.messageType) {
 			case 'User':
-				return '→';
+				return parseAgentMessage(message.content) ? '⇄' : '→';
 			case 'Thinking':
 				return '◇';
 			case 'ToolUse':
@@ -44,7 +51,7 @@
 	function getMessageColor(message: Message): string {
 		switch (message.messageType) {
 			case 'User':
-				return 'var(--text-primary)';
+				return parseAgentMessage(message.content) ? 'var(--text-muted)' : 'var(--text-primary)';
 			case 'Thinking':
 				return 'var(--status-permission)';
 			case 'ToolUse':
@@ -112,7 +119,7 @@
 			>
 				<span class="nav-index">{index + 1}</span>
 				<span class="nav-icon">{getMessageIcon(msg)}</span>
-				<span class="nav-text">{truncateContent(msg.messageType === 'ToolUse' ? toolCallTitle(msg, projectPath) || msg.content : msg.content)}</span>
+				<span class="nav-text">{truncateContent(msg.messageType === 'ToolUse' ? toolCallTitle(msg, projectPath) || msg.content : navText(msg))}</span>
 				<div class="nav-indicator"></div>
 			</div>
 		{/each}

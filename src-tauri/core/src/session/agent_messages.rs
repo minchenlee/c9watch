@@ -82,6 +82,10 @@ struct Scan {
     len: u64,
     peers: BTreeMap<String, PeerCount>,
     launches: Vec<Launch>,
+    /// What it recorded of Herdr Core (`session::herdr_core`).
+    hc: super::herdr_core::HcScan,
+    /// What it recorded of T3 Code and Orca (`session::orchestrators`).
+    tools: super::orchestrators::ToolScan,
 }
 
 static SCANS: LazyLock<Mutex<HashMap<PathBuf, Scan>>> =
@@ -133,13 +137,17 @@ fn scan_lines(scan: &mut Scan, text: &str) {
         if !(line.contains("SendMessage")
             || line.contains("teammate-message")
             || line.contains("cross-session-message")
-            || line.contains("codex"))
+            || line.contains("codex")
+            || super::herdr_core::wants(line, &scan.hc)
+            || super::orchestrators::wants(line, &scan.tools))
         {
             continue;
         }
         let Ok(entry) = serde_json::from_str::<serde_json::Value>(line) else {
             continue;
         };
+        super::herdr_core::scan_entry(&mut scan.hc, &entry);
+        super::orchestrators::scan_entry(&mut scan.tools, &entry);
         match entry.get("type").and_then(|t| t.as_str()) {
             Some("assistant") => scan_assistant(scan, &entry),
             Some("user") => scan_user(scan, &entry),
@@ -234,7 +242,7 @@ fn scan_user(scan: &mut Scan, entry: &serde_json::Value) {
 }
 
 /// The opening tags (up to `>`) of `prefix` in `text`.
-fn tags<'a>(text: &'a str, prefix: &'a str) -> impl Iterator<Item = &'a str> + 'a {
+pub(super) fn tags<'a>(text: &'a str, prefix: &'a str) -> impl Iterator<Item = &'a str> + 'a {
     text.match_indices(prefix).filter_map(move |(at, _)| {
         let rest = &text[at + prefix.len()..];
         // `<teammate-message>` without attributes, or a longer tag name.
@@ -246,7 +254,7 @@ fn tags<'a>(text: &'a str, prefix: &'a str) -> impl Iterator<Item = &'a str> + '
 }
 
 /// `name="value"` in a tag.
-fn attr(tag: &str, name: &str) -> Option<String> {
+pub(super) fn attr(tag: &str, name: &str) -> Option<String> {
     let mut from = 0;
     while let Some(at) = tag[from..].find(name) {
         let start = from + at;
@@ -267,7 +275,7 @@ fn attr(tag: &str, name: &str) -> Option<String> {
 /// parentheses outside quotes (so `(codex exec …)` and `$(…)` are
 /// commands of their own). Not a shell: no expansion, and a heredoc's body
 /// is read as words, which only matters after the command that reads it.
-fn simple_commands(line: &str) -> Vec<Vec<String>> {
+pub(super) fn simple_commands(line: &str) -> Vec<Vec<String>> {
     let mut commands = Vec::new();
     let mut words: Vec<String> = Vec::new();
     let mut word = String::new();
@@ -461,6 +469,18 @@ pub(crate) fn fill(sessions: &mut [Session]) {
         label_subagents(path, scan);
     }
     apply(sessions, &scans);
+    super::herdr_core::fill(sessions, |s| {
+        (s.provider == SessionProvider::ClaudeCode)
+            .then(|| s.transcript_path.as_ref().and_then(|p| scans.get(p)))
+            .flatten()
+            .map(|scan| &scan.hc)
+    });
+    super::orchestrators::fill(sessions, |s| {
+        (s.provider == SessionProvider::ClaudeCode)
+            .then(|| s.transcript_path.as_ref().and_then(|p| scans.get(p)))
+            .flatten()
+            .map(|scan| &scan.tools)
+    });
 }
 
 /// Whether `name` can be an agent ID (and a file name part): letters,

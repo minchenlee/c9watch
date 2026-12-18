@@ -363,6 +363,41 @@ Not every `claude -p` writes the record (one started with
 `--no-session-persistence` or another config folder has no transcript here);
 those are not shown once they end.
 
+Sessions run through Herdr Core (`hc`, read from herdr-core 0.1.23) are
+tied by terminal address. Herdr Core starts each program with the
+environment of the core, not of the caller, so the variables above do not
+reach it. Instead, the result of an `hc run` Bash tool call lists the
+terminals it started (`address`, and `parent`: the caller's own address). A
+live session whose process started with that address in `HC_TERMINAL_ID`
+(or whose own `hc run` results name it as `parent`), up to 1 minute before
+and 10 minutes after the call, gets `launchedBy` from the live Claude Code
+session that made the call. Recorded, not inferred; it replaces an inferred
+link, never one from the environment. Two cores number their terminals
+alike: a different `HC_TERMINAL_SOCKET` rules a session out, and two live
+sessions at one address link nothing.
+
+`messagePeers` also counts Herdr Core messages: `hc send <target> …` Bash
+tool calls (`sent`; the target is an address or a terminal name) and
+`<hc from="t7 name">…</hc>` blocks in the session's input, also when they
+arrived while it was busy (`received`). A peer is named by its terminal
+name, else its address, and gets `sessionKey` when one live session is at
+that address. Messages a Codex session received, and commands a Codex
+session ran, are not read yet.
+
+T3 Code and Orca are read the same way, from each tool's source only: no
+real record of either was available, so treat both as unverified. For T3
+Code, `launchedBy` follows the thread a `delegate_task` or
+`t3_thread_launch` result names to the live session whose process has that
+`T3CODE_THREAD_ID`; `messagePeers` counts `t3_thread_send` calls (`sent`)
+and inputs that begin with T3 Code's `[T3 Code: the agent in T3 thread "…"
+sent this message, not the user.]` note (`received`), by thread ID. For
+Orca, a worker's first input is Orca's brief, which holds its dispatch ID;
+`launchedBy` points at the live session whose `orca orchestration
+worker-start` result names that ID. `messagePeers` counts `orca
+orchestration send` and `ask` (`sent`; without `--to` the peer is the
+`coordinator`), the brief, and the senders an `orca orchestration check`
+result lists (`received`).
+
 `messagePeers` (live Claude Code sessions, when not empty) counts the agent
 messages in the session's transcript: `SendMessage` calls it made (`sent`, by
 recipient; broadcasts to `*` are not counted) and `<teammate-message>` /
