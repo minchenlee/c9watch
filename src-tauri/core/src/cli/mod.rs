@@ -22,6 +22,7 @@ pub mod contract;
 mod cost;
 mod groups;
 mod index;
+pub mod live;
 mod report;
 mod review;
 pub(crate) mod session_json;
@@ -189,8 +190,11 @@ where
     if gui_available && launches_gui(args.get(1).map(|a| a.as_os_str())) {
         return Entry::Gui;
     }
-    match Cli::try_parse_from(args) {
-        Ok(cli) => Entry::Run(cli),
+    match Cli::try_parse_from(&args) {
+        Ok(cli) => {
+            live::remember_args(&args);
+            Entry::Run(cli)
+        }
         Err(error) => Entry::Exit(error),
     }
 }
@@ -563,6 +567,12 @@ pub enum Commands {
 pub fn run(cli: Cli) {
     // Suppress debug log stderr noise — agents shouldn't see warnings
     crate::debug_log::set_quiet(true);
+    // The running app answers the session-list commands from its warm
+    // detector; without one the command detects on its own below.
+    if let Some(answered) = live::ask_app(&cli.command) {
+        println!("{answered}");
+        return;
+    }
     if cli.command.reads_live_transcripts() {
         if let Some(path) = crate::session::scan_store::default_path() {
             crate::session::scan_store::enable(path);
@@ -707,14 +717,18 @@ pub fn run(cli: Cli) {
 }
 
 pub fn print_json(value: &impl serde::Serialize, pretty: bool) -> Result<(), String> {
-    let output = if pretty {
+    println!("{}", json_text(value, pretty)?);
+    Ok(())
+}
+
+/// What [`print_json`] prints, without the line end.
+pub(crate) fn json_text(value: &impl serde::Serialize, pretty: bool) -> Result<String, String> {
+    if pretty {
         serde_json::to_string_pretty(value)
     } else {
         serde_json::to_string(value)
     }
-    .map_err(|e| format!("Failed to serialize output: {}", e))?;
-    println!("{}", output);
-    Ok(())
+    .map_err(|e| format!("Failed to serialize output: {}", e))
 }
 
 // ── Commands ────────────────────────────────────────────────────────
@@ -729,8 +743,28 @@ fn cmd_list(
 ) -> Result<(), String> {
     let (sessions, diagnostics) =
         session::enrichment::detect_and_enrich_sessions_for(detect.filter())?;
+    let output = list_value(
+        sessions,
+        diagnostics,
+        project_filter,
+        status_filter,
+        compact,
+        group,
+    );
+    print_json(&output, pretty)
+}
+
+/// What `list` prints for these sessions.
+pub(crate) fn list_value(
+    sessions: Vec<session::enrichment::Session>,
+    diagnostics: session::DetectionDiagnostics,
+    project_filter: Option<&str>,
+    status_filter: Option<&str>,
+    compact: bool,
+    group: Option<groups::GroupBy>,
+) -> serde_json::Value {
     let index_path = session::local_index::default_index_path();
-    let output = list_output_grouped(
+    list_output_grouped(
         sessions,
         diagnostics,
         project_filter,
@@ -738,8 +772,7 @@ fn cmd_list(
         compact,
         group,
         index_path.as_deref(),
-    );
-    print_json(&output, pretty)
+    )
 }
 
 /// `list_output`, with `groupBy` and `groups` when `group` is given.
@@ -834,7 +867,14 @@ fn cmd_status(
     detect: &DetectArgs,
 ) -> Result<(), String> {
     let (sessions, _) = session::enrichment::detect_and_enrich_sessions_for(detect.filter())?;
+    print_json(&status_value(&sessions, project_filter), pretty)
+}
 
+/// What `status` prints for these sessions.
+pub(crate) fn status_value(
+    sessions: &[session::Session],
+    project_filter: Option<&str>,
+) -> serde_json::Value {
     let filtered: Vec<_> = sessions
         .iter()
         .filter(|s| match project_filter {
@@ -842,8 +882,7 @@ fn cmd_status(
             None => true,
         })
         .collect();
-
-    print_json(&status_json(&filtered), pretty)
+    status_json(&filtered)
 }
 
 /// The `status` object for these sessions.

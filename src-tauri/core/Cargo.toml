@@ -47,6 +47,10 @@ base64 = { version = "0.22", optional = true }
 subtle = { version = "2.6", optional = true }
 clap = { version = "4", features = ["derive"], optional = true }
 
+[[example]]
+name = "live_host"
+required-features = ["cli"]
+
 [dev-dependencies]
 tempfile = "3"
 # Validates the CLI golden files against docs/schema/ (contract v1, roadmap M4).

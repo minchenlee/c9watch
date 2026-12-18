@@ -912,6 +912,20 @@ pub fn run() {
                 Arc::new(Mutex::new(session::DetectorState::new()));
             app.manage(detector_state.clone());
 
+            // `c9watch list`, `status` and `tree` ask this app instead of
+            // detecting on their own while it runs (`cli::live`).
+            #[cfg(feature = "cli")]
+            if let Some(socket) = cli::live::default_socket_path() {
+                if let Err(e) =
+                    cli::live::serve(&socket, cli::live::detect_with(detector_state.clone()))
+                {
+                    debug_log::log_warn(&format!(
+                        "[live] not answering CLI commands on {}: {e}",
+                        socket.display()
+                    ));
+                }
+            }
+
             let ws_state = Arc::new(web_server::WsState::new(
                 sessions_tx.clone(),
                 notifications_tx.clone(),
