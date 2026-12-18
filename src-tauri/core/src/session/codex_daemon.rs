@@ -131,6 +131,62 @@ mod exchange {
     use std::os::unix::net::UnixStream;
     use tungstenite::{Message, WebSocket};
 
+    /// Set while a connect runs on its helper thread.
+    static CONNECTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    /// Connects within [`IO_TIMEOUT`] and the pass deadline. A Unix socket
+    /// connect blocks with no timeout when the daemon stops accepting and its
+    /// listen queue is full, so it runs on a helper thread; a connect still
+    /// blocked from an earlier pass means no new one (no thread piles up),
+    /// and the session keeps its rollout status.
+    fn connect(socket: &Path, deadline: Instant) -> Option<UnixStream> {
+        use std::sync::atomic::Ordering;
+        let wait = deadline
+            .saturating_duration_since(Instant::now())
+            .min(IO_TIMEOUT);
+        if wait.is_zero() || CONNECTING.swap(true, Ordering::AcqRel) {
+            return None;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let path = socket.to_path_buf();
+        let spawned = std::thread::Builder::new()
+            .name("c9watch-codex-daemon-connect".into())
+            .spawn(move || {
+                let result = UnixStream::connect(&path);
+                CONNECTING.store(false, Ordering::Release);
+                let _ = tx.send(result);
+            });
+        if spawned.is_err() {
+            CONNECTING.store(false, Ordering::Release);
+            return None;
+        }
+        rx.recv_timeout(wait).ok()?.ok()
+    }
+
+    /// A daemon that stops accepting: once its listen queue is full a
+    /// connect would block for good; every attempt still returns in time.
+    #[cfg(test)]
+    #[test]
+    fn a_daemon_that_stops_accepting_cannot_stall_a_pass() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("app-server-control.sock");
+        let _listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let mut held = Vec::new();
+        let mut refused = 0;
+        for _ in 0..10_000 {
+            let started = Instant::now();
+            match connect(&path, started + PASS_BUDGET) {
+                Some(stream) => held.push(stream),
+                None => refused += 1,
+            }
+            assert!(started.elapsed() < IO_TIMEOUT + Duration::from_millis(500));
+            if refused >= 3 {
+                break;
+            }
+        }
+        assert!(refused >= 3, "the queue never filled ({} held)", held.len());
+    }
+
     pub(super) struct Session {
         ws: WebSocket<UnixStream>,
         deadline: Instant,
@@ -139,7 +195,7 @@ mod exchange {
 
     impl Session {
         pub(super) fn open(socket: &Path, deadline: Instant) -> Option<Self> {
-            let stream = UnixStream::connect(socket).ok()?;
+            let stream = connect(socket, deadline)?;
             stream.set_read_timeout(Some(IO_TIMEOUT)).ok()?;
             stream.set_write_timeout(Some(IO_TIMEOUT)).ok()?;
             let (ws, _) = tungstenite::client::client("ws://localhost/", stream).ok()?;
