@@ -162,7 +162,9 @@ Each message includes:
 session instead of the conversation: the prompt it was given, its final text
 once it finished, and its totals, as the app's subagent panel shows them. The
 id is the `id` of the subagent's node in [`tree`](#tree--who-started-whom)
-(the Agent call's `tool_use` id). It cannot be combined with `--last`.
+(the Agent call's `tool_use` id, or a `repl_…` id for a subagent started
+inside a REPL call, read from its `subagents/agent-<id>.meta.json`; those
+have no token or tool totals). It cannot be combined with `--last`.
 
 ```bash
 c9watch view claudeCode:<session-id> --subagent toolu_01abc --pretty
@@ -184,7 +186,7 @@ c9watch view claudeCode:<session-id> --subagent toolu_01abc --pretty
 
 `status` is `running` or `completed`; `result`, `completedAt` and the totals
 are `null` until the records hold them. A session of another provider, or an
-id the session has no Agent call for, exits 1.
+id the session has no subagent for, exits 1.
 
 ### `search` — Find Past Sessions
 
