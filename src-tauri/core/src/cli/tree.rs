@@ -406,6 +406,7 @@ mod tests {
             root_session_id: None,
             teammate: None,
             launched_by: None,
+            ended_launches: Vec::new(),
             status_certainty: None,
         }
     }
@@ -435,6 +436,7 @@ mod tests {
             root_session_id: Some(parent.unwrap_or(id).to_string()),
             teammate: None,
             launched_by: None,
+            ended_launches: Vec::new(),
             status_certainty: None,
         }
     }

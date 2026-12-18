@@ -6,6 +6,7 @@
     "hiddenClaudeSessions": [],
     "processesWithCwd": 0
   },
+  "ended": 0,
   "roots": [
     {
       "children": [
@@ -248,6 +249,5 @@
     }
   ],
   "sessions": 7,
-  "subagents": 3,
-  "ended": 0
+  "subagents": 3
 }
