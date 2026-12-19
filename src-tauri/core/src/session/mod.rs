@@ -9,6 +9,7 @@ pub mod claude_files;
 pub use claude_files::{find_claude_session_file, find_claude_session_file_under};
 pub mod agent_messages;
 pub mod codex;
+pub(crate) mod codex_daemon;
 #[cfg(test)]
 mod corpus_replay;
 /// Corpus staging and golden comparison, shared with `src-tauri/tests/`.

@@ -254,7 +254,10 @@ fn codex_status_reported(
         .pending_action
         .as_ref()
         .filter(|action| {
-            pending.is_some() && action.kind == crate::session::codex::CodexPendingKind::Escalation
+            pending.is_some()
+                && action.kind == crate::session::codex::CodexPendingKind::Escalation
+                // The daemon's word is not a guess a report must override.
+                && summary.daemon_status.is_none()
         })
         .and_then(|action| action.since_ms);
     let base = codex_status(summary, now_ms);

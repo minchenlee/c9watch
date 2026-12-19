@@ -238,12 +238,16 @@ use Scenario as Sc;
 use SessionStatus::{NeedsAttention, WaitingForInput, Working};
 use Source as So;
 
-const CODEX_APPROVAL_HEURISTIC: &str = "an escalated tool call with no later record for 35 s \
-(`CODEX_ESCALATION_APPROVAL_DELAY_MS`) counts as waiting for approval. Known errors: (a) after \
-the user approves, approval delay + the command's 30 s yield can pass 35 s and show \
-NeedsAttention for a short time; (b) approvals without a marker (`apply_patch` outside the \
-writable roots, untrusted-mode prompts) stay Working. `request_user_input` is exact. See \
-docs/research/codex-approval-signal-2026-10.md";
+const CODEX_APPROVAL_HEURISTIC: &str = "when the thread runs in Codex's managed app-server \
+daemon (a plain `codex` TUI), c9watch asks the daemon (`thread/read` status `waitingOnApproval` / \
+`waitingOnUserInput` over `$CODEX_HOME/app-server-control/app-server-control.sock`; checked \
+against a real Codex CLI 0.179.0 run) and shows the prompt at once, with neither error below. \
+Otherwise (a TUI with `-c`, `--profile`, `--no-daemon`, `codex exec`, IDE or desktop app) an \
+escalated tool call with no later record for 35 s (`CODEX_ESCALATION_APPROVAL_DELAY_MS`) counts \
+as waiting for approval. Known errors of that guess: (a) after the user approves, approval delay + \
+the command's 30 s yield can pass 35 s and show NeedsAttention for a short time; (b) approvals \
+without a marker (`apply_patch` outside the writable roots, untrusted-mode prompts) stay Working. \
+`request_user_input` is exact. See docs/research/codex-approval-signal-2026-10.md";
 
 const OPENCODE_PID_REUSE_HEURISTIC: &str = "OpenCode writes no pid. A turn in flight (the \
 `time_suspended` claim) counts only while an `opencode` process runs that started before the \
