@@ -489,23 +489,32 @@ pub(crate) fn process_ancestors(pid: u32) -> Vec<(u32, String)> {
     let mut chain = Vec::new();
     let mut current = pid;
     for _ in 0..20 {
-        let Ok(out) = Command::new("ps")
-            .args(["-o", "ppid=,comm=", "-p", &current.to_string()])
-            .output()
-        else {
+        let Some((ppid, comm)) = parent_and_command(current) else {
             break;
         };
-        let line = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        let Some((ppid, comm)) = line.split_once(char::is_whitespace) else {
-            break;
-        };
-        chain.push((current, comm.trim().to_string()));
-        match ppid.trim().parse::<u32>() {
+        chain.push((current, comm));
+        match ppid.parse::<u32>() {
             Ok(ppid) if ppid > 1 => current = ppid,
             _ => break,
         }
     }
     chain
+}
+
+/// The parent pid (as `ps` prints it) and command of a process: from the
+/// process table when it lists the pid, from one `ps` for that pid
+/// otherwise. `None` when `ps` did not run or does not know the pid.
+fn parent_and_command(pid: u32) -> Option<(String, String)> {
+    if let Some(row) = process_table().and_then(|table| table.get(&pid).cloned()) {
+        return Some((row.ppid, row.comm));
+    }
+    let out = Command::new("ps")
+        .args(["-o", "ppid=,comm=", "-p", &pid.to_string()])
+        .output()
+        .ok()?;
+    let line = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let (ppid, comm) = line.split_once(char::is_whitespace)?;
+    Some((ppid.trim().to_string(), comm.trim().to_string()))
 }
 
 /// Run the steps of a jump plan in order; stop at the first failure.
@@ -713,9 +722,92 @@ fn open_session_by_key_with(
     open(session.pid, project_path)
 }
 
-/// Read one `ps -o <field>=` column for a process, trimmed.
-/// Errors only when `ps` cannot be spawned; an unknown pid yields "".
+/// How long one read of the process table is reused. Listing sessions asks
+/// for the parent, tty and command of every session's process and of each
+/// of its ancestors; one `ps` for the whole table answers all of them. A
+/// pid the table does not list (a process started since) is asked for
+/// directly, so the age only bounds how late a changed parent or tty of a
+/// listed pid is seen.
+const PROCESS_TABLE_TTL: Duration = Duration::from_secs(1);
+
+/// One process as `ps` prints it. The fields keep `ps`'s own text, so a
+/// lookup gives what `ps -o <field>= -p <pid>` gives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ProcessRow {
+    ppid: String,
+    tty: String,
+    comm: String,
+}
+
+type ProcessTable = std::sync::Arc<HashMap<u32, ProcessRow>>;
+
+/// The last read and when it was made; a failed read is kept too, so a
+/// missing `ps` is not started again for every lookup.
+static PROCESS_TABLE: Mutex<Option<(Instant, Option<ProcessTable>)>> = Mutex::new(None);
+
+/// Rows of `ps -axo pid=,ppid=,tty=,comm=`. The command comes last because
+/// it can hold spaces (`/Applications/Visual Studio Code.app/...`).
+fn parse_process_table(text: &str) -> HashMap<u32, ProcessRow> {
+    text.lines()
+        .filter_map(|line| {
+            let (pid, rest) = line.trim_start().split_once(char::is_whitespace)?;
+            let (ppid, rest) = rest.trim_start().split_once(char::is_whitespace)?;
+            let rest = rest.trim_start();
+            // A row can have an empty command; then the tty is the last word.
+            let (tty, comm) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+            Some((
+                pid.parse().ok()?,
+                ProcessRow {
+                    ppid: ppid.to_string(),
+                    tty: tty.to_string(),
+                    comm: comm.trim().to_string(),
+                },
+            ))
+        })
+        .collect()
+}
+
+/// The process table, read at most once per [`PROCESS_TABLE_TTL`]. `None`
+/// when `ps` did not run or printed nothing; callers then ask per pid.
+fn process_table() -> Option<ProcessTable> {
+    let mut cached = PROCESS_TABLE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((read_at, table)) = cached.as_ref() {
+        if read_at.elapsed() < PROCESS_TABLE_TTL {
+            return table.clone();
+        }
+    }
+    let table = read_process_table().map(std::sync::Arc::new);
+    *cached = Some((Instant::now(), table.clone()));
+    table
+}
+
+fn read_process_table() -> Option<HashMap<u32, ProcessRow>> {
+    let output = Command::new("ps")
+        .args(["-axww", "-o", "pid=,ppid=,tty=,comm="])
+        .output()
+        .ok()?;
+    let table = parse_process_table(&String::from_utf8_lossy(&output.stdout));
+    (output.status.success() && !table.is_empty()).then_some(table)
+}
+
+/// Read one `ps -o <field>=` column for a process, trimmed: from the
+/// process table when it lists the pid, from one `ps` for that pid
+/// otherwise. Errors only when `ps` cannot be spawned; an unknown pid
+/// yields "".
 fn ps_field(pid: u32, field: &str) -> Result<String, String> {
+    if let Some(row) = process_table().and_then(|table| table.get(&pid).cloned()) {
+        match field {
+            "ppid" => return Ok(row.ppid),
+            "tty" => return Ok(row.tty),
+            "comm" => return Ok(row.comm),
+            _ => {}
+        }
+    }
+    ps_field_of_pid(pid, field)
+}
+
+/// One `ps -o <field>= -p <pid>`.
+fn ps_field_of_pid(pid: u32, field: &str) -> Result<String, String> {
     let output = Command::new("ps")
         .arg("-o")
         .arg(format!("{}=", field))
@@ -1879,6 +1971,56 @@ mod tests {
             .parse()
             .expect("ppid should parse as u32");
         assert!(ppid > 0);
+    }
+
+    #[test]
+    fn process_table_rows_keep_what_ps_prints() {
+        let table = parse_process_table(concat!(
+            "  501     1 ??       /Applications/Visual Studio Code.app/Contents/MacOS/Electron\n",
+            " 7001   501 ttys003  -zsh\n",
+            "72345  7001 ttys003  claude\n",
+            "   88     1 ?        \n",
+            "not a row\n",
+        ));
+        assert_eq!(table.len(), 4);
+        assert_eq!(
+            table[&501],
+            ProcessRow {
+                ppid: "1".to_string(),
+                tty: "??".to_string(),
+                comm: "/Applications/Visual Studio Code.app/Contents/MacOS/Electron".to_string(),
+            }
+        );
+        assert_eq!(table[&72345].ppid, "7001");
+        assert_eq!(table[&72345].tty, "ttys003");
+        assert_eq!(table[&72345].comm, "claude");
+        assert_eq!(table[&88].tty, "?");
+        assert_eq!(table[&88].comm, "");
+    }
+
+    #[test]
+    fn the_process_table_agrees_with_ps_for_one_pid() {
+        let own = std::process::id();
+        let table = read_process_table().expect("ps should list processes");
+        let row = table.get(&own).expect("the table lists this process");
+        for (field, value) in [("ppid", &row.ppid), ("tty", &row.tty), ("comm", &row.comm)] {
+            assert_eq!(
+                value,
+                &ps_field_of_pid(own, field).expect("ps should run"),
+                "{field}"
+            );
+        }
+    }
+
+    #[test]
+    fn ancestors_start_at_the_process_itself() {
+        let own = std::process::id();
+        let chain = process_ancestors(own);
+        assert_eq!(chain.first().map(|(pid, _)| *pid), Some(own));
+        let parent = ps_field_of_pid(own, "ppid").expect("ps should run");
+        if let Some((pid, _)) = chain.get(1) {
+            assert_eq!(pid.to_string(), parent);
+        }
     }
 
     #[test]

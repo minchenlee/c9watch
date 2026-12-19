@@ -85,6 +85,10 @@ pub struct CliSessionSource {
     /// `sdk_transcript_exists`.
     sdk_scan_misses: HashMap<String, Instant>,
     agents_cache: Option<AgentsCache>,
+    /// Whether the next `agents` call may use the backend probe's output
+    /// (`probe_agents_command`) instead of running the command again. Only
+    /// the first call of a source may.
+    probe_output_unused: bool,
     start_times: Box<dyn Fn(&[u32]) -> StartTimes + Send>,
     is_alive: fn(u32) -> bool,
     /// Home directory holding `.claude/`; `None` reads the real one (and
@@ -105,6 +109,7 @@ impl CliSessionSource {
             path_cache: HashMap::new(),
             sdk_scan_misses: HashMap::new(),
             agents_cache: None,
+            probe_output_unused: true,
             start_times: Box::new(process_start_times),
             is_alive: pid_is_alive,
             home: None,
@@ -298,10 +303,19 @@ impl CliSessionSource {
             }
         }
         self.agents_cache = None;
-        // Taken before the spawn: a change that lands mid-spawn makes the next
-        // poll's signature differ, so it's picked up then.
-        let records = dir.map(registry_records).unwrap_or_default();
-        let agents = self.run_agents_command()?;
+        let first_call = std::mem::replace(&mut self.probe_output_unused, false);
+        let probed = (first_call && self.home.is_none() && self.claude_bin == Path::new("claude"))
+            .then(|| take_probed_agents(dir, signature.as_ref()))
+            .flatten();
+        let (records, agents) = match probed {
+            Some(probed) => probed,
+            None => {
+                // Taken before the spawn: a change that lands mid-spawn makes
+                // the next poll's signature differ, so it's picked up then.
+                let records = dir.map(registry_records).unwrap_or_default();
+                (records, self.run_agents_command()?)
+            }
+        };
         if let Some(signature) = signature {
             let pids: Vec<u32> = agents.iter().map(|a| a.pid).collect();
             self.agents_cache = Some(AgentsCache {
@@ -340,55 +354,138 @@ impl CliSessionSource {
     }
 
     fn run_agents_command(&self) -> Result<Vec<CliAgent>, SessionDetectorError> {
-        let mut child = Command::new(&self.claude_bin)
-            .args(["agents", "--json"])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| SessionDetectorError::CliFailed(format!("spawn: {e}")))?;
-
-        // Drain stdout on a background thread to avoid pipe-buffer deadlock
-        // when the child writes more than the OS pipe buffer (typically 64KB).
-        // The reader exits naturally when the child closes stdout (on exit or kill).
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| SessionDetectorError::CliFailed("stdout pipe missing".to_string()))?;
-        let reader = std::thread::spawn(move || {
-            let mut stdout = stdout;
-            let mut buf = Vec::new();
-            let _ = stdout.read_to_end(&mut buf);
-            buf
-        });
-
-        let timeout = Duration::from_secs(2);
-        let status = match child
-            .wait_timeout(timeout)
-            .map_err(|e| SessionDetectorError::CliFailed(format!("wait: {e}")))?
-        {
-            Some(s) => s,
-            None => {
-                let _ = child.kill();
-                // Reap to avoid leaving a zombie on Unix; then join the reader
-                // (kill closes the pipe so the reader exits naturally).
-                let _ = child.wait();
-                let _ = reader.join();
-                return Err(SessionDetectorError::Timeout(timeout.as_millis()));
-            }
-        };
-
-        let buf = reader
-            .join()
-            .map_err(|_| SessionDetectorError::CliFailed("stdout reader panicked".to_string()))?;
-
-        if !status.success() {
-            return Err(SessionDetectorError::CliFailed(format!(
-                "exit code {status:?}"
-            )));
-        }
-
-        parse_cli_agents(&buf)
+        parse_cli_agents(&agents_command_output(
+            &self.claude_bin,
+            Duration::from_secs(2),
+        )?)
     }
+}
+
+/// Runs `<claude_bin> agents --json` and returns what it printed.
+fn agents_command_output(
+    claude_bin: &Path,
+    timeout: Duration,
+) -> Result<Vec<u8>, SessionDetectorError> {
+    let mut child = Command::new(claude_bin)
+        .args(["agents", "--json"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| SessionDetectorError::CliFailed(format!("spawn: {e}")))?;
+
+    // Drain stdout on a background thread to avoid pipe-buffer deadlock
+    // when the child writes more than the OS pipe buffer (typically 64KB).
+    // The reader exits naturally when the child closes stdout (on exit or kill).
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| SessionDetectorError::CliFailed("stdout pipe missing".to_string()))?;
+    let reader = std::thread::spawn(move || {
+        let mut stdout = stdout;
+        let mut buf = Vec::new();
+        let _ = stdout.read_to_end(&mut buf);
+        buf
+    });
+
+    let status = match child
+        .wait_timeout(timeout)
+        .map_err(|e| SessionDetectorError::CliFailed(format!("wait: {e}")))?
+    {
+        Some(s) => s,
+        None => {
+            let _ = child.kill();
+            // Reap to avoid leaving a zombie on Unix; then join the reader
+            // (kill closes the pipe so the reader exits naturally).
+            let _ = child.wait();
+            let _ = reader.join();
+            return Err(SessionDetectorError::Timeout(timeout.as_millis()));
+        }
+    };
+
+    let buf = reader
+        .join()
+        .map_err(|_| SessionDetectorError::CliFailed("stdout reader panicked".to_string()))?;
+
+    if !status.success() {
+        return Err(SessionDetectorError::CliFailed(format!(
+            "exit code {status:?}"
+        )));
+    }
+    Ok(buf)
+}
+
+/// How long the backend probe's `claude agents --json` output may stand in
+/// for the first run of a new source.
+const PROBE_REUSE: Duration = Duration::from_secs(5);
+
+/// What the backend probe's `claude agents --json` printed, with the
+/// registry as it was read before that run.
+struct ProbedAgents {
+    dir: Option<PathBuf>,
+    signature: Option<RegistrySignature>,
+    records: HashMap<String, Value>,
+    stdout: Vec<u8>,
+    ran_at: Instant,
+}
+
+static PROBED_AGENTS: std::sync::Mutex<Option<ProbedAgents>> = std::sync::Mutex::new(None);
+
+/// Whether `claude agents --json` runs and prints a JSON array: the backend
+/// probe. Its output is kept for [`PROBE_REUSE`], so the source the probe
+/// selects does not run the same command again for its first detection.
+pub(crate) fn probe_agents_command() -> bool {
+    let dir = registry_dir(
+        dirs::home_dir().as_deref(),
+        std::env::var_os("CLAUDE_CONFIG_DIR").as_deref(),
+    );
+    let signature = dir.as_deref().and_then(registry_signature);
+    let records = dir.as_deref().map(registry_records).unwrap_or_default();
+    let ran_at = Instant::now();
+    let Ok(stdout) = agents_command_output(Path::new("claude"), Duration::from_secs(3)) else {
+        return false;
+    };
+    if serde_json::from_slice::<Vec<Value>>(&stdout).is_err() {
+        return false;
+    }
+    let probed = ProbedAgents {
+        dir,
+        signature,
+        records,
+        stdout,
+        ran_at,
+    };
+    *PROBED_AGENTS.lock().unwrap_or_else(|e| e.into_inner()) = Some(probed);
+    true
+}
+
+/// The probe's rows and registry records, when the probe ran within
+/// [`PROBE_REUSE`] on the same registry and the registry has not changed
+/// since before it ran. The output is given out once.
+fn take_probed_agents(
+    dir: Option<&Path>,
+    signature: Option<&RegistrySignature>,
+) -> Option<(HashMap<String, Value>, Vec<CliAgent>)> {
+    let probed = PROBED_AGENTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()?;
+    probed_agents_for(probed, dir, signature, Instant::now())
+}
+
+fn probed_agents_for(
+    probed: ProbedAgents,
+    dir: Option<&Path>,
+    signature: Option<&RegistrySignature>,
+    now: Instant,
+) -> Option<(HashMap<String, Value>, Vec<CliAgent>)> {
+    if now.saturating_duration_since(probed.ran_at) >= PROBE_REUSE
+        || probed.dir.as_deref() != dir
+        || probed.signature.as_ref() != signature
+    {
+        return None;
+    }
+    let agents = parse_cli_agents(&probed.stdout).ok()?;
+    Some((probed.records, agents))
 }
 
 impl SessionSource for CliSessionSource {
@@ -921,6 +1018,77 @@ mod tests {
         write_registry_row(&configured.join("sessions"), 1, ROW_A_IDLE, 0);
         std::fs::write(&output, full_schema_json().replace('\n', "") + "\n").unwrap();
         assert_eq!(source.agents_in_registry(dir.as_deref()).unwrap().len(), 2);
+    }
+
+    fn probed(signature: Option<RegistrySignature>, stdout: &str, ran_at: Instant) -> ProbedAgents {
+        ProbedAgents {
+            dir: Some(PathBuf::from("/registry")),
+            signature,
+            records: HashMap::from([("1.json".to_string(), serde_json::json!({"pid": 1}))]),
+            stdout: stdout.as_bytes().to_vec(),
+            ran_at,
+        }
+    }
+
+    #[test]
+    fn probe_output_stands_in_only_for_an_unchanged_registry_and_a_recent_run() {
+        let dir = Path::new("/registry");
+        let signature: RegistrySignature = vec![("1.json".to_string(), None, 10)];
+        let now = Instant::now();
+
+        let (records, agents) = probed_agents_for(
+            probed(Some(signature.clone()), full_schema_json(), now),
+            Some(dir),
+            Some(&signature),
+            now,
+        )
+        .expect("same registry, just run");
+        assert_eq!(agents.len(), 2);
+        assert!(records.contains_key("1.json"));
+
+        // The registry changed since before the probe ran.
+        let changed: RegistrySignature = vec![("1.json".to_string(), None, 11)];
+        assert!(probed_agents_for(
+            probed(Some(signature.clone()), full_schema_json(), now),
+            Some(dir),
+            Some(&changed),
+            now,
+        )
+        .is_none());
+        // Another registry folder.
+        assert!(probed_agents_for(
+            probed(Some(signature.clone()), full_schema_json(), now),
+            Some(Path::new("/other")),
+            Some(&signature),
+            now,
+        )
+        .is_none());
+        // Too long ago.
+        assert!(probed_agents_for(
+            probed(Some(signature.clone()), full_schema_json(), now),
+            Some(dir),
+            Some(&signature),
+            now + PROBE_REUSE,
+        )
+        .is_none());
+        // Rows the detector cannot read: the command runs again and reports it.
+        assert!(probed_agents_for(
+            probed(Some(signature.clone()), r#"[{"cwd":"/tmp/a"}]"#, now),
+            Some(dir),
+            Some(&signature),
+            now,
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn a_source_with_its_own_claude_or_home_never_takes_the_probe_output() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("cli-output.json"), "[]\n").unwrap();
+        let mut source = fixture_cli(tmp.path());
+        assert!(source.probe_output_unused);
+        assert!(source.agents_in_registry(None).unwrap().is_empty());
+        assert!(!source.probe_output_unused, "only the first call may");
     }
 
     fn full_schema_json() -> &'static str {

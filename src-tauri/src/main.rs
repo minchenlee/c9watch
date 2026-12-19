@@ -17,7 +17,7 @@ fn main() {
         // `report` (a harness hook, on every event) skips it.
         let entry = entry(std::env::args_os(), cfg!(feature = "gui"));
         if entry.needs_claude_path() {
-            c9watch_lib::claude_path::ensure_claude_on_path();
+            c9watch_lib::claude_path::ensure_claude_on_path(entry.keeps_state());
         }
         match entry {
             Entry::Run(cli) => c9watch_lib::cli::run(cli),
@@ -28,7 +28,7 @@ fn main() {
 
     #[cfg(not(feature = "cli"))]
     {
-        c9watch_lib::claude_path::ensure_claude_on_path();
+        c9watch_lib::claude_path::ensure_claude_on_path(true);
         launch_gui();
     }
 }

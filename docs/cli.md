@@ -591,7 +591,8 @@ Errors are printed as `{"error": "..."}` on stderr with exit code 1.
 
 `activity` only reads and writes nothing. It does not use the lookup of `view`
 and `tasks`: that one can write the Codex cache
-`~/.codex/c9watch-archive-cache.json`. `activity` lists record file names only
+`~/.codex/c9watch-archive-cache.json` and its listing file
+`~/.codex/c9watch-archive-cache.listing.json`. `activity` lists record file names only
 (Claude Code `~/.claude/projects/<project>/<id>.jsonl`, not `agent-*` files;
 Codex rollout file names). For a gone session it also reads the local index,
 opened read only (see [local index](local-index.md)).
@@ -941,9 +942,12 @@ reviewed" writes the same file, with the `endedAt` of the card on screen, so
 records the person has not seen keep the session to review. A session with
 records after its mark is to review again. Writers take a lock on
 `reviewed.json.lock`; an unreadable `reviewed.json` is an error, not an empty
-list. `review` writes nothing else; reading the queue lists Codex threads
-through the archive, which can update `~/.codex/c9watch-archive-cache.json`,
-as `history` does, and runs `git status` in each session's repository.
+list. Reading the queue also keeps the cards it built in `review-cards.json`
+beside `reviewed.json`, so the next read only builds the cards of sessions
+whose records changed; the file can be deleted at any time. `review` writes
+nothing else; reading the queue lists Codex threads
+through the archive, which can update `~/.codex/c9watch-archive-cache.json`
+and `~/.codex/c9watch-archive-cache.listing.json`, as `history` does, and runs `git status` in each session's repository.
 
 **Changes** (`--changes`, same schema, `changes` shape): the session's whole
 change in git, from a base commit to the working tree, file by file with
@@ -1498,3 +1502,6 @@ c9watch search "database migration" --project myapp
 - **No stderr noise** — debug warnings are suppressed in CLI mode.
 - **System XML tags** (e.g., `<local-command-caveat>`, `<system-reminder>`) are stripped from all text fields.
 - **Write path** — `stop` signals a Claude Code process, and `hooks` / `usage-bridge` with `--install` (or `hooks --uninstall`) edit `~/.claude/settings.json` after a backup. `report --install codex` / `--uninstall codex` edit `~/.codex/hooks.json` (or `$CODEX_HOME/hooks.json`) after a backup, only when you run them. No other command changes an agent's sessions or settings; `report` itself writes only c9watch's own state files. c9watch does write its own caches and state: for example `history`, `search` and `cost` update `~/.codex/c9watch-archive-cache.json`, `hooks` (run by Claude Code) records prompt state, and `usage-bridge` records a usage snapshot. c9watch does not start sessions or send input to them.
+- **Answered by the running app** — while the desktop app runs, `list`, `status` and `tree` (without `--provider`) ask it instead of detecting on their own: the app runs a detection for the request with its own detector, which has `claude agents --json`, the process table and every live record already read, and prints the output with the same code. The answer is as fresh as the command's own, agrees with what the app shows, and takes about 10 ms instead of 200 ms with 30 live sessions. The app listens on the Unix socket `live.sock` in c9watch's data folder, readable and writable by you only; a request can only ask for these three outputs. The command detects on its own, as before, when no app runs, when the app is another c9watch version, or when it does not answer within 2 s. `C9WATCH_NO_APP=1` makes a command always detect on its own. Not on Windows.
+- **Search** — `search` keeps no index of conversation text (the local index holds no content either). It reads every Claude Code transcript and Codex rollout on at most eight threads, and parses a file only when its bytes hold the longest piece of the query that a JSON string stores as typed (letters, digits, common punctuation, and characters of scripts without case; no spaces). A file with a character that could hide that piece (an escaped character, the Kelvin sign) is parsed as well, and a query with no such piece of two bytes or more parses everything. A file is read a megabyte at a time for this test and a line at a time for the match, so a transcript of a gigabyte is never in memory whole; the providers are searched at the same time.
+- **Kept between runs** — a command starts with nothing in memory, so the ones run over and over keep what they worked out in c9watch's data folder (macOS: `~/Library/Application Support/com.minchenlee.c9watch/`): `list`, `status` and `tree` keep what they read from the live sessions' records in `scan-cache.json` (message counts, titles, subagent lists, agent-message counts and Codex's recent messages) and read only what a record gained since; `history`, `cost`, `search` and `review` keep each Claude Code transcript's titles and each Pi transcript's cost records there too, and read a transcript again only when it changed; those three and `history`, `cost`, `search` and `review` keep the last `claude --version` in `claude-version.json` and do not run `claude --version` again while that `claude` file and `PATH` are the same. A kept entry is used only for the same file (identity, size and change time) or for that file grown, after the part read before is checked again. Each file can be deleted at any time. `doctor` and `activity` use none of them and write nothing.
