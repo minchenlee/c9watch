@@ -44,7 +44,7 @@ fn res(message: &ConversationMessage) -> &ToolResultFacts {
 }
 
 fn input(message: &ConversationMessage) -> serde_json::Value {
-    serde_json::from_str(call(message).input.get()).unwrap()
+    serde_json::from_str(call(message).input.as_ref().unwrap().get()).unwrap()
 }
 
 #[test]
@@ -319,6 +319,8 @@ fn serializes_as_the_view_schema_says() {
             "name": "Bash",
             "callId": "b",
             "input": { "command": "false" },
+            "inputOffset": 11,
+            "inputJson": true,
             "kind": "command",
             "command": "false",
             "pairKey": "0",
@@ -334,7 +336,7 @@ fn serializes_as_the_view_schema_says() {
 }
 
 /// Rows the app's tests lay out (`scripts/test-tool-calls.mjs`), as the core
-/// reads them: `core/tests/fixtures/tool-rows.json`. `UPDATE_GOLDEN=1`
+/// gives them to the app (compact): `core/tests/fixtures/tool-rows.json`. `UPDATE_GOLDEN=1`
 /// writes the file again.
 #[test]
 fn the_rows_the_app_tests_lay_out() {
@@ -438,7 +440,11 @@ fn the_rows_the_app_tests_lay_out() {
     // Serialized as they are, not through `Value`: inputs keep their key order.
     let out: std::collections::BTreeMap<&str, Vec<ConversationMessage>> = cases
         .into_iter()
-        .map(|(name, messages)| (name, annotated(messages)))
+        .map(|(name, messages)| {
+            let mut messages = annotated(messages);
+            compact(&mut messages);
+            (name, messages)
+        })
         .collect();
     let text = format!("{}\n", serde_json::to_string_pretty(&out).unwrap());
     let path =
@@ -466,6 +472,8 @@ fn demo_rows_carry_what_the_core_reads() {
     let file: serde_json::Map<String, Value> =
         serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     const FIELDS: [&str; 3] = ["toolCall", "toolResult", "sentBy"];
+    // Where the content holds the input or output: the demo rows give them as is.
+    const OFFSETS: [&str; 3] = ["inputOffset", "inputJson", "outputOffset"];
 
     // Each row's fields, with every pair key replaced by its call row's index.
     fn fields(rows: &[Value]) -> Vec<Value> {
@@ -481,6 +489,11 @@ fn demo_rows_carry_what_the_core_reads() {
                     let Some(mut value) = row.get(field).cloned() else {
                         continue;
                     };
+                    if let Some(map) = value.as_object_mut() {
+                        for key in OFFSETS {
+                            map.remove(key);
+                        }
+                    }
                     if let Some(key) = value.get("pairKey").and_then(Value::as_str) {
                         let at = call_at.get(key).map_or(Value::Null, |i| Value::from(*i));
                         value["pairKey"] = at;
@@ -518,4 +531,65 @@ fn demo_rows_carry_what_the_core_reads() {
             assert_eq!(got, want, "{name} row {i}: {}", rows[i]["content"]);
         }
     }
+}
+
+#[test]
+fn offsets_find_the_input_and_output_in_the_content() {
+    let m = annotated(vec![
+        plain_use("[Bash] é - {\"command\": \"ls\"}"),
+        plain_use("  read {\"path\":\"a\"}"),
+        plain_use("Read src/a.ts"),
+        plain_use("Read src/a.ts   "),
+        result("[Result] é: done ✓"),
+    ]);
+    // UTF-16 offsets: `é` is one code unit.
+    assert_eq!(call(&m[0]).input_offset, Some(11));
+    assert!(call(&m[0]).input_json);
+    assert_eq!(call(&m[1]).input_offset, Some(7));
+    assert_eq!(call(&m[2]).input_offset, Some(5));
+    assert!(!call(&m[2]).input_json);
+    assert_eq!(
+        call(&m[3]).input_offset,
+        None,
+        "trailing space: the text is not the content's end"
+    );
+    assert_eq!(res(&m[4]).output_offset, Some(12));
+}
+
+#[test]
+fn compact_sends_nothing_twice() {
+    let mut codex_use = use_(
+        "shell",
+        "c",
+        serde_json::json!({ "command": ["bash", "-lc", "cargo test"] }),
+    );
+    codex_use.tool_use_id = None;
+    let mut m = annotated(vec![
+        use_("Bash", "b", serde_json::json!({ "command": "ls" })),
+        result_of("b", "out", false),
+        codex_use,
+        result(r#"[Result] c: {"output":"failed","metadata":{"exit_code":101}}"#),
+        plain_use("Read src/a.ts   "),
+    ]);
+    m[0].tool_use_id = Some("b".into());
+    let before = serde_json::to_string(&m).unwrap().len();
+    compact(&mut m);
+    assert!(serde_json::to_string(&m).unwrap().len() < before);
+    let bash = call(&m[0]);
+    assert!(bash.input.is_none() && bash.command.is_none() && bash.call_id.is_none());
+    assert_eq!(bash.input_offset, Some(11));
+    assert_eq!(res(&m[1]).call_id, None, "toolUseId has it");
+    let shell = call(&m[2]);
+    assert_eq!(
+        shell.command.as_deref(),
+        Some("cargo test"),
+        "not the input as is"
+    );
+    assert_eq!(shell.call_id.as_deref(), Some("c"));
+    assert_eq!(
+        res(&m[3]).output.as_deref(),
+        Some("failed"),
+        "unwrapped: not in the content as is"
+    );
+    assert!(call(&m[4]).input.is_some(), "no offset: the input stays");
 }

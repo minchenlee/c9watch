@@ -12,6 +12,7 @@
             "answered": true,
             "callId": "call_00010016",
             "input": "await tools.exec_command({cmd:\"redacted-command-17\"});",
+            "inputOffset": 23,
             "kind": "other",
             "name": "exec",
             "pairKey": "30"
@@ -24,6 +25,7 @@
           "toolResult": {
             "callId": "call_00010016",
             "output": "redacted output",
+            "outputOffset": 24,
             "pairKey": "30"
           }
         },

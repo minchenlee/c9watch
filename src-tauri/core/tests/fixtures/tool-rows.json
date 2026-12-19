@@ -7,11 +7,9 @@
       "toolCall": {
         "name": "Bash",
         "callId": "f",
-        "input": {
-  "command": "x"
-},
+        "inputOffset": 11,
+        "inputJson": true,
         "kind": "command",
-        "command": "x",
         "pairKey": "0",
         "answered": false
       }
@@ -25,13 +23,8 @@
       "toolCall": {
         "name": "shell",
         "callId": "c",
-        "input": {
-  "command": [
-    "bash",
-    "-lc",
-    "cargo test"
-  ]
-},
+        "inputOffset": 12,
+        "inputJson": true,
         "kind": "command",
         "command": "cargo test",
         "pairKey": "0",
@@ -62,9 +55,8 @@
       "toolCall": {
         "name": "exec_command",
         "callId": "d",
-        "input": {
-  "cmd": "ls"
-},
+        "inputOffset": 19,
+        "inputJson": true,
         "kind": "command",
         "command": "ls",
         "pairKey": "3",
@@ -79,7 +71,7 @@
       "toolResult": {
         "callId": "d",
         "pairKey": "3",
-        "output": "Process exited with code 0\nOutput:\na"
+        "outputOffset": 12
       }
     }
   ],
@@ -91,12 +83,9 @@
       "toolCall": {
         "name": "Bash",
         "callId": "b",
-        "input": {
-  "command": "cd /p && npm run check",
-  "description": "Type-check"
-},
+        "inputOffset": 11,
+        "inputJson": true,
         "kind": "command",
-        "command": "cd /p && npm run check",
         "pairKey": "0",
         "answered": true,
         "failed": true
@@ -109,7 +98,6 @@
       "toolUseId": "b",
       "isError": true,
       "toolResult": {
-        "callId": "b",
         "pairKey": "0",
         "isError": true
       }
@@ -123,11 +111,8 @@
       "toolCall": {
         "name": "Edit",
         "callId": "e",
-        "input": {
-  "file_path": "/p/src/a.ts",
-  "new_string": "one\n2\nthree\nfour",
-  "old_string": "one\ntwo\nthree"
-},
+        "inputOffset": 11,
+        "inputJson": true,
         "kind": "edit",
         "paths": [
           "/p/src/a.ts"
@@ -142,7 +127,6 @@
       "content": "updated",
       "toolUseId": "e",
       "toolResult": {
-        "callId": "e",
         "pairKey": "0"
       }
     }
@@ -163,7 +147,8 @@
       "toolCall": {
         "name": "TodoWrite",
         "callId": "t",
-        "input": {"todos":[{"content":"A","status":"completed"},{"content":"B","status":"in_progress"},{"content":"C","status":"pending"}]},
+        "inputOffset": 16,
+        "inputJson": true,
         "kind": "plan",
         "pairKey": "0",
         "answered": false
@@ -176,14 +161,8 @@
       "toolCall": {
         "name": "update_plan",
         "callId": "u",
-        "input": {
-  "plan": [
-    {
-      "status": "completed",
-      "step": "X"
-    }
-  ]
-},
+        "inputOffset": 18,
+        "inputJson": true,
         "kind": "plan",
         "pairKey": "1",
         "answered": false
@@ -196,7 +175,8 @@
       "toolCall": {
         "name": "Task",
         "callId": "a",
-        "input": {"description":"Find config","subagent_type":"Explore","prompt":"Look"},
+        "inputOffset": 11,
+        "inputJson": true,
         "kind": "agent",
         "pairKey": "2",
         "answered": false
@@ -209,7 +189,8 @@
       "toolCall": {
         "name": "mcp__github__create_pull_request",
         "callId": "m",
-        "input": {"title":"OAuth","draft":true},
+        "inputOffset": 39,
+        "inputJson": true,
         "kind": "mcp",
         "mcp": {
           "server": "github",
@@ -226,7 +207,8 @@
       "toolCall": {
         "name": "Mystery",
         "callId": "x",
-        "input": {"a":1,"b":"two"},
+        "inputOffset": 14,
+        "inputJson": true,
         "kind": "other",
         "pairKey": "4",
         "answered": false
@@ -238,7 +220,7 @@
       "content": "Read src/index.ts",
       "toolCall": {
         "name": "Read",
-        "input": "src/index.ts",
+        "inputOffset": 5,
         "kind": "read",
         "pairKey": "5",
         "answered": false
@@ -263,9 +245,8 @@
       "toolCall": {
         "name": "Edit",
         "callId": "e",
-        "input": {
-  "file_path": "/p/src/a.ts"
-},
+        "inputOffset": 11,
+        "inputJson": true,
         "kind": "edit",
         "paths": [
           "/p/src/a.ts"
@@ -281,11 +262,9 @@
       "toolCall": {
         "name": "Bash",
         "callId": "b",
-        "input": {
-  "command": "cd /p && ls -la"
-},
+        "inputOffset": 11,
+        "inputJson": true,
         "kind": "command",
-        "command": "cd /p && ls -la",
         "pairKey": "8",
         "answered": false
       }
@@ -304,9 +283,8 @@
       "toolCall": {
         "name": "Read",
         "callId": "a",
-        "input": {
-  "file_path": "/p/a.ts"
-},
+        "inputOffset": 11,
+        "inputJson": true,
         "kind": "read",
         "pairKey": "1",
         "answered": true
@@ -319,9 +297,8 @@
       "toolCall": {
         "name": "Read",
         "callId": "b",
-        "input": {
-  "file_path": "/p/b.ts"
-},
+        "inputOffset": 11,
+        "inputJson": true,
         "kind": "read",
         "pairKey": "2",
         "answered": true
@@ -333,7 +310,6 @@
       "content": "B",
       "toolUseId": "b",
       "toolResult": {
-        "callId": "b",
         "pairKey": "2"
       }
     },
@@ -343,7 +319,6 @@
       "content": "A",
       "toolUseId": "a",
       "toolResult": {
-        "callId": "a",
         "pairKey": "1"
       }
     },
@@ -359,11 +334,9 @@
       "toolCall": {
         "name": "Bash",
         "callId": "c",
-        "input": {
-  "command": "ls"
-},
+        "inputOffset": 11,
+        "inputJson": true,
         "kind": "command",
-        "command": "ls",
         "pairKey": "6",
         "answered": true
       }
@@ -395,7 +368,8 @@
       "content": "write {\"path\":\"/p/a.ts\",\"content\":\"x\"}",
       "toolCall": {
         "name": "write",
-        "input": {"path":"/p/a.ts","content":"x"},
+        "inputOffset": 6,
+        "inputJson": true,
         "kind": "write",
         "paths": [
           "/p/a.ts"
@@ -422,11 +396,8 @@
       "toolCall": {
         "name": "Read",
         "callId": "r",
-        "input": {
-  "file_path": "/p/a.ts",
-  "limit": 20,
-  "offset": 10
-},
+        "inputOffset": 11,
+        "inputJson": true,
         "kind": "read",
         "pairKey": "0",
         "answered": true
@@ -438,7 +409,6 @@
       "content": "1\n2\n3",
       "toolUseId": "r",
       "toolResult": {
-        "callId": "r",
         "pairKey": "0"
       }
     },
@@ -454,10 +424,8 @@
       "toolCall": {
         "name": "Grep",
         "callId": "g",
-        "input": {
-  "path": "/p/src",
-  "pattern": "env"
-},
+        "inputOffset": 11,
+        "inputJson": true,
         "kind": "search",
         "pairKey": "3",
         "answered": true
@@ -480,11 +448,8 @@
       "toolCall": {
         "name": "Edit",
         "callId": "e",
-        "input": {
-  "file_path": "/p/a.ts",
-  "new_string": "b",
-  "old_string": "a"
-},
+        "inputOffset": 11,
+        "inputJson": true,
         "kind": "edit",
         "paths": [
           "/p/a.ts"
@@ -499,7 +464,6 @@
       "content": "ok",
       "toolUseId": "e",
       "toolResult": {
-        "callId": "e",
         "pairKey": "0"
       }
     },
@@ -510,10 +474,8 @@
       "toolCall": {
         "name": "Write",
         "callId": "w",
-        "input": {
-  "content": "x",
-  "file_path": "/p/a.ts"
-},
+        "inputOffset": 12,
+        "inputJson": true,
         "kind": "write",
         "paths": [
           "/p/a.ts"
@@ -529,11 +491,9 @@
       "toolCall": {
         "name": "Bash",
         "callId": "x",
-        "input": {
-  "command": "npm test"
-},
+        "inputOffset": 11,
+        "inputJson": true,
         "kind": "command",
-        "command": "npm test",
         "pairKey": "3",
         "answered": true,
         "failed": true
@@ -546,7 +506,6 @@
       "toolUseId": "x",
       "isError": true,
       "toolResult": {
-        "callId": "x",
         "pairKey": "3",
         "isError": true
       }
@@ -560,19 +519,8 @@
       "toolCall": {
         "name": "MultiEdit",
         "callId": "m",
-        "input": {
-  "edits": [
-    {
-      "new_string": "b",
-      "old_string": "a"
-    },
-    {
-      "new_string": "d",
-      "old_string": "c"
-    }
-  ],
-  "file_path": "/p/a"
-},
+        "inputOffset": 16,
+        "inputJson": true,
         "kind": "edit",
         "paths": [
           "/p/a"
@@ -588,10 +536,8 @@
       "toolCall": {
         "name": "Write",
         "callId": "w",
-        "input": {
-  "content": "a\nb\n",
-  "file_path": "/p/new.ts"
-},
+        "inputOffset": 12,
+        "inputJson": true,
         "kind": "write",
         "paths": [
           "/p/new.ts"
@@ -607,7 +553,7 @@
       "toolCall": {
         "name": "apply_patch",
         "callId": "c",
-        "input": "*** Begin Patch\n*** Update File: src/x.rs\n@@\n-old\n+new\n ctx\n*** Add File: src/y.rs\n+y\n*** End Patch",
+        "inputOffset": 18,
         "kind": "patch",
         "paths": [
           "src/x.rs",

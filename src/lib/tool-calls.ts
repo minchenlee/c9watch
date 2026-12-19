@@ -7,8 +7,9 @@
  * The core reads every tool row (`session::tool_calls`): a tool use carries
  * `toolCall` (its tool, id, input, kind, the files it changes, whether it
  * failed, the key its result pairs by) and a result carries `toolResult`
- * (its call and its output without the wrapper). This file only lays them
- * out. Every function here accepts unknown or malformed input and never
+ * (its call and its output without the wrapper). Where the row's content
+ * already holds the input or output, the core gives its offset there
+ * instead of a copy. This file only lays them out. Every function here accepts unknown or malformed input and never
  * throws.
  */
 
@@ -40,30 +41,64 @@ export interface ParsedToolResult {
 	isError: boolean;
 }
 
-export function parseToolUse(message: Pick<Message, 'content' | 'toolCall'> | null | undefined): ParsedToolUse {
+/**
+ * The input of a call. The core leaves `input` out where `content` ends
+ * with it (`inputOffset`), so it is not sent twice.
+ */
+function inputOf(call: NonNullable<Message['toolCall']>, content: string): unknown {
+	if (call.input !== undefined) return call.input;
+	if (typeof call.inputOffset !== 'number') return null;
+	const text = content.slice(call.inputOffset);
+	if (!call.inputJson) return text;
+	try {
+		return JSON.parse(text.trim());
+	} catch {
+		return text;
+	}
+}
+
+/** The command a command call ran: `command`, else the input as is (the core leaves it out then). */
+function commandOfCall(call: NonNullable<Message['toolCall']>, input: unknown): string {
+	if (typeof call.command === 'string') return call.command;
+	if (call.kind !== 'command') return '';
+	if (typeof input === 'string') return input;
+	const command = record(input).command;
+	return typeof command === 'string' ? command : '';
+}
+
+export function parseToolUse(message: Pick<Message, 'content' | 'toolCall' | 'toolUseId'> | null | undefined): ParsedToolUse {
 	const call = message?.toolCall;
+	const content = typeof message?.content === 'string' ? message.content : '';
 	if (!call || typeof call !== 'object') {
-		const content = typeof message?.content === 'string' ? message.content : '';
 		return { tool: '', id: null, input: content.trim() ? content : null, kind: 'other', command: '', paths: [], failed: false, mcp: null };
 	}
+	const input = inputOf(call, content);
+	const id = call.callId ?? message?.toolUseId;
 	return {
 		tool: typeof call.name === 'string' ? call.name : '',
-		id: typeof call.callId === 'string' && call.callId ? call.callId : null,
-		input: call.input ?? null,
+		id: typeof id === 'string' && id ? id : null,
+		input,
 		kind: call.kind ?? 'other',
-		command: typeof call.command === 'string' ? call.command : '',
+		command: commandOfCall(call, input),
 		paths: Array.isArray(call.paths) ? call.paths.filter((p): p is string => typeof p === 'string') : [],
 		failed: call.failed === true,
 		mcp: call.mcp && typeof call.mcp === 'object' ? call.mcp : null
 	};
 }
 
-export function parseToolResult(message: Pick<Message, 'content' | 'toolResult' | 'isError'> | null | undefined): ParsedToolResult {
+export function parseToolResult(message: Pick<Message, 'content' | 'toolResult' | 'isError' | 'toolUseId'> | null | undefined): ParsedToolResult {
 	const content = typeof message?.content === 'string' ? message.content : '';
 	const result = message?.toolResult;
+	const id = result ? (result.callId ?? message?.toolUseId) : null;
+	const text =
+		typeof result?.output === 'string'
+			? result.output
+			: typeof result?.outputOffset === 'number'
+				? content.slice(result.outputOffset)
+				: content;
 	return {
-		id: typeof result?.callId === 'string' && result.callId ? result.callId : null,
-		text: typeof result?.output === 'string' ? result.output : content,
+		id: typeof id === 'string' && id ? id : null,
+		text,
 		isError: result?.isError === true || message?.isError === true
 	};
 }
@@ -499,7 +534,7 @@ export function describeLoneResult(result: ParsedToolResult): ToolCallView {
 }
 
 /** One line for the navigation list: `Edit src/a.ts`, `Bash npm test`. */
-export function toolCallTitle(message: Pick<Message, 'content' | 'toolCall'>, projectPath?: string | null): string {
+export function toolCallTitle(message: Pick<Message, 'content' | 'toolCall' | 'toolUseId'>, projectPath?: string | null): string {
 	const view = describeToolCall(parseToolUse(message), null, null, projectPath);
 	return [view.label, view.arg].filter(Boolean).join(' ');
 }

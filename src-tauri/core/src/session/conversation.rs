@@ -101,7 +101,11 @@ pub fn get_conversation_data_for_provider_with_progress(
     on_progress: &mut dyn FnMut(u64, u64),
 ) -> Result<Conversation, String> {
     let home_dir = dirs::home_dir().ok_or("Failed to get home directory")?;
-    get_conversation_data_in(&home_dir, session_id, provider, include_tools, on_progress)
+    let mut conversation =
+        get_conversation_data_in(&home_dir, session_id, provider, include_tools, on_progress)?;
+    // The app and the phone read this: send nothing twice.
+    super::tool_calls::compact(&mut conversation.messages);
+    Ok(conversation)
 }
 
 /// `get_conversation_data_for_provider_with_progress` with Claude Code
@@ -151,13 +155,15 @@ pub fn get_conversation_data_with_progress(
     get_conversation_data_for_provider_with_progress(session_id, None, include_tools, on_progress)
 }
 
-/// Backward-compatible provider-aware lookup. Existing callers receive the
-/// complete conversation, including tool records.
+/// Backward-compatible provider-aware lookup, for the CLI. Callers receive
+/// the complete conversation, including tool records, in the full form
+/// (every `toolCall.input` and `toolResult.output` given as is).
 pub fn get_conversation_data_for_provider(
     session_id: &str,
     provider: Option<SessionProvider>,
 ) -> Result<Conversation, String> {
-    get_conversation_data_for_provider_with_progress(session_id, provider, true, &mut |_, _| {})
+    let home_dir = dirs::home_dir().ok_or("Failed to get home directory")?;
+    get_conversation_data_in(&home_dir, session_id, provider, true, &mut |_, _| {})
 }
 
 /// Backward-compatible ID-only lookup for CLI callers and old clients.

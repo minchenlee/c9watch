@@ -106,6 +106,14 @@
                   "input": {
                     "description": "The input: JSON as recorded (key order kept) when it is JSON, else its text, else null."
                   },
+                  "inputOffset": {
+                    "type": "integer",
+                    "description": "Where the input starts in `content`, in UTF-16 code units (a JavaScript string index): `content.slice(inputOffset)` is the input text. Left out when the content does not end with the input."
+                  },
+                  "inputJson": {
+                    "const": true,
+                    "description": "The input is JSON. Left out otherwise."
+                  },
                   "kind": {
                     "type": "string",
                     "description": "Known values: command, edit, write, patch, read, search, plan, agent, fetch, webSearch, mcp, other. New values may be added."
@@ -176,6 +184,10 @@
                   "output": {
                     "type": "string",
                     "description": "The output without its wrapper (Codex `[Result] id:` prefix, or the JSON envelope of a command). Left out when it is `content` itself."
+                  },
+                  "outputOffset": {
+                    "type": "integer",
+                    "description": "Where `output` starts in `content`, in UTF-16 code units, when the content ends with it (a Codex `[Result] id:` prefix before it). Left out otherwise."
                   }
                 }
               },

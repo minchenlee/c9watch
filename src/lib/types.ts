@@ -273,8 +273,12 @@ export interface ToolCallInfo {
   /** Tool name as recorded. Empty when the row names none. */
   name: string;
   callId?: string;
-  /** JSON input (key order kept), else its text, else null. */
-  input: unknown;
+  /** JSON input (key order kept), else its text, else null. Left out when `inputOffset` finds it in `content`. */
+  input?: unknown;
+  /** Where the input starts in `content` (a string index). */
+  inputOffset?: number;
+  /** The input text is JSON. */
+  inputJson?: boolean;
   kind: ToolKind;
   mcp?: { server: string; tool: string };
   /** Command calls: the command that ran. */
@@ -294,8 +298,10 @@ export interface ToolResultInfo {
   /** The `pairKey` of the call it pairs with, if any. */
   pairKey?: string;
   isError?: boolean;
-  /** The output without its wrapper; left out when it is `content`. */
+  /** The output without its wrapper; left out when it is `content`, or when `outputOffset` finds it there. */
   output?: string;
+  /** Where the output starts in `content` (a string index). */
+  outputOffset?: number;
 }
 
 export type AgentMessageSource = 'herdrCore' | 'teammate' | 'crossSession' | 't3Code' | 'orca';

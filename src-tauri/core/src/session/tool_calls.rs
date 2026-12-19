@@ -59,8 +59,18 @@ pub struct ToolCall {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub call_id: Option<String>,
     /// The input: JSON as recorded (key order kept) when it is JSON, else
-    /// its text, else null.
-    pub input: Box<RawValue>,
+    /// its text, else null. Left out in the compact form ([`compact`]) when
+    /// `inputOffset` gives it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input: Option<Box<RawValue>>,
+    /// Where the input starts in `content`, in UTF-16 code units (a
+    /// JavaScript string index): `content.slice(inputOffset)` is the input
+    /// text. Left out when the content does not end with it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_offset: Option<usize>,
+    /// The input text is JSON (parse it after trimming).
+    #[serde(skip_serializing_if = "is_false")]
+    pub input_json: bool,
     pub kind: ToolKind,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mcp: Option<McpTool>,
@@ -98,9 +108,14 @@ pub struct ToolResultFacts {
     #[serde(skip_serializing_if = "is_false")]
     pub is_error: bool,
     /// The output without its wrapper (`[Result] id:`, Codex's JSON
-    /// envelope of a command). Left out when it is the row's content.
+    /// envelope of a command). Left out when it is the row's content, and
+    /// in the compact form when `outputOffset` gives it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output: Option<String>,
+    /// Where the output starts in `content`, in UTF-16 code units, when it
+    /// is the end of the content (`[Result] id: ` stripped).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_offset: Option<usize>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -176,6 +191,8 @@ struct ParsedUse {
     tool: String,
     id: Option<String>,
     input: Input,
+    /// Byte offset in the content where the input text starts.
+    input_start: Option<usize>,
 }
 
 struct ParsedResult {
@@ -197,13 +214,16 @@ fn parse_use(message: &ConversationMessage) -> ParsedUse {
             tool: caps[1].to_owned(),
             id,
             input: Input::parse(Some(&caps[3])),
+            input_start: caps.get(3).map(|m| m.start()),
         };
     }
+    let lead = content.len() - content.trim_start().len();
     if let Some(caps) = PLAIN_USE.captures(content.trim()) {
         return ParsedUse {
             tool: caps[1].to_owned(),
             id: own,
             input: Input::parse(caps.get(2).map(|m| m.as_str())),
+            input_start: caps.get(2).map(|m| lead + m.start()),
         };
     }
     ParsedUse {
@@ -214,6 +234,7 @@ fn parse_use(message: &ConversationMessage) -> ParsedUse {
         } else {
             Input::Text(content.to_owned())
         },
+        input_start: Some(0),
     }
 }
 
@@ -238,6 +259,24 @@ fn parse_result(message: &ConversationMessage) -> ParsedResult {
         text: content.to_owned(),
         is_error: message.is_error,
     }
+}
+
+/// `byte` (a char boundary of `text`) as a UTF-16 index.
+fn utf16_index(text: &str, byte: usize) -> usize {
+    text[..byte].encode_utf16().count()
+}
+
+/// The UTF-16 offset of the input in `content`, when the content from
+/// there on is exactly the input (its text, or its JSON once trimmed).
+fn input_offset(content: &str, parsed: &ParsedUse) -> Option<usize> {
+    let start = parsed.input_start?;
+    let rest = content.get(start..)?;
+    let exact = match &parsed.input {
+        Input::None => false,
+        Input::Json(raw, _) => rest.trim() == raw.get(),
+        Input::Text(text) => rest == text,
+    };
+    exact.then(|| utf16_index(content, start))
 }
 
 // ── Facts of one call ─────────────────────────────────────────────────
@@ -483,7 +522,9 @@ pub fn annotate(messages: &mut [ConversationMessage]) {
             ToolCall {
                 name: parsed.tool.clone(),
                 call_id: parsed.id.clone(),
-                input: parsed.input.raw(),
+                input: Some(parsed.input.raw()),
+                input_offset: input_offset(&messages[i].content, parsed),
+                input_json: matches!(parsed.input, Input::Json(..)),
                 kind,
                 mcp: mcp_parts(&parsed.tool),
                 command,
@@ -501,12 +542,56 @@ pub fn annotate(messages: &mut [ConversationMessage]) {
             message.tool_call = Some(call);
         } else if let Some(result) = results[i].take() {
             let output = outputs.remove(&i).flatten().unwrap_or(result.text);
+            let content = message.content.as_str();
+            let output_offset = (output != content && content.ends_with(output.as_str()))
+                .then(|| utf16_index(content, content.len() - output.len()));
             message.tool_result = Some(ToolResultFacts {
                 call_id: result.id,
                 pair_key: call_for.get(&i).map(|c| c.to_string()),
                 is_error: result.is_error,
                 output: (output != message.content).then_some(output),
+                output_offset,
             });
+        }
+    }
+}
+
+/// The command a client reads from the input when `command` is left out:
+/// the input text, or its `command` string.
+fn command_in_input(call: &ToolCall) -> Option<String> {
+    let raw = call.input.as_ref()?.get();
+    match serde_json::from_str::<Value>(raw).ok()? {
+        Value::String(text) => Some(text),
+        Value::Object(map) => map.get("command")?.as_str().map(str::to_owned),
+        _ => None,
+    }
+}
+
+/// The form the app reads: what the row's content already holds is not
+/// sent again. The input and output are left out where `inputOffset` and
+/// `outputOffset` find them in `content`, the command where the input
+/// holds it as is, and the call id where it is `toolUseId`.
+pub fn compact(messages: &mut [ConversationMessage]) {
+    for message in messages.iter_mut() {
+        let own = message.tool_use_id.clone();
+        if let Some(call) = message.tool_call.as_mut() {
+            if call.command.is_some() && call.command == command_in_input(call) {
+                call.command = None;
+            }
+            if call.input_offset.is_some() {
+                call.input = None;
+            }
+            if call.call_id.is_some() && call.call_id == own {
+                call.call_id = None;
+            }
+        }
+        if let Some(result) = message.tool_result.as_mut() {
+            if result.output_offset.is_some() {
+                result.output = None;
+            }
+            if result.call_id.is_some() && result.call_id == own {
+                result.call_id = None;
+            }
         }
     }
 }

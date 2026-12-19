@@ -16,6 +16,8 @@
               "command": "redacted-command-12",
               "description": "redacted"
             },
+            "inputJson": true,
+            "inputOffset": 24,
             "kind": "command",
             "name": "Bash",
             "pairKey": "44"
