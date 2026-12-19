@@ -2,85 +2,211 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/minchenlee/c9watch/main/docs/schema/v1/view.schema.json",
   "title": "c9watch view",
-  "description": "Output of `c9watch view`: one JSON object. Fields may be added without a new schema number; ignore fields you do not know.",
-  "type": "object",
-  "required": [
-    "schema",
-    "sessionId",
-    "provider",
-    "messages"
+  "description": "Output of `c9watch view`: one JSON object, the conversation; with `--subagent <id>`, one subagent of the session instead. Fields may be added without a new schema number; ignore fields you do not know.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/conversation"
+    },
+    {
+      "$ref": "#/$defs/subagent"
+    }
   ],
-  "properties": {
-    "schema": {
-      "const": 1,
-      "description": "Output format version. 1 in contract v1."
-    },
-    "sessionId": {
-      "type": "string",
-      "description": "Session ID (OpenCode: scoped ID)."
-    },
-    "provider": {
-      "$ref": "#/$defs/provider"
-    },
-    "messages": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "required": [
-          "timestamp",
-          "messageType",
-          "content"
-        ],
-        "properties": {
-          "timestamp": {
-            "type": "string",
-            "description": "RFC 3339, as recorded."
-          },
-          "messageType": {
-            "type": "string",
-            "description": "Known values: User, Assistant, Thinking, ToolUse, ToolResult, System."
-          },
-          "content": {
-            "type": "string",
-            "description": "Text with system tags removed."
-          },
-          "toolUseId": {
-            "type": "string",
-            "description": "Tool rows: the call this row belongs to, where the transcript records it apart from the text (Claude Code). Left out otherwise."
-          },
-          "isError": {
-            "const": true,
-            "description": "Tool results the transcript marks as an error. Left out otherwise."
-          },
-          "images": {
-            "type": "array",
-            "description": "Images in the message. Left out when there are none.",
-            "items": {
-              "type": "object",
-              "required": [
-                "mediaType",
-                "data"
-              ],
-              "properties": {
-                "mediaType": {
-                  "type": "string",
-                  "description": "MIME type."
-                },
-                "data": {
-                  "type": "string",
-                  "description": "Base64 data."
+  "$defs": {
+    "conversation": {
+      "description": "A conversation (`view <session>`).",
+      "type": "object",
+      "required": [
+        "schema",
+        "sessionId",
+        "provider",
+        "messages"
+      ],
+      "properties": {
+        "schema": {
+          "const": 1,
+          "description": "Output format version. 1 in contract v1."
+        },
+        "sessionId": {
+          "type": "string",
+          "description": "Session ID (OpenCode: scoped ID)."
+        },
+        "provider": {
+          "$ref": "#/$defs/provider"
+        },
+        "messages": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "timestamp",
+              "messageType",
+              "content"
+            ],
+            "properties": {
+              "timestamp": {
+                "type": "string",
+                "description": "RFC 3339, as recorded."
+              },
+              "messageType": {
+                "type": "string",
+                "description": "Known values: User, Assistant, Thinking, ToolUse, ToolResult, System."
+              },
+              "content": {
+                "type": "string",
+                "description": "Text with system tags removed."
+              },
+              "toolUseId": {
+                "type": "string",
+                "description": "Tool rows: the call this row belongs to, where the transcript records it apart from the text (Claude Code). Left out otherwise."
+              },
+              "isError": {
+                "const": true,
+                "description": "Tool results the transcript marks as an error. Left out otherwise."
+              },
+              "images": {
+                "type": "array",
+                "description": "Images in the message. Left out when there are none.",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "mediaType",
+                    "data"
+                  ],
+                  "properties": {
+                    "mediaType": {
+                      "type": "string",
+                      "description": "MIME type."
+                    },
+                    "data": {
+                      "type": "string",
+                      "description": "Base64 data."
+                    }
+                  }
                 }
               }
             }
           }
         }
       }
-    }
-  },
-  "$defs": {
+    },
     "provider": {
       "type": "string",
       "description": "Provider key, such as claudeCode or codex. The set is open: `c9watch list --help` names the providers this build reads, and `reported` marks a session only `c9watch report` knows, of a source with no adapter. New providers can be added without a new schema number."
+    },
+    "subagent": {
+      "description": "One subagent of a Claude Code session (`view <session> --subagent <id>`).",
+      "type": "object",
+      "required": [
+        "schema",
+        "sessionKey",
+        "subagent"
+      ],
+      "properties": {
+        "schema": {
+          "const": 1,
+          "description": "Output format version. 1 in contract v1."
+        },
+        "sessionKey": {
+          "type": "string",
+          "description": "`provider:id` of the parent session."
+        },
+        "subagent": {
+          "type": "object",
+          "required": [
+            "id",
+            "agentType",
+            "description",
+            "parentSessionId",
+            "startedAt",
+            "completedAt",
+            "status",
+            "prompt",
+            "result",
+            "agentId",
+            "totalTokens",
+            "toolUses",
+            "durationMs"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "description": "The Agent call's tool_use id, as `tree` shows it."
+            },
+            "agentType": {
+              "type": "string",
+              "description": "`subagent_type` of the call, such as Explore."
+            },
+            "description": {
+              "type": "string",
+              "description": "The call's short task description."
+            },
+            "parentSessionId": {
+              "type": "string",
+              "description": "The parent session's id."
+            },
+            "startedAt": {
+              "type": "string",
+              "description": "RFC 3339 time of the call."
+            },
+            "completedAt": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "RFC 3339 time of its result, or null while it runs."
+            },
+            "status": {
+              "enum": [
+                "running",
+                "completed"
+              ],
+              "description": "running or completed."
+            },
+            "prompt": {
+              "type": "string",
+              "description": "The prompt sent to the subagent, system tags removed."
+            },
+            "result": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Its final text once completed, system tags removed, or null."
+            },
+            "agentId": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Claude Code's own id of the subagent, or null."
+            },
+            "totalTokens": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0,
+              "description": "Tokens the subagent used, when recorded."
+            },
+            "toolUses": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0,
+              "description": "Tool calls it made, when recorded."
+            },
+            "durationMs": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0,
+              "description": "How long it ran, when recorded."
+            }
+          }
+        }
+      }
     }
   }
 }

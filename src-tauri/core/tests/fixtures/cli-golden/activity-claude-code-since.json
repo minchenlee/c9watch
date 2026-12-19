@@ -1,0 +1,124 @@
+{
+  "exit": 0,
+  "stderr": [],
+  "stdout": [
+    {
+      "events": [
+        {
+          "callId": "toolu_00000094",
+          "command": "redacted-command-10",
+          "durationMs": 226,
+          "kind": "command",
+          "seq": 12,
+          "status": "ok",
+          "timestamp": "2026-01-01T00:05:15.176Z",
+          "tool": "Bash"
+        },
+        {
+          "callId": "toolu_00000102",
+          "command": "redacted-command-11",
+          "durationMs": 477,
+          "kind": "command",
+          "seq": 13,
+          "status": "ok",
+          "timestamp": "2026-01-01T00:05:31.551Z",
+          "tool": "Bash"
+        },
+        {
+          "callId": "toolu_00000107",
+          "kind": "fileEdit",
+          "op": "write",
+          "path": "/Users/dev/project/src/file-2.md",
+          "seq": 14,
+          "status": "ok",
+          "timestamp": "2026-01-01T00:07:14.290Z",
+          "tool": "Write"
+        },
+        {
+          "callId": "toolu_00000113",
+          "kind": "fileEdit",
+          "op": "edit",
+          "path": "/Users/dev/project/src/file-2.md",
+          "seq": 15,
+          "status": "ok",
+          "timestamp": "2026-01-01T00:07:18.496Z",
+          "tool": "Edit"
+        },
+        {
+          "callId": "toolu_00000120",
+          "command": "redacted-command-12",
+          "durationMs": 1157,
+          "kind": "command",
+          "seq": 16,
+          "status": "ok",
+          "timestamp": "2026-01-01T00:07:22.757Z",
+          "tool": "Bash"
+        },
+        {
+          "cost": {
+            "cacheWriteTokens": 139279,
+            "cachedInputTokens": 2184198,
+            "cost": 1.5813225999999998,
+            "costAvailable": true,
+            "inputTokens": 32,
+            "model": "claude-opus-5-5",
+            "outputTokens": 22398,
+            "reasoningOutputTokens": 0,
+            "totalTokens": 22430
+          },
+          "durationMs": 450257,
+          "kind": "turnEnd",
+          "seq": 17,
+          "timestamp": "2026-01-01T00:07:34.782Z"
+        }
+      ],
+      "projectPath": "/Users/dev/project",
+      "provider": "claudeCode",
+      "schema": 1,
+      "sessionId": "00000000-0000-4000-8000-000000000001",
+      "sessionKey": "claudeCode:00000000-0000-4000-8000-000000000001",
+      "summary": {
+        "activeMs": 450257,
+        "commands": 12,
+        "cost": {
+          "cacheWriteTokens": 139279,
+          "cachedInputTokens": 2184198,
+          "cost": 1.5813225999999998,
+          "costAvailable": true,
+          "inputTokens": 32,
+          "model": "claude-opus-5-5",
+          "outputTokens": 22398,
+          "reasoningOutputTokens": 0,
+          "totalTokens": 22430
+        },
+        "endedAt": "2026-01-01T00:07:34.782Z",
+        "fileEdits": 2,
+        "filesChanged": [
+          "/Users/dev/project/src/file-2.md"
+        ],
+        "startedAt": "2026-01-01T00:00:00.000Z",
+        "subagents": 0,
+        "toolCalls": 2,
+        "turns": 1,
+        "waitMs": 0,
+        "waitingSince": "2026-01-01T00:07:34.782Z",
+        "waits": 0
+      },
+      "window": {
+        "commands": 3,
+        "events": 6,
+        "failedCommands": 0,
+        "fileEdits": 2,
+        "filesChanged": [
+          "/Users/dev/project/src/file-2.md"
+        ],
+        "prompts": 0,
+        "since": "2026-01-01T00:05:00.000Z",
+        "subagents": 0,
+        "toolCalls": 0,
+        "turnEnds": 1,
+        "waits": 0
+      }
+    }
+  ]
+}

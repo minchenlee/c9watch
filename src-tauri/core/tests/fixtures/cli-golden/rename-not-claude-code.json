@@ -1,0 +1,9 @@
+{
+  "exit": 1,
+  "stderr": [
+    {
+      "error": "renaming is only supported for Claude Code sessions; got Codex"
+    }
+  ],
+  "stdout": []
+}

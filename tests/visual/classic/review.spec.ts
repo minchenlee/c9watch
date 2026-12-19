@@ -5,7 +5,7 @@ test.describe('review tab', () => {
 	test('review card', async ({ page }, testInfo) => {
 		await page.setViewportSize({ width: 1280, height: 800 });
 		await openClassic(page, { review: true });
-		await expect(page.locator('.tab-count')).toHaveText('6');
+		await expect(page.locator('.tab-count')).toHaveText('7');
 		await openTab(page, 'REVIEW');
 		const card = page.getByRole('region', { name: 'Review card' });
 		await expect(card.locator('.verdict')).toContainText('the last test run failed');
@@ -77,16 +77,16 @@ test.describe('review tab', () => {
 		await openTab(page, 'REVIEW');
 		await page.getByRole('button', { name: 'Mark reviewed' }).click();
 		await settle(page);
-		await expect(page.locator('.tab-count')).toHaveText('5');
+		await expect(page.locator('.tab-count')).toHaveText('6');
 		await expect(page.locator('.item.done')).toHaveCount(3);
 		// The next session to review is selected.
-		await expect(page.locator('.card .h1')).toContainText('Refactor error handling');
+		await expect(page.locator('.card .h1')).toContainText('Set up the deploy script');
 		// Keys: down selects the next one, m marks it.
 		await page.keyboard.press('ArrowDown');
-		await expect(page.locator('.card .h1')).toContainText('Tune retry backoff');
+		await expect(page.locator('.card .h1')).toContainText('Refactor error handling');
 		await page.keyboard.press('m');
 		await settle(page);
-		await expect(page.locator('.tab-count')).toHaveText('4');
+		await expect(page.locator('.tab-count')).toHaveText('5');
 		await expectNoUnhandledCommands(page);
 	});
 
@@ -95,12 +95,12 @@ test.describe('review tab', () => {
 		await openClassic(page, { review: true });
 		await openTab(page, 'REVIEW');
 		await page.getByRole('button', { name: /only flagged/ }).click();
-		await expect(page.locator('.item:not(.done)')).toHaveCount(5);
+		await expect(page.locator('.item:not(.done)')).toHaveCount(6);
 		await page.getByRole('button', { name: /only flagged/ }).click();
 		await page.getByRole('button', { name: 'mark 1 unflagged reviewed' }).click();
 		await page.getByRole('button', { name: 'Mark 1 reviewed', exact: true }).click();
 		await settle(page);
-		await expect(page.locator('.tab-count')).toHaveText('5');
+		await expect(page.locator('.tab-count')).toHaveText('6');
 		await expectNoUnhandledCommands(page);
 	});
 

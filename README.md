@@ -165,6 +165,16 @@ c9watch tasks abc123
 
 # What a session did: file edits, commands, subagents, waits, cost (Claude Code and Codex)
 c9watch activity codex:<session-id> --compact
+# ...only since 30 minutes ago, with totals ("while you were away")
+c9watch activity codex:<session-id> --since 30m --compact
+
+# One subagent of a Claude Code session (id from `c9watch tree`)
+c9watch view claudeCode:<session-id> --subagent <id>
+
+# Jump to the session's terminal or pane, rename it, check plan limits
+c9watch open claudeCode:<session-id>
+c9watch rename claudeCode:<session-id> "Fix the login redirect"
+c9watch usage
 
 # Cost breakdown, including per-session lookup
 c9watch cost --daily
