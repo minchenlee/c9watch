@@ -45,6 +45,7 @@ c9watch reads each agent's own record files, and an agent update can change them
 | Copilot | Preview | Not verified yet | None | `~/.copilot/session-state` |
 | Grok Build | Preview | Not verified yet | None | `~/.grok/sessions`, `~/.grok/agent-host/sessions` |
 | oh-my-pi | Preview | Not verified yet | None | `~/.omp/agent/sessions` |
+| Antigravity | Preview | Not verified yet | None | `~/.gemini/antigravity-cli/conversations`, read-only |
 <!-- harness-registry:end -->
 
 An agent marked "Not verified yet" has no verified version, so c9watch reports it as not verified. For OpenCode, `c9watch doctor` reads the installed version from `opencode --version`, or from the newest session in its database.
@@ -53,21 +54,21 @@ When c9watch cannot understand an agent's records, it says so instead of guessin
 
 ## CLI
 
-The `c9watch` CLI reads the same agents: <!-- harness:agents -->Claude Code, Codex, Cursor Agent, Pi, OpenCode, GitHub Copilot CLI (preview), Grok Build CLI (preview) and oh-my-pi (preview)<!-- /harness:agents -->. Each session has a `provider` key: <!-- harness:keys -->`claudeCode`, `codex`, `cursor`, `pi`, `opencode`, `copilot`, `grokBuild`, `omp`<!-- /harness:keys -->. `list`, `status`, `watch` and `wait` take `--provider <name>` to read only the agents you name.
+The `c9watch` CLI reads the same agents: <!-- harness:agents -->Claude Code, Codex, Cursor Agent, Pi, OpenCode, GitHub Copilot CLI (preview), Grok Build CLI (preview), oh-my-pi (preview) and Antigravity CLI (agy) (preview)<!-- /harness:agents -->. Each session has a `provider` key: <!-- harness:keys -->`claudeCode`, `codex`, `cursor`, `pi`, `opencode`, `copilot`, `grokBuild`, `omp`, `antigravity`<!-- /harness:keys -->. `list`, `status`, `watch` and `wait` take `--provider <name>` to read only the agents you name.
 
 <!-- harness:coverage:start -->
-| Command | Claude Code | Codex | Cursor Agent | Pi | OpenCode | GitHub Copilot CLI (preview) | Grok Build CLI (preview) | oh-my-pi (preview) |
-|---|---|---|---|---|---|---|---|---|
-| `list`, `status`, `watch`, `wait` | yes | yes | yes | yes | yes | yes | yes | yes |
-| `tree`, `wait --children` | yes (subagents, teammates) | yes (threads) | yes (subagent chats) | yes (no links) | yes (child sessions) | yes (no links) | yes (no links) | yes (no links) |
-| `view` | yes | yes | yes | yes | yes | yes | no | yes |
-| `history`, `search` | yes | yes | yes | yes | no | no | no | yes |
-| `cost` | yes | yes | no | yes | no | no | no | yes |
-| `activity` | yes | yes | no | no | no | no | no | no |
-| `tasks`, `stop`, `self` | yes | no | no | no | no | no | no | no |
-| `view --subagent` | yes | no | no | no | no | no | no | no |
-| `open` | yes | no | no | no | no | no | no | no |
-| `rename` | yes | no | no | no | no | no | no | no |
+| Command | Claude Code | Codex | Cursor Agent | Pi | OpenCode | GitHub Copilot CLI (preview) | Grok Build CLI (preview) | oh-my-pi (preview) | Antigravity CLI (agy) (preview) |
+|---|---|---|---|---|---|---|---|---|---|
+| `list`, `status`, `watch`, `wait` | yes | yes | yes | yes | yes | yes | yes | yes | yes |
+| `tree`, `wait --children` | yes (subagents, teammates) | yes (threads) | yes (subagent chats) | yes (no links) | yes (child sessions) | yes (no links) | yes (no links) | yes (no links) | yes (no links) |
+| `view` | yes | yes | yes | yes | yes | yes | no | yes | no |
+| `history`, `search` | yes | yes | yes | yes | no | no | no | yes | no |
+| `cost` | yes | yes | no | yes | no | no | no | yes | no |
+| `activity` | yes | yes | no | no | no | no | no | no | no |
+| `tasks`, `stop`, `self` | yes | no | no | no | no | no | no | no | no |
+| `view --subagent` | yes | no | no | no | no | no | no | no | no |
+| `open` | yes | no | no | no | no | no | no | no | no |
+| `rename` | yes | no | no | no | no | no | no | no | no |
 <!-- harness:coverage:end -->
 
 See [the CLI reference](https://github.com/minchenlee/c9watch/blob/main/docs/cli.md).

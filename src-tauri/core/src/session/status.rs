@@ -342,7 +342,10 @@ fn are_pending_tools_auto_approved(
 /// question ("Question" for a text question, "AskUserQuestion" for Claude
 /// Code's tool, "ask" for oh-my-pi's).
 pub fn is_question_tool(name: Option<&str>) -> bool {
-    matches!(name, Some("Question" | "AskUserQuestion" | "ask"))
+    matches!(
+        name,
+        Some("Question" | "AskUserQuestion" | "ask" | "ask_question")
+    )
 }
 
 /// Gets the name describing why the session needs attention.
@@ -413,6 +416,7 @@ mod tests {
         assert!(super::is_question_tool(Some("Question")));
         assert!(super::is_question_tool(Some("AskUserQuestion")));
         assert!(super::is_question_tool(Some("ask")));
+        assert!(super::is_question_tool(Some("ask_question")));
         assert!(!super::is_question_tool(Some("Bash")));
         assert!(!super::is_question_tool(Some("question")));
         assert!(!super::is_question_tool(Some("")));
