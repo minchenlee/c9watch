@@ -700,6 +700,15 @@
 	{:else if flag.kind === 'outsideProject'}
 		{clock(flag.timestamp)} edited <span class="out">{flag.path}</span>
 		{#if flag.added !== undefined}({lines(flag.added, flag.removed)?.added}{flag.removed ? ` ${lines(flag.added, flag.removed)?.removed}` : ''}){/if}
+	{:else if flag.kind === 'secretAccess'}
+		{clock(flag.timestamp)}
+		{#if flag.command}<b>{flag.command}</b>{:else}read <span class="out">{listMore(flag.paths, 3)}</span>{/if}
+		{#if flag.command && flag.paths && flag.paths.length > 1}→ also <span class="out">{listMore(flag.paths.slice(1), 3)}</span>{/if}
+		{#if flag.custom}<span class="mine">your rule</span>{/if}
+	{:else if flag.kind === 'dangerousCommand'}
+		{clock(flag.timestamp)} <b>{flag.command}</b>
+		{#if flag.path}→ <span class="out">{flag.path}</span>{/if}
+		{#if flag.custom}<span class="mine">your rule</span>{/if}
 	{:else if flag.kind === 'sensitiveFile' || flag.kind === 'unrecordedChanges'}
 		<span class="out">{listMore(flag.paths, 3)}</span>
 	{:else}
@@ -1031,10 +1040,10 @@
 								type="button"
 								class="row link"
 								class:dim={command.laterPassed}
-								title={`${command.command ?? ''}\nOpen the timeline at this command`}
+								title={`${command.danger ? `▲ ${command.danger.title}\n` : ''}${command.command ?? ''}\nOpen the timeline at this command`}
 								onclick={() => showCommand(command)}
 							>
-								<span class="p" class:bad={command.status === 'error' && !command.laterPassed} class:fl={command.result === 'unknown' || command.risk !== undefined}>{command.command ?? '(command text not recorded)'}</span>
+								<span class="p" class:bad={(command.status === 'error' && !command.laterPassed) || command.danger?.level === 'critical'} class:fl={command.result === 'unknown' || command.risk !== undefined || command.danger?.level === 'warning'}>{#if command.danger}<span class="dm" aria-label={command.danger.title}>▲</span>{/if}{command.command ?? '(command text not recorded)'}</span>
 								<span class="x">{commandNote(command)} · {clock(command.timestamp)}</span>
 							</button>
 						{/each}
@@ -1365,6 +1374,15 @@
 	}
 	.flag:hover { border-color: var(--border-default); border-left-color: var(--accent-amber); background: var(--bg-card); }
 	.flag.high, .flag.high:hover { border-left-color: var(--accent-red); }
+	.dm { margin-right: 6px; }
+	.mine {
+		margin-left: 6px;
+		padding: 0 4px;
+		border: 1px solid var(--border-default);
+		color: var(--text-secondary);
+		font-size: 10.5px;
+		letter-spacing: 0.04em;
+	}
 	.flag .body { display: block; min-width: 0; }
 	.flag .ic, .banner .ic { color: var(--accent-amber); }
 	.flag.high .ic, .banner.high .ic { color: var(--accent-red); }

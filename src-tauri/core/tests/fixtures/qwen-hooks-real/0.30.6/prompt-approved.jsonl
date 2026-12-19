@@ -1,0 +1,10 @@
+{"hook_event_name": "SessionStart", "session_id": "dd741fc9-8ac6-441a-84bd-907e4c355fc8", "cwd": "/tmp/qwen-probe", "timestamp": "2026-12-18T16:17:07.598Z", "permission_mode": "default", "source": "startup"}
+{"hook_event_name": "UserPromptSubmit", "session_id": "dd741fc9-8ac6-441a-84bd-907e4c355fc8", "cwd": "/tmp/qwen-probe", "timestamp": "2026-12-18T16:17:19.706Z", "permission_mode": "default"}
+{"hook_event_name": "PreToolUse", "session_id": "dd741fc9-8ac6-441a-84bd-907e4c355fc8", "cwd": "/tmp/qwen-probe", "timestamp": "2026-12-18T16:17:20.204Z", "permission_mode": "default", "tool_name": "run_shell_command"}
+{"hook_event_name": "Notification", "session_id": "dd741fc9-8ac6-441a-84bd-907e4c355fc8", "cwd": "/tmp/qwen-probe", "timestamp": "2026-12-18T16:17:20.243Z", "permission_mode": "default", "notification_type": "idle_prompt"}
+{"hook_event_name": "PermissionRequest", "session_id": "dd741fc9-8ac6-441a-84bd-907e4c355fc8", "cwd": "/tmp/qwen-probe", "timestamp": "2026-12-18T16:17:20.448Z", "permission_mode": "default", "tool_name": "run_shell_command"}
+{"hook_event_name": "Notification", "session_id": "dd741fc9-8ac6-441a-84bd-907e4c355fc8", "cwd": "/tmp/qwen-probe", "timestamp": "2026-12-18T16:17:20.466Z", "permission_mode": "default", "notification_type": "permission_prompt"}
+{"hook_event_name": "PostToolUse", "session_id": "dd741fc9-8ac6-441a-84bd-907e4c355fc8", "cwd": "/tmp/qwen-probe", "timestamp": "2026-12-18T16:18:33.735Z", "permission_mode": "default", "tool_name": "run_shell_command"}
+{"hook_event_name": "Stop", "session_id": "dd741fc9-8ac6-441a-84bd-907e4c355fc8", "cwd": "/tmp/qwen-probe", "timestamp": "2026-12-18T16:18:33.947Z", "permission_mode": "default", "stop_hook_active": false}
+{"hook_event_name": "Notification", "session_id": "dd741fc9-8ac6-441a-84bd-907e4c355fc8", "cwd": "/tmp/qwen-probe", "timestamp": "2026-12-18T16:18:34.070Z", "permission_mode": "default", "notification_type": "idle_prompt"}
+{"hook_event_name": "SessionEnd", "session_id": "dd741fc9-8ac6-441a-84bd-907e4c355fc8", "cwd": "/tmp/qwen-probe", "timestamp": "2026-12-18T16:50:25.437Z", "permission_mode": "default", "reason": "prompt_input_exit"}

@@ -259,6 +259,14 @@ permission request waits. A turn in flight with no write to the session or its c
 longer than that shows uncertain until OpenCode writes again (the shell tool's own timeout is 2 \
 minutes by default)";
 
+const OPENCODE_SERVICE_WAIT_NOTE: &str = "OpenCode keeps a pending permission request or \
+question in memory only; the database shows the turn as in flight. c9watch asks OpenCode's local \
+background service, found from its registration file `service.json` under \
+`$XDG_STATE_HOME/opencode` (`GET /api/permission/request` and `GET /api/form` per directory with a \
+turn in flight; checked against a real OpenCode 2.6.4 run, \
+`tests/fixtures/opencode-service/2.6.4`). A TUI started with `--standalone` or `--server` runs a \
+server that writes no registration file, so its prompts still show Working";
+
 const COPILOT_NO_PROCESS: &str = "c9watch reads no process evidence for Copilot CLI (whether it \
 keeps `events.jsonl` open, and the name of its per-session in-use lock, are not confirmed), so a \
 session whose process is gone stays listed until its log is 30 min (idle) or 4 h (working or \
@@ -272,7 +280,9 @@ session runs in `auto` or `ask` mode. So a check still open after 35 s (`GRACE_M
 guess) with no `permission_resolved`, outside yolo mode, counts as a prompt. Known errors: (a) a \
 prompt shows only 35 s after it opened, and one answered sooner is never shown; (b) a classifier \
 timeout raised in the config (up to 120 s) or a slow hook can show NeedsAttention for a check \
-that was never shown";
+that was never shown. Real 1.0.45 logs (built from that source) match: a check allowed without \
+asking is resolved within milliseconds, and the mode the user picks is saved only in the shared \
+`~/.grok/config.toml`, not per session";
 
 const GROK_V2_LONG_TURN_NOTE: &str = "a running Grok Build 2.x turn counts only while a process \
 named by the session's `sessionHost` key runs and started no later than the session's last \
@@ -384,13 +394,11 @@ user, assistant and toolResult messages (pi.rs:8-10). Only an extension can ask 
         Listed(Working),
         OPENCODE_LONG_TURN_NOTE,
     ),
-    gap(
+    noted(
         So::Opencode,
         Sc::Waiting,
         Listed(NeedsAttention),
-        "OpenCode 2.0.15 keeps a pending permission request in memory only (`permission.asked` is \
-an ephemeral event, packages/schema/src/permission.ts); the database shows the turn as in flight, \
-so it reads as Working",
+        OPENCODE_SERVICE_WAIT_NOTE,
     ),
     cell(So::Opencode, Sc::Idle, Listed(WaitingForInput)),
     cell(So::Opencode, Sc::Killed, Hidden),
@@ -1108,9 +1116,6 @@ const OPENCODE_CHILD: &str = "ses_0accuracymatrixchild0000000";
 fn opencode(tmp: &Path, scenario: Scenario) -> Fixture {
     use super::opencode_db::test_support::{corpus_ddl, FixedProcesses};
     use super::opencode_db::{OpencodeDbSource, OpencodeProcesses};
-    if scenario == Sc::Waiting {
-        panic!("route1-B: no OpenCode approval signal is in the database");
-    }
     let now = chrono::Utc::now().timestamp_millis();
     let db = tmp.join("opencode.db");
     let conn = rusqlite::Connection::open(&db).unwrap();
@@ -1155,11 +1160,28 @@ fn opencode(tmp: &Path, scenario: Scenario) -> Fixture {
         Sc::PidReuse => OpencodeProcesses::Live(vec![Some(now - 5_000)]),
         _ => OpencodeProcesses::Live(vec![Some(now - 3_600_000)]),
     };
+    // OpenCode's service lists a pending permission request for the root
+    // in the waiting scenario (the shape of the captured 2.6.4 reply).
+    struct ServiceSays(Vec<String>);
+    impl super::opencode_service::OpencodeWaitProbe for ServiceSays {
+        fn pending(
+            &mut self,
+            _: &std::collections::BTreeSet<String>,
+        ) -> std::collections::HashSet<String> {
+            self.0.iter().cloned().collect()
+        }
+    }
+    let pending = if scenario == Sc::Waiting {
+        vec![OPENCODE_ROOT.to_string()]
+    } else {
+        vec![]
+    };
     let mut source = OpencodeDbSource::at(
         db,
         "opencode.db".into(),
         Box::new(FixedProcesses(processes)),
-    );
+    )
+    .with_waits(Box::new(ServiceSays(pending)));
     let detected = source.detect().unwrap();
     subject_fixture(detected, scenario, OPENCODE_ROOT, OPENCODE_CHILD)
 }
@@ -1554,9 +1576,6 @@ scenario_tests! { Pi;
 
 scenario_tests! { Opencode;
     opencode_working => Working,
-    #[ignore = "route1-B: OpenCode 2.0.15 keeps a pending permission request in memory only (`permission.asked` is \
-an ephemeral event, packages/schema/src/permission.ts); the database shows the turn as in flight, \
-so it reads as Working"]
     opencode_waiting => Waiting,
     opencode_idle => Idle,
     opencode_killed => Killed,

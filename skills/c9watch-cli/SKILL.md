@@ -30,6 +30,9 @@ Every session carries a `provider` (<!-- harness:keys -->`claudeCode`, `codex`, 
 | `cost` | yes | yes | no | yes | no | no | no | yes |
 | `activity` | yes | yes | no | no | no | no | no | no |
 | `tasks`, `stop`, `self` | yes | no | no | no | no | no | no | no |
+| `view --subagent` | yes | no | no | no | no | no | no | no |
+| `open` | yes | no | no | no | no | no | no | no |
+| `rename` | yes | no | no | no | no | no | no | no |
 <!-- harness:coverage:end -->
 
 **OpenCode needs no setup.** c9watch reads OpenCode 2's own database (`~/.local/share/opencode/opencode.db`, or under `$XDG_DATA_HOME`) read-only, while an `opencode` process runs. If `C9WATCH_OPENCODE_URL` is set, c9watch reads that OpenCode 1 server instead.
@@ -110,6 +113,8 @@ Session IDs support prefix matching — `c9watch view abc` resolves to the full 
 
 When viewing conversations, prefer `--last N` to avoid loading thousands of tokens from long sessions. Start with `--last 5` and go larger only if needed.
 
+`c9watch view <session> --subagent <id>` prints one Claude Code subagent instead: its prompt, its final text and totals. The id is the subagent node's `id` in `c9watch tree`.
+
 ### Browse history
 
 ```bash
@@ -117,7 +122,7 @@ c9watch history                                 # all past sessions
 c9watch history -n 20                           # most recent 20
 ```
 
-Returns a JSON array of entries: `sessionId`, `firstPrompt`, `display`, `date` (ISO 8601), `project`, `projectName`, `customTitle`. Covers the providers with `history`, `search` in the Provider support table. `--envelope` prints `{"schema": 1, "items": [...]}` instead of the bare array.
+Returns a JSON array of entries: `sessionId`, `sessionKey`, `firstPrompt`, `display`, `date` (ISO 8601), `project`, `projectName`, `customTitle`, and when known `repoRoot`, `worktree` and `tree` (`root`, `parent`, `relation`, `size`: the related sessions the entry belongs to). Covers the providers with `history`, `search` in the Provider support table. `--envelope` prints `{"schema": 1, "items": [...]}` instead of the bare array.
 
 Sessions whose transcript was deleted stay listed from c9watch's local index with `"sourceGone": true` and no prompt (`display` and `firstPrompt` are empty); `cost` and `activity` mark them the same way. Their conversation cannot be viewed or searched. The index is filled by the desktop app or by `c9watch index update`; `c9watch index status` shows what it holds.
 
@@ -160,6 +165,8 @@ c9watch activity <session-key> --compact        # without command text (saves to
 
 Returns one object with `schema: 1`, a `summary` (`filesChanged`, `fileEdits`, `commands`, `subagents`, `waits`, `waitMs`, `waitingSince`, `activeMs`, `cost`) and time-ordered `events` (`prompt`, `fileEdit`, `command`, `subagent`, `wait`, `turnEnd`). Only the providers with `activity` in the Provider support table; the others return an error. It reads only and writes nothing. For a session whose transcript was deleted, the full key returns the summary kept in the local index with `"events": []` and `"sourceGone": true`.
 
+Add `--since 30m` (or an RFC 3339 time) to keep only the events since then, with their totals in `window`: what a session did while you were away.
+
 Use it to answer "what did that session change or run?" without reading the whole conversation. Add `--compact` when you only need which files changed, counts, times or cost: it drops command text and subagent descriptions. `cost` is `null` when the model has no price; the token counts are still there.
 
 ### Stop a session
@@ -170,6 +177,16 @@ c9watch stop claudeCode:<session-id>
 ```
 
 Takes the PID or the whole session key from `c9watch list` (`pid`, `sessionKey`). Only Claude Code sessions can be stopped (`canStop` is `true` in `list`); a key of another provider is refused. c9watch also refuses when the PID now belongs to another process. Always confirm with the user before stopping a session — this is destructive and irreversible.
+
+### Jump to, rename, and check limits
+
+```bash
+c9watch open <session-key>                      # focus the session's terminal or pane (the app's Open)
+c9watch rename claudeCode:<id> "Short title"    # title a Claude Code session (also past ones)
+c9watch usage                                   # 5-hour and weekly limits of Claude Code, Codex, Cursor
+```
+
+`open` brings a window to the front on the user's screen: only run it when the user asks. `rename` changes the title the user sees in Claude Code's `/resume` and in c9watch; ask before renaming a session that is not yours. `usage` reads only; check `providers[].windows[].usedPercent` before starting long work, and `message` explains a provider with no windows (for Claude Code: run `c9watch usage-bridge --install`).
 
 ### Watch for changes
 

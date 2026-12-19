@@ -141,6 +141,11 @@ c9watch stop <pid>                    # Stop a session
 c9watch watch --compact               # Stream status changes (NDJSON)
 c9watch tasks <id>                    # View tasks/todos
 c9watch activity <key> --compact      # What a session did (Claude Code, Codex)
+c9watch activity <key> --since 30m    # Only what it did in the last 30 minutes
+c9watch view <key> --subagent <id>    # One Claude Code subagent's prompt and result
+c9watch open <key>                    # Jump to the session's terminal or pane
+c9watch rename <key> "Title"          # Title a Claude Code session
+c9watch usage                         # 5-hour and weekly plan limits
 ```
 
 The `self` command is designed for agent-to-agent workflows. A Claude Code session can identify itself by walking up the PID tree, then query its own status or tasks.

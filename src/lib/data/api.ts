@@ -1,4 +1,4 @@
-import type { ReviewQueue, SessionReview, SessionChanges, Session, Conversation, AwayActivity, SessionActivity, AwayRequest, HistoryEntry, DeepSearchHit, CostData, ProjectMemory, SessionProvider, DetectionDiagnostics, HarnessDoctorReport } from '../types';
+import type { ReviewQueue, SessionReview, SessionChanges, Session, Conversation, AwayActivity, SessionActivity, AwayRequest, HistoryEntry, DeepSearchHit, CostData, ProjectMemory, SessionProvider, DetectionDiagnostics, HarnessDoctorReport, DangerConfig, DangerSettings } from '../types';
 import { request, transport } from './client';
 import { CapabilityDisabledError } from '../ws';
 import { sessionKeyOf } from '../provider';
@@ -78,6 +78,14 @@ export async function openInEditor(path: string, line: number | null, editor: Ed
  *  person's diff tool; returns the tool's name, or `null` where not available. */
 export async function openDiffTool(root: string, base: string, paths: string[], tool: DiffToolChoice): Promise<string | null> {
     return (await request('open.diff', { root, base, paths, tool })) ?? null;
+}
+/** The review card's danger rules, or `null` where this data source has none. */
+export async function getReviewFlagRules(): Promise<DangerSettings | null> {
+    return (await request('review.flagRules')) ?? null;
+}
+/** Saves the person's danger rules; a bad pattern throws and nothing is saved. */
+export async function saveReviewFlagRules(config: DangerConfig): Promise<DangerSettings | null> {
+    return (await request('review.saveFlagRules', { config })) ?? null;
 }
 /** The diff tool git is set to use (`diff.tool`), if any. */
 export async function getGitDiffTool(root?: string | null): Promise<string | null> {

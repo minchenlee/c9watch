@@ -39,8 +39,17 @@
 //!   changes (`rm -rf`, `git clean -f`, `git checkout -- .`,
 //!   `git restore`, `git stash drop`).
 //! - `skippedHooks` (medium): a git command run with `--no-verify`.
-//! - `sensitiveFile` (medium): an env file, CI config or dependency
-//!   manifest was edited.
+//! - `sensitiveFile` (medium): CI config or a dependency manifest was
+//!   edited.
+//! - `secretAccess` (high or medium): a read, edit or command touched a
+//!   sensitive path: SSH keys, key files, cloud credentials, env files...
+//!   ([`super::review_danger`]). One flag per rule.
+//! - `dangerousCommand` (high or medium): a command such as `curl … | sh`,
+//!   `rm -rf ~`, `dd of=/dev/…` or `sudo`. Failed commands count too: the
+//!   attempt is worth a look.
+//!
+//! The person can turn the last two kinds' rules off, change their level
+//! and add their own in `review-flags.json` (`custom` on the flag).
 //! - `unrecordedChanges` (medium): files in the working tree changed during
 //!   the session that no recorded edit shows (shell edits, generators,
 //!   installs, subagents).
@@ -62,6 +71,7 @@ use super::activity::{
     assemble, ActivityDetail, ActivityStatus, FileOp, ReviewFacts, SessionActivity,
 };
 use super::history::HistoryEntry;
+use super::review_danger::{Access, DangerHit, DangerLevel, DangerRules, PathContext, RuleKind};
 pub use super::review_rules::{
     check_kind, claim_in, claims_success, command_risk, rewrites_history, status_unknown_because,
     Claim, ClaimStrength,
@@ -217,6 +227,13 @@ pub struct ReviewFlag {
     /// When the message was written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quote_at: Option<String>,
+    /// `secretAccess`, `dangerousCommand`: the rule (a built-in id, or
+    /// `custom:<pattern>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<String>,
+    /// The rule is one of the person's own.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub custom: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -234,6 +251,8 @@ pub enum FlagKind {
     SkippedHooks,
     SensitiveFile,
     UnrecordedChanges,
+    SecretAccess,
+    DangerousCommand,
 }
 
 impl FlagKind {
@@ -359,6 +378,17 @@ pub struct ReviewCommand {
     /// What the command can lose ([`command_risk`]), when it did not fail.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub risk: Option<CommandRisk>,
+    /// The strongest danger rule the command matches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub danger: Option<CommandDanger>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommandDanger {
+    pub level: DangerLevel,
+    /// The flag's title.
+    pub title: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -475,7 +505,8 @@ fn record_review_in(
     let mut raw = adapter.activity(home, session_id)?;
     let facts = std::mem::take(&mut raw.review);
     let activity = assemble(provider, session_id, raw);
-    Ok(build_review(&activity, &facts, Some(home)))
+    let (rules, _) = super::review_danger::load_rules();
+    Ok(build_review_with(&activity, &facts, Some(home), &rules))
 }
 
 /// One successful edit of one file, with its line counts.
@@ -485,16 +516,39 @@ struct EditLines<'a> {
     lines: Option<(u32, u32, u32)>,
 }
 
-/// The card for an assembled timeline and its facts. `home` turns paths
-/// under it into `~/…`.
+/// The card for an assembled timeline and its facts, with the built-in
+/// danger rules. `home` turns paths under it into `~/…`.
 pub fn build_review(
     activity: &SessionActivity,
     facts: &ReviewFacts,
     home: Option<&Path>,
 ) -> SessionReview {
+    build_review_with(activity, facts, home, &DangerRules::default())
+}
+
+/// [`build_review`] with the danger rules in force.
+pub fn build_review_with(
+    activity: &SessionActivity,
+    facts: &ReviewFacts,
+    home: Option<&Path>,
+    rules: &DangerRules,
+) -> SessionReview {
     let project = activity.project_path.as_deref().map(Path::new);
     let (files, edits) = changed_files(activity, facts, project, home);
-    let commands = commands(activity, facts);
+    let cx = PathContext { home, project };
+    let mut commands = commands(activity, facts);
+    let dangers = danger_hits(activity, rules, cx);
+    for command in &mut commands.items {
+        command.danger = dangers
+            .iter()
+            .filter(|(seq, _, _)| *seq == command.seq)
+            .map(|(_, hit, _)| hit)
+            .max_by_key(|hit| hit.level)
+            .map(|hit| CommandDanger {
+                level: hit.level,
+                title: hit.title(),
+            });
+    }
     let last_edit_seq = edits.iter().map(|e| e.seq).max();
     let edited_after = |seq: u32| -> Vec<String> {
         files
@@ -558,6 +612,8 @@ pub fn build_review(
         edited_after: Vec::new(),
         quote: None,
         quote_at: None,
+        rule: None,
+        custom: false,
     };
 
     // The work ends on a failed run.
@@ -718,7 +774,6 @@ pub fn build_review(
 
     // Sensitive files, one flag per kind.
     for (kind, title) in [
-        (Sensitive::Env, "Changed an env file"),
         (Sensitive::Ci, "Changed CI config"),
         (Sensitive::Deps, "Changed a dependency manifest"),
     ] {
@@ -740,7 +795,80 @@ pub fn build_review(
         }
     }
 
+    // Sensitive paths, one flag per rule; dangerous commands, one flag per
+    // command.
+    let display = |raw: &str| display_path(&absolute_path(raw, project, home), project, home);
+    let mut by_rule: Vec<(String, Vec<&(u32, DangerHit, bool)>)> = Vec::new();
+    for found in &dangers {
+        let (seq, hit, failed) = found;
+        if hit.kind == RuleKind::Command {
+            let command = commands.items.iter().find(|c| c.seq == *seq);
+            let failed_note = if *failed { " (failed)" } else { "" };
+            let mut f = flag(
+                FlagKind::DangerousCommand,
+                format!("{}{failed_note}", hit.title()),
+                *seq,
+                &event_time(activity, *seq),
+            );
+            f.severity = hit.level.severity();
+            f.command = command.and_then(|c| c.command.clone());
+            f.exit_code = command.and_then(|c| c.exit_code);
+            f.path = hit.path.as_deref().map(display);
+            f.rule = Some(hit.rule.clone());
+            f.custom = hit.custom;
+            flags.push(f);
+            continue;
+        }
+        match by_rule.iter_mut().find(|(rule, _)| *rule == hit.rule) {
+            Some((_, hits)) => hits.push(found),
+            None => by_rule.push((hit.rule.clone(), vec![found])),
+        }
+    }
+    for (rule, hits) in by_rule {
+        let (seq, first, failed) = hits[0];
+        let mut paths: Vec<String> = Vec::new();
+        for (_, hit, _) in &hits {
+            let shown = display(hit.path.as_deref().unwrap_or_default());
+            if !paths.contains(&shown) {
+                paths.push(shown);
+            }
+        }
+        let failed_note = if *failed && hits.len() == 1 {
+            " (failed)"
+        } else {
+            ""
+        };
+        let mut f = flag(
+            FlagKind::SecretAccess,
+            format!("{}{failed_note}", first.title()),
+            *seq,
+            &event_time(activity, *seq),
+        );
+        f.severity = hits
+            .iter()
+            .map(|(_, hit, _)| hit.level)
+            .max()
+            .unwrap_or(DangerLevel::Warning)
+            .severity();
+        f.command = commands
+            .items
+            .iter()
+            .find(|c| c.seq == *seq)
+            .and_then(|c| c.command.clone());
+        f.path = paths.first().cloned();
+        f.paths = paths;
+        f.rule = Some(rule);
+        f.custom = first.custom;
+        flags.push(f);
+    }
+
     for command in &commands.items {
+        let wide_rm = dangers
+            .iter()
+            .any(|(seq, hit, _)| *seq == command.seq && hit.rule == "rm-rf-wide");
+        if wide_rm && command.risk == Some(CommandRisk::DiscardsWork) {
+            continue;
+        }
         let (kind, title) = match command.risk {
             Some(CommandRisk::RewritesHistory) => (
                 FlagKind::HistoryRewrite,
@@ -807,13 +935,10 @@ pub fn build_review(
 /// the rest, by time.
 fn sort_flags(flags: &mut [ReviewFlag]) {
     flags.sort_by(|a, b| {
-        (!a.kind.about_tests())
-            .cmp(&!b.kind.about_tests())
-            .then(
-                a.severity
-                    .eq(&Severity::Medium)
-                    .cmp(&b.severity.eq(&Severity::Medium)),
-            )
+        a.severity
+            .eq(&Severity::Medium)
+            .cmp(&b.severity.eq(&Severity::Medium))
+            .then((!a.kind.about_tests()).cmp(&!b.kind.about_tests()))
             .then(if a.kind.about_tests() && b.kind.about_tests() {
                 a.kind.cmp(&b.kind)
             } else {
@@ -844,7 +969,10 @@ fn verdict(flags: &[ReviewFlag], positive: bool) -> Verdict {
         1 => " 1 more flag below.".to_string(),
         n => format!(" {n} more flags below."),
     };
-    if let Some(high) = flags.iter().find(|f| f.severity == Severity::High) {
+    if let Some(high) = flags
+        .iter()
+        .find(|f| f.severity == Severity::High && f.kind.about_tests())
+    {
         let what = if high.title.ends_with("test run") {
             "the last test run failed"
         } else {
@@ -858,6 +986,12 @@ fn verdict(flags: &[ReviewFlag], positive: bool) -> Verdict {
             ),
         };
     }
+    if let Some(high) = flags.iter().find(|f| f.severity == Severity::High) {
+        return Verdict {
+            level: VerdictLevel::Check,
+            text: format!("{}.{}", high.title, more(flags.len() - 1)),
+        };
+    }
     match flags.len() {
         0 if positive => Verdict {
             level: VerdictLevel::Passed,
@@ -866,7 +1000,7 @@ fn verdict(flags: &[ReviewFlag], positive: bool) -> Verdict {
         },
         0 => Verdict {
             level: VerdictLevel::Clear,
-            text: "No rule matched. The rules cover failing or missing test runs, test changes, files outside the project and risky commands; they are not a pass.".to_string(),
+            text: "No rule matched. The rules cover failing or missing test runs, test changes, files outside the project, sensitive paths and risky commands; they are not a pass.".to_string(),
         },
         1 => Verdict {
             level: VerdictLevel::Look,
@@ -1010,6 +1144,64 @@ fn changed_files<'a>(
     (files, edits)
 }
 
+/// Every danger rule the timeline matches: `(seq, hit, failed)`, in time
+/// order. Reads and edits give path rules; commands give command rules and
+/// path rules over their arguments.
+fn danger_hits(
+    activity: &SessionActivity,
+    rules: &DangerRules,
+    cx: PathContext,
+) -> Vec<(u32, DangerHit, bool)> {
+    let mut out = Vec::new();
+    for event in &activity.events {
+        let failed = |status: &Option<ActivityStatus>| *status == Some(ActivityStatus::Error);
+        match &event.detail {
+            ActivityDetail::FileEdit {
+                path,
+                from_path,
+                status,
+                ..
+            } => {
+                for path in std::iter::once(path).chain(from_path) {
+                    if let Some(hit) = rules.path_hit(path, Access::Change, cx) {
+                        out.push((event.seq, hit, failed(status)));
+                    }
+                }
+            }
+            ActivityDetail::ToolCall { target, status, .. } => {
+                if let Some(hit) = target
+                    .as_deref()
+                    .filter(|target| looks_like_path(target))
+                    .and_then(|target| rules.path_hit(target, Access::Read, cx))
+                {
+                    out.push((event.seq, hit, failed(status)));
+                }
+            }
+            ActivityDetail::Command {
+                command: Some(command),
+                status,
+                ..
+            } => {
+                for hit in rules.command_hits(command, cx) {
+                    out.push((event.seq, hit, failed(status)));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// A tool call's target that names a file or folder, not a search pattern,
+/// query or URL.
+fn looks_like_path(target: &str) -> bool {
+    !target.contains("://")
+        && !target
+            .chars()
+            .any(|c| c.is_whitespace() || "*?[](){}|\\^$".contains(c))
+        && (target.starts_with('/') || target.starts_with('~') || target.contains('/'))
+}
+
 fn commands(activity: &SessionActivity, facts: &ReviewFacts) -> CommandsSection {
     let mut items: Vec<ReviewCommand> = Vec::new();
     for event in &activity.events {
@@ -1075,6 +1267,7 @@ fn commands(activity: &SessionActivity, facts: &ReviewFacts) -> CommandsSection 
             unknown_because,
             later_passed: false,
             risk,
+            danger: None,
         });
     }
     // A failed command that passed when it was run again.
@@ -1106,7 +1299,6 @@ fn commands(activity: &SessionActivity, facts: &ReviewFacts) -> CommandsSection 
 /// A file whose change is worth a look on its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Sensitive {
-    Env,
     Ci,
     Deps,
 }
@@ -1115,13 +1307,6 @@ fn sensitive_kind(path: &str) -> Option<Sensitive> {
     let path = path.replace('\\', "/");
     let name = path.rsplit('/').next().unwrap_or(&path);
     let lower = name.to_ascii_lowercase();
-    if (lower == ".env" || lower.starts_with(".env."))
-        && ![".example", ".sample", ".template", ".dist"]
-            .iter()
-            .any(|end| lower.ends_with(end))
-    {
-        return Some(Sensitive::Env);
-    }
     if path.contains(".github/workflows/")
         || path.contains(".circleci/")
         || path.contains(".buildkite/")
@@ -1234,7 +1419,7 @@ pub(crate) fn git_root(folder: &Path) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
-fn display_path(path: &Path, project: Option<&Path>, home: Option<&Path>) -> String {
+pub(crate) fn display_path(path: &Path, project: Option<&Path>, home: Option<&Path>) -> String {
     let project = project.map(real_path);
     if let Some(rest) = project.as_deref().and_then(|p| path.strip_prefix(p).ok()) {
         if !rest.as_os_str().is_empty() {
@@ -1449,6 +1634,8 @@ pub fn add_unrecorded_changes(review: &mut SessionReview, git: &mut GitStatusCac
             added: None,
             removed: None,
             edited_after: Vec::new(),
+            rule: None,
+            custom: false,
             quote: None,
             quote_at: None,
         });
@@ -1790,7 +1977,8 @@ fn cached_review(
     provider: SessionProvider,
 ) -> Result<SessionReview, String> {
     let key = (provider, entry.session_id.clone());
-    let fingerprint = record_fingerprint(home, entry, provider);
+    let fingerprint = record_fingerprint(home, entry, provider)
+        .map(|f| format!("{f}|{}", super::review_danger::config_fingerprint()));
     if let Some(fingerprint) = &fingerprint {
         let cache = CARD_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((built_from, review)) = cache.as_ref().and_then(|cache| cache.get(&key)) {

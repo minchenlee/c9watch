@@ -213,16 +213,19 @@ as a decision and, per its docs, blocks on output that is not valid JSON.
 A Cursor forum thread (January 2026) reports that the Cursor CLI runs only
 some of these hooks; this was not checked here.
 
-## Grok Build (preview, not checked against Grok Build)
+## Grok Build (preview)
 
 `report --from grok` reads Grok Build 1.x hook events. It was written from
 the hook guide and hook code of the open-source CLI
 (github.com/xai-org/grok-build, commit 2bdd1d6,
 `crates/codegen/xai-grok-pager/docs/user-guide/10-hooks.md`), read
-2026-12-04. **No real Grok Build hook event has been read**; the replay
-tests use payloads written by hand
-(`src-tauri/core/tests/fixtures/hook-events/synthetic-grok-build/`). There
-is no install command. Whether Grok Build 2.x runs these hooks is not known.
+2026-12-04, and checked on 2026-12-18 against real hook events of that CLI
+built from source (1.0.45, a stub model, ask mode:
+`src-tauri/core/tests/fixtures/hook-events/captured-grok-build-1.0.45/`).
+They match the hand-written payloads
+(`src-tauri/core/tests/fixtures/hook-events/synthetic-grok-build/`), which
+still cover subagents; auto mode was not captured. There is no install
+command. Whether Grok Build 2.x runs these hooks is not known.
 
 Per that guide, a `Notification` of type `permission_prompt` "fires only
 when a permission UI is actually waiting", so the hook can show a Grok Build
@@ -434,6 +437,53 @@ Known errors that can still hide a prompt (not covered):
   it stays open across the interrupt (not checked), it is not shown again
   until the subagent's next event.
 
+## Qwen Code (preview)
+
+c9watch has no Qwen Code reader: its transcript cannot tell a tool waiting
+for approval from one running (checked with Qwen Code 0.30.6). Its hooks
+can, so `report --from qwen` lists Qwen Code sessions from hook events
+alone, as rows of their own (`provider: "reported"`, `reportedSource:
+"qwen"`, like [other harnesses](#other-harnesses)), with the project from
+the event's `cwd`. There is no install command.
+
+Checked against real hook payloads of Qwen Code 0.30.6 (2026-12-18, a stub
+model; `src-tauri/core/tests/fixtures/qwen-hooks-real/0.30.6/`):
+
+- `PermissionRequest` fires only when Qwen Code shows an approval prompt
+  (never in yolo mode, never for a tool a rule allows): the row shows
+  NeedsAttention at once, with the tool name.
+- `PostToolUse` (or `PostToolUseFailure`, `PermissionDenied`) ends the
+  wait; `Stop` or `StopFailure` ends the turn; `SessionEnd` removes the row.
+- A declined prompt ends the turn with no `Stop`, only a `PostToolBatch`
+  whose call is `cancelled`: that ends the turn too.
+- `Notification` is ignored: its `permission_prompt` repeats
+  `PermissionRequest`, and its `idle_prompt` also fires right after every
+  `PreToolUse`, while the tool still runs.
+
+Known gaps: a turn interrupted with Esc while the model answers sends no
+event c9watch reads, so the row shows Working until the next prompt or
+for an hour; a session that is killed stays listed for an hour (no process
+is checked); subagent events are not read.
+
+Add this to `~/.qwen/settings.json` (merge it into the `hooks` you have):
+
+```json
+{
+  "hooks": {
+    "SessionStart":       [{ "matcher": "", "hooks": [{ "type": "command", "command": "c9watch report --from qwen || true" }] }],
+    "UserPromptSubmit":   [{ "matcher": "", "hooks": [{ "type": "command", "command": "c9watch report --from qwen || true" }] }],
+    "PreToolUse":         [{ "matcher": "", "hooks": [{ "type": "command", "command": "c9watch report --from qwen || true" }] }],
+    "PermissionRequest":  [{ "matcher": "", "hooks": [{ "type": "command", "command": "c9watch report --from qwen || true" }] }],
+    "PostToolUse":        [{ "matcher": "", "hooks": [{ "type": "command", "command": "c9watch report --from qwen || true" }] }],
+    "PostToolUseFailure": [{ "matcher": "", "hooks": [{ "type": "command", "command": "c9watch report --from qwen || true" }] }],
+    "PostToolBatch":      [{ "matcher": "", "hooks": [{ "type": "command", "command": "c9watch report --from qwen || true" }] }],
+    "Stop":               [{ "matcher": "", "hooks": [{ "type": "command", "command": "c9watch report --from qwen || true" }] }],
+    "StopFailure":        [{ "matcher": "", "hooks": [{ "type": "command", "command": "c9watch report --from qwen || true" }] }],
+    "SessionEnd":         [{ "matcher": "", "hooks": [{ "type": "command", "command": "c9watch report --from qwen || true" }] }]
+  }
+}
+```
+
 ## Other harnesses
 
 A harness c9watch has no adapter for can report with flags:
@@ -446,7 +496,7 @@ c9watch report --source my-agent --session "$SESSION_ID" --state ended
 ```
 
 - `--source`: 1–32 of `a-z`, `0-9`, `-`. `codex`, `cursor` and `grok` apply
-  to those adapters' sessions; `claude`, `claude-code`, `claudecode`, `pi`, `opencode`
+  to those adapters' sessions (`qwen` is what `--from qwen` writes); `claude`, `claude-code`, `claudecode`, `pi`, `opencode`
   and `reported` are refused (Claude Code reports through `c9watch hooks`).
 - `--session`: 1–128 of `A-Z`, `a-z`, `0-9`, `_`, `.`, `-`.
 - `--tool` (only with `waiting`): a tool name, at most 64 of `A-Z`, `a-z`,

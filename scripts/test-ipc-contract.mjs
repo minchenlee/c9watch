@@ -79,7 +79,7 @@ test('data-layer commands have capabilities for each supported window', () => {
     // window has.
     'get_session_activity',
     // The REVIEW tab is a main-window tab.
-    'get_review_queue', 'mark_session_reviewed', 'mark_sessions_reviewed',
+    'get_review_queue', 'mark_session_reviewed', 'mark_sessions_reviewed', 'get_review_flag_rules', 'set_review_flag_rules',
     'get_session_changes', 'open_in_editor', 'open_diff_tool', 'get_git_diff_tool',
     // The local index is managed from the main window's Settings only.
     'get_local_index_status', 'get_gone_session_activity',

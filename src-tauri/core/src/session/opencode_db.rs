@@ -29,9 +29,11 @@
 //! - `session_v2.time_idle` and `idle_outcome` are written by the terminal
 //!   event (`succeeded`, `failed` or `interrupted`).
 //! - `parent_id` links a child session (a subagent) to its parent.
-//! - Permission prompts are not in the database (`permission.asked` is an
-//!   ephemeral event), so a session waiting for an approval reads as
-//!   working: the accuracy matrix lists it as a gap.
+//! - Permission prompts and questions are not in the database
+//!   (`permission.asked` is an ephemeral event): a session waiting for an
+//!   approval reads as working here. OpenCode's local background service
+//!   lists them, and [`OpencodeDbSource`] asks it about the directories
+//!   with a turn in flight (`opencode_service`, OpenCode 2.6).
 //! - Nothing is written to a session while a tool runs: a running tool's
 //!   progress is kept in memory (`session/runner/publish-llm-event.ts`),
 //!   and its message is written when the tool is called and when it ends.
@@ -388,14 +390,19 @@ pub(crate) trait OpencodeProcessProbe: Send {
 
 /// Process names that may be OpenCode and need argv to decide. OpenCode 2
 /// ships a compiled binary named `opencode`; the npm package starts it
-/// through a Node shim.
+/// through a Node shim. The `@opencode/cli` 2.6 npm package installs the
+/// binary itself as `bin/opencode.exe` on every platform, so its background
+/// service runs as `opencode.exe serve --service`.
 fn is_opencode_candidate_name(name: &str) -> bool {
-    name == "opencode" || name.starts_with("opencode-") || matches!(name, "node" | "bun")
+    is_opencode_binary_name(name) || matches!(name, "node" | "bun")
+}
+
+fn is_opencode_binary_name(name: &str) -> bool {
+    name == "opencode" || name == "opencode.exe" || name.starts_with("opencode-")
 }
 
 fn is_opencode_arg(arg: &str) -> bool {
-    let base = super::pi_liveness::basename(arg);
-    base == "opencode" || base.starts_with("opencode-")
+    is_opencode_binary_name(super::pi_liveness::basename(arg))
 }
 
 /// One process row, in the Pi probe's terms: an OpenCode process is a
@@ -404,8 +411,7 @@ fn classify_opencode_process(row: &PiProcessRow<'_>) -> PiProcessClass {
     if !is_opencode_candidate_name(row.name) {
         return PiProcessClass::NotPi;
     }
-    let is_opencode = row.name == "opencode"
-        || row.name.starts_with("opencode-")
+    let is_opencode = is_opencode_binary_name(row.name)
         || row.argv.first().is_some_and(|arg| is_opencode_arg(arg))
         || row.argv.get(1).is_some_and(|arg| is_opencode_arg(arg));
     if is_opencode {
@@ -727,6 +733,46 @@ pub(crate) fn detect_in(
     Ok(sessions)
 }
 
+/// Sessions with a turn in flight that OpenCode's service lists as waiting
+/// for a permission reply or a question answer: NeedsAttention. The service
+/// is asked only about directories with a turn in flight.
+fn mark_waiting(
+    mut sessions: Vec<DetectedSession>,
+    waits: &mut dyn super::opencode_service::OpencodeWaitProbe,
+) -> Vec<DetectedSession> {
+    let in_flight = |s: &DetectedSession| {
+        s.opencode_summary
+            .as_ref()
+            .is_some_and(|summary| summary.status == SessionStatus::Working)
+    };
+    let directories: std::collections::BTreeSet<String> = sessions
+        .iter()
+        .filter(|s| in_flight(s))
+        .map(|s| s.project_path.to_string_lossy().into_owned())
+        .collect();
+    if directories.is_empty() {
+        return sessions;
+    }
+    let pending = waits.pending(&directories);
+    for session in sessions.iter_mut() {
+        if !in_flight(session)
+            || !session
+                .session_id
+                .as_ref()
+                .is_some_and(|id| pending.contains(id))
+        {
+            continue;
+        }
+        if let Some(summary) = &mut session.opencode_summary {
+            summary.status = SessionStatus::NeedsAttention;
+            // OpenCode itself says the prompt is open: no longer a guess
+            // from a quiet turn.
+            summary.uncertain = None;
+        }
+    }
+    sessions
+}
+
 /// The database of the user home `home` (`$XDG_DATA_HOME` from the
 /// environment), and as shown to the user.
 pub(crate) fn database_path(home: &Path) -> (PathBuf, String) {
@@ -744,6 +790,8 @@ pub(crate) struct OpencodeDbSource {
     db: PathBuf,
     shown_root: String,
     probe: Box<dyn OpencodeProcessProbe>,
+    /// Which sessions in flight wait for the user (OpenCode's service).
+    waits: Box<dyn super::opencode_service::OpencodeWaitProbe>,
     last_error: Option<String>,
     /// The app's poll: the sessions of the last pass that read the
     /// database, and the failed passes since.
@@ -760,7 +808,8 @@ impl OpencodeDbSource {
         let home =
             dirs::home_dir().ok_or(super::source::SessionDetectorError::HomeDirectoryNotFound)?;
         let (db, shown) = database_path(&home);
-        Ok(Self::at(db, shown, Box::new(SysinfoOpencodeProbe::new())))
+        Ok(Self::at(db, shown, Box::new(SysinfoOpencodeProbe::new()))
+            .with_waits(Box::new(super::opencode_service::ServiceWaits::new(&home))))
     }
 
     pub(crate) fn at(
@@ -772,11 +821,22 @@ impl OpencodeDbSource {
             db,
             shown_root,
             probe,
+            waits: Box::new(super::opencode_service::NoWaits),
             last_error: None,
             last_good: Vec::new(),
             failed_polls: 0,
             now_ms: None,
         }
+    }
+
+    /// Ask `waits` which sessions in flight wait for the user. Without
+    /// it (the default of [`Self::at`]) none do.
+    pub(crate) fn with_waits(
+        mut self,
+        waits: Box<dyn super::opencode_service::OpencodeWaitProbe>,
+    ) -> Self {
+        self.waits = waits;
+        self
     }
 
     /// Tests: run every pass at `now_ms` instead of the real clock.
@@ -800,7 +860,9 @@ impl OpencodeDbSource {
 
     pub(crate) fn detect_at(&mut self, now_ms: i64) -> Result<Vec<DetectedSession>, String> {
         let processes = self.probe.scan();
-        let result = detect_in(&self.db, &processes, now_ms).map_err(|p| p.error(&self.shown_root));
+        let result = detect_in(&self.db, &processes, now_ms)
+            .map(|sessions| mark_waiting(sessions, self.waits.as_mut()))
+            .map_err(|p| p.error(&self.shown_root));
         self.last_error = result.as_ref().err().cloned();
         result
     }
@@ -1088,6 +1150,7 @@ mod tests {
     use super::test_support::*;
     use super::*;
     use crate::session::local_index::SourceState;
+    use std::collections::BTreeSet;
 
     const NOW: i64 = 1_800_000_000_000;
     const SHOWN: &str = "~/.local/share/opencode/opencode.db";
@@ -1906,6 +1969,81 @@ mod tests {
     }
 
     #[test]
+    fn the_service_turns_only_sessions_in_flight_into_needs_attention() {
+        struct Says(Vec<&'static str>, Vec<BTreeSet<String>>);
+        impl crate::session::opencode_service::OpencodeWaitProbe for Says {
+            fn pending(&mut self, dirs: &BTreeSet<String>) -> std::collections::HashSet<String> {
+                self.1.push(dirs.clone());
+                self.0.iter().map(|s| s.to_string()).collect()
+            }
+        }
+        let session = |id: &str, dir: &str, status: SessionStatus, uncertain: Option<&str>| {
+            let mut d = DetectedSession::read_only(
+                SessionProvider::Opencode,
+                SessionSurface::Unknown,
+                PathBuf::from(dir),
+                id.to_string(),
+                String::new(),
+            );
+            d.opencode_summary = Some(OpenCodeSummary {
+                modified: String::new(),
+                status,
+                diagnostic: String::new(),
+                uncertain: uncertain.map(str::to_string),
+                stale: false,
+            });
+            d
+        };
+        let sessions = vec![
+            session("ses_busy", "/a", SessionStatus::Working, None),
+            session(
+                "ses_quiet",
+                "/b",
+                SessionStatus::Working,
+                Some(STALE_CLAIM_REASON),
+            ),
+            session("ses_other", "/b", SessionStatus::Working, None),
+            session("ses_idle", "/c", SessionStatus::WaitingForInput, None),
+        ];
+        let mut probe = Says(vec!["ses_busy", "ses_quiet", "ses_idle"], Vec::new());
+        let out = mark_waiting(sessions, &mut probe);
+        let got: Vec<_> = out
+            .iter()
+            .map(|s| {
+                let summary = s.opencode_summary.as_ref().unwrap();
+                (summary.status.clone(), summary.uncertain.is_some())
+            })
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (SessionStatus::NeedsAttention, false),
+                (SessionStatus::NeedsAttention, false),
+                (SessionStatus::Working, false),
+                (SessionStatus::WaitingForInput, false),
+            ]
+        );
+        // Only the directories with a turn in flight were asked about.
+        assert_eq!(
+            probe.1,
+            vec![BTreeSet::from(["/a".to_string(), "/b".to_string()])]
+        );
+
+        // Nothing in flight: the service is not asked.
+        let mut probe = Says(vec![], Vec::new());
+        mark_waiting(
+            vec![session(
+                "ses_idle",
+                "/c",
+                SessionStatus::WaitingForInput,
+                None,
+            )],
+            &mut probe,
+        );
+        assert!(probe.1.is_empty());
+    }
+
+    #[test]
     fn opencode_processes_are_recognised_by_name_and_argv() {
         let row = |name: &'static str, argv: &'static [&'static str]| PiProcessRow {
             name,
@@ -1916,6 +2054,17 @@ mod tests {
         };
         let is = |class: PiProcessClass| matches!(class, PiProcessClass::Pi { .. });
         assert!(is(classify_opencode_process(&row("opencode", &[]))));
+        // The @opencode/cli 2.6.4 npm package's background service, as seen
+        // in a real run: `…/@opencode/cli/bin/opencode.exe serve --service`.
+        assert!(is(classify_opencode_process(&row(
+            "opencode.exe",
+            &[
+                "/x/node_modules/@opencode/cli/bin/opencode.exe",
+                "serve",
+                "--service"
+            ]
+        ))));
+        assert!(!is(classify_opencode_process(&row("opencodex", &[]))));
         assert!(is(classify_opencode_process(&row(
             "node",
             &["node", "/usr/lib/node_modules/@opencode/cli/bin/opencode"]

@@ -4,12 +4,16 @@ The M10 acceptance asks for replays of **real** hook events from Codex and
 a second harness. The second harness is now Grok Build, which replaces
 Cursor (owner decision, 2026-12-04). c9watch has a Grok Build adapter in
 preview (provider `grokBuild`, `report --from grok`), written from the
-open-source CLI and not checked against Grok Build.
+open-source CLI.
 Codex is done: the owner captured Codex CLI 0.174.0 on a Mac
 (`src-tauri/core/tests/fixtures/hook-events/captured-2026-12-04/`), and the
 tests replay those files; the hand-written Codex cases were removed. Grok
-Build has not been captured (it was not installed), so that half of the
-acceptance item is not met. The hand-written cases left are Cursor's, in
+Build 1.x was captured on 2026-12-18 from the open-source CLI built from
+source (1.0.45) and run against a stub model in a Linux container
+(`src-tauri/core/tests/fixtures/hook-events/captured-grok-build-1.0.45/`:
+ask mode, a declined, an unprompted and an approved call); auto mode,
+subagents and the closed 2.x were not captured. Whether that capture meets
+the acceptance item is the owner's call. The hand-written cases left are Cursor's, in
 `src-tauri/core/tests/fixtures/hook-events/synthetic-from-docs/`, and Grok
 Build's, in `src-tauri/core/tests/fixtures/hook-events/synthetic-grok-build/`
 (labelled synthetic; they do not count for the acceptance).
