@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { providerFilter } from '$lib/stores/provider-filter';
-	import { ALL_PROVIDERS_LABEL, PROVIDERS, type ProviderFilter as ProviderFilterValue } from '$lib/provider';
+	import { ALL_PROVIDERS_LABEL, PROVIDERS, providerColor, type ProviderFilter as ProviderFilterValue } from '$lib/provider';
 	import Select from '$lib/components/ui/Select.svelte';
 
 	interface Props {
@@ -12,18 +12,10 @@
 		{ value: 'all', label: ALL_PROVIDERS_LABEL, short: 'ALL' },
 		...PROVIDERS.map((p) => ({ value: p.id, label: p.filterLabel, short: p.label }))
 	];
-	/** Menu marker colour per provider; others get an empty outline. */
-	const MARKERS: Partial<Record<ProviderFilterValue, string>> = {
-		claudeCode: 'var(--accent-amber)',
-		codex: 'var(--accent-blue)',
-		cursor: 'var(--accent-purple)',
-		pi: 'var(--accent-green)',
-		opencode: 'var(--accent-pink)'
-	};
 	const selectOptions = options.map((option) => ({
 		value: option.value,
 		label: option.short,
-		marker: MARKERS[option.value] ?? null
+		marker: option.value === 'all' ? null : providerColor(option.value)
 	}));
 </script>
 

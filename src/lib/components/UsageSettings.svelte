@@ -1,12 +1,13 @@
 <script lang="ts">
 	import { usagePreferences, saveUsagePreferences, type UsagePreferences, type UsageProvider } from '$lib/stores/usage-preferences';
 	import UsageIndicator from './UsageIndicator.svelte';
+	import { providerColor } from '$lib/provider';
 	let error = $state<string | null>(null);
 	function update(patch: Partial<UsagePreferences>) { error = saveUsagePreferences({ ...$usagePreferences, ...patch }); }
 	const providers: { id: UsageProvider; name: string; color: string; sample: number }[] = [
-		{ id: 'claudeCode', name: 'Claude Code', color: 'var(--accent-amber)', sample: 24 },
-		{ id: 'codex', name: 'Codex', color: 'var(--accent-blue)', sample: 38 },
-		{ id: 'cursor', name: 'Cursor', color: 'var(--accent-purple)', sample: 62 }
+		{ id: 'claudeCode', name: 'Claude Code', color: providerColor('claudeCode')!, sample: 24 },
+		{ id: 'codex', name: 'Codex', color: providerColor('codex')!, sample: 38 },
+		{ id: 'cursor', name: 'Cursor', color: providerColor('cursor')!, sample: 62 }
 	];
 </script>
 <section class="usage-settings" aria-labelledby="usage-settings-title">
