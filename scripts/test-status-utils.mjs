@@ -29,9 +29,11 @@ test('question tools read as Waiting for Response', () => {
   assert.equal(utils.getSessionStatusLabel(SessionStatus.Working, 'AskUserQuestion'), 'Working');
 });
 
-test('isQuestionTool matches only the two question names', () => {
+test('isQuestionTool matches only the question names', () => {
   assert.equal(utils.isQuestionTool('Question'), true);
   assert.equal(utils.isQuestionTool('AskUserQuestion'), true);
+  assert.equal(utils.isQuestionTool('ask'), true);
+  assert.equal(utils.isQuestionTool('ask_question'), true);
   assert.equal(utils.isQuestionTool('Bash'), false);
   assert.equal(utils.isQuestionTool('question'), false);
   assert.equal(utils.isQuestionTool(null), false);

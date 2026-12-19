@@ -419,6 +419,7 @@ fn open(path: &Path) -> Result<Option<Connection>, String> {
             path.to_string_lossy()
                 .replace('%', "%25")
                 .replace('?', "%3f")
+                .replace('#', "%23")
         );
         let conn = Connection::open_with_flags(
             uri,
@@ -1056,6 +1057,28 @@ mod tests {
             .unwrap();
         assert_eq!(card.status, SessionStatus::WaitingForInput);
         assert!(card.uncertain.is_none());
+    }
+
+    /// A clean exit checkpoints the log and removes `-wal` and `-shm`: the
+    /// store is read without creating them, also under a folder whose name
+    /// SQLite's URI syntax would cut (`#`, `?`, `%`).
+    #[test]
+    fn a_wal_store_without_side_files_is_read_in_place() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("odd #1 ?x %41");
+        write_store(&home, ID, "/tmp/agy-probe", T0, &[PROMPT, RESPONSE]);
+        let db = conversations_root(&home).join(format!("{ID}.db"));
+        let conn = Connection::open(&db).unwrap();
+        let mode: String = conn
+            .query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(mode, "wal");
+        drop(conn);
+        assert!(!side_file(&db, "-wal").exists() && !side_file(&db, "-shm").exists());
+        let (card, cwd) = read_conversation(&db).unwrap().unwrap();
+        assert_eq!(card.status, SessionStatus::WaitingForInput);
+        assert_eq!(cwd.as_deref(), Some("/tmp/agy-probe"));
+        assert!(!side_file(&db, "-wal").exists() && !side_file(&db, "-shm").exists());
     }
 
     #[test]
