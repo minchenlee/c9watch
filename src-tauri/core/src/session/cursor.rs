@@ -1180,27 +1180,70 @@ fn infer_subagent_role(prompt: &str) -> Option<String> {
     None
 }
 
+/// Cursor replaces every non-alphanumeric character in a project path with `-`,
+/// including `/`, `.` and `_`. `/Users/first.last/pr/my_project` is stored as
+/// `Users-first-last-pr-my-project`. Matching hyphen-joined names with `exists()`
+/// therefore misses folders that used `.` or `_`.
+fn encode_cursor_component(name: &str) -> String {
+    name.chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect()
+}
+
+fn encoded_token_fits(rest: &str, token: &str) -> bool {
+    !token.is_empty()
+        && (rest == token
+            || rest
+                .strip_prefix(token)
+                .is_some_and(|tail| tail.starts_with('-')))
+}
+
 pub(crate) fn decode_cursor_project_key(encoded: &str) -> PathBuf {
     if encoded.is_empty() {
         return PathBuf::from("/");
     }
-    let parts: Vec<&str> = encoded.split('-').collect();
     let mut current = PathBuf::from("/");
-    let mut i = 0;
-    while i < parts.len() {
-        let mut matched = false;
-        for j in (i + 1..=parts.len()).rev() {
-            let candidate = parts[i..j].join("-");
-            let next = current.join(&candidate);
-            if next.exists() {
-                current = next;
-                i = j;
-                matched = true;
-                break;
+    let mut rest = encoded;
+    while !rest.is_empty() {
+        let mut best: Option<(usize, bool, PathBuf)> = None;
+        if let Ok(entries) = fs::read_dir(&current) {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let Some(name_str) = name.to_str() else {
+                    continue;
+                };
+                let encoded_name = encode_cursor_component(name_str);
+                let consumed = if encoded_token_fits(rest, &encoded_name) {
+                    encoded_name.len()
+                } else if name_str != encoded_name && encoded_token_fits(rest, name_str) {
+                    name_str.len()
+                } else {
+                    continue;
+                };
+                let hyphenated = name_str == encoded_name;
+                let better = match &best {
+                    None => true,
+                    Some((best_len, _, _)) if consumed > *best_len => true,
+                    Some((best_len, best_hyphen, _))
+                        if consumed == *best_len && hyphenated && !*best_hyphen =>
+                    {
+                        true
+                    }
+                    _ => false,
+                };
+                if better {
+                    best = Some((consumed, hyphenated, current.join(name_str)));
+                }
             }
         }
-        if !matched {
-            current = current.join(parts[i..].join("-"));
+        if let Some((consumed, _, next)) = best {
+            current = next;
+            rest = &rest[consumed..];
+            if let Some(stripped) = rest.strip_prefix('-') {
+                rest = stripped;
+            }
+        } else {
+            current = current.join(rest);
             break;
         }
     }
@@ -2394,6 +2437,38 @@ mod tests {
                 .replace('/', "-")
         );
         assert_eq!(decode_cursor_project_key(&encoded), real);
+    }
+
+    fn encode_cursor_path(path: &Path) -> String {
+        path.strip_prefix("/")
+            .unwrap()
+            .to_string_lossy()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect()
+    }
+
+    #[test]
+    fn decode_recovers_dots_and_underscores() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = tmp
+            .path()
+            .join("first.last")
+            .join("pr")
+            .join("my_project");
+        fs::create_dir_all(&real).unwrap();
+        assert_eq!(
+            decode_cursor_project_key(&encode_cursor_path(&real)),
+            real
+        );
+    }
+
+    #[test]
+    fn decode_falls_back_when_no_directory_matches() {
+        assert_eq!(
+            decode_cursor_project_key("zz-c9watch-missing-project-key"),
+            PathBuf::from("/zz-c9watch-missing-project-key")
+        );
     }
 
     #[test]
