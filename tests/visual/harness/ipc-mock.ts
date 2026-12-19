@@ -15,6 +15,8 @@ import { goneActivity, goneSessionId, historyWithGoneRow, localIndexStatus, rete
 import { orchestrationHistory, orchestrationReviews, orchestrationSessions } from '../classic/fixtures/orchestration';
 import { treeEndedLaunches, treeMessagePeers, treeSessions } from '../classic/fixtures/tree';
 import { agentMessagesConversation, agentMessagesSessionId } from '../classic/fixtures/agent-messages';
+import { getDemoFlagRules, saveDemoFlagRules } from '../../../src/lib/data/demo/flag-rules';
+import type { DangerConfig } from '../../../src/lib/types';
 
 export interface VisualOptions {
 	/** Tauri window label: `main` or `popover`. */
@@ -145,6 +147,10 @@ function handle(cmd: string, args: Args): unknown {
 			return options.review ? reviewChanges(String(args?.sessionId)) : null;
 		case 'get_git_diff_tool':
 			return null;
+		case 'get_review_flag_rules':
+			return getDemoFlagRules();
+		case 'set_review_flag_rules':
+			return saveDemoFlagRules(args?.config as DangerConfig);
 		case 'open_in_editor':
 			return 'VS Code';
 		case 'open_diff_tool':

@@ -1,6 +1,7 @@
 import type { Transport } from './transport';
 import { getDemoSessions, getDemoHistoryEntries, getDemoCostData, demoConversations, getDemoAwayActivity, getDemoSessionActivity, getDemoDiagnostics, getDemoLocalIndexStatus, previewDemoLocalIndexRetention, setDemoLocalIndexRetention, clearDemoLocalIndex } from '../demo/data';
 import { getDemoReviewQueue, markDemoReviewed, markDemoManyReviewed, getDemoReviewActivity, getDemoReviewConversation, getDemoReviewChanges } from './demo/review';
+import { getDemoFlagRules, saveDemoFlagRules } from './demo/flag-rules';
 import { demoSubscriptionUsage } from '../subscription-usage';
 export const demoTransport: Transport = {
     async request(method, p) {
@@ -14,6 +15,8 @@ export const demoTransport: Transport = {
             case 'review.mark': return markDemoReviewed(p.sessionId, p.provider, p.reviewed);
             case 'review.markMany': return markDemoManyReviewed(p.sessions);
             case 'review.changes': return getDemoReviewChanges(p.sessionId);
+            case 'review.flagRules': return getDemoFlagRules();
+            case 'review.saveFlagRules': return saveDemoFlagRules(p.config);
             case 'open.editor': return 'demo';
             case 'open.diff': return 'demo';
             case 'git.diffTool': return 'kaleidoscope';
