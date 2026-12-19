@@ -8,11 +8,12 @@
 	import { formatCost, formatTokens, modelDisplayName } from '$lib/cost-utils';
 	import { flyIn } from '$lib/transitions';
 	import { providerFilter } from '$lib/stores/provider-filter';
-	import { matchesProvider, providerFilterLabel, providerOf, providerSessionKey } from '$lib/provider';
+	import { matchesProvider, providerColor, providerFill, providerFilterLabel, providerOf, providerSessionKey } from '$lib/provider';
 	import ProviderBadge from './ProviderBadge.svelte';
 	import {
 		isCostAvailable,
 		PROVIDER_SERIES,
+		seriesColor,
 		providerSeriesBlocks,
 		providerSeriesBreakdown,
 		providerSeriesGradient,
@@ -130,14 +131,19 @@
 		'#22d3ee'
 	];
 
+	/** Light to dark, one hue: Claude Code's `color.text`, `color.fill`, then darker. */
+	const CLAUDE_MODEL_STEPS = { sonnet: providerColor('claudeCode')!, opus: providerFill('claudeCode')!, haiku: '#a8512f' };
+
 	/** Keep model colors stable across the bar and legend, regardless of usage order. */
 	function modelColor(model: string, provider: SessionProvider): string {
 		const normalized = model.trim().toLowerCase();
 		if (!normalized || normalized === '-') return 'var(--text-muted)';
 
-		if (normalized.startsWith('claude-opus')) return 'var(--accent-amber)';
-		if (normalized.startsWith('claude-sonnet')) return 'var(--accent-purple)';
-		if (normalized.startsWith('claude-haiku')) return 'var(--accent-pink)';
+		// Claude models: three steps of Claude Code's clay, so they read as one
+		// provider (and not as another provider's colour, as they used to).
+		if (normalized.startsWith('claude-opus')) return CLAUDE_MODEL_STEPS.opus;
+		if (normalized.startsWith('claude-sonnet')) return CLAUDE_MODEL_STEPS.sonnet;
+		if (normalized.startsWith('claude-haiku')) return CLAUDE_MODEL_STEPS.haiku;
 
 		if (normalized.includes('terra')) return '#00c2a8';
 		if (normalized.includes('sol')) return 'var(--accent-blue)';
@@ -149,8 +155,7 @@
 		if (normalized.startsWith('gpt-5.4')) return 'var(--accent-red)';
 		if (normalized.startsWith('gpt-5.3-codex')) return '#a3e635';
 
-		if (provider === 'cursor') return 'var(--accent-purple)';
-		if (provider === 'pi') return 'var(--accent-green)';
+		if (provider === 'cursor' || provider === 'pi' || provider === 'omp') return providerFill(provider)!;
 		if (provider === 'codex' || normalized.startsWith('gpt-')) {
 			let hash = 0;
 			for (let i = 0; i < normalized.length; i++) {
@@ -678,7 +683,7 @@
 			{/if}
 			<div class="provider-usage-legend" aria-label="Cost chart provider colors">
 				{#each legendSeries as series (series.provider)}
-					<span class="provider-usage-legend-item"><span class="provider-usage-swatch {series.type}" aria-hidden="true"></span>{series.label.toUpperCase()}</span>
+					<span class="provider-usage-legend-item"><span class="provider-usage-swatch" style:color={series.color} style:background={series.color} aria-hidden="true"></span>{series.label.toUpperCase()}</span>
 				{/each}
 			</div>
 			{#if filteredProjectCosts.length === 0}
@@ -794,7 +799,7 @@
 							>
 								<div class="grid-container" style="grid-template-columns: repeat({projectBarColumns}, 1fr);">
 									{#each buildProviderBarBlocks(projectScaleMax > 0 ? (projValue / projectScaleMax) * 100 : 0, projectBarColumns, proj.sessions) as block}
-										<div class="rect {block.type}"></div>
+										<div class="rect {block.type}" style:background={seriesColor(block.type)}></div>
 									{/each}
 								</div>
 							</div>
@@ -954,36 +959,6 @@
 		border: 1px solid color-mix(in srgb, currentColor 55%, var(--border-default));
 	}
 
-	.provider-usage-swatch.claude {
-		color: var(--accent-amber);
-		background: var(--accent-amber);
-	}
-
-	.provider-usage-swatch.codex {
-		color: var(--accent-blue);
-		background: var(--accent-blue);
-	}
-
-	.provider-usage-swatch.cursor {
-		color: var(--accent-purple);
-		background: var(--accent-purple);
-	}
-
-	.provider-usage-swatch.pi {
-		color: var(--accent-green);
-		background: var(--accent-green);
-	}
-
-	.provider-usage-swatch.omp {
-		color: var(--accent-pink);
-		background: var(--accent-pink);
-	}
-
-	.rect.claude { background: var(--accent-amber); }
-	.rect.codex { background: var(--accent-blue); }
-	.rect.cursor { background: var(--accent-purple); }
-	.rect.pi { background: var(--accent-green); }
-	.rect.omp { background: var(--accent-pink); }
 
 	.cost-section {
 		display: flex;

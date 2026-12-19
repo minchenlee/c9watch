@@ -1,5 +1,6 @@
 import type { CostMode } from './cost-utils';
 import type { DailyCost, SessionCostRecord, SessionProvider } from './types';
+import { providerFill } from './provider';
 
 export interface CostSummary {
 	cost: number;
@@ -33,17 +34,27 @@ export function summarizeCostDays(days: DailyCost[]): CostSummary {
 }
 
 /**
- * Provider series of the COST charts, in stacking order. `provider` is the
- * SessionProvider id; `type` is the CSS class of the bar block and legend swatch.
- * `alwaysInLegend` series show in the legend even without usage.
+ * Provider series of the COST charts, in stacking order: the providers with
+ * cost records. `provider` is the SessionProvider id; `type` is the CSS class
+ * of the bar block and legend swatch; `color` is the registry's `color.fill`.
+ * The order keeps neighbouring blocks apart (worst neighbours: Codex and
+ * Pi, OKLab ΔE 21.5). `alwaysInLegend` series show in the legend even
+ * without usage.
  */
-export const PROVIDER_SERIES = [
-	{ provider: 'claudeCode', type: 'claude', label: 'Claude Code', color: 'var(--accent-amber)', alwaysInLegend: true },
-	{ provider: 'codex', type: 'codex', label: 'Codex', color: 'var(--accent-blue)', alwaysInLegend: true },
-	{ provider: 'cursor', type: 'cursor', label: 'Cursor', color: 'var(--accent-purple)', alwaysInLegend: false },
-	{ provider: 'pi', type: 'pi', label: 'Pi', color: 'var(--accent-green)', alwaysInLegend: false },
-	{ provider: 'omp', type: 'omp', label: 'oh-my-pi', color: 'var(--accent-pink)', alwaysInLegend: false }
-] as const satisfies ReadonlyArray<{ provider: SessionProvider; type: string; label: string; color: string; alwaysInLegend: boolean }>;
+const series = (provider: SessionProvider, type: string, label: string, alwaysInLegend: boolean) =>
+	({ provider, type, label, color: providerFill(provider)!, alwaysInLegend });
+export const PROVIDER_SERIES: ReadonlyArray<{ provider: SessionProvider; type: string; label: string; color: string; alwaysInLegend: boolean }> = [
+	series('claudeCode', 'claude', 'Claude Code', true),
+	series('cursor', 'cursor', 'Cursor', false),
+	series('omp', 'omp', 'oh-my-pi', false),
+	series('codex', 'codex', 'Codex', true),
+	series('pi', 'pi', 'Pi', false)
+];
+
+/** The fill colour of a series `type` (bar blocks, legend swatches); null for `empty`. */
+export function seriesColor(type: string): string | null {
+	return PROVIDER_SERIES.find((s) => s.type === type)?.color ?? null;
+}
 
 /** Vertical gradient that stacks each series by its share. `values` follow PROVIDER_SERIES order. */
 export function providerSeriesGradient(values: readonly number[]): string {

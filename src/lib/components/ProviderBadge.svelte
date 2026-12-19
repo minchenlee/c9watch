@@ -1,6 +1,6 @@
 <script lang="ts">
 	import type { SessionProvider, SessionSurface } from '$lib/types';
-	import { providerLabel, providerOf, reportedSourceOf, surfaceLabel } from '$lib/provider';
+	import { providerColor, providerLabel, providerOf, reportedSourceOf, surfaceLabel } from '$lib/provider';
 
 	interface Props {
 		provider?: SessionProvider;
@@ -14,11 +14,12 @@
 	let { provider = 'claudeCode', surface, compact = false, noun = 'session', reportedSource = null }: Props = $props();
 	let normalized = $derived<SessionProvider>(providerOf({ provider }));
 	let surfaceText = $derived(normalized === 'codex' ? surfaceLabel(surface) : null);
+	let color = $derived(providerColor(normalized));
 	let label = $derived(reportedSourceOf({ provider: normalized, reportedSource }) ?? providerLabel(normalized));
 </script>
 
 <span class="provider-stack" class:compact aria-label={`${label} ${noun}${surfaceText ? `, ${surfaceText}` : ''}`}>
-	<span class="provider-badge" class:claudeCode={normalized === 'claudeCode'} class:codex={normalized === 'codex'} class:cursor={normalized === 'cursor'} class:pi={normalized === 'pi'} class:opencode={normalized === 'opencode'} class:reported={normalized === 'reported'}>{label}</span>
+	<span class="provider-badge" class:reported={normalized === 'reported'} class:colored={color !== null} style:--provider-color={color}>{label}</span>
 	{#if surfaceText}<span class="surface-badge">{surfaceText}</span>{/if}
 </span>
 
@@ -32,12 +33,8 @@
 		letter-spacing: .08em; white-space: nowrap; color: var(--text-muted);
 		background: color-mix(in srgb, var(--bg-elevated) 86%, transparent);
 	}
-	/* A provider with no colour of its own keeps the base: muted, as in the macOS widget. */
-	.provider-badge.claudeCode { color: var(--accent-amber); border-color: color-mix(in srgb, var(--accent-amber) 55%, var(--border-default)); }
-	.provider-badge.codex { color: var(--accent-blue); border-color: color-mix(in srgb, var(--accent-blue) 55%, var(--border-default)); }
-	.provider-badge.cursor { color: var(--accent-purple); border-color: color-mix(in srgb, var(--accent-purple) 55%, var(--border-default)); }
-	.provider-badge.pi { color: var(--accent-green); border-color: color-mix(in srgb, var(--accent-green) 55%, var(--border-default)); }
-	.provider-badge.opencode { color: var(--accent-pink); border-color: color-mix(in srgb, var(--accent-pink) 55%, var(--border-default)); }
+	/* The registry colour (`providerColor`); reported sources keep the base. */
+	.provider-badge.colored { color: var(--provider-color); border-color: color-mix(in srgb, var(--provider-color) 45%, var(--border-default)); }
 	.provider-badge.reported { color: var(--text-secondary); border-color: var(--border-default); max-width: 24ch; overflow: hidden; text-overflow: ellipsis; }
 	.surface-badge { height: 16px; padding: 0 4px; border-color: var(--border-default); border-style: dashed; font-size: 7px; color: var(--text-secondary); }
 	.compact .provider-badge { height: 16px; font-size: 7px; }

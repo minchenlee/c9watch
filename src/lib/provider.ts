@@ -10,14 +10,18 @@ type ProviderRecord = { provider?: SessionProvider | null };
  * new provider is one entry there, not an edit here). `label` is the
  * uppercase badge text (`ProviderAdapter::badge_label`, as the macOS widget
  * shows it); `filterLabel` is the harness label used by the provider filter;
- * `shortLabel` is the tag of dense rows.
+ * `shortLabel` is the tag of dense rows. `color` is the provider's colour on
+ * badges, menu markers and dense-row tags; `fill` the same hue for charts.
+ * Neither is ever a status colour (`scripts/test-provider-colors.mjs`).
  */
-export const PROVIDERS: ReadonlyArray<{ id: SessionProvider; label: string; filterLabel: string; shortLabel: string }> =
+export const PROVIDERS: ReadonlyArray<{ id: SessionProvider; label: string; filterLabel: string; shortLabel: string; color: string; fill: string }> =
 	harnessRegistry.providers.map((entry) => ({
 		id: entry.provider,
 		label: entry.label.toUpperCase(),
 		filterLabel: entry.label,
-		shortLabel: entry.shortLabel
+		shortLabel: entry.shortLabel,
+		color: entry.color.text,
+		fill: entry.color.fill
 	}));
 
 /**
@@ -69,6 +73,19 @@ export function reportedSourceOf(record: { provider?: SessionProvider | null; re
 	if (record.provider !== REPORTED) return null;
 	const source = record.reportedSource;
 	return typeof source === 'string' && /^[a-z0-9-]{1,32}$/.test(source) ? source : null;
+}
+
+/**
+ * The provider's colour for text and outlines (badges, menu markers, dense
+ * tags). `reported` sources have none: their name is free text.
+ */
+export function providerColor(provider: SessionProvider): string | null {
+	return providerEntry(provider)?.color ?? null;
+}
+
+/** The provider's colour for chart fills; null for `reported`. */
+export function providerFill(provider: SessionProvider): string | null {
+	return providerEntry(provider)?.fill ?? null;
 }
 
 /** Short tag for dense rows; the full name goes in the tooltip. */

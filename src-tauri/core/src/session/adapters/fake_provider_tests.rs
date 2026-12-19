@@ -49,6 +49,7 @@ static FAKE_HARNESS: LazyLock<HarnessEntry> = LazyLock::new(|| {
         "provider": "fake",
         "label": "Fake",
         "shortLabel": "FK",
+        "color": { "text": "#ffffff", "fill": "#999999" },
         "corpusDir": null,
         "support": "preview",
         "verifiedVersion": "",

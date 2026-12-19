@@ -18,6 +18,7 @@
 		providerLabel,
 		providerOf,
 		providerShortLabel,
+		providerColor,
 		reportedSourceOf,
 		sessionKeyOf,
 		sessionReturnKind
@@ -152,7 +153,7 @@
 					<span class="health" title={health.title}>{health.label}</span>
 				{/if}
 				<ReviewMark sessionKey={key} />
-				<span class="prov" title={reportedSourceOf(session) ?? providerLabel(provider)}>{providerShortLabel(provider)}</span>
+				<span class="prov" style:color={providerColor(provider)} title={reportedSourceOf(session) ?? providerLabel(provider)}>{providerShortLabel(provider)}</span>
 				{#if $monitorCardPreferences.messageCount}
 					<span class="num msgs" title={`${session.messageCount} messages`}>
 						<svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true">
@@ -376,7 +377,7 @@
 		border: 1px dashed var(--border-default);
 	}
 
-	/* Grey on purpose: provider colours would collide with status colours. */
+	/* Registry colour inline (`providerColor`), never a status colour; reported stays grey. */
 	.prov {
 		font-family: var(--font-mono);
 		font-size: 0.8em;
