@@ -50,6 +50,8 @@ export function collectDefinitions(text) {
 	for (const m of src.matchAll(/(?<![\w-])(--[A-Za-z_][\w-]*)['"]?\s*:/g)) names.add(m[1]);
 	// Svelte style directive: style:--name={…}
 	for (const m of src.matchAll(/style:(--[A-Za-z_][\w-]*)/g)) names.add(m[1]);
+	// Svelte component style prop: <Select --name="28px" /> or --name={…}
+	for (const m of src.matchAll(/\s(--[A-Za-z_][\w-]*)=["'{]/g)) names.add(m[1]);
 	// element.style.setProperty('--name', …)
 	for (const m of src.matchAll(/style\.setProperty\s*\(\s*['"`](--[A-Za-z_][\w-]*)/g)) names.add(m[1]);
 	return names;
@@ -125,6 +127,14 @@ test('fixture: runtime-set variables count as defined', () => {
 	const src = `<span style:--elapsed={x}></span><script>el.style.setProperty('--w', '1px')</script>
 <style>.a { width: var(--elapsed); height: var(--w); }</style>`;
 	assert.deepEqual(checkSources({ 'a.svelte': src }), []);
+});
+
+test('fixture: component style props count as defined', () => {
+	const files = {
+		'Select.svelte': '<style>.t { height: var(--select-height, 34px); font-size: var(--select-font-size); }</style>',
+		'Use.svelte': '<Select --select-height="28px" --select-font-size={small ? \'10px\' : \'11px\'} />'
+	};
+	assert.deepEqual(checkSources(files), []);
 });
 
 test('fixture: an undefined variable fails and lists the --bg-* tokens', () => {

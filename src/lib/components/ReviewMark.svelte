@@ -47,9 +47,9 @@
 		line-height: 1;
 		letter-spacing: 0.04em;
 		padding: 3px 5px;
-		border: 1px solid rgba(255, 102, 0, 0.55);
+		border: 1px solid rgba(var(--accent-amber-rgb), 0.55);
 		color: var(--accent-amber);
-		background: rgba(255, 102, 0, 0.08);
+		background: rgba(var(--accent-amber-rgb), 0.08);
 		cursor: pointer;
 		white-space: nowrap;
 		flex-shrink: 0;
