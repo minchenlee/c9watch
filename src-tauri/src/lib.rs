@@ -1166,14 +1166,17 @@ pub fn run() {
     builder
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(|_app, event| {
+        .run(|_app, event| match event {
             // Prevent the app from exiting when all windows are closed.
             // This is essential for tray/menu bar apps — the app stays alive
             // in the background with the tray icon even when no windows are visible.
             // Guard for desktop only: on mobile the OS controls the app lifecycle.
             #[cfg(not(mobile))]
-            if let tauri::RunEvent::ExitRequested { api, .. } = event {
-                api.prevent_exit();
-            }
+            tauri::RunEvent::ExitRequested { api, .. } => api.prevent_exit(),
+            // Take the CLI's socket away on quit, so a command does not
+            // try an app that is gone (`cli::live`).
+            #[cfg(feature = "cli")]
+            tauri::RunEvent::Exit => cli::live::stop(),
+            _ => {}
         });
 }

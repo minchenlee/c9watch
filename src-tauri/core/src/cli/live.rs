@@ -207,6 +207,7 @@ mod unix {
         }
         let listener = UnixListener::bind(path)?;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+        let _ = SERVED.set(path.to_path_buf());
         let detect: Arc<dyn Fn() -> Detection + Send + Sync> = Arc::new(detect);
         let open = Arc::new(AtomicUsize::new(0));
         std::thread::Builder::new()
@@ -276,6 +277,18 @@ mod unix {
             return None;
         }
         serde_json::from_slice::<Answer>(&text).ok()?.stdout
+    }
+}
+
+/// The socket this process listens on, once [`serve`] succeeded.
+static SERVED: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Removes the socket this process listens on, for the app's quit. A
+/// process that is killed leaves the file: a command that finds nobody
+/// behind it detects on its own, and the next app start replaces it.
+pub fn stop() {
+    if let Some(path) = SERVED.get() {
+        let _ = std::fs::remove_file(path);
     }
 }
 
