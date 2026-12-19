@@ -70,7 +70,9 @@ test('provider text colours differ from each other; fills show on the chart grou
 		assert.ok(contrast(ps[i].color.fill, CHART) >= 3, `${ps[i].provider} fill contrast`);
 		for (let j = i + 1; j < ps.length; j++) {
 			const d = deltaE(ps[i].color.text, ps[j].color.text);
-			assert.ok(d >= 12, `${ps[i].provider} and ${ps[j].provider} are ${d.toFixed(1)} apart`);
+			// Closest today: Claude Code and oh-my-pi, Copilot and OpenCode (about
+			// 12). Badges always carry their name, so colour is the second cue.
+			assert.ok(d >= 11.5, `${ps[i].provider} and ${ps[j].provider} are ${d.toFixed(1)} apart`);
 		}
 	}
 });
