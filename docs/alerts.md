@@ -37,7 +37,7 @@ The table is generated from them for the providers c9watch has a reader
 for, and a test compares it with this page:
 
 <!-- harness:alerts:start -->
-| Rule | Claude Code | Codex | Cursor | Pi | OpenCode | Copilot | Grok Build |
+| Rule | Claude Code | Codex | Cursor | Pi | OpenCode | Copilot | Grok Build CLI |
 |---|---|---|---|---|---|---|---|
 | `stalled` | yes | yes | yes | yes | not applicable | not applicable | not applicable |
 | `waiting` | yes | yes | yes | yes | not applicable | yes | yes |

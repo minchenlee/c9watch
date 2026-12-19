@@ -127,7 +127,7 @@
     },
     {
       "provider": "grokBuild",
-      "label": "Grok Build",
+      "label": "Grok Build CLI",
       "support": "preview",
       "monitorHint": false,
       "state": "notInstalled",

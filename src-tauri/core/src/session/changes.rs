@@ -908,25 +908,32 @@ fn launch(program: &str, args: &[String], cwd: Option<&Path>) -> Result<(), Stri
 /// The command-line program of an editor: inside its app bundle on macOS,
 /// else on PATH.
 fn editor_cli(kind: &EditorChoice) -> Option<String> {
-    let (bundle, name) = match kind {
+    let (bundles, name): (&[&str], &str) = match kind {
         EditorChoice::VsCode => (
-            "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code",
+            &["/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code"],
             "code",
         ),
+        // Cursor's desktop app is named Grok Build since 2026-11-30; its
+        // bundle still ships the `cursor` program.
         EditorChoice::Cursor => (
-            "/Applications/Cursor.app/Contents/Resources/app/bin/cursor",
+            &[
+                "/Applications/Cursor.app/Contents/Resources/app/bin/cursor",
+                "/Applications/Grok Build.app/Contents/Resources/app/bin/cursor",
+            ],
             "cursor",
         ),
-        EditorChoice::Zed => ("/Applications/Zed.app/Contents/MacOS/cli", "zed"),
+        EditorChoice::Zed => (&["/Applications/Zed.app/Contents/MacOS/cli"], "zed"),
         _ => return None,
     };
     if cfg!(target_os = "macos") {
-        let home_bundle = dirs::home_dir().map(|h| h.join(bundle.trim_start_matches('/')));
-        if Path::new(bundle).exists() {
-            return Some(bundle.to_string());
-        }
-        if let Some(path) = home_bundle.filter(|p| p.exists()) {
-            return Some(path.to_string_lossy().into_owned());
+        for bundle in bundles {
+            if Path::new(bundle).exists() {
+                return Some(bundle.to_string());
+            }
+            let home_bundle = dirs::home_dir().map(|h| h.join(bundle.trim_start_matches('/')));
+            if let Some(path) = home_bundle.filter(|p| p.exists()) {
+                return Some(path.to_string_lossy().into_owned());
+            }
         }
     }
     which(name)
@@ -955,7 +962,7 @@ pub fn editor_label(kind: &EditorChoice) -> &'static str {
 /// name the jump-back code found, e.g. "Cursor").
 pub fn auto_editor(host_app: Option<&str>) -> EditorChoice {
     let host = host_app.unwrap_or("").to_ascii_lowercase();
-    if host.contains("cursor") {
+    if host.contains("cursor") || host.contains("grok build") {
         EditorChoice::Cursor
     } else if host.contains("visual studio code") || host == "code" || host.contains("vscode") {
         EditorChoice::VsCode
