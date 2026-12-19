@@ -16,6 +16,7 @@ pub enum FromHarness {
     Codex,
     Cursor,
     Grok,
+    Qwen,
 }
 
 /// The state `--state` sets.
@@ -36,7 +37,7 @@ pub enum InstallTarget {
 #[derive(clap::Args, Debug, Clone)]
 #[command(group = clap::ArgGroup::new("install_target").args(["install", "uninstall"]))]
 pub struct ReportArgs {
-    /// Read one hook event on stdin, as this harness sends it (codex, cursor, grok).
+    /// Read one hook event on stdin, as this harness sends it (codex, cursor, grok, qwen).
     /// Prints nothing and exits 0 whatever happens, so the hook never decides
     /// anything
     #[arg(long, value_enum, conflicts_with_all = ["source", "session", "state", "tool", "project", "install", "uninstall", "dry_run"])]
@@ -158,6 +159,7 @@ impl From<FromHarness> for Harness {
             FromHarness::Codex => Harness::Codex,
             FromHarness::Cursor => Harness::Cursor,
             FromHarness::Grok => Harness::Grok,
+            FromHarness::Qwen => Harness::Qwen,
         }
     }
 }
@@ -372,6 +374,97 @@ mod tests {
 
     /// A source with no adapter appears through `report` alone: it has an
     /// identity, its status follows the reports, and it disappears when it
+    /// Real Qwen Code 0.30.6 hook payloads (stub model; see the fixtures'
+    /// README), fed one by one to `report --from qwen`: the status after
+    /// each line.
+    #[test]
+    fn real_qwen_hooks_give_the_status_qwen_showed() {
+        let real =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/qwen-hooks-real/0.30.6");
+        let cases: [(&str, &[&str]); 2] = [
+            (
+                // Start, prompt, PreToolUse, idle_prompt (while the tool is
+                // pending), PermissionRequest, permission_prompt, approved:
+                // PostToolUse, Stop, idle_prompt, SessionEnd.
+                "prompt-approved",
+                &[
+                    "WaitingForInput",
+                    "Working",
+                    "Working",
+                    "Working",
+                    "NeedsAttention",
+                    "NeedsAttention",
+                    "Working",
+                    "WaitingForInput",
+                    "WaitingForInput",
+                    "gone",
+                ],
+            ),
+            (
+                // A declined prompt (no Stop), then three yolo turns, the
+                // last with a 6 s tool run.
+                "declined-then-yolo",
+                &[
+                    "WaitingForInput",
+                    "WaitingForInput",
+                    "Working",
+                    "Working",
+                    "Working",
+                    "NeedsAttention",
+                    "NeedsAttention",
+                    "WaitingForInput",
+                    "WaitingForInput",
+                    "WaitingForInput",
+                    "Working",
+                    "Working",
+                    "Working",
+                    "Working",
+                    "WaitingForInput",
+                    "WaitingForInput",
+                    "Working",
+                    "Working",
+                    "Working",
+                    "Working",
+                    "WaitingForInput",
+                    "WaitingForInput",
+                    "Working",
+                    "Working",
+                    "Working",
+                    "Working",
+                    "Working",
+                    "WaitingForInput",
+                    "WaitingForInput",
+                ],
+            ),
+        ];
+        for (case, want) in cases {
+            // Canonical: on macOS the temp dir sits behind the /var symlink,
+            // and a hook directory must not contain symlinks.
+            let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+            let dir = tmp.path().join("reports");
+            let text = std::fs::read_to_string(real.join(format!("{case}.jsonl"))).unwrap();
+            let lines: Vec<&str> = text.lines().collect();
+            assert_eq!(lines.len(), want.len(), "{case}");
+            let t0 = 1_800_000_000_000;
+            for (i, (line, want)) in lines.iter().zip(want).enumerate() {
+                let now = t0 + i as i64 * 1_000;
+                report::ingest(report::Harness::Qwen, line.as_bytes(), &dir, now).unwrap();
+                let (rows, _) = listed(&dir, now);
+                let got = rows
+                    .first()
+                    .map_or("gone", |r| r["status"].as_str().unwrap());
+                assert_eq!(got, *want, "{case} line {}: {line}", i + 1);
+                if got == "NeedsAttention" {
+                    assert_eq!(rows[0]["pendingToolName"], "run_shell_command");
+                }
+                if let Some(row) = rows.first() {
+                    assert_eq!(row["reportedSource"], "qwen");
+                    assert_eq!(row["projectPath"], "/tmp/qwen-probe");
+                }
+            }
+        }
+    }
+
     /// ends or stops reporting.
     #[test]
     fn unregistered_source_reports_end_to_end() {

@@ -85,9 +85,14 @@ pub enum Harness {
     /// `crates/codegen/xai-grok-pager/docs/user-guide/10-hooks.md`);
     /// checked against real 1.0.45 events (`captured-grok-build-1.0.45`).
     Grok,
+    /// Qwen Code (`~/.qwen/settings.json` `hooks`). Read from real hook
+    /// payloads of Qwen Code 0.30.6 (2026-12-18). c9watch has no Qwen Code
+    /// adapter: its sessions are rows of their own (source `qwen`).
+    Qwen,
 }
 
 impl Harness {
+    /// The harnesses with an adapter.
     pub const ALL: [Harness; 3] = [Harness::Codex, Harness::Cursor, Harness::Grok];
 
     pub fn source(self) -> &'static str {
@@ -95,6 +100,7 @@ impl Harness {
             Harness::Codex => "codex",
             Harness::Cursor => "cursor",
             Harness::Grok => "grok",
+            Harness::Qwen => "qwen",
         }
     }
 
@@ -575,6 +581,37 @@ pub struct HarnessPayload {
     /// `reason` of another type does not stop its payload from parsing.
     #[serde(default)]
     pub reason: Option<serde_json::Value>,
+    /// Qwen Code: the session's folder, the row's project.
+    #[serde(default)]
+    pub cwd: Option<String>,
+    /// Qwen Code `PostToolBatch`: only each call's `status` is read.
+    #[serde(default)]
+    pub tool_calls: Option<BatchCalls>,
+}
+
+/// The calls of a Qwen Code `PostToolBatch`, of which only `status` is
+/// read; any other shape (another harness's `tool_calls`) reads as none.
+#[derive(Debug, Clone, Default)]
+pub struct BatchCalls(pub Vec<Option<String>>);
+
+impl<'de> Deserialize<'de> for BatchCalls {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Call {
+            #[serde(default)]
+            status: Option<String>,
+        }
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Shape {
+            List(Vec<Call>),
+            Other(serde::de::IgnoredAny),
+        }
+        Ok(match Shape::deserialize(d)? {
+            Shape::List(calls) => BatchCalls(calls.into_iter().map(|c| c.status).collect()),
+            Shape::Other(_) => BatchCalls::default(),
+        })
+    }
 }
 
 /// The event a payload means for `harness`.
@@ -675,6 +712,38 @@ pub fn harness_event(harness: Harness, payload: &HarnessPayload) -> Event {
             "SessionEnd" => Event::End,
             _ => Event::Ignore,
         },
+        // Real payloads of Qwen Code 0.30.6 (captured 2026-12-18, stub
+        // model). `PermissionRequest` fires only when a prompt is shown
+        // (none in yolo mode). `Notification` is ignored: its
+        // `permission_prompt` repeats `PermissionRequest`, and its
+        // `idle_prompt` also fires right after every `PreToolUse`, while
+        // the tool runs. A declined prompt ends the turn with no `Stop`:
+        // only a `PostToolBatch` whose call is `cancelled`. Subagent
+        // events are ignored (not captured; one could fire after `Stop`).
+        Harness::Qwen => match name {
+            "SessionStart" => Event::Start,
+            "UserPromptSubmit" => Event::Prompt,
+            "PermissionRequest" => Event::AskApproval {
+                tool_name,
+                agent_id: None,
+            },
+            "PostToolUse" | "PostToolUseFailure" | "PermissionDenied" => Event::ToolDone {
+                tool_name,
+                agent_id: None,
+            },
+            "PostToolBatch"
+                if payload
+                    .tool_calls
+                    .as_ref()
+                    .is_some_and(|c| c.0.iter().any(|s| s.as_deref() == Some("cancelled"))) =>
+            {
+                Event::Interrupted
+            }
+            "PostToolBatch" | "PreToolUse" | "PreCompact" | "PostCompact" => Event::Activity,
+            "Stop" | "StopFailure" => Event::TurnEnd,
+            "SessionEnd" => Event::End,
+            _ => Event::Ignore,
+        },
     }
 }
 
@@ -697,6 +766,7 @@ pub fn harness_session_id(harness: Harness, payload: &HarnessPayload) -> Option<
             .as_deref()
             .or(payload.session_id.as_deref())
             .and_then(clean_id),
+        Harness::Qwen => payload.session_id.as_deref().and_then(clean_id),
     }
 }
 
@@ -770,10 +840,16 @@ fn ingest_limited(
             end_agent_waits(current, &event, now_ms)
         });
     }
+    // A source with no adapter names its project itself.
+    let project_path = payload
+        .cwd
+        .as_deref()
+        .filter(|_| harness == Harness::Qwen)
+        .and_then(clean_project_path);
     let ctx = Ctx {
         source: harness.source().to_string(),
         session_id,
-        project_path: None,
+        project_path,
     };
     update(dir, &ctx, |current| apply(current, &event, &ctx, now_ms))
 }

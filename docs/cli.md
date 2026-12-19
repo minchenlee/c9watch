@@ -1091,6 +1091,7 @@ See [Claude Code hooks](claude-hooks.md).
 c9watch report --from codex     # in a Codex hook: reads the hook event on stdin
 c9watch report --from cursor    # in a Cursor hook
 c9watch report --from grok || true   # in a Grok Build hook (preview; keep `|| true`, see report.md)
+c9watch report --from qwen || true   # in a Qwen Code hook (preview; rows of their own, see report.md)
 c9watch report --source my-agent --session run-1 --state waiting --tool shell
 c9watch report --install codex [--dry-run]    # add the Codex hooks to ~/.codex/hooks.json
 c9watch report --uninstall codex [--dry-run]  # remove them
