@@ -135,6 +135,10 @@ pub struct CodexRolloutSummary {
     pub source: String,
     /// The last record is a tool call that may be waiting for the user.
     pub pending_action: Option<CodexPendingAction>,
+    /// What Codex's managed app-server daemon says about this thread, when
+    /// it has the thread loaded (`codex_daemon`). Set on each detection
+    /// pass; `None` means the rollout alone decides.
+    pub daemon_status: Option<super::codex_daemon::CodexDaemonStatus>,
 }
 
 /// Why the last tool call may be waiting for the user.
@@ -162,8 +166,29 @@ impl CodexRolloutSummary {
 
     /// Name of the tool that waits for the user at `now_ms`.
     pub fn pending_tool_name(&self, now_ms: i64) -> Option<&str> {
+        use super::codex_daemon::CodexDaemonStatus as Daemon;
         if self.lifecycle != CodexLifecycle::Working {
             return None;
+        }
+        // The daemon knows whether a prompt is open: no guess.
+        match self.daemon_status {
+            Some(Daemon::WaitingOnApproval) => {
+                return Some(
+                    self.pending_action
+                        .as_ref()
+                        .map_or("approval", |action| action.tool_name.as_str()),
+                )
+            }
+            Some(Daemon::WaitingOnUserInput) => {
+                return Some(
+                    self.pending_action
+                        .as_ref()
+                        .filter(|action| action.kind == CodexPendingKind::UserInput)
+                        .map_or("request_user_input", |action| action.tool_name.as_str()),
+                )
+            }
+            Some(Daemon::Active | Daemon::Idle) => return None,
+            None => {}
         }
         let action = self.pending_action.as_ref()?;
         let waiting = match action.kind {
@@ -379,6 +404,8 @@ impl StoredSummary {
             originator,
             source,
             pending_action,
+            // What the daemon said at one moment; asked again each time.
+            daemon_status: _,
         } = summary.clone();
         Self {
             thread_id,
@@ -441,6 +468,7 @@ impl StoredSummary {
             agent_nickname: self.agent_nickname,
             agent_role: self.agent_role,
             internal_kind: self.internal_kind,
+            daemon_status: None,
             lifecycle: if self.working {
                 CodexLifecycle::Working
             } else {
@@ -550,6 +578,9 @@ pub struct CodexSessionSource {
     stored: bool,
     /// The cache holds a parse the store does not.
     store_dirty: bool,
+    /// Codex's managed app-server daemon, asked about Working threads;
+    /// `None` keeps the rollout-only behaviour.
+    daemon_probe: Option<Box<dyn super::codex_daemon::CodexDaemonProbe>>,
     #[cfg(test)]
     parse_count: usize,
     #[cfg(test)]
@@ -560,7 +591,8 @@ impl CodexSessionSource {
     pub fn new() -> Result<Self, SessionDetectorError> {
         let home = dirs::home_dir().ok_or(SessionDetectorError::HomeDirectoryNotFound)?;
         let mut source = Self::at_root(super::codex_archive::default_sessions_root(&home))
-            .with_process_probe(Box::new(SysinfoCodexOpenFileProbe::new()));
+            .with_process_probe(Box::new(SysinfoCodexOpenFileProbe::new()))
+            .with_daemon_default();
         // The user's own monitor source starts from what the last command
         // saved; a rollout is still checked against its file before use.
         if let Some(entries) = super::scan_store::take_section::<Vec<StoredRollout>>(STORE_SECTION)
@@ -576,6 +608,25 @@ impl CodexSessionSource {
         self
     }
 
+    /// Ask the managed daemon of the Codex home that holds this source's
+    /// `sessions` folder.
+    fn with_daemon_default(self) -> Self {
+        let Some(codex_home) = self.sessions_root.parent().map(Path::to_path_buf) else {
+            return self;
+        };
+        self.with_daemon_probe(Box::new(super::codex_daemon::SocketDaemonProbe::new(
+            &codex_home,
+        )))
+    }
+
+    pub(crate) fn with_daemon_probe(
+        mut self,
+        probe: Box<dyn super::codex_daemon::CodexDaemonProbe>,
+    ) -> Self {
+        self.daemon_probe = Some(probe);
+        self
+    }
+
     pub fn at_root(sessions_root: PathBuf) -> Self {
         Self {
             sessions_root,
@@ -587,6 +638,7 @@ impl CodexSessionSource {
             process_probe: None,
             stored: false,
             store_dirty: false,
+            daemon_probe: None,
             #[cfg(test)]
             parse_count: 0,
             #[cfg(test)]
@@ -956,14 +1008,16 @@ impl CodexSessionSource {
             fresh.push((path, summary, linked_parent));
         }
         let alive = self.process_alive_flags(&fresh, wall_now);
+        let daemon = self.daemon_statuses(&fresh, &alive);
 
         let mut sessions = Vec::new();
-        for ((_path, summary, _), alive) in fresh.into_iter().zip(alive) {
+        for ((_path, mut summary, _), alive) in fresh.into_iter().zip(alive) {
             // An ended session leaves the monitor the same way an expired one
             // does; history still lists its rollout.
             if !alive {
                 continue;
             }
+            summary.daemon_status = daemon.get(&summary.thread_id).copied();
 
             let cwd = summary.cwd.clone();
             let project_name = cwd
@@ -997,6 +1051,30 @@ impl CodexSessionSource {
 }
 
 impl CodexSessionSource {
+    /// The daemon's status of each live Working thread it has loaded. The
+    /// daemon is asked only when such a thread exists.
+    fn daemon_statuses(
+        &mut self,
+        fresh: &[(PathBuf, CodexRolloutSummary, bool)],
+        alive: &[bool],
+    ) -> HashMap<String, super::codex_daemon::CodexDaemonStatus> {
+        let Some(probe) = self.daemon_probe.as_mut() else {
+            return HashMap::new();
+        };
+        let working: HashSet<String> = fresh
+            .iter()
+            .zip(alive)
+            .filter(|((_, summary, _), alive)| {
+                **alive && summary.lifecycle == CodexLifecycle::Working
+            })
+            .map(|((_, summary, _), _)| summary.thread_id.clone())
+            .collect();
+        if working.is_empty() {
+            return HashMap::new();
+        }
+        probe.statuses(&working)
+    }
+
     /// For each fresh rollout, whether it stays alive under open-file
     /// evidence. A candidate is the tree of a terminal root (see
     /// `is_process_liveness_candidate`): the root plus the spawned
@@ -4177,6 +4255,67 @@ mod tests {
         assert!(summary.needs_attention_at(at(36)), "36 s: NeedsAttention");
         assert_eq!(summary.pending_tool_name(at(36)), Some("exec"));
         assert_eq!(summary.pending_tool_name(at(34)), None);
+    }
+
+    #[test]
+    fn the_daemon_decides_instead_of_the_35_second_guess() {
+        use crate::session::codex_daemon::CodexDaemonStatus as Daemon;
+        let (_temp, path, mut source) = summary_from(&pending_fixture(escalated_exec_call()));
+        let mut summary = source.summary_for(&path).unwrap();
+        // An open prompt shows at once.
+        summary.daemon_status = Some(Daemon::WaitingOnApproval);
+        assert_eq!(summary.pending_tool_name(at(1)), Some("exec"));
+        // Approved and still running past 35 s (approval delay + the 30 s
+        // yield): no NeedsAttention, as the real 0.179.0 daemon reported.
+        summary.daemon_status = Some(Daemon::Active);
+        assert!(!summary.needs_attention_at(at(60)));
+        summary.daemon_status = Some(Daemon::Idle);
+        assert!(!summary.needs_attention_at(at(60)));
+        // Not loaded in the daemon: the guess, as before.
+        summary.daemon_status = None;
+        assert!(summary.needs_attention_at(at(36)));
+
+        // An approval the rollout carries no marker for (a plain call).
+        let plain = serde_json::json!({
+            "type": "function_call", "call_id": "call_patch", "name": "apply_patch",
+            "arguments": "{}"
+        });
+        let (_temp, path, mut source) = summary_from(&pending_fixture(plain));
+        let mut summary = source.summary_for(&path).unwrap();
+        assert_eq!(summary.lifecycle, CodexLifecycle::Working);
+        assert!(!summary.needs_attention_at(at(600)));
+        summary.daemon_status = Some(Daemon::WaitingOnApproval);
+        assert_eq!(summary.pending_tool_name(at(1)), Some("approval"));
+        summary.daemon_status = Some(Daemon::WaitingOnUserInput);
+        assert_eq!(summary.pending_tool_name(at(1)), Some("request_user_input"));
+    }
+
+    #[test]
+    fn detection_asks_the_daemon_only_about_live_working_threads() {
+        use crate::session::codex_daemon::{CodexDaemonProbe, CodexDaemonStatus as Daemon};
+        use std::sync::{Arc, Mutex};
+        struct Fake(Arc<Mutex<Vec<HashSet<String>>>>);
+        impl CodexDaemonProbe for Fake {
+            fn statuses(&mut self, ids: &HashSet<String>) -> HashMap<String, Daemon> {
+                self.0.lock().unwrap().push(ids.clone());
+                ids.iter()
+                    .map(|id| (id.clone(), Daemon::WaitingOnApproval))
+                    .collect()
+            }
+        }
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let (temp, _path, source) = summary_from(&pending_fixture(escalated_exec_call()));
+        let mut source = source.with_daemon_probe(Box::new(Fake(asked.clone())));
+        let now = Local::now();
+        let (sessions, _) = source.detect_at_with_clock(now, SystemTime::now()).unwrap();
+        drop(temp);
+        assert_eq!(sessions.len(), 1);
+        let summary = sessions[0].codex_summary.as_ref().unwrap();
+        assert_eq!(summary.daemon_status, Some(Daemon::WaitingOnApproval));
+        assert_eq!(
+            *asked.lock().unwrap(),
+            vec![HashSet::from(["root-id".to_string()])]
+        );
     }
 
     #[test]

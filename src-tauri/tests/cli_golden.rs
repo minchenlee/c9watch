@@ -632,11 +632,59 @@ fn corpus_commands_match_the_golden_output() {
         ("cost-weekly-envelope", &["cost", "--weekly", "--envelope"]),
         ("cost-session", &["cost", "--session", PI_SAMPLE]),
         ("stop-not-claude-code", &["stop", CODEX_SAMPLE]),
+        (
+            "activity-claude-code-since",
+            &["activity", CLAUDE_SAMPLE, "--since", "2026-01-01T00:05:00Z"],
+        ),
+        ("open-no-live-session", &["open", CLAUDE_SAMPLE]),
+        (
+            "rename-not-claude-code",
+            &["rename", CODEX_SAMPLE, "A title"],
+        ),
+        (
+            "rename-claude-code",
+            &["rename", CLAUDE_SAMPLE, "  Synthetic title "],
+        ),
     ];
     for (name, args) in cases {
         let out = run_in_home(&home, args);
         check(name, &raw_result(&out, tmp.path()));
     }
+    // `rename` wrote Claude Code's own title record into the transcript.
+    let mut titled = false;
+    let mut dirs = vec![home.join(".claude/projects")];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if std::fs::read_to_string(&path)
+                .is_ok_and(|text| text.contains("\"customTitle\":\"Synthetic title\""))
+            {
+                titled = true;
+            }
+        }
+    }
+    assert!(titled, "no custom-title record after rename");
+
+    // `usage` with no harness signed in: every provider is listed, each
+    // with a message and no windows (the messages name paths that differ
+    // by platform, so there is no golden).
+    let out = run_in_home(&home, &["usage"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let usage: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(usage["schema"], 1);
+    let providers: Vec<&str> = usage["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| {
+            assert_eq!(p["windows"], serde_json::json!([]), "{p}");
+            assert!(p["message"].is_string(), "{p}");
+            p["provider"].as_str().unwrap()
+        })
+        .collect();
+    assert_eq!(providers, ["claudeCode", "codex", "cursor"]);
 }
 
 /// Scripts written before contract v1 keep working: `history` and
@@ -692,7 +740,7 @@ fn schema_prints_every_schema_file() {
     // Every command that prints JSON has a schema.
     for command in [
         "list", "status", "self", "view", "history", "search", "stop", "watch", "wait", "tasks",
-        "activity", "cost", "index", "tree", "doctor",
+        "activity", "cost", "index", "tree", "doctor", "usage", "open", "rename",
     ] {
         assert!(
             names.iter().any(|n| n == command),
@@ -1130,6 +1178,11 @@ fn tree_and_wait_children_follow_a_running_subagent() {
     std::fs::write(&transcript, prompt + &call).unwrap();
 
     check("tree-claude-code-subagent", &g.result(&g.run(&["tree"])));
+    // `view --subagent` reads the same call: running, no result yet.
+    check(
+        "view-claude-code-subagent",
+        &g.result(&g.run(&["view", SID, "--subagent", "toolu_synthetic_01"])),
+    );
 
     // Plain `wait --until done` is met at once: the session is not Working.
     let plain = g.run(&["wait", "1111", "--until", "done", "--timeout", "30"]);

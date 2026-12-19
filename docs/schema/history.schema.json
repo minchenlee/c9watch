@@ -115,6 +115,49 @@
         "sourceGone": {
           "const": true,
           "description": "The source records are gone; this comes from the local index (`c9watch index`). Left out when false."
+        },
+        "sessionKey": {
+          "type": "string",
+          "description": "`provider:id`, as `list` prints it. Left out for a provider this build does not know."
+        },
+        "repoRoot": {
+          "type": "string",
+          "description": "The git repository the project folder is in (a linked worktree rolls up into its repository). Left out outside a repository or when unknown."
+        },
+        "worktree": {
+          "type": "string",
+          "description": "The linked worktree's folder name, when the project folder was one."
+        },
+        "tree": {
+          "type": "object",
+          "description": "The tree of related sessions this one is in (launched, teammate, thread or message links the local index kept). Left out for a session with no known relation.",
+          "required": [
+            "root",
+            "size"
+          ],
+          "properties": {
+            "root": {
+              "type": "string",
+              "description": "`provider:id` of the tree's root; the session's own key for the root."
+            },
+            "parent": {
+              "type": "string",
+              "description": "`provider:id` of the session this one hangs under."
+            },
+            "relation": {
+              "type": "string",
+              "description": "How it hangs under `parent`: launched, teammate or thread (an open set)."
+            },
+            "inferred": {
+              "const": true,
+              "description": "The link was matched, not recorded. Left out when false."
+            },
+            "size": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Sessions in the tree, this one included."
+            }
+          }
         }
       }
     }

@@ -1,0 +1,25 @@
+{
+  "exit": 0,
+  "stderr": [],
+  "stdout": [
+    {
+      "schema": 1,
+      "sessionKey": "claudeCode:11111111-2222-3333-4444-555555555555",
+      "subagent": {
+        "agentId": null,
+        "agentType": "Explore",
+        "completedAt": null,
+        "description": "Synthetic: find the callers",
+        "durationMs": null,
+        "id": "toolu_synthetic_01",
+        "parentSessionId": "11111111-2222-3333-4444-555555555555",
+        "prompt": "synthetic",
+        "result": null,
+        "startedAt": "2026-01-01T00:00:01.000Z",
+        "status": "running",
+        "toolUses": null,
+        "totalTokens": null
+      }
+    }
+  ]
+}

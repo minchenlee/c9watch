@@ -1,0 +1,58 @@
+{
+ "id": 3,
+ "result": {
+  "thread": {
+   "id": "01a289e0-2e57-7130-b55d-e730dca312aa",
+   "environments": [
+    {
+     "environmentId": "local",
+     "cwd": "/tmp/codex-probe",
+     "runtimeWorkspaceRoots": [
+      "/tmp/codex-probe"
+     ]
+    }
+   ],
+   "extra": null,
+   "sessionId": "01a289e0-2e57-7130-b55d-e730dca312aa",
+   "forkedFromId": null,
+   "attachedToThreadId": null,
+   "parentThreadId": null,
+   "preview": "make the probe file",
+   "ephemeral": false,
+   "section": null,
+   "sectionEnteredAt": null,
+   "projectId": null,
+   "historyMode": "paginated",
+   "modelProvider": "mock",
+   "model": "m",
+   "reasoningEffort": null,
+   "createdAt": 1797609500,
+   "updatedAt": 1797609594,
+   "recencyAt": 1797609594,
+   "status": {
+    "type": "active",
+    "activeFlags": [
+     "waitingOnApproval"
+    ]
+   },
+   "path": "/tmp/codex-home/sessions/2026/12/18/rollout-2026-12-18T15-58-20-01a289e0-2e57-7130-b55d-e730dca312aa.jsonl",
+   "cwd": "/tmp/codex-probe",
+   "cliVersion": "0.179.0",
+   "originator": "codex-tui",
+   "source": "vscode",
+   "canAcceptDirectInput": true,
+   "threadSource": "user",
+   "agentNickname": null,
+   "agentRole": null,
+   "gitInfo": null,
+   "name": "make the probe file",
+   "daybreakEnabled": null,
+   "daybreakProgramPropagationEnrolled": false,
+   "turns": []
+  },
+  "readState": {
+   "firstUnread": null,
+   "revision": "aac93996-3932-4840-b5ff-521b98b80e73"
+  }
+ }
+}

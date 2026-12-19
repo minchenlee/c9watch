@@ -954,7 +954,18 @@ pub fn get_subagent_transcript(
             if stem != parent_session_id {
                 continue;
             }
-            return extract_transcript_from_file(&path, parent_session_id, subagent_id);
+            // A subagent launched inside another tool call (a REPL call) has
+            // no Agent/Task call in the parent transcript: `tree` lists it
+            // from its meta file (`nested_subagents`), so read it there too.
+            return extract_transcript_from_file(&path, parent_session_id, subagent_id).or_else(
+                || {
+                    nested_subagent_transcript(
+                        &project_path.join(parent_session_id).join("subagents"),
+                        parent_session_id,
+                        subagent_id,
+                    )
+                },
+            );
         }
     }
     None
@@ -974,6 +985,99 @@ struct AgentMeta {
     /// call), when it is not `tool_use_id` itself.
     enclosing_tool_use_id: Option<String>,
     finished: Option<bool>,
+}
+
+/// The transcript of the nested subagent (see [`nested_subagents`]) whose
+/// meta file has `toolUseId` `subagent_id`: the prompt is the text of the
+/// first user record of `agent-<id>.jsonl`, the result the text of its
+/// last assistant record once the meta file says `finished`. Totals are
+/// not recorded for these.
+pub(crate) fn nested_subagent_transcript(
+    subagents_dir: &Path,
+    parent_session_id: &str,
+    subagent_id: &str,
+) -> Option<SubagentTranscript> {
+    let entries = fs::read_dir(subagents_dir).ok()?;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(agent_id) = name
+            .to_str()
+            .and_then(|n| n.strip_prefix("agent-"))
+            .and_then(|n| n.strip_suffix(".meta.json"))
+        else {
+            continue;
+        };
+        let Some(meta) = fs::read_to_string(entry.path())
+            .ok()
+            .and_then(|text| serde_json::from_str::<AgentMeta>(&text).ok())
+        else {
+            continue;
+        };
+        if meta.tool_use_id.as_deref() != Some(subagent_id) {
+            continue;
+        }
+        let transcript = subagents_dir.join(format!("agent-{agent_id}.jsonl"));
+        let records: Vec<Value> = fs::read_to_string(&transcript)
+            .ok()?
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        let text_of = |record: &Value| -> String {
+            match &record["message"]["content"] {
+                Value::String(text) => text.clone(),
+                Value::Array(blocks) => blocks
+                    .iter()
+                    .filter(|b| b["type"] == "text")
+                    .filter_map(|b| b["text"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                _ => String::new(),
+            }
+        };
+        let prompt = records
+            .iter()
+            .find(|r| r["type"] == "user")
+            .map(text_of)
+            .unwrap_or_default();
+        let finished = meta.finished == Some(true);
+        let result = finished
+            .then(|| {
+                records
+                    .iter()
+                    .rev()
+                    .filter(|r| r["type"] == "assistant")
+                    .map(text_of)
+                    .find(|text| !text.is_empty())
+            })
+            .flatten();
+        let started_at = first_timestamp(&transcript).unwrap_or_default();
+        let completed_at = finished
+            .then(|| last_timestamp(&transcript).or_else(|| Some(started_at.clone())))
+            .flatten();
+        return Some(SubagentTranscript {
+            id: subagent_id.to_string(),
+            agent_type: meta
+                .agent_type
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| "subagent".to_string()),
+            description: meta.description.unwrap_or_default(),
+            parent_session_id: parent_session_id.to_string(),
+            started_at,
+            completed_at,
+            status: if finished {
+                SubagentStatus::Completed
+            } else {
+                SubagentStatus::Running
+            },
+            prompt,
+            result,
+            agent_id: Some(agent_id.to_string()),
+            total_tokens: None,
+            tool_uses: None,
+            duration_ms: None,
+        });
+    }
+    None
 }
 
 /// An unfinished nested subagent whose transcript was not written for this
@@ -2121,6 +2225,39 @@ mod tests {
     /// Mac acceptance (2026-12-05): a subagent launched inside a REPL call
     /// has no Agent/Task call in the parent transcript; its meta file
     /// names it. One that an Agent call already shows is not listed again.
+    #[test]
+    fn nested_subagent_transcript_reads_the_meta_file_and_its_records() {
+        use super::nested_test_support::write_agent;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("parent/subagents");
+        write_agent(
+            &dir,
+            "a1",
+            "repl_1",
+            Some("toolu_repl"),
+            Some(true),
+            &["2026-01-01T00:00:00Z", "2026-01-01T00:00:09Z"],
+        );
+        let reply = serde_json::json!({
+            "type": "assistant", "timestamp": "2026-01-01T00:00:10Z",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": "done: 3 callers"}]}
+        });
+        let mut text = std::fs::read_to_string(dir.join("agent-a1.jsonl")).unwrap();
+        text.push_str(&format!("{reply}\n"));
+        std::fs::write(dir.join("agent-a1.jsonl"), text).unwrap();
+
+        let t = nested_subagent_transcript(&dir, "parent", "repl_1").unwrap();
+        assert_eq!(t.id, "repl_1");
+        assert_eq!(t.agent_id.as_deref(), Some("a1"));
+        assert_eq!(t.agent_type, "scout");
+        assert_eq!(t.prompt, "synthetic");
+        assert_eq!(t.result.as_deref(), Some("done: 3 callers"));
+        assert_eq!(t.status, SubagentStatus::Completed);
+        assert_eq!(t.started_at, "2026-01-01T00:00:00Z");
+        assert_eq!(t.completed_at.as_deref(), Some("2026-01-01T00:00:10Z"));
+        assert!(nested_subagent_transcript(&dir, "parent", "repl_9").is_none());
+    }
+
     #[test]
     fn nested_subagents_come_from_meta_files() {
         use super::nested_test_support::write_agent;

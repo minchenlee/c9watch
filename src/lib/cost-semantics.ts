@@ -41,7 +41,8 @@ export const PROVIDER_SERIES = [
 	{ provider: 'claudeCode', type: 'claude', label: 'Claude Code', color: 'var(--accent-amber)', alwaysInLegend: true },
 	{ provider: 'codex', type: 'codex', label: 'Codex', color: 'var(--accent-blue)', alwaysInLegend: true },
 	{ provider: 'cursor', type: 'cursor', label: 'Cursor', color: 'var(--accent-purple)', alwaysInLegend: false },
-	{ provider: 'pi', type: 'pi', label: 'Pi', color: 'var(--accent-green)', alwaysInLegend: false }
+	{ provider: 'pi', type: 'pi', label: 'Pi', color: 'var(--accent-green)', alwaysInLegend: false },
+	{ provider: 'omp', type: 'omp', label: 'oh-my-pi', color: 'var(--accent-pink)', alwaysInLegend: false }
 ] as const satisfies ReadonlyArray<{ provider: SessionProvider; type: string; label: string; color: string; alwaysInLegend: boolean }>;
 
 /** Vertical gradient that stacks each series by its share. `values` follow PROVIDER_SERIES order. */

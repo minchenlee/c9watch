@@ -166,6 +166,25 @@ pub(super) fn enrich_history_entry(entry: session::HistoryEntry) -> serde_json::
             .unwrap()
             .insert("sourceGone".to_string(), serde_json::json!(true));
     }
+    // What the app's History groups by: the git repository (worktrees roll
+    // up into it) and the tree of related sessions (`tree.root` and
+    // `tree.parent` are session keys, as `sessionKey` is).
+    let object = json.as_object_mut().unwrap();
+    if let Some(provider) = session::SessionProvider::from_key(&entry.provider) {
+        object.insert(
+            "sessionKey".to_string(),
+            serde_json::json!(session::SessionIdentity::new(provider, &entry.session_id).key()),
+        );
+    }
+    if let Some(root) = entry.repo_root {
+        object.insert("repoRoot".to_string(), serde_json::json!(root));
+    }
+    if let Some(worktree) = entry.worktree {
+        object.insert("worktree".to_string(), serde_json::json!(worktree));
+    }
+    if let Some(tree) = entry.tree {
+        object.insert("tree".to_string(), serde_json::json!(tree));
+    }
 
     json
 }
@@ -325,6 +344,35 @@ mod session_formatter_tests {
     use super::*;
     use crate::cli::cmd_search_output;
     use crate::session::source::SessionKind;
+
+    #[test]
+    fn history_entries_carry_the_repository_and_the_tree() {
+        let entry: session::HistoryEntry = serde_json::from_value(serde_json::json!({
+            "sessionId": "child-1",
+            "repoRoot": "/work/app",
+            "worktree": "app-fix",
+            "tree": {"root": "claudeCode:lead-1", "parent": "claudeCode:lead-1",
+                     "relation": "launched", "inferred": true, "size": 2},
+            "display": "fix it",
+            "timestamp": 1_767_225_600_000_u64,
+            "project": "/work/app-fix",
+            "projectName": "app-fix",
+            "customTitle": null,
+            "provider": "codex"
+        }))
+        .unwrap();
+        let json = enrich_history_entry(entry);
+        assert_eq!(json["sessionKey"], "codex:child-1");
+        assert_eq!(json["repoRoot"], "/work/app");
+        assert_eq!(json["worktree"], "app-fix");
+        assert_eq!(json["tree"]["root"], "claudeCode:lead-1");
+        assert_eq!(json["tree"]["inferred"], true);
+        crate::cli::contract::tests::assert_valid(
+            "history",
+            &serde_json::json!([json]),
+            "history entry with tree",
+        );
+    }
 
     #[test]
     fn clean_first_prompt_system_tag_only_is_none() {

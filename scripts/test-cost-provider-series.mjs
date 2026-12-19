@@ -1,7 +1,8 @@
 // Golden checks for the COST tab provider series and window totals in
 // src/lib/cost-semantics.ts. The reference functions are copies of the inline
 // CostTracker.svelte code before PROVIDER_SERIES and summarizeCostDays existed,
-// reduced to take the per-provider values (claudeCode, codex, cursor, pi).
+// reduced to take the per-provider values (claudeCode, codex, cursor, pi),
+// with oh-my-pi (omp) added as a fifth series after them.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
@@ -13,12 +14,13 @@ import {
 	summarizeCostSessions
 } from '../src/lib/cost-semantics.ts';
 
-function referenceGradient([claude, codex, cursor, pi]) {
+function referenceGradient([claude, codex, cursor, pi, omp]) {
 	const providers = [
 		{ color: 'var(--accent-amber)', value: claude },
 		{ color: 'var(--accent-blue)', value: codex },
 		{ color: 'var(--accent-purple)', value: cursor },
-		{ color: 'var(--accent-green)', value: pi }
+		{ color: 'var(--accent-green)', value: pi },
+		{ color: 'var(--accent-pink)', value: omp }
 	];
 	const total = providers.reduce((sum, provider) => sum + provider.value, 0);
 	let offset = 0;
@@ -36,7 +38,8 @@ function referenceBreakdown(values, format) {
 		{ label: 'Claude Code', provider: 'claudeCode' },
 		{ label: 'Codex', provider: 'codex' },
 		{ label: 'Cursor', provider: 'cursor' },
-		{ label: 'Pi', provider: 'pi' }
+		{ label: 'Pi', provider: 'pi' },
+		{ label: 'oh-my-pi', provider: 'omp' }
 	];
 	const total = values.reduce((sum, value) => sum + value, 0);
 	const percentage = (value) => total > 0 ? `${((value / total) * 100).toFixed(0)}%` : '0%';
@@ -45,13 +48,14 @@ function referenceBreakdown(values, format) {
 		.join(', ');
 }
 
-function referenceBlocks(fillPct, totalCols, [claude, codex, cursor, pi]) {
+function referenceBlocks(fillPct, totalCols, [claude, codex, cursor, pi, omp]) {
 	const filled = Math.round((fillPct / 100) * totalCols);
 	const providers = [
 		{ type: 'claude', value: claude },
 		{ type: 'codex', value: codex },
 		{ type: 'cursor', value: cursor },
-		{ type: 'pi', value: pi }
+		{ type: 'pi', value: pi },
+		{ type: 'omp', value: omp }
 	];
 	const total = providers.reduce((sum, provider) => sum + provider.value, 0);
 	const arr = [];
@@ -87,15 +91,16 @@ function rng(seed) {
 function valueSets() {
 	const rand = rng(42);
 	const sets = [
-		[0, 0, 0, 0],
-		[1, 0, 0, 0],
-		[0, 0, 0, 5],
-		[0.1, 0.2, 0.3, 0.4],
-		[1e-9, 0, 1e9, 3],
-		[1, 1, 1, 1]
+		[0, 0, 0, 0, 0],
+		[1, 0, 0, 0, 0],
+		[0, 0, 0, 5, 0],
+		[0, 0, 0, 0, 7],
+		[0.1, 0.2, 0.3, 0.4, 0.5],
+		[1e-9, 0, 1e9, 3, 2],
+		[1, 1, 1, 1, 1]
 	];
 	for (let i = 0; i < 300; i++) {
-		sets.push([0, 1, 2, 3].map(() => (rand() < 0.3 ? 0 : rand() * (rand() < 0.5 ? 10 : 5e6))));
+		sets.push([0, 1, 2, 3, 4].map(() => (rand() < 0.3 ? 0 : rand() * (rand() < 0.5 ? 10 : 5e6))));
 	}
 	return sets;
 }
@@ -104,9 +109,9 @@ const fmtUsd = (n) => `$${n.toFixed(2)}`;
 const fmtTok = (n) => `${Math.round(n)}`;
 
 test('PROVIDER_SERIES keeps provider ids, css types and order', () => {
-	assert.deepEqual(PROVIDER_SERIES.map((s) => s.provider), ['claudeCode', 'codex', 'cursor', 'pi']);
-	assert.deepEqual(PROVIDER_SERIES.map((s) => s.type), ['claude', 'codex', 'cursor', 'pi']);
-	assert.deepEqual(PROVIDER_SERIES.map((s) => s.label.toUpperCase()), ['CLAUDE CODE', 'CODEX', 'CURSOR', 'PI']);
+	assert.deepEqual(PROVIDER_SERIES.map((s) => s.provider), ['claudeCode', 'codex', 'cursor', 'pi', 'omp']);
+	assert.deepEqual(PROVIDER_SERIES.map((s) => s.type), ['claude', 'codex', 'cursor', 'pi', 'omp']);
+	assert.deepEqual(PROVIDER_SERIES.map((s) => s.label.toUpperCase()), ['CLAUDE CODE', 'CODEX', 'CURSOR', 'PI', 'OH-MY-PI']);
 	assert.deepEqual(PROVIDER_SERIES.filter((s) => s.alwaysInLegend).map((s) => s.provider), ['claudeCode', 'codex']);
 });
 
@@ -134,7 +139,7 @@ test('providerSeriesBlocks matches the old inline bar blocks', () => {
 
 test('summarizeCostDays is bit-identical to the old per-day window totals', () => {
 	const rand = rng(1234);
-	const providers = ['claudeCode', 'codex', 'cursor', 'pi', undefined];
+	const providers = ['claudeCode', 'codex', 'cursor', 'pi', 'omp', undefined];
 	for (let run = 0; run < 50; run++) {
 		const days = [];
 		const dayCount = Math.floor(rand() * 10);

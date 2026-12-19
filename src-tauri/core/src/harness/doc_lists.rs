@@ -34,6 +34,9 @@ const COVERAGE_ROWS: &[(&str, fn(&Capabilities) -> bool)] = &[
     ("`cost`", |c| c.cost),
     ("`activity`", |c| c.activity),
     ("`tasks`, `stop`, `self`", |c| c.tasks),
+    ("`view --subagent`", |c| c.subagent_calls),
+    ("`open`", |c| c.open),
+    ("`rename`", |c| c.rename),
 ];
 
 fn header(names: &[String]) -> String {

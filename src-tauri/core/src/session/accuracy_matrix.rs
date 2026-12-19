@@ -238,12 +238,16 @@ use Scenario as Sc;
 use SessionStatus::{NeedsAttention, WaitingForInput, Working};
 use Source as So;
 
-const CODEX_APPROVAL_HEURISTIC: &str = "an escalated tool call with no later record for 35 s \
-(`CODEX_ESCALATION_APPROVAL_DELAY_MS`) counts as waiting for approval. Known errors: (a) after \
-the user approves, approval delay + the command's 30 s yield can pass 35 s and show \
-NeedsAttention for a short time; (b) approvals without a marker (`apply_patch` outside the \
-writable roots, untrusted-mode prompts) stay Working. `request_user_input` is exact. See \
-docs/research/codex-approval-signal-2026-10.md";
+const CODEX_APPROVAL_HEURISTIC: &str = "when the thread runs in Codex's managed app-server \
+daemon (a plain `codex` TUI), c9watch asks the daemon (`thread/read` status `waitingOnApproval` / \
+`waitingOnUserInput` over `$CODEX_HOME/app-server-control/app-server-control.sock`; checked \
+against a real Codex CLI 0.179.0 run) and shows the prompt at once, with neither error below. \
+Otherwise (a TUI with `-c`, `--profile`, `--no-daemon`, `codex exec`, IDE or desktop app) an \
+escalated tool call with no later record for 35 s (`CODEX_ESCALATION_APPROVAL_DELAY_MS`) counts \
+as waiting for approval. Known errors of that guess: (a) after the user approves, approval delay + \
+the command's 30 s yield can pass 35 s and show NeedsAttention for a short time; (b) approvals \
+without a marker (`apply_patch` outside the writable roots, untrusted-mode prompts) stay Working. \
+`request_user_input` is exact. See docs/research/codex-approval-signal-2026-10.md";
 
 const OPENCODE_PID_REUSE_HEURISTIC: &str = "OpenCode writes no pid. A turn in flight (the \
 `time_suspended` claim) counts only while an `opencode` process runs that started before the \
@@ -259,10 +263,21 @@ permission request waits. A turn in flight with no write to the session or its c
 longer than that shows uncertain until OpenCode writes again (the shell tool's own timeout is 2 \
 minutes by default)";
 
-const COPILOT_NO_PROCESS: &str = "c9watch reads no process evidence for Copilot CLI (whether it \
-keeps `events.jsonl` open, and the name of its per-session in-use lock, are not confirmed), so a \
-session whose process is gone stays listed until its log is 30 min (idle) or 4 h (working or \
-waiting) old, or until `session.shutdown`";
+const OPENCODE_SERVICE_WAIT_NOTE: &str = "OpenCode keeps a pending permission request or \
+question in memory only; the database shows the turn as in flight. c9watch asks OpenCode's local \
+background service, found from its registration file `service.json` under \
+`$XDG_STATE_HOME/opencode` (`GET /api/permission/request` and `GET /api/form` per directory with a \
+turn in flight; checked against a real OpenCode 2.6.4 run, \
+`tests/fixtures/opencode-service/2.6.4`). A TUI started with `--standalone` or `--server` runs a \
+server that writes no registration file, so its prompts still show Working";
+
+const COPILOT_LOCK_NOTE: &str = "a Copilot CLI that has the session open writes \
+`inuse.<pid>.lock` in its session folder and removes it on a normal exit (real 1.0.128 runs); a \
+lock whose process is gone, or whose pid now belongs to a process that started after the lock \
+was written, hides the session; so does a 1.0.128 or later log with no lock beside it, once it is \
+5 s old (the next Copilot CLI to start removes a killed one's locks). An older release with no \
+lock keeps the old rule: listed until its log is 30 min (idle) or 4 h (working or waiting) old, or until \
+`session.shutdown`";
 
 const GROK_V1_APPROVAL_HEURISTIC: &str = "Grok Build 1.x writes `permission_requested` for \
 every permission check, before it decides whether to ask (open-source grok-build 2bdd1d6, \
@@ -272,7 +287,9 @@ session runs in `auto` or `ask` mode. So a check still open after 35 s (`GRACE_M
 guess) with no `permission_resolved`, outside yolo mode, counts as a prompt. Known errors: (a) a \
 prompt shows only 35 s after it opened, and one answered sooner is never shown; (b) a classifier \
 timeout raised in the config (up to 120 s) or a slow hook can show NeedsAttention for a check \
-that was never shown";
+that was never shown. Real 1.0.45 logs (built from that source) match: a check allowed without \
+asking is resolved within milliseconds, and the mode the user picks is saved only in the shared \
+`~/.grok/config.toml`, not per session";
 
 const GROK_V2_LONG_TURN_NOTE: &str = "a running Grok Build 2.x turn counts only while a process \
 named by the session's `sessionHost` key runs and started no later than the session's last \
@@ -286,22 +303,20 @@ const GROK_SUBAGENT_GAP: &str = "a Grok Build subagent runs as its own session t
 parent (1.x: `summary.json` `parent_session_id`; 2.x: a child session of the agent host), and \
 c9watch does not link it from the files: a 1.x subagent session is not listed, and a 2.x one \
 probably lists as a separate top-level row (its `meta.json` has no parent field; not checked)";
-const COPILOT_PERMISSION_HEURISTIC: &str = "a `permission.requested` with no \
-`permission.completed` counts as waiting for the user once it has been open for 35 s \
-(`PERMISSION_GRACE_MS`, the same guess as Codex's); one with `resolvedByHook` never does, and \
-`abort`, `session.error`, a main-agent `assistant.turn_end` or a new `user.message` ends it. Known \
-errors: (a) a request that a permission rule or the allow-all mode approves is written too and \
-cannot be told apart on disk, so one whose approval takes over 35 s shows NeedsAttention until \
-its `permission.completed`; (b) a real prompt shows Working for its first 35 s. A pending \
-`ask_user` tool is a question and counts at once. A wait with no write for 10 minutes shows as \
-uncertain, so a `waiting` alert of 10 minutes or more never fires for Copilot (docs/alerts.md, \
-note 9). Read from the 1.0.121 schema only (no real record)";
+const COPILOT_PERMISSION_NOTE: &str = "a `permission.requested` with no \
+`permission.completed` is a prompt at once from Copilot CLI 1.0.128 on: a real 1.0.128 log \
+writes no request for a command that a permission rule or `--allow-all-tools` approves. For an \
+older or unknown `copilotVersion` it counts only after 35 s (`PERMISSION_GRACE_MS`), since the \
+1.0.121 schema does not say whether such requests are written. One with `resolvedByHook` never \
+counts, and `abort`, `session.error`, a main-agent `assistant.turn_end` or a new `user.message` \
+ends it. A pending `ask_user` tool is a question and counts at once. A wait with no write for 10 \
+minutes shows as uncertain unless the session's lock shows its process runs";
 
 const COPILOT_LONG_TURN_NOTE: &str = "a turn in flight with no write to `events.jsonl` for 10 \
-minutes (`STALE_SECS`) shows as uncertain, not Working, since a Copilot CLI that is gone looks \
-the same (no process evidence). A tool run that writes nothing for longer shows uncertain until \
-the next record; an ended turn (Idle) stays certain. Hence no `stalled` alert for Copilot \
-(docs/alerts.md, note 9)";
+minutes (`STALE_SECS`) shows as uncertain, not Working, unless the session's `inuse.<pid>.lock` \
+names a running process (a session folder with no lock, from an older release, cannot tell a \
+long tool run from a Copilot CLI that is gone). An ended turn (Idle) stays certain. Hence no \
+`stalled` alert for Copilot (docs/alerts.md, note 9)";
 
 const CURSOR_HOOK_GAP: &str = "no documented Cursor hook event marks a wait for approval \
 (cursor.com/docs/hooks, read 2026-12-04). `beforeShellExecution` and `beforeMCPExecution` run \
@@ -384,13 +399,11 @@ user, assistant and toolResult messages (pi.rs:8-10). Only an extension can ask 
         Listed(Working),
         OPENCODE_LONG_TURN_NOTE,
     ),
-    gap(
+    noted(
         So::Opencode,
         Sc::Waiting,
         Listed(NeedsAttention),
-        "OpenCode 2.0.15 keeps a pending permission request in memory only (`permission.asked` is \
-an ephemeral event, packages/schema/src/permission.ts); the database shows the turn as in flight, \
-so it reads as Working",
+        OPENCODE_SERVICE_WAIT_NOTE,
     ),
     cell(So::Opencode, Sc::Idle, Listed(WaitingForInput)),
     cell(So::Opencode, Sc::Killed, Hidden),
@@ -407,15 +420,15 @@ so it reads as Working",
         Listed(Working),
         COPILOT_LONG_TURN_NOTE,
     ),
-    heuristic(
+    noted(
         So::Copilot,
         Sc::Waiting,
         Listed(NeedsAttention),
-        COPILOT_PERMISSION_HEURISTIC,
+        COPILOT_PERMISSION_NOTE,
     ),
     cell(So::Copilot, Sc::Idle, Listed(WaitingForInput)),
-    gap(So::Copilot, Sc::Killed, Hidden, COPILOT_NO_PROCESS),
-    gap(So::Copilot, Sc::PidReuse, Hidden, COPILOT_NO_PROCESS),
+    noted(So::Copilot, Sc::Killed, Hidden, COPILOT_LOCK_NOTE),
+    noted(So::Copilot, Sc::PidReuse, Hidden, COPILOT_LOCK_NOTE),
     not_applicable(
         So::Copilot,
         Sc::Subagent,
@@ -1108,9 +1121,6 @@ const OPENCODE_CHILD: &str = "ses_0accuracymatrixchild0000000";
 fn opencode(tmp: &Path, scenario: Scenario) -> Fixture {
     use super::opencode_db::test_support::{corpus_ddl, FixedProcesses};
     use super::opencode_db::{OpencodeDbSource, OpencodeProcesses};
-    if scenario == Sc::Waiting {
-        panic!("route1-B: no OpenCode approval signal is in the database");
-    }
     let now = chrono::Utc::now().timestamp_millis();
     let db = tmp.join("opencode.db");
     let conn = rusqlite::Connection::open(&db).unwrap();
@@ -1155,11 +1165,28 @@ fn opencode(tmp: &Path, scenario: Scenario) -> Fixture {
         Sc::PidReuse => OpencodeProcesses::Live(vec![Some(now - 5_000)]),
         _ => OpencodeProcesses::Live(vec![Some(now - 3_600_000)]),
     };
+    // OpenCode's service lists a pending permission request for the root
+    // in the waiting scenario (the shape of the captured 2.6.4 reply).
+    struct ServiceSays(Vec<String>);
+    impl super::opencode_service::OpencodeWaitProbe for ServiceSays {
+        fn pending(
+            &mut self,
+            _: &std::collections::BTreeSet<String>,
+        ) -> std::collections::HashSet<String> {
+            self.0.iter().cloned().collect()
+        }
+    }
+    let pending = if scenario == Sc::Waiting {
+        vec![OPENCODE_ROOT.to_string()]
+    } else {
+        vec![]
+    };
     let mut source = OpencodeDbSource::at(
         db,
         "opencode.db".into(),
         Box::new(FixedProcesses(processes)),
-    );
+    )
+    .with_waits(Box::new(ServiceSays(pending)));
     let detected = source.detect().unwrap();
     subject_fixture(detected, scenario, OPENCODE_ROOT, OPENCODE_CHILD)
 }
@@ -1167,6 +1194,8 @@ fn opencode(tmp: &Path, scenario: Scenario) -> Fixture {
 // ── GitHub Copilot CLI ──────────────────────────────────────────────
 
 const COPILOT_ID: &str = "c0b1107c-0000-4000-8000-0000000000c1";
+/// Above Linux's largest pid (4194304) and macOS's (99999).
+const COPILOT_DEAD_PID: u32 = 4_300_077;
 
 /// One `events.jsonl` line, in the shape of the 1.0.121 session event
 /// schema. Made up for the test, like every Copilot record here.
@@ -1182,7 +1211,7 @@ fn copilot(tmp: &Path, scenario: Scenario) -> Fixture {
             "session.start",
             600,
             serde_json::json!({"sessionId": COPILOT_ID, "version": 1,
-                "producer": "copilot-agent", "copilotVersion": "1.0.121",
+                "producer": "copilot-agent", "copilotVersion": "1.0.128",
                 "startTime": now_rfc3339(600),
                 "context": {"cwd": "/tmp/accuracy-matrix-copilot"}}),
         ),
@@ -1241,9 +1270,20 @@ fn copilot(tmp: &Path, scenario: Scenario) -> Fixture {
         .join(COPILOT_ID)
         .join("events.jsonl");
     write_lines(&log, &lines);
-    // The log was last written a minute ago (Killed and PidReuse: the
-    // process that wrote it is gone; nothing tells c9watch so).
+    // The log was last written a minute ago. Its in-use lock names this
+    // test's own process, written just now (it runs), except: Killed, a
+    // pid no system hands out; PidReuse, written a day ago, before this
+    // process started.
     set_age(&log, Duration::from_secs(60));
+    let dir = log.parent().unwrap();
+    let (pid, lock_age) = match scenario {
+        Sc::Killed => (COPILOT_DEAD_PID, 60),
+        Sc::PidReuse => (std::process::id(), 24 * 60 * 60),
+        _ => (std::process::id(), 0),
+    };
+    let lock = dir.join(format!("inuse.{pid}.lock"));
+    write_lines(&lock, &[pid.to_string()]);
+    set_age(&lock, Duration::from_secs(lock_age));
     let detected = super::adapters::copilot::detect_under(&home).unwrap();
     Fixture {
         detected,
@@ -1453,10 +1493,10 @@ fn grok_notes_match_the_readers_limits() {
 fn copilot_notes_match_the_reader() {
     use super::adapters::copilot::{PERMISSION_GRACE_MS, STALE_SECS};
     assert_eq!(PERMISSION_GRACE_MS, 35_000);
-    assert!(COPILOT_PERMISSION_HEURISTIC.contains("35 s"));
+    assert!(COPILOT_PERMISSION_NOTE.contains("35 s"));
     assert_eq!(STALE_SECS, 10 * 60);
     assert!(COPILOT_LONG_TURN_NOTE.contains("10 minutes"));
-    assert!(COPILOT_PERMISSION_HEURISTIC.contains("10 minutes"));
+    assert!(COPILOT_PERMISSION_NOTE.contains("10 minutes"));
 }
 
 #[test]
@@ -1554,9 +1594,6 @@ scenario_tests! { Pi;
 
 scenario_tests! { Opencode;
     opencode_working => Working,
-    #[ignore = "route1-B: OpenCode 2.0.15 keeps a pending permission request in memory only (`permission.asked` is \
-an ephemeral event, packages/schema/src/permission.ts); the database shows the turn as in flight, \
-so it reads as Working"]
     opencode_waiting => Waiting,
     opencode_idle => Idle,
     opencode_killed => Killed,
@@ -1568,15 +1605,7 @@ scenario_tests! { Copilot;
     copilot_working => Working,
     copilot_waiting => Waiting,
     copilot_idle => Idle,
-    #[ignore = "route1-B: c9watch reads no process evidence for Copilot CLI (whether it \
-keeps `events.jsonl` open, and the name of its per-session in-use lock, are not confirmed), so a \
-session whose process is gone stays listed until its log is 30 min (idle) or 4 h (working or \
-waiting) old, or until `session.shutdown`"]
     copilot_killed => Killed,
-    #[ignore = "route1-B: c9watch reads no process evidence for Copilot CLI (whether it \
-keeps `events.jsonl` open, and the name of its per-session in-use lock, are not confirmed), so a \
-session whose process is gone stays listed until its log is 30 min (idle) or 4 h (working or \
-waiting) old, or until `session.shutdown`"]
     copilot_pid_reuse => PidReuse,
 }
 

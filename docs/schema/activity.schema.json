@@ -113,6 +113,9 @@
         }
       }
     },
+    "window": {
+      "$ref": "#/$defs/sinceWindow"
+    },
     "events": {
       "type": "array",
       "description": "Sorted by time. New kinds can be added without a new schema number.",
@@ -531,6 +534,81 @@
         "cacheWriteTokensUnknown": {
           "const": true,
           "description": "Claude Code summary kept by the local index from a build that did not record cache writes: cacheWriteTokens is 0 because it was not recorded. Left out when false."
+        }
+      }
+    },
+    "sinceWindow": {
+      "type": "object",
+      "description": "Only with `--since`: the totals of the events at or after that time (then `events` holds only those; `summary` stays the whole session's).",
+      "required": [
+        "since",
+        "events",
+        "prompts",
+        "fileEdits",
+        "filesChanged",
+        "commands",
+        "failedCommands",
+        "subagents",
+        "toolCalls",
+        "waits",
+        "turnEnds"
+      ],
+      "properties": {
+        "since": {
+          "type": "string",
+          "description": "RFC 3339 UTC time the window starts at."
+        },
+        "events": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Events in the window."
+        },
+        "prompts": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "prompt events."
+        },
+        "fileEdits": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "fileEdit events."
+        },
+        "filesChanged": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Paths of those edits, each once, first edit first."
+        },
+        "commands": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "command events."
+        },
+        "failedCommands": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "command events with status error."
+        },
+        "subagents": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "subagent events."
+        },
+        "toolCalls": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "toolCall events."
+        },
+        "waits": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "wait events."
+        },
+        "turnEnds": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "turnEnd events."
         }
       }
     }

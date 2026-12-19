@@ -25,9 +25,11 @@ mod index;
 pub mod live;
 mod report;
 mod review;
+mod session_actions;
 pub(crate) mod session_json;
 mod session_ref;
 mod tree;
+mod usage;
 use activity::cmd_activity;
 use cost::cmd_cost;
 use index::cmd_index;
@@ -57,6 +59,9 @@ pub const CLI_COMMANDS: &[&str] = &[
     "tasks",
     "activity",
     "review",
+    "usage",
+    "open",
+    "rename",
     "tree",
     "cost",
     "schema",
@@ -299,8 +304,14 @@ pub enum Commands {
         session_id: String,
 
         /// Show only the last N messages
-        #[arg(short = 'n', long)]
+        #[arg(short = 'n', long, conflicts_with = "subagent")]
         last: Option<usize>,
+
+        /// Print one subagent of the session instead: its prompt, result
+        /// and totals (Claude Code; the id is the `id` of its node in
+        /// `c9watch tree`, the Agent call's tool_use id)
+        #[arg(long, value_name = "ID")]
+        subagent: Option<String>,
     },
 
     // The help names the providers with History (their adapters say).
@@ -449,6 +460,37 @@ pub enum Commands {
         /// Leave out command text and subagent descriptions
         #[arg(long)]
         compact: bool,
+
+        /// Keep only the events at or after this time and add `window`,
+        /// their totals ("what happened while you were away"). An RFC 3339
+        /// time, Unix milliseconds, or an age such as `30m`, `2h`, `1d`
+        #[arg(long, value_name = "TIME", value_parser = activity::parse_since)]
+        since: Option<activity::Since>,
+    },
+
+    /// Show the subscription limits (5-hour and weekly windows) of Claude
+    /// Code, Codex and Cursor, as the app's usage bar does
+    ///
+    /// Prints one JSON object with `schema: 1` and `providers`. Claude Code
+    /// needs `c9watch usage-bridge --install`; Codex is asked through
+    /// `codex app-server`; Cursor's limits come from Cursor's dashboard
+    /// endpoint with the sign-in Cursor keeps on this machine.
+    Usage,
+
+    /// Focus the terminal, pane or editor a live session runs in (the
+    /// app's Open)
+    Open {
+        /// The session's PID, key (`provider:id`), id or unique id prefix
+        session_id: String,
+    },
+
+    /// Give a Claude Code session a title (the app's rename); works on
+    /// past sessions too
+    Rename {
+        /// Session key (`claudeCode:id`), session ID, or unique prefix
+        session_id: String,
+        /// The new title (one line)
+        name: String,
     },
 
     /// Review what a session did before you trust it (Claude Code and Codex)
@@ -592,7 +634,14 @@ pub fn run(cli: Cli) {
             &detect,
         ),
         Commands::Status { project, detect } => cmd_status(project.as_deref(), cli.pretty, &detect),
-        Commands::View { session_id, last } => cmd_view(&session_id, last, cli.pretty),
+        Commands::View {
+            session_id,
+            last,
+            subagent,
+        } => match subagent {
+            Some(subagent) => cmd_view_subagent(&session_id, &subagent, cli.pretty),
+            None => cmd_view(&session_id, last, cli.pretty),
+        },
         Commands::History { limit, envelope } => cmd_history(limit, envelope, cli.pretty),
         Commands::Search {
             query,
@@ -649,7 +698,13 @@ pub fn run(cli: Cli) {
         Commands::Activity {
             session_id,
             compact,
-        } => cmd_activity(&session_id, compact, cli.pretty),
+            since,
+        } => cmd_activity(&session_id, compact, since, cli.pretty),
+        Commands::Usage => usage::cmd_usage(cli.pretty),
+        Commands::Open { session_id } => session_actions::cmd_open(&session_id, cli.pretty),
+        Commands::Rename { session_id, name } => {
+            session_actions::cmd_rename(&session_id, &name, cli.pretty)
+        }
         Commands::Review {
             session_id,
             mark,
@@ -942,6 +997,45 @@ fn cmd_view(session_id: &str, last: Option<usize>, pretty: bool) -> Result<(), S
     }
 
     print_json(&contract::versioned(&conversation), pretty)
+}
+
+/// `view <session> --subagent <id>`: one subagent of a Claude Code session
+/// (`session::get_subagent_transcript`, what the app's subagent panel
+/// shows): its prompt, its result once it finished, and its totals.
+fn cmd_view_subagent(session_id: &str, subagent_id: &str, pretty: bool) -> Result<(), String> {
+    if report::is_reported_reference(session_id) {
+        return Err(report::NO_CONVERSATION.into());
+    }
+    let (resolved_id, provider) = resolve_session_reference_lightweight(session_id)?;
+    let output = subagent_output(&resolved_id, provider, subagent_id, |parent, id| {
+        session::get_subagent_transcript(parent, id)
+    })?;
+    print_json(&output, pretty)
+}
+
+fn subagent_output(
+    parent_id: &str,
+    provider: Option<session::SessionProvider>,
+    subagent_id: &str,
+    read: impl FnOnce(&str, &str) -> Option<session::subagents::SubagentTranscript>,
+) -> Result<serde_json::Value, String> {
+    let provider = provider.unwrap_or(session::SessionProvider::ClaudeCode);
+    if !session::adapters::capabilities(provider).subagent_calls {
+        return Err(format!(
+            "subagents are read from Claude Code sessions only; this is a {} session",
+            provider.label()
+        ));
+    }
+    let mut transcript = read(parent_id, subagent_id).ok_or_else(|| {
+        format!("Session {parent_id} has no subagent {subagent_id} (see `c9watch tree` for ids)")
+    })?;
+    transcript.prompt = strip_system_tags(&transcript.prompt);
+    transcript.result = transcript.result.as_deref().map(strip_system_tags);
+    Ok(serde_json::json!({
+        "schema": contract::OUTPUT_SCHEMA,
+        "sessionKey": session::SessionIdentity::new(provider, parent_id).key(),
+        "subagent": transcript,
+    }))
 }
 
 fn cmd_history(limit: Option<usize>, envelope: bool, pretty: bool) -> Result<(), String> {
@@ -1553,12 +1647,14 @@ mod dispatch_tests {
         let Commands::Activity {
             session_id,
             compact,
+            since,
         } = cli.command
         else {
             panic!("not an activity command");
         };
         assert_eq!(session_id, "codex:abc");
         assert!(!compact);
+        assert!(since.is_none());
         assert!(!cli.pretty);
 
         let cli =
@@ -1574,6 +1670,81 @@ mod dispatch_tests {
         assert!(Cli::try_parse_from(["c9watch", "activity"]).is_err());
         let with_provider = ["c9watch", "activity", "abc", "--provider", "codex"];
         assert!(Cli::try_parse_from(with_provider).is_err());
+        assert!(Cli::try_parse_from(["c9watch", "activity", "abc", "--since", "2h"]).is_ok());
+        assert!(Cli::try_parse_from(["c9watch", "activity", "abc", "--since", "soon"]).is_err());
+    }
+
+    #[test]
+    fn view_subagent_prints_the_transcript_of_a_claude_code_subagent() {
+        use session::subagents::{SubagentStatus, SubagentTranscript};
+        let transcript = || SubagentTranscript {
+            id: "toolu_1".into(),
+            agent_type: "Explore".into(),
+            description: "find the callers".into(),
+            parent_session_id: "abc".into(),
+            started_at: "2026-01-01T00:00:00.000Z".into(),
+            completed_at: Some("2026-01-01T00:01:00.000Z".into()),
+            status: SubagentStatus::Completed,
+            prompt: "<system-reminder>x</system-reminder>look".into(),
+            result: Some("found 3".into()),
+            agent_id: Some("a1".into()),
+            total_tokens: Some(1200),
+            tool_uses: Some(4),
+            duration_ms: Some(60000),
+        };
+        let out = subagent_output("abc", None, "toolu_1", |parent, id| {
+            assert_eq!((parent, id), ("abc", "toolu_1"));
+            Some(transcript())
+        })
+        .unwrap();
+        assert_eq!(out["sessionKey"], "claudeCode:abc");
+        assert_eq!(out["subagent"]["prompt"], "look");
+        assert_eq!(out["subagent"]["status"], "completed");
+        contract::tests::assert_valid("view", &out, "subagent_output");
+
+        let missing = subagent_output("abc", None, "nope", |_, _| None).unwrap_err();
+        assert!(missing.contains("no subagent nope"), "{missing}");
+        let codex = subagent_output("abc", Some(session::SessionProvider::Codex), "t", |_, _| {
+            panic!("must not read")
+        })
+        .unwrap_err();
+        assert!(codex.contains("Claude Code sessions only"), "{codex}");
+    }
+
+    #[test]
+    fn usage_open_and_rename_parse_their_arguments() {
+        for name in ["usage", "open", "rename"] {
+            assert!(is_cli_invocation(name), "{name}");
+        }
+        assert!(matches!(
+            Cli::try_parse_from(["c9watch", "usage"]).unwrap().command,
+            Commands::Usage
+        ));
+        let Commands::Open { session_id } = Cli::try_parse_from(["c9watch", "open", "1234"])
+            .unwrap()
+            .command
+        else {
+            panic!("not open");
+        };
+        assert_eq!(session_id, "1234");
+        assert!(Cli::try_parse_from(["c9watch", "open"]).is_err());
+        let Commands::Rename { session_id, name } =
+            Cli::try_parse_from(["c9watch", "rename", "claudeCode:abc", "Fix login"])
+                .unwrap()
+                .command
+        else {
+            panic!("not rename");
+        };
+        assert_eq!(
+            (session_id.as_str(), name.as_str()),
+            ("claudeCode:abc", "Fix login")
+        );
+        assert!(Cli::try_parse_from(["c9watch", "rename", "abc"]).is_err());
+        // `view --subagent` takes an id and does not mix with --last.
+        assert!(Cli::try_parse_from(["c9watch", "view", "abc", "--subagent", "toolu_1"]).is_ok());
+        assert!(
+            Cli::try_parse_from(["c9watch", "view", "abc", "--subagent", "t", "-n", "2"]).is_err()
+        );
     }
 
     fn detect_of(args: &[&str]) -> DetectArgs {

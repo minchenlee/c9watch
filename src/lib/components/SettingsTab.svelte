@@ -7,6 +7,7 @@
 	import UsageSettings from './UsageSettings.svelte';
 	import MonitorCardSettings from './MonitorCardSettings.svelte';
 	import ReviewToolSettings from './ReviewToolSettings.svelte';
+	import ReviewFlagSettings from './ReviewFlagSettings.svelte';
 	import { isDemoMode } from '$lib/demo/mode';
 	import { renderPlainMarkdown } from '$lib/markdown';
 	import { openUrl } from '$lib/data/platform';
@@ -119,7 +120,7 @@
         {#if nativeNotifications}<div hidden={activeSection !== 'notifications'}><NotificationSettings /></div>{/if}
         <div hidden={activeSection !== 'usage'}><UsageSettings /></div>
         <div hidden={activeSection !== 'monitor'}><MonitorCardSettings /></div>
-        {#if isTauri() || $isDemoMode}<div hidden={activeSection !== 'review'}><ReviewToolSettings /></div>{/if}
+        {#if isTauri() || $isDemoMode}<div hidden={activeSection !== 'review'}><ReviewToolSettings /><ReviewFlagSettings /></div>{/if}
         {#if isTauri()}<div hidden={activeSection !== 'integration'}><IntegrationSettings /><HistoryIndexSettings /></div>{/if}
         {#if isTauri()}<div hidden={activeSection !== 'remote'}><RemoteAccessSettings /></div>{/if}
         <div class="about-panel" hidden={activeSection !== 'about'}>
