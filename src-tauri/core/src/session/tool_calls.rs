@@ -124,12 +124,14 @@ fn is_false(value: &bool) -> bool {
 
 // ── Parsing rows ──────────────────────────────────────────────────────
 
+// Prefixes only: the rest of the row (megabytes of base64, for an image
+// result) is taken from where the match ends, never captured.
 static BRACKETED_USE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?s)^\[([^\]\n]+)\] (\S+) - (.*)$").expect("regex"));
-static PLAIN_USE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?s)^([A-Za-z0-9_.:/-]+)(?:\s+(.*))?$").expect("regex"));
+    LazyLock::new(|| Regex::new(r"^\[([^\]\n]+)\] (\S+) - ").expect("regex"));
+static PLAIN_NAME: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[A-Za-z0-9_.:/-]+").expect("regex"));
 static BRACKETED_RESULT: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?s)^\[(Result|Error)\] (\S+): (.*)$").expect("regex"));
+    LazyLock::new(|| Regex::new(r"^\[(Result|Error)\] (\S+): ").expect("regex"));
 static PATCH_FILE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\*\*\* (?:Update|Add|Delete) File: (.+)$|^\+\+\+ (?:b/)?(.+)$").expect("regex")
 });
@@ -213,21 +215,29 @@ fn parse_use(message: &ConversationMessage) -> ParsedUse {
     let own = own_id(message);
     if let Some(caps) = BRACKETED_USE.captures(content) {
         let id = own.or_else(|| Some(caps[2].to_owned()).filter(|id| id != "unknown"));
+        let start = caps.get(0).map_or(0, |m| m.end());
         return ParsedUse {
             tool: caps[1].to_owned(),
             id,
-            input: Input::parse(Some(&caps[3])),
-            input_start: caps.get(3).map(|m| m.start()),
+            input: Input::parse(Some(&content[start..])),
+            input_start: Some(start),
         };
     }
+    // `{tool}` alone, or `{tool}` and whitespace before the input.
     let lead = content.len() - content.trim_start().len();
-    if let Some(caps) = PLAIN_USE.captures(content.trim()) {
-        return ParsedUse {
-            tool: caps[1].to_owned(),
-            id: own,
-            input: Input::parse(caps.get(2).map(|m| m.as_str())),
-            input_start: caps.get(2).map(|m| lead + m.start()),
-        };
+    let trimmed = content.trim();
+    if let Some(name) = PLAIN_NAME.find(trimmed) {
+        let rest = &trimmed[name.end()..];
+        let input = rest.trim_start();
+        if rest.is_empty() || input.len() < rest.len() {
+            let start = lead + trimmed.len() - input.len();
+            return ParsedUse {
+                tool: name.as_str().to_owned(),
+                id: own,
+                input: Input::parse((!rest.is_empty()).then_some(input)),
+                input_start: (!rest.is_empty()).then_some(start),
+            };
+        }
     }
     ParsedUse {
         tool: String::new(),
@@ -253,7 +263,7 @@ fn parse_result(message: &ConversationMessage) -> ParsedResult {
     if let Some(caps) = BRACKETED_RESULT.captures(content) {
         return ParsedResult {
             id: Some(caps[2].to_owned()).filter(|id| id != "unknown"),
-            start: caps.get(3).map_or(0, |m| m.start()),
+            start: caps.get(0).map_or(0, |m| m.end()),
             is_error: &caps[1] == "Error" || message.is_error,
         };
     }
