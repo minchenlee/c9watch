@@ -57,6 +57,8 @@ are captured.
 
 Codex and Cursor killed / pid reuse: an Agent CLI session ends when no agent process holds its transcript open and it was not written in the last 10 s (`session/agent_liveness.rs`). The cells inject the open-file evidence.
 
+Antigravity CLI (preview): `agy` is closed source. Its cells run on conversation stores made by the tests in the layout a real Antigravity CLI 1.6.1 wrote on a Mac on 2026-12-19 (the `steps` table and its protobuf fields, recorded for a running command, an approval prompt, a question, a declined command, an idle conversation, a killed `agy` and a clean exit), so the row is labelled "synthetic stores": the real stores hold the user's home path and system prompt and are not committed. A step in status 9 is a prompt; a conversation is listed only while an `agy` process holds its `presence/<id>.lock` open, which is what the killed and pid-reuse cells read.
+
 GitHub Copilot CLI (preview): its cells run on records made by hand from the session event schema of `@github/copilot` 1.0.121, so the row is labelled "synthetic records". A ✅ there means c9watch reads that schema as intended. Since 2026-12-18 the reader is also tested on real 1.0.128 logs written by the real CLI against a stub model (`src-tauri/core/tests/fixtures/copilot-real/1.0.128`): they set the waiting rule (a request is written only for a real prompt) and the in-use lock the killed and pid-reuse cells read. The `list` golden comes from `src-tauri/core/tests/fixtures/copilot-synthetic.json`, which is labelled synthetic too.
 
 Grok Build CLI (preview): no real Grok Build record has been read yet. The 1.x cells run on records made by hand from the open-source CLI (github.com/xai-org/grok-build, commit 2bdd1d6), and the 2.x cells on session stores made by hand from the agent host bundled in Grok Build 2.0.9; both rows are labelled "synthetic records", and a ✅ there means c9watch reads those sources as intended, not that Grok Build writes what they say. The process tables are injected. The `list` golden (`list-grokBuild.json`) comes from `src-tauri/core/tests/fixtures/grok-build-synthetic.json`, which is labelled synthetic too.
@@ -75,6 +77,7 @@ Grok Build CLI (preview): no real Grok Build record has been read yet. The 1.x c
 | GitHub Copilot CLI (synthetic records) | ✅ Working (note) | ✅ NeedsAttention (note) | ✅ WaitingForInput | ✅ hidden (note) | ✅ hidden (note) | ➖ n/a |
 | Grok Build 1.x (synthetic records) | ✅ Working | ⚠️ NeedsAttention (heuristic) | ✅ WaitingForInput | ✅ hidden | ✅ hidden | ❌ gap (want Working) |
 | Grok Build 2.x (synthetic records) | ✅ Working (note) | ❌ gap (want NeedsAttention) | ✅ WaitingForInput | ✅ hidden | ✅ hidden | ❌ gap (want Working) |
+| Antigravity CLI (synthetic stores) | ✅ Working | ✅ NeedsAttention | ✅ WaitingForInput | ✅ hidden | ✅ hidden | ❌ gap (want Working) |
 
 Gaps (each is an `#[ignore = "route1-B: …"]` test):
 
@@ -83,6 +86,7 @@ Gaps (each is an `#[ignore = "route1-B: …"]` test):
 - Grok Build 1.x (synthetic records) × subagent: a Grok Build subagent runs as its own session that names its parent (1.x: `summary.json` `parent_session_id`; 2.x: a child session of the agent host), and c9watch does not link it from the files: a 1.x subagent session is not listed, and a 2.x one probably lists as a separate top-level row (its `meta.json` has no parent field; not checked)
 - Grok Build 2.x (synthetic records) × waiting: Grok Build 2.x keeps no wait for approval on disk: the 2.0.9 agent host's stores hold the turn record (`running`) and nothing that says a prompt is open, so the session shows Working
 - Grok Build 2.x (synthetic records) × subagent: a Grok Build subagent runs as its own session that names its parent (1.x: `summary.json` `parent_session_id`; 2.x: a child session of the agent host), and c9watch does not link it from the files: a 1.x subagent session is not listed, and a 2.x one probably lists as a separate top-level row (its `meta.json` has no parent field; not checked)
+- Antigravity CLI (synthetic stores) × subagent: no Antigravity CLI subagent (`invoke_subagent`) has been recorded yet, so where its steps are kept is not known and c9watch does not list it
 
 Heuristic cells (the test passes; known errors):
 
