@@ -688,8 +688,8 @@ const RAW_FILTER_CHUNK: usize = 1 << 20;
 /// space, because the text blocks of one message are joined with a space
 /// that no file holds. Bytes that could hide the piece make the file pass:
 /// a character whose lower case is an ASCII letter (the Kelvin sign, the
-/// dotted capital I), and for a piece outside ASCII any `\u` escape of a
-/// character outside ASCII.
+/// dotted capital I), any `\u` escape of a printable ASCII character, and
+/// for a piece outside ASCII any `\u` escape of a character outside ASCII.
 pub(crate) struct RawFilter {
     matcher: regex::bytes::Regex,
     /// The most bytes one match can have.
@@ -730,6 +730,12 @@ impl RawFilter {
             if piece.contains('i') {
                 pattern.push_str("|\\xc4\\xb0|\\\\u0130");
             }
+        }
+        if piece.is_ascii() {
+            // A writer may escape any character: `re\u0074ry` is `retry`.
+            // No harness does for printable ASCII, so such a file is rare
+            // and is simply parsed.
+            pattern.push_str("|\\\\u00[2-7][0-9a-fA-F]");
         }
         if !piece.is_ascii() {
             // Any escaped character from U+0080 up.
@@ -1321,6 +1327,8 @@ mod raw_filter_tests {
             ("g-cjk", format!("{}\n", user("幫我修正上傳的錯誤 retry"))),
             // The same text, written with escapes.
             ("h-escaped", "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"\\u4fee\\u6b63 done\"}}\n".to_string()),
+            // An ASCII letter written as an escape.
+            ("h2-ascii-escape", "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"please re\\u0074ry it\"}}\n".to_string()),
             ("i-quote", format!("{}\n", user("say \"retry\" and a\\b path"))),
             ("j-none", format!("{}\n", user("nothing to see"))),
             // Windows line ends, and a last line without one.
@@ -1330,11 +1338,26 @@ mod raw_filter_tests {
 
         assert_eq!(
             found(&files, "retry", false),
-            ["a-plain", "b-upper", "c-blocks", "g-cjk", "i-quote", "k-crlf"]
+            [
+                "a-plain",
+                "b-upper",
+                "c-blocks",
+                "g-cjk",
+                "h2-ascii-escape",
+                "i-quote",
+                "k-crlf"
+            ]
         );
         assert_eq!(
             found(&files, "retry", true),
-            ["a-plain", "c-blocks", "g-cjk", "i-quote", "k-crlf"]
+            [
+                "a-plain",
+                "c-blocks",
+                "g-cjk",
+                "h2-ascii-escape",
+                "i-quote",
+                "k-crlf"
+            ]
         );
         assert_eq!(
             found(&files, "retry the upload", false),

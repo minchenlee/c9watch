@@ -874,6 +874,18 @@ fn write_json_atomically<T: Serialize>(path: &Path, value: &T) {
     let Ok(file) = File::create(&temporary) else {
         return;
     };
+    // The cache holds conversation text; only the user reads it.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if file
+            .set_permissions(std::fs::Permissions::from_mode(0o600))
+            .is_err()
+        {
+            let _ = std::fs::remove_file(&temporary);
+            return;
+        }
+    }
     let mut writer = BufWriter::new(file);
     let ok = serde_json::to_writer(&mut writer, value).is_ok() && writer.flush().is_ok();
     drop(writer);

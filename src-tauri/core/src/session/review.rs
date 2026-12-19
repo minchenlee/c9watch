@@ -2203,7 +2203,7 @@ fn save_stored_cards(path: &Path, keys: &std::collections::HashSet<(SessionProvi
         }
     }
     let temporary = path.with_extension(format!("json.{}.tmp", std::process::id()));
-    if std::fs::write(&temporary, text).is_ok() {
+    if super::scan_store::write_private(&temporary, &text).is_ok() {
         if std::fs::rename(&temporary, path).is_err() {
             let _ = std::fs::remove_file(&temporary);
         }
