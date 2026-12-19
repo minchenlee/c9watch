@@ -11,8 +11,11 @@ import { toolResultRow, toolUseRow } from './tool-rows';
 const HOME = '/Users/demo';
 const PROJECT = `${HOME}/code/sample-project`;
 
+/** The clock one build of the demo sessions reads, so times it matches on agree. */
+let frozenNow: number | null = null;
+
 function minutesAgo(minutes: number): string {
-	return new Date(Date.now() - minutes * 60 * 1000).toISOString();
+	return new Date((frozenNow ?? Date.now()) - minutes * 60 * 1000).toISOString();
 }
 
 interface DemoReviewSession {
@@ -472,6 +475,18 @@ export function getDemoReviewChanges(sessionId: string): SessionChanges | null {
 }
 
 function demoSessions(): DemoReviewSession[] {
+	// Times are matched by value (`seqOf`): one clock reading for the whole build,
+	// else a build that crosses a millisecond finds no event.
+	const outer = frozenNow;
+	frozenNow ??= Date.now();
+	try {
+		return buildDemoSessions();
+	} finally {
+		frozenNow = outer;
+	}
+}
+
+function buildDemoSessions(): DemoReviewSession[] {
 	const flaky = simple(
 		'demo-review-flaky', 'codex', `${HOME}/code/upload-service`, 'Fix flaky upload test', 95, 18, 0.41,
 		['tests/upload.test.ts', 'src/upload/retry.ts'],
