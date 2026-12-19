@@ -107,6 +107,16 @@ When you click "Open" on a session, c9watch needs to find the parent terminal or
 2. Matching the parent binary name against a known list of terminals and IDEs
 3. For JetBrains IDEs, checking three resolution tiers: Toolbox scripts directory, user Applications, and system Applications
 
+From v0.13.0, c9watch then goes to the exact place inside that application when the application has a way to do it:
+
+- **Terminal.app, iTerm2, Ghostty 1.4+**: it matches the session's tty to a tab and selects that tab.
+- **tmux and Herdr**: it reads the pane id from the session's environment, selects that pane, and then brings the terminal that shows the tmux or Herdr client to the front.
+- **WezTerm and kitty**: it reads the pane or window id from the session's environment and asks the terminal's own CLI to focus it. kitty needs its remote control turned on.
+- **VS Code, Cursor, Zed, JetBrains**: it opens the project window. It does not select the integrated terminal.
+- **Warp and other terminals**: it brings the application to the front.
+
+See [Where Open takes you](/features/#where-open-takes-you) for the table.
+
 Currently supported: VS Code, Zed, iTerm2, Ghostty, tmux, Terminal.app, Antigravity, and 15 JetBrains IDEs (IntelliJ IDEA, PhpStorm, WebStorm, PyCharm, GoLand, CLion, Rider, RubyMine, DataGrip, Android Studio, Aqua, Fleet, RustRover, and their CE variants).
 
 ## Session history
