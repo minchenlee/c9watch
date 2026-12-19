@@ -31,6 +31,7 @@ thiserror = "1.0"
 dirs = "5.0"
 chrono = "0.4"
 libc = "0.2.180"
+tungstenite = { version = "0.24", default-features = false, features = ["handshake"] }
 uuid = { version = "1", features = ["v4"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 wait-timeout = "0.2"
