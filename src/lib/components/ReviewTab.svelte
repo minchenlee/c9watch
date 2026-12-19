@@ -1312,8 +1312,8 @@
 		border: 1px solid var(--border-default);
 	}
 	.verdict { display: flex; gap: 12px; align-items: center; }
-	.verdict.check { border-color: var(--accent-amber); background: rgba(255, 102, 0, 0.06); }
-	.verdict.look { border-color: rgba(255, 102, 0, 0.45); }
+	.verdict.check { border-color: var(--accent-amber); background: rgba(var(--accent-amber-rgb), 0.06); }
+	.verdict.look { border-color: rgba(var(--accent-amber-rgb), 0.45); }
 	.verdict.passed { border-color: rgba(0, 255, 136, 0.35); }
 	.verdict.clear { border-color: var(--border-default); }
 	.verdict .k, .lastrun .k {
@@ -1438,7 +1438,7 @@
 		align-items: center;
 		padding: 12px 28px;
 		border-top: 1px solid var(--border-muted);
-		background: var(--bg-primary, #000);
+		background: var(--bg-base);
 	}
 	.keys { margin-left: auto; font-family: var(--font-mono); font-size: 11px; color: var(--text-muted); white-space: nowrap; }
 	.btn {

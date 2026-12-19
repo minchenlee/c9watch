@@ -596,12 +596,12 @@
 	.bar > .btn, .bar > .chip, .bar > .layout { flex: none; }
 	@media (min-width: 900px) { .bar { flex-wrap: nowrap; } }
 	.chip { font: 11px var(--font-mono); color: var(--text-secondary); border: 1px solid var(--border-default); padding: 2px 8px; }
-	.chip.warn { color: var(--accent-amber); border-color: rgba(255, 102, 0, 0.5); }
+	.chip.warn { color: var(--accent-amber); border-color: rgba(var(--accent-amber-rgb), 0.5); }
 	.steps { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 18px; border-bottom: 1px solid var(--border-muted); font: 11px var(--font-mono); }
 	.steps .k { color: var(--text-muted); }
 	.steps .hint { margin-left: auto; }
 	.steps button { font: inherit; color: var(--text-secondary); background: none; border: 1px solid var(--border-default); padding: 3px 8px; cursor: pointer; }
-	.steps button.flag { color: var(--accent-amber); border-color: rgba(255, 102, 0, 0.6); }
+	.steps button.flag { color: var(--accent-amber); border-color: rgba(var(--accent-amber-rgb), 0.6); }
 	.steps button.cur { background: var(--bg-elevated); color: var(--text-primary); border-color: var(--text-primary); }
 	.notice { padding: 6px 18px; font: 12px var(--font-mono); color: var(--accent-green); border-bottom: 1px solid var(--border-muted); }
 	.notice.bad { color: var(--accent-red); }
