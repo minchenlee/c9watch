@@ -981,7 +981,7 @@ mod tests {
                 "PI",
                 "OPENCODE",
                 "COPILOT",
-                "GROK BUILD",
+                "GROK BUILD CLI",
                 "REPORTED"
             ]
         );
