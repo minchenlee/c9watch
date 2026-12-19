@@ -20,6 +20,8 @@ pub struct ProviderSourceOwners {
     pub(crate) codex: SharedSource<CodexSessionSource>,
     pub(crate) cursor: SharedSource<CursorSessionSource>,
     pub(crate) pi: SharedSource<PiSessionSource>,
+    /// oh-my-pi: Pi's reader on `~/.omp/agent/sessions`.
+    pub(crate) omp: SharedSource<PiSessionSource>,
     /// OpenCode's database reader (M8), used when no server is configured.
     pub(crate) opencode_db: SharedSource<OpencodeDbSource>,
     initialize_defaults: bool,
@@ -31,6 +33,7 @@ impl ProviderSourceOwners {
             codex: Arc::new(Mutex::new(None)),
             cursor: Arc::new(Mutex::new(None)),
             pi: Arc::new(Mutex::new(None)),
+            omp: Arc::new(Mutex::new(None)),
             opencode_db: Arc::new(Mutex::new(None)),
             initialize_defaults: true,
         }
@@ -68,6 +71,11 @@ impl ProviderSourceOwners {
             .ok()
     }
 
+    pub(crate) fn detect_omp(&self) -> Option<(Vec<DetectedSession>, DetectionDiagnostics)> {
+        self.with_source(&self.omp, PiSessionSource::new_omp, SessionSource::detect)?
+            .ok()
+    }
+
     /// Like `with_source(.., SessionSource::detect)`, but a source that
     /// cannot start or detect is an `Err` with the reason (M2 case (c)).
     /// Without a source (test owners) it is an empty success.
@@ -102,6 +110,12 @@ impl ProviderSourceOwners {
         &self,
     ) -> Result<(Vec<DetectedSession>, DetectionDiagnostics), String> {
         self.detect_checked(&self.pi, PiSessionSource::new)
+    }
+
+    pub(crate) fn detect_omp_checked(
+        &self,
+    ) -> Result<(Vec<DetectedSession>, DetectionDiagnostics), String> {
+        self.detect_checked(&self.omp, PiSessionSource::new_omp)
     }
 
     /// One pass of OpenCode's database reader. An `Err` is the reason the
@@ -188,6 +202,7 @@ impl ProviderSourceOwners {
             codex: Arc::new(Mutex::new(codex)),
             cursor: Arc::new(Mutex::new(cursor)),
             pi: Arc::new(Mutex::new(pi)),
+            omp: Arc::new(Mutex::new(None)),
             opencode_db: Arc::new(Mutex::new(None)),
             initialize_defaults: false,
         }
