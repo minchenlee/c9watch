@@ -20,16 +20,126 @@ use crate::session::activity::{
 };
 use crate::session::local_index::read::gone_activity;
 use crate::session::{SessionIdentity, SessionProvider};
+use chrono::{DateTime, Utc};
 use std::path::Path;
 
-pub(super) fn cmd_activity(reference: &str, compact: bool, pretty: bool) -> Result<(), String> {
+pub(super) fn cmd_activity(
+    reference: &str,
+    compact: bool,
+    since: Option<Since>,
+    pretty: bool,
+) -> Result<(), String> {
     if super::report::is_reported_reference(reference) {
         return Err(super::report::NO_CONVERSATION.into());
     }
     let home = dirs::home_dir().ok_or("Failed to get home directory")?;
     let index_path = crate::session::local_index::default_index_path();
     let activity = activity_output_with_index(&home, index_path.as_deref(), reference, compact)?;
-    super::print_json(&activity, pretty)
+    match since {
+        None => super::print_json(&activity, pretty),
+        Some(since) => {
+            let value = serde_json::to_value(&activity)
+                .map_err(|e| format!("Failed to serialize output: {e}"))?;
+            super::print_json(&since_window(value, since.at(Utc::now())), pretty)
+        }
+    }
+}
+
+/// `activity --since`: a time, or an age counted back from now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Since {
+    At(DateTime<Utc>),
+    Ago(chrono::Duration),
+}
+
+impl Since {
+    /// The time this stands for, with `now` for an age.
+    pub fn at(self, now: DateTime<Utc>) -> DateTime<Utc> {
+        match self {
+            Since::At(at) => at,
+            Since::Ago(age) => now - age,
+        }
+    }
+}
+
+/// Reads `--since`: an RFC 3339 time (`2026-12-18T09:00:00Z`), Unix
+/// milliseconds (`1766048400000`), or an age (`45s`, `30m`, `2h`, `1d`).
+pub fn parse_since(value: &str) -> Result<Since, String> {
+    let value = value.trim();
+    if let Ok(at) = DateTime::parse_from_rfc3339(value) {
+        return Ok(Since::At(at.with_timezone(&Utc)));
+    }
+    if let Ok(ms) = value.parse::<i64>() {
+        return DateTime::from_timestamp_millis(ms)
+            .map(Since::At)
+            .ok_or_else(|| format!("{value} is not a time in Unix milliseconds"));
+    }
+    let split = value.len().saturating_sub(1);
+    if let (Ok(n), Some(unit)) = (value[..split].parse::<i64>(), value.get(split..)) {
+        let age = match unit {
+            "s" => chrono::Duration::try_seconds(n),
+            "m" => chrono::Duration::try_minutes(n),
+            "h" => chrono::Duration::try_hours(n),
+            "d" => chrono::Duration::try_days(n),
+            _ => None,
+        };
+        if let Some(age) = age.filter(|_| n >= 0) {
+            return Ok(Since::Ago(age));
+        }
+    }
+    Err(format!(
+        "expected an RFC 3339 time, Unix milliseconds, or an age such as 30m, 2h or 1d; got '{value}'"
+    ))
+}
+
+/// `activity` output (`value`) with only the events at or after `since`,
+/// and `window`: their totals. `summary` stays the whole session's.
+pub(super) fn since_window(
+    mut value: serde_json::Value,
+    since: DateTime<Utc>,
+) -> serde_json::Value {
+    use serde_json::{json, Value};
+    let after = |event: &Value| {
+        event["timestamp"]
+            .as_str()
+            .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
+            .is_some_and(|t| t.with_timezone(&Utc) >= since)
+    };
+    let events: Vec<Value> = value["events"]
+        .as_array()
+        .map(|all| all.iter().filter(|e| after(e)).cloned().collect())
+        .unwrap_or_default();
+    let count = |kind: &str| events.iter().filter(|e| e["kind"] == kind).count();
+    let mut files: Vec<&str> = Vec::new();
+    for event in events.iter().filter(|e| e["kind"] == "fileEdit") {
+        if let Some(path) = event["path"].as_str() {
+            if !files.contains(&path) {
+                files.push(path);
+            }
+        }
+    }
+    let failed = events
+        .iter()
+        .filter(|e| e["kind"] == "command" && e["status"] == "error")
+        .count();
+    let window = json!({
+        "since": since.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        "events": events.len(),
+        "prompts": count("prompt"),
+        "fileEdits": count("fileEdit"),
+        "filesChanged": files,
+        "commands": count("command"),
+        "failedCommands": failed,
+        "subagents": count("subagent"),
+        "toolCalls": count("toolCall"),
+        "waits": count("wait"),
+        "turnEnds": count("turnEnd"),
+    });
+    if let Some(object) = value.as_object_mut() {
+        object.insert("window".into(), window);
+        object.insert("events".into(), Value::Array(events));
+    }
+    value
 }
 
 /// [`activity_output_with_index`] without a local index.
@@ -161,6 +271,63 @@ mod tests {
     use crate::session::corpus_support::tree_snapshot;
 
     const FULL_ID: &str = "00000000-0000-4000-8000-00000000ffff";
+
+    #[test]
+    fn since_takes_a_time_milliseconds_or_an_age() {
+        let now = DateTime::parse_from_rfc3339("2026-12-18T12:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let at = |v: &str| parse_since(v).unwrap().at(now).to_rfc3339();
+        assert_eq!(at("2026-12-18T09:30:00+08:00"), "2026-12-18T01:30:00+00:00");
+        assert_eq!(at("1797595200000"), "2026-12-18T12:00:00+00:00");
+        assert_eq!(at("45s"), "2026-12-18T11:59:15+00:00");
+        assert_eq!(at("30m"), "2026-12-18T11:30:00+00:00");
+        assert_eq!(at("2h"), "2026-12-18T10:00:00+00:00");
+        assert_eq!(at("1d"), "2026-12-17T12:00:00+00:00");
+        for bad in ["", "soon", "2w", "-1h", "h", "2026-12-18"] {
+            assert!(parse_since(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn since_window_keeps_later_events_and_counts_them() {
+        let value = serde_json::json!({
+            "schema": 1,
+            "summary": {"commands": 3},
+            "events": [
+                {"seq": 0, "timestamp": "2026-01-01T00:00:00.000Z", "kind": "prompt"},
+                {"seq": 1, "timestamp": "2026-01-01T00:10:00.000Z", "kind": "command", "status": "ok"},
+                {"seq": 2, "timestamp": "2026-01-01T00:20:00.000Z", "kind": "command", "status": "error"},
+                {"seq": 3, "timestamp": "2026-01-01T00:21:00.000Z", "kind": "fileEdit", "path": "/a"},
+                {"seq": 4, "timestamp": "2026-01-01T00:22:00.000Z", "kind": "fileEdit", "path": "/a"},
+                {"seq": 5, "timestamp": "2026-01-01T00:23:00.000Z", "kind": "fileEdit", "path": "/b"},
+                {"seq": 6, "timestamp": "2026-01-01T00:24:00.000Z", "kind": "subagent"},
+                {"seq": 7, "timestamp": "2026-01-01T00:25:00.000Z", "kind": "turnEnd"}
+            ]
+        });
+        let since = DateTime::parse_from_rfc3339("2026-01-01T00:20:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let out = since_window(value, since);
+        let seqs: Vec<i64> = out["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["seq"].as_i64().unwrap())
+            .collect();
+        assert_eq!(seqs, [2, 3, 4, 5, 6, 7]);
+        assert_eq!(
+            out["window"],
+            serde_json::json!({
+                "since": "2026-01-01T00:20:00.000Z",
+                "events": 6, "prompts": 0, "fileEdits": 3, "filesChanged": ["/a", "/b"],
+                "commands": 1, "failedCommands": 1, "subagents": 1, "toolCalls": 0,
+                "waits": 0, "turnEnds": 1
+            })
+        );
+        // The whole session's summary is kept as it was.
+        assert_eq!(out["summary"]["commands"], 3);
+    }
 
     #[test]
     fn a_full_id_without_a_provider_asks_for_a_session_key() {

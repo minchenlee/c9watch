@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/minchenlee/c9watch/main/docs/schema/v1/open.schema.json",
+  "title": "c9watch open",
+  "description": "Output of `c9watch open`: one JSON object, printed after c9watch asked the terminal, multiplexer or editor to focus the session. Refusals are errors (stderr, exit 1). Fields may be added without a new schema number; ignore fields you do not know.",
+  "type": "object",
+  "required": [
+    "schema",
+    "opened",
+    "sessionKey"
+  ],
+  "properties": {
+    "schema": {
+      "const": 1,
+      "description": "Output format version. 1 in contract v1."
+    },
+    "opened": {
+      "const": true,
+      "description": "Always true: the jump ran."
+    },
+    "sessionKey": {
+      "type": "string",
+      "description": "`provider:id` of the session that was opened."
+    }
+  }
+}
