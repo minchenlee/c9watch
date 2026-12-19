@@ -163,7 +163,10 @@ pub fn get_conversation_data_for_provider(
     provider: Option<SessionProvider>,
 ) -> Result<Conversation, String> {
     let home_dir = dirs::home_dir().ok_or("Failed to get home directory")?;
-    get_conversation_data_in(&home_dir, session_id, provider, true, &mut |_, _| {})
+    let mut conversation =
+        get_conversation_data_in(&home_dir, session_id, provider, true, &mut |_, _| {})?;
+    super::tool_calls::expand(&mut conversation.messages);
+    Ok(conversation)
 }
 
 /// Backward-compatible ID-only lookup for CLI callers and old clients.

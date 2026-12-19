@@ -30,8 +30,10 @@ fn say(content: &str) -> ConversationMessage {
     row(MessageType::Assistant, content)
 }
 
+/// Annotated, in the full form `view` prints.
 fn annotated(mut messages: Vec<ConversationMessage>) -> Vec<ConversationMessage> {
     annotate(&mut messages);
+    expand(&mut messages);
     messages
 }
 
@@ -592,4 +594,19 @@ fn compact_sends_nothing_twice() {
         "unwrapped: not in the content as is"
     );
     assert!(call(&m[4]).input.is_some(), "no offset: the input stays");
+}
+
+#[test]
+fn annotate_copies_no_result_text_and_expand_gives_it_back() {
+    let mut m = vec![
+        plain_use("[shell] é - {\"command\": \"x\"}"),
+        result("[Result] é: done ✓ 😀 end"),
+    ];
+    annotate(&mut m);
+    assert_eq!(res(&m[1]).output, None, "only the offset, no copy");
+    assert_eq!(res(&m[1]).output_offset, Some(12));
+    expand(&mut m);
+    assert_eq!(res(&m[1]).output.as_deref(), Some("done ✓ 😀 end"));
+    assert_eq!(utf16_tail("a😀b", 3), "b", "a surrogate pair is two units");
+    assert_eq!(utf16_tail("ab", 9), "");
 }

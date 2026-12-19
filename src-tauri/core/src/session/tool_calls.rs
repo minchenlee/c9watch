@@ -197,7 +197,10 @@ struct ParsedUse {
 
 struct ParsedResult {
     id: Option<String>,
-    text: String,
+    /// Byte offset in the content where the result text starts (after a
+    /// `[Result] id: ` prefix). The text is not copied: results can be
+    /// megabytes (Codex image generations).
+    start: usize,
     is_error: bool,
 }
 
@@ -243,20 +246,20 @@ fn parse_result(message: &ConversationMessage) -> ParsedResult {
     if let Some(id) = own_id(message) {
         return ParsedResult {
             id: Some(id),
-            text: content.to_owned(),
+            start: 0,
             is_error: message.is_error,
         };
     }
     if let Some(caps) = BRACKETED_RESULT.captures(content) {
         return ParsedResult {
             id: Some(caps[2].to_owned()).filter(|id| id != "unknown"),
-            text: caps[3].to_owned(),
+            start: caps.get(3).map_or(0, |m| m.start()),
             is_error: &caps[1] == "Error" || message.is_error,
         };
     }
     ParsedResult {
         id: None,
-        text: content.to_owned(),
+        start: 0,
         is_error: message.is_error,
     }
 }
@@ -502,17 +505,16 @@ pub fn annotate(messages: &mut [ConversationMessage]) {
         let mut failed = false;
         let mut exit_code = None;
         if let Some((result_index, result)) = result {
+            let text = &messages[result_index].content[result.start..];
             let (output, code) = if kind == ToolKind::Command {
-                command_output(&result.text)
+                command_output(text)
             } else {
                 (None, None)
             };
             exit_code = code;
             failed = result.is_error
                 || (!parsed.tool.is_empty()
-                    && result
-                        .text
-                        .starts_with(&format!("{} failed: ", parsed.tool)))
+                    && text.starts_with(&format!("{} failed: ", parsed.tool)))
                 || code.is_some_and(|c| c != 0);
             outputs.insert(result_index, output);
         }
@@ -541,15 +543,27 @@ pub fn annotate(messages: &mut [ConversationMessage]) {
         if let Some(call) = calls.remove(&i) {
             message.tool_call = Some(call);
         } else if let Some(result) = results[i].take() {
-            let output = outputs.remove(&i).flatten().unwrap_or(result.text);
             let content = message.content.as_str();
-            let output_offset = (output != content && content.ends_with(output.as_str()))
-                .then(|| utf16_index(content, content.len() - output.len()));
+            // An unwrapped envelope is new text; any other output is the
+            // end of the content, given by its offset ([`expand`] copies it).
+            let (output, output_offset) = match outputs.remove(&i).flatten() {
+                Some(output) if output == content => (None, None),
+                Some(output) => {
+                    let offset = content
+                        .ends_with(output.as_str())
+                        .then(|| utf16_index(content, content.len() - output.len()));
+                    (Some(output), offset)
+                }
+                None => (
+                    None,
+                    (result.start > 0).then(|| utf16_index(content, result.start)),
+                ),
+            };
             message.tool_result = Some(ToolResultFacts {
                 call_id: result.id,
                 pair_key: call_for.get(&i).map(|c| c.to_string()),
                 is_error: result.is_error,
-                output: (output != message.content).then_some(output),
+                output,
                 output_offset,
             });
         }
@@ -565,6 +579,33 @@ fn command_in_input(call: &ToolCall) -> Option<String> {
         Value::Object(map) => map.get("command")?.as_str().map(str::to_owned),
         _ => None,
     }
+}
+
+/// The full form `c9watch view` prints: every output given as text, also
+/// where `outputOffset` finds it in the content.
+pub fn expand(messages: &mut [ConversationMessage]) {
+    for message in messages.iter_mut() {
+        let content = message.content.as_str();
+        if let Some(result) = message.tool_result.as_mut() {
+            if result.output.is_none() {
+                if let Some(offset) = result.output_offset {
+                    result.output = Some(utf16_tail(content, offset).to_owned());
+                }
+            }
+        }
+    }
+}
+
+/// The end of `text` from UTF-16 index `offset`.
+fn utf16_tail(text: &str, offset: usize) -> &str {
+    let mut units = 0;
+    for (byte, ch) in text.char_indices() {
+        if units >= offset {
+            return &text[byte..];
+        }
+        units += ch.len_utf16();
+    }
+    ""
 }
 
 /// The form the app reads: what the row's content already holds is not
