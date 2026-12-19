@@ -82,8 +82,8 @@ pub enum Harness {
     Cursor,
     /// Grok Build CLI 1.x (`~/.grok/hooks/*.json`). Written from its hook
     /// guide only (open-source grok-build 2bdd1d6,
-    /// `crates/codegen/xai-grok-pager/docs/user-guide/10-hooks.md`); no
-    /// real Grok Build hook event has been read.
+    /// `crates/codegen/xai-grok-pager/docs/user-guide/10-hooks.md`);
+    /// checked against real 1.0.45 events (`captured-grok-build-1.0.45`).
     Grok,
 }
 
@@ -629,7 +629,8 @@ pub fn harness_event(harness: Harness, payload: &HarnessPayload) -> Event {
             _ => Event::Ignore,
         },
         // Grok Build 1.x hook guide (open-source grok-build 2bdd1d6,
-        // `xai-grok-pager/docs/user-guide/10-hooks.md`); never captured.
+        // `xai-grok-pager/docs/user-guide/10-hooks.md`); real 1.0.45 events
+        // match it (`captured-grok-build-1.0.45`, ask mode, no subagent).
         // `hook_event_name` carries the PascalCase name. A `Notification`
         // of type `permission_prompt` "fires only when a permission UI is
         // actually waiting"; `idle_prompt` fires about a minute after any

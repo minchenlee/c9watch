@@ -1,6 +1,10 @@
 //! Grok Build 1.x: the open-source CLI (github.com/xai-org/grok-build,
-//! commit 2bdd1d6). What follows is that source's word; no real record has
-//! been read.
+//! commit 2bdd1d6). What follows was read from that source and checked
+//! against real logs of the CLI built from it (1.0.45, run with a stub
+//! model; `tests/fixtures/grok-build-real/1.0.45`): a check allowed without
+//! asking gets its `permission_resolved` within milliseconds, an asked one
+//! when the user answers; a clean exit removes the `active_sessions.json`
+//! entry and a SIGKILL leaves it.
 //!
 //! - `~/.grok/active_sessions.json` lists the open TUI sessions:
 //!   `[{session_id, pid, cwd, opened_at}]`. A clean exit removes the entry; a
@@ -25,7 +29,11 @@
 //! default timeout (30 s, `util/config/resolve/auto_mode.rs`): in `auto`
 //! mode a live model call decides before anything is shown, and the record
 //! does not say whether the session runs in `auto` or `ask` mode (only
-//! `yolo_mode` is written), so every check waits the long grace.
+//! `yolo_mode` is written), so every check waits the long grace. The mode
+//! the user last picked is saved in `~/.grok/config.toml` (`[ui]
+//! permission_mode`), but for every running session at once, and a launch
+//! flag, an environment variable or a remote setting can override it, so it
+//! does not tell one session's mode either.
 
 use super::{detected, plain_id, rfc3339, GrokBuildAdapter, GrokCard, Processes};
 use crate::session::record_health::{describe, RecordHealth};
@@ -605,6 +613,83 @@ mod tests {
             json!({"tool_name": "read_file"}),
         );
         assert_eq!(status(&[tool]).0, SessionStatus::Working);
+    }
+
+    /// Logs of a real Grok Build 1.0.45 session (open-source CLI built from
+    /// grok-build 2bdd1d6, stub model; see the fixtures' README).
+    fn real_v1(case: &str) -> (EventsSummary, i64) {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/grok-build-real/1.0.45")
+            .join(case)
+            .join("events.jsonl");
+        let s = summarize(&std::fs::read_to_string(path).unwrap(), false);
+        let last = parse_ms(&s.last_ts).unwrap();
+        (s, last)
+    }
+
+    #[test]
+    fn real_1_0_45_logs_read_as_the_source_said() {
+        // A prompt open since the last record: a check, not yet a prompt
+        // until the grace passes (the record does not say ask or auto).
+        let (open, last) = real_v1("prompt-open");
+        assert!(open.health.unknown_types.is_empty(), "{:?}", open.health);
+        assert_eq!(open.health.uncertain, None);
+        assert!(!open.yolo);
+        assert_eq!(open.model.as_deref(), Some("m"));
+        assert_eq!(status_at(&open, last + 1_000).0, SessionStatus::Working);
+        assert_eq!(
+            status_at(&open, last + GRACE_MS),
+            (
+                SessionStatus::NeedsAttention,
+                Some("run_terminal_command".into())
+            )
+        );
+        // Checks allowed without asking were resolved within milliseconds;
+        // the answered prompt closed its check and the turn ended.
+        let (answered, last) = real_v1("answered");
+        assert!(answered.health.unknown_types.is_empty());
+        assert!(answered.pending.is_empty());
+        assert_eq!(
+            status_at(&answered, last + GRACE_MS).0,
+            SessionStatus::WaitingForInput
+        );
+    }
+
+    #[test]
+    fn real_1_0_45_registry_lists_the_session_while_its_process_runs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/grok-build-real/1.0.45");
+        std::fs::create_dir_all(active_file(tmp.path()).parent().unwrap()).unwrap();
+        std::fs::copy(real.join("active_sessions.json"), active_file(tmp.path())).unwrap();
+        let dir = sessions_root(tmp.path())
+            .join("%2Ftmp%2Fgrok-probe")
+            .join("01a28a1d-4e6a-73c3-b68f-30b278831524");
+        std::fs::create_dir_all(&dir).unwrap();
+        for file in ["events.jsonl", "summary.json"] {
+            std::fs::copy(real.join("prompt-open").join(file), dir.join(file)).unwrap();
+        }
+        let (_, last) = real_v1("prompt-open");
+        let now = last + GRACE_MS;
+        let opened = parse_ms("2026-12-18T17:05:06.217Z").unwrap();
+        let live = processes(&[(30572, (opened / 1000 - 1) as u64, false)]);
+        let mut problems = Vec::new();
+        let found = detect(tmp.path(), now, &live, &mut problems);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(found.len(), 1);
+        let card = found[0]
+            .payload
+            .as_ref()
+            .unwrap()
+            .get::<GrokCard>()
+            .unwrap();
+        assert_eq!(card.status, SessionStatus::NeedsAttention);
+        assert_eq!(
+            card.pending_tool_name.as_deref(),
+            Some("run_terminal_command")
+        );
+        // A SIGKILL leaves the entry; the dead pid hides it.
+        assert!(detect(tmp.path(), now, &processes(&[]), &mut problems).is_empty());
     }
 
     #[test]
