@@ -29,6 +29,7 @@ pub mod launched_by;
 mod open_files;
 pub mod opencode;
 pub(crate) mod opencode_db;
+pub(crate) mod opencode_service;
 pub mod orchestrators;
 pub mod parser;
 pub mod permissions;
