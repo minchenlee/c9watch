@@ -2458,16 +2458,9 @@ mod tests {
     #[test]
     fn decode_recovers_dots_and_underscores() {
         let tmp = tempfile::tempdir().unwrap();
-        let real = tmp
-            .path()
-            .join("first.last")
-            .join("pr")
-            .join("my_project");
+        let real = tmp.path().join("first.last").join("pr").join("my_project");
         fs::create_dir_all(&real).unwrap();
-        assert_eq!(
-            decode_cursor_project_key(&encode_cursor_path(&real)),
-            real
-        );
+        assert_eq!(decode_cursor_project_key(&encode_cursor_path(&real)), real);
     }
 
     #[test]
