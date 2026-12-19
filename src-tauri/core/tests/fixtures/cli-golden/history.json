@@ -12,6 +12,7 @@
         "projectName": "project",
         "provider": "codex",
         "sessionId": "00000000-0000-7000-8000-000000010001",
+        "sessionKey": "codex:00000000-0000-7000-8000-000000010001",
         "surface": "cli",
         "timestamp": 1767225773743
       },
@@ -24,6 +25,7 @@
         "projectName": "<MACHINE>",
         "provider": "cursor",
         "sessionId": "00000000-0000-4000-8000-000000030001",
+        "sessionKey": "cursor:00000000-0000-4000-8000-000000030001",
         "surface": "cursor",
         "timestamp": 1767225600000
       },
@@ -36,6 +38,7 @@
         "projectName": "project",
         "provider": "pi",
         "sessionId": "00000000-0000-7000-8000-000000020001",
+        "sessionKey": "pi:00000000-0000-7000-8000-000000020001",
         "surface": "cli",
         "timestamp": 1767225600000
       }

@@ -64,6 +64,9 @@ The `c9watch` CLI reads the same agents: <!-- harness:agents -->Claude Code, Cod
 | `cost` | yes | yes | no | yes | no | no | no |
 | `activity` | yes | yes | no | no | no | no | no |
 | `tasks`, `stop`, `self` | yes | no | no | no | no | no | no |
+| `view --subagent` | yes | no | no | no | no | no | no |
+| `open` | yes | no | no | no | no | no | no |
+| `rename` | yes | no | no | no | no | no | no |
 <!-- harness:coverage:end -->
 
 See [the CLI reference](https://github.com/minchenlee/c9watch/blob/main/docs/cli.md).

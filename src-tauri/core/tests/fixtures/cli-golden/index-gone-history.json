@@ -12,6 +12,7 @@
         "projectName": "app",
         "provider": "claudeCode",
         "sessionId": "aaaaaaaa-0000-4000-8000-000000000001",
+        "sessionKey": "claudeCode:aaaaaaaa-0000-4000-8000-000000000001",
         "sourceGone": true,
         "surface": "cli",
         "timestamp": "<TIME>"

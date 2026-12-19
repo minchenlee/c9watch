@@ -1,0 +1,1 @@
+{"location":{"directory":"/tmp/oc-probe"},"data":[{"id":"per_289d238120019QlDW4Z3SZBh1t","sessionID":"ses_d762dc8cdffepHghfIvwmMKdtC","action":"shell","resources":["touch probe.txt"],"save":["touch *"],"source":{"type":"tool","messageID":"msg_289d237d20010SGYkJaTE1TdJt","id":"call_1"}}]}
