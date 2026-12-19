@@ -159,6 +159,8 @@ pub mod sanitize;
 pub use sanitize::strip_system_tags;
 
 pub mod conversation;
+pub mod sent_by;
+pub mod tool_calls;
 pub use conversation::{get_conversation_data, Conversation, ConversationMessage};
 
 pub mod away;

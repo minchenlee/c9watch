@@ -4,12 +4,13 @@
  * Only the `activity` option of the harness serves it; every other test gets
  * "no activity" and the usual conversations. The activity is the committed
  * sample (fixed times), given to the approval session. Its conversation gains
- * tool rows in the core's text form (`[{tool}] {id} - {input}`) and their
- * results, whose ids match the sample's `callId`s where the rows show the
+ * tool rows in the core's form (`[{tool}] {id} - {input}`, with the call the
+ * core reads from it) and their results, whose ids match the sample's `callId`s where the rows show the
  * activity's facts. It lives in its own file because it imports JSON,
  * which the node tests that load `index.ts` do not resolve.
  */
-import type { Conversation, SessionActivity } from '../../../../src/lib/types';
+import type { Conversation, Message, SessionActivity, ToolKind } from '../../../../src/lib/types';
+import { toolResultRow, toolUseRow } from '../../../../src/lib/data/demo/tool-rows';
 import type { SubagentInfo } from '../../../../src/lib/stores/subagents';
 import activitySample from '../../../../src/lib/data/samples/activity-timeline.sample.json';
 import { FIXED_NOW, conversations, sessions } from './index';
@@ -28,19 +29,29 @@ export const activity: Record<string, SessionActivity> = {
 
 const base = conversations[sessions[0].id];
 
-const use = (minutesAgo: number, tool: string, id: string, input: unknown) => ({
-	timestamp: at(minutesAgo),
-	messageType: 'ToolUse' as const,
-	content: `[${tool}] ${id} - ${JSON.stringify(input, null, 2)}`,
-	toolUseId: id
-});
-const done = (minutesAgo: number, id: string, content: string, isError = false) => ({
-	timestamp: at(minutesAgo),
-	messageType: 'ToolResult' as const,
-	content,
-	toolUseId: id,
-	...(isError ? { isError } : {})
-});
+// The call the core reads from each row (`session::tool_calls`).
+const KINDS: Record<string, ToolKind> = { Bash: 'command', Read: 'read', Edit: 'edit', Write: 'write', TodoWrite: 'plan' };
+const uses = new Map<string, Message>();
+const use = (minutesAgo: number, tool: string, id: string, input: Record<string, unknown>) => {
+	const mcp = /^mcp__(.+?)__(.+)$/.exec(tool);
+	const kind = KINDS[tool] ?? (mcp ? 'mcp' : 'other');
+	const row = toolUseRow(
+		{ timestamp: at(minutesAgo), content: `[${tool}] ${id} - ${JSON.stringify(input, null, 2)}`, toolUseId: id },
+		{
+			name: tool,
+			callId: id,
+			input,
+			kind,
+			...(mcp ? { mcp: { server: mcp[1], tool: mcp[2] } } : {}),
+			...(kind === 'command' ? { command: String(input.command) } : {}),
+			...((kind === 'edit' || kind === 'write') && typeof input.file_path === 'string' ? { paths: [input.file_path] } : {})
+		}
+	);
+	uses.set(id, row);
+	return row;
+};
+const done = (minutesAgo: number, id: string, content: string, isError = false) =>
+	toolResultRow(uses.get(id)!, { timestamp: at(minutesAgo), content, toolUseId: id, ...(isError ? { isError } : {}) });
 
 /** The approval session's conversation with tool rows the activity matches. */
 export const activityConversations: Record<string, Conversation> = {

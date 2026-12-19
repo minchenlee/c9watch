@@ -157,6 +157,9 @@ Each message includes:
 - `images` — Base64 image blocks (if any, omitted if empty)
 - `toolUseId` — Tool rows: the call id, where the transcript records it apart from the text (Claude Code). Omitted otherwise
 - `isError` — Tool results the transcript marks as an error: `true`. Omitted otherwise
+- `toolCall` — Tool use rows: the call, read from the row so you need not parse `content`: `name`, `callId`, `input` (JSON as recorded, else text, else null), `kind` (`command`, `edit`, `write`, `patch`, `read`, `search`, `plan`, `agent`, `fetch`, `webSearch`, `mcp`, `other`), `mcp` (`server`, `tool`), `command` (the command that ran), `paths` (files an edit, write or patch changes), `pairKey`, `answered`, `failed` (marked as an error, a Pi `{tool} failed:` result, or a non-zero exit) and `exitCode`. Omitted on other rows
+- `toolResult` — Tool result rows: `callId`, `pairKey` (the same as its call's; omitted when it pairs with none), `isError`, and `output` (the text without a Codex `[Result] id:` prefix or JSON envelope; omitted when it is `content`). A result pairs with its call by id, else with the earliest unanswered call of the same run of tool rows. With `--last`, a result's call may be cut off. Omitted on other rows
+- `sentBy` — User rows another agent sent (Herdr Core `<hc>`, Claude Code teammate and cross-session messages, T3 Code, Orca): one `{from, address?, source, body}` per message. Omitted when a person wrote the row or any part of it
 
 **One subagent.** `--subagent <id>` prints one subagent of a Claude Code
 session instead of the conversation: the prompt it was given, its final text

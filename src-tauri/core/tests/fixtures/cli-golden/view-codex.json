@@ -7,12 +7,25 @@
         {
           "content": "[exec] call_00010016 - await tools.exec_command({cmd:\"redacted-command-17\"});",
           "messageType": "ToolUse",
-          "timestamp": "2026-01-01T00:02:46.874Z"
+          "timestamp": "2026-01-01T00:02:46.874Z",
+          "toolCall": {
+            "answered": true,
+            "callId": "call_00010016",
+            "input": "await tools.exec_command({cmd:\"redacted-command-17\"});",
+            "kind": "other",
+            "name": "exec",
+            "pairKey": "30"
+          }
         },
         {
           "content": "[Result] call_00010016: redacted output",
           "messageType": "ToolResult",
-          "timestamp": "2026-01-01T00:02:47.074Z"
+          "timestamp": "2026-01-01T00:02:47.074Z",
+          "toolResult": {
+            "callId": "call_00010016",
+            "output": "redacted output",
+            "pairKey": "30"
+          }
         },
         {
           "content": "redacted text 14",

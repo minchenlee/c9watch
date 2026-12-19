@@ -83,6 +83,131 @@
                     }
                   }
                 }
+              },
+              "toolCall": {
+                "description": "Tool use rows: the call, read from the row so clients need not parse `content`. Left out on other rows.",
+                "type": "object",
+                "required": [
+                  "name",
+                  "input",
+                  "kind",
+                  "pairKey",
+                  "answered"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "description": "Tool name as recorded, such as Bash or mcp__github__create_pull_request. Empty when the row names none."
+                  },
+                  "callId": {
+                    "type": "string",
+                    "description": "The call's id, when the record has one. Left out otherwise."
+                  },
+                  "input": {
+                    "description": "The input: JSON as recorded (key order kept) when it is JSON, else its text, else null."
+                  },
+                  "kind": {
+                    "type": "string",
+                    "description": "Known values: command, edit, write, patch, read, search, plan, agent, fetch, webSearch, mcp, other. New values may be added."
+                  },
+                  "mcp": {
+                    "type": "object",
+                    "description": "MCP tools (`mcp__{server}__{tool}`): the name split. Left out otherwise.",
+                    "required": [
+                      "server",
+                      "tool"
+                    ],
+                    "properties": {
+                      "server": {
+                        "type": "string",
+                        "description": "MCP server name."
+                      },
+                      "tool": {
+                        "type": "string",
+                        "description": "Tool name on that server."
+                      }
+                    }
+                  },
+                  "command": {
+                    "type": "string",
+                    "description": "Command calls: the command that ran, with a `bash -lc` wrapper removed. Left out otherwise."
+                  },
+                  "paths": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Edit, write and patch calls: the files the call changes, as recorded. Left out when there are none."
+                  },
+                  "pairKey": {
+                    "type": "string",
+                    "description": "Opaque key; the result row this call pairs with has the same `toolResult.pairKey`."
+                  },
+                  "answered": {
+                    "type": "boolean",
+                    "description": "A result row pairs with this call."
+                  },
+                  "failed": {
+                    "const": true,
+                    "description": "The result says the call failed: marked as an error, a `{tool} failed:` result (Pi), or a command that exited non-zero. Left out otherwise."
+                  },
+                  "exitCode": {
+                    "type": "integer",
+                    "description": "Command calls: the exit code the result records. Left out otherwise."
+                  }
+                }
+              },
+              "toolResult": {
+                "description": "Tool result rows: the result, read from the row. A result pairs with its call by id, else with the earliest unanswered call of the same run of tool rows. Left out on other rows.",
+                "type": "object",
+                "properties": {
+                  "callId": {
+                    "type": "string",
+                    "description": "The id of the call it answers, when the record has one. Left out otherwise."
+                  },
+                  "pairKey": {
+                    "type": "string",
+                    "description": "The `toolCall.pairKey` of the call it pairs with. Left out when it pairs with none (its call is not in the conversation)."
+                  },
+                  "isError": {
+                    "const": true,
+                    "description": "Marked as an error (`isError`, or Codex `[Error]`). Left out otherwise."
+                  },
+                  "output": {
+                    "type": "string",
+                    "description": "The output without its wrapper (Codex `[Result] id:` prefix, or the JSON envelope of a command). Left out when it is `content` itself."
+                  }
+                }
+              },
+              "sentBy": {
+                "description": "User rows that another agent sent (Herdr Core `<hc>`, Claude Code teammate and cross-session messages, T3 Code, Orca): one entry per message the row consists of. Left out when a person wrote the row or any part of it.",
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "from",
+                    "source",
+                    "body"
+                  ],
+                  "properties": {
+                    "from": {
+                      "type": "string",
+                      "description": "The sender as the record names it: a terminal or teammate name, else an address or ID."
+                    },
+                    "address": {
+                      "type": "string",
+                      "description": "Herdr Core only: the sender's terminal address, such as t7 or box/t7. Left out otherwise."
+                    },
+                    "source": {
+                      "type": "string",
+                      "description": "Known values: herdrCore, teammate, crossSession, t3Code, orca. New values may be added."
+                    },
+                    "body": {
+                      "type": "string",
+                      "description": "The message text, without the wrapper."
+                    }
+                  }
+                }
               }
             }
           }

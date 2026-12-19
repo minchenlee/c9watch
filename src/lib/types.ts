@@ -243,6 +243,72 @@ export interface Message {
 
   /** Tool results: the transcript marks this result as an error. */
   isError?: boolean;
+
+  /** Tool use rows: the call, as the core reads it (`session::tool_calls`). */
+  toolCall?: ToolCallInfo;
+
+  /** Tool result rows: the result, as the core reads it. */
+  toolResult?: ToolResultInfo;
+
+  /** User rows another agent sent: one part per message (`session::sent_by`). */
+  sentBy?: AgentMessagePart[];
+}
+
+export type ToolKind =
+  | 'command'
+  | 'edit'
+  | 'write'
+  | 'patch'
+  | 'read'
+  | 'search'
+  | 'plan'
+  | 'agent'
+  | 'fetch'
+  | 'webSearch'
+  | 'mcp'
+  | 'other';
+
+/** A tool use row, read by the core. */
+export interface ToolCallInfo {
+  /** Tool name as recorded. Empty when the row names none. */
+  name: string;
+  callId?: string;
+  /** JSON input (key order kept), else its text, else null. */
+  input: unknown;
+  kind: ToolKind;
+  mcp?: { server: string; tool: string };
+  /** Command calls: the command that ran. */
+  command?: string;
+  /** Edit, write and patch calls: the files the call changes. */
+  paths?: string[];
+  /** The same on the result row this call pairs with. */
+  pairKey: string;
+  answered: boolean;
+  failed?: boolean;
+  exitCode?: number;
+}
+
+/** A tool result row, read by the core. */
+export interface ToolResultInfo {
+  callId?: string;
+  /** The `pairKey` of the call it pairs with, if any. */
+  pairKey?: string;
+  isError?: boolean;
+  /** The output without its wrapper; left out when it is `content`. */
+  output?: string;
+}
+
+export type AgentMessageSource = 'herdrCore' | 'teammate' | 'crossSession' | 't3Code' | 'orca';
+
+/** One agent message of a user turn. */
+export interface AgentMessagePart {
+  /** The sender as the record names it: a terminal or teammate name, else an address or ID. */
+  from: string;
+  /** Herdr Core only: the sender's terminal address (`t7`, `box/t7`). */
+  address?: string;
+  source: AgentMessageSource;
+  /** The message text, without the wrapper. */
+  body: string;
 }
 
 /**

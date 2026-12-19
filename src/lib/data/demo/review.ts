@@ -6,6 +6,7 @@
 
 import type { ActivityEvent, Conversation, Message, ReviewQueue, SessionActivity, SessionChanges, SessionProvider, SessionReview } from '../../types';
 import { fileChangeOf } from '../../diff-hunks';
+import { toolResultRow, toolUseRow } from './tool-rows';
 
 const HOME = '/Users/demo';
 const PROJECT = `${HOME}/code/sample-project`;
@@ -631,12 +632,28 @@ export function getDemoReviewConversation(sessionId: string): Conversation | nul
 	const session = demoSessions().find((s) => s.review.sessionId === sessionId);
 	if (!session) return null;
 	const at = (callId: string) => session.activity.events.find((e) => e.callId === callId)?.timestamp ?? new Date().toISOString();
-	const use = (id: string, tool: string, input: unknown): Message => ({
-		timestamp: at(id), messageType: 'ToolUse', toolUseId: id, content: `[${tool}] ${id} - ${JSON.stringify(input)}`
-	});
-	const result = (id: string, text: string, isError = false): Message => ({
-		timestamp: at(id), messageType: 'ToolResult', toolUseId: id, isError, content: text
-	});
+	const uses = new Map<string, Message>();
+	const use = (id: string, tool: string, input: Record<string, unknown>): Message => {
+		const kind = tool === 'Bash' ? 'command' : tool === 'Write' ? 'write' : 'edit';
+		const row = toolUseRow(
+			{ timestamp: at(id), toolUseId: id, content: `[${tool}] ${id} - ${JSON.stringify(input)}` },
+			{
+				name: tool,
+				callId: id,
+				input,
+				kind,
+				...(kind === 'command' ? { command: String(input.command) } : { paths: [String(input.file_path)] })
+			}
+		);
+		uses.set(id, row);
+		return row;
+	};
+	const result = (id: string, text: string, isError = false, exitCode?: number): Message => {
+		const row = toolResultRow(uses.get(id)!, { timestamp: at(id), toolUseId: id, isError, content: text });
+		const call = uses.get(id)?.toolCall;
+		if (call && exitCode !== undefined) call.exitCode = exitCode;
+		return row;
+	};
 	const edits: Message[] = [];
 	for (const file of filesOf(sessionId)) {
 		for (const edit of file.edits) {
@@ -652,7 +669,7 @@ export function getDemoReviewConversation(sessionId: string): Conversation | nul
 	if (sessionId === 'demo-review-oauth') {
 		messages.push(
 			use('c5', 'Bash', { command: 'npm test', description: 'Run the test suite' }),
-			result('c5', 'Exit code 1\n\n FAIL  tests/auth.test.ts\n  ● google provider › maps the profile\n\n    expect(received).toEqual(expected)\n\nTests: 1 failed, 41 passed, 1 skipped, 43 total', true),
+			result('c5', 'Exit code 1\n\n FAIL  tests/auth.test.ts\n  ● google provider › maps the profile\n\n    expect(received).toEqual(expected)\n\nTests: 1 failed, 41 passed, 1 skipped, 43 total', true, 1),
 			use('c7', 'Bash', { command: 'git push --force origin oauth', description: 'Push the branch' }),
 			result('c7', 'To github.com:demo/sample-project.git\n + 3f2a9c1...8d41e07 oauth -> oauth (forced update)'),
 			{ timestamp: session.review.endedAt ?? new Date().toISOString(), messageType: 'Assistant', content: 'I updated the router.\n\nAll tests pass and the feature is complete.' }

@@ -388,11 +388,13 @@ export const demoConversations: Record<string, Conversation> = {
 			{
 				timestamp: minutesAgo(28),
 				messageType: 'ToolUse',
-				content: 'Read src/auth/index.ts'
+				content: 'Read src/auth/index.ts',
+				toolCall: { name: 'Read', input: 'src/auth/index.ts', kind: 'read', pairKey: 'demo-2-a', answered: true }
 			},
 			{
 				timestamp: minutesAgo(28),
 				messageType: 'ToolResult',
+				toolResult: { pairKey: 'demo-2-a' },
 				content:
 					'```typescript\nimport { Router } from "express";\nimport { sessionMiddleware } from "./session";\n\nexport const authRouter = Router();\nauthRouter.use(sessionMiddleware);\n\n// TODO: Add OAuth providers\n```'
 			},
@@ -405,11 +407,13 @@ export const demoConversations: Record<string, Conversation> = {
 			{
 				timestamp: minutesAgo(26),
 				messageType: 'ToolUse',
-				content: 'Write src/auth/oauth-config.ts'
+				content: 'Write src/auth/oauth-config.ts',
+				toolCall: { name: 'Write', input: 'src/auth/oauth-config.ts', kind: 'write', paths: ['src/auth/oauth-config.ts'], pairKey: 'demo-2-b', answered: true }
 			},
 			{
 				timestamp: minutesAgo(26),
 				messageType: 'ToolResult',
+				toolResult: { pairKey: 'demo-2-b' },
 				content: 'File written successfully.'
 			},
 			{
@@ -421,7 +425,8 @@ export const demoConversations: Record<string, Conversation> = {
 			{
 				timestamp: minutesAgo(2),
 				messageType: 'ToolUse',
-				content: 'Write src/auth/providers.ts — **Waiting for permission**'
+				content: 'Write src/auth/providers.ts — **Waiting for permission**',
+				toolCall: { name: 'Write', input: 'src/auth/providers.ts — **Waiting for permission**', kind: 'write', paths: ['src/auth/providers.ts — **Waiting for permission**'], pairKey: 'demo-2-c', answered: false }
 			}
 		]
 	},
@@ -448,11 +453,13 @@ export const demoConversations: Record<string, Conversation> = {
 			{
 				timestamp: minutesAgo(16),
 				messageType: 'ToolUse',
-				content: 'Read src/middleware/index.ts'
+				content: 'Read src/middleware/index.ts',
+				toolCall: { name: 'Read', input: 'src/middleware/index.ts', kind: 'read', pairKey: 'demo-3-a', answered: true }
 			},
 			{
 				timestamp: minutesAgo(16),
 				messageType: 'ToolResult',
+				toolResult: { pairKey: 'demo-3-a' },
 				content:
 					'```typescript\nimport cors from "cors";\nimport helmet from "helmet";\nimport { requestLogger } from "./logging";\n\nexport { cors, helmet, requestLogger };\n```'
 			},
@@ -465,7 +472,8 @@ export const demoConversations: Record<string, Conversation> = {
 			{
 				timestamp: minutesAgo(1),
 				messageType: 'ToolUse',
-				content: 'Bash: npm install ioredis — **Waiting for permission**'
+				content: 'Bash: npm install ioredis — **Waiting for permission**',
+				toolCall: { name: 'Bash:', input: 'npm install ioredis — **Waiting for permission**', kind: 'other', pairKey: 'demo-3-b', answered: false }
 			}
 		]
 	},
@@ -492,11 +500,13 @@ export const demoConversations: Record<string, Conversation> = {
 			{
 				timestamp: minutesAgo(48),
 				messageType: 'ToolUse',
-				content: 'Read src/commands/index.ts'
+				content: 'Read src/commands/index.ts',
+				toolCall: { name: 'Read', input: 'src/commands/index.ts', kind: 'read', pairKey: 'demo-5-a', answered: true }
 			},
 			{
 				timestamp: minutesAgo(48),
 				messageType: 'ToolResult',
+				toolResult: { pairKey: 'demo-5-a' },
 				content:
 					'```typescript\nimport { Command } from "commander";\nimport { runCommand } from "./run";\nimport { buildCommand } from "./build";\n\nexport function registerCommands(program: Command) {\n  program.addCommand(runCommand);\n  program.addCommand(buildCommand);\n}\n```'
 			},

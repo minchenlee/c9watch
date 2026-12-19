@@ -8,12 +8,28 @@
           "content": "[Bash] toolu_00000120 - { \"command\": \"redacted-command-12\", \"description\": \"redacted\" }",
           "messageType": "ToolUse",
           "timestamp": "2026-01-01T00:07:22.757Z",
+          "toolCall": {
+            "answered": true,
+            "callId": "toolu_00000120",
+            "command": "redacted-command-12",
+            "input": {
+              "command": "redacted-command-12",
+              "description": "redacted"
+            },
+            "kind": "command",
+            "name": "Bash",
+            "pairKey": "44"
+          },
           "toolUseId": "toolu_00000120"
         },
         {
           "content": "redacted output 20",
           "messageType": "ToolResult",
           "timestamp": "2026-01-01T00:07:23.914Z",
+          "toolResult": {
+            "callId": "toolu_00000120",
+            "pairKey": "44"
+          },
           "toolUseId": "toolu_00000120"
         },
         {

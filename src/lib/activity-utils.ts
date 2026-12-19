@@ -113,15 +113,13 @@ export interface ToolCallFacts {
 }
 
 /**
- * The tool call id of a conversation tool row. Claude Code and Codex write a
- * tool use as `[{tool}] {id} - {input}` (core `parser.rs` and `codex.rs`);
- * any other row, or a Codex call without an id (`unknown`), has none.
+ * The tool call id of a conversation tool use row, as the core reads it
+ * (`toolCall.callId`); any other row, or a call without an id, has none.
  */
-export function toolUseIdOf(message: Pick<Message, 'messageType' | 'content'> | null | undefined): string | null {
-	if (!message || message.messageType !== 'ToolUse' || typeof message.content !== 'string') return null;
-	const match = /^\[[^\]\n]+\] (\S+) - /.exec(message.content);
-	if (!match || match[1] === 'unknown') return null;
-	return match[1];
+export function toolUseIdOf(message: Pick<Message, 'messageType' | 'toolCall'> | null | undefined): string | null {
+	if (!message || message.messageType !== 'ToolUse') return null;
+	const id = message.toolCall?.callId;
+	return typeof id === 'string' && id ? id : null;
 }
 
 /**
@@ -189,7 +187,7 @@ export interface ToolRowFacts {
  * nothing to add.
  */
 export function toolRowFacts(
-	message: Pick<Message, 'messageType' | 'content'> | null | undefined,
+	message: Pick<Message, 'messageType' | 'content' | 'toolCall'> | null | undefined,
 	facts: ReadonlyMap<string, ToolCallFacts> | null | undefined,
 	projectPath?: string | null
 ): ToolRowFacts | null {
