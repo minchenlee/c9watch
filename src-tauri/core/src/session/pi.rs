@@ -50,6 +50,8 @@ const PI_MAX_TOOL_RESULT_CHARS: usize = 2000;
 const PI_MAX_TOOL_ARGS_CHARS: usize = 300;
 const PI_MAX_SUMMARY_CHARS: usize = 400;
 const PI_MAX_CACHED_SUMMARIES: usize = 128;
+/// oh-my-pi's tool that asks the user a question and waits for the answer.
+const OMP_ASK_TOOL: &str = "ask";
 
 // ── Summary ─────────────────────────────────────────────────────────
 
@@ -76,6 +78,9 @@ pub struct PiTranscriptSummary {
     /// alert rule.
     pub ended_with_error: bool,
     pub pending_tool_name: Option<String>,
+    /// oh-my-pi: the tool of the newest approval request still open, or
+    /// `ask` for an `ask` call with no result.
+    pub waiting_for: Option<String>,
     pub model: Option<String>,
     pub reasoning_effort: Option<String>,
     pub input_tokens: u64,
@@ -90,6 +95,8 @@ pub struct PiTranscriptSummary {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum PiLifecycle {
     Working,
+    /// oh-my-pi only: an approval prompt or an `ask` question is open.
+    Waiting,
     #[default]
     Idle,
 }
@@ -106,6 +113,7 @@ pub struct PiConversationMessage {
 
 pub struct PiSessionSource {
     root: PathBuf,
+    flavor: PiFlavor,
     cache: HashMap<PathBuf, CachedSummary>,
     process_probe: Box<dyn PiProcessProbe>,
     #[cfg(test)]
@@ -124,11 +132,26 @@ impl PiSessionSource {
             .with_process_probe(Box::new(SysinfoPiProcessProbe::new())))
     }
 
+    /// The oh-my-pi (`omp`) source: the same reader on `~/.omp/agent/sessions`.
+    pub fn new_omp() -> Result<Self, SessionDetectorError> {
+        let home = dirs::home_dir().ok_or(SessionDetectorError::HomeDirectoryNotFound)?;
+        Ok(
+            Self::at_root_for(PiFlavor::Omp, PiFlavor::Omp.sessions_root(&home))
+                .with_process_probe(Box::new(SysinfoPiProcessProbe::for_flavor(PiFlavor::Omp))),
+        )
+    }
+
     /// A source without process evidence (mtime-only liveness). Production
     /// goes through [`Self::new`], which attaches the sysinfo probe.
     pub(crate) fn at_root(root: PathBuf) -> Self {
+        Self::at_root_for(PiFlavor::Pi, root)
+    }
+
+    /// [`Self::at_root`] for either flavor.
+    pub(crate) fn at_root_for(flavor: PiFlavor, root: PathBuf) -> Self {
         Self {
             root,
+            flavor,
             cache: HashMap::new(),
             process_probe: Box::new(NoPiProcessProbe),
             #[cfg(test)]
@@ -163,7 +186,7 @@ impl PiSessionSource {
             {
                 self.parse_count += 1;
             }
-            let mut summary = summarize_pi_transcript(path)?;
+            let mut summary = summarize_transcript(path, self.flavor)?;
             summary.refresh_lifecycle(now_ms);
             // Do not persist a summary of a file that changed during parsing.
             if FileVersion::read(path).ok()? != version {
@@ -223,7 +246,7 @@ impl SessionSource for PiSessionSource {
                 continue;
             }
             let fresh = match summary.lifecycle {
-                PiLifecycle::Working => age_secs < PI_FRESHNESS_WORKING_SECS,
+                PiLifecycle::Working | PiLifecycle::Waiting => age_secs < PI_FRESHNESS_WORKING_SECS,
                 PiLifecycle::Idle => age_secs < PI_FRESHNESS_IDLE_SECS,
             };
             if !fresh {
@@ -272,7 +295,7 @@ impl SessionSource for PiSessionSource {
             };
             let project_name = project_name_from_path(&project_path);
             let base = DetectedSession::read_only(
-                SessionProvider::Pi,
+                self.flavor.provider(),
                 SessionSurface::Cli,
                 PathBuf::from(&project_path),
                 summary.session_id.clone(),
@@ -288,12 +311,48 @@ impl SessionSource for PiSessionSource {
     }
 
     fn backend_name(&self) -> &'static str {
-        "pi"
+        self.flavor.label()
     }
 }
 
 pub(crate) fn pi_sessions_root(home: &Path) -> PathBuf {
-    home.join(".pi").join("agent").join("sessions")
+    PiFlavor::Pi.sessions_root(home)
+}
+
+/// Which harness writes the Pi-format transcripts read here: Pi itself, or
+/// oh-my-pi (`omp`), a fork that keeps Pi's session format (version 3) under
+/// `~/.omp/agent/sessions` and adds records of its own (a padded `title`
+/// slot as the first line, `custom` approval records, `model_usage`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum PiFlavor {
+    #[default]
+    Pi,
+    Omp,
+}
+
+impl PiFlavor {
+    pub(crate) fn provider(self) -> SessionProvider {
+        match self {
+            Self::Pi => SessionProvider::Pi,
+            Self::Omp => SessionProvider::Omp,
+        }
+    }
+
+    /// `~/.pi/agent/sessions` or `~/.omp/agent/sessions` under `home`.
+    pub(crate) fn sessions_root(self, home: &Path) -> PathBuf {
+        let dir = match self {
+            Self::Pi => ".pi",
+            Self::Omp => ".omp",
+        };
+        home.join(dir).join("agent").join("sessions")
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Pi => "pi",
+            Self::Omp => "omp",
+        }
+    }
 }
 
 /// Best-effort decode of pi's encoded cwd directory name (`--Users-foo-bar`
@@ -404,7 +463,15 @@ fn find_transcript_by_id(root: &Path, session_id: &str) -> Option<PathBuf> {
 
 /// Parse a pi transcript into a rollup summary. Returns `None` when the file
 /// has no usable session header (not a pi transcript).
+#[cfg(test)]
 pub(crate) fn summarize_pi_transcript(path: &Path) -> Option<PiTranscriptSummary> {
+    summarize_transcript(path, PiFlavor::Pi)
+}
+
+/// [`summarize_pi_transcript`] for either flavor (the flavor names the
+/// provider its record health counts for).
+pub(crate) fn summarize_transcript(path: &Path, flavor: PiFlavor) -> Option<PiTranscriptSummary> {
+    let provider = flavor.provider();
     let reader = BufReader::new(File::open(path).ok()?);
     let session_id = pi_session_id_from_filename(path)?;
     let mut summary = PiTranscriptSummary {
@@ -412,6 +479,9 @@ pub(crate) fn summarize_pi_transcript(path: &Path) -> Option<PiTranscriptSummary
         ..PiTranscriptSummary::default()
     };
     let mut pending_tools: HashMap<String, (u64, String)> = HashMap::new();
+    // oh-my-pi approval requests still open: tool call id → (order, tool
+    // name, the eval call that dispatched it).
+    let mut approvals: HashMap<String, (u64, String, Option<String>)> = HashMap::new();
     let mut tool_seq: u64 = 0;
     let mut last_role: Option<String> = None;
     let mut last_message_ts_ms: Option<i64> = None;
@@ -428,14 +498,10 @@ pub(crate) fn summarize_pi_transcript(path: &Path) -> Option<PiTranscriptSummary
             continue;
         }
         let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
-            observer.unreadable(&mut summary.record_health, SessionProvider::Pi);
+            observer.unreadable(&mut summary.record_health, provider);
             continue;
         };
-        observer.value(
-            &mut summary.record_health,
-            super::SessionProvider::Pi,
-            &value,
-        );
+        observer.value(&mut summary.record_health, provider, &value);
         match value.get("type").and_then(|t| t.as_str()) {
             Some("session") => {
                 if let Some(session) = value.get("session") {
@@ -461,8 +527,39 @@ pub(crate) fn summarize_pi_transcript(path: &Path) -> Option<PiTranscriptSummary
                 }
             }
             Some("model_change") => {
-                if let Some(model) = value.get("modelId").and_then(|model| model.as_str()) {
+                // Pi: `modelId`; oh-my-pi: `model` (`provider/id`).
+                if let Some(model) = value
+                    .get("modelId")
+                    .or_else(|| value.get("model"))
+                    .and_then(|model| model.as_str())
+                {
                     summary.model = Some(model.to_owned());
+                }
+            }
+            Some("custom") if flavor == PiFlavor::Omp => {
+                let data = value.get("data");
+                let call = data
+                    .and_then(|d| d.get("toolCallId"))
+                    .and_then(|i| i.as_str())
+                    .unwrap_or("");
+                match value.get("customType").and_then(|t| t.as_str()) {
+                    Some("tool_approval_requested") if !call.is_empty() => {
+                        tool_seq += 1;
+                        let tool = data
+                            .and_then(|d| d.get("toolName"))
+                            .and_then(|n| n.as_str())
+                            .unwrap_or("tool")
+                            .to_string();
+                        let parent = data
+                            .and_then(|d| d.get("parentToolCallId"))
+                            .and_then(|p| p.as_str())
+                            .map(str::to_string);
+                        approvals.insert(call.to_string(), (tool_seq, tool, parent));
+                    }
+                    Some("tool_approval_resolved") => {
+                        approvals.remove(call);
+                    }
+                    _ => {}
                 }
             }
             Some("thinking_level_change") => {
@@ -578,6 +675,12 @@ pub(crate) fn summarize_pi_transcript(path: &Path) -> Option<PiTranscriptSummary
                         }
                         if let Some(id) = message.get("toolCallId").and_then(|i| i.as_str()) {
                             pending_tools.remove(id);
+                            // A tool result closes the approval of its call
+                            // and of the calls an eval made under it (omp's
+                            // resume repair writes no resolution).
+                            approvals.retain(|call, (_, _, parent)| {
+                                call != id && parent.as_deref() != Some(id)
+                            });
                         }
                     }
                     _ => {}
@@ -604,6 +707,21 @@ pub(crate) fn summarize_pi_transcript(path: &Path) -> Option<PiTranscriptSummary
     let mut pending: Vec<(u64, String)> = pending_tools.into_values().collect();
     pending.sort_by_key(|(seq, _)| *seq);
     summary.pending_tool_name = pending.last().map(|(_, name)| name.clone());
+    if flavor == PiFlavor::Omp {
+        summary.waiting_for = approvals
+            .into_values()
+            .max_by_key(|(seq, _, _)| *seq)
+            .map(|(_, tool, _)| tool)
+            .or_else(|| {
+                pending
+                    .iter()
+                    .any(|(_, name)| name == OMP_ASK_TOOL)
+                    .then(|| OMP_ASK_TOOL.to_string())
+            });
+        if let Some(tool) = &summary.waiting_for {
+            summary.pending_tool_name = Some(tool.clone());
+        }
+    }
 
     summary.last_message_ts_ms = last_message_ts_ms;
     summary.trailing_user = last_role.as_deref() == Some("user");
@@ -618,7 +736,9 @@ impl PiTranscriptSummary {
             let age = now_ms.saturating_sub(ms);
             (0..PI_MESSAGE_RECENCY_SECS * 1000).contains(&age)
         });
-        self.lifecycle = if self.pending_tool_name.is_some() || self.trailing_user || recent {
+        self.lifecycle = if self.waiting_for.is_some() {
+            PiLifecycle::Waiting
+        } else if self.pending_tool_name.is_some() || self.trailing_user || recent {
             PiLifecycle::Working
         } else {
             PiLifecycle::Idle
@@ -723,12 +843,14 @@ fn tool_result_text(message: &serde_json::Value) -> String {
 // ── Conversation ────────────────────────────────────────────────────
 
 /// Conversation rows for one pi session, oldest first, with lazy tool inclusion.
-pub(crate) fn read_pi_conversation_with_tools(
+/// [`read_pi_conversation_with_tools`] for either flavor.
+pub(crate) fn read_conversation_with_tools(
+    flavor: PiFlavor,
     session_id: &str,
     include_tools: bool,
 ) -> Result<Vec<PiConversationMessage>, String> {
     let home = dirs::home_dir().ok_or("Failed to get home directory")?;
-    read_pi_conversation_under_with_tools(&home, session_id, include_tools)
+    read_conversation_under_with_tools(flavor, &home, session_id, include_tools)
 }
 
 #[cfg(test)]
@@ -739,13 +861,23 @@ fn read_pi_conversation_under(
     read_pi_conversation_under_with_tools(home, session_id, true)
 }
 
+#[cfg(test)]
 pub(crate) fn read_pi_conversation_under_with_tools(
     home: &Path,
     session_id: &str,
     include_tools: bool,
 ) -> Result<Vec<PiConversationMessage>, String> {
-    let path = pi_conversation_path_for_session(home, session_id)
-        .ok_or_else(|| format!("pi session {session_id} not found"))?;
+    read_conversation_under_with_tools(PiFlavor::Pi, home, session_id, include_tools)
+}
+
+pub(crate) fn read_conversation_under_with_tools(
+    flavor: PiFlavor,
+    home: &Path,
+    session_id: &str,
+    include_tools: bool,
+) -> Result<Vec<PiConversationMessage>, String> {
+    let path = conversation_path_for_session(flavor, home, session_id)
+        .ok_or_else(|| format!("{} session {session_id} not found", flavor.label()))?;
     let reader = BufReader::new(
         File::open(&path).map_err(|e| format!("Failed to read pi transcript: {e}"))?,
     );
@@ -875,8 +1007,17 @@ pub(crate) fn read_pi_conversation_under_with_tools(
     Ok(messages)
 }
 
+#[cfg(test)]
 pub(crate) fn pi_conversation_path_for_session(home: &Path, session_id: &str) -> Option<PathBuf> {
-    let root = pi_sessions_root(home);
+    conversation_path_for_session(PiFlavor::Pi, home, session_id)
+}
+
+pub(crate) fn conversation_path_for_session(
+    flavor: PiFlavor,
+    home: &Path,
+    session_id: &str,
+) -> Option<PathBuf> {
+    let root = flavor.sessions_root(home);
     // Unlike `find_transcript_by_id`, an unreadable directory visited before
     // the match ends the lookup with `None`.
     for dir in pi_transcript_dirs(&root)? {
@@ -890,7 +1031,11 @@ pub(crate) fn pi_conversation_path_for_session(home: &Path, session_id: &str) ->
 }
 
 pub(crate) fn pi_session_ids(home: &Path, prefix: &str) -> Vec<String> {
-    let root = pi_sessions_root(home);
+    session_ids(PiFlavor::Pi, home, prefix)
+}
+
+pub(crate) fn session_ids(flavor: PiFlavor, home: &Path, prefix: &str) -> Vec<String> {
+    let root = flavor.sessions_root(home);
     let mut seen = std::collections::HashSet::new();
     let mut ids = Vec::new();
     let Some(transcripts) = pi_transcripts(&root) else {
@@ -907,14 +1052,15 @@ pub(crate) fn pi_session_ids(home: &Path, prefix: &str) -> Vec<String> {
 }
 
 /// `(project_path, modified)` for search-hit enrichment.
-pub(crate) fn pi_search_metadata(
+fn search_metadata(
+    flavor: PiFlavor,
     home: &Path,
     session_id: &str,
 ) -> (Option<String>, Option<String>) {
-    let Some(path) = pi_conversation_path_for_session(home, session_id) else {
+    let Some(path) = conversation_path_for_session(flavor, home, session_id) else {
         return (None, None);
     };
-    let project_path = summarize_pi_transcript(&path)
+    let project_path = summarize_transcript(&path, flavor)
         .map(|summary| summary.project_path)
         .filter(|p| !p.is_empty());
     let modified = std::fs::metadata(&path)
@@ -955,8 +1101,16 @@ fn apply_pi_tool_filter(
         .collect()
 }
 
+#[cfg(test)]
 pub(crate) fn pi_history_entries(home: &Path) -> Vec<crate::session::history::HistoryEntry> {
-    let root = pi_sessions_root(home);
+    history_entries(PiFlavor::Pi, home)
+}
+
+pub(crate) fn history_entries(
+    flavor: PiFlavor,
+    home: &Path,
+) -> Vec<crate::session::history::HistoryEntry> {
+    let root = flavor.sessions_root(home);
     let mut entries = Vec::new();
     let Some(transcripts) = pi_transcripts(&root) else {
         return entries;
@@ -994,7 +1148,7 @@ pub(crate) fn pi_history_entries(home: &Path) -> Vec<crate::session::history::Hi
             codex_title: None,
             cursor_title: None,
             ai_title: None,
-            provider: "pi".to_string(),
+            provider: flavor.provider().as_key().to_string(),
             surface: Some("cli".to_string()),
             agent_kind: Some("root".to_string()),
             source_gone: false,
@@ -1007,8 +1161,8 @@ pub(crate) fn pi_history_entries(home: &Path) -> Vec<crate::session::history::Hi
 /// file name carries, as [`pi_history_entries`] and [`pi_cost_records`] key
 /// them, sorted by path. Names only; for the local index, which records
 /// where a session's source lives.
-pub(crate) fn pi_transcript_paths(home: &Path) -> Vec<(String, PathBuf)> {
-    let mut paths: Vec<(String, PathBuf)> = pi_transcripts(&pi_sessions_root(home))
+pub(crate) fn transcript_paths(flavor: PiFlavor, home: &Path) -> Vec<(String, PathBuf)> {
+    let mut paths: Vec<(String, PathBuf)> = pi_transcripts(&flavor.sessions_root(home))
         .into_iter()
         .flatten()
         .filter_map(|(_, path)| Some((pi_session_id_from_filename(&path)?, path)))
@@ -1079,7 +1233,18 @@ fn summarize_pi_history(path: &Path) -> Option<PiTranscriptSummary> {
     Some(summary)
 }
 
+#[cfg(test)]
 pub(crate) fn pi_deep_search(
+    home: &Path,
+    query: &str,
+    case_sensitive: bool,
+    whole_word: bool,
+) -> Vec<crate::session::history::DeepSearchHit> {
+    deep_search(PiFlavor::Pi, home, query, case_sensitive, whole_word)
+}
+
+pub(crate) fn deep_search(
+    flavor: PiFlavor,
     home: &Path,
     query: &str,
     case_sensitive: bool,
@@ -1090,7 +1255,7 @@ pub(crate) fn pi_deep_search(
     } else {
         query.to_lowercase()
     };
-    let root = pi_sessions_root(home);
+    let root = flavor.sessions_root(home);
     let mut hits = Vec::new();
     let Some(transcripts) = pi_transcripts(&root) else {
         return hits;
@@ -1167,13 +1332,13 @@ pub(crate) fn pi_deep_search(
         let Some(session_id) = pi_session_id_from_filename(&path) else {
             continue;
         };
-        let (project_path, modified) = pi_search_metadata(home, &session_id);
+        let (project_path, modified) = search_metadata(flavor, home, &session_id);
         hits.push(crate::session::history::DeepSearchHit {
             session_id,
             snippet,
             project_path,
             modified,
-            provider: "pi".to_string(),
+            provider: flavor.provider().as_key().to_string(),
             surface: Some("cli".to_string()),
             agent_kind: "root".to_string(),
         });
@@ -1238,14 +1403,22 @@ struct PiCostDay {
     model_costs: HashMap<String, f64>,
 }
 
+#[cfg(test)]
 pub(crate) fn pi_cost_records(home: &Path) -> Vec<crate::session::cost::SessionCostRecord> {
-    let root = pi_sessions_root(home);
+    cost_records(PiFlavor::Pi, home)
+}
+
+pub(crate) fn cost_records(
+    flavor: PiFlavor,
+    home: &Path,
+) -> Vec<crate::session::cost::SessionCostRecord> {
+    let root = flavor.sessions_root(home);
     let mut records = Vec::new();
     let Some(transcripts) = pi_transcripts(&root) else {
         return records;
     };
     'files: for (dir, path) in transcripts {
-        let Some(summary) = summarize_pi_transcript(&path) else {
+        let Some(summary) = summarize_transcript(&path, flavor) else {
             continue;
         };
         if summary.session_id.is_empty() {
@@ -1271,15 +1444,23 @@ pub(crate) fn pi_cost_records(home: &Path) -> Vec<crate::session::cost::SessionC
             let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
                 continue;
             };
-            if value.get("type").and_then(|v| v.as_str()) != Some("message") {
-                continue;
-            }
-            let Some(message) = value.get("message") else {
-                continue;
+            // omp journals its off-transcript model calls (titles, recaps,
+            // composer predictions, ...) as `model_usage` records with the
+            // usage and model at the top level, so that their spend counts
+            // in the session total (omp src/session/model-usage-journal.ts).
+            let message = match value.get("type").and_then(|v| v.as_str()) {
+                Some("message") => match value.get("message") {
+                    Some(message)
+                        if message.get("role").and_then(|v| v.as_str()) == Some("assistant") =>
+                    {
+                        message
+                    }
+                    _ => continue,
+                },
+                Some("model_usage") if flavor == PiFlavor::Omp => &value,
+                _ => continue,
             };
-            if message.get("role").and_then(|v| v.as_str()) != Some("assistant")
-                || message.get("usage").is_none()
-            {
+            if message.get("usage").is_none() {
                 continue;
             }
             let timestamp = value
@@ -1318,7 +1499,7 @@ pub(crate) fn pi_cost_records(home: &Path) -> Vec<crate::session::cost::SessionC
                 project: project.clone(),
                 project_name: project_name.clone(),
                 model,
-                provider: "pi".to_string(),
+                provider: flavor.provider().as_key().to_string(),
                 surface: Some("cli".to_string()),
                 agent_kind: Some("root".to_string()),
                 cost: day.usage.total_cost,
@@ -2359,5 +2540,216 @@ mod tests {
             decode_pi_cwd_dir(Path::new("--Users-liminchen-Documents-GitHub-c9watch")),
             "/Users/liminchen/Documents/GitHub/c9watch"
         );
+    }
+
+    // ── oh-my-pi ────────────────────────────────────────────────────
+
+    fn omp_fixture(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/omp-real/19.8.2")
+            .join(name)
+    }
+
+    const OMP_LOG: &str = "sessions/--tmp-omp-probe-proj--/\
+2026-12-18T16-12-39-715Z_01a289ed-4ba3-77ed-b2e3-c83c2c19a48f.jsonl";
+    const OMP_ID: &str = "01a289ed-4ba3-77ed-b2e3-c83c2c19a48f";
+
+    /// `prompt-open.jsonl` under a session folder, named as omp names it.
+    fn omp_open_prompt_home() -> tempfile::TempDir {
+        let home = tempfile::tempdir().unwrap();
+        let dir = PiFlavor::Omp
+            .sessions_root(home.path())
+            .join("--tmp-omp-probe-proj--");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::copy(
+            omp_fixture("prompt-open.jsonl"),
+            dir.join(format!("2026-12-18T16-12-39-715Z_{OMP_ID}.jsonl")),
+        )
+        .unwrap();
+        home
+    }
+
+    /// The whole real 19.8.2 log: a denied prompt, a turn with no tool and
+    /// an approved prompt, all closed. Every record type is one the
+    /// registry knows.
+    #[test]
+    fn real_omp_log_reads_as_idle_with_known_records() {
+        let summary = summarize_transcript(&omp_fixture(OMP_LOG), PiFlavor::Omp).unwrap();
+        assert_eq!(summary.session_id, OMP_ID);
+        assert_eq!(summary.project_path, "/tmp/omp-probe/proj");
+        assert_eq!(summary.waiting_for, None);
+        assert_eq!(summary.pending_tool_name, None);
+        assert_eq!(summary.model.as_deref(), Some("m"));
+        assert_eq!(summary.first_prompt.as_deref(), Some("make the probe file"));
+        assert!(
+            summary.record_health.unknown_types.is_empty(),
+            "{:?}",
+            summary.record_health
+        );
+        assert_eq!(summary.record_health.unreadable_records, 0);
+        assert_eq!(summary.record_health.uncertain, None);
+    }
+
+    /// omp's off-transcript model calls (`model_usage`: titles, recaps,
+    /// composer predictions) count in its cost; the same records in a Pi
+    /// log would not be read.
+    #[test]
+    fn real_omp_cost_counts_model_usage_records() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = PiFlavor::Omp
+            .sessions_root(home.path())
+            .join("--tmp-omp-probe-proj--");
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = omp_fixture(OMP_LOG);
+        std::fs::copy(&log, dir.join(log.file_name().unwrap())).unwrap();
+        let records = cost_records(PiFlavor::Omp, home.path());
+        assert!(records.iter().all(|r| r.provider == "omp"));
+        let tokens: u64 = records.iter().map(|r| r.total_tokens).sum();
+        // 75 in assistant messages, 105 in seven model_usage records.
+        assert_eq!(tokens, 180);
+    }
+
+    /// Cut while the prompt was on screen: waiting, for `bash`. Read as
+    /// Pi, the same log has no wait (Pi writes no approval records).
+    #[test]
+    fn real_omp_open_prompt_is_waiting() {
+        let path = omp_fixture("prompt-open.jsonl");
+        let copy = tempfile::tempdir().unwrap();
+        let named = copy
+            .path()
+            .join(format!("2026-12-18T16-12-39-715Z_{OMP_ID}.jsonl"));
+        std::fs::copy(&path, &named).unwrap();
+        let mut summary = summarize_transcript(&named, PiFlavor::Omp).unwrap();
+        // Long after the last record: the wait does not age out.
+        summary.refresh_lifecycle(chrono::Utc::now().timestamp_millis());
+        assert_eq!(summary.waiting_for.as_deref(), Some("bash"));
+        assert_eq!(summary.pending_tool_name.as_deref(), Some("bash"));
+        assert_eq!(summary.lifecycle, PiLifecycle::Waiting);
+        let as_pi = summarize_transcript(&named, PiFlavor::Pi).unwrap();
+        assert_eq!(as_pi.waiting_for, None);
+        assert_eq!(as_pi.lifecycle, PiLifecycle::Working);
+    }
+
+    fn omp_lines(records: &[serde_json::Value]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let mut text = String::new();
+        text.push_str(
+            r#"{"type":"session","version":3,"id":"s","timestamp":"2026-12-18T16:00:00.000Z","cwd":"/tmp/p"}"#,
+        );
+        text.push('\n');
+        for record in records {
+            text.push_str(&record.to_string());
+            text.push('\n');
+        }
+        std::fs::write(dir.path().join("2026-12-18T16-00-00-000Z_s.jsonl"), text).unwrap();
+        dir
+    }
+
+    fn omp_summary(dir: &tempfile::TempDir) -> PiTranscriptSummary {
+        summarize_transcript(
+            &dir.path().join("2026-12-18T16-00-00-000Z_s.jsonl"),
+            PiFlavor::Omp,
+        )
+        .unwrap()
+    }
+
+    fn call(id: &str, name: &str) -> serde_json::Value {
+        serde_json::json!({"type": "message", "timestamp": "2026-12-18T16:00:01.000Z",
+            "message": {"role": "assistant", "content": [{"type": "toolCall", "id": id, "name": name}]}})
+    }
+
+    fn requested(id: &str, parent: Option<&str>) -> serde_json::Value {
+        let mut data =
+            serde_json::json!({"toolCallId": id, "toolName": "bash", "approvalMode": "always-ask"});
+        if let Some(parent) = parent {
+            data["parentToolCallId"] = serde_json::json!(parent);
+        }
+        serde_json::json!({"type": "custom", "customType": "tool_approval_requested", "data": data})
+    }
+
+    fn result(id: &str) -> serde_json::Value {
+        serde_json::json!({"type": "message", "timestamp": "2026-12-18T16:00:02.000Z",
+            "message": {"role": "toolResult", "toolCallId": id, "toolName": "bash", "content": []}})
+    }
+
+    /// omp's rule (`tool-approval-records.ts`): a request is pending until a
+    /// resolution, or a tool result for its call or for the eval call that
+    /// dispatched it.
+    #[test]
+    fn omp_approval_closes_with_a_resolution_or_a_tool_result() {
+        let open = omp_lines(&[call("c1", "bash"), requested("c1", None)]);
+        assert_eq!(omp_summary(&open).waiting_for.as_deref(), Some("bash"));
+
+        let resolved = omp_lines(&[
+            call("c1", "bash"),
+            requested("c1", None),
+            serde_json::json!({"type": "custom", "customType": "tool_approval_resolved",
+                "data": {"toolCallId": "c1", "toolName": "bash", "approved": true, "by": "local"}}),
+        ]);
+        let summary = omp_summary(&resolved);
+        assert_eq!(summary.waiting_for, None);
+        // Approved and still running: working on `bash`.
+        assert_eq!(summary.pending_tool_name.as_deref(), Some("bash"));
+
+        let repaired = omp_lines(&[call("c1", "bash"), requested("c1", None), result("c1")]);
+        assert_eq!(omp_summary(&repaired).waiting_for, None);
+
+        let nested = omp_lines(&[
+            call("e1", "eval"),
+            requested("n1", Some("e1")),
+            result("e1"),
+        ]);
+        assert_eq!(omp_summary(&nested).waiting_for, None);
+        let nested_open = omp_lines(&[call("e1", "eval"), requested("n1", Some("e1"))]);
+        assert_eq!(
+            omp_summary(&nested_open).waiting_for.as_deref(),
+            Some("bash")
+        );
+    }
+
+    /// A pending `ask` call is a question for the user.
+    #[test]
+    fn omp_pending_ask_is_waiting() {
+        let open = omp_lines(&[call("q1", "ask")]);
+        let summary = omp_summary(&open);
+        assert_eq!(summary.waiting_for.as_deref(), Some("ask"));
+        assert_eq!(summary.lifecycle, PiLifecycle::Waiting);
+        let answered = omp_lines(&[call("q1", "ask"), result("q1")]);
+        assert_eq!(omp_summary(&answered).waiting_for, None);
+    }
+
+    /// Detection under `~/.omp`: an omp row, NeedsAttention while the
+    /// prompt is open, and History, cost and ids keyed `omp`.
+    #[test]
+    fn omp_sessions_are_detected_as_omp() {
+        let home = omp_open_prompt_home();
+        let mut source =
+            PiSessionSource::at_root_for(PiFlavor::Omp, PiFlavor::Omp.sessions_root(home.path()));
+        let (sessions, _) = source.detect().unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].provider, SessionProvider::Omp);
+        let enriched = crate::session::enrichment::enrich_detected_sessions(
+            sessions,
+            DetectionDiagnostics::default(),
+        )
+        .unwrap()
+        .0;
+        assert_eq!(
+            enriched[0].status,
+            crate::session::SessionStatus::NeedsAttention
+        );
+        assert_eq!(enriched[0].pending_tool_name.as_deref(), Some("bash"));
+
+        let history = history_entries(PiFlavor::Omp, home.path());
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].provider, "omp");
+        assert_eq!(
+            session_ids(PiFlavor::Omp, home.path(), "01a2"),
+            vec![OMP_ID]
+        );
+        assert!(session_ids(PiFlavor::Pi, home.path(), "").is_empty());
+        let rows =
+            read_conversation_under_with_tools(PiFlavor::Omp, home.path(), OMP_ID, true).unwrap();
+        assert!(!rows.is_empty());
     }
 }

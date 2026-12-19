@@ -1,0 +1,34 @@
+{
+  "origin": "captured",
+  "harness": "grok",
+  "harnessVersion": "1.0.45",
+  "platform": "Linux",
+  "capturedOn": "2026-12-18",
+  "howCaptured": "The open-source Grok Build CLI (github.com/xai-org/grok-build, commit 2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8, version 1.0.45), built from source and run as a TUI in tmux against a local stub OpenAI-compatible model ([model.mock] in ~/.grok/config.toml), ask permission mode. ~/.grok/hooks/dump.json ran one command hook on all 15 events of the hook guide and saved each payload as it arrived. One session: a prompted command declined; a command allowed without a prompt; a prompted command approved, then /exit.",
+  "sanitized": "Paths rewritten (/tmp/grok-probe, /home/u/.grok); tool input, tool output and the last assistant message removed. Prompts and answers came from the stub model. Every other field is as Grok Build sent it.",
+  "findings": "Matches the hand-written synthetic-grok-build set: hook_event_name is PascalCase, hookEventName snake_case; Notification permission_prompt fires only for a shown prompt and carries no toolName; a declined prompt sends PermissionDenied then StopCancelled (reason permission_rejected); a call allowed without a prompt sends no Notification; /exit sends SessionEnd, then a Stop with reason shutdown.",
+  "transcriptFixture": "As in synthetic-grok-build: the replay builds a Grok Build 1.x session for the session id of the events, mid-turn, its process live, so install-free detection says Working throughout; the hooks decide only whether a session waits for approval.",
+  "cases": [
+    {
+      "name": "grok-captured-declined",
+      "harness": "grok",
+      "file": "grok/declined.jsonl",
+      "harnessVersion": "1.0.45",
+      "expectedStatus": ["Working", "Working", "Working", "NeedsAttention", "notWaitingForApproval", "notWaitingForApproval"]
+    },
+    {
+      "name": "grok-captured-allowed-without-prompt",
+      "harness": "grok",
+      "file": "grok/allowed-without-prompt.jsonl",
+      "harnessVersion": "1.0.45",
+      "expectedStatus": ["Working", "Working", "Working", "notWaitingForApproval"]
+    },
+    {
+      "name": "grok-captured-approved-then-exit",
+      "harness": "grok",
+      "file": "grok/approved-then-exit.jsonl",
+      "harnessVersion": "1.0.45",
+      "expectedStatus": ["Working", "Working", "NeedsAttention", "Working", "notWaitingForApproval", "notWaitingForApproval", "notWaitingForApproval"]
+    }
+  ]
+}

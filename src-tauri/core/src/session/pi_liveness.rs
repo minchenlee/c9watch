@@ -175,10 +175,34 @@ pub(crate) fn classify_pi_process(row: &PiProcessRow<'_>) -> PiProcessClass {
     if !is_pi_candidate_name(row.name) {
         return PiProcessClass::NotPi;
     }
-    let is_pi = row.name == "pi"
-        || row.argv.first().is_some_and(|arg| basename(arg) == "pi")
-        // Before the title rewrite, argv is `node /…/bin/pi …`.
-        || row.argv.get(1).is_some_and(|arg| basename(arg) == "pi");
+    classify_named(row, "pi")
+}
+
+/// Process names that may be an oh-my-pi (`omp`) process. omp runs on bun
+/// and sets its title to `omp` (seen on Linux, omp 19.8.2).
+pub(crate) fn is_omp_candidate_name(name: &str) -> bool {
+    matches!(name, "omp" | "node" | "bun")
+}
+
+/// [`classify_pi_process`] for oh-my-pi. Its background worker
+/// (`omp daemon`, argv `… cli.js __omp_worker_daemon`) holds no session.
+pub(crate) fn classify_omp_process(row: &PiProcessRow<'_>) -> PiProcessClass {
+    if !is_omp_candidate_name(row.name) {
+        return PiProcessClass::NotPi;
+    }
+    if row.argv.iter().any(|arg| arg.starts_with("__omp_")) {
+        return PiProcessClass::NotPi;
+    }
+    classify_named(row, "omp")
+}
+
+/// A candidate row is the harness named `title` when its name, its first
+/// argument or (before the title rewrite: `node /…/bin/pi …`) its second
+/// argument is that name.
+fn classify_named(row: &PiProcessRow<'_>, title: &str) -> PiProcessClass {
+    let is_pi = row.name == title
+        || row.argv.first().is_some_and(|arg| basename(arg) == title)
+        || row.argv.get(1).is_some_and(|arg| basename(arg) == title);
     if is_pi {
         return PiProcessClass::Pi {
             cwd: row.cwd.map(str::to_string),
@@ -253,19 +277,34 @@ impl PiProcessProbe for NoPiProcessProbe {
 /// refresh kind, then reads argv and cwd only for node/bun/pi rows.
 pub(crate) struct SysinfoPiProcessProbe {
     system: sysinfo::System,
+    flavor: super::pi::PiFlavor,
 }
 
 impl SysinfoPiProcessProbe {
     pub(crate) fn new() -> Self {
+        Self::for_flavor(super::pi::PiFlavor::Pi)
+    }
+
+    pub(crate) fn for_flavor(flavor: super::pi::PiFlavor) -> Self {
         Self {
             system: sysinfo::System::new(),
+            flavor,
         }
     }
 }
 
 impl PiProcessProbe for SysinfoPiProcessProbe {
     fn scan(&mut self) -> PiProcessEvidence {
-        scan_processes(&mut self.system, is_pi_candidate_name, classify_pi_process)
+        match self.flavor {
+            super::pi::PiFlavor::Pi => {
+                scan_processes(&mut self.system, is_pi_candidate_name, classify_pi_process)
+            }
+            super::pi::PiFlavor::Omp => scan_processes(
+                &mut self.system,
+                is_omp_candidate_name,
+                classify_omp_process,
+            ),
+        }
     }
 }
 
@@ -692,6 +731,44 @@ mod tests {
         assert_eq!(
             evidence_from_classes([no_argv]),
             PiProcessEvidence::Unavailable
+        );
+    }
+
+    /// oh-my-pi's TUI shows as `omp` (bun with its title set); its worker
+    /// daemon (`omp daemon`, `… __omp_worker_daemon`) holds no session.
+    #[test]
+    fn omp_processes_are_told_from_its_daemon_and_from_pi() {
+        let row = |name, argv| PiProcessRow {
+            name,
+            argv,
+            cwd: Some("/w/a"),
+            started_ms: Some(1),
+            same_user: true,
+        };
+        let omp = classify_omp_process(&row("omp", &["omp", "--model", "m"]));
+        assert!(matches!(omp, PiProcessClass::Pi { .. }));
+        let bun = classify_omp_process(&row("bun", &["bun", "/x/node_modules/.bin/omp"]));
+        assert!(matches!(bun, PiProcessClass::Pi { .. }));
+        let daemon = classify_omp_process(&row(
+            "bun",
+            &[
+                "/root/.bun/bin/bun",
+                "/x/dist/cli.js",
+                "__omp_worker_daemon",
+            ],
+        ));
+        assert_eq!(daemon, PiProcessClass::NotPi);
+        assert_eq!(
+            classify_omp_process(&row("omp daemon", &[])),
+            PiProcessClass::NotPi
+        );
+        assert_eq!(
+            classify_omp_process(&row("pi", &["pi"])),
+            PiProcessClass::NotPi
+        );
+        assert_eq!(
+            classify_pi_process(&row("omp", &["omp"])),
+            PiProcessClass::NotPi
         );
     }
 }

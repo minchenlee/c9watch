@@ -155,7 +155,7 @@
 		if (normalized.startsWith('gpt-5.4')) return 'var(--accent-red)';
 		if (normalized.startsWith('gpt-5.3-codex')) return '#a3e635';
 
-		if (provider === 'cursor' || provider === 'pi') return providerFill(provider)!;
+		if (provider === 'cursor' || provider === 'pi' || provider === 'omp') return providerFill(provider)!;
 		if (provider === 'codex' || normalized.startsWith('gpt-')) {
 			let hash = 0;
 			for (let i = 0; i < normalized.length; i++) {
@@ -193,12 +193,9 @@
 	});
 	let mode = $derived($costMode);
 	let hasCodexUsage = $derived(costData?.dailyCosts.some((day) => day.sessions.some((session) => session.provider === 'codex')) ?? false);
-	let hasCursorUsage = $derived(costData?.dailyCosts.some((day) => day.sessions.some((session) => session.provider === 'cursor')) ?? false);
-	let hasPiUsage = $derived(costData?.dailyCosts.some((day) => day.sessions.some((session) => session.provider === 'pi')) ?? false);
-	/** Claude Code and Codex always show; Cursor and Pi only when they have usage. */
-	let legendSeries = $derived(PROVIDER_SERIES.filter((series) =>
-		series.alwaysInLegend || (series.provider === 'cursor' ? hasCursorUsage : hasPiUsage)
-	));
+	let usedProviders = $derived(new Set(costData?.dailyCosts.flatMap((day) => day.sessions.map((session) => session.provider)) ?? []));
+	/** Claude Code and Codex always show; the other harnesses only when they have usage. */
+	let legendSeries = $derived(PROVIDER_SERIES.filter((series) => series.alwaysInLegend || usedProviders.has(series.provider)));
 	let collapsedProjects = $state<Set<string>>(new Set());
 	let modelTrackWidth = $state(0);
 	let projectTrackWidth = $state(0);

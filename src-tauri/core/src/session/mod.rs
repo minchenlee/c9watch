@@ -9,6 +9,7 @@ pub mod claude_files;
 pub use claude_files::{find_claude_session_file, find_claude_session_file_under};
 pub mod agent_messages;
 pub mod codex;
+pub(crate) mod codex_daemon;
 #[cfg(test)]
 mod corpus_replay;
 /// Corpus staging and golden comparison, shared with `src-tauri/tests/`.
@@ -29,6 +30,7 @@ pub mod launched_by;
 mod open_files;
 pub mod opencode;
 pub(crate) mod opencode_db;
+pub(crate) mod opencode_service;
 pub mod orchestrators;
 pub mod parser;
 pub mod permissions;
@@ -54,6 +56,7 @@ pub mod rename;
 pub mod repo;
 pub mod report;
 pub mod review;
+pub mod review_danger;
 mod review_rules;
 pub mod state;
 pub mod tasks;

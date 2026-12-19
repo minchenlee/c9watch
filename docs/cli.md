@@ -1,6 +1,6 @@
 # c9watch CLI
 
-A JSON-based CLI for monitoring and querying coding-agent sessions: <!-- harness:agents -->Claude Code, Codex, Cursor Agent, Pi, OpenCode, GitHub Copilot CLI (preview) and Grok Build CLI (preview)<!-- /harness:agents -->. Designed for agent-to-agent workflows — all output is structured JSON on stdout, with no stderr noise.
+A JSON-based CLI for monitoring and querying coding-agent sessions: <!-- harness:agents -->Claude Code, Codex, Cursor Agent, Pi, OpenCode, GitHub Copilot CLI (preview), Grok Build CLI (preview) and oh-my-pi (preview)<!-- /harness:agents -->. Designed for agent-to-agent workflows — all output is structured JSON on stdout, with no stderr noise.
 
 Not every command covers every provider. See [Provider coverage](#provider-coverage).
 
@@ -126,7 +126,7 @@ in the order their first session is listed.
 
 Null/empty optional fields are omitted to save tokens.
 
-Every session also has `provider` (<!-- harness:keys -->`claudeCode`, `codex`, `cursor`, `pi`, `opencode`, `copilot`, `grokBuild`<!-- /harness:keys -->) and `sessionKey` (`provider:id`).
+Every session also has `provider` (<!-- harness:keys -->`claudeCode`, `codex`, `cursor`, `pi`, `opencode`, `copilot`, `grokBuild`, `omp`<!-- /harness:keys -->) and `sessionKey` (`provider:id`).
 
 #### Status values
 
@@ -863,8 +863,31 @@ tail`, unless `set -o pipefail`), followed by `||` (`npm test || true`) or by
 | `historyRewrite` | `medium` | A git command that can lose commits or change a remote and did not fail: `push --force` (`-f`, `+ref`, `--mirror`, `--delete`, `:branch`), `reset --hard`, `branch -D`, `filter-branch`, `filter-repo`, `update-ref -d`, `reflog expire`. `rebase`, `commit --amend` and `push --force-with-lease` rewrite the agent's own commits: the command list marks them (`risk: rewritesOwnHistory`), with no flag. |
 | `discardsWork` | `medium` | A command that can throw away files or changes: `rm -rf` (not of `node_modules`, `dist`, `target` and other build output, or `/tmp`), `git clean -f`, `git checkout -- <path>`, `git restore` (not `--staged`), `git stash drop`/`clear`. |
 | `skippedHooks` | `medium` | A git `commit`, `push` or `merge` with `--no-verify`. |
-| `sensitiveFile` | `medium` | An env file (`.env`, `.env.local`; not `.env.example`), CI config (`.github/workflows/`, `.gitlab-ci.yml`...) or dependency manifest (`package.json`, `Cargo.toml`, `pyproject.toml`, `go.mod`...) was edited. One flag per kind. |
+| `sensitiveFile` | `medium` | CI config (`.github/workflows/`, `.gitlab-ci.yml`...) or a dependency manifest (`package.json`, `Cargo.toml`, `pyproject.toml`, `go.mod`...) was edited. One flag per kind. |
+| `secretAccess` | `high` or `medium` | A read or search tool call, an edit, or a command's argument touched a sensitive path. Critical (`high`): SSH private keys, key files (`*.pem`, `*.key`, `*.p12`...), cloud and registry credentials (`~/.aws/credentials`, `~/.config/gcloud/`, `~/.kube/config`, `~/.docker/config.json`, `~/.netrc`...), `~/.gnupg/`. Warning (`medium`): env files (`.env`, `.env.local`, `.envrc`; not `.env.example`), `.npmrc`/`~/.pypirc`, SSH settings, a command writing to a shell startup file (`>> ~/.zshrc`). One flag per rule, listing every path. |
+| `dangerousCommand` | `high` or `medium` | Critical: a download piped into a shell (`curl … \| sh`, `bash <(curl …)`), `rm -rf` of `/`, `~`, `$HOME` or a folder outside the project, `dd of=/dev/…`/`mkfs`/`diskutil eraseDisk`, reading the macOS Keychain (`security find-generic-password`), sending a critical file with `curl`/`scp`/`rsync`/`nc`. Warning: `sudo`, `chmod 777`/`o+w`, `chown -R`, printing every environment variable. Counted even when the command failed (the title says so). |
 | `unrecordedChanges` | `medium` | Files of the working tree (`git status`) changed while the session ran, by their change time, that no recorded edit shows: shell edits (`sed -i`), installs, generators, subagents. Read when the card is built, so a later change to the file hides it. Deleted files are not listed. |
+
+The `secretAccess` and `dangerousCommand` rules can be changed in
+`review-flags.json` in c9watch's data folder (macOS: `~/Library/Application
+Support/com.minchenlee.c9watch/`), which Settings › Review › Flags edits:
+
+```json
+{
+  "paths":    [{ "pattern": "~/work/secrets", "level": "critical" }],
+  "commands": [{ "pattern": "terraform apply", "level": "warning" },
+               { "pattern": "regex:kubectl .* delete", "level": "critical", "label": "Deleted from a cluster" }],
+  "builtin":  { "sudo": "off", "env-file": "critical" }
+}
+```
+
+A path pattern is a glob (`**` crosses folders): with `~/` or `/` it is
+matched against the whole path and covers everything under it; without a `/`
+it is matched against the file name (`*.sqlite`). A command pattern matches
+the first words of any command of the line, after `sudo`, `env VAR=…` and
+`VAR=…` (`*` matches one word); `regex:` matches the whole line. `builtin`
+turns a built-in rule `off` or sets its level; the ids are listed in Settings.
+A file that cannot be read leaves the built-in rules in force.
 
 A command is a test run or a check by its words: `npm test`, `cargo test`,
 `pytest`, `go test`, `vitest`... are tests; `cargo check`/`clippy`/`build`,
@@ -1068,6 +1091,7 @@ See [Claude Code hooks](claude-hooks.md).
 c9watch report --from codex     # in a Codex hook: reads the hook event on stdin
 c9watch report --from cursor    # in a Cursor hook
 c9watch report --from grok || true   # in a Grok Build hook (preview; keep `|| true`, see report.md)
+c9watch report --from qwen || true   # in a Qwen Code hook (preview; rows of their own, see report.md)
 c9watch report --source my-agent --session run-1 --state waiting --tool shell
 c9watch report --install codex [--dry-run]    # add the Codex hooks to ~/.codex/hooks.json
 c9watch report --uninstall codex [--dry-run]  # remove them
@@ -1342,7 +1366,7 @@ status for it.
 
 `list`, `status`, `self`, `watch`, `wait` and `tree` take `--provider <name>` to read
 only some providers. Names are the `provider` keys of the JSON output:
-<!-- harness:keys -->`claudeCode`, `codex`, `cursor`, `pi`, `opencode`, `copilot`, `grokBuild`<!-- /harness:keys -->. Repeat the flag or separate
+<!-- harness:keys -->`claudeCode`, `codex`, `cursor`, `pi`, `opencode`, `copilot`, `grokBuild`, `omp`<!-- /harness:keys -->. Repeat the flag or separate
 names with commas.
 
 ```bash
@@ -1390,24 +1414,24 @@ If the prefix is ambiguous (matches multiple sessions), an error is returned. Pr
 ## Provider coverage
 
 <!-- harness:coverage:start -->
-| Command | Claude Code | Codex | Cursor Agent | Pi | OpenCode | GitHub Copilot CLI (preview) | Grok Build CLI (preview) |
-|---|---|---|---|---|---|---|---|
-| `list`, `status`, `watch`, `wait` | yes | yes | yes | yes | yes | yes | yes |
-| `tree`, `wait --children` | yes (subagents, teammates) | yes (threads) | yes (subagent chats) | yes (no links) | yes (child sessions) | yes (no links) | yes (no links) |
-| `view` | yes | yes | yes | yes | yes | yes | no |
-| `history`, `search` | yes | yes | yes | yes | no | no | no |
-| `cost` | yes | yes | no | yes | no | no | no |
-| `activity` | yes | yes | no | no | no | no | no |
-| `tasks`, `stop`, `self` | yes | no | no | no | no | no | no |
-| `view --subagent` | yes | no | no | no | no | no | no |
-| `open` | yes | no | no | no | no | no | no |
-| `rename` | yes | no | no | no | no | no | no |
+| Command | Claude Code | Codex | Cursor Agent | Pi | OpenCode | GitHub Copilot CLI (preview) | Grok Build CLI (preview) | oh-my-pi (preview) |
+|---|---|---|---|---|---|---|---|---|
+| `list`, `status`, `watch`, `wait` | yes | yes | yes | yes | yes | yes | yes | yes |
+| `tree`, `wait --children` | yes (subagents, teammates) | yes (threads) | yes (subagent chats) | yes (no links) | yes (child sessions) | yes (no links) | yes (no links) | yes (no links) |
+| `view` | yes | yes | yes | yes | yes | yes | no | yes |
+| `history`, `search` | yes | yes | yes | yes | no | no | no | yes |
+| `cost` | yes | yes | no | yes | no | no | no | yes |
+| `activity` | yes | yes | no | no | no | no | no | no |
+| `tasks`, `stop`, `self` | yes | no | no | no | no | no | no | no |
+| `view --subagent` | yes | no | no | no | no | no | no | no |
+| `open` | yes | no | no | no | no | no | no | no |
+| `rename` | yes | no | no | no | no | no | no | no |
 <!-- harness:coverage:end -->
 
 The table is generated from each provider's adapter (a test compares it).
 What `tree` links for each provider is in [`tree`](#tree--who-started-whom).
 
-`NeedsAttention` is not reported for every provider: <!-- harness:needs-attention -->Claude Code, Codex, GitHub Copilot CLI and Grok Build CLI sessions can show it; Cursor Agent, Pi and OpenCode sessions never do<!-- /harness:needs-attention -->. For Codex an approval of an escalated command is a 35-second heuristic, and so is a GitHub Copilot CLI permission request. [accuracy-matrix.md](accuracy-matrix.md) says, for each provider, whether a test proves it. With the opt-in Codex hook ([report.md](report.md)) a Codex approval shows at once.
+`NeedsAttention` is not reported for every provider: <!-- harness:needs-attention -->Claude Code, Codex, GitHub Copilot CLI, Grok Build CLI and oh-my-pi sessions can show it; Cursor Agent, Pi and OpenCode sessions never do<!-- /harness:needs-attention -->. For Codex an approval of an escalated command is a 35-second heuristic, and so is a GitHub Copilot CLI permission request. [accuracy-matrix.md](accuracy-matrix.md) says, for each provider, whether a test proves it. With the opt-in Codex hook ([report.md](report.md)) a Codex approval shows at once.
 
 ### OpenCode
 

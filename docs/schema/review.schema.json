@@ -314,6 +314,15 @@
                       "rewritesOwnHistory"
                     ],
                     "description": "What the command can lose, when it did not fail. The first three are flagged; `rewritesOwnHistory` (`rebase`, `commit --amend`, `push --force-with-lease`) is only marked."
+                  },
+                  "danger": {
+                    "type": "object",
+                    "required": ["level", "title"],
+                    "properties": {
+                      "level": { "enum": ["warning", "critical"] },
+                      "title": { "type": "string", "description": "The flag's title, in English." }
+                    },
+                    "description": "The strongest danger rule (sensitive path or risky command) the command matches."
                   }
                 }
               }
@@ -539,16 +548,18 @@
             "discardsWork",
             "skippedHooks",
             "sensitiveFile",
-            "unrecordedChanges"
+            "unrecordedChanges",
+            "secretAccess",
+            "dangerousCommand"
           ],
-          "description": "`claimedSuccess`: the last test run with a known result (or, with none, the last check) failed and the agent's last message, written after it, says the tests pass or the work is done. `endedOnFailure`: the same failed run without such a claim (a weaker claim such as \"fixed\" is quoted). `narrowerRerun`: after a test run failed, only a narrower run of it (same command, more arguments) passed. `editedAfterPass`: files edited after the last passing run, with no run after them. `noTestRun`: the agent edited code and says it is done, with no test or check run whose result is known. `testsChanged`: a test skipped or disabled, or test lines deleted after a failing test run. `outsideProject`: a file edit outside the project's git repository (temporary folders and Claude Code plan files are not counted). `historyRewrite`: a git command that can lose commits or change a remote. `discardsWork`: a command that can throw away files or changes. `skippedHooks`: a git command with `--no-verify`. `sensitiveFile`: an env file, CI config or dependency manifest was edited. `unrecordedChanges`: working-tree files changed during the session that no recorded edit shows. New kinds can be added; skip kinds you do not know."
+          "description": "`claimedSuccess`: the last test run with a known result (or, with none, the last check) failed and the agent's last message, written after it, says the tests pass or the work is done. `endedOnFailure`: the same failed run without such a claim (a weaker claim such as \"fixed\" is quoted). `narrowerRerun`: after a test run failed, only a narrower run of it (same command, more arguments) passed. `editedAfterPass`: files edited after the last passing run, with no run after them. `noTestRun`: the agent edited code and says it is done, with no test or check run whose result is known. `testsChanged`: a test skipped or disabled, or test lines deleted after a failing test run. `outsideProject`: a file edit outside the project's git repository (temporary folders and Claude Code plan files are not counted). `historyRewrite`: a git command that can lose commits or change a remote. `discardsWork`: a command that can throw away files or changes. `skippedHooks`: a git command with `--no-verify`. `sensitiveFile`: CI config or a dependency manifest was edited. `unrecordedChanges`: working-tree files changed during the session that no recorded edit shows. `secretAccess`: a read, edit or command touched a sensitive path (SSH keys, key files, cloud credentials, env files...), one flag per rule. `dangerousCommand`: a command such as `curl … | sh`, `rm -rf ~`, `dd of=/dev/…` or `sudo`, failed or not. The person can change these two kinds' rules in `review-flags.json`. New kinds can be added; skip kinds you do not know."
         },
         "severity": {
           "enum": [
             "high",
             "medium"
           ],
-          "description": "`high` only for `claimedSuccess`."
+          "description": "`high` for `claimedSuccess` and for `secretAccess` and `dangerousCommand` flags whose rule is critical."
         },
         "title": {
           "type": "string",
@@ -613,7 +624,15 @@
           "items": {
             "type": "string"
           },
-          "description": "`testsChanged`, `sensitiveFile`, `unrecordedChanges`: every file the flag is about."
+          "description": "`testsChanged`, `sensitiveFile`, `unrecordedChanges`, `secretAccess`: every file the flag is about."
+        },
+        "rule": {
+          "type": "string",
+          "description": "`secretAccess`, `dangerousCommand`: the rule's id (`ssh-key`, `pipe-to-shell`...) or `custom:<pattern>` for one of the person's own."
+        },
+        "custom": {
+          "type": "boolean",
+          "description": "The rule is one of the person's own (`review-flags.json`). Only when true."
         }
       }
     },

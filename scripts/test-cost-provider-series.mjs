@@ -1,8 +1,8 @@
 // Golden checks for the COST tab provider series and window totals in
 // src/lib/cost-semantics.ts. The reference functions are copies of the inline
 // CostTracker.svelte code before PROVIDER_SERIES and summarizeCostDays existed,
-// reduced to take the per-provider values in stacking order (claudeCode, pi,
-// codex, cursor), with the registry's fill colours.
+// reduced to take the per-provider values in stacking order (claudeCode,
+// cursor, omp, codex, pi), with the registry's fill colours.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -23,12 +23,13 @@ const {
 const registry = JSON.parse(readFileSync(new URL('../src-tauri/core/src/harness/registry.json', import.meta.url), 'utf8'));
 const fill = (id) => registry.providers.find((p) => p.provider === id).color.fill;
 
-function referenceGradient([claude, pi, codex, cursor]) {
+function referenceGradient([claude, cursor, omp, codex, pi]) {
 	const providers = [
 		{ color: fill('claudeCode'), value: claude },
-		{ color: fill('pi'), value: pi },
+		{ color: fill('cursor'), value: cursor },
+		{ color: fill('omp'), value: omp },
 		{ color: fill('codex'), value: codex },
-		{ color: fill('cursor'), value: cursor }
+		{ color: fill('pi'), value: pi }
 	];
 	const total = providers.reduce((sum, provider) => sum + provider.value, 0);
 	let offset = 0;
@@ -44,9 +45,10 @@ function referenceGradient([claude, pi, codex, cursor]) {
 function referenceBreakdown(values, format) {
 	const providers = [
 		{ label: 'Claude Code', provider: 'claudeCode' },
-		{ label: 'Pi', provider: 'pi' },
+		{ label: 'Cursor', provider: 'cursor' },
+		{ label: 'oh-my-pi', provider: 'omp' },
 		{ label: 'Codex', provider: 'codex' },
-		{ label: 'Cursor', provider: 'cursor' }
+		{ label: 'Pi', provider: 'pi' }
 	];
 	const total = values.reduce((sum, value) => sum + value, 0);
 	const percentage = (value) => total > 0 ? `${((value / total) * 100).toFixed(0)}%` : '0%';
@@ -55,13 +57,14 @@ function referenceBreakdown(values, format) {
 		.join(', ');
 }
 
-function referenceBlocks(fillPct, totalCols, [claude, pi, codex, cursor]) {
+function referenceBlocks(fillPct, totalCols, [claude, cursor, omp, codex, pi]) {
 	const filled = Math.round((fillPct / 100) * totalCols);
 	const providers = [
 		{ type: 'claude', value: claude },
-		{ type: 'pi', value: pi },
+		{ type: 'cursor', value: cursor },
+		{ type: 'omp', value: omp },
 		{ type: 'codex', value: codex },
-		{ type: 'cursor', value: cursor }
+		{ type: 'pi', value: pi }
 	];
 	const total = providers.reduce((sum, provider) => sum + provider.value, 0);
 	const arr = [];
@@ -97,15 +100,16 @@ function rng(seed) {
 function valueSets() {
 	const rand = rng(42);
 	const sets = [
-		[0, 0, 0, 0],
-		[1, 0, 0, 0],
-		[0, 0, 0, 5],
-		[0.1, 0.2, 0.3, 0.4],
-		[1e-9, 0, 1e9, 3],
-		[1, 1, 1, 1]
+		[0, 0, 0, 0, 0],
+		[1, 0, 0, 0, 0],
+		[0, 0, 0, 5, 0],
+		[0, 0, 0, 0, 7],
+		[0.1, 0.2, 0.3, 0.4, 0.5],
+		[1e-9, 0, 1e9, 3, 2],
+		[1, 1, 1, 1, 1]
 	];
 	for (let i = 0; i < 300; i++) {
-		sets.push([0, 1, 2, 3].map(() => (rand() < 0.3 ? 0 : rand() * (rand() < 0.5 ? 10 : 5e6))));
+		sets.push([0, 1, 2, 3, 4].map(() => (rand() < 0.3 ? 0 : rand() * (rand() < 0.5 ? 10 : 5e6))));
 	}
 	return sets;
 }
@@ -114,9 +118,9 @@ const fmtUsd = (n) => `$${n.toFixed(2)}`;
 const fmtTok = (n) => `${Math.round(n)}`;
 
 test('PROVIDER_SERIES keeps provider ids, css types and order', () => {
-	assert.deepEqual(PROVIDER_SERIES.map((s) => s.provider), ['claudeCode', 'pi', 'codex', 'cursor']);
-	assert.deepEqual(PROVIDER_SERIES.map((s) => s.type), ['claude', 'pi', 'codex', 'cursor']);
-	assert.deepEqual(PROVIDER_SERIES.map((s) => s.label.toUpperCase()), ['CLAUDE CODE', 'PI', 'CODEX', 'CURSOR']);
+	assert.deepEqual(PROVIDER_SERIES.map((s) => s.provider), ['claudeCode', 'cursor', 'omp', 'codex', 'pi']);
+	assert.deepEqual(PROVIDER_SERIES.map((s) => s.type), ['claude', 'cursor', 'omp', 'codex', 'pi']);
+	assert.deepEqual(PROVIDER_SERIES.map((s) => s.label.toUpperCase()), ['CLAUDE CODE', 'CURSOR', 'OH-MY-PI', 'CODEX', 'PI']);
 	assert.deepEqual(PROVIDER_SERIES.filter((s) => s.alwaysInLegend).map((s) => s.provider), ['claudeCode', 'codex']);
 	// Each series is painted in its registry fill, by type as well.
 	for (const s of PROVIDER_SERIES) {
@@ -150,7 +154,7 @@ test('providerSeriesBlocks matches the old inline bar blocks', () => {
 
 test('summarizeCostDays is bit-identical to the old per-day window totals', () => {
 	const rand = rng(1234);
-	const providers = ['claudeCode', 'codex', 'cursor', 'pi', undefined];
+	const providers = ['claudeCode', 'codex', 'cursor', 'pi', 'omp', undefined];
 	for (let run = 0; run < 50; run++) {
 		const days = [];
 		const dayCount = Math.floor(rand() * 10);

@@ -38,16 +38,17 @@ export function summarizeCostDays(days: DailyCost[]): CostSummary {
  * cost records. `provider` is the SessionProvider id; `type` is the CSS class
  * of the bar block and legend swatch; `color` is the registry's `color.fill`.
  * The order keeps neighbouring blocks apart (worst neighbours: Codex and
- * Cursor, OKLab ΔE 11.6). `alwaysInLegend` series show in the legend even
+ * Pi, OKLab ΔE 21.5). `alwaysInLegend` series show in the legend even
  * without usage.
  */
 const series = (provider: SessionProvider, type: string, label: string, alwaysInLegend: boolean) =>
 	({ provider, type, label, color: providerFill(provider)!, alwaysInLegend });
 export const PROVIDER_SERIES: ReadonlyArray<{ provider: SessionProvider; type: string; label: string; color: string; alwaysInLegend: boolean }> = [
 	series('claudeCode', 'claude', 'Claude Code', true),
-	series('pi', 'pi', 'Pi', false),
+	series('cursor', 'cursor', 'Cursor', false),
+	series('omp', 'omp', 'oh-my-pi', false),
 	series('codex', 'codex', 'Codex', true),
-	series('cursor', 'cursor', 'Cursor', false)
+	series('pi', 'pi', 'Pi', false)
 ];
 
 /** The fill colour of a series `type` (bar blocks, legend swatches); null for `empty`. */

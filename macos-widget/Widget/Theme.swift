@@ -59,6 +59,7 @@ enum Theme {
         case "OPENCODE": return Color(hex: 0xF77BD0)
         case "COPILOT": return Color(hex: 0xB98BFF)
         case "GROK BUILD": return Color(hex: 0xECECEC)
+        case "OH-MY-PI": return Color(hex: 0xCFAE1F)
         case "REPORTED": return textSecondary
         default: return textMuted
         }
