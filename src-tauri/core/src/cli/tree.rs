@@ -5,7 +5,7 @@
 //! `docs/cli-events.md` ("wait --children") describe the output.
 
 use super::session_json::{compact_session, full_session};
-use super::{contract, print_json, print_line, watch, DetectArgs, Poll};
+use super::{contract, print_line, watch, DetectArgs, Poll};
 use crate::session;
 use crate::session::subagents::SubagentStatus;
 use crate::session::tree::{is_stale, recorded_parents, tree_json, SubagentsByParent, TreeSession};
@@ -42,6 +42,21 @@ fn live_subagents(
 pub(super) fn cmd_tree(compact: bool, pretty: bool, detect: &DetectArgs) -> Result<(), String> {
     let providers = detect.filter();
     let (sessions, diagnostics) = session::enrichment::detect_and_enrich_sessions_for(providers)?;
+    println!(
+        "{}",
+        tree_text(sessions, diagnostics, compact, providers, pretty)?
+    );
+    Ok(())
+}
+
+/// What `tree` prints for these sessions, without the line end.
+pub(crate) fn tree_text(
+    sessions: Vec<session::enrichment::Session>,
+    diagnostics: session::DetectionDiagnostics,
+    compact: bool,
+    providers: session::ProviderFilter,
+    pretty: bool,
+) -> Result<String, String> {
     let subagents = live_subagents(&sessions, providers);
     let nodes: Vec<TreeSession> = sessions.iter().map(TreeSession::from_session).collect();
     let payloads: Vec<serde_json::Value> = sessions
@@ -55,7 +70,7 @@ pub(super) fn cmd_tree(compact: bool, pretty: bool, detect: &DetectArgs) -> Resu
         })
         .collect();
     let tree = tree_json(&nodes, &payloads, &subagents, &diagnostics, compact);
-    print_json(&contract::versioned(&tree), pretty)
+    super::json_text(&contract::versioned(&tree), pretty)
 }
 
 /// One poll for `wait --children`: the live sessions and their subagents.

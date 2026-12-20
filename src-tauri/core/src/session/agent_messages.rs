@@ -58,7 +58,7 @@ pub struct MessagePeer {
     pub received: u32,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct PeerCount {
     /// A session ID the messages give (`from-session`).
     session_id: Option<String>,
@@ -69,7 +69,7 @@ struct PeerCount {
 }
 
 /// A `codex exec` a Bash tool call ran.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Launch {
     at_ms: i64,
     cwd: String,
@@ -77,7 +77,7 @@ struct Launch {
 }
 
 /// What one transcript recorded, up to `len` bytes.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Scan {
     len: u64,
     peers: BTreeMap<String, PeerCount>,
@@ -463,9 +463,14 @@ pub(crate) fn fill(sessions: &mut [Session]) {
         .filter_map(|s| s.transcript_path.clone())
         .collect();
     scans.retain(|path, _| live.contains(path));
+    seed_scans_from_store(&mut scans, &live);
     for path in &live {
         let scan = scans.entry(path.clone()).or_default();
+        let before = scan.len;
         update(path, scan);
+        if scan.len != before {
+            super::scan_store::mark_dirty();
+        }
         label_subagents(path, scan);
     }
     apply(sessions, &scans);
@@ -480,6 +485,93 @@ pub(crate) fn fill(sessions: &mut [Session]) {
             .then(|| s.transcript_path.as_ref().and_then(|p| scans.get(p)))
             .flatten()
             .map(|scan| &scan.tools)
+    });
+}
+
+// ── Kept between CLI runs ───────────────────────────────────────────
+
+/// Name of this cache's section in `session::scan_store`. The number is the
+/// version of what a [`Scan`] holds, with its Herdr Core, T3 Code and Orca
+/// parts: bump it when one of them reads something else from a line.
+pub(crate) const STORE_SECTION: &str = "claudeAgentMessages.v1";
+
+/// A [`Scan`] as the store writes it, with what tells a later process that
+/// the file is still the one the scan read: its identity, and hashes of
+/// the first and last 64 KB of the part the scan read
+/// (`cache::prefix_guard_words`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredScan {
+    identity: u64,
+    guard: Vec<u64>,
+    scan: Scan,
+}
+
+/// The identity of the file at `path` and the guard of its first `len`
+/// bytes. `None` when the file is shorter than `len`, has no identity, or
+/// cannot be read.
+fn scan_anchor(path: &Path, len: u64) -> Option<(u64, Vec<u64>)> {
+    let file = std::fs::File::open(path).ok()?;
+    let version = super::cache::FileVersion::from_metadata(&file.metadata().ok()?).ok()?;
+    if version.identity == 0 {
+        return None;
+    }
+    Some((
+        version.identity,
+        super::cache::prefix_guard_words(&file, len)?,
+    ))
+}
+
+fn stored_scans(scans: &HashMap<PathBuf, Scan>) -> Vec<(PathBuf, StoredScan)> {
+    let mut stored: Vec<(PathBuf, StoredScan)> = scans
+        .iter()
+        .filter(|(_, scan)| scan.len > 0)
+        .filter_map(|(path, scan)| {
+            let (identity, guard) = scan_anchor(path, scan.len)?;
+            Some((
+                path.clone(),
+                StoredScan {
+                    identity,
+                    guard,
+                    scan: scan.clone(),
+                },
+            ))
+        })
+        .collect();
+    stored.sort_by(|a, b| a.0.cmp(&b.0));
+    stored
+}
+
+/// Puts the stored scans of `live` transcripts that are still the same
+/// file into `scans`, for the ones it has no scan of.
+fn seed_scans(
+    scans: &mut HashMap<PathBuf, Scan>,
+    stored: Vec<(PathBuf, StoredScan)>,
+    live: &HashSet<PathBuf>,
+) {
+    for (path, stored) in stored {
+        if !live.contains(&path) || scans.contains_key(&path) {
+            continue;
+        }
+        if scan_anchor(&path, stored.scan.len) == Some((stored.identity, stored.guard)) {
+            scans.insert(path, stored.scan);
+        }
+    }
+}
+
+/// This cache's section for the store. `None` when the cache cannot be read.
+pub(crate) fn stored_section() -> Option<serde_json::Value> {
+    let scans = SCANS.lock().ok()?;
+    serde_json::to_value(stored_scans(&scans)).ok()
+}
+
+/// Starts the cache from the stored section, once per process.
+fn seed_scans_from_store(scans: &mut HashMap<PathBuf, Scan>, live: &HashSet<PathBuf>) {
+    static SEEDED: std::sync::Once = std::sync::Once::new();
+    SEEDED.call_once(|| {
+        if let Some(stored) = super::scan_store::take_section(STORE_SECTION) {
+            seed_scans(scans, stored, live);
+        }
     });
 }
 
@@ -916,5 +1008,63 @@ mod tests {
             "a shorter file is read again"
         );
         assert_eq!(scan.peers["b"].sent, 1);
+    }
+}
+
+#[cfg(test)]
+mod store_tests {
+    use super::*;
+
+    fn send(to: &str) -> String {
+        serde_json::json!({
+            "type": "assistant", "timestamp": "2026-12-18T10:00:00.000Z", "cwd": "/p",
+            "message": { "content": [{ "type": "tool_use", "name": "SendMessage", "input": { "to": to, "message": "hi" } }] }
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn a_stored_scan_is_used_for_the_same_file_and_goes_on_from_its_end() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("s1.jsonl");
+        std::fs::write(&path, format!("{}\n", send("worker-1"))).unwrap();
+        let mut scan = Scan::default();
+        update(&path, &mut scan);
+        assert_eq!(scan.peers["worker-1"].sent, 1);
+        let scans = HashMap::from([(path.clone(), scan.clone())]);
+
+        let text = serde_json::to_string(&stored_scans(&scans)).unwrap();
+        let stored = || -> Vec<(PathBuf, StoredScan)> { serde_json::from_str(&text).unwrap() };
+        assert_eq!(stored().len(), 1);
+        let live = HashSet::from([path.clone()]);
+
+        // Not live: left out.
+        let mut later = HashMap::new();
+        seed_scans(&mut later, stored(), &HashSet::new());
+        assert!(later.is_empty());
+
+        // The file gained a line: the scan reads only that.
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        std::io::Write::write_all(&mut file, format!("{}\n", send("worker-1")).as_bytes()).unwrap();
+        drop(file);
+        seed_scans(&mut later, stored(), &live);
+        assert_eq!(later[&path], scan);
+        update(&path, later.get_mut(&path).unwrap());
+        assert_eq!(later[&path].peers["worker-1"].sent, 2);
+
+        // Another file at the path, as long as the scan: not used.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&path, format!("{}\n", send("worker-2"))).unwrap();
+        let mut replaced = HashMap::new();
+        seed_scans(&mut replaced, stored(), &live);
+        assert!(replaced.is_empty());
+
+        // A shorter file: not used either.
+        std::fs::write(&path, "{}\n").unwrap();
+        seed_scans(&mut replaced, stored(), &live);
+        assert!(replaced.is_empty());
     }
 }

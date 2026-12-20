@@ -2,9 +2,9 @@ import { SessionStatus } from '$lib/types';
 import type { WaitingFor } from '$lib/types';
 import type { SubagentInfo } from '$lib/stores/subagents';
 
-/** True for the pending-tool names that mean the agent is asking the user a question (`ask` is oh-my-pi's tool). */
+/** True for the pending-tool names that mean the agent is asking the user a question (`ask` is oh-my-pi's tool, `ask_question` Antigravity CLI's). */
 export function isQuestionTool(name: string | null | undefined): boolean {
-	return name === 'Question' || name === 'AskUserQuestion' || name === 'ask';
+	return name === 'Question' || name === 'AskUserQuestion' || name === 'ask' || name === 'ask_question';
 }
 
 export function getSessionStatusColor(status: SessionStatus): string {

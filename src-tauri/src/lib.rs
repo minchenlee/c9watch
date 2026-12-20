@@ -930,6 +930,20 @@ pub fn run() {
                 Arc::new(Mutex::new(session::DetectorState::new()));
             app.manage(detector_state.clone());
 
+            // `c9watch list`, `status` and `tree` ask this app instead of
+            // detecting on their own while it runs (`cli::live`).
+            #[cfg(feature = "cli")]
+            if let Some(socket) = cli::live::default_socket_path() {
+                if let Err(e) =
+                    cli::live::serve(&socket, cli::live::detect_with(detector_state.clone()))
+                {
+                    debug_log::log_warn(&format!(
+                        "[live] not answering CLI commands on {}: {e}",
+                        socket.display()
+                    ));
+                }
+            }
+
             let ws_state = Arc::new(web_server::WsState::new(
                 sessions_tx.clone(),
                 notifications_tx.clone(),
@@ -1172,14 +1186,17 @@ pub fn run() {
     builder
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(|_app, event| {
+        .run(|_app, event| match event {
             // Prevent the app from exiting when all windows are closed.
             // This is essential for tray/menu bar apps — the app stays alive
             // in the background with the tray icon even when no windows are visible.
             // Guard for desktop only: on mobile the OS controls the app lifecycle.
             #[cfg(not(mobile))]
-            if let tauri::RunEvent::ExitRequested { api, .. } = event {
-                api.prevent_exit();
-            }
+            tauri::RunEvent::ExitRequested { api, .. } => api.prevent_exit(),
+            // Take the CLI's socket away on quit, so a command does not
+            // try an app that is gone (`cli::live`).
+            #[cfg(feature = "cli")]
+            tauri::RunEvent::Exit => cli::live::stop(),
+            _ => {}
         });
 }

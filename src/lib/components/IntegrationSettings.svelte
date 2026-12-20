@@ -26,7 +26,7 @@
 		{
 			provider: 'cursor',
 			name: 'Cursor',
-			description: 'Local Cursor Agent sessions are detected automatically.',
+			description: 'Local Cursor sessions are detected automatically, from the Grok Build app (formerly the Cursor app) and the cursor-agent CLI.',
 			detail: 'c9watch reads the local Cursor Agent store; there is no separate connection to configure.'
 		},
 		{

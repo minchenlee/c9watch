@@ -22,7 +22,10 @@ function load(file, dependencies = {}, extras = {}) {
 const asJSON = value => JSON.parse(JSON.stringify(value));
 const provider = load('../src/lib/provider.ts');
 const fixtureTypes = load('../src/lib/types.ts');
-const fx = load('../tests/visual/classic/fixtures/index.ts', { '../../../../src/lib/types': fixtureTypes });
+const fx = load('../tests/visual/classic/fixtures/index.ts', {
+    '../../../../src/lib/types': fixtureTypes,
+    '../../../../src/lib/data/demo/tool-rows': load('../src/lib/data/demo/tool-rows.ts')
+});
 function apiWith(request, choose = () => ({ request })) {
     return load('../src/lib/data/api.ts', {
         './client': { request, transport: choose }, '../provider': provider,

@@ -35,7 +35,8 @@
 //! `enrich_detected_sessions_with_reports`. The install-free rows above them
 //! are unchanged: a hook does not remove their gaps.
 //! The Codex (hook) cells feed real events captured from Codex CLI 0.174.0
-//! (`captured-2026-12-04`); the Cursor (hook) cells feed payloads written
+//! (`captured-2026-12-04`), the Grok Build 1.x (hook) cells real events from
+//! Grok Build 1.0.45 (`captured-grok-build-1.0.45`); the Cursor (hook) cells feed payloads written
 //! from Cursor's documentation (never captured).
 //!
 //! The Copilot and Grok Build rows run on records made by hand from those
@@ -68,11 +69,15 @@ enum Source {
     Copilot,
     /// Grok Build 1.x (open-source CLI).
     GrokV1,
+    /// Grok Build 1.x with the user's hook running `c9watch report --from grok`.
+    GrokV1Hook,
     /// Grok Build 2.x (agent host).
     GrokV2,
+    /// Antigravity CLI (`agy`).
+    Antigravity,
 }
 
-const SOURCES: [Source; 11] = [
+const SOURCES: [Source; 13] = [
     Source::ClaudeCli,
     Source::ClaudeLegacy,
     Source::Codex,
@@ -83,7 +88,9 @@ const SOURCES: [Source; 11] = [
     Source::Opencode,
     Source::Copilot,
     Source::GrokV1,
+    Source::GrokV1Hook,
     Source::GrokV2,
+    Source::Antigravity,
 ];
 
 impl Source {
@@ -103,7 +110,13 @@ impl Source {
             // No real record yet: the cells run on records made from the
             // open-source 1.x and the 2.0.9 bundle.
             Source::GrokV1 => "Grok Build 1.x (synthetic records)",
+            // Real hook events captured from Grok Build 1.0.45 on the
+            // synthetic 1.x session records of the row above.
+            Source::GrokV1Hook => "Grok Build 1.x (hook)",
             Source::GrokV2 => "Grok Build 2.x (synthetic records)",
+            // Stores in the layout a real 1.6.1 wrote, with made-up values:
+            // the real ones hold the user's home path and system prompt.
+            Source::Antigravity => "Antigravity CLI (synthetic stores)",
         }
     }
 }
@@ -452,6 +465,17 @@ not move the parent's status (copilot.rs)",
         Listed(Working),
         GROK_SUBAGENT_GAP,
     ),
+    cell(So::GrokV1Hook, Sc::Working, Listed(Working)),
+    cell(So::GrokV1Hook, Sc::Waiting, Listed(NeedsAttention)),
+    cell(So::GrokV1Hook, Sc::Idle, Listed(WaitingForInput)),
+    cell(So::GrokV1Hook, Sc::Killed, Hidden),
+    cell(So::GrokV1Hook, Sc::PidReuse, Hidden),
+    gap(
+        So::GrokV1Hook,
+        Sc::Subagent,
+        Listed(Working),
+        GROK_SUBAGENT_GAP,
+    ),
     noted(
         So::GrokV2,
         Sc::Working,
@@ -474,7 +498,21 @@ turn record (`running`) and nothing that says a prompt is open, so the session s
         Listed(Working),
         GROK_SUBAGENT_GAP,
     ),
+    cell(So::Antigravity, Sc::Working, Listed(Working)),
+    cell(So::Antigravity, Sc::Waiting, Listed(NeedsAttention)),
+    cell(So::Antigravity, Sc::Idle, Listed(WaitingForInput)),
+    cell(So::Antigravity, Sc::Killed, Hidden),
+    cell(So::Antigravity, Sc::PidReuse, Hidden),
+    gap(
+        So::Antigravity,
+        Sc::Subagent,
+        Listed(Working),
+        AGY_SUBAGENT_GAP,
+    ),
 ];
+
+const AGY_SUBAGENT_GAP: &str = "no Antigravity CLI subagent (`invoke_subagent`) has been \
+recorded yet, so where its steps are kept is not known and c9watch does not list it";
 
 fn lookup(source: Source, scenario: Scenario) -> &'static Cell {
     MATRIX
@@ -524,7 +562,14 @@ fn observe(source: Source, scenario: Scenario) -> Expect {
         So::Opencode => opencode(tmp.path(), scenario),
         So::Copilot => copilot(tmp.path(), scenario),
         So::GrokV1 => grok_v1(tmp.path(), scenario),
+        So::GrokV1Hook => {
+            hook_events(&reports_dir, Harness::Grok, &grok_hook_events(scenario));
+            // The permission check was written a second ago: far inside the
+            // 35 s guess, so only the hook can show the wait.
+            grok_v1_with(tmp.path(), scenario, 1_000)
+        }
         So::GrokV2 => grok_v2(tmp.path(), scenario),
+        So::Antigravity => antigravity(tmp.path(), scenario),
     };
     let reports = ReportSnapshot::load(&reports_dir, chrono::Utc::now().timestamp_millis());
     let (sessions, _) = enrich_detected_sessions_with_reports(
@@ -942,6 +987,33 @@ fn codex_hook_events(scenario: Scenario) -> Vec<serde_json::Value> {
         .collect()
 }
 
+/// Grok Build hook payloads: real events captured from Grok Build 1.0.45
+/// (`tests/fixtures/hook-events/captured-grok-build-1.0.45`), with the
+/// captured session id replaced by this fixture's.
+fn grok_hook_events(scenario: Scenario) -> Vec<serde_json::Value> {
+    let (file, lines): (&str, std::ops::RangeInclusive<usize>) = match scenario {
+        // A command allowed without a prompt ran, mid-turn.
+        Sc::Working => ("allowed-without-prompt.jsonl", 1..=3),
+        // The approval prompt is up (Notification permission_prompt,
+        // line 4); for killed / pid reuse the process died there.
+        Sc::Waiting | Sc::Killed | Sc::PidReuse => ("declined.jsonl", 1..=4),
+        // The turn ended (Stop end_turn, line 4).
+        Sc::Idle => ("allowed-without-prompt.jsonl", 1..=4),
+        Sc::Subagent => unreachable!("a gap: not run"),
+    };
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/hook-events/captured-grok-build-1.0.45/grok")
+        .join(file);
+    let text = std::fs::read_to_string(&path).unwrap();
+    text.lines()
+        .skip(lines.start() - 1)
+        .take(lines.end() - lines.start() + 1)
+        .map(|line| serde_json::from_str(&line.replace(CAPTURED_GROK, GROK_ID)).unwrap())
+        .collect()
+}
+
+const CAPTURED_GROK: &str = "01a28a2e-4c7c-79c1-bad1-f66f7a07e7c1";
+
 /// Captured ids and the fixture ids they stand for.
 const CAPTURED_TOOLS: (&str, &str) = ("00000000-0000-7000-8000-000000000020", CODEX_ROOT);
 const CAPTURED_APPROVAL: (&str, &str) = ("00000000-0000-7000-8000-000000000001", CODEX_ROOT);
@@ -1321,6 +1393,12 @@ fn grok_processes(
 /// Grok Build 1.x: a TUI session in `active_sessions.json` and its
 /// `events.jsonl`, in the shapes of the open-source CLI (made up here).
 fn grok_v1(tmp: &Path, scenario: Scenario) -> Fixture {
+    grok_v1_with(tmp, scenario, 50_000)
+}
+
+/// [`grok_v1`] with the waiting scenario's `permission_requested` written
+/// `permission_age_ms` ago.
+fn grok_v1_with(tmp: &Path, scenario: Scenario, permission_age_ms: i64) -> Fixture {
     use super::adapters::grok_build::test_support::{event, write_v1_session};
     use serde_json::json;
     let now_ms = chrono::Utc::now().timestamp_millis();
@@ -1339,11 +1417,12 @@ fn grok_v1(tmp: &Path, scenario: Scenario) -> Fixture {
             50_000,
             json!({"outcome": "completed"}),
         )),
-        // Open for longer than the 35 s grace.
+        // Open for longer than the 35 s grace (unless a hook row asks for
+        // a fresh one).
         Sc::Waiting => events.push(event(
             "permission_requested",
             now_ms,
-            50_000,
+            permission_age_ms,
             json!({"tool_name": "run_terminal_cmd"}),
         )),
         Sc::Subagent => unreachable!("a gap: not run"),
@@ -1382,6 +1461,45 @@ fn grok_v2(tmp: &Path, scenario: Scenario) -> Fixture {
     Fixture {
         detected: super::adapters::grok_build::detect_with(&home, now_ms, &table),
         subject_id: GROK_ID.into(),
+        root_id: None,
+    }
+}
+
+// ── Antigravity CLI ─────────────────────────────────────────────────
+
+const AGY_ID: &str = "a530a1a5-74a5-490b-9d63-000000000a01";
+
+/// Antigravity CLI: a conversation store whose last step is the
+/// scenario's (as 1.6.1 wrote them), and whether an `agy` holds its
+/// presence file open. Killed: the running step stays, nobody holds the
+/// file. Pid reuse: another process has agy's old pid, but liveness is
+/// the open presence file, which that process does not hold.
+fn antigravity(tmp: &Path, scenario: Scenario) -> Fixture {
+    use super::adapters::antigravity::{detect_with, test_support::write_store, Liveness};
+    let prompt = (14, 3, None, Some("Run this exact shell command: sleep 30"));
+    let response = (15, 3, None, None);
+    let last = match scenario {
+        Sc::Waiting => (132, 9, Some("run_command"), None),
+        Sc::Idle => response,
+        Sc::Subagent => unreachable!("a gap: not run"),
+        _ => (132, 2, Some("run_command"), None),
+    };
+    let home = tmp.join("home");
+    let t0 = chrono::Utc::now().timestamp_millis() - 10_000;
+    write_store(
+        &home,
+        AGY_ID,
+        "/tmp/agy-probe",
+        t0,
+        &[prompt, response, last],
+    );
+    let liveness = Liveness::Known(match scenario {
+        Sc::Killed | Sc::PidReuse => Default::default(),
+        _ => [(AGY_ID.to_string(), 4_321)].into_iter().collect(),
+    });
+    Fixture {
+        detected: detect_with(&home, SystemTime::now(), &liveness),
+        subject_id: AGY_ID.into(),
         root_id: None,
     }
 }
@@ -1553,6 +1671,14 @@ scenario_tests! { Codex;
     codex_subagent => Subagent,
 }
 
+scenario_tests! { GrokV1Hook;
+    grok_v1_hook_working => Working,
+    grok_v1_hook_waiting => Waiting,
+    grok_v1_hook_idle => Idle,
+    grok_v1_hook_killed => Killed,
+    grok_v1_hook_pid_reuse => PidReuse,
+}
+
 scenario_tests! { CodexHook;
     codex_hook_working => Working,
     codex_hook_waiting => Waiting,
@@ -1635,6 +1761,17 @@ c9watch neither lists nor links it yet"]
     grok_v2_subagent => Subagent,
 }
 
+scenario_tests! { Antigravity;
+    antigravity_working => Working,
+    antigravity_waiting => Waiting,
+    antigravity_idle => Idle,
+    antigravity_killed => Killed,
+    antigravity_pid_reuse => PidReuse,
+    #[ignore = "route1-B: no Antigravity CLI subagent (`invoke_subagent`) has been \
+recorded yet, so where its steps are kept is not known and c9watch does not list it"]
+    antigravity_subagent => Subagent,
+}
+
 // ── Hook rows: what the hook adds ───────────────────────────────────
 
 fn codex_status_with(
@@ -1657,6 +1794,29 @@ fn codex_status_with(
         Some(s) => Listed(s.status.clone()),
         None => Hidden,
     }
+}
+
+/// Without the hook, the `Grok Build 1.x (hook) × waiting` fixture shows
+/// Working: the cell is the hook's doing, not the 35 s guess.
+#[test]
+fn grok_hook_waiting_is_the_hooks_doing() {
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let fixture = grok_v1_with(tmp.path(), Sc::Waiting, 1_000);
+    let reports = ReportSnapshot::load(
+        &tmp.path().join("c9watch-reports"),
+        chrono::Utc::now().timestamp_millis(),
+    );
+    let (sessions, _) = enrich_detected_sessions_with_reports(
+        fixture.detected,
+        DetectionDiagnostics::default(),
+        &reports,
+    )
+    .unwrap();
+    let session = sessions
+        .iter()
+        .find(|s| s.id == fixture.subject_id)
+        .unwrap();
+    assert_eq!(session.status, Working);
 }
 
 /// Without the hook, the `Codex (hook) × waiting` fixture shows Working:

@@ -7,8 +7,8 @@
 //! the same file the app's REVIEW tab writes; nothing else is written.
 
 use crate::session::review::{
-    default_store_path, history_title, review_queue, session_review_in, ReviewQueueItem,
-    ReviewStore, REVIEW_SCHEMA,
+    default_store_path, history_title, review_queue_keeping_cards, session_review_in,
+    ReviewQueueItem, ReviewStore, REVIEW_SCHEMA,
 };
 use serde::Serialize;
 
@@ -70,7 +70,8 @@ pub(super) fn cmd_review(
         }
         let now = chrono::Utc::now().timestamp_millis();
         let since = now - i64::from(since_hours) * 60 * 60 * 1000;
-        let queue = review_queue(&home, &store, since, now)?;
+        let cards_path = store_path.with_file_name(crate::session::review::CARDS_FILE_NAME);
+        let queue = review_queue_keeping_cards(&home, &store, since, now, &cards_path)?;
         return super::print_json(
             &QueueOutput {
                 schema: REVIEW_SCHEMA,
