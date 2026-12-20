@@ -1018,7 +1018,7 @@
 		top: 100%;
 		right: 0;
 		margin-top: 2px;
-		background: var(--bg-card, var(--bg-surface));
+		background: var(--bg-card);
 		border: 1px solid var(--border-default);
 		z-index: 10;
 		display: flex;
@@ -1087,7 +1087,7 @@
 
 	.progress-track {
 		height: 16px;
-		background: var(--bg-surface);
+		background: var(--bg-elevated);
 		border: 1px solid var(--border-default);
 		position: relative;
 		overflow: hidden;
@@ -1164,7 +1164,7 @@
 	.grid-bar-track {
 		flex: 1;
 		height: 10px;
-		background: var(--bg-surface);
+		background: var(--bg-elevated);
 		border: 1px solid var(--border-default);
 		overflow: hidden;
 		padding: 1px;
@@ -1252,7 +1252,7 @@
 		bottom: 100%;
 		left: 50%;
 		transform: translateX(-50%);
-		background: var(--bg-card, var(--bg-surface));
+		background: var(--bg-card);
 		border: 1px solid var(--border-default);
 		padding: 4px var(--space-sm);
 		white-space: nowrap;

@@ -290,7 +290,7 @@
 	.project-item.selected {
 		background: rgba(255, 255, 255, 0.08);
 		color: var(--text-primary);
-		border-left: 2px solid var(--accent);
+		border-left: 2px solid var(--accent-amber);
 	}
 
 	.project-item-name {
@@ -374,7 +374,7 @@
 		font-family: var(--font-mono);
 		font-size: 10px;
 		font-weight: 600;
-		color: var(--accent);
+		color: var(--accent-amber);
 		flex-shrink: 0;
 		text-transform: uppercase;
 		letter-spacing: 0.05em;
@@ -406,7 +406,7 @@
 		font-weight: 600;
 		text-transform: uppercase;
 		letter-spacing: 0.1em;
-		color: var(--accent);
+		color: var(--accent-amber);
 		margin: 0;
 		padding: var(--space-sm) 0;
 		background: none;
@@ -517,7 +517,7 @@
 	}
 
 	.markdown-body :global(a) {
-		color: var(--accent);
+		color: var(--accent-amber);
 		text-decoration: none;
 	}
 

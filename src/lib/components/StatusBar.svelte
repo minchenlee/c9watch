@@ -181,7 +181,7 @@
 
 	.progress-track {
 		height: 16px;
-		background: var(--bg-surface);
+		background: var(--bg-elevated);
 		border: 1px solid var(--border-default);
 		position: relative;
 		overflow: hidden;
