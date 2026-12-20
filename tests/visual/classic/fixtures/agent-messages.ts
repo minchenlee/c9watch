@@ -21,7 +21,8 @@ export const agentMessagesConversation: Conversation = {
 		{
 			timestamp: iso(12),
 			messageType: 'User',
-			content: '<hc from="t7 review">The access token is written to the debug log in `src/auth/callback.ts:88`. Everything else looks fine.</hc>'
+			content: '<hc from="t7 review">The access token is written to the debug log in `src/auth/callback.ts:88`. Everything else looks fine.</hc>',
+			sentBy: [{ from: 'review', address: 't7', source: 'herdrCore', body: 'The access token is written to the debug log in `src/auth/callback.ts:88`. Everything else looks fine.' }]
 		},
 		{ timestamp: iso(11), messageType: 'Assistant', content: 'Removing the token from the debug log.' },
 		{
@@ -29,12 +30,17 @@ export const agentMessagesConversation: Conversation = {
 			messageType: 'User',
 			content:
 				'\n\n<pasted_content id="1">\n<hc from="t8 tests">12 of 12 callback tests pass.</hc>\n</pasted_content id="1">\n\n\n' +
-				'<pasted_content id="2">\n<hc from="box/t2 deploy">Staging deploy is frozen until 18:00.</hc>\n</pasted_content id="2">\n'
+				'<pasted_content id="2">\n<hc from="box/t2 deploy">Staging deploy is frozen until 18:00.</hc>\n</pasted_content id="2">\n',
+			sentBy: [
+				{ from: 'tests', address: 't8', source: 'herdrCore', body: '12 of 12 callback tests pass.' },
+				{ from: 'deploy', address: 'box/t2', source: 'herdrCore', body: 'Staging deploy is frozen until 18:00.' }
+			]
 		},
 		{
 			timestamp: iso(7),
 			messageType: 'User',
-			content: '<teammate-message teammate_id="docs-writer" color="blue" summary="README updated">The README has the new login steps.</teammate-message>'
+			content: '<teammate-message teammate_id="docs-writer" color="blue" summary="README updated">The README has the new login steps.</teammate-message>',
+			sentBy: [{ from: 'docs-writer', source: 'teammate', body: 'The README has the new login steps.' }]
 		},
 		{ timestamp: iso(4), messageType: 'User', content: 'Also add the GitHub provider to the settings page. The reviewer wrote `<hc from="t7 review">` messages above.' },
 		{ timestamp: iso(2), messageType: 'Assistant', content: 'Google and GitHub providers are wired. Next I install the passport strategy.' }

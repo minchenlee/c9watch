@@ -1,3 +1,5 @@
+use crate::session::sent_by::AgentMessagePart;
+use crate::session::tool_calls::{ToolCall, ToolResultFacts};
 use crate::session::{ImageBlock, MessageType, SessionProvider};
 use serde::Serialize;
 use std::path::Path;
@@ -42,6 +44,16 @@ pub struct ConversationMessage {
     /// A tool result the transcript marks as an error.
     #[serde(skip_serializing_if = "is_false")]
     pub is_error: bool,
+    /// Tool use rows: the call, read (`session::tool_calls`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_call: Option<ToolCall>,
+    /// Tool result rows: the result, read (`session::tool_calls`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_result: Option<ToolResultFacts>,
+    /// User rows another agent sent: who sent each part
+    /// (`session::sent_by`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sent_by: Option<Vec<AgentMessagePart>>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -58,6 +70,21 @@ impl ConversationMessage {
             images: Vec::new(),
             tool_use_id: None,
             is_error: false,
+            tool_call: None,
+            tool_result: None,
+            sent_by: None,
+        }
+    }
+}
+
+/// Adds what every client reads from the rows the same way: tool calls
+/// and their results (`tool_calls`), and who sent a user turn that another
+/// agent typed (`sent_by`).
+pub fn annotate(messages: &mut [ConversationMessage]) {
+    super::tool_calls::annotate(messages);
+    for message in messages.iter_mut() {
+        if message.message_type == MessageType::User {
+            message.sent_by = super::sent_by::parse(&message.content);
         }
     }
 }
@@ -74,7 +101,11 @@ pub fn get_conversation_data_for_provider_with_progress(
     on_progress: &mut dyn FnMut(u64, u64),
 ) -> Result<Conversation, String> {
     let home_dir = dirs::home_dir().ok_or("Failed to get home directory")?;
-    get_conversation_data_in(&home_dir, session_id, provider, include_tools, on_progress)
+    let mut conversation =
+        get_conversation_data_in(&home_dir, session_id, provider, include_tools, on_progress)?;
+    // The app and the phone read this: send nothing twice.
+    super::tool_calls::compact(&mut conversation.messages);
+    Ok(conversation)
 }
 
 /// `get_conversation_data_for_provider_with_progress` with Claude Code
@@ -104,13 +135,15 @@ pub fn get_conversation_data_in(
         }
     };
 
-    super::adapters::registry().conversation(
+    let mut conversation = super::adapters::registry().conversation(
         home_dir,
         session_id,
         provider,
         include_tools,
         &mut report,
-    )
+    )?;
+    annotate(&mut conversation.messages);
+    Ok(conversation)
 }
 
 /// Get conversation data with progress reporting and optional tool records.
@@ -122,13 +155,18 @@ pub fn get_conversation_data_with_progress(
     get_conversation_data_for_provider_with_progress(session_id, None, include_tools, on_progress)
 }
 
-/// Backward-compatible provider-aware lookup. Existing callers receive the
-/// complete conversation, including tool records.
+/// Backward-compatible provider-aware lookup, for the CLI. Callers receive
+/// the complete conversation, including tool records, in the full form
+/// (every `toolCall.input` and `toolResult.output` given as is).
 pub fn get_conversation_data_for_provider(
     session_id: &str,
     provider: Option<SessionProvider>,
 ) -> Result<Conversation, String> {
-    get_conversation_data_for_provider_with_progress(session_id, provider, true, &mut |_, _| {})
+    let home_dir = dirs::home_dir().ok_or("Failed to get home directory")?;
+    let mut conversation =
+        get_conversation_data_in(&home_dir, session_id, provider, true, &mut |_, _| {})?;
+    super::tool_calls::expand(&mut conversation.messages);
+    Ok(conversation)
 }
 
 /// Backward-compatible ID-only lookup for CLI callers and old clients.

@@ -141,17 +141,24 @@ test('clock times are the conversation\'s message times', () => {
 
 // ── Tool rows of the conversation ───────────────────────────────────
 
-const toolUse = (tool, id, input = '{}') => ({ messageType: 'ToolUse', content: `[${tool}] ${id} - ${input}`, timestamp: '2026-01-01T00:00:00.000Z' });
+// A tool use row as the core gives it: the text, and the call read from it
+// (`session::tool_calls`; Codex writes `unknown` when there is no id).
+const toolUse = (tool, id, input = '{}') => ({
+  messageType: 'ToolUse',
+  content: `[${tool}] ${id} - ${input}`,
+  timestamp: '2026-01-01T00:00:00.000Z',
+  toolCall: { name: tool, ...(id && id !== 'unknown' ? { callId: id } : {}), input: null, kind: 'other', pairKey: '0', answered: false }
+});
 
-test('tool rows: the call id comes from the core\'s tool-use text', () => {
+test('tool rows: the call id is the core\'s', () => {
   assert.equal(utils.toolUseIdOf(toolUse('Bash', 'toolu_01abc', '{\n  "command": "ls"\n}')), 'toolu_01abc');
   assert.equal(utils.toolUseIdOf(toolUse('exec_command', 'call_xyz', '{"cmd":"ls"}')), 'call_xyz');
-  assert.equal(utils.toolUseIdOf(toolUse('web_search', 'unknown')), null, 'Codex writes unknown when there is no id');
+  assert.equal(utils.toolUseIdOf(toolUse('web_search', 'unknown')), null, 'no id');
   for (const message of [
-    { messageType: 'ToolResult', content: '[Result] toolu_01abc: ok' },
+    { messageType: 'ToolResult', content: '[Result] toolu_01abc: ok', toolResult: { callId: 'toolu_01abc' } },
     { messageType: 'ToolUse', content: 'Read src/index.ts' },
-    { messageType: 'ToolUse', content: '[Bash]  - {}' },
-    { messageType: 'Assistant', content: '[Bash] toolu_01abc - {}' },
+    { messageType: 'ToolUse', content: '[Bash] toolu_01abc - {}', toolCall: { callId: '' } },
+    { messageType: 'Assistant', content: '[Bash] toolu_01abc - {}', toolCall: { callId: 'toolu_01abc' } },
     { messageType: 'ToolUse', content: 5 },
     null
   ]) assert.equal(utils.toolUseIdOf(message), null, JSON.stringify(message));
@@ -225,7 +232,7 @@ test('tool rows: durations read like the summary\'s', () => {
 
 test('tool rows: a path counts as shown only as a whole path', () => {
   const show = (content, path, projectPath = '/p') =>
-    utils.toolRowFacts({ messageType: 'ToolUse', content: `[Edit] e - ${content}` }, new Map([['e', { failed: false, paths: [path] }]]), projectPath)?.facts ?? [];
+    utils.toolRowFacts({ messageType: 'ToolUse', content: `[Edit] e - ${content}`, toolCall: { callId: 'e' } }, new Map([['e', { failed: false, paths: [path] }]]), projectPath)?.facts ?? [];
   const input = (value) => JSON.stringify({ file_path: value }, null, 2);
   // Shown: absolute only, relative only, at the end of a patch line, at the very end.
   assert.deepEqual(show(input('/p/src/a.ts'), '/p/src/a.ts'), []);

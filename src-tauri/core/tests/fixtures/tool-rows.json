@@ -1,0 +1,567 @@
+{
+  "byFacts": [
+    {
+      "timestamp": "2026-01-01T00:00:00.000Z",
+      "messageType": "ToolUse",
+      "content": "[Bash] f - {\n  \"command\": \"x\"\n}",
+      "toolCall": {
+        "name": "Bash",
+        "callId": "f",
+        "inputOffset": 11,
+        "inputJson": true,
+        "kind": "command",
+        "pairKey": "0",
+        "answered": false
+      }
+    }
+  ],
+  "codex": [
+    {
+      "timestamp": "2026-01-01T00:00:00.000Z",
+      "messageType": "ToolUse",
+      "content": "[shell] c - {\n  \"command\": [\n    \"bash\",\n    \"-lc\",\n    \"cargo test\"\n  ]\n}",
+      "toolCall": {
+        "name": "shell",
+        "callId": "c",
+        "inputOffset": 12,
+        "inputJson": true,
+        "kind": "command",
+        "command": "cargo test",
+        "pairKey": "0",
+        "answered": true,
+        "failed": true,
+        "exitCode": 101
+      }
+    },
+    {
+      "timestamp": "2026-01-01T00:00:00.000Z",
+      "messageType": "ToolResult",
+      "content": "[Result] c: {\"output\":\"failed\",\"metadata\":{\"exit_code\":101}}",
+      "toolResult": {
+        "callId": "c",
+        "pairKey": "0",
+        "output": "failed"
+      }
+    },
+    {
+      "timestamp": "2026-01-01T00:00:00.000Z",
+      "messageType": "Assistant",
+      "content": "then"
+    },
+    {
+      "timestamp": "2026-01-01T00:00:00.000Z",
+      "messageType": "ToolUse",
+      "content": "[exec_command] d - {\n  \"cmd\": \"ls\"\n}",
+      "toolCall": {
+        "name": "exec_command",
+        "callId": "d",
+        "inputOffset": 19,
+        "inputJson": true,
+        "kind": "command",
+        "command": "ls",
+        "pairKey": "3",
+        "answered": true,
+        "exitCode": 0
+      }
+    },
+    {
+      "timestamp": "2026-01-01T00:00:00.000Z",
+      "messageType": "ToolResult",
+      "content": "[Result] d: Process exited with code 0\nOutput:\na",
+      "toolResult": {
+        "callId": "d",
+        "pairKey": "3",
+        "outputOffset": 12
+      }
+    }
+  ],
+  "command": [
+    {
+      "timestamp": "2026-01-01T00:00:00.000Z",
+      "messageType": "ToolUse",
+      "content": "[Bash] b - {\n  \"command\": \"cd /p && npm run check\",\n  \"description\": \"Type-check\"\n}",
+      "toolCall": {
+        "name": "Bash",
+        "callId": "b",
+        "inputOffset": 11,
+        "inputJson": true,
+        "kind": "command",
+        "pairKey": "0",
+        "answered": true,
+        "failed": true
+      }
+    },
+    {
+      "timestamp": "2026-01-01T00:00:00.000Z",
+      "messageType": "ToolResult",
+      "content": "x\nerror TS2304",
+      "toolUseId": "b",
+      "isError": true,
+      "toolResult": {
+        "pairKey": "0",
+        "isError": true
+      }
+    }
+  ],
+  "edit": [
+    {
+      "timestamp": "2026-01-01T00:00:00.000Z",
+      "messageType": "ToolUse",
+      "content": "[Edit] e - {\n  \"file_path\": \"/p/src/a.ts\",\n  \"new_string\": \"one\\n2\\nthree\\nfour\",\n  \"old_string\": \"one\\ntwo\\nthree\"\n}",
+      "toolCall": {
+        "name": "Edit",
+        "callId": "e",
+        "inputOffset": 11,
+        "inputJson": true,
+        "kind": "edit",
+        "paths": [
+          "/p/src/a.ts"
+        ],
+        "pairKey": "0",
+        "answered": true
+      }
+    },
+    {
+      "timestamp": "2026-01-01T00:00:00.000Z",
+      "messageType": "ToolResult",
+      "content": "updated",
+      "toolUseId": "e",
+      "toolResult": {
+        "pairKey": "0"
+      }
+    }
+  ],
+  "lone": [
+    {
+      "timestamp": "2026-01-01T00:00:00.000Z",
+      "messageType": "ToolResult",
+      "content": "edit: done\nmore",
+      "toolResult": {}
+    }
+  ],
+  "others": [
+    {
+      "timestamp": "2026-01-01T00:00:00.000Z",
+      "messageType": "ToolUse",
+      "content": "[TodoWrite] t - {\"todos\":[{\"content\":\"A\",\"status\":\"completed\"},{\"content\":\"B\",\"status\":\"in_progress\"},{\"content\":\"C\",\"status\":\"pending\"}]}",
+      "toolCall": {
+        "name": "TodoWrite",
+        "callId": "t",
+        "inputOffset": 16,
+        "inputJson": true,
+        "kind": "plan",
+        "pairKey": "0",
+        "answered": false
+      }
+    },
+    {
+      "timestamp": "2026-01-01T00:00:00.000Z",
+      "messageType": "ToolUse",
+      "content": "[update_plan] u - {\n  \"plan\": [\n    {\n      \"status\": \"completed\",\n      \"step\": \"X\"\n    }\n  ]\n}",
+      "toolCall": {
+        "name": "update_plan",
+        "callId": "u",
+        "inputOffset": 18,
+        "inputJson": true,
+        "kind": "plan",
+        "pairKey": "1",
+        "answered": false
+      }
+    },
+    {
+      "timestamp": "2026-01-01T00:00:00.000Z",
+      "messageType": "ToolUse",
+      "content": "[Task] a - {\"description\":\"Find config\",\"subagent_type\":\"Explore\",\"prompt\":\"Look\"}",
+      "toolCall": {
+        "name": "Task",
+        "callId": "a",
+        "inputOffset": 11,
+        "inputJson": true,
+        "kind": "agent",
+        "pairKey": "2",
+        "answered": false
+      }
+    },
+    {
+      "timestamp": "2026-01-01T00:00:00.000Z",
+      "messageType": "ToolUse",
+      "content": "[mcp__github__create_pull_request] m - {\"title\":\"OAuth\",\"draft\":true}",
+      "toolCall": {
+        "name": "mcp__github__create_pull_request",
+        "callId": "m",
+        "inputOffset": 39,
+        "inputJson": true,
+        "kind": "mcp",
+        "mcp": {
+          "server": "github",
+          "tool": "create_pull_request"
+        },
+        "pairKey": "3",
+        "answered": false
+      }
+    },
+    {
+      "timestamp": "2026-01-01T00:00:00.000Z",
+      "messageType": "ToolUse",
+      "content": "[Mystery] x - {\"a\":1,\"b\":\"two\"}",
+      "toolCall": {
+        "name": "Mystery",
+        "callId": "x",
+        "inputOffset": 14,
+        "inputJson": true,
+        "kind": "other",
+        "pairKey": "4",
+        "answered": false
+      }
+    },
+    {
+      "timestamp": "2026-01-01T00:00:00.000Z",
+      "messageType": "ToolUse",
+      "content": "Read src/index.ts",
+      "toolCall": {
+        "name": "Read",
+        "inputOffset": 5,
+        "kind": "read",
+        "pairKey": "5",
+        "answered": false
+      }
+    },
+    {
+      "timestamp": "2026-01-01T00:00:00.000Z",
+      "messageType": "ToolUse",
+      "content": "view",
+      "toolCall": {
+        "name": "view",
+        "input": null,
+        "kind": "read",
+        "pairKey": "6",
+        "answered": false
+      }
+    },
+    {
+      "timestamp": "2026-01-01T00:00:00.000Z",
+      "messageType": "ToolUse",
+      "content": "[Edit] e - {\n  \"file_path\": \"/p/src/a.ts\"\n}",
+      "toolCall": {
+        "name": "Edit",
+        "callId": "e",
+        "inputOffset": 11,
+        "inputJson": true,
+        "kind": "edit",
+        "paths": [
+          "/p/src/a.ts"
+        ],
+        "pairKey": "7",
+        "answered": false
+      }
+    },
+    {
+      "timestamp": "2026-01-01T00:00:00.000Z",
+      "messageType": "ToolUse",
+      "content": "[Bash] b - {\n  \"command\": \"cd /p && ls -la\"\n}",
+      "toolCall": {
+        "name": "Bash",
+        "callId": "b",
+        "inputOffset": 11,
+        "inputJson": true,
+        "kind": "command",
+        "pairKey": "8",
+        "answered": false
+      }
+    }
+  ],
+  "pairing": [
+    {
+      "timestamp": "2026-01-01T00:00:00.000Z",
+      "messageType": "Assistant",
+      "content": "go"
+    },
+    {
+      "timestamp": "2026-01-01T00:00:00.000Z",
+      "messageType": "ToolUse",
+      "content": "[Read] a - {\n  \"file_path\": \"/p/a.ts\"\n}",
+      "toolCall": {
+        "name": "Read",
+        "callId": "a",
+        "inputOffset": 11,
+        "inputJson": true,
+        "kind": "read",
+        "pairKey": "1",
+        "answered": true
+      }
+    },
+    {
+      "timestamp": "2026-01-01T00:00:00.000Z",
+      "messageType": "ToolUse",
+      "content": "[Read] b - {\n  \"file_path\": \"/p/b.ts\"\n}",
+      "toolCall": {
+        "name": "Read",
+        "callId": "b",
+        "inputOffset": 11,
+        "inputJson": true,
+        "kind": "read",
+        "pairKey": "2",
+        "answered": true
+      }
+    },
+    {
+      "timestamp": "2026-01-01T00:00:00.000Z",
+      "messageType": "ToolResult",
+      "content": "B",
+      "toolUseId": "b",
+      "toolResult": {
+        "pairKey": "2"
+      }
+    },
+    {
+      "timestamp": "2026-01-01T00:00:00.000Z",
+      "messageType": "ToolResult",
+      "content": "A",
+      "toolUseId": "a",
+      "toolResult": {
+        "pairKey": "1"
+      }
+    },
+    {
+      "timestamp": "2026-01-01T00:00:00.000Z",
+      "messageType": "Assistant",
+      "content": "next"
+    },
+    {
+      "timestamp": "2026-01-01T00:00:00.000Z",
+      "messageType": "ToolUse",
+      "content": "[Bash] c - {\n  \"command\": \"ls\"\n}",
+      "toolCall": {
+        "name": "Bash",
+        "callId": "c",
+        "inputOffset": 11,
+        "inputJson": true,
+        "kind": "command",
+        "pairKey": "6",
+        "answered": true
+      }
+    },
+    {
+      "timestamp": "2026-01-01T00:00:00.000Z",
+      "messageType": "ToolResult",
+      "content": "no id",
+      "toolResult": {
+        "pairKey": "6"
+      }
+    },
+    {
+      "timestamp": "2026-01-01T00:00:00.000Z",
+      "messageType": "ToolResult",
+      "content": "orphan",
+      "toolResult": {}
+    },
+    {
+      "timestamp": "2026-01-01T00:00:00.000Z",
+      "messageType": "Assistant",
+      "content": "end"
+    }
+  ],
+  "piFailure": [
+    {
+      "timestamp": "2026-01-01T00:00:00.000Z",
+      "messageType": "ToolUse",
+      "content": "write {\"path\":\"/p/a.ts\",\"content\":\"x\"}",
+      "toolCall": {
+        "name": "write",
+        "inputOffset": 6,
+        "inputJson": true,
+        "kind": "write",
+        "paths": [
+          "/p/a.ts"
+        ],
+        "pairKey": "0",
+        "answered": true,
+        "failed": true
+      }
+    },
+    {
+      "timestamp": "2026-01-01T00:00:00.000Z",
+      "messageType": "ToolResult",
+      "content": "write failed: permission denied",
+      "toolResult": {
+        "pairKey": "0"
+      }
+    }
+  ],
+  "read": [
+    {
+      "timestamp": "2026-01-01T00:00:00.000Z",
+      "messageType": "ToolUse",
+      "content": "[Read] r - {\n  \"file_path\": \"/p/a.ts\",\n  \"limit\": 20,\n  \"offset\": 10\n}",
+      "toolCall": {
+        "name": "Read",
+        "callId": "r",
+        "inputOffset": 11,
+        "inputJson": true,
+        "kind": "read",
+        "pairKey": "0",
+        "answered": true
+      }
+    },
+    {
+      "timestamp": "2026-01-01T00:00:00.000Z",
+      "messageType": "ToolResult",
+      "content": "1\n2\n3",
+      "toolUseId": "r",
+      "toolResult": {
+        "pairKey": "0"
+      }
+    },
+    {
+      "timestamp": "2026-01-01T00:00:00.000Z",
+      "messageType": "Assistant",
+      "content": "then"
+    },
+    {
+      "timestamp": "2026-01-01T00:00:00.000Z",
+      "messageType": "ToolUse",
+      "content": "[Grep] g - {\n  \"path\": \"/p/src\",\n  \"pattern\": \"env\"\n}",
+      "toolCall": {
+        "name": "Grep",
+        "callId": "g",
+        "inputOffset": 11,
+        "inputJson": true,
+        "kind": "search",
+        "pairKey": "3",
+        "answered": true
+      }
+    },
+    {
+      "timestamp": "2026-01-01T00:00:00.000Z",
+      "messageType": "ToolResult",
+      "content": "Found 1 file\n/p/src/env.ts",
+      "toolResult": {
+        "pairKey": "3"
+      }
+    }
+  ],
+  "run": [
+    {
+      "timestamp": "2026-01-01T00:00:00.000Z",
+      "messageType": "ToolUse",
+      "content": "[Edit] e - {\n  \"file_path\": \"/p/a.ts\",\n  \"new_string\": \"b\",\n  \"old_string\": \"a\"\n}",
+      "toolCall": {
+        "name": "Edit",
+        "callId": "e",
+        "inputOffset": 11,
+        "inputJson": true,
+        "kind": "edit",
+        "paths": [
+          "/p/a.ts"
+        ],
+        "pairKey": "0",
+        "answered": true
+      }
+    },
+    {
+      "timestamp": "2026-01-01T00:00:00.000Z",
+      "messageType": "ToolResult",
+      "content": "ok",
+      "toolUseId": "e",
+      "toolResult": {
+        "pairKey": "0"
+      }
+    },
+    {
+      "timestamp": "2026-01-01T00:00:00.000Z",
+      "messageType": "ToolUse",
+      "content": "[Write] w - {\n  \"content\": \"x\",\n  \"file_path\": \"/p/a.ts\"\n}",
+      "toolCall": {
+        "name": "Write",
+        "callId": "w",
+        "inputOffset": 12,
+        "inputJson": true,
+        "kind": "write",
+        "paths": [
+          "/p/a.ts"
+        ],
+        "pairKey": "2",
+        "answered": false
+      }
+    },
+    {
+      "timestamp": "2026-01-01T00:00:00.000Z",
+      "messageType": "ToolUse",
+      "content": "[Bash] x - {\n  \"command\": \"npm test\"\n}",
+      "toolCall": {
+        "name": "Bash",
+        "callId": "x",
+        "inputOffset": 11,
+        "inputJson": true,
+        "kind": "command",
+        "pairKey": "3",
+        "answered": true,
+        "failed": true
+      }
+    },
+    {
+      "timestamp": "2026-01-01T00:00:00.000Z",
+      "messageType": "ToolResult",
+      "content": "boom",
+      "toolUseId": "x",
+      "isError": true,
+      "toolResult": {
+        "pairKey": "3",
+        "isError": true
+      }
+    }
+  ],
+  "writes": [
+    {
+      "timestamp": "2026-01-01T00:00:00.000Z",
+      "messageType": "ToolUse",
+      "content": "[MultiEdit] m - {\n  \"edits\": [\n    {\n      \"new_string\": \"b\",\n      \"old_string\": \"a\"\n    },\n    {\n      \"new_string\": \"d\",\n      \"old_string\": \"c\"\n    }\n  ],\n  \"file_path\": \"/p/a\"\n}",
+      "toolCall": {
+        "name": "MultiEdit",
+        "callId": "m",
+        "inputOffset": 16,
+        "inputJson": true,
+        "kind": "edit",
+        "paths": [
+          "/p/a"
+        ],
+        "pairKey": "0",
+        "answered": false
+      }
+    },
+    {
+      "timestamp": "2026-01-01T00:00:00.000Z",
+      "messageType": "ToolUse",
+      "content": "[Write] w - {\n  \"content\": \"a\\nb\\n\",\n  \"file_path\": \"/p/new.ts\"\n}",
+      "toolCall": {
+        "name": "Write",
+        "callId": "w",
+        "inputOffset": 12,
+        "inputJson": true,
+        "kind": "write",
+        "paths": [
+          "/p/new.ts"
+        ],
+        "pairKey": "1",
+        "answered": false
+      }
+    },
+    {
+      "timestamp": "2026-01-01T00:00:00.000Z",
+      "messageType": "ToolUse",
+      "content": "[apply_patch] c - *** Begin Patch\n*** Update File: src/x.rs\n@@\n-old\n+new\n ctx\n*** Add File: src/y.rs\n+y\n*** End Patch",
+      "toolCall": {
+        "name": "apply_patch",
+        "callId": "c",
+        "inputOffset": 18,
+        "kind": "patch",
+        "paths": [
+          "src/x.rs",
+          "src/y.rs"
+        ],
+        "pairKey": "2",
+        "answered": false
+      }
+    }
+  ]
+}

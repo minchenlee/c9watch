@@ -234,6 +234,9 @@ fn claude_conversation(
             images: row.images,
             tool_use_id: row.tool_use_id,
             is_error: row.is_error,
+            tool_call: None,
+            tool_result: None,
+            sent_by: None,
         })
         .collect();
 

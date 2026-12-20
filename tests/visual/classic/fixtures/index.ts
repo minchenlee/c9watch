@@ -19,6 +19,7 @@ import type {
 	Task
 } from '../../../../src/lib/types';
 import type { SubagentInfo } from '../../../../src/lib/stores/subagents';
+import { toolResultRow, toolUseRow, type DemoCall } from '../../../../src/lib/data/demo/tool-rows';
 import type { SubscriptionUsage } from '../../../../src/lib/subscription-usage';
 
 /** The page clock in every test: Tuesday 2026-03-10 15:30:00 UTC. */
@@ -219,14 +220,15 @@ export const diagnostics: DetectionDiagnostics = {
 
 // ── Conversations ──────────────────────────────────────────────────────
 
-const TOPICS = [
-	['Read', 'src/components/VirtualizedTable.tsx'],
-	['Grep', 'useMemo\\( in src/components'],
-	['Bash', 'npm run profile -- --component VirtualizedTable'],
-	['Edit', 'src/components/Row.tsx'],
-	['Bash', 'npm test -- table'],
-	['Read', 'src/hooks/useRows.ts']
-] as const;
+/** Each topic's tool, target, and the call the core reads from `{tool} {target}`. */
+const TOPICS: [string, string, Omit<DemoCall, 'name' | 'input'>][] = [
+	['Read', 'src/components/VirtualizedTable.tsx', { kind: 'read' }],
+	['Grep', 'useMemo\\( in src/components', { kind: 'search' }],
+	['Bash', 'npm run profile -- --component VirtualizedTable', { kind: 'command', command: 'npm run profile -- --component VirtualizedTable' }],
+	['Edit', 'src/components/Row.tsx', { kind: 'edit', paths: ['src/components/Row.tsx'] }],
+	['Bash', 'npm test -- table', { kind: 'command', command: 'npm test -- table' }],
+	['Read', 'src/hooks/useRows.ts', { kind: 'read' }]
+];
 
 /** A long conversation: 30 rounds, every message type, code and lists. */
 function longConversation(sessionId: string): Conversation {
@@ -235,7 +237,7 @@ function longConversation(sessionId: string): Conversation {
 	const at = () => iso((t = Math.max(1, t - 1)));
 	messages.push({ timestamp: at(), messageType: 'User', content: 'Profile and fix the slow render in the dashboard table. It takes about 340ms per keystroke in the filter box.' });
 	for (let round = 0; round < 30; round++) {
-		const [tool, target] = TOPICS[round % TOPICS.length];
+		const [tool, target, call] = TOPICS[round % TOPICS.length];
 		messages.push({
 			timestamp: at(),
 			messageType: 'Thinking',
@@ -249,15 +251,17 @@ function longConversation(sessionId: string): Conversation {
 					? `Step ${round + 1}. I found three causes:\n\n1. \`Row\` gets a new \`style\` object on every render.\n2. \`useRows\` sorts the full list again on each keystroke.\n3. The header measures every column with \`getBoundingClientRect\`.\n\nI fix them one at a time and measure after each fix.`
 					: `Step ${round + 1}. Next I check \`${target}\`.`
 		});
-		messages.push({ timestamp: at(), messageType: 'ToolUse', content: `${tool} ${target}` });
-		messages.push({
-			timestamp: at(),
-			messageType: 'ToolResult',
-			content:
-				round % 3 === 0
-					? '```ts\nexport const Row = memo(function Row({ row, style }: RowProps) {\n  return <div style={style}>{row.cells.map(renderCell)}</div>;\n});\n```'
-					: `ok: ${tool.toLowerCase()} finished in ${120 + round * 7}ms`
-		});
+		const use = toolUseRow({ timestamp: at(), content: `${tool} ${target}` }, { name: tool, input: target, pairKey: `long-${round}`, ...call });
+		messages.push(use);
+		messages.push(
+			toolResultRow(use, {
+				timestamp: at(),
+				content:
+					round % 3 === 0
+						? '```ts\nexport const Row = memo(function Row({ row, style }: RowProps) {\n  return <div style={style}>{row.cells.map(renderCell)}</div>;\n});\n```'
+						: `ok: ${tool.toLowerCase()} finished in ${120 + round * 7}ms`
+			})
+		);
 		if (round % 7 === 6) {
 			messages.push({ timestamp: at(), messageType: 'User', content: `Looks good so far. Keep going and keep the public API of ${target} unchanged.` });
 		}
@@ -271,6 +275,12 @@ function longConversation(sessionId: string): Conversation {
 	return { sessionId, provider: 'claudeCode', messages };
 }
 
+/** A `Read {path}` row and its result, with the call the core reads from them. */
+function readRows(timestamp: string, path: string, content: string): Message[] {
+	const use = toolUseRow({ timestamp, content: `Read ${path}` }, { name: 'Read', input: path, kind: 'read', pairKey: `read-${timestamp}` });
+	return [use, toolResultRow(use, { timestamp, content })];
+}
+
 function shortConversation(session: Session): Conversation {
 	return {
 		sessionId: session.id,
@@ -278,8 +288,7 @@ function shortConversation(session: Session): Conversation {
 		messages: [
 			{ timestamp: iso(40), messageType: 'User', content: session.firstPrompt },
 			{ timestamp: iso(39), messageType: 'Assistant', content: 'I start by reading the existing code.' },
-			{ timestamp: iso(38), messageType: 'ToolUse', content: 'Read src/index.ts' },
-			{ timestamp: iso(38), messageType: 'ToolResult', content: '```ts\nexport { app } from "./app";\n```' },
+			...readRows(iso(38), 'src/index.ts', '```ts\nexport { app } from "./app";\n```'),
 			{ timestamp: iso(5), messageType: 'Assistant', content: session.lastAssistantMessage ?? session.latestMessage }
 		]
 	};
@@ -356,8 +365,7 @@ conversations[historyConversationId] = {
 	messages: [
 		{ timestamp: iso(180), messageType: 'User', content: historyPrompts[0] },
 		{ timestamp: iso(179), messageType: 'Assistant', content: 'I read the auth router first, then add the provider config.' },
-		{ timestamp: iso(178), messageType: 'ToolUse', content: 'Read src/auth/index.ts' },
-		{ timestamp: iso(178), messageType: 'ToolResult', content: '```ts\nexport const authRouter = Router();\n```' },
+		...readRows(iso(178), 'src/auth/index.ts', '```ts\nexport const authRouter = Router();\n```'),
 		{ timestamp: iso(170), messageType: 'Assistant', content: 'Both providers work. Run `npm test -- auth` to check.' }
 	]
 };

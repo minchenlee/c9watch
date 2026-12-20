@@ -4,18 +4,20 @@
  * body made for the tool (a command and its output, an edit as a diff, a
  * plan as a checklist, anything else as fields).
  *
- * The core writes a tool use as `[{tool}] {id} - {input}` (Claude Code,
- * Codex) or `{tool} {input}` (Pi, OpenCode), and a result as its text
- * (Claude Code, with `toolUseId` and `isError` beside it) or as
- * `[Result] {id}: {output}` (Codex). Other shapes are shown as they are.
- * Every function here accepts unknown or malformed input and never throws.
+ * The core reads every tool row (`session::tool_calls`): a tool use carries
+ * `toolCall` (its tool, id, input, kind, the files it changes, whether it
+ * failed, the key its result pairs by) and a result carries `toolResult`
+ * (its call and its output without the wrapper). Where the row's content
+ * already holds the input or output, the core gives its offset there
+ * instead of a copy. This file only lays them out. Every function here accepts unknown or malformed input and never
+ * throws.
  */
 
-import type { Message } from './types';
+import type { Message, ToolKind } from './types';
 import { displayPath, formatActivityDuration, type ToolCallFacts } from './activity-utils';
 import { commandTitle } from './timeline';
 
-// ── Parsing ──────────────────────────────────────────────────────────
+// ── Reading the core's fields ────────────────────────────────────────
 
 export interface ParsedToolUse {
 	/** Tool name as recorded (`Bash`, `mcp__github__create_pull_request`). Empty when unknown. */
@@ -23,6 +25,14 @@ export interface ParsedToolUse {
 	id: string | null;
 	/** The input: an object or array when it is JSON, else its text, else null. */
 	input: unknown;
+	kind: ToolKind;
+	/** Command calls: the command that ran. */
+	command: string;
+	/** Files the call changes, as the core reads them. */
+	paths: string[];
+	/** The core found the call failed from its result. */
+	failed: boolean;
+	mcp: { server: string; tool: string } | null;
 }
 
 export interface ParsedToolResult {
@@ -31,51 +41,66 @@ export interface ParsedToolResult {
 	isError: boolean;
 }
 
-const BRACKETED_USE = /^\[([^\]\n]+)\] (\S+) - ([\s\S]*)$/;
-const PLAIN_USE = /^([\w.:/-]+)(?:\s+([\s\S]*))?$/;
-const BRACKETED_RESULT = /^\[(Result|Error)\] (\S+): ([\s\S]*)$/;
-
-function parseInput(text: string | undefined): unknown {
-	if (text === undefined) return null;
-	const trimmed = text.trim();
-	if (!trimmed) return null;
-	if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
-		try {
-			return JSON.parse(trimmed);
-		} catch {
-			/* not JSON: keep the text */
-		}
+/**
+ * The input of a call. The core leaves `input` out where `content` ends
+ * with it (`inputOffset`), so it is not sent twice.
+ */
+function inputOf(call: NonNullable<Message['toolCall']>, content: string): unknown {
+	if (call.input !== undefined) return call.input;
+	if (typeof call.inputOffset !== 'number') return null;
+	const text = content.slice(call.inputOffset);
+	if (!call.inputJson) return text;
+	try {
+		return JSON.parse(text.trim());
+	} catch {
+		return text;
 	}
-	return text;
 }
 
-export function parseToolUse(message: Pick<Message, 'content' | 'toolUseId'>): ParsedToolUse {
-	const content = typeof message?.content === 'string' ? message.content : '';
-	const ownId = typeof message?.toolUseId === 'string' && message.toolUseId ? message.toolUseId : null;
-	const bracketed = BRACKETED_USE.exec(content);
-	if (bracketed) {
-		const id = ownId ?? (bracketed[2] === 'unknown' ? null : bracketed[2]);
-		return { tool: bracketed[1], id, input: parseInput(bracketed[3]) };
-	}
-	const plain = PLAIN_USE.exec(content.trim());
-	if (plain) return { tool: plain[1], id: ownId, input: parseInput(plain[2]) };
-	return { tool: '', id: ownId, input: content.trim() ? content : null };
+/** The command a command call ran: `command`, else the input as is (the core leaves it out then). */
+function commandOfCall(call: NonNullable<Message['toolCall']>, input: unknown): string {
+	if (typeof call.command === 'string') return call.command;
+	if (call.kind !== 'command') return '';
+	if (typeof input === 'string') return input;
+	const command = record(input).command;
+	return typeof command === 'string' ? command : '';
 }
 
-export function parseToolResult(message: Pick<Message, 'content' | 'toolUseId' | 'isError'>): ParsedToolResult {
+export function parseToolUse(message: Pick<Message, 'content' | 'toolCall' | 'toolUseId'> | null | undefined): ParsedToolUse {
+	const call = message?.toolCall;
 	const content = typeof message?.content === 'string' ? message.content : '';
-	if (typeof message?.toolUseId === 'string' && message.toolUseId) {
-		return { id: message.toolUseId, text: content, isError: message.isError === true };
+	if (!call || typeof call !== 'object') {
+		return { tool: '', id: null, input: content.trim() ? content : null, kind: 'other', command: '', paths: [], failed: false, mcp: null };
 	}
-	const bracketed = BRACKETED_RESULT.exec(content);
-	if (bracketed) {
-		return {
-			id: bracketed[2] === 'unknown' ? null : bracketed[2],
-			text: bracketed[3],
-			isError: bracketed[1] === 'Error' || message?.isError === true
-		};
-	}
-	return { id: null, text: content, isError: message?.isError === true };
+	const input = inputOf(call, content);
+	const id = call.callId ?? message?.toolUseId;
+	return {
+		tool: typeof call.name === 'string' ? call.name : '',
+		id: typeof id === 'string' && id ? id : null,
+		input,
+		kind: call.kind ?? 'other',
+		command: commandOfCall(call, input),
+		paths: Array.isArray(call.paths) ? call.paths.filter((p): p is string => typeof p === 'string') : [],
+		failed: call.failed === true,
+		mcp: call.mcp && typeof call.mcp === 'object' ? call.mcp : null
+	};
+}
+
+export function parseToolResult(message: Pick<Message, 'content' | 'toolResult' | 'isError' | 'toolUseId'> | null | undefined): ParsedToolResult {
+	const content = typeof message?.content === 'string' ? message.content : '';
+	const result = message?.toolResult;
+	const id = result ? (result.callId ?? message?.toolUseId) : null;
+	const text =
+		typeof result?.output === 'string'
+			? result.output
+			: typeof result?.outputOffset === 'number'
+				? content.slice(result.outputOffset)
+				: content;
+	return {
+		id: typeof id === 'string' && id ? id : null,
+		text,
+		isError: result?.isError === true || message?.isError === true
+	};
 }
 
 // ── Pairing calls with results ───────────────────────────────────────
@@ -107,9 +132,8 @@ const isToolRow = (message: Message | undefined) =>
 	message?.messageType === 'ToolUse' || message?.messageType === 'ToolResult';
 
 /**
- * Pairs each result with its call: by id where both have one, else with the
- * earliest call of the same run that has no result yet (agents answer calls
- * in order). A result that matches no call stays a row of its own.
+ * Each result with the call the core paired it with (`pairKey`), and the
+ * runs of tool rows. A result that pairs with no call stays a row of its own.
  */
 export function pairToolCalls(
 	messages: readonly Message[] | null | undefined,
@@ -119,38 +143,21 @@ export function pairToolCalls(
 	const resultFor = new Map<number, number>();
 	const pairedResults = new Set<number>();
 	const callFor = new Map<number, number>();
-	const callById = new Map<string, number>();
+	const callByKey = new Map<string, number>();
 	const uses: (ParsedToolUse | null)[] = list.map((m) => (m?.messageType === 'ToolUse' ? parseToolUse(m) : null));
 	const results: (ParsedToolResult | null)[] = list.map((m) => (m?.messageType === 'ToolResult' ? parseToolResult(m) : null));
 
-	let waiting: number[] = [];
 	for (let i = 0; i < list.length; i += 1) {
-		if (!isToolRow(list[i])) {
-			waiting = [];
-			continue;
-		}
-		const use = uses[i];
-		if (use) {
-			if (use.id && !callById.has(use.id)) callById.set(use.id, i);
-			waiting.push(i);
-			continue;
-		}
-		const result = results[i];
-		if (!result) continue;
-		let call: number | undefined;
-		if (result.id) {
-			const byId = callById.get(result.id);
-			if (byId !== undefined && !resultFor.has(byId)) call = byId;
-		} else {
-			call = waiting.find((index) => !resultFor.has(index) && !uses[index]?.id);
-			if (call === undefined) call = waiting.find((index) => !resultFor.has(index));
-		}
-		if (call !== undefined) {
-			resultFor.set(call, i);
-			pairedResults.add(i);
-			callFor.set(i, call);
-			waiting = waiting.filter((index) => index !== call);
-		}
+		const key = uses[i] ? list[i].toolCall?.pairKey : undefined;
+		if (typeof key === 'string' && !callByKey.has(key)) callByKey.set(key, i);
+	}
+	for (let i = 0; i < list.length; i += 1) {
+		const key = results[i] ? list[i].toolResult?.pairKey : undefined;
+		const call = typeof key === 'string' ? callByKey.get(key) : undefined;
+		if (call === undefined || resultFor.has(call)) continue;
+		resultFor.set(call, i);
+		pairedResults.add(i);
+		callFor.set(i, call);
 	}
 
 	const runStarts = new Map<number, ToolRun>();
@@ -176,9 +183,8 @@ export function pairToolCalls(
 			const use = uses[i];
 			if (use) {
 				run.calls += 1;
-				const result = resultIndex !== undefined ? results[resultIndex] : null;
 				const found = use.id && facts ? facts.get(use.id) : undefined;
-				if (callFailed(use, result, found)) run.failed += 1;
+				if (callFailed(use, found)) run.failed += 1;
 				for (const path of changedPaths(use, found)) files.add(path);
 			} else if (results[i]?.isError) {
 				run.failed += 1;
@@ -238,17 +244,6 @@ export interface ToolCallView {
 	sections: ToolSection[];
 }
 
-const COMMAND_TOOLS = new Set(['Bash', 'BashOutput', 'exec_command', 'shell', 'local_shell', 'container.exec', 'bash', 'run_terminal_cmd', 'write_stdin']);
-const EDIT_TOOLS = new Set(['Edit', 'MultiEdit', 'edit', 'str_replace_based_edit_tool', 'replace']);
-const WRITE_TOOLS = new Set(['Write', 'write', 'create_file', 'write_file']);
-const READ_TOOLS = new Set(['Read', 'read', 'read_file', 'view', 'NotebookRead']);
-const SEARCH_TOOLS = new Set(['Grep', 'Glob', 'grep', 'glob', 'find', 'search_files', 'LS', 'list_dir']);
-const PATCH_TOOLS = new Set(['apply_patch', 'patch']);
-const PLAN_TOOLS = new Set(['TodoWrite', 'update_plan', 'todowrite', 'todo_write']);
-const AGENT_TOOLS = new Set(['Task', 'Agent', 'task', 'spawn_agent']);
-const FETCH_TOOLS = new Set(['WebFetch', 'webfetch', 'fetch']);
-const WEB_SEARCH_TOOLS = new Set(['WebSearch', 'web_search', 'websearch']);
-
 function record(value: unknown): Record<string, unknown> {
 	return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 }
@@ -270,22 +265,6 @@ function lineCount(text: string): number {
 
 function plural(n: number, one: string, many = `${one}s`): string {
 	return `${n} ${n === 1 ? one : many}`;
-}
-
-function commandOf(input: unknown): string {
-	if (typeof input === 'string') return input;
-	const r = record(input);
-	const command = r.command ?? r.cmd;
-	if (typeof command === 'string') return command;
-	if (Array.isArray(command)) {
-		const parts = command.filter((p): p is string => typeof p === 'string');
-		// `["bash", "-lc", "npm test"]`: the script is what ran.
-		if (parts.length >= 3 && /^(ba|z)?sh$/.test(parts[0].split('/').pop() ?? '') && /^-\w*c$/.test(parts[1])) {
-			return parts.slice(2).join(' ');
-		}
-		return parts.join(' ');
-	}
-	return '';
 }
 
 function pathOf(input: unknown): string {
@@ -335,46 +314,13 @@ export function patchLines(patch: string): { lines: DiffLine[]; files: string[] 
 	return { lines, files };
 }
 
-/** Paths an edit, write or patch call changes. */
+/** Paths an edit, write or patch call changes: the core's, and the activity's. */
 function changedPaths(use: ParsedToolUse, found?: ToolCallFacts): string[] {
-	const paths = new Set<string>(found?.paths ?? []);
-	if (EDIT_TOOLS.has(use.tool) || WRITE_TOOLS.has(use.tool)) {
-		const path = pathOf(use.input);
-		if (path) paths.add(path);
-	} else if (PATCH_TOOLS.has(use.tool)) {
-		const patch = typeof use.input === 'string' ? use.input : str(record(use.input).input) || str(record(use.input).patch);
-		for (const path of patchLines(patch).files) paths.add(path);
-	}
-	return [...paths];
+	return [...new Set([...(found?.paths ?? []), ...use.paths])];
 }
 
-/** A Codex output as JSON (`{"output": …, "metadata": {"exit_code": …}}`) or text. */
-function commandOutput(text: string): { text: string; exitCode: number | null } {
-	const trimmed = text.trim();
-	if (trimmed.startsWith('{')) {
-		try {
-			const parsed = record(JSON.parse(trimmed));
-			if (typeof parsed.output === 'string') {
-				const code = record(parsed.metadata).exit_code;
-				return { text: parsed.output, exitCode: typeof code === 'number' ? code : null };
-			}
-		} catch {
-			/* plain text */
-		}
-	}
-	const exited = /Process exited with code (-?\d+)/.exec(text) ?? /^Exit code:? (-?\d+)/m.exec(text);
-	return { text, exitCode: exited ? Number(exited[1]) : null };
-}
-
-function callFailed(use: ParsedToolUse, result: ParsedToolResult | null, found?: ToolCallFacts): boolean {
-	if (found?.failed || result?.isError) return true;
-	// Pi writes a failed result as `{tool} failed: {text}`.
-	if (result && use.tool && result.text.startsWith(`${use.tool} failed: `)) return true;
-	if (result && COMMAND_TOOLS.has(use.tool)) {
-		const { exitCode } = commandOutput(result.text);
-		return exitCode !== null && exitCode !== 0;
-	}
-	return false;
+function callFailed(use: ParsedToolUse, found?: ToolCallFacts): boolean {
+	return use.failed || found?.failed === true;
 }
 
 function shortValue(value: unknown): string {
@@ -422,12 +368,6 @@ function todoItems(input: unknown): TodoItem[] {
 	}).filter((item) => item.text);
 }
 
-/** `mcp__notion__search` → [`notion`, `search`]. */
-function mcpParts(tool: string): [string, string] | null {
-	const match = /^mcp__(.+?)__(.+)$/.exec(tool);
-	return match ? [match[1], match[2]] : null;
-}
-
 /**
  * How one call reads: its line and the body under it. `result` is the result
  * folded into it, if any; `found` what the activity records about it.
@@ -448,7 +388,7 @@ export function describeToolCall(
 		facts: [],
 		added: 0,
 		removed: 0,
-		failed: callFailed(use, result, found ?? undefined),
+		failed: callFailed(use, found ?? undefined) || result?.isError === true,
 		answered: result !== null,
 		sections: []
 	};
@@ -458,13 +398,13 @@ export function describeToolCall(
 		if (result && trimmed) view.sections.push({ kind: 'output', text: trimmed, error: view.failed, tail, label });
 	};
 
-	if (COMMAND_TOOLS.has(tool)) {
-		const command = commandOf(input);
+	if (use.kind === 'command') {
+		const command = use.command;
 		view.arg = firstLine(commandTitle(command)) || command;
 		view.note = str(record(input).description);
 		if (command) view.sections.push({ kind: 'command', text: command });
-		output('Output', true, commandOutput(resultText).text);
-	} else if (EDIT_TOOLS.has(tool)) {
+		output('Output', true);
+	} else if (use.kind === 'edit') {
 		const r = record(input);
 		view.arg = shown(pathOf(input));
 		const edits = Array.isArray(r.edits) ? r.edits.map(record) : [r];
@@ -478,7 +418,7 @@ export function describeToolCall(
 		}
 		if (lines.length) view.sections.push({ kind: 'diff', lines });
 		if (view.failed) output('Error');
-	} else if (WRITE_TOOLS.has(tool)) {
+	} else if (use.kind === 'write') {
 		const content = str(record(input).content);
 		view.arg = shown(pathOf(input));
 		if (content) {
@@ -486,7 +426,7 @@ export function describeToolCall(
 			view.sections.push({ kind: 'diff', lines: content.replace(/\n$/, '').split('\n').map((text) => ({ kind: 'add', text })) });
 		}
 		if (view.failed) output('Error');
-	} else if (PATCH_TOOLS.has(tool)) {
+	} else if (use.kind === 'patch') {
 		const patch = typeof input === 'string' ? input : str(record(input).input) || str(record(input).patch);
 		const { lines, files } = patchLines(patch);
 		view.label = 'Patch';
@@ -494,7 +434,7 @@ export function describeToolCall(
 		if (files.length > 1) view.note = `+${files.length - 1} more`;
 		if (lines.length) view.sections.push({ kind: 'diff', lines });
 		if (view.failed) output('Error');
-	} else if (READ_TOOLS.has(tool)) {
+	} else if (use.kind === 'read') {
 		const r = record(input);
 		view.arg = shown(pathOf(input));
 		const offset = typeof r.offset === 'number' ? r.offset : null;
@@ -505,7 +445,7 @@ export function describeToolCall(
 		}
 		if (result && !view.failed) view.facts.push(plural(lineCount(resultText), 'line'));
 		output('Content');
-	} else if (SEARCH_TOOLS.has(tool)) {
+	} else if (use.kind === 'search') {
 		const r = record(input);
 		const pattern = str(r.pattern) || str(r.query) || str(r.glob);
 		view.arg = pattern ? `"${pattern}"` : shown(pathOf(input));
@@ -515,7 +455,7 @@ export function describeToolCall(
 		if (found2) view.facts.push(`${found2[1]} ${found2[2]}`);
 		else if (/^No (files|matches) found/.test(resultText.trim())) view.facts.push('none');
 		output('Results');
-	} else if (PLAN_TOOLS.has(tool)) {
+	} else if (use.kind === 'plan') {
 		const items = todoItems(input);
 		view.label = 'Plan';
 		const active = items.find((item) => item.status === 'active');
@@ -525,7 +465,7 @@ export function describeToolCall(
 			view.sections.push({ kind: 'todo', items });
 		}
 		if (view.failed) output('Error');
-	} else if (AGENT_TOOLS.has(tool)) {
+	} else if (use.kind === 'agent') {
 		const r = record(input);
 		view.label = 'Agent';
 		view.arg = str(r.description) || firstLine(str(r.prompt) || str(r.message));
@@ -533,22 +473,22 @@ export function describeToolCall(
 		const prompt = str(r.prompt) || str(r.message);
 		if (prompt) view.sections.push({ kind: 'text', text: prompt, label: 'Prompt' });
 		output('Report');
-	} else if (FETCH_TOOLS.has(tool)) {
+	} else if (use.kind === 'fetch') {
 		const r = record(input);
 		view.arg = str(r.url);
 		view.note = firstLine(str(r.prompt));
 		output('Result');
-	} else if (WEB_SEARCH_TOOLS.has(tool)) {
+	} else if (use.kind === 'webSearch') {
 		const r = record(input);
 		const action = record(r.action);
 		view.label = 'Search';
 		view.arg = str(r.query) || str(action.query) || firstStringField(input);
 		output('Results');
 	} else {
-		const mcp = mcpParts(tool);
+		const mcp = use.mcp;
 		if (mcp) {
-			view.label = mcp[0];
-			view.arg = mcp[1];
+			view.label = mcp.server;
+			view.arg = mcp.tool;
 			view.note = firstStringField(input);
 		} else {
 			view.arg = typeof input === 'string' ? firstLine(input) : firstStringField(input);
@@ -560,7 +500,7 @@ export function describeToolCall(
 	}
 
 	for (const line of view.sections.flatMap((s) => (s.kind === 'diff' ? s.lines : []))) {
-		if (line.kind === 'add') view.added += WRITE_TOOLS.has(tool) ? 0 : 1;
+		if (line.kind === 'add') view.added += use.kind === 'write' ? 0 : 1;
 		else if (line.kind === 'del') view.removed += 1;
 	}
 	if (!view.arg && found?.paths.length) view.arg = shown(found.paths[0]);
@@ -594,7 +534,7 @@ export function describeLoneResult(result: ParsedToolResult): ToolCallView {
 }
 
 /** One line for the navigation list: `Edit src/a.ts`, `Bash npm test`. */
-export function toolCallTitle(message: Pick<Message, 'content' | 'toolUseId'>, projectPath?: string | null): string {
+export function toolCallTitle(message: Pick<Message, 'content' | 'toolCall' | 'toolUseId'>, projectPath?: string | null): string {
 	const view = describeToolCall(parseToolUse(message), null, null, projectPath);
 	return [view.label, view.arg].filter(Boolean).join(' ');
 }
