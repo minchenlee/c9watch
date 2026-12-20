@@ -2,6 +2,7 @@
 	import { onMount } from 'svelte';
 	import UsageIndicator from './UsageIndicator.svelte';
 	import { usagePreferences, type UsageProvider } from '$lib/stores/usage-preferences';
+	import { isKnownProvider, providerColor } from '$lib/provider';
 	import { getSubscriptionUsage } from '$lib/api';
 	import { isDemoMode } from '$lib/demo/mode';
 	import { isTauri } from '$lib/ws';
@@ -24,6 +25,8 @@
 	}));
 	const percentagesVisible = $derived($usagePreferences.percentages === 'always' || ($usagePreferences.percentages === 'auto' && showPercentage));
 	const rows = $derived((usage.length ? usage : placeholders).filter(item => $usagePreferences.providers[item.provider as UsageProvider] !== false));
+	/** The provider's registry colour; none in black-and-white mode (the `.monochrome` rule). */
+	const usageColor = (provider: string) => $usagePreferences.colors !== 'monochrome' && isKnownProvider(provider) ? providerColor(provider) : null;
 	const selected = $derived(rows.find(item => item.provider === active));
 
 	function expired(item: SubscriptionUsage) {
@@ -91,7 +94,7 @@
 	{#each rows as item (item.provider)}
 		{@const percent = percentage(item)}
 		{@const stale = expired(item)}
-		<button class="usage-button" data-provider={item.provider} class:warning={percent !== null && percent >= 80}
+		<button class="usage-button" data-provider={item.provider} style:--usage-color={usageColor(item.provider)} class:warning={percent !== null && percent >= 80}
 			class:exhausted={percent !== null && percent >= 100} class:stale class:open={active === item.provider}
 			onkeydown={(event) => {
 				// Keep dashboard shortcuts from consuming Tab while inspecting quotas.
@@ -108,7 +111,7 @@
 		</button>
 	{/each}
 	{#if selected}
-		<div class="tooltip-position" class:above={placement === 'top'} data-provider={selected.provider} style:left={`${tooltipLeft}px`} style:top={placement === 'bottom' ? `${tooltipTop}px` : undefined} style:bottom={placement === 'top' ? `${tooltipBottom}px` : undefined}>
+		<div class="tooltip-position" class:above={placement === 'top'} data-provider={selected.provider} style:--usage-color={usageColor(selected.provider)} style:left={`${tooltipLeft}px`} style:top={placement === 'bottom' ? `${tooltipTop}px` : undefined} style:bottom={placement === 'top' ? `${tooltipBottom}px` : undefined}>
 		<div class="usage-tooltip" id={`usage-tooltip-${selected.provider}`} role="tooltip"
 			style:max-height={`${tooltipMaxHeight}px`}>
 			<div class="tooltip-heading"><strong>{selected.name}</strong><span>{$isDemoMode ? 'DEMO' : selected.plan ?? 'SUBSCRIPTION'}</span></div>
@@ -146,9 +149,6 @@
 	.subscription-usage { display: flex; align-items: center; gap: 10px; padding: 0 10px; -webkit-app-region: no-drag; }
 	.subscription-usage.compact { gap: 2px; padding: 0 6px; }
 	.usage-button { display: flex; align-items: center; gap: 4px; padding: 0; border: 0; background: transparent; color: var(--text-primary); cursor: pointer; font-family: var(--font-mono); }
-	[data-provider="claudeCode"] { --usage-color: var(--accent-amber); }
-	[data-provider="codex"] { --usage-color: var(--accent-blue); }
-	[data-provider="cursor"] { --usage-color: var(--accent-purple); }
 	.monochrome [data-provider] { --usage-color: var(--text-primary); }
 	.usage-value { font-size: 10px; font-variant-numeric: tabular-nums; min-width: 26px; }
 	.warning { color: #ffb547; }

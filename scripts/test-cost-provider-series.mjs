@@ -1,26 +1,35 @@
 // Golden checks for the COST tab provider series and window totals in
 // src/lib/cost-semantics.ts. The reference functions are copies of the inline
 // CostTracker.svelte code before PROVIDER_SERIES and summarizeCostDays existed,
-// reduced to take the per-provider values (claudeCode, codex, cursor, pi),
-// with oh-my-pi (omp) added as a fifth series after them.
+// reduced to take the per-provider values in stacking order (claudeCode,
+// cursor, omp, codex, pi), with the registry's fill colours.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import {
+import { createModuleLoader } from './typescript-fixture.mjs';
+
+const loader = createModuleLoader();
+await loader.load('./provider', '../src/lib/provider.ts');
+const {
 	PROVIDER_SERIES,
+	seriesColor,
 	providerSeriesBlocks,
 	providerSeriesBreakdown,
 	providerSeriesGradient,
 	summarizeCostDays,
 	summarizeCostSessions
-} from '../src/lib/cost-semantics.ts';
+} = await loader.load('./cost-semantics', '../src/lib/cost-semantics.ts');
 
-function referenceGradient([claude, codex, cursor, pi, omp]) {
+const registry = JSON.parse(readFileSync(new URL('../src-tauri/core/src/harness/registry.json', import.meta.url), 'utf8'));
+const fill = (id) => registry.providers.find((p) => p.provider === id).color.fill;
+
+function referenceGradient([claude, cursor, omp, codex, pi]) {
 	const providers = [
-		{ color: 'var(--accent-amber)', value: claude },
-		{ color: 'var(--accent-blue)', value: codex },
-		{ color: 'var(--accent-purple)', value: cursor },
-		{ color: 'var(--accent-green)', value: pi },
-		{ color: 'var(--accent-pink)', value: omp }
+		{ color: fill('claudeCode'), value: claude },
+		{ color: fill('cursor'), value: cursor },
+		{ color: fill('omp'), value: omp },
+		{ color: fill('codex'), value: codex },
+		{ color: fill('pi'), value: pi }
 	];
 	const total = providers.reduce((sum, provider) => sum + provider.value, 0);
 	let offset = 0;
@@ -36,10 +45,10 @@ function referenceGradient([claude, codex, cursor, pi, omp]) {
 function referenceBreakdown(values, format) {
 	const providers = [
 		{ label: 'Claude Code', provider: 'claudeCode' },
-		{ label: 'Codex', provider: 'codex' },
 		{ label: 'Cursor', provider: 'cursor' },
-		{ label: 'Pi', provider: 'pi' },
-		{ label: 'oh-my-pi', provider: 'omp' }
+		{ label: 'oh-my-pi', provider: 'omp' },
+		{ label: 'Codex', provider: 'codex' },
+		{ label: 'Pi', provider: 'pi' }
 	];
 	const total = values.reduce((sum, value) => sum + value, 0);
 	const percentage = (value) => total > 0 ? `${((value / total) * 100).toFixed(0)}%` : '0%';
@@ -48,14 +57,14 @@ function referenceBreakdown(values, format) {
 		.join(', ');
 }
 
-function referenceBlocks(fillPct, totalCols, [claude, codex, cursor, pi, omp]) {
+function referenceBlocks(fillPct, totalCols, [claude, cursor, omp, codex, pi]) {
 	const filled = Math.round((fillPct / 100) * totalCols);
 	const providers = [
 		{ type: 'claude', value: claude },
-		{ type: 'codex', value: codex },
 		{ type: 'cursor', value: cursor },
-		{ type: 'pi', value: pi },
-		{ type: 'omp', value: omp }
+		{ type: 'omp', value: omp },
+		{ type: 'codex', value: codex },
+		{ type: 'pi', value: pi }
 	];
 	const total = providers.reduce((sum, provider) => sum + provider.value, 0);
 	const arr = [];
@@ -109,10 +118,16 @@ const fmtUsd = (n) => `$${n.toFixed(2)}`;
 const fmtTok = (n) => `${Math.round(n)}`;
 
 test('PROVIDER_SERIES keeps provider ids, css types and order', () => {
-	assert.deepEqual(PROVIDER_SERIES.map((s) => s.provider), ['claudeCode', 'codex', 'cursor', 'pi', 'omp']);
-	assert.deepEqual(PROVIDER_SERIES.map((s) => s.type), ['claude', 'codex', 'cursor', 'pi', 'omp']);
-	assert.deepEqual(PROVIDER_SERIES.map((s) => s.label.toUpperCase()), ['CLAUDE CODE', 'CODEX', 'CURSOR', 'PI', 'OH-MY-PI']);
+	assert.deepEqual(PROVIDER_SERIES.map((s) => s.provider), ['claudeCode', 'cursor', 'omp', 'codex', 'pi']);
+	assert.deepEqual(PROVIDER_SERIES.map((s) => s.type), ['claude', 'cursor', 'omp', 'codex', 'pi']);
+	assert.deepEqual(PROVIDER_SERIES.map((s) => s.label.toUpperCase()), ['CLAUDE CODE', 'CURSOR', 'OH-MY-PI', 'CODEX', 'PI']);
 	assert.deepEqual(PROVIDER_SERIES.filter((s) => s.alwaysInLegend).map((s) => s.provider), ['claudeCode', 'codex']);
+	// Each series is painted in its registry fill, by type as well.
+	for (const s of PROVIDER_SERIES) {
+		assert.equal(s.color, fill(s.provider));
+		assert.equal(seriesColor(s.type), s.color);
+	}
+	assert.equal(seriesColor('empty'), null);
 });
 
 test('providerSeriesGradient matches the old inline gradient', () => {

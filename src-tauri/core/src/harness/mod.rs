@@ -120,6 +120,11 @@ pub struct HarnessEntry {
     /// The short badge of dense rows (`providerShortLabel` in
     /// `src/lib/provider.ts`, which reads it from here).
     pub short_label: String,
+    /// The provider's colour in the UI, the same everywhere: `text` on
+    /// badges, menu markers and dense-row tags, `fill` in charts. Never a
+    /// status colour (tested in `scripts/test-provider-colors.mjs`); the
+    /// macOS widget repeats `text` in `Theme.providerColor` (tested).
+    pub color: ProviderColor,
     /// The name `c9watch --help` uses when it is not the label ("Cursor
     /// Agent"). See [`cli_about`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -161,6 +166,14 @@ pub struct HarnessEntry {
     /// files.
     pub record_files: Option<OneOrMany>,
     pub known_record_types: Vec<String>,
+}
+
+/// `color` of a registry entry: two `#rrggbb` values of one hue.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProviderColor {
+    pub text: String,
+    pub fill: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -17,7 +17,7 @@ const ids = registry.providers.map((p) => p.provider);
 const labels = registry.providers.map((p) => p.label);
 
 /** A registry with one more provider than the real one, as a JSON module. */
-const SIXTH = { provider: 'sixthHarness', label: 'Sixth Harness', shortLabel: 'SIX' };
+const SIXTH = { provider: 'sixthHarness', label: 'Sixth Harness', shortLabel: 'SIX', color: { text: '#ffffff', fill: '#999999' } };
 const withSixth = dataUrl(
   `export default ${JSON.stringify({ ...registry, providers: [...registry.providers, SIXTH] })};`
 );
@@ -171,9 +171,12 @@ test('the macOS widget colours only badge labels', () => {
 
 // The same in the app: the badge's base colour is the muted one, and only
 // the providers with a colour of their own get a class.
-test('the app badge of a provider without a colour is muted', () => {
+test('the app badge is in the registry colour, and muted for a source without one', () => {
   const source = text('../src/lib/components/ProviderBadge.svelte');
   assert.match(source, /\.provider-badge, \.surface-badge \{[^}]*color: var\(--text-muted\);/);
   assert.doesNotMatch(source, /\t\.provider-badge \{ color:/);
-  assert.match(source, /\.provider-badge\.claudeCode \{ color: var\(--accent-amber\);/);
+  // No per-provider rule: the colour comes from the registry (`providerColor`).
+  assert.doesNotMatch(source, /\.provider-badge\.(claudeCode|codex|cursor|pi|opencode)\b/);
+  assert.match(source, /class:colored=\{color !== null\} style:--provider-color=\{color\}/);
+  assert.match(source, /\.provider-badge\.colored \{ color: var\(--provider-color\);/);
 });

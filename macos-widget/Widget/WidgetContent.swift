@@ -201,7 +201,7 @@ struct WidgetContent: View {
     }
 }
 
-/// `.provider-badge`: mono 8px bold, 1px border, amber for Claude Code.
+/// `.provider-badge`: mono 8px bold, 1px border, in `Theme.providerColor`.
 struct ProviderBadge: View {
     let label: String
 
