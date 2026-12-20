@@ -26,6 +26,7 @@ const context = vm.createContext({
     if (name === '$lib/api') return { getSubscriptionUsage: () => new Promise((resolve, reject) => { requests.push(resolve); failures.push(reject); }) };
     if (name === '$lib/demo/mode') return { isDemoMode: writable(false) };
     if (name === '$lib/ws') return { isTauri: () => desktop };
+    if (name === '$lib/provider') return { isKnownProvider: () => true, providerColor: () => '#000000' };
     throw new Error(`Unexpected dependency: ${name}`);
   },
   $state: x => x, $derived: x => x, $props: () => ({}),

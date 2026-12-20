@@ -1015,6 +1015,27 @@ mod tests {
         );
     }
 
+    /// The macOS widget paints each badge in the registry's `color.text`
+    /// (`Theme.providerColor`, keyed by the badge label).
+    #[test]
+    fn widget_badge_colors_are_the_registry_colors() {
+        let theme = include_str!("../../../../../macos-widget/Widget/Theme.swift");
+        for a in registry().adapters() {
+            let p = a.provider();
+            if p == SessionProvider::Reported {
+                continue;
+            }
+            let hex = a
+                .harness()
+                .color
+                .text
+                .trim_start_matches('#')
+                .to_uppercase();
+            let line = format!("case \"{}\": return Color(hex: 0x{hex})", badge_label(p));
+            assert!(theme.contains(&line), "Theme.swift lacks `{line}`");
+        }
+    }
+
     /// The alert rules a provider supports follow its capabilities
     /// (`docs/alerts.md`).
     #[test]

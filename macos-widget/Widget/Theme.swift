@@ -19,13 +19,6 @@ enum Theme {
     static let statusPermission = Color(hex: 0xFF6600)
     static let statusInput = Color(hex: 0x00FF88)
 
-    // Accents (provider badges, ProviderBadge.svelte)
-    static let accentBlue = Color(hex: 0x0070F3)
-    static let accentGreen = Color(hex: 0x00FF88)
-    static let accentAmber = Color(hex: 0xFF6600)
-    static let accentPurple = Color(hex: 0x7928CA)
-    static let accentPink = Color(hex: 0xFF69B4)
-
     // Glass background (widget only; the app stays solid black).
     /// Black over the system material. Keeps Classic's white and gray text
     /// readable when the material shows a bright wallpaper or light mode.
@@ -54,22 +47,26 @@ enum Theme {
         }
     }
 
-    /// `.provider-badge` colors in `ProviderBadge.svelte`, keyed by label.
+    /// Provider badge colors: `color.text` of each entry in
+    /// `src-tauri/core/src/harness/registry.json`, keyed by badge label
+    /// (a Rust test checks they match). Never a status color.
     static func providerColor(_ label: String) -> Color {
         switch label {
-        case "CODEX": return accentBlue
-        case "CURSOR": return accentPurple
-        case "PI": return accentGreen
-        case "OPENCODE": return accentPink
-        case "CLAUDE CODE": return accentAmber
+        case "CLAUDE CODE": return Color(hex: 0xF2B38F)
+        case "CODEX": return Color(hex: 0x8F9BFB)
+        case "CURSOR": return Color(hex: 0x59BBFB)
+        case "PI": return Color(hex: 0x5CDFD8)
+        case "OPENCODE": return Color(hex: 0xF893BC)
+        case "COPILOT": return Color(hex: 0xD5A8F8)
+        case "GROK BUILD CLI": return Color(hex: 0xDEDEDE)
+        case "OH-MY-PI": return Color(hex: 0xF2D767)
+        case "ANTIGRAVITY": return Color(hex: 0x8DCD8E)
         case "REPORTED": return textSecondary
         default: return textMuted
         }
     }
 }
 
-/// `--font-pixel`, `--font-mono`, `--font-sans`. The Geist files are copied
-/// from `static/fonts` into the extension bundle and registered on first use.
 enum ThemeFont {
     static let pixelName = "GeistPixel-Square"
     static let monoName = "GeistMono"
