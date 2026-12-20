@@ -1238,7 +1238,7 @@ fn strip_separator(rest: &str) -> &str {
 fn cursor_key_candidates(dir: &Path, rest: &str) -> Vec<(usize, PathBuf)> {
     let mut found: Vec<(usize, bool, PathBuf)> = Vec::new();
     let Ok(entries) = fs::read_dir(dir) else {
-        return Vec::new();
+        return probe_hyphenated_children(dir, rest);
     };
     for entry in entries.flatten() {
         let name = entry.file_name();
@@ -1263,6 +1263,24 @@ fn cursor_key_candidates(dir: &Path, rest: &str) -> Vec<(usize, PathBuf)> {
     }
     found.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
     found.into_iter().map(|(n, _, p)| (n, p)).collect()
+}
+
+/// For a directory that can be searched but not listed (mode 0711): try the
+/// hyphen-joined prefixes of `rest` as names, longest first. Names with `.` or
+/// `_` can't be recovered this way, but plain and hyphenated ones still can.
+fn probe_hyphenated_children(dir: &Path, rest: &str) -> Vec<(usize, PathBuf)> {
+    let parts: Vec<&str> = rest.split('-').collect();
+    (1..=parts.len())
+        .rev()
+        .filter_map(|j| {
+            let name = parts[..j].join("-");
+            if name.is_empty() {
+                return None;
+            }
+            let path = dir.join(&name);
+            path.is_dir().then_some((name.len(), path))
+        })
+        .collect()
 }
 
 /// Depth-first search for a directory whose full path encodes to `rest`.
@@ -2508,6 +2526,21 @@ mod tests {
         fs::remove_file(tmp.path().join("foo.bar")).unwrap();
         fs::create_dir_all(tmp.path().join("foo_bar")).unwrap();
         assert_eq!(decode_cursor_project_key(&encode_cursor_path(&real)), real);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn decode_walks_through_a_directory_that_cannot_be_listed() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let shared = tmp.path().join("shared");
+        let real = shared.join("team").join("project");
+        fs::create_dir_all(&real).unwrap();
+        fs::set_permissions(&shared, fs::Permissions::from_mode(0o711)).unwrap();
+        let listable = fs::read_dir(&shared).is_ok(); // root ignores the mode
+        let decoded = decode_cursor_project_key(&encode_cursor_path(&real));
+        fs::set_permissions(&shared, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(decoded, real, "listable={listable}");
     }
 
     #[test]
