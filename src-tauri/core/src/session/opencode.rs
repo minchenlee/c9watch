@@ -794,6 +794,9 @@ fn parse_conversation(
                 images: Vec::new(),
                 tool_use_id: None,
                 is_error: false,
+                tool_call: None,
+                tool_result: None,
+                sent_by: None,
             });
         }
     }

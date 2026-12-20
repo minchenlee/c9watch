@@ -109,7 +109,7 @@ c9watch view <session-id>                       # full conversation
 c9watch view <session-id> --last 5              # last 5 messages (saves tokens)
 ```
 
-Session IDs support prefix matching — `c9watch view abc` resolves to the full UUID if unambiguous. Prefix with the provider when ambiguous: `c9watch view pi:abc`. System XML tags are automatically stripped from output.
+Session IDs support prefix matching — `c9watch view abc` resolves to the full UUID if unambiguous. Prefix with the provider when ambiguous: `c9watch view pi:abc`. System XML tags are automatically stripped from output. Tool rows carry `toolCall` (tool `name`, `kind`, parsed `input`, `command`, changed `paths`, `failed`, `exitCode`) and `toolResult` (its `output`); a result and its call share `pairKey`. A user row another agent sent carries `sentBy` (`from`, `source`, `body`).
 
 When viewing conversations, prefer `--last N` to avoid loading thousands of tokens from long sessions. Start with `--last 5` and go larger only if needed.
 

@@ -2,7 +2,7 @@
 	import type { Message } from '$lib/types';
 	import { renderMarkdown } from '$lib/markdown';
 	import { formatMessageTime } from '$lib/time-utils';
-	import { agentMessageSenders, parseAgentMessage } from '$lib/agent-message';
+	import { agentMessageParts, agentMessageSenders } from '$lib/agent-message';
 
 	interface Props {
 		message: Message;
@@ -19,7 +19,7 @@
 
 	// A user turn another agent sent (Herdr Core, teammates, cross-session):
 	// the transcript records it as input, the bubble names who sent it.
-	let agentParts = $derived(isUser ? parseAgentMessage(message.content) : null);
+	let agentParts = $derived(agentMessageParts(message));
 	let agentSenders = $derived(agentParts ? agentMessageSenders(agentParts) : []);
 
 	let roleLabel = $derived.by(() => {
