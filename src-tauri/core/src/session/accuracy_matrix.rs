@@ -77,7 +77,7 @@ enum Source {
     Antigravity,
 }
 
-const SOURCES: [Source; 12] = [
+const SOURCES: [Source; 13] = [
     Source::ClaudeCli,
     Source::ClaudeLegacy,
     Source::Codex,
