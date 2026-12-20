@@ -37,12 +37,12 @@ The table is generated from them for the providers c9watch has a reader
 for, and a test compares it with this page:
 
 <!-- harness:alerts:start -->
-| Rule | Claude Code | Codex | Cursor | Pi | OpenCode | Copilot | Grok Build | oh-my-pi |
-|---|---|---|---|---|---|---|---|---|
-| `stalled` | yes | yes | yes | yes | not applicable | not applicable | not applicable | yes |
-| `waiting` | yes | yes | yes | yes | not applicable | yes | yes | yes |
-| `cost` | yes | yes | not applicable | yes | not applicable | not applicable | not applicable | yes |
-| `error` | yes | not applicable | not applicable | yes | not applicable | yes | yes | yes |
+| Rule | Claude Code | Codex | Cursor | Pi | OpenCode | Copilot | Grok Build | oh-my-pi | Antigravity |
+|---|---|---|---|---|---|---|---|---|---|
+| `stalled` | yes | yes | yes | yes | not applicable | not applicable | not applicable | yes | yes |
+| `waiting` | yes | yes | yes | yes | not applicable | yes | yes | yes | yes |
+| `cost` | yes | yes | not applicable | yes | not applicable | not applicable | not applicable | yes | not applicable |
+| `error` | yes | not applicable | not applicable | yes | not applicable | yes | yes | yes | not applicable |
 <!-- harness:alerts:end -->
 
 Per provider (the numbers point to the notes below):
