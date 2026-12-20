@@ -1202,52 +1202,85 @@ pub(crate) fn decode_cursor_project_key(encoded: &str) -> PathBuf {
     if encoded.is_empty() {
         return PathBuf::from("/");
     }
-    let mut current = PathBuf::from("/");
+    let root = PathBuf::from("/");
+    let mut budget = DECODE_READ_DIR_BUDGET;
+    if let Some(found) = resolve_cursor_key(&root, encoded, &mut budget) {
+        return found;
+    }
+    // Nothing on disk spells the whole key: keep the longest directory prefix
+    // that matches and append the rest unchanged.
+    let mut current = root;
     let mut rest = encoded;
     while !rest.is_empty() {
-        let mut best: Option<(usize, bool, PathBuf)> = None;
-        if let Ok(entries) = fs::read_dir(&current) {
-            for entry in entries.flatten() {
-                let name = entry.file_name();
-                let Some(name_str) = name.to_str() else {
-                    continue;
-                };
-                let encoded_name = encode_cursor_component(name_str);
-                let consumed = if encoded_token_fits(rest, &encoded_name) {
-                    encoded_name.len()
-                } else if name_str != encoded_name && encoded_token_fits(rest, name_str) {
-                    name_str.len()
-                } else {
-                    continue;
-                };
-                let hyphenated = name_str == encoded_name;
-                let better = match &best {
-                    None => true,
-                    Some((best_len, _, _)) if consumed > *best_len => true,
-                    Some((best_len, best_hyphen, _))
-                        if consumed == *best_len && hyphenated && !*best_hyphen =>
-                    {
-                        true
-                    }
-                    _ => false,
-                };
-                if better {
-                    best = Some((consumed, hyphenated, current.join(name_str)));
-                }
+        match cursor_key_candidates(&current, rest).into_iter().next() {
+            Some((consumed, next)) => {
+                current = next;
+                rest = strip_separator(&rest[consumed..]);
             }
-        }
-        if let Some((consumed, _, next)) = best {
-            current = next;
-            rest = &rest[consumed..];
-            if let Some(stripped) = rest.strip_prefix('-') {
-                rest = stripped;
+            None => {
+                current = current.join(rest);
+                break;
             }
-        } else {
-            current = current.join(rest);
-            break;
         }
     }
     current
+}
+
+/// Upper bound on directories read while backtracking through one key.
+const DECODE_READ_DIR_BUDGET: usize = 256;
+
+fn strip_separator(rest: &str) -> &str {
+    rest.strip_prefix('-').unwrap_or(rest)
+}
+
+/// Directories in `dir` whose encoded name starts `rest`, longest match first;
+/// on a tie, a name that is already hyphenated wins.
+fn cursor_key_candidates(dir: &Path, rest: &str) -> Vec<(usize, PathBuf)> {
+    let mut found: Vec<(usize, bool, PathBuf)> = Vec::new();
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        let encoded_name = encode_cursor_component(name_str);
+        let consumed = if encoded_token_fits(rest, &encoded_name) {
+            encoded_name.len()
+        } else if name_str != encoded_name && encoded_token_fits(rest, name_str) {
+            name_str.len()
+        } else {
+            continue;
+        };
+        let path = dir.join(name_str);
+        // A project path is made of directories; a sibling file such as
+        // `foo.bar` must not swallow `foo/bar/project`.
+        if !path.is_dir() {
+            continue;
+        }
+        found.push((consumed, name_str == encoded_name, path));
+    }
+    found.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
+    found.into_iter().map(|(n, _, p)| (n, p)).collect()
+}
+
+/// Depth-first search for a directory whose full path encodes to `rest`.
+fn resolve_cursor_key(dir: &Path, rest: &str, budget: &mut usize) -> Option<PathBuf> {
+    if *budget == 0 {
+        return None;
+    }
+    *budget -= 1;
+    for (consumed, next) in cursor_key_candidates(dir, rest) {
+        let remaining = strip_separator(&rest[consumed..]);
+        if remaining.is_empty() {
+            return Some(next);
+        }
+        if let Some(found) = resolve_cursor_key(&next, remaining, budget) {
+            return Some(found);
+        }
+    }
+    None
 }
 
 fn looks_like_uuid(value: &str) -> bool {
@@ -2460,6 +2493,20 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let real = tmp.path().join("first.last").join("pr").join("my_project");
         fs::create_dir_all(&real).unwrap();
+        assert_eq!(decode_cursor_project_key(&encode_cursor_path(&real)), real);
+    }
+
+    #[test]
+    fn decode_ignores_files_and_backtracks_past_a_dead_end() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = tmp.path().join("foo").join("bar").join("project");
+        fs::create_dir_all(&real).unwrap();
+        // A file that encodes the same as `foo/bar` must not be picked.
+        fs::write(tmp.path().join("foo.bar"), "").unwrap();
+        assert_eq!(decode_cursor_project_key(&encode_cursor_path(&real)), real);
+        // A directory `foo_bar` without `project` inside is a dead end.
+        fs::remove_file(tmp.path().join("foo.bar")).unwrap();
+        fs::create_dir_all(tmp.path().join("foo_bar")).unwrap();
         assert_eq!(decode_cursor_project_key(&encode_cursor_path(&real)), real);
     }
 
