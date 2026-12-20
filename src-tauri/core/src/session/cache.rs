@@ -357,6 +357,20 @@ fn hash_prefix_guard(path: impl Source, len: u64) -> io::Result<(PrefixGuard, u6
     ))
 }
 
+/// The head and tail guard of the first `len` bytes of the file at `path`,
+/// as plain numbers a cache can keep between processes: the length, then
+/// the two hashes. `None` when the file is shorter or cannot be read.
+pub(crate) fn prefix_guard_words(path: impl Source, len: u64) -> Option<Vec<u64>> {
+    if path.metadata().ok()?.len() < len {
+        return None;
+    }
+    let (guard, _) = hash_prefix_guard(path, len).ok()?;
+    let mut words = vec![guard.len];
+    words.extend(guard.head_hash.0);
+    words.extend(guard.tail_hash.0);
+    Some(words)
+}
+
 fn hash_file_prefix_with_bytes(path: impl Source, len: u64) -> io::Result<(PrefixSnapshot, u64)> {
     let (hash, full_bytes) = hash_range(path, 0, len)?;
     let (guard, guard_bytes) = hash_prefix_guard(path, len)?;
@@ -478,6 +492,85 @@ pub(crate) struct IncrementalEntry<T> {
     #[cfg(test)]
     pub(crate) last_prefix_validation_bytes: u64,
     pub(crate) last_access: Instant,
+}
+
+/// An [`IncrementalEntry`] as `session::scan_store` keeps it between
+/// processes: everything but the two instants, which a new process starts
+/// from the time it read the entry.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct StoredEntry<T> {
+    len: u64,
+    modified_ns: u64,
+    changed_ns: u64,
+    identity: u64,
+    offset: u64,
+    hash: [u64; HASH_LANES],
+    guard_len: u64,
+    head: [u64; HASH_LANES],
+    tail: [u64; HASH_LANES],
+    next_full_verify_offset: u64,
+    pub(crate) value: T,
+}
+
+impl<T> IncrementalEntry<T> {
+    /// The entry for the store, with `value` as the store writes it. `None`
+    /// for an entry a later process could not trust: no prefix hash, or a
+    /// stamp too weak for the unchanged fast path.
+    pub(crate) fn to_stored<U>(&self, value: impl FnOnce(&T) -> U) -> Option<StoredEntry<U>> {
+        let prefix = self.prefix?;
+        if !self.stamp.supports_unchanged_fast_path() {
+            return None;
+        }
+        Some(StoredEntry {
+            len: self.stamp.len,
+            modified_ns: u64::try_from(self.stamp.modified_nanos).ok()?,
+            changed_ns: u64::try_from(self.stamp.changed_nanos).ok()?,
+            identity: self.stamp.identity,
+            offset: self.offset,
+            hash: prefix.hash.0,
+            guard_len: prefix.guard.len,
+            head: prefix.guard.head_hash.0,
+            tail: prefix.guard.tail_hash.0,
+            next_full_verify_offset: self.next_full_verify_offset,
+            value: value(&self.value),
+        })
+    }
+
+    /// The entry a stored one stands for, as of `now`. A file with the same
+    /// stamp is then answered from it for the next
+    /// [`PREFIX_FULL_REVALIDATION_INTERVAL`], as an entry this process built
+    /// would be; a grown file has its prefix checked before its new lines
+    /// are folded in.
+    pub(crate) fn from_stored<U>(
+        stored: StoredEntry<U>,
+        value: impl FnOnce(U) -> T,
+        now: Instant,
+    ) -> Self {
+        Self {
+            stamp: FileVersion {
+                len: stored.len,
+                modified_nanos: u128::from(stored.modified_ns),
+                changed_nanos: u128::from(stored.changed_ns),
+                identity: stored.identity,
+            },
+            offset: stored.offset,
+            value: value(stored.value),
+            prefix: Some(PrefixSnapshot {
+                hash: ContentHash(stored.hash),
+                guard: PrefixGuard {
+                    len: stored.guard_len,
+                    head_hash: ContentHash(stored.head),
+                    tail_hash: ContentHash(stored.tail),
+                },
+            }),
+            next_full_verify_offset: stored.next_full_verify_offset,
+            last_full_validation_at: now,
+            #[cfg(test)]
+            last_prefix_validation_bytes: 0,
+            last_access: now,
+        }
+    }
 }
 
 /// Bring one cache entry up to date with the file at `path`.
@@ -906,6 +999,46 @@ mod tests {
             |lines| lines.len(),
             |count, lines| count + lines.len(),
         )
+    }
+
+    #[test]
+    fn a_stored_entry_answers_for_the_same_file_and_folds_what_it_gained() {
+        use std::io::Write;
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("lines.jsonl");
+        std::fs::write(&path, b"a\nb\n").unwrap();
+        let t0 = Instant::now();
+        let entry = refresh_line_count(None, &path, t0).unwrap();
+        let Some(stored) = entry.to_stored(|count| *count) else {
+            assert!(!entry.stamp.supports_unchanged_fast_path());
+            return;
+        };
+        let text = serde_json::to_string(&stored).unwrap();
+        let later = |text: &str| {
+            let stored: super::StoredEntry<usize> = serde_json::from_str(text).unwrap();
+            // A value no read of the file gives, to see whether it was read.
+            super::IncrementalEntry::from_stored(stored, |count| count + 100, t0)
+        };
+
+        // Same file: the stored value, with no read.
+        let entry = refresh_line_count(Some(later(&text)), &path, t0).unwrap();
+        assert_eq!(entry.value, 102);
+
+        // Grown file: the stored value plus the new lines.
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        file.write_all(b"c\n").unwrap();
+        drop(file);
+        let entry = refresh_line_count(Some(later(&text)), &path, t0).unwrap();
+        assert_eq!(entry.value, 103);
+        assert_eq!(entry.offset, 6);
+
+        // Same size, other bytes: read again from the start.
+        std::fs::write(&path, b"x\ny\nz\n").unwrap();
+        let entry = refresh_line_count(Some(later(&text)), &path, t0).unwrap();
+        assert_eq!(entry.value, 3);
     }
 
     #[test]

@@ -193,7 +193,8 @@ fn record_new_baselines(seen: &mut HashSet<String>, sessions: &[Session], first_
 /// Start the background polling loop
 ///
 /// This function spawns a background thread that:
-/// 1. Detects active Claude sessions every 2-3 seconds
+/// 1. Detects active sessions every 3.5 seconds, and sooner when a harness
+///    writes a record (`session::file_events`)
 /// 2. Enriches them with status information
 /// 3. Tracks status transitions and fires notifications
 /// 4. Emits "sessions-updated" events to the frontend
@@ -240,6 +241,9 @@ pub fn start_polling(
         let alert_costs = crate::session::alerts::CostReader::for_user_home()
             .map_err(|e| crate::debug_log::log_warn(&format!("Alert rules: {e}")))
             .ok();
+
+        // Ends the wait between two polls when a harness writes a record.
+        let mut file_events = crate::session::file_events::ChangeSignal::for_user_home();
 
         loop {
             // Lock the shared DetectorState only for the detection step itself,
@@ -381,7 +385,9 @@ pub fn start_polling(
                 }
             }
 
-            thread::sleep(poll_interval);
+            // Until the next poll is due, or sooner when a harness writes
+            // a record (`session::file_events`).
+            file_events.wait(poll_interval);
         }
     });
 }

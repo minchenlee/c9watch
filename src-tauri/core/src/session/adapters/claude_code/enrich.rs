@@ -22,13 +22,13 @@ use crate::session::source::{
 use crate::session::status::{
     determine_status_with, get_pending_tool_input_with, get_pending_tool_name_with,
 };
-use crate::session::{parse_last_n_entries, parse_sessions_index, SessionEntry, SessionStatus};
+use crate::session::{parse_sessions_index, SessionEntry, SessionStatus};
 use chrono::{DateTime, Utc};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Instant;
 
 /// Cache for native titles, keyed by file path.
@@ -78,6 +78,7 @@ fn native_titles_cached(
     };
 
     if let Ok(mut cache) = NATIVE_TITLE_CACHE.lock() {
+        seed_titles_from_store(&mut cache);
         if let Some((cached_stamp, cached_titles)) = cache.get(path) {
             if *cached_stamp == stamp && stamp.supports_unchanged_fast_path() {
                 return cached_titles.clone();
@@ -92,11 +93,106 @@ fn native_titles_cached(
             }
         };
         cache.insert(path.to_path_buf(), (stamp, titles.clone()));
+        if stamp.supports_unchanged_fast_path() {
+            crate::session::scan_store::mark_dirty();
+        }
         titles
     } else {
         // Mutex poisoned — fallback to direct read
         read_titles(file).unwrap_or_default()
     }
+}
+
+/// Name of the native title cache's section in `session::scan_store`.
+/// `history` and the review queue read the titles of every transcript,
+/// which without the store meant reading every transcript in full on each
+/// run.
+pub(crate) const TITLES_SECTION: &str = "claudeNativeTitles.v1";
+
+/// One transcript's titles as the store writes them, with the stamp of the
+/// file they were read from: length, modification and change time in
+/// nanoseconds, identity.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredTitles {
+    path: std::path::PathBuf,
+    stamp: (u64, u64, u64, u64),
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    custom: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ai: Option<String>,
+}
+
+fn seed_titles(
+    cache: &mut HashMap<std::path::PathBuf, (NativeTitleStamp, NativeTitles)>,
+    stored: Vec<StoredTitles>,
+) {
+    for entry in stored {
+        let (len, modified_nanos, changed_nanos, identity) = entry.stamp;
+        let stamp = FileVersion {
+            len,
+            modified_nanos: modified_nanos.into(),
+            changed_nanos: changed_nanos.into(),
+            identity,
+        };
+        // Only a stamp the unchanged fast path trusts is ever compared.
+        if !stamp.supports_unchanged_fast_path() {
+            continue;
+        }
+        cache.entry(entry.path).or_insert((
+            stamp,
+            NativeTitles {
+                custom: entry.custom,
+                ai: entry.ai,
+            },
+        ));
+    }
+}
+
+/// Starts the title cache from the stored section, once per process.
+fn seed_titles_from_store(
+    cache: &mut HashMap<std::path::PathBuf, (NativeTitleStamp, NativeTitles)>,
+) {
+    static SEEDED: std::sync::Once = std::sync::Once::new();
+    SEEDED.call_once(|| {
+        if let Some(stored) = crate::session::scan_store::take_section(TITLES_SECTION) {
+            seed_titles(cache, stored);
+        }
+    });
+}
+
+fn stored_titles(
+    cache: &HashMap<std::path::PathBuf, (NativeTitleStamp, NativeTitles)>,
+) -> Vec<StoredTitles> {
+    let mut stored: Vec<StoredTitles> = cache
+        .iter()
+        .filter(|(_, (stamp, _))| stamp.supports_unchanged_fast_path())
+        .filter_map(|(path, (stamp, titles))| {
+            Some(StoredTitles {
+                path: path.clone(),
+                stamp: (
+                    stamp.len,
+                    u64::try_from(stamp.modified_nanos).ok()?,
+                    u64::try_from(stamp.changed_nanos).ok()?,
+                    stamp.identity,
+                ),
+                custom: titles.custom.clone(),
+                ai: titles.ai.clone(),
+            })
+        })
+        .collect();
+    stored.sort_by(|a, b| a.path.cmp(&b.path));
+    stored
+}
+
+/// The title cache's section for the store: the entries of files that
+/// still exist. `None` when the cache cannot be read.
+pub(crate) fn stored_titles_section() -> Option<serde_json::Value> {
+    let cache = NATIVE_TITLE_CACHE.lock().ok()?;
+    let mut stored = stored_titles(&cache);
+    drop(cache);
+    stored.retain(|entry| entry.path.exists());
+    serde_json::to_value(stored).ok()
 }
 
 /// Combines the existing heuristic-based SessionStatus with the CLI activity signal.
@@ -262,8 +358,9 @@ pub(crate) fn enrich_claude_transcript(
             let parsed = match &pinned {
                 Some(p) => p
                     .read(|f| parse_last_n_entries_from(f, 20).ok())
+                    .map(Arc::new)
                     .ok_or_else(|| "unreadable".to_string()),
-                None => parse_last_n_entries(&session_file_path, 20),
+                None => tail_entries_cached(&session_file_path, Instant::now()),
             };
             match parsed {
                 Ok(entries) => entries,
@@ -272,11 +369,11 @@ pub(crate) fn enrich_claude_transcript(
                         "Failed to parse session file for {}: {}",
                         session_id, e
                     ));
-                    vec![]
+                    Arc::default()
                 }
             }
         } else {
-            vec![]
+            Arc::default()
         };
 
         // Hooks are complementary: missing events or schema errors must never
@@ -912,6 +1009,8 @@ fn transcript_facts_cached(
         }
     };
 
+    seed_facts_cache_from_store(&mut cache, now);
+    let before = cache.get(path).map(|entry| (entry.stamp, entry.offset));
     let entry = refresh_incremental_entry(
         cache.remove(path),
         &file,
@@ -920,6 +1019,9 @@ fn transcript_facts_cached(
         TranscriptFacts::from_lines,
         TranscriptFacts::with_lines,
     )?;
+    if before != Some((entry.stamp, entry.offset)) {
+        crate::session::scan_store::mark_dirty();
+    }
     let facts = entry.value.clone();
     let offset = entry.offset;
     cache.insert(path.to_path_buf(), entry);
@@ -941,6 +1043,173 @@ fn unread_tail(file: &File, offset: u64, len: u64) -> Option<String> {
     let mut tail = String::new();
     file.take(len - offset).read_to_string(&mut tail).ok()?;
     Some(tail)
+}
+
+// ── The last entries of an unchanged transcript ─────────────────────
+
+/// How many last entries the session list reads from a transcript.
+const TAIL_ENTRIES: usize = 20;
+
+/// Tails kept, and the size (as JSON text) up to which one is kept: a tail
+/// of long tool results is read again rather than held in memory.
+const TAIL_CACHE_MAX_ENTRIES: usize = 64;
+const TAIL_CACHE_MAX_BYTES: usize = 256 * 1024;
+
+struct TailCacheEntry {
+    stamp: FileVersion,
+    entries: Arc<Vec<SessionEntry>>,
+    last_access: Instant,
+}
+
+/// The parsed last [`TAIL_ENTRIES`] entries of each transcript, with the
+/// file stamp they were read at. Most live sessions wait for input most of
+/// the time, and every poll parsed the same twenty lines of each again
+/// (three quarters of a steady poll's CPU). A transcript whose stamp moved
+/// is read again, as before.
+static TAIL_CACHE: LazyLock<Mutex<HashMap<PathBuf, TailCacheEntry>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// `parse_last_n_entries(path, TAIL_ENTRIES)`, answered from [`TAIL_CACHE`]
+/// while the file's stamp is the one the entries were read at.
+fn tail_entries_cached(path: &Path, now: Instant) -> Result<Arc<Vec<SessionEntry>>, String> {
+    let file = crate::session::cache::open_regular(path)
+        .map_err(|e| format!("Failed to open JSONL file: {}", e))?;
+    // The stamp and the lines come from one open file.
+    let stamp = file
+        .metadata()
+        .ok()
+        .and_then(|meta| FileVersion::from_metadata(&meta).ok())
+        .filter(|stamp| stamp.supports_unchanged_fast_path());
+    if let (Some(stamp), Ok(mut cache)) = (stamp, TAIL_CACHE.lock()) {
+        if let Some(entry) = cache.get_mut(path) {
+            if entry.stamp == stamp {
+                entry.last_access = now;
+                return Ok(Arc::clone(&entry.entries));
+            }
+        }
+    }
+    let lines = crate::session::parser::read_last_n_lines_from(
+        file.try_clone().map_err(|e| e.to_string())?,
+        TAIL_ENTRIES,
+    )?;
+    let bytes: usize = lines.iter().map(String::len).sum();
+    let entries = Arc::new(crate::session::parser::parse_jsonl_entries(&lines));
+    // A file that changed while it was read is not kept: the lines may be
+    // of either state.
+    let unchanged = stamp.filter(|stamp| {
+        file.metadata()
+            .ok()
+            .and_then(|meta| FileVersion::from_metadata(&meta).ok())
+            == Some(*stamp)
+    });
+    if let Ok(mut cache) = TAIL_CACHE.lock() {
+        match unchanged {
+            Some(stamp) if bytes <= TAIL_CACHE_MAX_BYTES => {
+                cache.insert(
+                    path.to_path_buf(),
+                    TailCacheEntry {
+                        stamp,
+                        entries: Arc::clone(&entries),
+                        last_access: now,
+                    },
+                );
+                while cache.len() > TAIL_CACHE_MAX_ENTRIES {
+                    let Some(oldest) = cache
+                        .iter()
+                        .min_by_key(|(_, entry)| entry.last_access)
+                        .map(|(path, _)| path.clone())
+                    else {
+                        break;
+                    };
+                    cache.remove(&oldest);
+                }
+            }
+            _ => {
+                cache.remove(path);
+            }
+        }
+    }
+    Ok(entries)
+}
+
+// ── Kept between CLI runs ───────────────────────────────────────────
+
+/// Name of this cache's section in `session::scan_store`. The number is the
+/// version of what [`TranscriptFacts`] counts: bump it when that changes.
+pub(crate) const STORE_SECTION: &str = "claudeTranscriptFacts.v1";
+
+/// [`TranscriptFacts`] as the store writes it.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredFacts {
+    message_count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    custom_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ai_title: Option<String>,
+}
+
+type StoredFactsEntries = Vec<(PathBuf, crate::session::cache::StoredEntry<StoredFacts>)>;
+
+fn stored_facts_entries(cache: &HashMap<PathBuf, TranscriptFactsCacheEntry>) -> StoredFactsEntries {
+    let mut entries: StoredFactsEntries = cache
+        .iter()
+        .filter_map(|(path, entry)| {
+            let stored = entry.to_stored(|facts| StoredFacts {
+                message_count: facts.message_count,
+                custom_title: facts.titles.custom.clone(),
+                ai_title: facts.titles.ai.clone(),
+            })?;
+            Some((path.clone(), stored))
+        })
+        .collect();
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    entries
+}
+
+fn seed_facts_cache(
+    cache: &mut HashMap<PathBuf, TranscriptFactsCacheEntry>,
+    entries: StoredFactsEntries,
+    now: Instant,
+) {
+    for (path, stored) in entries {
+        cache.entry(path).or_insert_with(|| {
+            IncrementalEntry::from_stored(
+                stored,
+                |facts| TranscriptFacts {
+                    message_count: facts.message_count,
+                    titles: NativeTitles {
+                        custom: facts.custom_title,
+                        ai: facts.ai_title,
+                    },
+                },
+                now,
+            )
+        });
+    }
+}
+
+/// This cache's section for the store: the entries of files that still
+/// exist. `None` when the cache cannot be read.
+pub(crate) fn stored_section() -> Option<serde_json::Value> {
+    let cache = TRANSCRIPT_FACTS_CACHE.lock().ok()?;
+    let mut entries = stored_facts_entries(&cache);
+    drop(cache);
+    entries.retain(|(path, _)| path.exists());
+    serde_json::to_value(entries).ok()
+}
+
+/// Starts the cache from the stored section, once per process.
+fn seed_facts_cache_from_store(
+    cache: &mut HashMap<PathBuf, TranscriptFactsCacheEntry>,
+    now: Instant,
+) {
+    static SEEDED: std::sync::Once = std::sync::Once::new();
+    SEEDED.call_once(|| {
+        if let Some(entries) = crate::session::scan_store::take_section(STORE_SECTION) {
+            seed_facts_cache(cache, entries, now);
+        }
+    });
 }
 
 /// Never expose thinking, tool results, or a previous turn as a reply preview.
@@ -2643,5 +2912,155 @@ mod ended_session_tests {
         let next = poll(&mut fx.detector);
         assert_eq!(active_pids(&next), vec![kept], "{next:?}");
         assert!(next.iter().all(|s| s.pid != ended));
+    }
+}
+
+#[cfg(test)]
+mod store_tests {
+    use super::*;
+
+    #[test]
+    fn stored_transcript_facts_come_back_as_they_were() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("s1.jsonl");
+        std::fs::write(
+            &path,
+            concat!(
+                r#"{"type":"user","message":{"role":"user","content":"hi"}}"#,
+                "\n",
+                r#"{"type":"custom-title","customTitle":"Named by hand","sessionId":"s1"}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        let now = Instant::now();
+        let stamp = FileVersion::read(&path).unwrap();
+        let entry = refresh_incremental_entry(
+            None,
+            path.as_path(),
+            stamp,
+            now,
+            TranscriptFacts::from_lines,
+            TranscriptFacts::with_lines,
+        )
+        .unwrap();
+        let facts = entry.value.clone();
+        assert_eq!(facts.message_count, 1);
+        assert_eq!(facts.titles.custom.as_deref(), Some("Named by hand"));
+        let mut cache = HashMap::from([(path.clone(), entry)]);
+
+        let stored = stored_facts_entries(&cache);
+        if !stamp.supports_unchanged_fast_path() {
+            assert!(stored.is_empty());
+            return;
+        }
+        let text = serde_json::to_string(&stored).unwrap();
+        let stored: StoredFactsEntries = serde_json::from_str(&text).unwrap();
+
+        // An entry the process already has wins over the stored one.
+        cache.get_mut(&path).unwrap().value.message_count = 7;
+        seed_facts_cache(&mut cache, stored.clone(), now);
+        assert_eq!(cache[&path].value.message_count, 7);
+
+        let mut later = HashMap::new();
+        seed_facts_cache(&mut later, stored, now);
+        assert_eq!(later[&path].value, facts);
+        assert_eq!(later[&path].stamp, stamp);
+    }
+}
+
+#[cfg(test)]
+mod tail_cache_tests {
+    use super::*;
+    use std::io::Write;
+
+    fn user_line(text: &str) -> String {
+        serde_json::json!({
+            "type": "user", "uuid": text, "timestamp": "2026-01-08T15:23:03.096Z",
+            "sessionId": "s1", "message": {"role": "user", "content": text}
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn an_unchanged_transcript_is_not_parsed_again_and_a_grown_one_is() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("s1.jsonl");
+        std::fs::write(&path, format!("{}\n", user_line("one"))).unwrap();
+        let now = Instant::now();
+        let first = tail_entries_cached(&path, now).unwrap();
+        assert_eq!(first.len(), 1);
+        let again = tail_entries_cached(&path, now).unwrap();
+        let strong = FileVersion::read(&path)
+            .unwrap()
+            .supports_unchanged_fast_path();
+        assert_eq!(Arc::ptr_eq(&first, &again), strong);
+
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        writeln!(file, "{}", user_line("two")).unwrap();
+        drop(file);
+        let grown = tail_entries_cached(&path, now).unwrap();
+        assert_eq!(grown.len(), 2);
+        assert_eq!(
+            grown.len(),
+            crate::session::parse_last_n_entries(&path, TAIL_ENTRIES)
+                .unwrap()
+                .len()
+        );
+
+        // A tail too large to keep is read each time.
+        let big = temp.path().join("big.jsonl");
+        std::fs::write(
+            &big,
+            format!("{}\n", user_line(&"x".repeat(TAIL_CACHE_MAX_BYTES + 1))),
+        )
+        .unwrap();
+        let first = tail_entries_cached(&big, now).unwrap();
+        let again = tail_entries_cached(&big, now).unwrap();
+        assert_eq!(first.len(), 1);
+        assert!(!Arc::ptr_eq(&first, &again));
+
+        assert!(tail_entries_cached(&temp.path().join("missing.jsonl"), now).is_err());
+    }
+
+    #[test]
+    fn stored_titles_come_back_only_under_the_same_strong_stamp() {
+        let strong = FileVersion {
+            len: 10,
+            modified_nanos: 1_700_000_000_123_456_789,
+            changed_nanos: 1_700_000_000_123_456_789,
+            identity: 42,
+        };
+        let weak = FileVersion {
+            identity: 0,
+            ..strong
+        };
+        let titles = NativeTitles {
+            custom: Some("renamed".to_string()),
+            ai: None,
+        };
+        let mut cache = HashMap::new();
+        cache.insert(
+            std::path::PathBuf::from("/p/a.jsonl"),
+            (strong, titles.clone()),
+        );
+        cache.insert(
+            std::path::PathBuf::from("/p/b.jsonl"),
+            (weak, titles.clone()),
+        );
+
+        let json = serde_json::to_value(stored_titles(&cache)).unwrap();
+        let stored: Vec<StoredTitles> = serde_json::from_value(json).unwrap();
+        assert_eq!(stored.len(), 1, "a weak stamp is not stored");
+
+        let mut seeded = HashMap::new();
+        seed_titles(&mut seeded, stored);
+        assert_eq!(
+            seeded.get(std::path::Path::new("/p/a.jsonl")),
+            Some(&(strong, titles))
+        );
     }
 }

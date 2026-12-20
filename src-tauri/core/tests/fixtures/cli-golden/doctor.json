@@ -143,6 +143,44 @@
       "unreadableRecords": 0,
       "uncertainSessions": 0,
       "reasons": []
+    },
+    {
+      "provider": "omp",
+      "label": "oh-my-pi",
+      "support": "preview",
+      "monitorHint": false,
+      "state": "notInstalled",
+      "installedVersion": null,
+      "installedVersionSource": null,
+      "verifiedVersion": "",
+      "verifiedLine": "minor",
+      "dataRoot": "~/.omp/agent/sessions",
+      "dataRootState": "missing",
+      "filesScanned": 0,
+      "recordsScanned": 0,
+      "unknownRecordTypes": {},
+      "unreadableRecords": 0,
+      "uncertainSessions": 0,
+      "reasons": []
+    },
+    {
+      "provider": "antigravity",
+      "label": "Antigravity",
+      "support": "preview",
+      "monitorHint": false,
+      "state": "notInstalled",
+      "installedVersion": null,
+      "installedVersionSource": null,
+      "verifiedVersion": "",
+      "verifiedLine": "minor",
+      "dataRoot": "~/.gemini/antigravity-cli/conversations",
+      "dataRootState": "missing",
+      "filesScanned": 0,
+      "recordsScanned": 0,
+      "unknownRecordTypes": {},
+      "unreadableRecords": 0,
+      "uncertainSessions": 0,
+      "reasons": []
     }
   ]
 }

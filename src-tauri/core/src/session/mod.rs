@@ -9,6 +9,7 @@ pub mod claude_files;
 pub use claude_files::{find_claude_session_file, find_claude_session_file_under};
 pub mod agent_messages;
 pub mod codex;
+pub(crate) mod codex_daemon;
 #[cfg(test)]
 mod corpus_replay;
 /// Corpus staging and golden comparison, shared with `src-tauri/tests/`.
@@ -19,6 +20,7 @@ pub mod cursor;
 pub mod custom_names;
 pub mod derived_from;
 pub mod detector;
+pub mod file_events;
 #[cfg(test)]
 mod health_replay;
 pub mod herdr_core;
@@ -29,6 +31,7 @@ pub mod launched_by;
 mod open_files;
 pub mod opencode;
 pub(crate) mod opencode_db;
+pub(crate) mod opencode_service;
 pub mod orchestrators;
 pub mod parser;
 pub mod permissions;
@@ -54,7 +57,9 @@ pub mod rename;
 pub mod repo;
 pub mod report;
 pub mod review;
+pub mod review_danger;
 mod review_rules;
+pub mod scan_store;
 pub mod state;
 pub mod tasks;
 pub mod transitions;
@@ -158,6 +163,8 @@ pub mod sanitize;
 pub use sanitize::strip_system_tags;
 
 pub mod conversation;
+pub mod sent_by;
+pub mod tool_calls;
 pub use conversation::{get_conversation_data, Conversation, ConversationMessage};
 
 pub mod away;
@@ -229,9 +236,29 @@ pub fn probe_claude_supports_agents_json() -> bool {
     probe_command_works()
 }
 
+/// `(size, modified ns, changed ns, identity)` of the file at `path`, when
+/// that stamp is strong enough to tell an unchanged file from a replaced
+/// one (`cache::has_strong_file_stamp`).
+pub(crate) fn file_version(path: &std::path::Path) -> Option<(u64, u64, u64, u64)> {
+    let version = cache::FileVersion::read(path).ok()?;
+    version.supports_unchanged_fast_path().then_some(())?;
+    Some((
+        version.len,
+        u64::try_from(version.modified_nanos).ok()?,
+        u64::try_from(version.changed_nanos).ok()?,
+        version.identity,
+    ))
+}
+
 fn probe_version_supports() -> bool {
     use std::process::Stdio;
     use wait_timeout::ChildExt;
+    // The PATH check at startup has just run the same `claude --version`.
+    if let Some(output) = crate::claude_path::take_checked_version() {
+        return parse_semver(&output)
+            .map(semver_supports_agents_json)
+            .unwrap_or(false);
+    }
     let Ok(mut child) = Command::new("claude")
         .args(["--version"])
         .stdout(Stdio::piped())
@@ -274,45 +301,7 @@ fn probe_version_supports() -> bool {
 }
 
 fn probe_command_works() -> bool {
-    use std::process::Stdio;
-    use wait_timeout::ChildExt;
-    let Ok(mut child) = Command::new("claude")
-        .args(["agents", "--json"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
-        return false;
-    };
-    // Drain stdout on a bg thread to avoid pipe-buffer deadlock when the child
-    // writes more than the OS pipe buffer (typically 64KB) — without draining
-    // concurrently, the child blocks on write and wait_timeout falsely fires.
-    let stdout = match child.stdout.take() {
-        Some(s) => s,
-        None => return false,
-    };
-    let reader = std::thread::spawn(move || {
-        let mut stdout = stdout;
-        let mut buf = Vec::new();
-        let _ = std::io::Read::read_to_end(&mut stdout, &mut buf);
-        buf
-    });
-    match child.wait_timeout(Duration::from_secs(3)) {
-        Ok(Some(status)) if status.success() => {
-            let buf = match reader.join() {
-                Ok(b) => b,
-                Err(_) => return false,
-            };
-            serde_json::from_slice::<Vec<serde_json::Value>>(&buf).is_ok()
-        }
-        _ => {
-            let _ = child.kill();
-            // Reap to avoid leaving a zombie on Unix.
-            let _ = child.wait();
-            let _ = reader.join();
-            false
-        }
-    }
+    detector_cli::probe_agents_command()
 }
 
 pub fn create_session_source() -> Box<dyn SessionSource> {

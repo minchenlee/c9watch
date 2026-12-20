@@ -261,7 +261,7 @@ mod tests {
         let text = scope_text(&labels);
         assert_eq!(
             text,
-            "Claude Code, Codex, Cursor, Pi, OpenCode, Copilot and Grok Build CLI"
+            "Claude Code, Codex, Cursor, Pi, OpenCode, Copilot, Grok Build CLI, oh-my-pi and Antigravity"
         );
         text
     }

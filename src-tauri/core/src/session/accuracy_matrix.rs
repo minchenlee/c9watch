@@ -35,7 +35,8 @@
 //! `enrich_detected_sessions_with_reports`. The install-free rows above them
 //! are unchanged: a hook does not remove their gaps.
 //! The Codex (hook) cells feed real events captured from Codex CLI 0.174.0
-//! (`captured-2026-12-04`); the Cursor (hook) cells feed payloads written
+//! (`captured-2026-12-04`), the Grok Build 1.x (hook) cells real events from
+//! Grok Build 1.0.45 (`captured-grok-build-1.0.45`); the Cursor (hook) cells feed payloads written
 //! from Cursor's documentation (never captured).
 //!
 //! The Copilot and Grok Build rows run on records made by hand from those
@@ -68,11 +69,15 @@ enum Source {
     Copilot,
     /// Grok Build 1.x (open-source CLI).
     GrokV1,
+    /// Grok Build 1.x with the user's hook running `c9watch report --from grok`.
+    GrokV1Hook,
     /// Grok Build 2.x (agent host).
     GrokV2,
+    /// Antigravity CLI (`agy`).
+    Antigravity,
 }
 
-const SOURCES: [Source; 11] = [
+const SOURCES: [Source; 13] = [
     Source::ClaudeCli,
     Source::ClaudeLegacy,
     Source::Codex,
@@ -83,7 +88,9 @@ const SOURCES: [Source; 11] = [
     Source::Opencode,
     Source::Copilot,
     Source::GrokV1,
+    Source::GrokV1Hook,
     Source::GrokV2,
+    Source::Antigravity,
 ];
 
 impl Source {
@@ -103,7 +110,13 @@ impl Source {
             // No real record yet: the cells run on records made from the
             // open-source 1.x and the 2.0.9 bundle.
             Source::GrokV1 => "Grok Build 1.x (synthetic records)",
+            // Real hook events captured from Grok Build 1.0.45 on the
+            // synthetic 1.x session records of the row above.
+            Source::GrokV1Hook => "Grok Build 1.x (hook)",
             Source::GrokV2 => "Grok Build 2.x (synthetic records)",
+            // Stores in the layout a real 1.6.1 wrote, with made-up values:
+            // the real ones hold the user's home path and system prompt.
+            Source::Antigravity => "Antigravity CLI (synthetic stores)",
         }
     }
 }
@@ -238,12 +251,16 @@ use Scenario as Sc;
 use SessionStatus::{NeedsAttention, WaitingForInput, Working};
 use Source as So;
 
-const CODEX_APPROVAL_HEURISTIC: &str = "an escalated tool call with no later record for 35 s \
-(`CODEX_ESCALATION_APPROVAL_DELAY_MS`) counts as waiting for approval. Known errors: (a) after \
-the user approves, approval delay + the command's 30 s yield can pass 35 s and show \
-NeedsAttention for a short time; (b) approvals without a marker (`apply_patch` outside the \
-writable roots, untrusted-mode prompts) stay Working. `request_user_input` is exact. See \
-docs/research/codex-approval-signal-2026-10.md";
+const CODEX_APPROVAL_HEURISTIC: &str = "when the thread runs in Codex's managed app-server \
+daemon (a plain `codex` TUI), c9watch asks the daemon (`thread/read` status `waitingOnApproval` / \
+`waitingOnUserInput` over `$CODEX_HOME/app-server-control/app-server-control.sock`; checked \
+against a real Codex CLI 0.179.0 run) and shows the prompt at once, with neither error below. \
+Otherwise (a TUI with `-c`, `--profile`, `--no-daemon`, `codex exec`, IDE or desktop app) an \
+escalated tool call with no later record for 35 s (`CODEX_ESCALATION_APPROVAL_DELAY_MS`) counts \
+as waiting for approval. Known errors of that guess: (a) after the user approves, approval delay + \
+the command's 30 s yield can pass 35 s and show NeedsAttention for a short time; (b) approvals \
+without a marker (`apply_patch` outside the writable roots, untrusted-mode prompts) stay Working. \
+`request_user_input` is exact. See docs/research/codex-approval-signal-2026-10.md";
 
 const OPENCODE_PID_REUSE_HEURISTIC: &str = "OpenCode writes no pid. A turn in flight (the \
 `time_suspended` claim) counts only while an `opencode` process runs that started before the \
@@ -259,10 +276,21 @@ permission request waits. A turn in flight with no write to the session or its c
 longer than that shows uncertain until OpenCode writes again (the shell tool's own timeout is 2 \
 minutes by default)";
 
-const COPILOT_NO_PROCESS: &str = "c9watch reads no process evidence for Copilot CLI (whether it \
-keeps `events.jsonl` open, and the name of its per-session in-use lock, are not confirmed), so a \
-session whose process is gone stays listed until its log is 30 min (idle) or 4 h (working or \
-waiting) old, or until `session.shutdown`";
+const OPENCODE_SERVICE_WAIT_NOTE: &str = "OpenCode keeps a pending permission request or \
+question in memory only; the database shows the turn as in flight. c9watch asks OpenCode's local \
+background service, found from its registration file `service.json` under \
+`$XDG_STATE_HOME/opencode` (`GET /api/permission/request` and `GET /api/form` per directory with a \
+turn in flight; checked against a real OpenCode 2.6.4 run, \
+`tests/fixtures/opencode-service/2.6.4`). A TUI started with `--standalone` or `--server` runs a \
+server that writes no registration file, so its prompts still show Working";
+
+const COPILOT_LOCK_NOTE: &str = "a Copilot CLI that has the session open writes \
+`inuse.<pid>.lock` in its session folder and removes it on a normal exit (real 1.0.128 runs); a \
+lock whose process is gone, or whose pid now belongs to a process that started after the lock \
+was written, hides the session; so does a 1.0.128 or later log with no lock beside it, once it is \
+5 s old (the next Copilot CLI to start removes a killed one's locks). An older release with no \
+lock keeps the old rule: listed until its log is 30 min (idle) or 4 h (working or waiting) old, or until \
+`session.shutdown`";
 
 const GROK_V1_APPROVAL_HEURISTIC: &str = "Grok Build 1.x writes `permission_requested` for \
 every permission check, before it decides whether to ask (open-source grok-build 2bdd1d6, \
@@ -272,7 +300,9 @@ session runs in `auto` or `ask` mode. So a check still open after 35 s (`GRACE_M
 guess) with no `permission_resolved`, outside yolo mode, counts as a prompt. Known errors: (a) a \
 prompt shows only 35 s after it opened, and one answered sooner is never shown; (b) a classifier \
 timeout raised in the config (up to 120 s) or a slow hook can show NeedsAttention for a check \
-that was never shown";
+that was never shown. Real 1.0.45 logs (built from that source) match: a check allowed without \
+asking is resolved within milliseconds, and the mode the user picks is saved only in the shared \
+`~/.grok/config.toml`, not per session";
 
 const GROK_V2_LONG_TURN_NOTE: &str = "a running Grok Build 2.x turn counts only while a process \
 named by the session's `sessionHost` key runs and started no later than the session's last \
@@ -286,22 +316,20 @@ const GROK_SUBAGENT_GAP: &str = "a Grok Build subagent runs as its own session t
 parent (1.x: `summary.json` `parent_session_id`; 2.x: a child session of the agent host), and \
 c9watch does not link it from the files: a 1.x subagent session is not listed, and a 2.x one \
 probably lists as a separate top-level row (its `meta.json` has no parent field; not checked)";
-const COPILOT_PERMISSION_HEURISTIC: &str = "a `permission.requested` with no \
-`permission.completed` counts as waiting for the user once it has been open for 35 s \
-(`PERMISSION_GRACE_MS`, the same guess as Codex's); one with `resolvedByHook` never does, and \
-`abort`, `session.error`, a main-agent `assistant.turn_end` or a new `user.message` ends it. Known \
-errors: (a) a request that a permission rule or the allow-all mode approves is written too and \
-cannot be told apart on disk, so one whose approval takes over 35 s shows NeedsAttention until \
-its `permission.completed`; (b) a real prompt shows Working for its first 35 s. A pending \
-`ask_user` tool is a question and counts at once. A wait with no write for 10 minutes shows as \
-uncertain, so a `waiting` alert of 10 minutes or more never fires for Copilot (docs/alerts.md, \
-note 9). Read from the 1.0.121 schema only (no real record)";
+const COPILOT_PERMISSION_NOTE: &str = "a `permission.requested` with no \
+`permission.completed` is a prompt at once from Copilot CLI 1.0.128 on: a real 1.0.128 log \
+writes no request for a command that a permission rule or `--allow-all-tools` approves. For an \
+older or unknown `copilotVersion` it counts only after 35 s (`PERMISSION_GRACE_MS`), since the \
+1.0.121 schema does not say whether such requests are written. One with `resolvedByHook` never \
+counts, and `abort`, `session.error`, a main-agent `assistant.turn_end` or a new `user.message` \
+ends it. A pending `ask_user` tool is a question and counts at once. A wait with no write for 10 \
+minutes shows as uncertain unless the session's lock shows its process runs";
 
 const COPILOT_LONG_TURN_NOTE: &str = "a turn in flight with no write to `events.jsonl` for 10 \
-minutes (`STALE_SECS`) shows as uncertain, not Working, since a Copilot CLI that is gone looks \
-the same (no process evidence). A tool run that writes nothing for longer shows uncertain until \
-the next record; an ended turn (Idle) stays certain. Hence no `stalled` alert for Copilot \
-(docs/alerts.md, note 9)";
+minutes (`STALE_SECS`) shows as uncertain, not Working, unless the session's `inuse.<pid>.lock` \
+names a running process (a session folder with no lock, from an older release, cannot tell a \
+long tool run from a Copilot CLI that is gone). An ended turn (Idle) stays certain. Hence no \
+`stalled` alert for Copilot (docs/alerts.md, note 9)";
 
 const CURSOR_HOOK_GAP: &str = "no documented Cursor hook event marks a wait for approval \
 (cursor.com/docs/hooks, read 2026-12-04). `beforeShellExecution` and `beforeMCPExecution` run \
@@ -384,13 +412,11 @@ user, assistant and toolResult messages (pi.rs:8-10). Only an extension can ask 
         Listed(Working),
         OPENCODE_LONG_TURN_NOTE,
     ),
-    gap(
+    noted(
         So::Opencode,
         Sc::Waiting,
         Listed(NeedsAttention),
-        "OpenCode 2.0.15 keeps a pending permission request in memory only (`permission.asked` is \
-an ephemeral event, packages/schema/src/permission.ts); the database shows the turn as in flight, \
-so it reads as Working",
+        OPENCODE_SERVICE_WAIT_NOTE,
     ),
     cell(So::Opencode, Sc::Idle, Listed(WaitingForInput)),
     cell(So::Opencode, Sc::Killed, Hidden),
@@ -407,15 +433,15 @@ so it reads as Working",
         Listed(Working),
         COPILOT_LONG_TURN_NOTE,
     ),
-    heuristic(
+    noted(
         So::Copilot,
         Sc::Waiting,
         Listed(NeedsAttention),
-        COPILOT_PERMISSION_HEURISTIC,
+        COPILOT_PERMISSION_NOTE,
     ),
     cell(So::Copilot, Sc::Idle, Listed(WaitingForInput)),
-    gap(So::Copilot, Sc::Killed, Hidden, COPILOT_NO_PROCESS),
-    gap(So::Copilot, Sc::PidReuse, Hidden, COPILOT_NO_PROCESS),
+    noted(So::Copilot, Sc::Killed, Hidden, COPILOT_LOCK_NOTE),
+    noted(So::Copilot, Sc::PidReuse, Hidden, COPILOT_LOCK_NOTE),
     not_applicable(
         So::Copilot,
         Sc::Subagent,
@@ -435,6 +461,17 @@ not move the parent's status (copilot.rs)",
     cell(So::GrokV1, Sc::PidReuse, Hidden),
     gap(
         So::GrokV1,
+        Sc::Subagent,
+        Listed(Working),
+        GROK_SUBAGENT_GAP,
+    ),
+    cell(So::GrokV1Hook, Sc::Working, Listed(Working)),
+    cell(So::GrokV1Hook, Sc::Waiting, Listed(NeedsAttention)),
+    cell(So::GrokV1Hook, Sc::Idle, Listed(WaitingForInput)),
+    cell(So::GrokV1Hook, Sc::Killed, Hidden),
+    cell(So::GrokV1Hook, Sc::PidReuse, Hidden),
+    gap(
+        So::GrokV1Hook,
         Sc::Subagent,
         Listed(Working),
         GROK_SUBAGENT_GAP,
@@ -461,7 +498,21 @@ turn record (`running`) and nothing that says a prompt is open, so the session s
         Listed(Working),
         GROK_SUBAGENT_GAP,
     ),
+    cell(So::Antigravity, Sc::Working, Listed(Working)),
+    cell(So::Antigravity, Sc::Waiting, Listed(NeedsAttention)),
+    cell(So::Antigravity, Sc::Idle, Listed(WaitingForInput)),
+    cell(So::Antigravity, Sc::Killed, Hidden),
+    cell(So::Antigravity, Sc::PidReuse, Hidden),
+    gap(
+        So::Antigravity,
+        Sc::Subagent,
+        Listed(Working),
+        AGY_SUBAGENT_GAP,
+    ),
 ];
+
+const AGY_SUBAGENT_GAP: &str = "no Antigravity CLI subagent (`invoke_subagent`) has been \
+recorded yet, so where its steps are kept is not known and c9watch does not list it";
 
 fn lookup(source: Source, scenario: Scenario) -> &'static Cell {
     MATRIX
@@ -511,7 +562,14 @@ fn observe(source: Source, scenario: Scenario) -> Expect {
         So::Opencode => opencode(tmp.path(), scenario),
         So::Copilot => copilot(tmp.path(), scenario),
         So::GrokV1 => grok_v1(tmp.path(), scenario),
+        So::GrokV1Hook => {
+            hook_events(&reports_dir, Harness::Grok, &grok_hook_events(scenario));
+            // The permission check was written a second ago: far inside the
+            // 35 s guess, so only the hook can show the wait.
+            grok_v1_with(tmp.path(), scenario, 1_000)
+        }
         So::GrokV2 => grok_v2(tmp.path(), scenario),
+        So::Antigravity => antigravity(tmp.path(), scenario),
     };
     let reports = ReportSnapshot::load(&reports_dir, chrono::Utc::now().timestamp_millis());
     let (sessions, _) = enrich_detected_sessions_with_reports(
@@ -929,6 +987,33 @@ fn codex_hook_events(scenario: Scenario) -> Vec<serde_json::Value> {
         .collect()
 }
 
+/// Grok Build hook payloads: real events captured from Grok Build 1.0.45
+/// (`tests/fixtures/hook-events/captured-grok-build-1.0.45`), with the
+/// captured session id replaced by this fixture's.
+fn grok_hook_events(scenario: Scenario) -> Vec<serde_json::Value> {
+    let (file, lines): (&str, std::ops::RangeInclusive<usize>) = match scenario {
+        // A command allowed without a prompt ran, mid-turn.
+        Sc::Working => ("allowed-without-prompt.jsonl", 1..=3),
+        // The approval prompt is up (Notification permission_prompt,
+        // line 4); for killed / pid reuse the process died there.
+        Sc::Waiting | Sc::Killed | Sc::PidReuse => ("declined.jsonl", 1..=4),
+        // The turn ended (Stop end_turn, line 4).
+        Sc::Idle => ("allowed-without-prompt.jsonl", 1..=4),
+        Sc::Subagent => unreachable!("a gap: not run"),
+    };
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/hook-events/captured-grok-build-1.0.45/grok")
+        .join(file);
+    let text = std::fs::read_to_string(&path).unwrap();
+    text.lines()
+        .skip(lines.start() - 1)
+        .take(lines.end() - lines.start() + 1)
+        .map(|line| serde_json::from_str(&line.replace(CAPTURED_GROK, GROK_ID)).unwrap())
+        .collect()
+}
+
+const CAPTURED_GROK: &str = "01a28a2e-4c7c-79c1-bad1-f66f7a07e7c1";
+
 /// Captured ids and the fixture ids they stand for.
 const CAPTURED_TOOLS: (&str, &str) = ("00000000-0000-7000-8000-000000000020", CODEX_ROOT);
 const CAPTURED_APPROVAL: (&str, &str) = ("00000000-0000-7000-8000-000000000001", CODEX_ROOT);
@@ -1108,9 +1193,6 @@ const OPENCODE_CHILD: &str = "ses_0accuracymatrixchild0000000";
 fn opencode(tmp: &Path, scenario: Scenario) -> Fixture {
     use super::opencode_db::test_support::{corpus_ddl, FixedProcesses};
     use super::opencode_db::{OpencodeDbSource, OpencodeProcesses};
-    if scenario == Sc::Waiting {
-        panic!("route1-B: no OpenCode approval signal is in the database");
-    }
     let now = chrono::Utc::now().timestamp_millis();
     let db = tmp.join("opencode.db");
     let conn = rusqlite::Connection::open(&db).unwrap();
@@ -1155,11 +1237,28 @@ fn opencode(tmp: &Path, scenario: Scenario) -> Fixture {
         Sc::PidReuse => OpencodeProcesses::Live(vec![Some(now - 5_000)]),
         _ => OpencodeProcesses::Live(vec![Some(now - 3_600_000)]),
     };
+    // OpenCode's service lists a pending permission request for the root
+    // in the waiting scenario (the shape of the captured 2.6.4 reply).
+    struct ServiceSays(Vec<String>);
+    impl super::opencode_service::OpencodeWaitProbe for ServiceSays {
+        fn pending(
+            &mut self,
+            _: &std::collections::BTreeSet<String>,
+        ) -> std::collections::HashSet<String> {
+            self.0.iter().cloned().collect()
+        }
+    }
+    let pending = if scenario == Sc::Waiting {
+        vec![OPENCODE_ROOT.to_string()]
+    } else {
+        vec![]
+    };
     let mut source = OpencodeDbSource::at(
         db,
         "opencode.db".into(),
         Box::new(FixedProcesses(processes)),
-    );
+    )
+    .with_waits(Box::new(ServiceSays(pending)));
     let detected = source.detect().unwrap();
     subject_fixture(detected, scenario, OPENCODE_ROOT, OPENCODE_CHILD)
 }
@@ -1167,6 +1266,8 @@ fn opencode(tmp: &Path, scenario: Scenario) -> Fixture {
 // ── GitHub Copilot CLI ──────────────────────────────────────────────
 
 const COPILOT_ID: &str = "c0b1107c-0000-4000-8000-0000000000c1";
+/// Above Linux's largest pid (4194304) and macOS's (99999).
+const COPILOT_DEAD_PID: u32 = 4_300_077;
 
 /// One `events.jsonl` line, in the shape of the 1.0.121 session event
 /// schema. Made up for the test, like every Copilot record here.
@@ -1182,7 +1283,7 @@ fn copilot(tmp: &Path, scenario: Scenario) -> Fixture {
             "session.start",
             600,
             serde_json::json!({"sessionId": COPILOT_ID, "version": 1,
-                "producer": "copilot-agent", "copilotVersion": "1.0.121",
+                "producer": "copilot-agent", "copilotVersion": "1.0.128",
                 "startTime": now_rfc3339(600),
                 "context": {"cwd": "/tmp/accuracy-matrix-copilot"}}),
         ),
@@ -1241,9 +1342,20 @@ fn copilot(tmp: &Path, scenario: Scenario) -> Fixture {
         .join(COPILOT_ID)
         .join("events.jsonl");
     write_lines(&log, &lines);
-    // The log was last written a minute ago (Killed and PidReuse: the
-    // process that wrote it is gone; nothing tells c9watch so).
+    // The log was last written a minute ago. Its in-use lock names this
+    // test's own process, written just now (it runs), except: Killed, a
+    // pid no system hands out; PidReuse, written a day ago, before this
+    // process started.
     set_age(&log, Duration::from_secs(60));
+    let dir = log.parent().unwrap();
+    let (pid, lock_age) = match scenario {
+        Sc::Killed => (COPILOT_DEAD_PID, 60),
+        Sc::PidReuse => (std::process::id(), 24 * 60 * 60),
+        _ => (std::process::id(), 0),
+    };
+    let lock = dir.join(format!("inuse.{pid}.lock"));
+    write_lines(&lock, &[pid.to_string()]);
+    set_age(&lock, Duration::from_secs(lock_age));
     let detected = super::adapters::copilot::detect_under(&home).unwrap();
     Fixture {
         detected,
@@ -1281,6 +1393,12 @@ fn grok_processes(
 /// Grok Build 1.x: a TUI session in `active_sessions.json` and its
 /// `events.jsonl`, in the shapes of the open-source CLI (made up here).
 fn grok_v1(tmp: &Path, scenario: Scenario) -> Fixture {
+    grok_v1_with(tmp, scenario, 50_000)
+}
+
+/// [`grok_v1`] with the waiting scenario's `permission_requested` written
+/// `permission_age_ms` ago.
+fn grok_v1_with(tmp: &Path, scenario: Scenario, permission_age_ms: i64) -> Fixture {
     use super::adapters::grok_build::test_support::{event, write_v1_session};
     use serde_json::json;
     let now_ms = chrono::Utc::now().timestamp_millis();
@@ -1299,11 +1417,12 @@ fn grok_v1(tmp: &Path, scenario: Scenario) -> Fixture {
             50_000,
             json!({"outcome": "completed"}),
         )),
-        // Open for longer than the 35 s grace.
+        // Open for longer than the 35 s grace (unless a hook row asks for
+        // a fresh one).
         Sc::Waiting => events.push(event(
             "permission_requested",
             now_ms,
-            50_000,
+            permission_age_ms,
             json!({"tool_name": "run_terminal_cmd"}),
         )),
         Sc::Subagent => unreachable!("a gap: not run"),
@@ -1342,6 +1461,45 @@ fn grok_v2(tmp: &Path, scenario: Scenario) -> Fixture {
     Fixture {
         detected: super::adapters::grok_build::detect_with(&home, now_ms, &table),
         subject_id: GROK_ID.into(),
+        root_id: None,
+    }
+}
+
+// ── Antigravity CLI ─────────────────────────────────────────────────
+
+const AGY_ID: &str = "a530a1a5-74a5-490b-9d63-000000000a01";
+
+/// Antigravity CLI: a conversation store whose last step is the
+/// scenario's (as 1.6.1 wrote them), and whether an `agy` holds its
+/// presence file open. Killed: the running step stays, nobody holds the
+/// file. Pid reuse: another process has agy's old pid, but liveness is
+/// the open presence file, which that process does not hold.
+fn antigravity(tmp: &Path, scenario: Scenario) -> Fixture {
+    use super::adapters::antigravity::{detect_with, test_support::write_store, Liveness};
+    let prompt = (14, 3, None, Some("Run this exact shell command: sleep 30"));
+    let response = (15, 3, None, None);
+    let last = match scenario {
+        Sc::Waiting => (132, 9, Some("run_command"), None),
+        Sc::Idle => response,
+        Sc::Subagent => unreachable!("a gap: not run"),
+        _ => (132, 2, Some("run_command"), None),
+    };
+    let home = tmp.join("home");
+    let t0 = chrono::Utc::now().timestamp_millis() - 10_000;
+    write_store(
+        &home,
+        AGY_ID,
+        "/tmp/agy-probe",
+        t0,
+        &[prompt, response, last],
+    );
+    let liveness = Liveness::Known(match scenario {
+        Sc::Killed | Sc::PidReuse => Default::default(),
+        _ => [(AGY_ID.to_string(), 4_321)].into_iter().collect(),
+    });
+    Fixture {
+        detected: detect_with(&home, SystemTime::now(), &liveness),
+        subject_id: AGY_ID.into(),
         root_id: None,
     }
 }
@@ -1453,10 +1611,10 @@ fn grok_notes_match_the_readers_limits() {
 fn copilot_notes_match_the_reader() {
     use super::adapters::copilot::{PERMISSION_GRACE_MS, STALE_SECS};
     assert_eq!(PERMISSION_GRACE_MS, 35_000);
-    assert!(COPILOT_PERMISSION_HEURISTIC.contains("35 s"));
+    assert!(COPILOT_PERMISSION_NOTE.contains("35 s"));
     assert_eq!(STALE_SECS, 10 * 60);
     assert!(COPILOT_LONG_TURN_NOTE.contains("10 minutes"));
-    assert!(COPILOT_PERMISSION_HEURISTIC.contains("10 minutes"));
+    assert!(COPILOT_PERMISSION_NOTE.contains("10 minutes"));
 }
 
 #[test]
@@ -1513,6 +1671,14 @@ scenario_tests! { Codex;
     codex_subagent => Subagent,
 }
 
+scenario_tests! { GrokV1Hook;
+    grok_v1_hook_working => Working,
+    grok_v1_hook_waiting => Waiting,
+    grok_v1_hook_idle => Idle,
+    grok_v1_hook_killed => Killed,
+    grok_v1_hook_pid_reuse => PidReuse,
+}
+
 scenario_tests! { CodexHook;
     codex_hook_working => Working,
     codex_hook_waiting => Waiting,
@@ -1554,9 +1720,6 @@ scenario_tests! { Pi;
 
 scenario_tests! { Opencode;
     opencode_working => Working,
-    #[ignore = "route1-B: OpenCode 2.0.15 keeps a pending permission request in memory only (`permission.asked` is \
-an ephemeral event, packages/schema/src/permission.ts); the database shows the turn as in flight, \
-so it reads as Working"]
     opencode_waiting => Waiting,
     opencode_idle => Idle,
     opencode_killed => Killed,
@@ -1568,15 +1731,7 @@ scenario_tests! { Copilot;
     copilot_working => Working,
     copilot_waiting => Waiting,
     copilot_idle => Idle,
-    #[ignore = "route1-B: c9watch reads no process evidence for Copilot CLI (whether it \
-keeps `events.jsonl` open, and the name of its per-session in-use lock, are not confirmed), so a \
-session whose process is gone stays listed until its log is 30 min (idle) or 4 h (working or \
-waiting) old, or until `session.shutdown`"]
     copilot_killed => Killed,
-    #[ignore = "route1-B: c9watch reads no process evidence for Copilot CLI (whether it \
-keeps `events.jsonl` open, and the name of its per-session in-use lock, are not confirmed), so a \
-session whose process is gone stays listed until its log is 30 min (idle) or 4 h (working or \
-waiting) old, or until `session.shutdown`"]
     copilot_pid_reuse => PidReuse,
 }
 
@@ -1606,6 +1761,17 @@ c9watch neither lists nor links it yet"]
     grok_v2_subagent => Subagent,
 }
 
+scenario_tests! { Antigravity;
+    antigravity_working => Working,
+    antigravity_waiting => Waiting,
+    antigravity_idle => Idle,
+    antigravity_killed => Killed,
+    antigravity_pid_reuse => PidReuse,
+    #[ignore = "route1-B: no Antigravity CLI subagent (`invoke_subagent`) has been \
+recorded yet, so where its steps are kept is not known and c9watch does not list it"]
+    antigravity_subagent => Subagent,
+}
+
 // ── Hook rows: what the hook adds ───────────────────────────────────
 
 fn codex_status_with(
@@ -1628,6 +1794,29 @@ fn codex_status_with(
         Some(s) => Listed(s.status.clone()),
         None => Hidden,
     }
+}
+
+/// Without the hook, the `Grok Build 1.x (hook) × waiting` fixture shows
+/// Working: the cell is the hook's doing, not the 35 s guess.
+#[test]
+fn grok_hook_waiting_is_the_hooks_doing() {
+    let tmp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let fixture = grok_v1_with(tmp.path(), Sc::Waiting, 1_000);
+    let reports = ReportSnapshot::load(
+        &tmp.path().join("c9watch-reports"),
+        chrono::Utc::now().timestamp_millis(),
+    );
+    let (sessions, _) = enrich_detected_sessions_with_reports(
+        fixture.detected,
+        DetectionDiagnostics::default(),
+        &reports,
+    )
+    .unwrap();
+    let session = sessions
+        .iter()
+        .find(|s| s.id == fixture.subject_id)
+        .unwrap();
+    assert_eq!(session.status, Working);
 }
 
 /// Without the hook, the `Codex (hook) × waiting` fixture shows Working:

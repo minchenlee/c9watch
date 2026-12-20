@@ -338,10 +338,14 @@ fn are_pending_tools_auto_approved(
     pending_tool_uses(content).all(|(name, input)| checker.is_auto_approved(name, input))
 }
 
-/// True when a pending tool name means Claude is asking the user a question
-/// ("Question" for a text question, "AskUserQuestion" for the tool).
+/// True when a pending tool name means the agent is asking the user a
+/// question ("Question" for a text question, "AskUserQuestion" for Claude
+/// Code's tool, "ask" for oh-my-pi's).
 pub fn is_question_tool(name: Option<&str>) -> bool {
-    matches!(name, Some("Question" | "AskUserQuestion"))
+    matches!(
+        name,
+        Some("Question" | "AskUserQuestion" | "ask" | "ask_question")
+    )
 }
 
 /// Gets the name describing why the session needs attention.
@@ -411,6 +415,8 @@ mod tests {
     fn is_question_tool_matches_only_question_names() {
         assert!(super::is_question_tool(Some("Question")));
         assert!(super::is_question_tool(Some("AskUserQuestion")));
+        assert!(super::is_question_tool(Some("ask")));
+        assert!(super::is_question_tool(Some("ask_question")));
         assert!(!super::is_question_tool(Some("Bash")));
         assert!(!super::is_question_tool(Some("question")));
         assert!(!super::is_question_tool(Some("")));

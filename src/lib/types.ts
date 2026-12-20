@@ -243,6 +243,78 @@ export interface Message {
 
   /** Tool results: the transcript marks this result as an error. */
   isError?: boolean;
+
+  /** Tool use rows: the call, as the core reads it (`session::tool_calls`). */
+  toolCall?: ToolCallInfo;
+
+  /** Tool result rows: the result, as the core reads it. */
+  toolResult?: ToolResultInfo;
+
+  /** User rows another agent sent: one part per message (`session::sent_by`). */
+  sentBy?: AgentMessagePart[];
+}
+
+export type ToolKind =
+  | 'command'
+  | 'edit'
+  | 'write'
+  | 'patch'
+  | 'read'
+  | 'search'
+  | 'plan'
+  | 'agent'
+  | 'fetch'
+  | 'webSearch'
+  | 'mcp'
+  | 'other';
+
+/** A tool use row, read by the core. */
+export interface ToolCallInfo {
+  /** Tool name as recorded. Empty when the row names none. */
+  name: string;
+  callId?: string;
+  /** JSON input (key order kept), else its text, else null. Left out when `inputOffset` finds it in `content`. */
+  input?: unknown;
+  /** Where the input starts in `content` (a string index). */
+  inputOffset?: number;
+  /** The input text is JSON. */
+  inputJson?: boolean;
+  kind: ToolKind;
+  mcp?: { server: string; tool: string };
+  /** Command calls: the command that ran. */
+  command?: string;
+  /** Edit, write and patch calls: the files the call changes. */
+  paths?: string[];
+  /** The same on the result row this call pairs with. */
+  pairKey: string;
+  answered: boolean;
+  failed?: boolean;
+  exitCode?: number;
+}
+
+/** A tool result row, read by the core. */
+export interface ToolResultInfo {
+  callId?: string;
+  /** The `pairKey` of the call it pairs with, if any. */
+  pairKey?: string;
+  isError?: boolean;
+  /** The output without its wrapper; left out when it is `content`, or when `outputOffset` finds it there. */
+  output?: string;
+  /** Where the output starts in `content` (a string index). */
+  outputOffset?: number;
+}
+
+export type AgentMessageSource = 'herdrCore' | 'teammate' | 'crossSession' | 't3Code' | 'orca';
+
+/** One agent message of a user turn. */
+export interface AgentMessagePart {
+  /** The sender as the record names it: a terminal or teammate name, else an address or ID. */
+  from: string;
+  /** Herdr Core only: the sender's terminal address (`t7`, `box/t7`). */
+  address?: string;
+  source: AgentMessageSource;
+  /** The message text, without the wrapper. */
+  body: string;
 }
 
 /**
@@ -769,7 +841,9 @@ export type ReviewFlagKind =
   | 'discardsWork'
   | 'skippedHooks'
   | 'sensitiveFile'
-  | 'unrecordedChanges';
+  | 'unrecordedChanges'
+  | 'secretAccess'
+  | 'dangerousCommand';
 
 export interface ReviewFlag {
   kind: ReviewFlagKind | (string & {});
@@ -791,6 +865,10 @@ export interface ReviewFlag {
   editedAfter?: string[];
   quote?: string;
   quoteAt?: string;
+  /** `secretAccess`, `dangerousCommand`: built-in rule id or `custom:<pattern>`. */
+  rule?: string;
+  /** One of the person's own rules (Settings › Review). */
+  custom?: boolean;
 }
 
 export interface ReviewChangedFile {
@@ -827,6 +905,43 @@ export interface ReviewCommand {
   unknownBecause?: string;
   laterPassed?: boolean;
   risk?: 'rewritesHistory' | 'discardsWork' | 'skipsHooks' | 'rewritesOwnHistory';
+  /** The strongest danger rule the command matches. */
+  danger?: { level: DangerLevel; title: string };
+}
+
+export type DangerLevel = 'warning' | 'critical';
+
+/** One of the person's own danger rules in `review-flags.json`. */
+export interface DangerCustomRule {
+  /** Path glob, or a command's first words, or `regex:<pattern>`. */
+  pattern: string;
+  level: DangerLevel;
+  label?: string;
+}
+
+export interface DangerConfig {
+  schema?: number;
+  paths: DangerCustomRule[];
+  commands: DangerCustomRule[];
+  /** Built-in rule id → level, or `off`. */
+  builtin: Record<string, DangerLevel | 'off'>;
+}
+
+export interface DangerBuiltinRule {
+  id: string;
+  kind: 'path' | 'command';
+  label: string;
+  matches: string;
+  defaultLevel: DangerLevel;
+}
+
+/** Settings › Review › Flags. */
+export interface DangerSettings {
+  /** Where `review-flags.json` is. */
+  path?: string;
+  builtins: DangerBuiltinRule[];
+  config: DangerConfig;
+  error?: string;
 }
 
 export interface ReviewLastRun {

@@ -26,6 +26,8 @@
     "allow-get-review-queue",
     "allow-mark-session-reviewed",
     "allow-mark-sessions-reviewed",
+    "allow-get-review-flag-rules",
+    "allow-set-review-flag-rules",
     "allow-get-session-changes",
     "allow-open-in-editor",
     "allow-open-diff-tool",

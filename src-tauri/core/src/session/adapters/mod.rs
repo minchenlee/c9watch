@@ -38,6 +38,7 @@ use crate::session::source::{
 use serde::Serialize;
 use std::path::Path;
 
+pub(crate) mod antigravity;
 #[cfg(test)]
 mod card_tests;
 pub(crate) mod claude_code;
@@ -550,10 +551,12 @@ static REGISTRY: std::sync::LazyLock<Registry> = std::sync::LazyLock::new(|| {
         &claude_code::ClaudeCodeAdapter,
         &codex::CodexAdapter,
         &cursor::CursorAdapter,
-        &pi::PiAdapter,
+        &pi::PI,
         &opencode::OpencodeAdapter,
         &copilot::CopilotAdapter,
         &grok_build::GrokBuildAdapter,
+        &pi::OMP,
+        &antigravity::AntigravityAdapter,
         // Not a harness: after every harness, so its rows come last.
         &reported::ReportedAdapter,
     ])
@@ -765,7 +768,7 @@ mod tests {
     #[test]
     fn every_capability_is_pinned() {
         use DataSource::*;
-        let expected: [(SessionProvider, &[DataSource], &[&str]); 8] = [
+        let expected: [(SessionProvider, &[DataSource], &[&str]); 10] = [
             (
                 SessionProvider::ClaudeCode,
                 &[Files],
@@ -854,6 +857,24 @@ mod tests {
                     "silenceUncertain",
                 ],
             ),
+            (
+                SessionProvider::Omp,
+                &[Files],
+                &[
+                    "detection",
+                    "conversation",
+                    "cost",
+                    "history",
+                    "waitingSignal",
+                    "errorMarker",
+                    "recordTimes",
+                ],
+            ),
+            (
+                SessionProvider::Antigravity,
+                &[Database],
+                &["detection", "waitingSignal", "recordTimes"],
+            ),
             // Rows from `c9watch report` only: no history, cost, index or
             // search; the report states the wait and its start.
             (
@@ -889,7 +910,10 @@ mod tests {
         // `permission.completed`, and the `ask_user` tool; Grok Build 1.x
         // (from its source, not yet a real record): a `permission_requested`
         // left open past a grace time outside yolo mode, a heuristic, as 2.x
-        // writes no wait to disk; Reported: the report's `waiting` state. Pi,
+        // writes no wait to disk; oh-my-pi: its `tool_approval_requested`
+        // record with no resolution, and an `ask` call with no result;
+        // Antigravity CLI (from stores a real 1.6.1 wrote): a step in
+        // status 9 (an approval, or `ask_question`); Reported: the report's `waiting` state. Pi,
         // Cursor and OpenCode write no record that says they wait for the
         // user.
         assert_eq!(
@@ -899,6 +923,8 @@ mod tests {
                 SessionProvider::Codex,
                 SessionProvider::Copilot,
                 SessionProvider::GrokBuild,
+                SessionProvider::Omp,
+                SessionProvider::Antigravity,
                 SessionProvider::Reported
             ]
         );
@@ -982,6 +1008,8 @@ mod tests {
                 "OPENCODE",
                 "COPILOT",
                 "GROK BUILD CLI",
+                "OH-MY-PI",
+                "ANTIGRAVITY",
                 "REPORTED"
             ]
         );

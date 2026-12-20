@@ -14,7 +14,7 @@ c9watch v0.13 reads these agents: **Claude Code**, **Codex** (app and CLI), **Cu
 
 *Applies to v0.13.0. Last checked on 2026-12-04.*
 
-v0.13.0 is the next release. Four items on this page are not in v0.12.0: the CLI's `--provider` flag, running Claude Agent SDK programs in the session list, the GitHub Copilot CLI preview and the Grok Build CLI preview.
+v0.13.0 is the next release. Five items on this page are not in v0.12.0: the CLI's `--provider` flag, running Claude Agent SDK programs in the session list, the GitHub Copilot CLI preview, the Grok Build CLI preview, and Open going to the exact tmux, Herdr, Ghostty, WezTerm or kitty pane.
 
 ## Agents
 
@@ -44,6 +44,8 @@ c9watch reads each agent's own record files, and an agent update can change them
 | OpenCode | Supported | 2.0.15 | 2.0.x | `~/.local/share/opencode/opencode.db` (or under `$XDG_DATA_HOME`), read-only; or the OpenCode server you set |
 | Copilot | Preview | Not verified yet | None | `~/.copilot/session-state` |
 | Grok Build CLI | Preview | Not verified yet | None | `~/.grok/sessions`, `~/.grok/agent-host/sessions` |
+| oh-my-pi | Preview | Not verified yet | None | `~/.omp/agent/sessions` |
+| Antigravity | Preview | Not verified yet | None | `~/.gemini/antigravity-cli/conversations`, read-only |
 <!-- harness-registry:end -->
 
 An agent marked "Not verified yet" has no verified version, so c9watch reports it as not verified. For OpenCode, `c9watch doctor` reads the installed version from `opencode --version`, or from the newest session in its database.
@@ -52,21 +54,21 @@ When c9watch cannot understand an agent's records, it says so instead of guessin
 
 ## CLI
 
-The `c9watch` CLI reads the same agents: <!-- harness:agents -->Claude Code, Codex, Cursor Agent, Pi, OpenCode, GitHub Copilot CLI (preview) and Grok Build CLI (preview)<!-- /harness:agents -->. Each session has a `provider` key: <!-- harness:keys -->`claudeCode`, `codex`, `cursor`, `pi`, `opencode`, `copilot`, `grokBuild`<!-- /harness:keys -->. `list`, `status`, `watch` and `wait` take `--provider <name>` to read only the agents you name.
+The `c9watch` CLI reads the same agents: <!-- harness:agents -->Claude Code, Codex, Cursor Agent, Pi, OpenCode, GitHub Copilot CLI (preview), Grok Build CLI (preview), oh-my-pi (preview) and Antigravity CLI (agy) (preview)<!-- /harness:agents -->. Each session has a `provider` key: <!-- harness:keys -->`claudeCode`, `codex`, `cursor`, `pi`, `opencode`, `copilot`, `grokBuild`, `omp`, `antigravity`<!-- /harness:keys -->. `list`, `status`, `watch` and `wait` take `--provider <name>` to read only the agents you name.
 
 <!-- harness:coverage:start -->
-| Command | Claude Code | Codex | Cursor Agent | Pi | OpenCode | GitHub Copilot CLI (preview) | Grok Build CLI (preview) |
-|---|---|---|---|---|---|---|---|
-| `list`, `status`, `watch`, `wait` | yes | yes | yes | yes | yes | yes | yes |
-| `tree`, `wait --children` | yes (subagents, teammates) | yes (threads) | yes (subagent chats) | yes (no links) | yes (child sessions) | yes (no links) | yes (no links) |
-| `view` | yes | yes | yes | yes | yes | yes | no |
-| `history`, `search` | yes | yes | yes | yes | no | no | no |
-| `cost` | yes | yes | no | yes | no | no | no |
-| `activity` | yes | yes | no | no | no | no | no |
-| `tasks`, `stop`, `self` | yes | no | no | no | no | no | no |
-| `view --subagent` | yes | no | no | no | no | no | no |
-| `open` | yes | no | no | no | no | no | no |
-| `rename` | yes | no | no | no | no | no | no |
+| Command | Claude Code | Codex | Cursor Agent | Pi | OpenCode | GitHub Copilot CLI (preview) | Grok Build CLI (preview) | oh-my-pi (preview) | Antigravity CLI (agy) (preview) |
+|---|---|---|---|---|---|---|---|---|---|
+| `list`, `status`, `watch`, `wait` | yes | yes | yes | yes | yes | yes | yes | yes | yes |
+| `tree`, `wait --children` | yes (subagents, teammates) | yes (threads) | yes (subagent chats) | yes (no links) | yes (child sessions) | yes (no links) | yes (no links) | yes (no links) | yes (no links) |
+| `view` | yes | yes | yes | yes | yes | yes | no | yes | no |
+| `history`, `search` | yes | yes | yes | yes | no | no | no | yes | no |
+| `cost` | yes | yes | no | yes | no | no | no | yes | no |
+| `activity` | yes | yes | no | no | no | no | no | no | no |
+| `tasks`, `stop`, `self` | yes | no | no | no | no | no | no | no | no |
+| `view --subagent` | yes | no | no | no | no | no | no | no | no |
+| `open` | yes | no | no | no | no | no | no | no | no |
+| `rename` | yes | no | no | no | no | no | no | no | no |
 <!-- harness:coverage:end -->
 
 See [the CLI reference](https://github.com/minchenlee/c9watch/blob/main/docs/cli.md).
@@ -79,7 +81,9 @@ See [the CLI reference](https://github.com/minchenlee/c9watch/blob/main/docs/cli
 
 ## Terminals and IDEs
 
-c9watch finds sessions from the files and processes each agent leaves on your machine (see [How It Works](/how-it-works/)). You do not need a plugin. See [Features](/features/) for the terminals and IDEs it can focus.
+c9watch finds sessions from the files and processes each agent leaves on your machine (see [How It Works](/how-it-works/)). You do not need a plugin.
+
+For a Claude Code session, **Open** goes to the exact tab or pane in Terminal.app, iTerm2, Ghostty 1.4+, WezTerm, tmux and Herdr, and to the project window in VS Code, Cursor, Zed and JetBrains IDEs. kitty needs its remote control turned on. Warp and other terminals only come to the front. See [Where Open takes you](/features/#where-open-takes-you) for each case.
 
 ## Known limits
 

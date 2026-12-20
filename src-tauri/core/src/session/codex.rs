@@ -135,6 +135,10 @@ pub struct CodexRolloutSummary {
     pub source: String,
     /// The last record is a tool call that may be waiting for the user.
     pub pending_action: Option<CodexPendingAction>,
+    /// What Codex's managed app-server daemon says about this thread, when
+    /// it has the thread loaded (`codex_daemon`). Set on each detection
+    /// pass; `None` means the rollout alone decides.
+    pub daemon_status: Option<super::codex_daemon::CodexDaemonStatus>,
 }
 
 /// Why the last tool call may be waiting for the user.
@@ -162,8 +166,29 @@ impl CodexRolloutSummary {
 
     /// Name of the tool that waits for the user at `now_ms`.
     pub fn pending_tool_name(&self, now_ms: i64) -> Option<&str> {
+        use super::codex_daemon::CodexDaemonStatus as Daemon;
         if self.lifecycle != CodexLifecycle::Working {
             return None;
+        }
+        // The daemon knows whether a prompt is open: no guess.
+        match self.daemon_status {
+            Some(Daemon::WaitingOnApproval) => {
+                return Some(
+                    self.pending_action
+                        .as_ref()
+                        .map_or("approval", |action| action.tool_name.as_str()),
+                )
+            }
+            Some(Daemon::WaitingOnUserInput) => {
+                return Some(
+                    self.pending_action
+                        .as_ref()
+                        .filter(|action| action.kind == CodexPendingKind::UserInput)
+                        .map_or("request_user_input", |action| action.tool_name.as_str()),
+                )
+            }
+            Some(Daemon::Active | Daemon::Idle) => return None,
+            None => {}
         }
         let action = self.pending_action.as_ref()?;
         let waiting = match action.kind {
@@ -284,6 +309,258 @@ struct CacheEntry {
     summary: CodexRolloutSummary,
 }
 
+// ── Kept between CLI runs ───────────────────────────────────────────
+
+/// Name of the monitor cache's section in `session::scan_store`. The number
+/// is the version of what a monitor summary holds: bump it when a rollout
+/// line is read differently.
+const STORE_SECTION: &str = "codexMonitorSummaries.v1";
+
+/// One [`CacheEntry`] as the store writes it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredRollout {
+    path: PathBuf,
+    len: u64,
+    modified_ns: u64,
+    changed_ns: u64,
+    identity: u64,
+    offset: u64,
+    prefix_hash: u64,
+    checkpoint_hash: u64,
+    logical_prefix_hash: u64,
+    summary: StoredSummary,
+}
+
+/// [`CodexRolloutSummary`] as the store writes it, field for field.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredSummary {
+    thread_id: String,
+    cwd: PathBuf,
+    surface: SessionSurface,
+    agent_kind: AgentKind,
+    parent_thread_id: Option<String>,
+    root_session_id: Option<String>,
+    agent_path: Option<String>,
+    agent_nickname: Option<String>,
+    agent_role: Option<String>,
+    internal_kind: Option<String>,
+    working: bool,
+    messages: Vec<StoredMessage>,
+    started_at_ms: Option<i64>,
+    last_timestamp: String,
+    model: Option<String>,
+    reasoning_effort: Option<String>,
+    turn_started_at_ms: Option<i64>,
+    originator: String,
+    source: String,
+    pending_action: Option<StoredPendingAction>,
+}
+
+/// [`CodexMessage`] with the two fields its own JSON leaves out.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredMessage {
+    timestamp: String,
+    role: String,
+    message_type: MessageType,
+    content: String,
+    content_len: usize,
+    content_hash: u64,
+    title_candidate: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredPendingAction {
+    user_input: bool,
+    tool_name: String,
+    since_ms: Option<i64>,
+}
+
+impl StoredSummary {
+    fn of(summary: &CodexRolloutSummary) -> Self {
+        // Every field is named, so a new one does not compile until it is
+        // stored too.
+        let CodexRolloutSummary {
+            thread_id,
+            cwd,
+            surface,
+            agent_kind,
+            parent_thread_id,
+            root_session_id,
+            agent_path,
+            agent_nickname,
+            agent_role,
+            internal_kind,
+            lifecycle,
+            messages,
+            started_at_ms,
+            last_timestamp,
+            model,
+            reasoning_effort,
+            turn_started_at_ms,
+            originator,
+            source,
+            pending_action,
+            // What the daemon said at one moment; asked again each time.
+            daemon_status: _,
+        } = summary.clone();
+        Self {
+            thread_id,
+            cwd,
+            surface,
+            agent_kind,
+            parent_thread_id,
+            root_session_id,
+            agent_path,
+            agent_nickname,
+            agent_role,
+            internal_kind,
+            working: lifecycle == CodexLifecycle::Working,
+            messages: messages
+                .into_iter()
+                .map(|message| {
+                    let CodexMessage {
+                        timestamp,
+                        role,
+                        message_type,
+                        content,
+                        content_identity,
+                        title_candidate,
+                    } = message;
+                    StoredMessage {
+                        timestamp,
+                        role,
+                        message_type,
+                        content,
+                        content_len: content_identity.content_len,
+                        content_hash: content_identity.content_hash,
+                        title_candidate,
+                    }
+                })
+                .collect(),
+            started_at_ms,
+            last_timestamp,
+            model,
+            reasoning_effort,
+            turn_started_at_ms,
+            originator,
+            source,
+            pending_action: pending_action.map(|action| StoredPendingAction {
+                user_input: action.kind == CodexPendingKind::UserInput,
+                tool_name: action.tool_name,
+                since_ms: action.since_ms,
+            }),
+        }
+    }
+
+    fn into_summary(self) -> CodexRolloutSummary {
+        CodexRolloutSummary {
+            thread_id: self.thread_id,
+            cwd: self.cwd,
+            surface: self.surface,
+            agent_kind: self.agent_kind,
+            parent_thread_id: self.parent_thread_id,
+            root_session_id: self.root_session_id,
+            agent_path: self.agent_path,
+            agent_nickname: self.agent_nickname,
+            agent_role: self.agent_role,
+            internal_kind: self.internal_kind,
+            daemon_status: None,
+            lifecycle: if self.working {
+                CodexLifecycle::Working
+            } else {
+                CodexLifecycle::Idle
+            },
+            messages: self
+                .messages
+                .into_iter()
+                .map(|message| CodexMessage {
+                    timestamp: message.timestamp,
+                    role: message.role,
+                    message_type: message.message_type,
+                    content: message.content,
+                    content_identity: MessageIdentity {
+                        content_len: message.content_len,
+                        content_hash: message.content_hash,
+                    },
+                    title_candidate: message.title_candidate,
+                })
+                .collect(),
+            started_at_ms: self.started_at_ms,
+            last_timestamp: self.last_timestamp,
+            model: self.model,
+            reasoning_effort: self.reasoning_effort,
+            turn_started_at_ms: self.turn_started_at_ms,
+            originator: self.originator,
+            source: self.source,
+            pending_action: self.pending_action.map(|action| CodexPendingAction {
+                kind: if action.user_input {
+                    CodexPendingKind::UserInput
+                } else {
+                    CodexPendingKind::Escalation
+                },
+                tool_name: action.tool_name,
+                since_ms: action.since_ms,
+            }),
+        }
+    }
+}
+
+impl CodexSessionSource {
+    /// The cache for the store: the entries a later process can check
+    /// against their file (a strong stamp).
+    fn stored_rollouts(&self) -> Vec<StoredRollout> {
+        let mut stored: Vec<StoredRollout> = self
+            .cache
+            .iter()
+            .filter(|(_, entry)| entry.stamp.supports_unchanged_fast_path())
+            .filter_map(|(path, entry)| {
+                Some(StoredRollout {
+                    path: path.clone(),
+                    len: entry.stamp.len,
+                    modified_ns: u64::try_from(entry.stamp.modified_nanos).ok()?,
+                    changed_ns: u64::try_from(entry.stamp.changed_nanos).ok()?,
+                    identity: entry.stamp.identity,
+                    offset: entry.offset,
+                    prefix_hash: entry.signature.prefix_hash,
+                    checkpoint_hash: entry.signature.checkpoint_hash,
+                    logical_prefix_hash: entry.logical_prefix_hash,
+                    summary: StoredSummary::of(&entry.summary),
+                })
+            })
+            .collect();
+        stored.sort_by(|a, b| a.path.cmp(&b.path));
+        stored
+    }
+
+    /// Starts the cache from stored entries. `summary_for_once` then treats
+    /// each like an entry of its own: used as is for the same stamp, added
+    /// to after its prefix is checked for a grown file, read again
+    /// otherwise.
+    fn seed_cache(&mut self, stored: Vec<StoredRollout>) {
+        for rollout in stored {
+            self.cache.entry(rollout.path).or_insert(CacheEntry {
+                stamp: FileStamp {
+                    len: rollout.len,
+                    modified_nanos: u128::from(rollout.modified_ns),
+                    changed_nanos: u128::from(rollout.changed_ns),
+                    identity: rollout.identity,
+                },
+                offset: rollout.offset,
+                signature: FileSignature {
+                    prefix_hash: rollout.prefix_hash,
+                    checkpoint_hash: rollout.checkpoint_hash,
+                },
+                logical_prefix_hash: rollout.logical_prefix_hash,
+                summary: rollout.summary.into_summary(),
+            });
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct CodexSessionSource {
     sessions_root: PathBuf,
@@ -297,6 +574,13 @@ pub struct CodexSessionSource {
     /// Rollouts that `codex` processes hold open; `None` keeps the
     /// mtime-only behaviour.
     process_probe: Option<Box<dyn OpenFileProbe>>,
+    /// The cache started from `session::scan_store` and is saved there.
+    stored: bool,
+    /// The cache holds a parse the store does not.
+    store_dirty: bool,
+    /// Codex's managed app-server daemon, asked about Working threads;
+    /// `None` keeps the rollout-only behaviour.
+    daemon_probe: Option<Box<dyn super::codex_daemon::CodexDaemonProbe>>,
     #[cfg(test)]
     parse_count: usize,
     #[cfg(test)]
@@ -306,14 +590,40 @@ pub struct CodexSessionSource {
 impl CodexSessionSource {
     pub fn new() -> Result<Self, SessionDetectorError> {
         let home = dirs::home_dir().ok_or(SessionDetectorError::HomeDirectoryNotFound)?;
-        Ok(
-            Self::at_root(super::codex_archive::default_sessions_root(&home))
-                .with_process_probe(Box::new(SysinfoCodexOpenFileProbe::new())),
-        )
+        let mut source = Self::at_root(super::codex_archive::default_sessions_root(&home))
+            .with_process_probe(Box::new(SysinfoCodexOpenFileProbe::new()))
+            .with_daemon_default();
+        // The user's own monitor source starts from what the last command
+        // saved; a rollout is still checked against its file before use.
+        if let Some(entries) = super::scan_store::take_section::<Vec<StoredRollout>>(STORE_SECTION)
+        {
+            source.seed_cache(entries);
+        }
+        source.stored = super::scan_store::is_enabled();
+        Ok(source)
     }
 
     pub(crate) fn with_process_probe(mut self, probe: Box<dyn OpenFileProbe>) -> Self {
         self.process_probe = Some(probe);
+        self
+    }
+
+    /// Ask the managed daemon of the Codex home that holds this source's
+    /// `sessions` folder.
+    fn with_daemon_default(self) -> Self {
+        let Some(codex_home) = self.sessions_root.parent().map(Path::to_path_buf) else {
+            return self;
+        };
+        self.with_daemon_probe(Box::new(super::codex_daemon::SocketDaemonProbe::new(
+            &codex_home,
+        )))
+    }
+
+    pub(crate) fn with_daemon_probe(
+        mut self,
+        probe: Box<dyn super::codex_daemon::CodexDaemonProbe>,
+    ) -> Self {
+        self.daemon_probe = Some(probe);
         self
     }
 
@@ -326,6 +636,9 @@ impl CodexSessionSource {
             capture_tool_messages: false,
             include_tools: false,
             process_probe: None,
+            stored: false,
+            store_dirty: false,
+            daemon_probe: None,
             #[cfg(test)]
             parse_count: 0,
             #[cfg(test)]
@@ -593,6 +906,7 @@ impl CodexSessionSource {
         }
         let summary = entry.summary.clone();
         self.cache.insert(path.to_path_buf(), entry);
+        self.store_dirty = true;
         Ok(summary)
     }
 
@@ -669,6 +983,12 @@ impl CodexSessionSource {
         summaries = merge_live_rollout_summaries(summaries);
 
         self.cache.retain(|path, _| existing_paths.contains(path));
+        if self.stored && self.store_dirty {
+            self.store_dirty = false;
+            if let Ok(section) = serde_json::to_value(self.stored_rollouts()) {
+                super::scan_store::put_section(STORE_SECTION, section);
+            }
+        }
 
         let mut fresh = Vec::new();
         for (path, summary, age_secs) in summaries {
@@ -688,14 +1008,16 @@ impl CodexSessionSource {
             fresh.push((path, summary, linked_parent));
         }
         let alive = self.process_alive_flags(&fresh, wall_now);
+        let daemon = self.daemon_statuses(&fresh, &alive);
 
         let mut sessions = Vec::new();
-        for ((_path, summary, _), alive) in fresh.into_iter().zip(alive) {
+        for ((_path, mut summary, _), alive) in fresh.into_iter().zip(alive) {
             // An ended session leaves the monitor the same way an expired one
             // does; history still lists its rollout.
             if !alive {
                 continue;
             }
+            summary.daemon_status = daemon.get(&summary.thread_id).copied();
 
             let cwd = summary.cwd.clone();
             let project_name = cwd
@@ -729,6 +1051,30 @@ impl CodexSessionSource {
 }
 
 impl CodexSessionSource {
+    /// The daemon's status of each live Working thread it has loaded. The
+    /// daemon is asked only when such a thread exists.
+    fn daemon_statuses(
+        &mut self,
+        fresh: &[(PathBuf, CodexRolloutSummary, bool)],
+        alive: &[bool],
+    ) -> HashMap<String, super::codex_daemon::CodexDaemonStatus> {
+        let Some(probe) = self.daemon_probe.as_mut() else {
+            return HashMap::new();
+        };
+        let working: HashSet<String> = fresh
+            .iter()
+            .zip(alive)
+            .filter(|((_, summary, _), alive)| {
+                **alive && summary.lifecycle == CodexLifecycle::Working
+            })
+            .map(|((_, summary, _), _)| summary.thread_id.clone())
+            .collect();
+        if working.is_empty() {
+            return HashMap::new();
+        }
+        probe.statuses(&working)
+    }
+
     /// For each fresh rollout, whether it stays alive under open-file
     /// evidence. A candidate is the tree of a terminal root (see
     /// `is_process_liveness_candidate`): the root plus the spawned
@@ -2483,6 +2829,57 @@ mod tests {
     }
 
     #[test]
+    fn a_stored_cache_entry_is_a_hit_for_the_same_file_and_grows_with_it() {
+        let temp = TempDir::new().unwrap();
+        let path = temp.path().join("rollout-test.jsonl");
+        let lines = root_fixture(Value::String("cli".into()), "codex-tui");
+        write_lines(&path, &lines[..2], true);
+        let mut first = CodexSessionSource::at_root(temp.path().to_path_buf());
+        let built = first.summary_for(&path).unwrap();
+        let stored = first.stored_rollouts();
+        if !FileVersion::read(&path)
+            .unwrap()
+            .supports_unchanged_fast_path()
+        {
+            assert!(stored.is_empty(), "a weak stamp is not stored");
+            return;
+        }
+        assert_eq!(stored.len(), 1);
+
+        // Through JSON, as the store keeps it, into another source.
+        let text = serde_json::to_string(&stored).unwrap();
+        let stored: Vec<StoredRollout> = serde_json::from_str(&text).unwrap();
+        let mut later = CodexSessionSource::at_root(temp.path().to_path_buf());
+        later.seed_cache(stored);
+        let summary = later.summary_for(&path).unwrap();
+        assert_eq!(later.parse_count, 0, "the same file is not read again");
+        assert_eq!(format!("{summary:?}"), format!("{built:?}"));
+
+        // The file grew: only the new line is read, on top of the stored part.
+        let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        writeln!(file, "{}", lines[2]).unwrap();
+        drop(file);
+        let grown = later.summary_for(&path).unwrap();
+        assert_eq!(later.parse_count, 1);
+        assert_eq!(later.reset_count, 0, "the stored prefix is kept");
+        let mut scratch = CodexSessionSource::at_root(temp.path().to_path_buf());
+        assert_eq!(
+            format!("{grown:?}"),
+            format!("{:?}", scratch.summary_for(&path).unwrap())
+        );
+
+        // Another file at the same path: the stored entry is not used.
+        let stored = later.stored_rollouts();
+        fs::remove_file(&path).unwrap();
+        write_lines(&path, &lines[..1], true);
+        let mut replaced = CodexSessionSource::at_root(temp.path().to_path_buf());
+        replaced.seed_cache(stored);
+        let summary = replaced.summary_for(&path).unwrap();
+        assert_eq!(replaced.reset_count, 1);
+        assert!(summary.messages.is_empty());
+    }
+
+    #[test]
     fn incremental_cache_handles_hits_partial_lines_and_truncation() {
         let temp = TempDir::new().unwrap();
         let path = temp.path().join("rollout-test.jsonl");
@@ -3858,6 +4255,67 @@ mod tests {
         assert!(summary.needs_attention_at(at(36)), "36 s: NeedsAttention");
         assert_eq!(summary.pending_tool_name(at(36)), Some("exec"));
         assert_eq!(summary.pending_tool_name(at(34)), None);
+    }
+
+    #[test]
+    fn the_daemon_decides_instead_of_the_35_second_guess() {
+        use crate::session::codex_daemon::CodexDaemonStatus as Daemon;
+        let (_temp, path, mut source) = summary_from(&pending_fixture(escalated_exec_call()));
+        let mut summary = source.summary_for(&path).unwrap();
+        // An open prompt shows at once.
+        summary.daemon_status = Some(Daemon::WaitingOnApproval);
+        assert_eq!(summary.pending_tool_name(at(1)), Some("exec"));
+        // Approved and still running past 35 s (approval delay + the 30 s
+        // yield): no NeedsAttention, as the real 0.179.0 daemon reported.
+        summary.daemon_status = Some(Daemon::Active);
+        assert!(!summary.needs_attention_at(at(60)));
+        summary.daemon_status = Some(Daemon::Idle);
+        assert!(!summary.needs_attention_at(at(60)));
+        // Not loaded in the daemon: the guess, as before.
+        summary.daemon_status = None;
+        assert!(summary.needs_attention_at(at(36)));
+
+        // An approval the rollout carries no marker for (a plain call).
+        let plain = serde_json::json!({
+            "type": "function_call", "call_id": "call_patch", "name": "apply_patch",
+            "arguments": "{}"
+        });
+        let (_temp, path, mut source) = summary_from(&pending_fixture(plain));
+        let mut summary = source.summary_for(&path).unwrap();
+        assert_eq!(summary.lifecycle, CodexLifecycle::Working);
+        assert!(!summary.needs_attention_at(at(600)));
+        summary.daemon_status = Some(Daemon::WaitingOnApproval);
+        assert_eq!(summary.pending_tool_name(at(1)), Some("approval"));
+        summary.daemon_status = Some(Daemon::WaitingOnUserInput);
+        assert_eq!(summary.pending_tool_name(at(1)), Some("request_user_input"));
+    }
+
+    #[test]
+    fn detection_asks_the_daemon_only_about_live_working_threads() {
+        use crate::session::codex_daemon::{CodexDaemonProbe, CodexDaemonStatus as Daemon};
+        use std::sync::{Arc, Mutex};
+        struct Fake(Arc<Mutex<Vec<HashSet<String>>>>);
+        impl CodexDaemonProbe for Fake {
+            fn statuses(&mut self, ids: &HashSet<String>) -> HashMap<String, Daemon> {
+                self.0.lock().unwrap().push(ids.clone());
+                ids.iter()
+                    .map(|id| (id.clone(), Daemon::WaitingOnApproval))
+                    .collect()
+            }
+        }
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let (temp, _path, source) = summary_from(&pending_fixture(escalated_exec_call()));
+        let mut source = source.with_daemon_probe(Box::new(Fake(asked.clone())));
+        let now = Local::now();
+        let (sessions, _) = source.detect_at_with_clock(now, SystemTime::now()).unwrap();
+        drop(temp);
+        assert_eq!(sessions.len(), 1);
+        let summary = sessions[0].codex_summary.as_ref().unwrap();
+        assert_eq!(summary.daemon_status, Some(Daemon::WaitingOnApproval));
+        assert_eq!(
+            *asked.lock().unwrap(),
+            vec![HashSet::from(["root-id".to_string()])]
+        );
     }
 
     #[test]

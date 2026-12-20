@@ -53,6 +53,11 @@ pub enum SessionProvider {
     Copilot,
     /// xAI's Grok Build CLI, 1.x and 2.x (preview, synthetic records only).
     GrokBuild,
+    /// oh-my-pi (`omp`), a fork of Pi that keeps Pi's session format
+    /// (preview).
+    Omp,
+    /// Google's Antigravity CLI (`agy`, preview).
+    Antigravity,
     /// A session of a source without a harness entry, known only from
     /// `c9watch report` (`adapters::reported`). Not in
     /// [`SessionProvider::ALL`], so it has no `--provider` value; listed only
@@ -68,7 +73,7 @@ pub enum SessionProvider {
 
 impl SessionProvider {
     /// Every provider, in declaration order.
-    pub(crate) const ALL: [SessionProvider; 7] = [
+    pub(crate) const ALL: [SessionProvider; 9] = [
         Self::ClaudeCode,
         Self::Codex,
         Self::Cursor,
@@ -76,6 +81,8 @@ impl SessionProvider {
         Self::Opencode,
         Self::Copilot,
         Self::GrokBuild,
+        Self::Omp,
+        Self::Antigravity,
     ];
 
     /// Wire key, identical to the serde encoding (`claudeCode`, `codex`, ...).
@@ -88,6 +95,8 @@ impl SessionProvider {
             Self::Opencode => "opencode",
             Self::Copilot => "copilot",
             Self::GrokBuild => "grokBuild",
+            Self::Omp => "omp",
+            Self::Antigravity => "antigravity",
             Self::Reported => "reported",
             #[cfg(test)]
             Self::Fake => "fake",
@@ -118,6 +127,8 @@ impl SessionProvider {
             Self::Opencode => "OpenCode",
             Self::Copilot => "Copilot",
             Self::GrokBuild => "Grok Build CLI",
+            Self::Omp => "oh-my-pi",
+            Self::Antigravity => "Antigravity",
             Self::Reported => "Reported",
             #[cfg(test)]
             Self::Fake => "Fake",
@@ -146,7 +157,9 @@ impl ProviderFilter {
     /// Every provider: the behaviour without `--provider`. The only filter
     /// that includes [`SessionProvider::Reported`], which has no
     /// `--provider` value.
-    pub const ALL: Self = Self { mask: 0b1111_1111 };
+    pub const ALL: Self = Self {
+        mask: 0b11_1111_1111,
+    };
 
     /// Only `providers`. An empty list means every provider.
     pub fn only(providers: impl IntoIterator<Item = SessionProvider>) -> Self {
@@ -635,7 +648,9 @@ mod tests {
                 "Pi",
                 "OpenCode",
                 "Copilot",
-                "Grok Build CLI"
+                "Grok Build CLI",
+                "oh-my-pi",
+                "Antigravity"
             ]
         );
     }

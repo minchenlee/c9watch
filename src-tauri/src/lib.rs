@@ -279,6 +279,24 @@ async fn mark_sessions_reviewed(
     .map_err(|error| format!("Failed to mark the sessions: {error}"))?
 }
 
+/// The review card's danger rules: built-ins and the person's
+/// `review-flags.json`.
+#[cfg(all(not(mobile), feature = "gui"))]
+#[tauri::command]
+fn get_review_flag_rules() -> session::review_danger::DangerSettings {
+    session::review_danger::user_settings()
+}
+
+/// Saves `review-flags.json`. A bad pattern is an error and nothing is
+/// written.
+#[cfg(all(not(mobile), feature = "gui"))]
+#[tauri::command]
+fn set_review_flag_rules(
+    config: session::review_danger::DangerConfig,
+) -> Result<session::review_danger::DangerSettings, String> {
+    session::review_danger::save_user_settings(&config)
+}
+
 /// What a session changed in its git repository, file by file, against
 /// `base` (a commit id) or the commit before the session
 /// (`c9watch review <session> --changes`).
@@ -912,6 +930,20 @@ pub fn run() {
                 Arc::new(Mutex::new(session::DetectorState::new()));
             app.manage(detector_state.clone());
 
+            // `c9watch list`, `status` and `tree` ask this app instead of
+            // detecting on their own while it runs (`cli::live`).
+            #[cfg(feature = "cli")]
+            if let Some(socket) = cli::live::default_socket_path() {
+                if let Err(e) =
+                    cli::live::serve(&socket, cli::live::detect_with(detector_state.clone()))
+                {
+                    debug_log::log_warn(&format!(
+                        "[live] not answering CLI commands on {}: {e}",
+                        socket.display()
+                    ));
+                }
+            }
+
             let ws_state = Arc::new(web_server::WsState::new(
                 sessions_tx.clone(),
                 notifications_tx.clone(),
@@ -1114,6 +1146,8 @@ pub fn run() {
             get_review_queue,
             mark_session_reviewed,
             mark_sessions_reviewed,
+            get_review_flag_rules,
+            set_review_flag_rules,
             get_session_changes,
             open_in_editor,
             open_diff_tool,
@@ -1152,14 +1186,17 @@ pub fn run() {
     builder
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(|_app, event| {
+        .run(|_app, event| match event {
             // Prevent the app from exiting when all windows are closed.
             // This is essential for tray/menu bar apps — the app stays alive
             // in the background with the tray icon even when no windows are visible.
             // Guard for desktop only: on mobile the OS controls the app lifecycle.
             #[cfg(not(mobile))]
-            if let tauri::RunEvent::ExitRequested { api, .. } = event {
-                api.prevent_exit();
-            }
+            tauri::RunEvent::ExitRequested { api, .. } => api.prevent_exit(),
+            // Take the CLI's socket away on quit, so a command does not
+            // try an app that is gone (`cli::live`).
+            #[cfg(feature = "cli")]
+            tauri::RunEvent::Exit => cli::live::stop(),
+            _ => {}
         });
 }

@@ -23,10 +23,70 @@ fn is_plain_session_id(session_id: &str) -> bool {
         && !Path::new(session_id).is_absolute()
 }
 
-/// Scan the direct child directories of `projects_dir` for `<session_id>.jsonl`.
-/// Files at the `projects_dir` level are ignored. An id that is not a plain
-/// file name (`is_plain_session_id`) finds nothing, so a caller's id can
-/// never reach outside the project directories.
+/// The transcripts of one projects folder by file name, as the last scan
+/// of its project directories found them.
+///
+/// A lookup used to list the projects folder and test every project
+/// directory for the file. `history` does one lookup per session, and a
+/// home with thousands of project directories spent most of its time
+/// there. A scan now answers every lookup until one misses.
+static TRANSCRIPTS: std::sync::Mutex<Vec<TranscriptIndex>> = std::sync::Mutex::new(Vec::new());
+
+/// How many projects folders keep a scan: the user's, and a few more for
+/// callers that name another home.
+const KEPT_SCANS: usize = 8;
+
+/// How long a scan answers "not there" without scanning again. `history`
+/// asks for many sessions whose transcript was deleted; scanning for each
+/// of them was slower than the lookups this index replaced.
+const MISS_TRUSTED_FOR: std::time::Duration = std::time::Duration::from_millis(250);
+
+struct TranscriptIndex {
+    scanned: std::time::Instant,
+    projects_dir: PathBuf,
+    by_name: std::collections::HashMap<std::ffi::OsString, PathBuf>,
+}
+
+/// Every `*.jsonl` directly inside a child directory of `projects_dir`.
+/// Of two with one name, the first in `read_dir` order is kept, which is
+/// the one a scan for that name alone would find.
+fn scan_transcripts(projects_dir: &Path) -> TranscriptIndex {
+    let mut by_name = std::collections::HashMap::new();
+    for project in std::fs::read_dir(projects_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let Ok(files) = std::fs::read_dir(project.path()) else {
+            continue;
+        };
+        for file in files.flatten() {
+            let name = file.file_name();
+            if Path::new(&name)
+                .extension()
+                .is_some_and(|ext| ext == "jsonl")
+            {
+                by_name.entry(name).or_insert_with(|| file.path());
+            }
+        }
+    }
+    TranscriptIndex {
+        scanned: std::time::Instant::now(),
+        projects_dir: projects_dir.to_path_buf(),
+        by_name,
+    }
+}
+
+/// Find `<session_id>.jsonl` in the direct child directories of
+/// `projects_dir`. Files at the `projects_dir` level are ignored. An id
+/// that is not a plain file name (`is_plain_session_id`) finds nothing, so
+/// a caller's id can never reach outside the project directories.
+///
+/// The answer comes from the last scan when the file it names is still
+/// there. A name the scan did not see is "not there" for
+/// [`MISS_TRUSTED_FOR`] after the scan, so a transcript is found at most
+/// that long after it is first written. Anything else (no scan yet,
+/// another folder, a file that is gone) scans again.
 pub(crate) fn find_session_file_in_projects_dir(
     projects_dir: &Path,
     session_id: &str,
@@ -34,14 +94,25 @@ pub(crate) fn find_session_file_in_projects_dir(
     if !is_plain_session_id(session_id) {
         return None;
     }
-    let session_filename = format!("{}.jsonl", session_id);
-    std::fs::read_dir(projects_dir)
-        .ok()?
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.is_dir())
-        .map(|path| path.join(&session_filename))
-        .find(|session_file| session_file.exists())
+    let name = std::ffi::OsString::from(format!("{session_id}.jsonl"));
+    let mut scans = TRANSCRIPTS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(known) = scans.iter().find(|i| i.projects_dir == projects_dir) {
+        match known.by_name.get(&name) {
+            Some(path) if path.exists() => return Some(path.clone()),
+            // Moved or deleted: scan again.
+            Some(_) => {}
+            None if known.scanned.elapsed() < MISS_TRUSTED_FOR => return None,
+            None => {}
+        }
+    }
+    let fresh = scan_transcripts(projects_dir);
+    let found = fresh.by_name.get(&name).cloned();
+    scans.retain(|i| i.projects_dir != projects_dir);
+    if scans.len() >= KEPT_SCANS {
+        scans.remove(0);
+    }
+    scans.push(fresh);
+    found
 }
 
 #[cfg(test)]
@@ -131,6 +202,57 @@ mod tests {
 
         assert_eq!(
             find_claude_session_file_under(home.path(), SESSION_ID),
+            None
+        );
+    }
+
+    #[test]
+    fn a_new_file_is_found_after_the_miss_window_and_a_gone_one_is_not() {
+        let home = tempfile::tempdir().unwrap();
+        let projects = home.path().join(".claude").join("projects");
+        let first = projects.join("-first");
+        std::fs::create_dir_all(&first).unwrap();
+        let a = first.join("aaaaaaaa-0000-0000-0000-000000000001.jsonl");
+        std::fs::write(&a, "").unwrap();
+        let find = |id: &str| find_claude_session_file_under(home.path(), id);
+        assert_eq!(
+            find("aaaaaaaa-0000-0000-0000-000000000001"),
+            Some(a.clone())
+        );
+
+        // A file and a project directory made after the scan are found
+        // once the scan's "not there" is no longer trusted.
+        let second = projects.join("-second");
+        std::fs::create_dir_all(&second).unwrap();
+        let b = second.join("bbbbbbbb-0000-0000-0000-000000000002.jsonl");
+        std::fs::write(&b, "").unwrap();
+        std::thread::sleep(super::MISS_TRUSTED_FOR + std::time::Duration::from_millis(50));
+        assert_eq!(
+            find("bbbbbbbb-0000-0000-0000-000000000002"),
+            Some(b.clone())
+        );
+        assert_eq!(
+            find("aaaaaaaa-0000-0000-0000-000000000001"),
+            Some(a.clone())
+        );
+
+        // A file that moved to another project directory.
+        let moved = second.join("aaaaaaaa-0000-0000-0000-000000000001.jsonl");
+        std::fs::rename(&a, &moved).unwrap();
+        assert_eq!(
+            find("aaaaaaaa-0000-0000-0000-000000000001"),
+            Some(moved.clone())
+        );
+
+        std::fs::remove_file(&moved).unwrap();
+        assert_eq!(find("aaaaaaaa-0000-0000-0000-000000000001"), None);
+        // Not a transcript, not inside a project directory, not a plain id.
+        std::fs::write(second.join("notes.txt"), "").unwrap();
+        std::fs::write(projects.join("cccccccc.jsonl"), "").unwrap();
+        assert_eq!(find("notes"), None);
+        assert_eq!(find("cccccccc"), None);
+        assert_eq!(
+            find("../-second/bbbbbbbb-0000-0000-0000-000000000002"),
             None
         );
     }

@@ -1,5 +1,13 @@
 //! Pi: session files under `~/.pi/agent/sessions`. Read only; no approval
 //! step and no subagents.
+//!
+//! oh-my-pi (`omp`), a fork of Pi, keeps Pi's session format under
+//! `~/.omp/agent/sessions` and is read by the same code ([`PiFlavor`]). It
+//! adds an approval step: a `custom` record `tool_approval_requested` is on
+//! disk before the prompt opens, and a `tool_approval_resolved`, or a tool
+//! result for the call, closes it (omp 19.8.2,
+//! `src/session/tool-approval-records.ts`, and a real run). A pending `ask`
+//! tool call is a question for the user.
 
 use super::claude_code::enrich::enrich_claude_transcript;
 use super::{Capabilities, DataSource, Detection, ProviderAdapter};
@@ -14,7 +22,7 @@ use crate::session::local_index::import::IndexPass;
 use crate::session::local_index::import::{entry, FoundMap};
 use crate::session::local_index::{SessionMetaInput, SourceRef};
 use crate::session::owners::ProviderSourceOwners;
-use crate::session::pi::PiLifecycle;
+use crate::session::pi::{PiFlavor, PiLifecycle};
 use crate::session::record_health::{describe, RecordHealth};
 use crate::session::source::SessionProvider;
 use crate::session::source::{health_from_last_timestamp, DetectedSession, SessionIdentity};
@@ -22,11 +30,15 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-pub(crate) struct PiAdapter;
+/// The reader of one Pi-format harness: Pi or oh-my-pi.
+pub(crate) struct PiAdapter(pub(crate) PiFlavor);
+
+pub(crate) static PI: PiAdapter = PiAdapter(PiFlavor::Pi);
+pub(crate) static OMP: PiAdapter = PiAdapter(PiFlavor::Omp);
 
 impl ProviderAdapter for PiAdapter {
     fn provider(&self) -> SessionProvider {
-        SessionProvider::Pi
+        self.0.provider()
     }
 
     fn capabilities(&self) -> Capabilities {
@@ -38,16 +50,25 @@ impl ProviderAdapter for PiAdapter {
             history: true,
             error_marker: true,
             record_times: true,
+            waiting_signal: self.0 == PiFlavor::Omp,
             ..Capabilities::NONE
         }
     }
 
     fn detect_checked(&self, owners: &ProviderSourceOwners) -> Result<Detection, String> {
-        owners.detect_pi_checked().map(Detection::from)
+        match self.0 {
+            PiFlavor::Pi => owners.detect_pi_checked(),
+            PiFlavor::Omp => owners.detect_omp_checked(),
+        }
+        .map(Detection::from)
     }
 
     fn detect_polled(&self, owners: &ProviderSourceOwners) -> Option<Detection> {
-        owners.detect_pi().map(Detection::from)
+        match self.0 {
+            PiFlavor::Pi => owners.detect_pi(),
+            PiFlavor::Omp => owners.detect_omp(),
+        }
+        .map(Detection::from)
     }
 
     /// `message:<role>` for a message, else `type`.
@@ -70,6 +91,12 @@ impl ProviderAdapter for PiAdapter {
             let role = value.pointer("/message/role").and_then(Value::as_str);
             match role {
                 Some("user" | "assistant" | "toolResult" | "system") => health.uncertain = None,
+                // oh-my-pi's own roles (omp 19.8.2, `AgentMessage`): known,
+                // and none of them says anything about the turn.
+                Some(
+                    "developer" | "pythonExecution" | "hookMessage" | "branchSummary"
+                    | "compactionSummary" | "fileMention",
+                ) if self.0 == PiFlavor::Omp => {}
                 // Pi 1.3.0 writes a `!command` result (`bashExecution`,
                 // often the last record of a turn) and extension
                 // messages (`custom`): known, and neither sets nor
@@ -85,11 +112,12 @@ impl ProviderAdapter for PiAdapter {
     }
 
     fn history(&self, home: &Path) -> Result<Vec<HistoryEntry>, String> {
-        Ok(crate::session::pi::pi_history_entries(home))
+        Ok(crate::session::pi::history_entries(self.0, home))
     }
 
     fn search(&self, home: &Path, query: &SearchQuery<'_>) -> Result<Vec<DeepSearchHit>, String> {
-        Ok(crate::session::pi::pi_deep_search(
+        Ok(crate::session::pi::deep_search(
+            self.0,
             home,
             query.raw,
             query.case_sensitive,
@@ -102,15 +130,15 @@ impl ProviderAdapter for PiAdapter {
         home: &Path,
         _cost_cache: &Path,
     ) -> Result<Vec<SessionCostRecord>, String> {
-        Ok(crate::session::pi::pi_cost_records(home))
+        Ok(crate::session::pi::cost_records(self.0, home))
     }
 
     fn index_sessions(&self, home: &Path, pass: &mut IndexPass<'_>) {
-        index_sessions(home, pass)
+        index_sessions(self.0, home, pass)
     }
 
     fn reference_ids(&self, home: &Path, prefix: &str) -> Vec<String> {
-        crate::session::pi_session_ids(home, prefix)
+        crate::session::pi::session_ids(self.0, home, prefix)
     }
 
     fn enrich(
@@ -124,7 +152,8 @@ impl ProviderAdapter for PiAdapter {
             // as before the adapters.
             return enrich_claude_transcript(detected, identity, ctx);
         };
-        let working = summary.lifecycle == PiLifecycle::Working;
+        let working = summary.lifecycle != PiLifecycle::Idle;
+        let waiting = summary.lifecycle == PiLifecycle::Waiting;
         let uncertain = summary.record_health.uncertain.clone();
         Some(with_certainty(
             uncertain,
@@ -140,7 +169,11 @@ impl ProviderAdapter for PiAdapter {
                 reasoning_effort: summary.reasoning_effort.clone(),
                 message_count: summary.message_count as u32,
                 modified: modified_or_started(&summary.last_timestamp, detected.started_at_ms),
-                status: transcript_status(working, summary.empty),
+                status: if waiting {
+                    crate::session::SessionStatus::NeedsAttention
+                } else {
+                    transcript_status(working, summary.empty)
+                },
                 source_health: Some(health_from_last_timestamp(
                     &summary.last_timestamp,
                     if working {
@@ -171,7 +204,8 @@ impl ProviderAdapter for PiAdapter {
     ) -> Result<Conversation, String> {
         // Pi reads in one pass and reports completion only after a successful read.
         on_progress(0, 1);
-        let rows = crate::session::pi::read_pi_conversation_with_tools(session_id, include_tools)?;
+        let rows =
+            crate::session::pi::read_conversation_with_tools(self.0, session_id, include_tools)?;
         on_progress(1, 1);
         let messages = rows
             .into_iter()
@@ -187,9 +221,9 @@ impl ProviderAdapter for PiAdapter {
 
 /// Pi: the sessions History lists, plus the cost sessions found above.
 /// Source: the transcript whose file name carries the id.
-pub(crate) fn index_sessions(home: &Path, pass: &mut IndexPass<'_>) {
+pub(crate) fn index_sessions(flavor: PiFlavor, home: &Path, pass: &mut IndexPass<'_>) {
     let found: &mut FoundMap = pass.found;
-    for history in crate::session::pi::pi_history_entries(home) {
+    for history in crate::session::pi::history_entries(flavor, home) {
         let Some(mut meta) = SessionMetaInput::from_history_entry(&history) else {
             continue;
         };
@@ -198,11 +232,11 @@ pub(crate) fn index_sessions(home: &Path, pass: &mut IndexPass<'_>) {
         entry(found, meta.identity.clone()).merge(meta);
     }
     let mut paths: HashMap<String, PathBuf> = HashMap::new();
-    for (id, path) in crate::session::pi::pi_transcript_paths(home) {
+    for (id, path) in crate::session::pi::transcript_paths(flavor, home) {
         paths.entry(id).or_insert(path);
     }
     for ((provider, session_id), session) in found.iter_mut() {
-        if *provider == SessionProvider::Pi.as_key() && session.meta.source.is_none() {
+        if *provider == flavor.provider().as_key() && session.meta.source.is_none() {
             session.meta.source = paths.get(session_id).and_then(|p| SourceRef::stat(p));
         }
     }
