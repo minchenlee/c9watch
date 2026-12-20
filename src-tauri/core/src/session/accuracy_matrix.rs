@@ -73,6 +73,8 @@ enum Source {
     GrokV1Hook,
     /// Grok Build 2.x (agent host).
     GrokV2,
+    /// Antigravity CLI (`agy`).
+    Antigravity,
 }
 
 const SOURCES: [Source; 12] = [
@@ -88,6 +90,7 @@ const SOURCES: [Source; 12] = [
     Source::GrokV1,
     Source::GrokV1Hook,
     Source::GrokV2,
+    Source::Antigravity,
 ];
 
 impl Source {
@@ -111,6 +114,9 @@ impl Source {
             // synthetic 1.x session records of the row above.
             Source::GrokV1Hook => "Grok Build 1.x (hook)",
             Source::GrokV2 => "Grok Build 2.x (synthetic records)",
+            // Stores in the layout a real 1.6.1 wrote, with made-up values:
+            // the real ones hold the user's home path and system prompt.
+            Source::Antigravity => "Antigravity CLI (synthetic stores)",
         }
     }
 }
@@ -492,7 +498,21 @@ turn record (`running`) and nothing that says a prompt is open, so the session s
         Listed(Working),
         GROK_SUBAGENT_GAP,
     ),
+    cell(So::Antigravity, Sc::Working, Listed(Working)),
+    cell(So::Antigravity, Sc::Waiting, Listed(NeedsAttention)),
+    cell(So::Antigravity, Sc::Idle, Listed(WaitingForInput)),
+    cell(So::Antigravity, Sc::Killed, Hidden),
+    cell(So::Antigravity, Sc::PidReuse, Hidden),
+    gap(
+        So::Antigravity,
+        Sc::Subagent,
+        Listed(Working),
+        AGY_SUBAGENT_GAP,
+    ),
 ];
+
+const AGY_SUBAGENT_GAP: &str = "no Antigravity CLI subagent (`invoke_subagent`) has been \
+recorded yet, so where its steps are kept is not known and c9watch does not list it";
 
 fn lookup(source: Source, scenario: Scenario) -> &'static Cell {
     MATRIX
@@ -549,6 +569,7 @@ fn observe(source: Source, scenario: Scenario) -> Expect {
             grok_v1_with(tmp.path(), scenario, 1_000)
         }
         So::GrokV2 => grok_v2(tmp.path(), scenario),
+        So::Antigravity => antigravity(tmp.path(), scenario),
     };
     let reports = ReportSnapshot::load(&reports_dir, chrono::Utc::now().timestamp_millis());
     let (sessions, _) = enrich_detected_sessions_with_reports(
@@ -1444,6 +1465,45 @@ fn grok_v2(tmp: &Path, scenario: Scenario) -> Fixture {
     }
 }
 
+// ── Antigravity CLI ─────────────────────────────────────────────────
+
+const AGY_ID: &str = "a530a1a5-74a5-490b-9d63-000000000a01";
+
+/// Antigravity CLI: a conversation store whose last step is the
+/// scenario's (as 1.6.1 wrote them), and whether an `agy` holds its
+/// presence file open. Killed: the running step stays, nobody holds the
+/// file. Pid reuse: another process has agy's old pid, but liveness is
+/// the open presence file, which that process does not hold.
+fn antigravity(tmp: &Path, scenario: Scenario) -> Fixture {
+    use super::adapters::antigravity::{detect_with, test_support::write_store, Liveness};
+    let prompt = (14, 3, None, Some("Run this exact shell command: sleep 30"));
+    let response = (15, 3, None, None);
+    let last = match scenario {
+        Sc::Waiting => (132, 9, Some("run_command"), None),
+        Sc::Idle => response,
+        Sc::Subagent => unreachable!("a gap: not run"),
+        _ => (132, 2, Some("run_command"), None),
+    };
+    let home = tmp.join("home");
+    let t0 = chrono::Utc::now().timestamp_millis() - 10_000;
+    write_store(
+        &home,
+        AGY_ID,
+        "/tmp/agy-probe",
+        t0,
+        &[prompt, response, last],
+    );
+    let liveness = Liveness::Known(match scenario {
+        Sc::Killed | Sc::PidReuse => Default::default(),
+        _ => [(AGY_ID.to_string(), 4_321)].into_iter().collect(),
+    });
+    Fixture {
+        detected: detect_with(&home, SystemTime::now(), &liveness),
+        subject_id: AGY_ID.into(),
+        root_id: None,
+    }
+}
+
 // ── Table rendering ─────────────────────────────────────────────────
 
 fn render_cell(cell: &Cell) -> String {
@@ -1699,6 +1759,17 @@ turn record (`running`) and nothing that says a prompt is open, so the session s
 parent (1.x: `summary.json` `parent_session_id`; 2.x: a child session of the agent host), and \
 c9watch neither lists nor links it yet"]
     grok_v2_subagent => Subagent,
+}
+
+scenario_tests! { Antigravity;
+    antigravity_working => Working,
+    antigravity_waiting => Waiting,
+    antigravity_idle => Idle,
+    antigravity_killed => Killed,
+    antigravity_pid_reuse => PidReuse,
+    #[ignore = "route1-B: no Antigravity CLI subagent (`invoke_subagent`) has been \
+recorded yet, so where its steps are kept is not known and c9watch does not list it"]
+    antigravity_subagent => Subagent,
 }
 
 // ── Hook rows: what the hook adds ───────────────────────────────────

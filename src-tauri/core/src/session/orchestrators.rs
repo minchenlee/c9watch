@@ -53,13 +53,13 @@ const COORDINATOR: &str = "coordinator";
 const MAX_STARTS: usize = 20;
 const MAX_START_TEXT: usize = 4096;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Count {
     pub sent: u32,
     pub received: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Pending {
     T3Launch,
     OrcaStart,
@@ -67,7 +67,7 @@ enum Pending {
 }
 
 /// What one transcript recorded of T3 Code and Orca.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct ToolScan {
     /// T3 Code peers by thread id.
     pub t3_peers: BTreeMap<String, Count>,

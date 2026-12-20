@@ -1,0 +1,36 @@
+---
+// website/src/components/DocsFooter.astro
+// Starlight's own footer on the docs pages, plus one quiet line back to the author's site.
+// The landing page (splash) has its own footer with the same links, so it is skipped there.
+import Default from '@astrojs/starlight/components/Footer.astro';
+
+const isSplash = Astro.locals.starlightRoute.entry.data.template === 'splash';
+---
+
+<Default />
+{
+  !isSplash && (
+    <p class="by-author">
+      <a href="https://mclee.dev" target="_blank" rel="noopener">by mclee.dev</a> ·{' '}
+      <a href="https://mclee.dev/#work" target="_blank" rel="noopener">More apps</a>
+    </p>
+  )
+}
+
+<style>
+  .by-author {
+    margin: 1.5rem 0 0;
+    text-align: center;
+    font-size: var(--sl-text-xs);
+    color: var(--sl-color-gray-3);
+  }
+
+  .by-author a {
+    color: var(--sl-color-gray-3);
+    text-decoration: none;
+  }
+
+  .by-author a:hover {
+    color: var(--sl-color-white);
+  }
+</style>

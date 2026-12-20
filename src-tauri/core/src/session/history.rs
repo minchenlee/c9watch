@@ -180,7 +180,15 @@ pub(crate) fn get_history_with(
     for adapter in registry.adapters().filter(|a| a.capabilities().history) {
         entries.extend(adapter.history(home_dir)?);
     }
-    entries.sort_by(|left, right| right.timestamp.cmp(&left.timestamp));
+    // Sessions of one millisecond by provider and id, so two runs print
+    // the same order.
+    entries.sort_by(|left, right| {
+        right
+            .timestamp
+            .cmp(&left.timestamp)
+            .then_with(|| left.provider.cmp(&right.provider))
+            .then_with(|| left.session_id.cmp(&right.session_id))
+    });
     Ok(entries)
 }
 
@@ -485,9 +493,30 @@ pub(crate) fn deep_search_with(
         case_sensitive,
         whole_word,
     };
+    // The providers are searched at the same time and joined in their
+    // order, so the result is the one a search of each in turn gives.
+    let adapters: Vec<_> = registry
+        .adapters()
+        .filter(|a| a.capabilities().history)
+        .collect();
+    let search = &search;
+    let found: Vec<Result<Vec<DeepSearchHit>, String>> = std::thread::scope(|scope| {
+        let running: Vec<_> = adapters
+            .iter()
+            .map(|adapter| scope.spawn(move || adapter.search(home_dir, search)))
+            .collect();
+        running
+            .into_iter()
+            .map(|handle| {
+                handle
+                    .join()
+                    .unwrap_or_else(|_| Err("a search thread panicked".to_string()))
+            })
+            .collect()
+    });
     let mut result = Vec::new();
-    for adapter in registry.adapters().filter(|a| a.capabilities().history) {
-        result.extend(adapter.search(home_dir, &search)?);
+    for hits in found {
+        result.extend(hits?);
     }
     result.sort_by(|left, right| {
         left.provider
@@ -532,68 +561,272 @@ pub(crate) fn claude_deep_search(
         }
     }
 
-    // Search files concurrently using threads
-    use std::sync::{Arc, Mutex};
-    let matched: Arc<Mutex<Vec<DeepSearchHit>>> = Arc::new(Mutex::new(Vec::new()));
-    let query_norm = Arc::new(query_norm);
-
-    let handles: Vec<_> = candidates
-        .into_iter()
-        .map(|(session_id, path)| {
-            let matched = Arc::clone(&matched);
-            let query_norm = Arc::clone(&query_norm);
-            std::thread::spawn(move || {
-                if let Ok(content) = std::fs::read_to_string(&path) {
-                    // Only search user/assistant message text — skip metadata entries
-                    // (summary, file-history-snapshot, etc.) which contain fields like
-                    // sessionId, cwd, gitBranch that would trivially match most queries.
-                    // Collect (original, matching-form) pairs; matching form is the
-                    // original when case-sensitive, or lowercased otherwise.
-                    let messages: Vec<(String, String)> = content
-                        .lines()
-                        .filter_map(extract_message_text)
-                        .map(|text| {
-                            let norm = if case_sensitive {
-                                text.clone()
-                            } else {
-                                text.to_lowercase()
-                            };
-                            (text, norm)
-                        })
-                        .collect();
-                    // Find first message containing the query (as phrase).
-                    let hit = messages
-                        .iter()
-                        .find(|(_, norm)| phrase_match(norm, query_norm.as_str(), whole_word));
-                    if let Some((text, norm)) = hit {
-                        let snippet = extract_snippet(text, norm, query_norm.as_str());
-                        if !snippet.is_empty() {
-                            let mut guard = matched.lock().unwrap();
-                            guard.push(DeepSearchHit {
-                                session_id,
-                                snippet,
-                                project_path: None,
-                                modified: None,
-                                provider: default_provider(),
-                                surface: Some("claudeCode".to_string()),
-                                agent_kind: default_agent_kind(),
-                            });
-                        }
+    // Search the files on a few threads. A file whose bytes cannot hold the
+    // query is not parsed (`RawFilter`).
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
+    let matched: Mutex<Vec<DeepSearchHit>> = Mutex::new(Vec::new());
+    let filter = RawFilter::for_query(&query_norm, case_sensitive);
+    let next = AtomicUsize::new(0);
+    let workers = std::thread::available_parallelism()
+        .map_or(4, usize::from)
+        .clamp(1, SEARCH_WORKERS_MAX)
+        .min(candidates.len().max(1));
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                while let Some((session_id, path)) =
+                    candidates.get(next.fetch_add(1, Ordering::Relaxed))
+                {
+                    // An unreadable file is skipped here as it is below.
+                    if filter
+                        .as_ref()
+                        .is_some_and(|f| !f.may_hold_file(path).unwrap_or(false))
+                    {
+                        continue;
+                    }
+                    if let Some(snippet) = first_matching_snippet_in_file(
+                        path,
+                        &query_norm,
+                        case_sensitive,
+                        whole_word,
+                    ) {
+                        matched.lock().unwrap().push(DeepSearchHit {
+                            session_id: session_id.clone(),
+                            snippet,
+                            project_path: None,
+                            modified: None,
+                            provider: default_provider(),
+                            surface: Some("claudeCode".to_string()),
+                            agent_kind: default_agent_kind(),
+                        });
                     }
                 }
-            })
-        })
-        .collect();
+            });
+        }
+    });
+    matched
+        .into_inner()
+        .map_err(|e| format!("Mutex poisoned: {e}"))
+}
 
-    for handle in handles {
-        let _ = handle.join();
+/// Files of one deep search read at once.
+const SEARCH_WORKERS_MAX: usize = 8;
+
+/// The snippet of the first user or assistant message of a Claude Code
+/// transcript that holds `query_norm`. Only message text is searched:
+/// metadata entries (summary, file-history-snapshot, ...) carry fields
+/// like sessionId, cwd and gitBranch that would match most queries.
+#[cfg(test)]
+fn first_matching_snippet(
+    content: &str,
+    query_norm: &str,
+    case_sensitive: bool,
+    whole_word: bool,
+) -> Option<String> {
+    content
+        .lines()
+        .find_map(|line| line_snippet(line, query_norm, case_sensitive, whole_word))
+        .flatten()
+}
+
+/// `Some` when the message of this transcript line holds `query_norm`:
+/// its snippet, or `None` inside when the snippet is empty. The first
+/// message that matches decides for the file.
+fn line_snippet(
+    line: &str,
+    query_norm: &str,
+    case_sensitive: bool,
+    whole_word: bool,
+) -> Option<Option<String>> {
+    let text = extract_message_text(line)?;
+    let norm = if case_sensitive {
+        std::borrow::Cow::Borrowed(text.as_str())
+    } else {
+        std::borrow::Cow::Owned(text.to_lowercase())
+    };
+    if !phrase_match(&norm, query_norm, whole_word) {
+        return None;
+    }
+    let snippet = extract_snippet(&text, &norm, query_norm);
+    Some((!snippet.is_empty()).then_some(snippet))
+}
+
+/// [`first_matching_snippet`] of the transcript at `path`, read a line at
+/// a time so a large file is never in memory whole. A file that cannot be
+/// read or is not UTF-8 to its end gives `None`, as it did when the file
+/// was read whole first: the lines after the match are still read.
+fn first_matching_snippet_in_file(
+    path: &Path,
+    query_norm: &str,
+    case_sensitive: bool,
+    whole_word: bool,
+) -> Option<String> {
+    use std::io::BufRead;
+    let file = std::fs::File::open(path).ok()?;
+    let mut found: Option<Option<String>> = None;
+    for line in std::io::BufReader::with_capacity(1 << 16, file).lines() {
+        let line = line.ok()?;
+        if found.is_none() {
+            found = line_snippet(&line, query_norm, case_sensitive, whole_word);
+        }
+    }
+    found.flatten()
+}
+
+/// How much of a file [`RawFilter::may_hold_file`] reads at a time.
+const RAW_FILTER_CHUNK: usize = 1 << 20;
+
+/// A test on a record file's raw bytes that is true whenever one of its
+/// messages can hold the query, so a file it rejects needs no parsing.
+/// Most files of a search hold no match, and parsing every line of every
+/// file was nearly all of a search's time.
+///
+/// It looks for one piece of the query: the longest run of characters that
+/// a JSON string holds as they are (letters, digits, some punctuation, and
+/// characters of scripts without case such as Chinese). A run has no
+/// space, because the text blocks of one message are joined with a space
+/// that no file holds. Bytes that could hide the piece make the file pass:
+/// a character whose lower case is an ASCII letter (the Kelvin sign, the
+/// dotted capital I), any `\u` escape of a printable ASCII character, and
+/// for a piece outside ASCII any `\u` escape of a character outside ASCII.
+pub(crate) struct RawFilter {
+    matcher: regex::bytes::Regex,
+    /// The most bytes one match can have.
+    longest: usize,
+}
+
+impl RawFilter {
+    /// The filter for a query as it is matched (`norm`: lowercased unless
+    /// `case_sensitive`). `None` when no piece of it can be looked for.
+    pub(crate) fn for_query(norm: &str, case_sensitive: bool) -> Option<Self> {
+        fn plain(c: char) -> bool {
+            if c.is_ascii() {
+                return c.is_ascii_alphanumeric() || "-_.,:;!?()[]{}@#$%^*+=~|".contains(c);
+            }
+            // No case in either direction, and never escaped by a writer
+            // that keeps other characters as they are.
+            !c.is_control()
+                && !c.is_lowercase()
+                && !c.is_uppercase()
+                && c.to_lowercase().eq(std::iter::once(c))
+                && c.to_uppercase().eq(std::iter::once(c))
+                && !matches!(c, '\u{2028}' | '\u{2029}' | '\u{feff}')
+                && !('\u{e000}'..='\u{f8ff}').contains(&c)
+        }
+        let piece = norm
+            .split(|c: char| !plain(c))
+            .max_by_key(|run| run.len())
+            .filter(|run| run.len() >= 2)?;
+        let mut pattern = String::from(if case_sensitive { "(?:" } else { "(?i:" });
+        for byte in piece.bytes() {
+            pattern.push_str(&format!("\\x{byte:02x}"));
+        }
+        pattern.push(')');
+        if !case_sensitive {
+            if piece.contains('k') {
+                pattern.push_str("|\\xe2\\x84\\xaa|\\\\u212[aA]");
+            }
+            if piece.contains('i') {
+                pattern.push_str("|\\xc4\\xb0|\\\\u0130");
+            }
+        }
+        if piece.is_ascii() {
+            // A writer may escape any character: `re\u0074ry` is `retry`.
+            // No harness does for printable ASCII, so such a file is rare
+            // and is simply parsed.
+            pattern.push_str("|\\\\u00[2-7][0-9a-fA-F]");
+        }
+        if !piece.is_ascii() {
+            // Any escaped character from U+0080 up.
+            pattern.push_str(concat!(
+                "|\\\\u(?:[1-9a-fA-F][0-9a-fA-F]{3}",
+                "|0[1-9a-fA-F][0-9a-fA-F]{2}",
+                "|00[89a-fA-F][0-9a-fA-F])"
+            ));
+        }
+        let matcher = regex::bytes::RegexBuilder::new(&pattern)
+            .unicode(false)
+            .build()
+            .ok()?;
+        // The piece, or one of the short sequences added above.
+        let longest = piece.len().max(8);
+        Some(Self { matcher, longest })
     }
 
-    let result = Arc::try_unwrap(matched)
-        .map_err(|_| "Arc unwrap failed")?
-        .into_inner()
-        .map_err(|e| format!("Mutex poisoned: {e}"))?;
-    Ok(result)
+    /// Whether a message of the file with these bytes can hold the query.
+    #[cfg(test)]
+    pub(crate) fn may_hold(&self, bytes: &[u8]) -> bool {
+        self.matcher.is_match(bytes)
+    }
+
+    /// [`may_hold`](Self::may_hold) for the file at `path`, read a piece
+    /// at a time so a transcript of a gigabyte is never in memory whole.
+    /// Each piece starts with the end of the one before, so a match across
+    /// two pieces is seen.
+    pub(crate) fn may_hold_file(&self, path: &Path) -> std::io::Result<bool> {
+        self.may_hold_reader(std::fs::File::open(path)?, RAW_FILTER_CHUNK)
+    }
+
+    fn may_hold_reader(
+        &self,
+        mut reader: impl std::io::Read,
+        chunk: usize,
+    ) -> std::io::Result<bool> {
+        let keep = self.longest.saturating_sub(1);
+        let mut buffer = vec![0u8; keep + chunk.max(1)];
+        let mut held = 0usize;
+        loop {
+            let read = match reader.read(&mut buffer[held..]) {
+                Ok(0) => return Ok(false),
+                Ok(read) => read,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            };
+            let filled = held + read;
+            if self.matcher.is_match(&buffer[..filled]) {
+                return Ok(true);
+            }
+            let start = filled.saturating_sub(keep);
+            buffer.copy_within(start..filled, 0);
+            held = filled - start;
+        }
+    }
+}
+
+/// The Codex threads of the archive listing with a rollout whose bytes can
+/// hold the query. A rollout that cannot be read counts as one that can,
+/// since the search then falls back on the text kept for it.
+fn codex_threads_that_may_hold(
+    home_dir: &Path,
+    filter: &RawFilter,
+) -> std::collections::HashSet<String> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let listing: Vec<_> = super::codex_archive::load_default_listing(home_dir)
+        .into_iter()
+        .filter(|snapshot| !snapshot.is_internal())
+        .collect();
+    let found = std::sync::Mutex::new(std::collections::HashSet::new());
+    let next = AtomicUsize::new(0);
+    let workers = std::thread::available_parallelism()
+        .map_or(4, usize::from)
+        .clamp(1, SEARCH_WORKERS_MAX)
+        .min(listing.len().max(1));
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                while let Some(snapshot) = listing.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let may_hold = snapshot
+                        .rollout_paths()
+                        .any(|path| filter.may_hold_file(path).unwrap_or(true));
+                    if may_hold {
+                        found.lock().unwrap().insert(snapshot.thread_id.clone());
+                    }
+                }
+            });
+        }
+    });
+    found.into_inner().unwrap_or_default()
 }
 
 /// Codex's deep search: the rollouts of the archive listing (internal
@@ -605,9 +838,22 @@ pub(crate) fn codex_deep_search(
     use std::sync::{Arc, Mutex};
     let (case_sensitive, whole_word) = (search.case_sensitive, search.whole_word);
     let query_norm = Arc::new(search.norm.to_string());
+    // The threads whose rollouts can hold the query, from the listing and
+    // the rollouts' bytes (`RawFilter`). The message text, which is most of
+    // the archive cache, is loaded only when there is such a thread.
+    let may_match = RawFilter::for_query(search.norm, case_sensitive)
+        .map(|filter| codex_threads_that_may_hold(home_dir, &filter));
+    if may_match.as_ref().is_some_and(|threads| threads.is_empty()) {
+        return Ok(Vec::new());
+    }
     let codex_snapshots: Vec<_> = super::codex_archive::load_default_snapshots(home_dir)
         .into_iter()
         .filter(|snapshot| !snapshot.is_internal())
+        .filter(|snapshot| {
+            may_match
+                .as_ref()
+                .is_none_or(|threads| threads.contains(&snapshot.thread_id))
+        })
         .collect();
     let codex_matched: Arc<Mutex<Vec<DeepSearchHit>>> = Arc::new(Mutex::new(Vec::new()));
     let candidates = Arc::new(codex_snapshots);
@@ -1001,5 +1247,261 @@ mod tests {
     fn test_phrase_match_multiple_occurrences_with_whole_word() {
         // Earlier occurrence is a non-boundary hit; later one is a match.
         assert!(phrase_match("catalog, then cat", "cat", true));
+    }
+}
+
+#[cfg(test)]
+mod raw_filter_tests {
+    use super::*;
+
+    fn user(text: &str) -> String {
+        serde_json::json!({"type": "user", "message": {"role": "user", "content": text}})
+            .to_string()
+    }
+
+    fn assistant(blocks: &[&str]) -> String {
+        let content: Vec<_> = blocks
+            .iter()
+            .map(|text| serde_json::json!({"type": "text", "text": text}))
+            .collect();
+        serde_json::json!({"type": "assistant", "message": {"role": "assistant", "content": content}})
+            .to_string()
+    }
+
+    fn tool_result(text: &str) -> String {
+        serde_json::json!({"type": "user", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "t1", "content": text}
+        ]}})
+        .to_string()
+    }
+
+    /// The sessions a search finds, with and without the raw filter.
+    fn found(files: &[(&str, String)], query: &str, case_sensitive: bool) -> Vec<String> {
+        let home = tempfile::tempdir().unwrap();
+        let project = home.path().join(".claude/projects/-p");
+        std::fs::create_dir_all(&project).unwrap();
+        for (id, content) in files {
+            std::fs::write(project.join(format!("{id}.jsonl")), content).unwrap();
+        }
+        let norm = if case_sensitive {
+            query.to_string()
+        } else {
+            query.to_lowercase()
+        };
+        let mut unfiltered: Vec<String> = files
+            .iter()
+            .filter(|(_, content)| {
+                first_matching_snippet(content, &norm, case_sensitive, false).is_some()
+            })
+            .map(|(id, _)| id.to_string())
+            .collect();
+        unfiltered.sort();
+        let search = SearchQuery {
+            raw: query,
+            norm: &norm,
+            case_sensitive,
+            whole_word: false,
+        };
+        let mut hits: Vec<String> = claude_deep_search(home.path(), &search)
+            .unwrap()
+            .into_iter()
+            .map(|hit| hit.session_id)
+            .collect();
+        hits.sort();
+        assert_eq!(hits, unfiltered, "query {query:?}");
+        hits
+    }
+
+    #[test]
+    fn the_filter_never_hides_a_file_the_search_would_match() {
+        let files = [
+            ("a-plain", format!("{}\n", user("please retry the upload"))),
+            ("b-upper", format!("{}\n", user("Please RETRY The Upload"))),
+            // The two text blocks are joined with a space the file lacks.
+            ("c-blocks", format!("{}\n", assistant(&["first retry", "the upload now"]))),
+            // Only in a tool result: not message text.
+            ("d-tool", format!("{}\n", tool_result("retry the upload"))),
+            // The Kelvin sign lowercases to `k`, the dotted capital I to `i`.
+            ("e-kelvin", format!("{}\n", user("size 12\u{212a}b bac\u{212a}up"))),
+            ("f-dotted", format!("{}\n", user("\u{130}ndex rebuilt"))),
+            ("g-cjk", format!("{}\n", user("幫我修正上傳的錯誤 retry"))),
+            // The same text, written with escapes.
+            ("h-escaped", "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"\\u4fee\\u6b63 done\"}}\n".to_string()),
+            // An ASCII letter written as an escape.
+            ("h2-ascii-escape", "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"please re\\u0074ry it\"}}\n".to_string()),
+            ("i-quote", format!("{}\n", user("say \"retry\" and a\\b path"))),
+            ("j-none", format!("{}\n", user("nothing to see"))),
+            // Windows line ends, and a last line without one.
+            ("k-crlf", format!("{}\r\n{}", user("first line"), user("retry at the end"))),
+        ];
+        let files: Vec<(&str, String)> = files.iter().map(|(id, c)| (*id, c.clone())).collect();
+
+        assert_eq!(
+            found(&files, "retry", false),
+            [
+                "a-plain",
+                "b-upper",
+                "c-blocks",
+                "g-cjk",
+                "h2-ascii-escape",
+                "i-quote",
+                "k-crlf"
+            ]
+        );
+        assert_eq!(
+            found(&files, "retry", true),
+            [
+                "a-plain",
+                "c-blocks",
+                "g-cjk",
+                "h2-ascii-escape",
+                "i-quote",
+                "k-crlf"
+            ]
+        );
+        assert_eq!(
+            found(&files, "retry the upload", false),
+            ["a-plain", "b-upper", "c-blocks"]
+        );
+        assert_eq!(found(&files, "backup", false), ["e-kelvin"]);
+        assert_eq!(found(&files, "12kb", false), ["e-kelvin"]);
+        // Its lower case is `i` and a combining dot, so only that matches.
+        assert_eq!(found(&files, "index", false), Vec::<String>::new());
+        assert_eq!(found(&files, "i\u{307}ndex", false), ["f-dotted"]);
+        assert_eq!(found(&files, "\u{130}ndex", false), ["f-dotted"]);
+        assert_eq!(found(&files, "修正", false), ["g-cjk", "h-escaped"]);
+        assert_eq!(found(&files, "修正上傳", false), ["g-cjk"]);
+        assert_eq!(found(&files, "\"retry\"", false), ["i-quote"]);
+        assert_eq!(found(&files, "a\\b", false), ["i-quote"]);
+        assert_eq!(found(&files, "no such text", false), Vec::<String>::new());
+        assert_eq!(found(&files, "é", false), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_codex_search_finds_the_same_threads_with_the_filter() {
+        let home = tempfile::tempdir().unwrap();
+        let day = home.path().join(".codex/sessions/2026/07/13");
+        std::fs::create_dir_all(&day).unwrap();
+        let rollout = |id: &str, message: serde_json::Value| {
+            let lines = [
+                serde_json::json!({"timestamp": "2026-07-13T01:00:00Z", "type": "session_meta",
+                    "payload": {"id": id, "cwd": "/tmp/p", "source": "cli", "originator": "codex-tui"}}),
+                message,
+            ];
+            let text: Vec<String> = lines.iter().map(|line| line.to_string()).collect();
+            std::fs::write(
+                day.join(format!("rollout-2026-07-13T01-00-00-{id}.jsonl")),
+                text.join("\n"),
+            )
+            .unwrap();
+        };
+        rollout(
+            "t-event",
+            serde_json::json!({"timestamp": "2026-07-13T01:01:00Z", "type": "event_msg",
+                "payload": {"type": "user_message", "message": "Please RETRY the upload"}}),
+        );
+        rollout(
+            "t-parts",
+            serde_json::json!({"timestamp": "2026-07-13T01:01:00Z", "type": "response_item",
+                "payload": {"type": "message", "role": "assistant", "content": [
+                    {"type": "output_text", "text": "修正 first"},
+                    {"type": "output_text", "text": "retry later"}]}}),
+        );
+        rollout(
+            "t-other",
+            serde_json::json!({"timestamp": "2026-07-13T01:01:00Z", "type": "event_msg",
+                "payload": {"type": "user_message", "message": "nothing here"}}),
+        );
+        let found = |query: &str| {
+            let norm = query.to_lowercase();
+            let search = SearchQuery {
+                raw: query,
+                norm: &norm,
+                case_sensitive: false,
+                whole_word: false,
+            };
+            let mut ids: Vec<String> = codex_deep_search(home.path(), &search)
+                .unwrap()
+                .into_iter()
+                .map(|hit| hit.session_id)
+                .collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(found("retry"), ["t-event", "t-parts"]);
+        assert_eq!(found("retry the upload"), ["t-event"]);
+        assert_eq!(found("修正"), ["t-parts"]);
+        assert_eq!(found("nothing"), ["t-other"]);
+        assert_eq!(found("absent text"), Vec::<String>::new());
+        // No piece to look for: every thread is still searched.
+        assert_eq!(found("e"), ["t-event", "t-other", "t-parts"]);
+    }
+
+    #[test]
+    fn a_file_that_is_not_utf8_to_its_end_gives_no_hit() {
+        let dir = tempfile::tempdir().unwrap();
+        let good = dir.path().join("good.jsonl");
+        let bad = dir.path().join("bad.jsonl");
+        let line = format!("{}\n", user("please retry"));
+        std::fs::write(&good, &line).unwrap();
+        let mut bytes = line.clone().into_bytes();
+        bytes.extend_from_slice(b"\xff\xfe not text\n");
+        std::fs::write(&bad, bytes).unwrap();
+        assert!(first_matching_snippet_in_file(&good, "retry", false, false).is_some());
+        assert_eq!(
+            first_matching_snippet_in_file(&bad, "retry", false, false),
+            None
+        );
+        assert_eq!(
+            first_matching_snippet_in_file(&dir.path().join("gone.jsonl"), "retry", false, false),
+            None
+        );
+    }
+
+    #[test]
+    fn a_file_read_in_pieces_gives_the_answer_of_the_whole_file() {
+        let texts = [
+            "nothing to find in here at all",
+            "the needle sits here: retry-upload and more text after it",
+            "RETRY-UPLOAD at the very start",
+            "at the very end retry-upload",
+            "kelvin \u{212a} sign",
+            "an escape \\u4fee\\u6b63 in the bytes",
+        ];
+        for query in ["retry-upload", "修正", "backup", "zz"] {
+            let filter = RawFilter::for_query(query, false).unwrap();
+            for text in texts {
+                let whole = filter.may_hold(text.as_bytes());
+                for chunk in [1, 2, 3, 5, 7, 16, 1024] {
+                    let pieces = filter
+                        .may_hold_reader(std::io::Cursor::new(text.as_bytes()), chunk)
+                        .unwrap();
+                    assert_eq!(pieces, whole, "{query:?} in {text:?} by {chunk}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_filter_looks_for_the_longest_piece_that_is_stored_as_typed() {
+        let holds = |query: &str, case_sensitive: bool, bytes: &str| {
+            RawFilter::for_query(query, case_sensitive).map(|f| f.may_hold(bytes.as_bytes()))
+        };
+        assert_eq!(holds("upload", false, "the UPLOAD failed"), Some(true));
+        assert_eq!(holds("upload", true, "the UPLOAD failed"), Some(false));
+        assert_eq!(holds("upload", false, "nothing here"), Some(false));
+        // The longest piece decides; the rest is left to the real match.
+        assert_eq!(holds("a retry of", false, "one retry only"), Some(true));
+        assert_eq!(holds("say \"retry\"", false, "retry"), Some(true));
+        // A cased letter outside ASCII is not looked for as typed.
+        assert_eq!(holds("été", false, "ÉTÉ"), None);
+        assert_eq!(holds("café-bar", false, "CAFÉ-BAR"), Some(true));
+        // Nothing to look for: every file is read.
+        assert!(RawFilter::for_query("a", false).is_none());
+        assert!(RawFilter::for_query("\" \"", false).is_none());
+        // An escape of a character outside ASCII lets a CJK piece pass.
+        assert_eq!(holds("修正", false, "plain ascii"), Some(false));
+        assert_eq!(holds("修正", false, "\\u4fee\\u6b63"), Some(true));
+        assert_eq!(holds("修正", false, "\\u001b[0m only"), Some(false));
     }
 }

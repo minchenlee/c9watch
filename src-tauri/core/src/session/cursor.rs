@@ -1396,7 +1396,14 @@ fn read_composer_overlays(
     )?;
     conn.busy_timeout(Duration::from_millis(50))?;
     let mut stmt =
-        conn.prepare("SELECT key, value FROM cursorDiskKV WHERE key LIKE 'composerData:%'")?;
+        // A range on the key, which its index answers. `LIKE` read every
+        // row of the table: 20 s on a database of 1.5 GB for 109 rows.
+        // `;` is the character after `:`; the rows are the same, since a
+        // key in another case is dropped below anyway.
+        conn.prepare(
+            "SELECT key, value FROM cursorDiskKV \
+             WHERE key >= 'composerData:' AND key < 'composerData;'",
+        )?;
     let rows = stmt.query_map([], |row| {
         let key: String = row.get(0)?;
         let value: String = row.get(1)?;

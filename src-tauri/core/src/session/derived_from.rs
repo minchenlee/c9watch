@@ -92,7 +92,23 @@ struct State {
     files: Vec<(PathBuf, SystemTime)>,
     listed_at: Option<Instant>,
     listed_dirs: Vec<PathBuf>,
+    /// What each project directory held when it was last read.
+    project_dirs: HashMap<PathBuf, ListedDir>,
 }
+
+/// A project directory as last read: its own modification time then, and
+/// the transcript files directly in it.
+struct ListedDir {
+    modified: SystemTime,
+    /// False while `modified` is too recent to rule out a later change
+    /// with the same time.
+    settled: bool,
+    files: Vec<PathBuf>,
+}
+
+/// How old a directory's modification time must be before an equal time
+/// means "nothing was added or removed".
+const DIR_SETTLE: Duration = Duration::from_secs(2);
 
 static STATE: LazyLock<Mutex<State>> = LazyLock::new(|| Mutex::new(State::default()));
 
@@ -209,33 +225,70 @@ fn one_line(text: &str, max: usize) -> String {
 }
 
 /// The transcript files directly below `projects/*/`, with their times.
-fn list(projects_dirs: &[PathBuf]) -> Vec<(PathBuf, SystemTime)> {
+///
+/// A home can have thousands of project directories and few transcripts.
+/// Opening each directory every [`RELIST_SECONDS`] was a third of the
+/// app's idle CPU there. A directory whose own modification time is
+/// unchanged has the same entries, so only its known files are looked at
+/// again for their times; `known` carries that from one listing to the
+/// next.
+fn list(
+    projects_dirs: &[PathBuf],
+    known: &mut HashMap<PathBuf, ListedDir>,
+) -> Vec<(PathBuf, SystemTime)> {
     let mut out = Vec::new();
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    let now = SystemTime::now();
     for projects in projects_dirs {
         let Ok(dirs) = std::fs::read_dir(projects) else {
             continue;
         };
         for dir in dirs.flatten() {
-            let Ok(files) = std::fs::read_dir(dir.path()) else {
+            let dir = dir.path();
+            let Ok(dir_modified) = std::fs::metadata(&dir).and_then(|meta| meta.modified()) else {
                 continue;
             };
-            for file in files.flatten() {
-                let path = file.path();
-                if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
-                    continue;
-                }
-                let Ok(meta) = file.metadata() else {
+            let unchanged = known
+                .get(&dir)
+                .is_some_and(|listed| listed.settled && listed.modified == dir_modified);
+            if !unchanged {
+                let Ok(entries) = std::fs::read_dir(&dir) else {
                     continue;
                 };
-                if !meta.is_file() {
-                    continue;
-                }
-                if let Ok(modified) = meta.modified() {
-                    out.push((path, modified));
+                let files = entries
+                    .flatten()
+                    .map(|file| file.path())
+                    .filter(|path| path.extension().and_then(|e| e.to_str()) == Some("jsonl"))
+                    .collect();
+                let settled = now
+                    .duration_since(dir_modified)
+                    .is_ok_and(|age| age >= DIR_SETTLE);
+                known.insert(
+                    dir.clone(),
+                    ListedDir {
+                        modified: dir_modified,
+                        settled,
+                        files,
+                    },
+                );
+            }
+            if let Some(listed) = known.get(&dir) {
+                for path in &listed.files {
+                    let Ok(meta) = std::fs::metadata(path) else {
+                        continue;
+                    };
+                    if !meta.is_file() {
+                        continue;
+                    }
+                    if let Ok(modified) = meta.modified() {
+                        out.push((path.clone(), modified));
+                    }
                 }
             }
+            seen.insert(dir);
         }
     }
+    known.retain(|dir, _| seen.contains(dir));
     out
 }
 
@@ -285,7 +338,9 @@ pub(crate) fn fill(sessions: &mut [Session]) {
         .listed_at
         .is_none_or(|at| at.elapsed() >= Duration::from_secs(RELIST_SECONDS));
     if stale || state.listed_dirs != projects_dirs {
-        state.files = list(&projects_dirs);
+        let mut known = std::mem::take(&mut state.project_dirs);
+        state.files = list(&projects_dirs, &mut known);
+        state.project_dirs = known;
         state.listed_at = Some(Instant::now());
         state.listed_dirs = projects_dirs;
     }
@@ -615,7 +670,7 @@ mod tests {
         assert_eq!(sessions[0].ended_launches[0].title, "Summarize");
 
         // A launcher that started after every file was written: none read.
-        let files = list(&[projects]);
+        let files = list(&[projects], &mut HashMap::new());
         let newest = files.iter().map(|(_, m)| *m).max().unwrap();
         let later = newest + Duration::from_secs(3600);
         let ms = later
@@ -626,5 +681,57 @@ mod tests {
         sessions[0].ended_launches.clear();
         fill(&mut sessions);
         assert!(sessions[0].ended_launches.is_empty());
+    }
+
+    #[test]
+    fn a_listing_that_reuses_directories_matches_a_fresh_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let projects = tmp.path().join("projects");
+        let a = projects.join("-a");
+        let b = projects.join("-b");
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::write(a.join("one.jsonl"), "1\n").unwrap();
+        std::fs::write(a.join("notes.txt"), "x").unwrap();
+        std::fs::write(b.join("two.jsonl"), "2\n").unwrap();
+        let roots = [projects.clone()];
+        let sorted = |mut files: Vec<(PathBuf, SystemTime)>| {
+            files.sort();
+            files
+        };
+        let fresh = |roots: &[PathBuf]| sorted(list(roots, &mut HashMap::new()));
+
+        let mut known = HashMap::new();
+        assert_eq!(sorted(list(&roots, &mut known)), fresh(&roots));
+        // Mark every directory as settled, as it is two seconds later.
+        for listed in known.values_mut() {
+            listed.settled = true;
+        }
+
+        // A file that only grows: its directory's time does not change,
+        // and the new time of the file is still seen.
+        let later = SystemTime::now() + Duration::from_secs(60);
+        let grown = std::fs::OpenOptions::new()
+            .append(true)
+            .open(a.join("one.jsonl"))
+            .unwrap();
+        grown.set_modified(later).unwrap();
+        drop(grown);
+        let again = sorted(list(&roots, &mut known));
+        assert_eq!(again, fresh(&roots));
+        assert!(again.iter().any(|(_, modified)| *modified == later));
+
+        // A new file, a removed file, a new directory and a removed one.
+        std::fs::write(a.join("three.jsonl"), "3\n").unwrap();
+        std::fs::remove_file(b.join("two.jsonl")).unwrap();
+        let c = projects.join("-c");
+        std::fs::create_dir_all(&c).unwrap();
+        std::fs::write(c.join("four.jsonl"), "4\n").unwrap();
+        let again = sorted(list(&roots, &mut known));
+        assert_eq!(again, fresh(&roots));
+        assert_eq!(again.len(), 3);
+        std::fs::remove_dir_all(&c).unwrap();
+        assert_eq!(sorted(list(&roots, &mut known)), fresh(&roots));
+        assert!(!known.contains_key(&c));
     }
 }
