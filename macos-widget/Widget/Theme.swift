@@ -58,7 +58,7 @@ enum Theme {
         case "PI": return Color(hex: 0x5CDFD8)
         case "OPENCODE": return Color(hex: 0xF893BC)
         case "COPILOT": return Color(hex: 0xD5A8F8)
-        case "GROK BUILD": return Color(hex: 0xDEDEDE)
+        case "GROK BUILD CLI": return Color(hex: 0xDEDEDE)
         case "OH-MY-PI": return Color(hex: 0xF2D767)
         case "ANTIGRAVITY": return Color(hex: 0x8DCD8E)
         case "REPORTED": return textSecondary

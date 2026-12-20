@@ -1007,7 +1007,7 @@ mod tests {
                 "PI",
                 "OPENCODE",
                 "COPILOT",
-                "GROK BUILD",
+                "GROK BUILD CLI",
                 "OH-MY-PI",
                 "ANTIGRAVITY",
                 "REPORTED"

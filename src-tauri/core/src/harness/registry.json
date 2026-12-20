@@ -261,7 +261,7 @@
     },
     {
       "provider": "grokBuild",
-      "label": "Grok Build",
+      "label": "Grok Build CLI",
       "shortLabel": "GRK",
       "color": { "text": "#dedede", "fill": "#dedede" },
       "treeLinks": "no links",

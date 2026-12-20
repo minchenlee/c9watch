@@ -262,7 +262,10 @@ fn plan_app(surface: &AppSurface) -> JumpPlan {
     }
     if let (Some(cli), Some(path)) = (&surface.cli, &surface.project_path) {
         let mut args = Vec::new();
-        if matches!(app, "Visual Studio Code" | "Cursor" | "Windsurf") {
+        if matches!(
+            app,
+            "Visual Studio Code" | "Cursor" | "Grok Build" | "Windsurf"
+        ) {
             // Reuse the window that already has the project open.
             args.push("-r".to_string());
             args.push("-g".to_string());
@@ -908,7 +911,7 @@ mod tests {
 
     #[test]
     fn vscode_family_reuses_the_project_window() {
-        for name in ["Visual Studio Code", "Cursor", "Windsurf"] {
+        for name in ["Visual Studio Code", "Cursor", "Grok Build", "Windsurf"] {
             let plan = plan_jump(&Location::App(AppSurface {
                 cli: Some("/bin/code".into()),
                 project_path: Some("/p/x".into()),
