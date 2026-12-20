@@ -52,15 +52,15 @@ enum Theme {
     /// (a Rust test checks they match). Never a status color.
     static func providerColor(_ label: String) -> Color {
         switch label {
-        case "CLAUDE CODE": return Color(hex: 0xFFA47A)
-        case "CODEX": return Color(hex: 0x5C7CFF)
-        case "CURSOR": return Color(hex: 0x1AB8FF)
-        case "PI": return Color(hex: 0x2DE2E6)
-        case "OPENCODE": return Color(hex: 0xFF4FD8)
-        case "COPILOT": return Color(hex: 0xC58CFF)
-        case "GROK BUILD": return Color(hex: 0xF2F2F2)
-        case "OH-MY-PI": return Color(hex: 0xFFD000)
-        case "ANTIGRAVITY": return Color(hex: 0x8FC54D)
+        case "CLAUDE CODE": return Color(hex: 0xF2B38F)
+        case "CODEX": return Color(hex: 0x8F9BFB)
+        case "CURSOR": return Color(hex: 0x59BBFB)
+        case "PI": return Color(hex: 0x5CDFD8)
+        case "OPENCODE": return Color(hex: 0xF893BC)
+        case "COPILOT": return Color(hex: 0xD5A8F8)
+        case "GROK BUILD": return Color(hex: 0xDEDEDE)
+        case "OH-MY-PI": return Color(hex: 0xF2D767)
+        case "ANTIGRAVITY": return Color(hex: 0x8DCD8E)
         case "REPORTED": return textSecondary
         default: return textMuted
         }

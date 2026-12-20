@@ -37,8 +37,8 @@ export function summarizeCostDays(days: DailyCost[]): CostSummary {
  * Provider series of the COST charts, in stacking order: the providers with
  * cost records. `provider` is the SessionProvider id; `type` is the CSS class
  * of the bar block and legend swatch; `color` is the registry's `color.fill`.
- * The order keeps neighbouring blocks apart (worst neighbours: Claude Code and
- * Cursor, OKLab ΔE 28.2). `alwaysInLegend` series show in the legend even
+ * The order keeps neighbouring blocks apart (worst neighbours: Codex and
+ * Pi, OKLab ΔE 20.7). `alwaysInLegend` series show in the legend even
  * without usage.
  */
 const series = (provider: SessionProvider, type: string, label: string, alwaysInLegend: boolean) =>

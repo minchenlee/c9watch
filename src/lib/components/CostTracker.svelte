@@ -133,7 +133,7 @@
 
 	/** Light to dark, one hue: Claude Code's `color.text`, `color.fill`, then darker. */
 	// Claude models are steps of the Claude Code colour: Sonnet lighter, Haiku deeper.
-	const CLAUDE_MODEL_STEPS = { sonnet: '#ffd2bd', opus: providerFill('claudeCode')!, haiku: '#c4643a' };
+	const CLAUDE_MODEL_STEPS = { sonnet: '#fadccb', opus: providerFill('claudeCode')!, haiku: '#cf8a63' };
 
 	/** Keep model colors stable across the bar and legend, regardless of usage order. */
 	function modelColor(model: string, provider: SessionProvider): string {
