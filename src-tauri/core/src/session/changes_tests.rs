@@ -224,6 +224,7 @@ fn command_lines_split_like_a_shell_without_one() {
 #[test]
 fn the_auto_editor_follows_the_app_the_session_runs_in() {
     assert_eq!(auto_editor(Some("Cursor")), EditorChoice::Cursor);
+    assert_eq!(auto_editor(Some("Grok Build")), EditorChoice::Cursor);
     assert_eq!(
         auto_editor(Some("Visual Studio Code")),
         EditorChoice::VsCode

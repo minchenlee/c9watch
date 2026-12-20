@@ -126,7 +126,7 @@ impl SessionProvider {
             Self::Pi => "Pi",
             Self::Opencode => "OpenCode",
             Self::Copilot => "Copilot",
-            Self::GrokBuild => "Grok Build",
+            Self::GrokBuild => "Grok Build CLI",
             Self::Omp => "oh-my-pi",
             Self::Antigravity => "Antigravity",
             Self::Reported => "Reported",
@@ -648,7 +648,7 @@ mod tests {
                 "Pi",
                 "OpenCode",
                 "Copilot",
-                "Grok Build",
+                "Grok Build CLI",
                 "oh-my-pi",
                 "Antigravity"
             ]

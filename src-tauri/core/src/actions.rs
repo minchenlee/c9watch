@@ -1000,6 +1000,7 @@ fn activate_app_fallback(app_name: &str) -> Result<(), String> {
     let search_name = match app_name {
         "Visual Studio Code" => "Visual Studio Code",
         "Cursor" => "Cursor",
+        "Grok Build" => "Grok Build",
         "Windsurf" => "Windsurf",
         "Zed" => "Zed",
         "Sublime Text" => "Sublime Text",
@@ -1145,6 +1146,14 @@ fn get_app_cli(app_name: &str) -> Option<String> {
             &[
                 "/Applications/Cursor.app/Contents/Resources/app/bin/cursor",
                 "/Applications/Cursor.app/Contents/Resources/app/bin/code",
+                "/usr/local/bin/cursor",
+            ],
+        ),
+        (
+            "Grok Build",
+            &[
+                "/Applications/Grok Build.app/Contents/Resources/app/bin/cursor",
+                "/Applications/Grok Build.app/Contents/Resources/app/bin/code",
                 "/usr/local/bin/cursor",
             ],
         ),
@@ -1407,6 +1416,11 @@ fn get_app_name(comm: &str) -> Option<&'static str> {
             }
             if comm_lower.contains("cursor.app") {
                 return Some("Cursor");
+            }
+            // Cursor's desktop app was renamed Grok Build (2026-11-30): same
+            // bundle id and data folders, new bundle name.
+            if comm_lower.contains("grok build.app") {
+                return Some("Grok Build");
             }
             if comm_lower.contains("windsurf.app") {
                 return Some("Windsurf");
@@ -2381,6 +2395,10 @@ mod tests {
         assert_eq!(
             get_app_name("/Applications/Cursor.app/Contents/MacOS/Cursor"),
             Some("Cursor")
+        );
+        assert_eq!(
+            get_app_name("/Applications/Grok Build.app/Contents/MacOS/Cursor"),
+            Some("Grok Build")
         );
         assert_eq!(
             get_app_name("/Applications/Windsurf.app/Contents/MacOS/Windsurf"),
