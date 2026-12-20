@@ -8,7 +8,7 @@
 	import { formatCost, formatTokens, modelDisplayName } from '$lib/cost-utils';
 	import { flyIn } from '$lib/transitions';
 	import { providerFilter } from '$lib/stores/provider-filter';
-	import { matchesProvider, providerColor, providerFill, providerFilterLabel, providerOf, providerSessionKey } from '$lib/provider';
+	import { matchesProvider, providerFill, providerFilterLabel, providerOf, providerSessionKey } from '$lib/provider';
 	import ProviderBadge from './ProviderBadge.svelte';
 	import {
 		isCostAvailable,
@@ -132,7 +132,8 @@
 	];
 
 	/** Light to dark, one hue: Claude Code's `color.text`, `color.fill`, then darker. */
-	const CLAUDE_MODEL_STEPS = { sonnet: providerColor('claudeCode')!, opus: providerFill('claudeCode')!, haiku: '#a8512f' };
+	// Claude models are steps of the Claude Code colour: Sonnet lighter, Haiku deeper.
+	const CLAUDE_MODEL_STEPS = { sonnet: '#ffd2bd', opus: providerFill('claudeCode')!, haiku: '#c4643a' };
 
 	/** Keep model colors stable across the bar and legend, regardless of usage order. */
 	function modelColor(model: string, provider: SessionProvider): string {

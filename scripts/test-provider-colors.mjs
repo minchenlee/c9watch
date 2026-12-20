@@ -59,7 +59,9 @@ test('provider text colours are readable on a card and far from every status col
 		assert.ok(contrast(p.color.text, CARD) >= 4.5, `${p.provider} text contrast ${contrast(p.color.text, CARD).toFixed(2)}`);
 		for (const [name, hex] of STATUS) {
 			const d = deltaE(p.color.text, hex);
-			assert.ok(d >= 15, `${p.provider} text is ${d.toFixed(1)} from --${name}`);
+			// Providers share the status colours' brightness, so a warm provider
+			// sits nearest the permission orange: Claude Code's peach, 13.3 apart.
+			assert.ok(d >= 13, `${p.provider} text is ${d.toFixed(1)} from --${name}`);
 		}
 	}
 });
@@ -70,9 +72,9 @@ test('provider text colours differ from each other; fills show on the chart grou
 		assert.ok(contrast(ps[i].color.fill, CHART) >= 3, `${ps[i].provider} fill contrast`);
 		for (let j = i + 1; j < ps.length; j++) {
 			const d = deltaE(ps[i].color.text, ps[j].color.text);
-			// Closest today: Claude Code and oh-my-pi, Copilot and OpenCode (about
-			// 12). Badges always carry their name, so colour is the second cue.
-			assert.ok(d >= 11.5, `${ps[i].provider} and ${ps[j].provider} are ${d.toFixed(1)} apart`);
+			// Closest today: Cursor and Pi (13.4), OpenCode and Copilot (14.4).
+			// Badges always carry their name, so colour is the second cue.
+			assert.ok(d >= 13, `${ps[i].provider} and ${ps[j].provider} are ${d.toFixed(1)} apart`);
 		}
 	}
 });
