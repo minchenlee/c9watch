@@ -4,21 +4,23 @@
 
 <h1 align="center">c9watch</h1>
 
-<p align="center">See every Claude Code, Codex, Cursor Agent and Pi session on your machine — one dashboard for you, one JSON CLI for your agents.</p>
+<p align="center">Monitor all your AI coding agent sessions in one place — Claude Code, Codex, Cursor Agent, OpenCode, Pi, GitHub Copilot CLI and Grok Build. A macOS dashboard and menu bar app for you, a JSON CLI for your agents.</p>
+
+<p align="center"><a href="https://c9watch.mclee.dev">Website</a> · <a href="#install">Install</a> · <a href="https://c9watch.mclee.dev/compatibility/">Compatibility</a> · <a href="CHANGELOG.md">Changelog</a></p>
 
 <p align="center"><b>Built with AI (Claude Code and Codex). A human sets direction, tests, and reviews.</b> <a href="#how-this-was-built">How this was built</a></p>
 
-**c9watch** (short for **c**laude cod**e** watch, like k8s for Kubernetes) gives you a real-time view of every Claude Code, Codex, Cursor Agent, and Pi session running on your machine. A **desktop dashboard** for you, and a **JSON CLI** for your agents — both watching the same sessions at the same time.
+**c9watch** (short for **c**laude cod**e** watch, like k8s for Kubernetes) is a free, open-source Mac app for monitoring multiple Claude Code sessions at once, along with Codex, Cursor Agent, OpenCode, Pi, GitHub Copilot CLI and Grok Build CLI. It gives you a real-time view of every session running on your machine: a **desktop dashboard** and a **menu bar popover** for you, and a **JSON CLI** for your agents (macOS and Linux) — all watching the same sessions at the same time.
 
 You see which agent needs permission, which one is working, and which one is idle. Your agents can do the same — querying session status, searching past work, and coordinating with each other — all through the same tool.
 
-Claude Code and Codex are fully monitored. Cursor Agent is monitor-only. Pi is read-only. OpenCode is read-only, read from its own database with no setup. See [Compatibility](https://c9watch.mclee.dev/compatibility/) for what each one supports.
+Claude Code and Codex are fully monitored. Cursor Agent is monitor-only. Pi is read-only. OpenCode is read-only, read from its own database with no setup. GitHub Copilot CLI and Grok Build CLI are read-only previews. See [Compatibility](https://c9watch.mclee.dev/compatibility/) for what each one supports.
 
 From the same author: [rmdv](https://rmdv.mclee.dev)
 
 ## Demo
 
-![Demo](docs/screenshots/demo.gif)
+![c9watch demo: one dashboard for several running Claude Code sessions](docs/screenshots/demo.gif)
 
 ## Works with everything. Tied to nothing.
 
@@ -240,7 +242,7 @@ Details, limits, and how each cell was checked: [docs/jump-matrix.md](docs/jump-
 
 ## How it works
 
-**Live monitoring** -- A background thread polls every 2 seconds, scanning for running `claude` processes using `sysinfo`. Each process is matched to its session file in `~/.claude/projects/` via path encoding and timestamp correlation. The last N entries of each session's JSONL file are parsed to determine status:
+**Live monitoring** -- A background thread polls every 3.5 seconds, and sooner when an agent writes to its session files, scanning for running `claude` processes using `sysinfo`. Each process is matched to its session file in `~/.claude/projects/` via path encoding and timestamp correlation. The last N entries of each session's JSONL file are parsed to determine status:
 - **Working** -- Claude is generating a response or executing tools
 - **Needs Attention** -- A tool requires user approval, or Claude is asking the user a question
 

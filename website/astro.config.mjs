@@ -13,6 +13,9 @@ export default defineConfig({
       social: [
         { icon: 'github', label: 'GitHub', href: 'https://github.com/minchenlee/c9watch' },
       ],
+      components: {
+        Footer: './src/components/DocsFooter.astro',
+      },
       customCss: [
         './src/styles/global.css',
       ],

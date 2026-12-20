@@ -60,6 +60,7 @@ enum Theme {
         case "COPILOT": return Color(hex: 0xC58CFF)
         case "GROK BUILD": return Color(hex: 0xF2F2F2)
         case "OH-MY-PI": return Color(hex: 0xFFD000)
+        case "ANTIGRAVITY": return Color(hex: 0x8FC54D)
         case "REPORTED": return textSecondary
         default: return textMuted
         }

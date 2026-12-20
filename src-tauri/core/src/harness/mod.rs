@@ -833,6 +833,19 @@ fn segment_matches(pattern: &str, name: &str) -> bool {
 /// The harness table of `website/src/content/docs/compatibility.md`,
 /// rendered from the registry. `compatibility_page_matches_the_registry`
 /// fails when the page drifts and prints this text to paste.
+/// `; or the <label> server you set` for a harness whose adapter also
+/// reads its server (OpenCode, M8); nothing for a database only.
+fn server_you_set(e: &HarnessEntry) -> String {
+    let server = crate::session::adapters::capabilities(e.provider)
+        .data_sources
+        .contains(&crate::session::adapters::DataSource::Server);
+    if server {
+        format!("; or the {} server you set", e.label)
+    } else {
+        String::new()
+    }
+}
+
 pub fn compatibility_table() -> String {
     let mut out = String::from(
         "| Agent | Status | Last verified version | Versions treated as verified | Records read from |\n|---|---|---|---|---|\n",
@@ -853,26 +866,27 @@ pub fn compatibility_table() -> String {
         };
         let root = match (e.record_files.as_ref(), e.data_root_base) {
             // No record files: a database, read-only, or the harness's
-            // server when the user sets one (OpenCode, M8).
+            // server when the user sets one (OpenCode, M8) and the adapter
+            // reads one.
             (None, DataRootBase::XdgData) => format!(
-                "{} (or under `$XDG_DATA_HOME`), read-only; or the {} server you set",
+                "{} (or under `$XDG_DATA_HOME`), read-only{}",
                 e.data_root
                     .all()
                     .iter()
                     .map(|root| format!("`~/.local/share/{root}`"))
                     .collect::<Vec<_>>()
                     .join(", "),
-                e.label
+                server_you_set(e)
             ),
             (None, DataRootBase::Home) => format!(
-                "{}, read-only; or the {} server you set",
+                "{}, read-only{}",
                 e.data_root
                     .all()
                     .iter()
                     .map(|root| format!("`~/{root}`"))
                     .collect::<Vec<_>>()
                     .join(", "),
-                e.label
+                server_you_set(e)
             ),
             (Some(_), DataRootBase::Home) => e
                 .data_root

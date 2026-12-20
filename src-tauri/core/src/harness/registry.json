@@ -390,6 +390,27 @@
         "mode_change",
         "credential_pin"
       ]
+    },
+    {
+      "provider": "antigravity",
+      "label": "Antigravity",
+      "shortLabel": "AGY",
+      "color": { "text": "#8fc54d", "fill": "#8fc54d" },
+      "treeLinks": "no links",
+      "helpLabel": "Antigravity CLI (agy)",
+      "corpusDir": null,
+      "support": "preview",
+      "verifiedVersion": "",
+      "verifiedLine": "minor",
+      "verifiedLineReason": "Antigravity CLI is closed source. The reader follows the conversation stores that a real Antigravity CLI 1.6.1 wrote on a Mac (approval and question prompts, a declined tool, idle, killed and cleanly exited conversations), but those stores hold the user's home path and system prompt, so the tests run on synthetic stores with the same schema and fields and no version is verified. agy updates itself; a minor release is checked again.",
+      "binaries": ["agy"],
+      "versionProbe": false,
+      "monitorHint": false,
+      "monitorHintReason": "Left out while no Antigravity CLI version is verified, as for Copilot, Grok Build and oh-my-pi: the Monitor hint would always name an installed agy. Settings and doctor still show it as not verified.",
+      "recordVersion": null,
+      "dataRoot": ".gemini/antigravity-cli/conversations",
+      "recordFiles": null,
+      "knownRecordTypes": []
     }
   ]
 }

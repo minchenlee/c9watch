@@ -539,6 +539,9 @@ fn an_import_writes_only_the_existing_caches() {
     // The Codex archive cache, written by the loader History and Cost use.
     let codex_cache = crate::session::codex_archive::default_cache_path(&fx.home);
     assert!(after.remove(&codex_cache).is_some());
+    // And its listing file, written with it.
+    let codex_listing = crate::session::codex_archive::default_listing_path(&fx.home);
+    assert!(after.remove(&codex_listing).is_some());
     assert_eq!(after, before, "an import changed a file under home");
     // The Claude Code cost cache, at the path the caller chose.
     assert!(fx.cost_cache.is_file());
