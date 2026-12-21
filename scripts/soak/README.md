@@ -24,7 +24,7 @@ way agents do:
 - Claude Code sessions start (one in six started by another session),
   work (records appended, registry status busy / idle / waiting), and exit,
   15% of them by SIGKILL, which leaves a stale registry file behind;
-- Codex sessions start (a `tail -f` holding the rollout open, as `codex`
+- Codex sessions start (a process named `codex` holding the rollout open, as `codex`
   does), write turns, and exit.
 
 Every `--sample-s` it reads the host's RSS, open files, threads, CPU time
