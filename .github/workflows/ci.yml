@@ -320,7 +320,7 @@ jobs:
         # suspended while they change (a laptop sleep), the record folder is
         # moved away and back, Claude Code is upgraded, every agent exits,
         # a live transcript folder is deleted. Fails when the session list
-        # is wrong, is not right again within 10 s, or open files, threads
+        # is wrong, is not right again within 15 s, or open files, threads
         # or zombie children grow. See scripts/soak/README.md.
         run: |
           set -euo pipefail

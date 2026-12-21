@@ -64,11 +64,14 @@ line per sample or disruption) and `summary.json` in `--work`.
 
 - `soak_host` never exits;
 - every checked session list is right (no missing, extra or wrong-status session);
-- after each disruption, both lists are right within 10 s, and after a
-  suspend the first poll comes within 5 s;
+- after each disruption, both lists are right within 15 s, and after a
+  suspend the first poll comes within 5 s. 15 s, because a Codex session
+  whose rollout was written in the last 10 s stays listed even when no
+  process holds it (`PROCESS_GRACE_MS`): after every agent exits, Codex
+  cards can stay up to about 10 s;
 - no two polls are more than 10 s apart (a suspend aside);
 - open files other than `/proc` and threads end within 2 of their
-  warm-up value; no zombie children;
+  warm-up value; no zombie child seen in two samples in a row;
 - with `--max-rss-growth-pct N`, RSS grows less than N% after warm-up (R3: 10).
 
 Warm-up is the first tenth of the run. On Linux, `sysinfo` keeps

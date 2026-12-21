@@ -60,6 +60,7 @@ class Fixture:
         self.claude = {}  # sid -> dict(pid, proc, cwd, status, changed, path, parent)
         self.codex = {}   # sid -> dict(proc, cwd, path, changed)
         self.ended = {}   # sid -> when it ended
+        self.ended_codex = set()
         self.version = list(CLAUDE_VERSION)
         self.projects = []
         for d in (self.home, self.bin, self.fake):
@@ -257,6 +258,7 @@ sys.exit(1)
     def end_codex(self, sid):
         s = self.codex.pop(sid)
         self.ended[sid] = time.time()
+        self.ended_codex.add(sid)
         s["proc"].terminate()
         s["proc"].wait()
 
@@ -282,9 +284,15 @@ sys.exit(1)
         return out
 
     def fresh_ids(self, settle):
-        cutoff = time.time() - settle
-        return {sid for sid, s in list(self.claude.items()) + list(self.codex.items())
-                if s["changed"] > cutoff} | {sid for sid, t in self.ended.items() if t > cutoff}
+        now = time.time()
+        cutoff = now - settle
+        # A Codex session stays listed up to PROCESS_GRACE_MS (10 s) after
+        # its last write, even with no process holding the rollout.
+        codex_cutoff = now - max(settle, 12)
+        return ({sid for sid, s in list(self.claude.items()) + list(self.codex.items())
+                 if s["changed"] > cutoff}
+                | {sid for sid, t in self.ended.items()
+                   if t > (codex_cutoff if sid in self.ended_codex else cutoff)})
 
 
 def proc_stats(pid):
@@ -434,14 +442,19 @@ def converge(cli, fx, host, limit):
     """Seconds until both `c9watch list` and the host's last poll (what the
     app shows) are right after a disruption, or None."""
     t0 = time.time()
+    converge.last = None
     while time.time() - t0 < limit:
         found, _, _ = list_sessions(cli, fx)
         polled, poll_at = poll_sessions(host)
         if found is not None and polled is not None and poll_at > t0:
             ok = True
-            for got in (found, polled):
+            for which, got in (("list", found), ("poll", polled)):
                 c = compare(got, fx, 0)
-                ok = ok and not (c["missing"] or c["extra"] or c["wrong"])
+                if c["missing"] or c["extra"] or c["wrong"]:
+                    ok = False
+                    converge.last = {"in": which, "missing": c["missing"][:3], "extra": [
+                        (sid, got[sid].get("provider"), got[sid].get("status")) for sid in c["extra"][:3]],
+                        "wrong": c["wrong"][:3], "after": round(time.time() - t0, 2)}
             if ok:
                 return round(time.time() - t0, 2)
         time.sleep(0.25)
@@ -607,6 +620,8 @@ def main():
                             if os.path.dirname(other["path"]) == os.path.dirname(s["path"]):
                                 fx.set_status(other, "busy")
                 took = converge(args.cli, fx, host, 60)
+                if took is None or took > 1:
+                    detail["lastWrong"] = converge.last
                 record("disruption", what=kind, convergeSeconds=took, **detail)
                 next_disrupt = time.time() + args.disrupt_s
 
@@ -654,8 +669,10 @@ def check(summary, max_rss_growth_pct):
         problems.append(f"wrong session lists: {summary['listChecksWithMistakes']} via `c9watch list`, "
                         f"{summary['pollChecksWithMistakes']} in the poll loop")
     for d in summary["disruptions"]:
-        if d.get("convergeSeconds") is None or d["convergeSeconds"] > 10:
-            problems.append(f"after {d['what']}: not right within 10 s ({d.get('convergeSeconds')})")
+        # 15 s: Codex keeps a session whose rollout was written in the last
+        # 10 s even when no process holds it (agent_liveness PROCESS_GRACE_MS).
+        if d.get("convergeSeconds") is None or d["convergeSeconds"] > 15:
+            problems.append(f"after {d['what']}: not right within 15 s ({d.get('convergeSeconds')})")
         if d.get("firstPollSeconds") is not None and d["firstPollSeconds"] > 5:
             problems.append(f"after {d['what']}: first poll took {d['firstPollSeconds']} s")
     if not summary["disruptions"]:
@@ -665,8 +682,8 @@ def check(summary, max_rss_growth_pct):
             problems.append(f"{k} grew: {summary[k]['afterWarmup']} -> {summary[k]['end']}")
     if summary["pollGapMaxSeconds"] > 10:
         problems.append(f"a poll waited {summary['pollGapMaxSeconds']} s for the one before it")
-    if summary["zombiesMax"]:
-        problems.append(f"{summary['zombiesMax']} zombie children")
+    if summary["zombiesKept"]:
+        problems.append("zombie children left behind")
     if max_rss_growth_pct is not None and summary["rssKiB"]["growthPct"] > max_rss_growth_pct:
         problems.append(f"memory grew {summary['rssKiB']['growthPct']}% (limit {max_rss_growth_pct}%)")
     return problems
@@ -706,6 +723,9 @@ def summarize(path, poll_ms):
         "pollGapMaxSeconds": max(s.get("pollGapMaxSeconds", 0) for s in samples[1:]),
         "childrenMax": max(s["children"] for s in samples),
         "zombiesMax": max(s["zombies"] for s in samples),
+        # A child that just exited is a zombie until it is reaped: only one
+        # seen in two samples in a row was left behind.
+        "zombiesKept": sum(1 for a, b in zip(samples, samples[1:]) if a["zombies"] and b["zombies"]),
         "cpuPctOfCore": round(100 * (samples[-1]["cpu_s"] - samples[0]["cpu_s"]) /
                               max(1, samples[-1]["t"] - samples[0]["t"]), 1),
         "keptBytes": {"dataDirAfterWarmup": warm[-1]["dataDirBytes"], "dataDirEnd": samples[-1]["dataDirBytes"],
