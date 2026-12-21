@@ -309,8 +309,12 @@ def proc_stats(pid):
             target = os.readlink(f"/proc/{pid}/fd/{fd}")
         except OSError:
             continue
-        kind = target.split(":")[0] if ":" in target and not target.startswith("/") else (
-            "inotify" if "inotify" in target else "procfs" if target.startswith("/proc/") else "file")
+        if "inotify" in target:
+            kind = "inotify"
+        elif ":" in target and not target.startswith("/"):
+            kind = target.split(":")[0]
+        else:
+            kind = "procfs" if target.startswith("/proc/") else "file"
         kinds[kind] = kinds.get(kind, 0) + 1
     out["fds"] = sum(kinds.values())
     out["fdKinds"] = kinds
@@ -612,6 +616,9 @@ def main():
                 elif kind == "transcript_deleted":
                     # A live session's transcript folder is removed, then
                     # the session writes again (Claude Code recreates it).
+                    if not fx.claude:
+                        fx.start_claude()
+                        time.sleep(args.settle_s)
                     if fx.claude:
                         s = fx.claude[rnd.choice(list(fx.claude))]
                         shutil.rmtree(os.path.dirname(s["path"]), ignore_errors=True)
@@ -647,7 +654,8 @@ def main():
         host.stop()
         fx.stop_all()
         out.close()
-    summary = summarize(os.path.join(args.work, "samples.jsonl"), args.poll_ms)
+    summary = summarize(os.path.join(args.work, "samples.jsonl"), args.poll_ms,
+                        [d for d in args.disruptions.split(",") if d])
     with open(os.path.join(args.work, "summary.json"), "w") as f:
         json.dump(summary, f, indent=1)
     print(json.dumps(summary, indent=1))
@@ -663,6 +671,15 @@ def check(summary, max_rss_growth_pct):
     if "error" in summary:
         return [summary["error"]]
     problems = []
+    if summary["listErrors"]:
+        problems.append(f"`c9watch list` failed {summary['listErrors']} times")
+    if summary["listChecks"] == 0:
+        problems.append("no session list was checked")
+    if summary["pollUnread"]:
+        problems.append(f"the poll's list could not be read {summary['pollUnread']} times")
+    missing = [d for d in summary["disruptionsAsked"] if d not in {x["what"] for x in summary["disruptions"]}]
+    if missing:
+        problems.append(f"disruptions that never ran: {', '.join(missing)} (run longer)")
     if summary["hostExited"]:
         problems.append("soak_host exited")
     if summary["listChecksWithMistakes"] or summary["pollChecksWithMistakes"]:
@@ -689,7 +706,7 @@ def check(summary, max_rss_growth_pct):
     return problems
 
 
-def summarize(path, poll_ms):
+def summarize(path, poll_ms, disruptions_asked=()):
     rows = [json.loads(l) for l in open(path)]
     samples = [r for r in rows if r["kind"] == "sample" and "VmRSS" in r]
     if len(samples) < 8:
@@ -733,6 +750,9 @@ def summarize(path, poll_ms):
                       "codexCacheAfterWarmup": warm[-1]["codexCacheBytes"],
                       "codexCacheEnd": samples[-1]["codexCacheBytes"]},
         "listChecks": len(checked),
+        "listErrors": sum(1 for r in rows if r["kind"] == "sample" and "error" in r),
+        "pollUnread": sum(1 for s in checked if s.get("pollMistakes") is None),
+        "disruptionsAsked": list(disruptions_asked),
         "listChecksWithMistakes": mistakes,
         "pollChecksWithMistakes": poll_mistakes,
         "listSecondsMedian": round(med(checked, "listSeconds"), 3) if checked else None,

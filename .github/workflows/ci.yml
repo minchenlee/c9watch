@@ -321,7 +321,8 @@ jobs:
         # moved away and back, Claude Code is upgraded, every agent exits,
         # a live transcript folder is deleted. Fails when the session list
         # is wrong, is not right again within 15 s, or open files, threads
-        # or zombie children grow. See scripts/soak/README.md.
+        # or zombie children grow, or a disruption did not run. Memory is
+        # judged on long runs only (scripts/soak/README.md).
         run: |
           set -euo pipefail
           cargo build --release --manifest-path src-tauri/Cargo.toml \
@@ -329,6 +330,6 @@ jobs:
           python3 scripts/soak/soak.py --check \
             --host src-tauri/target/release/examples/soak_host \
             --cli src-tauri/target/release/c9watch \
-            --work "$(mktemp -d)/soak" --minutes 4 --sample-s 5 \
-            --disrupt-s 25 --suspend-s 20 --review-s 20 \
+            --work "$(mktemp -d)/soak" --minutes 5 --sample-s 5 \
+            --disrupt-s 25 --suspend-s 20 --review-s 20 --review-window-s 60 \
             --disruptions suspend,projects_moved,upgrade,mass_exit,transcript_deleted

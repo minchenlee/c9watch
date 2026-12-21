@@ -63,6 +63,8 @@ line per sample or disruption) and `summary.json` in `--work`.
 ### Pass/fail (`--check`)
 
 - `soak_host` never exits;
+- every `c9watch list` answers and every poll's list can be read, at
+  least one list is checked, and every disruption asked for ran;
 - every checked session list is right (no missing, extra or wrong-status session);
 - after each disruption, both lists are right within 15 s, and after a
   suspend the first poll comes within 5 s. 15 s, because a Codex session
@@ -73,6 +75,11 @@ line per sample or disruption) and `summary.json` in `--work`.
 - open files other than `/proc` and threads end within 2 of their
   warm-up value; no zombie child seen in two samples in a row;
 - with `--max-rss-growth-pct N`, RSS grows less than N% after warm-up (R3: 10).
+
+`c9watch list` does its own detection when the socket does not answer, so
+the poll's list is what proves `soak_host` itself is right. Memory is not
+judged in the 4-minute CI run: a short run is mostly warm-up and data
+growth; use `--max-rss-growth-pct` and the fresh-host comparison on long runs.
 
 Warm-up is the first tenth of the run. On Linux, `sysinfo` keeps
 `/proc/<pid>/stat` open for every process on the machine, so the open-file

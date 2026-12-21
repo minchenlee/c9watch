@@ -77,8 +77,12 @@ test('the main window does not grow while sessions come and go', async ({ page }
 		samples.push({ t: Math.round((Date.now() - started) / 1000), heap: heap.usedSize, nodes: dom.nodes, listeners: dom.jsEventListeners, documents: dom.documents });
 	}
 
-	const warm = samples[Math.min(samples.length - 1, Math.max(1, Math.floor(samples.length / 4)))];
-	const end = samples.slice(-3).sort((a, b) => a.heap - b.heap)[1] ?? samples[samples.length - 1];
+	expect(samples.length, 'run longer than 3 samples (C9_SOAK_MINUTES)').toBeGreaterThanOrEqual(4);
+	// Median of three samples at the end of warm-up (the first quarter) and
+	// at the end, so one GC timing does not decide.
+	const median3 = (at: number) => samples.slice(Math.max(0, at - 1), at + 2).sort((a, b) => a.heap - b.heap)[1];
+	const warm = median3(Math.max(1, Math.floor(samples.length / 4)));
+	const end = median3(samples.length - 2);
 	const summary = { minutes: MINUTES, warm, end, heapGrowth: end.heap / warm.heap - 1, samples };
 	mkdirSync(path.join(here, '.cache'), { recursive: true });
 	writeFileSync(path.join(here, '.cache', 'window-soak.json'), JSON.stringify(summary, null, 1));
