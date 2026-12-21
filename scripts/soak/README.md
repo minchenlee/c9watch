@@ -32,7 +32,9 @@ and children from `/proc`, the size of the files c9watch keeps, and checks
 two session lists against what the fixture knows is live: `c9watch list`
 (a fresh detection on the long-lived detector) and the host's last poll
 (what the app would show). A change younger than `--settle-s` is not
-checked yet.
+checked yet; against the poll's list, neither is a change made after
+that poll started. It also records the longest wait between two polls,
+which is how stale the app's list could get.
 
 Every `--disrupt-s`, one disruption, in turn:
 
@@ -64,6 +66,7 @@ line per sample or disruption) and `summary.json` in `--work`.
 - every checked session list is right (no missing, extra or wrong-status session);
 - after each disruption, both lists are right within 10 s, and after a
   suspend the first poll comes within 5 s;
+- no two polls are more than 10 s apart (a suspend aside);
 - open files other than `/proc` and threads end within 2 of their
   warm-up value; no zombie children;
 - with `--max-rss-growth-pct N`, RSS grows less than N% after warm-up (R3: 10).

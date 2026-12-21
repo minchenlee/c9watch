@@ -367,6 +367,7 @@ class Host:
         self.proc = subprocess.Popen([binary], env=env, stdout=subprocess.PIPE,
                                      stderr=open(log, "w"), text=True, start_new_session=True)
         self.polls = 0
+        self.max_gap = 0.0
         self.last_poll = time.time()
         threading.Thread(target=self._read, daemon=True).start()
         deadline = time.time() + 30
@@ -376,8 +377,16 @@ class Host:
     def _read(self):
         for line in self.proc.stdout:
             if line.startswith("poll "):
+                now = time.time()
                 self.polls += 1
-                self.last_poll = time.time()
+                self.max_gap = max(self.max_gap, now - self.last_poll)
+                self.last_poll = now
+
+    def take_max_gap(self):
+        """The longest time between two polls since the last call: how stale
+        the app's list could get."""
+        gap, self.max_gap = self.max_gap, 0.0
+        return round(gap, 2)
 
     def stop(self):
         self.proc.send_signal(signal.SIGTERM)
@@ -402,9 +411,10 @@ def poll_sessions(host):
     """The session list of the host's last poll: what the app would show."""
     try:
         with open(host.state) as f:
-            return {s["id"]: s for s in json.load(f)}
+            state = json.load(f)
     except (OSError, ValueError):
-        return None
+        return None, None
+    return {s["id"]: s for s in state["sessions"]}, state["startedMs"] / 1000
 
 
 def compare(found, fx, settle):
@@ -426,8 +436,8 @@ def converge(cli, fx, host, limit):
     t0 = time.time()
     while time.time() - t0 < limit:
         found, _, _ = list_sessions(cli, fx)
-        polled = poll_sessions(host)
-        if found is not None and polled is not None:
+        polled, poll_at = poll_sessions(host)
+        if found is not None and polled is not None and poll_at > t0:
             ok = True
             for got in (found, polled):
                 c = compare(got, fx, 0)
@@ -465,6 +475,8 @@ def main():
                     help="exit 1 when a limit in README.md is broken (for CI)")
     ap.add_argument("--max-rss-growth-pct", type=float, default=None,
                     help="with --check: also fail when memory grew more than this after warm-up")
+    ap.add_argument("--no-fresh-compare", action="store_true",
+                    help="skip the last step: a fresh host on the same home, to tell a leak from more data")
     ap.add_argument("--seed", type=int, default=20261221)
     args = ap.parse_args()
 
@@ -523,15 +535,22 @@ def main():
                 next_sample = now + args.sample_s
                 found, took, err = list_sessions(args.cli, fx)
                 stats = proc_stats(host.proc.pid)
+                stats["pollGapMaxSeconds"] = host.take_max_gap()
                 stats.update(kept_files(fx.home))
                 if found is None:
                     record("sample", error=err, listSeconds=round(took, 3), **stats)
                 else:
                     c = compare(found, fx, args.settle_s)
-                    polled = poll_sessions(host)
-                    pc = compare(polled, fx, args.settle_s + args.poll_ms / 1000) if polled is not None else None
+                    polled, poll_at = poll_sessions(host)
+                    # The poll's list is as old as the poll: changes after it
+                    # started are not checked against it.
+                    pc = (compare(polled, fx, args.settle_s + max(0, time.time() - poll_at))
+                          if polled is not None else None)
+                    stats["pollAgeSeconds"] = round(time.time() - poll_at, 2) if poll_at else None
                     stats["pollMistakes"] = (len(pc["missing"]) + len(pc["extra"]) + len(pc["wrong"])) if pc else None
-                    stats["pollWrongDetail"] = (pc["wrong"][:2] + pc["missing"][:2] + pc["extra"][:2]) if pc else None
+                    stats["pollMissing"] = pc["missing"][:3] if pc else None
+                    stats["pollExtra"] = pc["extra"][:3] if pc else None
+                    stats["pollWrong"] = pc["wrong"][:3] if pc else None
                     record("sample", listSeconds=round(took, 3), live=len(found),
                            expected=c["expected"], missing=len(c["missing"]), extra=len(c["extra"]),
                            wrong=len(c["wrong"]), wrongDetail=c["wrong"][:3],
@@ -564,6 +583,7 @@ def main():
                     while host.polls <= before + 1 and time.time() - resumed < 60:
                         time.sleep(0.05)
                     detail["firstPollSeconds"] = round(time.time() - resumed, 2)
+                    host.take_max_gap()  # the suspend itself is not a slow poll
                     detail["suspendedSeconds"] = secs
                 elif kind == "projects_moved":
                     p = os.path.join(fx.home, ".claude", "projects")
@@ -591,6 +611,22 @@ def main():
                 next_disrupt = time.time() + args.disrupt_s
 
             time.sleep(1)
+        # Leak or data? The fake home now holds every session the run made,
+        # and a long-lived host is expected to use more memory for them. A
+        # host started fresh on the same home, with the same agents live,
+        # shows how much: what the long-lived one holds beyond it is kept
+        # across polls, a leak.
+        if host.proc.poll() is None and not args.no_fresh_compare:
+            end_rss = proc_stats(host.proc.pid)["VmRSS"]
+            host.stop()
+            fresh = Host(args.host, fx, args.poll_ms, args.import_s, os.path.join(args.work, "host-fresh.log"),
+                         args.review_s, args.review_window_s)
+            settle_until = time.time() + max(100, 2 * args.review_s + 10)
+            while time.time() < settle_until and fresh.proc.poll() is None:
+                time.sleep(1)
+            fresh_rss = proc_stats(fresh.proc.pid)["VmRSS"] if fresh.proc.poll() is None else None
+            record("fresh_compare", endRss=end_rss, freshRss=fresh_rss, freshPolls=fresh.polls)
+            host = fresh
     finally:
         record("end", started=started, ended=ended)
         host.stop()
@@ -627,6 +663,8 @@ def check(summary, max_rss_growth_pct):
     for k in ("fdsNotProc", "threads"):
         if summary[k]["end"] > summary[k]["afterWarmup"] + 2:
             problems.append(f"{k} grew: {summary[k]['afterWarmup']} -> {summary[k]['end']}")
+    if summary["pollGapMaxSeconds"] > 10:
+        problems.append(f"a poll waited {summary['pollGapMaxSeconds']} s for the one before it")
     if summary["zombiesMax"]:
         problems.append(f"{summary['zombiesMax']} zombie children")
     if max_rss_growth_pct is not None and summary["rssKiB"]["growthPct"] > max_rss_growth_pct:
@@ -647,8 +685,9 @@ def summarize(path, poll_ms):
     checked = [s for s in samples if "expected" in s]
     mistakes = sum(1 for s in checked if s["missing"] or s["extra"] or s["wrong"])
     poll_mistakes = sum(1 for s in checked if s.get("pollMistakes"))
-    polls = rows[-1]["polls"]
+    polls = max(r["polls"] for r in rows if r["kind"] != "fresh_compare")
     dis = [r for r in rows if r["kind"] == "disruption"]
+    fresh = next((r for r in rows if r["kind"] == "fresh_compare"), None)
     return {
         "minutes": round(rows[-1]["t"] / 60, 1),
         "polls": polls,
@@ -656,11 +695,15 @@ def summarize(path, poll_ms):
         "rssKiB": {"afterWarmup": med(warm, "VmRSS"), "end": med(last, "VmRSS"),
                    "growthPct": round(100 * (med(last, "VmRSS") / med(warm, "VmRSS") - 1), 1),
                    "peak": max(s["VmHWM"] for s in samples)},
+        "freshHostRssKiB": fresh and fresh["freshRss"],
+        "longLivedOverFreshPct": (round(100 * (fresh["endRss"] / fresh["freshRss"] - 1), 1)
+                                  if fresh and fresh["freshRss"] else None),
         "fds": {"afterWarmup": med(warm, "fds"), "end": med(last, "fds"), "max": max(s["fds"] for s in samples)},
         "fdsNotProc": {"afterWarmup": med(warm, "fdsNotProc"), "end": med(last, "fdsNotProc"),
                        "max": max(s["fdsNotProc"] for s in samples)},
         "threads": {"afterWarmup": med(warm, "Threads"), "end": med(last, "Threads"),
                     "max": max(s["Threads"] for s in samples)},
+        "pollGapMaxSeconds": max(s.get("pollGapMaxSeconds", 0) for s in samples[1:]),
         "childrenMax": max(s["children"] for s in samples),
         "zombiesMax": max(s["zombies"] for s in samples),
         "cpuPctOfCore": round(100 * (samples[-1]["cpu_s"] - samples[0]["cpu_s"]) /

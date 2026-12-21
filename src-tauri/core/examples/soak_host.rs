@@ -19,7 +19,8 @@
 //!   (default 300, the app's while the REVIEW tab is closed), over the last
 //!   `C9WATCH_SOAK_REVIEW_WINDOW_S` seconds (default 86400, the app's).
 //! - `C9WATCH_SOAK_STATE`: a file that gets each poll's session list (what
-//!   the app would show), for comparing with what the soak test expects.
+//!   the app would show) and when that poll started, for comparing with
+//!   what the soak test expects.
 //! - `C9WATCH_HOST_LOG=1` prints a line for each poll.
 
 use c9watch_core::cli::live;
@@ -121,6 +122,7 @@ fn main() {
     let mut first_cycle = true;
     let mut polls: u64 = 0;
     loop {
+        let poll_started_ms = now_ms();
         let detected = detector.lock().unwrap_or_else(|e| e.into_inner()).detect();
         if let Ok((detected, diagnostics)) = detected {
             if let Ok((sessions, _)) = enrich_detected_sessions(detected, diagnostics) {
@@ -142,7 +144,8 @@ fn main() {
                 }
                 let notified =
                     notification_transitions(&mut previous_status, first_cycle, &sessions).len();
-                if let (Some(path), Ok(json)) = (&state_file, serde_json::to_string(&sessions)) {
+                let state = serde_json::json!({ "startedMs": poll_started_ms, "sessions": &sessions });
+                if let (Some(path), Ok(json)) = (&state_file, serde_json::to_string(&state)) {
                     let tmp = path.with_extension("tmp");
                     if std::fs::write(&tmp, json).is_ok() {
                         let _ = std::fs::rename(&tmp, path);
