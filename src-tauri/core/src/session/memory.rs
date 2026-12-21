@@ -22,7 +22,7 @@ pub struct ProjectMemory {
     pub provider: SessionProvider,
     /// Human-readable project name (last path segment, e.g. "c9watch")
     pub project_name: String,
-    /// Decoded full project path (e.g. "/Users/liminchen/Documents/GitHub/c9watch")
+    /// Decoded full project path (e.g. "/Users/you/Documents/GitHub/c9watch")
     pub project_path: String,
     /// Absolute path to the memory directory (for "Reveal in Finder")
     pub memory_dir_path: String,
@@ -31,7 +31,7 @@ pub struct ProjectMemory {
 }
 
 /// Decode a Claude projects directory name back to a real path.
-/// e.g. "-Users-liminchen-Documents-GitHub-c9watch" → "/Users/liminchen/Documents/GitHub/c9watch"
+/// e.g. "-Users-you-Documents-GitHub-c9watch" → "/Users/you/Documents/GitHub/c9watch"
 fn decode_project_dir(dir_name: &str) -> String {
     if let Some(rest) = dir_name.strip_prefix('-') {
         format!("/{}", rest.replace('-', "/"))

@@ -6,7 +6,7 @@
 ❯ Task brief, 3 steps, do not ask questions:
   1. Create the file hello.txt containing the single line: hello from c0
   2. Commit it: git add hello.txt && git commit -m "add hello.txt"
-  3. Report completion by running exactly: /Users/liminchen/.cache/c9-refactor-target/debug/c0-done --report "hello.txt
+  3. Report completion by running exactly: /Users/you/.cache/c9-refactor-target/debug/c0-done --report "hello.txt
   committed"
      Then reply DONE.
 
@@ -29,7 +29,7 @@
 ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
  Do you want to proceed?
  ❯ 1. Yes
-   2. Yes, and always allow access to /private/tmp/claude-501/-Users-liminchen-Documents-GitHub-c9watch/52d94f40-632b-43
+   2. Yes, and always allow access to /private/tmp/claude-501/-Users-you-Documents-GitHub-c9watch/52d94f40-632b-43
       c7-a783-f31783dfe57f/scratchpad/c0-rs/wt-r3 from this project
    3. Yes, and switch to auto mode · auto mode handles these prompts for you
    4. No

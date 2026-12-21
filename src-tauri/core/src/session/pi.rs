@@ -2730,8 +2730,8 @@ mod tests {
     #[test]
     fn decode_cwd_dir_falls_back_to_slash_path() {
         assert_eq!(
-            decode_pi_cwd_dir(Path::new("--Users-liminchen-Documents-GitHub-c9watch")),
-            "/Users/liminchen/Documents/GitHub/c9watch"
+            decode_pi_cwd_dir(Path::new("--Users-you-Documents-GitHub-c9watch")),
+            "/Users/you/Documents/GitHub/c9watch"
         );
     }
 
