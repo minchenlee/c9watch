@@ -61,6 +61,7 @@ class Fixture:
         self.codex = {}   # sid -> dict(proc, cwd, path, changed)
         self.ended = {}   # sid -> when it ended
         self.ended_codex = set()
+        self.agents_checked = set()
         self.version = list(CLAUDE_VERSION)
         self.projects = []
         for d in (self.home, self.bin, self.fake):
@@ -80,15 +81,27 @@ class Fixture:
                             ["git", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "init"]):
                     subprocess.run(cmd, cwd=p, env=env, check=True)
             self.projects.append(p)
-        # Live agents are plain `sleep`/`tail` binaries under the harness's
-        # process name, so the process table looks like the real thing.
-        # They run with argv[0] `sleep`/`tail`: on a multi-call coreutils
-        # (uutils, Ubuntu 25.10+) the binary picks its program by argv[0].
-        # The process name comes from the file name, so detection still
-        # sees `claude`/`codex`.
-        shutil.copy("/bin/sleep", os.path.join(self.fake, "claude"))
-        shutil.copy("/usr/bin/tail", os.path.join(self.fake, "codex"))
+        # Live agents are copies of bash under the harness's process name,
+        # blocked reading a pipe that is never written, so the process table
+        # looks like the real thing. Not copies of sleep/tail: on a
+        # multi-call coreutils (uutils, Ubuntu 25.10+) the binary picks its
+        # program by its own file name and refuses `claude`.
+        for name in ("claude", "codex"):
+            shutil.copy(shutil.which("bash") or "/bin/bash", os.path.join(self.fake, name))
         self.write_shim()
+
+    def agent(self, name, args, cwd, env):
+        proc = subprocess.Popen([os.path.join(self.fake, name)] + args, cwd=cwd, env=env,
+                                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                start_new_session=True)
+        if name not in self.agents_checked:
+            # A fake agent that exits at once would make every check fail
+            # for the wrong reason.
+            time.sleep(0.2)
+            if proc.poll() is not None:
+                raise SystemExit(f"fake {name} exited at once ({proc.returncode})")
+            self.agents_checked.add(name)
+        return proc
 
     # ── the `claude` command ──────────────────────────────────────────
     def write_shim(self):
@@ -186,10 +199,7 @@ sys.exit(1)
         if self.claude and self.rnd.random() < 1 / 6:
             parent = self.rnd.choice(list(self.claude))
             env["CLAUDE_CODE_SESSION_ID"] = parent
-        proc = subprocess.Popen(["sleep", "1000000"], executable=os.path.join(self.fake, "claude"),
-                                cwd=cwd, env=env,
-                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                start_new_session=True)
+        proc = self.agent("claude", ["-c", "read -r _"], cwd, env)
         s = {"sid": sid, "pid": proc.pid, "proc": proc, "cwd": cwd, "status": "busy",
              "started": int(time.time() * 1000), "changed": time.time(),
              "path": self.transcript(cwd, sid), "parent": parent}
@@ -222,6 +232,7 @@ sys.exit(1)
             except FileNotFoundError:
                 pass
         s["proc"].wait()
+        s["proc"].stdin.close()
         return s
 
     # ── Codex ─────────────────────────────────────────────────────────
@@ -237,11 +248,9 @@ sys.exit(1)
                                         "originator": "codex-tui", "cli_version": "0.171.0",
                                         "source": "cli", "model_provider": "openai"}}])
         self.codex_turn({"path": path, "cwd": cwd}, start=True)
-        proc = subprocess.Popen(["tail", "-n", "0", "-f", path], executable=os.path.join(self.fake, "codex"),
-                                cwd=cwd,
-                                env={"HOME": self.home, "PATH": "/usr/bin:/bin"},
-                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                start_new_session=True)
+        # Holds the rollout open, as Codex does.
+        proc = self.agent("codex", ["-c", 'exec 3<"$1"; read -r _', "codex", path], cwd,
+                          {"HOME": self.home, "PATH": "/usr/bin:/bin"})
         self.codex[sid] = {"sid": sid, "proc": proc, "cwd": cwd, "path": path, "changed": now}
 
     def codex_turn(self, s, start=False):
@@ -267,6 +276,7 @@ sys.exit(1)
         self.ended_codex.add(sid)
         s["proc"].terminate()
         s["proc"].wait()
+        s["proc"].stdin.close()
 
     def stop_all(self):
         for sid in list(self.claude):
