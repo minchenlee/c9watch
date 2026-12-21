@@ -1708,7 +1708,10 @@ mod dispatch_tests {
             panic!("must not read")
         })
         .unwrap_err();
-        assert!(codex.contains("only Claude Code keeps subagent transcripts"), "{codex}");
+        assert!(
+            codex.contains("only Claude Code keeps subagent transcripts"),
+            "{codex}"
+        );
     }
 
     #[test]
