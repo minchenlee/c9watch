@@ -82,6 +82,10 @@ class Fixture:
             self.projects.append(p)
         # Live agents are plain `sleep`/`tail` binaries under the harness's
         # process name, so the process table looks like the real thing.
+        # They run with argv[0] `sleep`/`tail`: on a multi-call coreutils
+        # (uutils, Ubuntu 25.10+) the binary picks its program by argv[0].
+        # The process name comes from the file name, so detection still
+        # sees `claude`/`codex`.
         shutil.copy("/bin/sleep", os.path.join(self.fake, "claude"))
         shutil.copy("/usr/bin/tail", os.path.join(self.fake, "codex"))
         self.write_shim()
@@ -182,7 +186,8 @@ sys.exit(1)
         if self.claude and self.rnd.random() < 1 / 6:
             parent = self.rnd.choice(list(self.claude))
             env["CLAUDE_CODE_SESSION_ID"] = parent
-        proc = subprocess.Popen([os.path.join(self.fake, "claude"), "1000000"], cwd=cwd, env=env,
+        proc = subprocess.Popen(["sleep", "1000000"], executable=os.path.join(self.fake, "claude"),
+                                cwd=cwd, env=env,
                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                 start_new_session=True)
         s = {"sid": sid, "pid": proc.pid, "proc": proc, "cwd": cwd, "status": "busy",
@@ -232,7 +237,8 @@ sys.exit(1)
                                         "originator": "codex-tui", "cli_version": "0.171.0",
                                         "source": "cli", "model_provider": "openai"}}])
         self.codex_turn({"path": path, "cwd": cwd}, start=True)
-        proc = subprocess.Popen([os.path.join(self.fake, "codex"), "-n", "0", "-f", path], cwd=cwd,
+        proc = subprocess.Popen(["tail", "-n", "0", "-f", path], executable=os.path.join(self.fake, "codex"),
+                                cwd=cwd,
                                 env={"HOME": self.home, "PATH": "/usr/bin:/bin"},
                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                 start_new_session=True)
