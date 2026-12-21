@@ -72,6 +72,8 @@ line per sample or disruption) and `summary.json` in `--work`.
   process holds it (`PROCESS_GRACE_MS`): after every agent exits, Codex
   cards can stay up to about 10 s;
 - no two polls are more than 10 s apart (a suspend aside);
+- the poll loop's published list is never more than 10 s old when a sample
+  reads it (a stopped loop finishes no polls, so the gap check alone misses it);
 - open files other than `/proc` and threads end within 2 of their
   warm-up value; no zombie child seen in two samples in a row;
 - with `--max-rss-growth-pct N`, RSS grows less than N% after warm-up (R3: 10).

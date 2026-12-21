@@ -697,6 +697,10 @@ def check(summary, max_rss_growth_pct):
     for k in ("fdsNotProc", "threads"):
         if summary[k]["end"] > summary[k]["afterWarmup"] + 2:
             problems.append(f"{k} grew: {summary[k]['afterWarmup']} -> {summary[k]['end']}")
+    # A poll loop that stopped publishing leaves an old list behind; the gap
+    # check only sees polls that finished, so check the list's age too.
+    if (summary["pollAgeMaxSeconds"] or 0) > 10:
+        problems.append(f"the poll's list was {summary['pollAgeMaxSeconds']} s old when read")
     if summary["pollGapMaxSeconds"] > 10:
         problems.append(f"a poll waited {summary['pollGapMaxSeconds']} s for the one before it")
     if summary["zombiesKept"]:
@@ -752,6 +756,7 @@ def summarize(path, poll_ms, disruptions_asked=()):
         "listChecks": len(checked),
         "listErrors": sum(1 for r in rows if r["kind"] == "sample" and "error" in r),
         "pollUnread": sum(1 for s in checked if s.get("pollMistakes") is None),
+        "pollAgeMaxSeconds": max((s.get("pollAgeSeconds") or 0 for s in checked), default=None),
         "disruptionsAsked": list(disruptions_asked),
         "listChecksWithMistakes": mistakes,
         "pollChecksWithMistakes": poll_mistakes,
