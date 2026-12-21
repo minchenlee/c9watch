@@ -39,7 +39,7 @@ c9watch status --project c9watch
   "schema": 1,
   "total": 9,
   "byStatus": { "Working": 2, "WaitingForInput": 7 },
-  "byProject": { "c9watch": 5, "agentcheck": 1, "liminchen": 2 },
+  "byProject": { "c9watch": 5, "agentcheck": 1, "you": 2 },
   "needsPermission": []
 }
 ```

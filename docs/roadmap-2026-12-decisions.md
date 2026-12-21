@@ -389,7 +389,7 @@ Dated 2026-12-04.
 - **Pi is compared with `@earendil-works/pi-coding-agent`.** `@mariozechner/pi-coding-agent` stopped at 0.73.1 and is marked deprecated in favour of it.
 - **Cursor's latest version is read from the download URL in the installer script.** Cursor publishes no npm package (`cursor-agent` on npm belongs to someone else). If the script changes shape, the table shows "unknown".
 - **Pi and Cursor show "not recorded".** Their records do not say the harness version, so the table cannot say whether they are behind.
-- **"How far behind" is a version-part difference, not a count of releases.** The table says `minor +3` or `patch +7`: the first part of the version that differs, and by how much. The roadmap's wording for the owner is 「落後幾版」 (how many versions behind); this table does not give that number. Counting releases needs the full registry document, which is tens of megabytes for some packages. Left as is on purpose.
+- **"How far behind" is a version-part difference, not a count of releases.** The table says `minor +3` or `patch +7`: the first part of the version that differs, and by how much. The roadmap's wording for the owner is "how many versions behind"; this table does not give that number. Counting releases needs the full registry document, which is tens of megabytes for some packages. Left as is on purpose.
 - **Versions that are not semantic versions get no major/minor/patch words.** Cursor's builds are dated (`2026.12.02-8b70b6c`); the table says "behind (newer build)", "behind (different build)" or "same". A pre-release counts as behind the release with the same numbers.
 - **What turns the workflow red:** a script error, a missing or malformed manifest, a version source that has changed for good, or a corpus test that failed or did not run. "Changed for good" is HTTP 404 or 410, or an HTTP 200 reply with no version in it (for example the Cursor installer changes shape). Without this a dead source would show "unknown" every day and stay green.
 - **What stays green:** behind, "not recorded", and a lookup that fails for a passing reason (timeout, network error, HTTP 5xx or 429 after 3 tries), even when all five fail that way on one day. Each failed lookup prints a `::warning::` annotation and a line in the summary. (First version: all five failing was red. Changed after review.)
@@ -1796,7 +1796,7 @@ changes here.
   `synthetic-copilot`), next to the "(not from a real session)" texts.
 - **Passing the M9 command is not M9 done.** The first-layer check of M9
   in the roadmap passes on this branch, but the acceptance item
-  "有版本標記的語料進 M3 的資料夾" stays NOT MET: no real Copilot CLI
+  "version-tagged corpus records are in the M3 folder" stays NOT MET: no real Copilot CLI
   record is in the corpus, and every test of the reader runs on records
   made by hand from the schema.
 
@@ -1888,7 +1888,7 @@ updates.").
 - Liveness: once a real capture shows the in-use lock's name and whether
   it goes away when the process dies, use it to close the killed and pid
   reuse gaps.
-- The acceptance item "有版本標記的語料進 M3 的資料夾" is not met: it needs
+- The acceptance item "version-tagged corpus records are in the M3 folder" is not met: it needs
   a real record captured on a Mac (guide in the corpus README).
 
 ## M10
@@ -2613,8 +2613,8 @@ changed: it is about rollout records, which these captures do not test.
 
 **Grok Build was not captured** (not installed on the capture machine, per
 the notes' `notCaptured`). M10 stays ⏸ for it: the roadmap's M10 line
-asks for real hook-event replays from Grok Build as well ("Grok Build 等錄
-到事件後"), and for its hook row in the accuracy matrix and in the check.
+asks for real hook-event replays from Grok Build as well ("Grok Build once its events are
+captured"), and for its hook row in the accuracy matrix and in the check.
 None of that exists.
 
 ### Ported onto the adapter contract (M7), 2026-12-04

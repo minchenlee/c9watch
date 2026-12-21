@@ -1,6 +1,6 @@
 # macOS notification settings
 
-Implemented on `codex/notification-settings`, based on `origin/main` db460ab. Final QA app: `/Users/liminchen/Applications/c9watch Notification QA.app`.
+Implemented on `codex/notification-settings`, based on `origin/main` db460ab. Final QA app: `/Users/you/Applications/c9watch Notification QA.app`.
 
 ## Behavior
 
