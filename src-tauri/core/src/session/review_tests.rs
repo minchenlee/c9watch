@@ -965,6 +965,62 @@ fn cards_are_kept_for_the_next_process_and_built_again_when_the_record_changes()
 }
 
 #[test]
+fn cards_of_sessions_that_left_the_queue_window_are_dropped_from_memory() {
+    // Own session ids and homes: the card cache is shared by tests that
+    // run in parallel.
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let key = |id: &str| (SessionProvider::ClaudeCode, format!("left-window-{id}"));
+    let put = |key: &(SessionProvider, String), built_from: String| {
+        CARD_CACHE
+            .lock()
+            .unwrap()
+            .get_or_insert_with(Default::default)
+            .insert(key.clone(), (built_from, oauth_session("x")));
+    };
+    let cached = |key: &(SessionProvider, String)| {
+        CARD_CACHE
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|cache| cache.contains_key(key))
+    };
+    let (in_window, left, elsewhere) = (key("in"), key("left"), key("elsewhere"));
+    put(&in_window, format!("{}:10:20|rules", home.display()));
+    put(&left, format!("{}:30:40|rules", home.display()));
+    put(
+        &elsewhere,
+        format!("{}:1:2|rules", tmp.path().join("other").display()),
+    );
+
+    // The queue used one card of this home: the other one goes.
+    let mut used = CardUse::default();
+    used.keys.insert(in_window.clone());
+    forget_unused_cards(&home, &used);
+    assert!(cached(&in_window));
+    assert!(!cached(&left), "a card the queue did not use is forgotten");
+    assert!(cached(&elsewhere), "cards of another home stay");
+
+    // A queue that holds none of this home's sessions keeps none of its cards.
+    queue_from(
+        &home,
+        &[],
+        &ReviewStore::default(),
+        0,
+        1,
+        &mut CardUse::default(),
+    );
+    assert!(!cached(&in_window));
+    assert!(cached(&elsewhere));
+    CARD_CACHE
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .remove(&elsewhere);
+}
+
+#[test]
 fn a_stored_card_keeps_the_fields_its_json_leaves_out() {
     let mut review = oauth_session("All tests pass.");
     review.facts.passed_after_last_edit = true;

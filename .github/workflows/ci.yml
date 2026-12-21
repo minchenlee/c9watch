@@ -313,3 +313,22 @@ jobs:
           mkdir "$stage/unpacked"
           tar -xzf "$stage/c9watch-linux.tar.gz" -C "$stage/unpacked"
           "$stage/unpacked/c9watch" --version
+
+      - name: Suspend/resume and recovery replay (roadmap-next R3)
+        # The app's poll loop without the window (examples/soak_host) under
+        # fake Claude Code and Codex agents that start, work and exit: it is
+        # suspended while they change (a laptop sleep), the record folder is
+        # moved away and back, Claude Code is upgraded, every agent exits,
+        # a live transcript folder is deleted. Fails when the session list
+        # is wrong, is not right again within 10 s, or open files, threads
+        # or zombie children grow. See scripts/soak/README.md.
+        run: |
+          set -euo pipefail
+          cargo build --release --manifest-path src-tauri/Cargo.toml \
+            -p c9watch-core --features cli --example soak_host
+          python3 scripts/soak/soak.py --check \
+            --host src-tauri/target/release/examples/soak_host \
+            --cli src-tauri/target/release/c9watch \
+            --work "$(mktemp -d)/soak" --minutes 4 --sample-s 5 \
+            --disrupt-s 25 --suspend-s 20 --review-s 20 \
+            --disruptions suspend,projects_moved,upgrade,mass_exit,transcript_deleted
