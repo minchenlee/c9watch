@@ -144,7 +144,8 @@ fn main() {
                 }
                 let notified =
                     notification_transitions(&mut previous_status, first_cycle, &sessions).len();
-                let state = serde_json::json!({ "startedMs": poll_started_ms, "sessions": &sessions });
+                let state =
+                    serde_json::json!({ "startedMs": poll_started_ms, "sessions": &sessions });
                 if let (Some(path), Ok(json)) = (&state_file, serde_json::to_string(&state)) {
                     let tmp = path.with_extension("tmp");
                     if std::fs::write(&tmp, json).is_ok() {
