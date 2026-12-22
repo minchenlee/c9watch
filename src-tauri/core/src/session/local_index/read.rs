@@ -20,7 +20,7 @@
 //! silent, any other error is logged and the live data is returned as it
 //! is. Nothing here creates or writes the file.
 
-use super::{IndexedSession, LocalIndex};
+use super::{IndexedCostDay, IndexedSession, LocalIndex};
 use crate::session::activity::SessionActivity;
 use crate::session::cost::SessionCostRecord;
 use crate::session::history::HistoryEntry;
@@ -252,6 +252,8 @@ pub fn annotate_cost_records(records: &mut [SessionCostRecord], index_path: Opti
 ///   live records otherwise. Nothing is counted twice;
 /// - a session with no live record gets all its stored days when it is
 ///   gone and its source is missing (the rule of [`merge_history`]).
+///   Days counted by an older rule (`CostDayInput::is_outdated`) are used
+///   only here.
 ///
 /// Known limit (not handled): the first rule assumes the live loaders and
 /// the stored rows put a usage on the same date. Today every loader dates
@@ -299,8 +301,15 @@ pub fn merge_cost_records(
     if identities.is_empty() {
         return records;
     }
-    let days = match index.cost_days_for(&identities) {
-        Ok(days) => days,
+    let days: Vec<IndexedCostDay> = match index.cost_days_for(&identities) {
+        // Rows counted by an older rule cannot be compared with live ones:
+        // only a session without live records still needs them.
+        Ok(days) => days
+            .into_iter()
+            .filter(|day| {
+                !live.contains_key(&day.identity) || !day.day.is_outdated(day.identity.provider)
+            })
+            .collect(),
         Err(error) => {
             log_read_error(&error);
             return records;

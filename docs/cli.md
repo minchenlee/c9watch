@@ -707,9 +707,11 @@ deleted](#sessions-whose-transcripts-were-deleted) for an example.
 | `reasoningOutputTokens` | Always `0`: not recorded apart from the output | Reasoning output (part of `outputTokens`) |
 | `totalTokens` | `inputTokens + outputTokens` (cache reads and writes not included) | `total_tokens` as recorded |
 
-Prices are the ones `c9watch cost` uses. Claude Code usage is counted once per
-message ID; `c9watch cost` counts every transcript line, so its numbers for the
-same session can be higher. Where `c9watch cost` prints `0` with
+Prices are the ones `c9watch cost` uses. Both count Claude Code usage once per
+message ID, price one-hour cache writes at twice the input price, and count
+advisor runs at the price of the advisor's model. `c9watch cost` also adds the
+session's subagents, which have transcripts of their own, so its numbers for
+the same session can be higher. Where `c9watch cost` prints `0` with
 `costAvailable: false` for a model without a price, `activity` prints `null`.
 
 **Events.** Every event has `seq` (position from 0), `timestamp` (RFC 3339, as
@@ -1197,7 +1199,7 @@ With one:
   "readOnly": false,
   "retentionDays": 365,
   "schema": 1,
-  "schemaVersion": 1,
+  "schemaVersion": 3,
   "sessions": 2,
   "sessionsWithActivity": 2
 }

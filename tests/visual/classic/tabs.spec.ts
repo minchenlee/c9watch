@@ -73,6 +73,16 @@ test.describe('cost tab', () => {
 		await snap(page, 'cost-daily-tall');
 	});
 
+	test('a click on a bar shows that day', async ({ page }) => {
+		await page.setViewportSize({ width: 900, height: 1500 });
+		await openClassic(page);
+		await openTab(page, 'COST');
+		await page.locator('.vchart-col:not([disabled])').first().dispatchEvent('click');
+		await settle(page);
+		await expect(page.locator('.window-chip')).toBeVisible();
+		await snap(page, 'cost-selected-day');
+	});
+
 	test('tokens', async ({ page }) => {
 		await openClassic(page, { storage: { 'c9watch.costMode': 'tokens' } });
 		await openTab(page, 'COST');

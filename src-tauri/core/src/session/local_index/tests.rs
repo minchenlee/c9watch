@@ -49,6 +49,7 @@ fn day(date: &str, model: &str, cost: f64, tokens: u64) -> CostDayInput {
         output_tokens: 2,
         reasoning_output_tokens: 0,
         total_tokens: tokens + 2,
+        counting: 2,
     }
 }
 
@@ -215,9 +216,11 @@ fn newer_schema_opens_read_only_and_is_never_rewritten() {
         write_sample(&mut index, 1000);
     }
     {
-        // A later build: one more column, version 3.
+        // A later build: one more column and version.
         let conn = raw(&path);
-        conn.execute_batch("ALTER TABLE sessions ADD COLUMN future TEXT; PRAGMA user_version = 3;")
+        conn.execute_batch("ALTER TABLE sessions ADD COLUMN future TEXT")
+            .unwrap();
+        conn.pragma_update(None, "user_version", SCHEMA_VERSION + 1)
             .unwrap();
     }
     let original = fs::read(&path).unwrap();
@@ -229,14 +232,14 @@ fn newer_schema_opens_read_only_and_is_never_rewritten() {
             LocalIndex::open(&path).unwrap()
         };
         assert!(index.is_read_only());
-        assert_eq!(index.schema_version(), 3);
+        assert_eq!(index.schema_version(), SCHEMA_VERSION + 1);
         assert_eq!(index.list_sessions().unwrap().len(), 2);
         assert_eq!(index.list_gone_sessions().unwrap().len(), 1);
         assert_eq!(index.stats().unwrap().cost_days, 2);
         let s1 = id(SessionProvider::ClaudeCode, "s1");
         assert!(matches!(
             index.upsert_session(&meta("s3", DAY), 5),
-            Err(IndexError::ReadOnly { found: 3, .. })
+            Err(IndexError::ReadOnly { found, .. }) if found == SCHEMA_VERSION + 1
         ));
         assert!(index.mark_source_present(&s1, 5).is_err());
         assert!(index
@@ -1379,4 +1382,64 @@ fn a_corrupt_stored_summary_is_marked_unreadable() {
         )
         .unwrap();
     assert!(!index.get_session(&s1).unwrap().unwrap().activity_unreadable);
+}
+
+/// Claude Code usage was counted per transcript line before rule 2, so an
+/// old stored day has more tokens than the same day read now. It must not
+/// win over live data, in the store or when `cost` reads the index.
+#[test]
+fn days_counted_by_an_older_rule_give_way_to_live_days() {
+    let dir = temp();
+    let path = index_in(dir.path());
+    let s = id(SessionProvider::ClaudeCode, "t");
+    let old = |date: &str| CostDayInput {
+        counting: 1,
+        ..day(date, "claude-opus-5-6", 9.0, 900)
+    };
+    let live = day("2026-11-02", "claude-opus-5-6", 4.0, 400);
+    let mut index = LocalIndex::open(&path).unwrap();
+    // `merge_cost_days` writes rows as given: these are as version 2 left them.
+    index
+        .merge_cost_days(&s, &[old("2026-11-01"), old("2026-11-02")], 1)
+        .unwrap();
+
+    let record = IndexedCostDay {
+        identity: s.clone(),
+        day: live.clone(),
+    }
+    .to_cost_record(None);
+    let merged = super::read::merge_cost_records(vec![record.clone()], Some(&path));
+    assert_eq!(merged.len(), 1, "{merged:?}");
+    assert_eq!(merged[0].cost, 4.0);
+
+    assert!(index
+        .merge_cost_days(&s, std::slice::from_ref(&live), 2)
+        .unwrap());
+    let stored = index.cost_days_for(std::slice::from_ref(&s)).unwrap();
+    let stored: Vec<_> = stored.into_iter().map(|d| d.day).collect();
+    assert_eq!(stored, [live]);
+}
+
+/// A version-2 file opened read-only is not migrated; its cost rows read as
+/// rule 1. Opening it to write migrates it.
+#[test]
+fn cost_rows_of_a_version_2_file_are_rule_1() {
+    let dir = temp();
+    let path = index_in(dir.path());
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let conn = raw(&path);
+    conn.execute_batch(schema::V1).unwrap();
+    conn.execute_batch(schema::V2).unwrap();
+    conn.execute_batch(
+        "INSERT INTO cost_days VALUES ('claudeCode', 't', '2026-11-01', 'm', \
+         '2026-11-01T10:00:00Z', 1.0, 1, 1, 0, 1, 0, 2); PRAGMA user_version = 2;",
+    )
+    .unwrap();
+    drop(conn);
+    let s = [id(SessionProvider::ClaudeCode, "t")];
+    let counting = |index: &LocalIndex| index.cost_days_for(&s).unwrap()[0].day.counting;
+    assert_eq!(counting(&LocalIndex::open_read_only(&path).unwrap()), 1);
+    let index = LocalIndex::open(&path).unwrap();
+    assert_eq!(index.schema_version(), SCHEMA_VERSION);
+    assert_eq!(counting(&index), 1);
 }

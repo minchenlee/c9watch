@@ -55,8 +55,10 @@ pub const DEFAULT_RETENTION_DAYS: u32 = 365;
 /// - 1: written before the M13 review fixes reached the index. Claude Code
 ///   cache-write tokens were not recorded (the `cost` included them), and
 ///   the cost's `model` was chosen by an earlier rule.
-/// - 2: the current summary.
-pub const STORED_SUMMARY_VERSION: u32 = 2;
+/// - 2: Claude Code cost at the prices and rules before version 3: one-hour
+///   cache writes at the five-minute price, no advisor runs.
+/// - 3: the current summary.
+pub const STORED_SUMMARY_VERSION: u32 = 3;
 
 /// At most this many paths of `files_changed` are stored per session; the
 /// full count is kept in [`IndexedActivity::files_changed_total`].
@@ -330,6 +332,22 @@ impl SessionMetaInput {
     }
 }
 
+/// The rule by which `cost` counts a provider's usage today. A stored row
+/// counted by another rule cannot be compared with a live one by its
+/// tokens, so it never outlives live data (see
+/// [`LocalIndex::merge_cost_days`]).
+///
+/// Claude Code rule 1 counted every transcript line, so a message with
+/// several content blocks counted several times, and left out subagents.
+/// Rule 2 counts each message once and adds subagents.
+pub(crate) fn cost_counting(provider: &str) -> u32 {
+    if provider == SessionProvider::ClaudeCode.as_key() {
+        2
+    } else {
+        1
+    }
+}
+
 /// One cost row: a [`SessionCostRecord`] without its session fields and
 /// without `session_name`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -346,6 +364,8 @@ pub struct CostDayInput {
     pub output_tokens: u64,
     pub reasoning_output_tokens: u64,
     pub total_tokens: u64,
+    /// The rule the usage was counted by ([`cost_counting`]).
+    pub counting: u32,
 }
 
 impl CostDayInput {
@@ -361,7 +381,14 @@ impl CostDayInput {
             output_tokens: record.output_tokens,
             reasoning_output_tokens: record.reasoning_output_tokens,
             total_tokens: record.total_tokens,
+            counting: cost_counting(&record.provider),
         }
+    }
+
+    /// Whether the usage was counted by an older rule than live usage of
+    /// `provider` is.
+    pub(crate) fn is_outdated(&self, provider: SessionProvider) -> bool {
+        self.counting < cost_counting(provider.as_key())
     }
 }
 
@@ -407,7 +434,7 @@ impl IndexedActivity {
         provider: SessionProvider,
     ) -> Option<Self> {
         let mut value: serde_json::Value = serde_json::from_str(json).ok()?;
-        let old = version < i64::from(STORED_SUMMARY_VERSION);
+        let old = version < 2;
         if let Some(cost) = value
             .pointer_mut("/summary/cost")
             .and_then(serde_json::Value::as_object_mut)
