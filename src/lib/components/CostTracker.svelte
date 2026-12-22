@@ -762,7 +762,7 @@
 				{#if mode === 'usd' && chronoBuckets.length === 0 && filteredUnpricedTokens > 0}
 					<div class="chart-unpriced-state">NO PRICED USD DATA · {formatTokens(filteredUnpricedTokens)} TOKENS AVAILABLE IN TOKENS MODE</div>
 				{:else}
-				<div class="vchart-area" class:has-selection={activeBucket !== null}>
+				<div class="vchart-area" class:daily={timeScale === 'daily'} class:has-selection={activeBucket !== null}>
 					{#if bucketScaleMax > 0}
 						<div class="vchart-grid" aria-hidden="true">
 							<span class="vchart-tick">{axisLabel(bucketScaleMax)}</span>
@@ -1348,6 +1348,13 @@
 		text-align: center;
 	}
 
+
+	/* Fourteen labels do not fit a narrow window: keep today's and every second one. */
+	@media (max-width: 760px) {
+		.vchart-area.daily .vchart-col:nth-last-child(even) .vchart-label {
+			visibility: hidden;
+		}
+	}
 
 	.vchart-tooltip {
 		position: absolute;
