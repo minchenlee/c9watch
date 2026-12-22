@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onMount, type Snippet } from 'svelte';
 	import { fade } from '$lib/transitions';
+	import { isComposing } from '$lib/ime';
 
 	/**
 	 * A small dialog over the page. Focus moves in and returns when it
@@ -32,6 +33,7 @@
 	function onkeydown(event: KeyboardEvent) {
 		// The page's own keys (tabs, cards, the overlay's Escape) stay off.
 		event.stopPropagation();
+		if (isComposing(event)) return;
 		if (event.key === 'Escape') {
 			event.preventDefault();
 			onclose();

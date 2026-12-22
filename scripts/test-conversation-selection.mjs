@@ -19,23 +19,26 @@ export function harness(initialProvider = 'codex') {
  const providerSessionKey = (provider,id) => provider + ':' + id;
  const providerOf = s => s.provider;
  let expandedSession = $derived(sessions.find(s => sessionKeyOf(s) === expandedId) || null);
+ let liveExpanded = $derived(ended ? null : expandedSession);
  let value = null;
  const currentConversation = {set(v) {value = v;}};
- const toolsLoadedFor = {value:null,set(v) {this.value=v;}};
+ const watchers = new Set();
+ const toolsLoadedFor = {value:null,set(v) {this.value=v;watchers.forEach(fn=>fn(v));},subscribe(fn){watchers.add(fn);fn(this.value);return ()=>watchers.delete(fn);}};
+ let ended = $state(false);
  const get = s => s.value;
  const timers = new Map(); let timerId = 0;
  const setTimeout = fn => {timers.set(++timerId,fn);return timerId;};
  const clearTimeout = id => timers.delete(id);
  const keepUnchangedMessages = (_previous, next) => next;
  const requests = [];
- const getConversation = (id,provider) => new Promise((resolve,reject) => requests.push({id,provider,resolve,reject}));
+ const getConversation = (id,provider,tools) => new Promise((resolve,reject) => requests.push({id,provider,tools,resolve,reject}));
  const withConversationLoader = (_id,_provider,_kind,task) => task();
  class CapabilityDisabledError extends Error {}
  ${loader.slice(0, loader.indexOf("\t$effect(() => {"))}
  const dispose = $effect.root(() => {
  ${loader.slice(loader.indexOf("\t$effect(() => {"))}
  });
- return {requests,dispose,CapabilityDisabledError,error:()=>conversationError,off:()=>conversationsOff,retry:()=>retryConversation(),refresh(){const work=[...timers.values()];timers.clear();work.forEach(fn=>fn());},value:()=>value,poll:()=>{sessions=sessions.map(s=>({...s}));},wrote(){sessions=sessions.map(s=>({...s,messageCount:(s.messageCount??0)+1}));},timers,select(provider){sessions=[{id:'same',provider}];expandedId=provider+':same';},close(){expandedId=null;}};
+ return {requests,dispose,end(){ended=true;},watchers,toolsLoaded(conversation){value=conversation;toolsLoadedFor.set(sessionKeyOf(expandedSession));},CapabilityDisabledError,error:()=>conversationError,off:()=>conversationsOff,retry:()=>retryConversation(),refresh(){const work=[...timers.values()];timers.clear();work.forEach(fn=>fn());},value:()=>value,poll:()=>{sessions=sessions.map(s=>({...s}));},wrote(){sessions=sessions.map(s=>({...s,messageCount:(s.messageCount??0)+1}));},timers,select(provider){sessions=[{id:'same',provider}];expandedId=provider+':same';},close(){expandedId=null;}};
 }`;
 let code = compileModule(ts.transpileModule(source, {compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}}).outputText, { filename: 'conversation-selection.svelte.js', generate: 'client' }).js.code;
 code = code.replace(/from '([^']+)'/g, (_, spec) => `from '${import.meta.resolve(spec)}'`);
@@ -121,6 +124,42 @@ test('an open conversation is read again when its session writes, one read at a 
   // A failed read keeps the conversation on screen.
   h.requests[2].reject(new Error('gone'));await settle();assert.equal(h.value().messages.length,2);
   h.wrote();flushSync();h.close();flushSync();assert.equal(h.timers.size,0);assert.equal(h.value(),null);
+ } finally {h.dispose();}
+});
+
+test('what was written while the tools loaded is read, with the tools', async () => {
+ const h=harness('claudeCode');
+ const response=(n,tools)=>({sessionId:'same',provider:'claudeCode',tools,messages:Array.from({length:n},(_,i)=>({content:String(i)}))});
+ try {
+  flushSync();h.requests[0].resolve(response(1));await settle();
+  // Read without tools before the older read with tools lands on top of it.
+  h.wrote();flushSync();h.refresh();h.requests[1].resolve(response(2));await settle();
+  h.toolsLoaded(response(1,true));
+  assert.equal(h.timers.size,1);h.refresh();
+  assert.equal(h.requests[2].tools,true);h.requests[2].resolve(response(2,true));await settle();
+  assert.equal(h.value().messages.length,2);assert.equal(h.timers.size,0);
+ } finally {h.dispose();}
+ const late=harness('claudeCode');
+ try {
+  flushSync();late.requests[0].resolve(response(1));await settle();
+  // Still being read without tools when the tools land: dropped, read again.
+  late.wrote();flushSync();late.refresh();late.toolsLoaded(response(1,true));
+  late.requests[1].resolve(response(2));await settle();
+  assert.equal(late.value().messages.length,1);
+  assert.equal(late.timers.size,1);late.refresh();
+  late.requests[2].resolve(response(2,true));await settle();assert.equal(late.value().messages.length,2);
+  late.close();flushSync();assert.equal(late.watchers.size,0);
+ } finally {late.dispose();}
+});
+
+test('a session that ends is read one last time', async () => {
+ const h=harness('claudeCode');
+ try {
+  flushSync();h.requests[0].resolve({sessionId:'same',provider:'claudeCode',messages:[]});await settle();
+  h.end();flushSync();assert.equal(h.timers.size,1);h.refresh();
+  const last={sessionId:'same',provider:'claudeCode',messages:[{content:'last words'}]};
+  h.requests[1].resolve(last);await settle();
+  assert.equal(h.value(),last);h.poll();flushSync();assert.equal(h.timers.size,0);
  } finally {h.dispose();}
 });
 

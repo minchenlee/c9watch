@@ -125,7 +125,11 @@
 	let activityCollapsed = $state(false);
 
 	let messagesContainer = $state<HTMLDivElement>(undefined!);
-	let hasScrolledToBottom = $state(false);
+	// The conversation whose end was scrolled to. The overlay stays when another
+	// session is shown in it, and that one starts at its own end.
+	let conversationKey = $derived(conversation ? providerSessionKey(conversation.provider, conversation.sessionId) : null);
+	let scrolledFor = $state<string | null>(null);
+	let hasScrolledToBottom = $derived(conversationKey !== null && scrolledFor === conversationKey);
 	let showTools = $state(false);
 	let showThinking = $state(true);
 	let idCopied = $state(false);
@@ -263,12 +267,15 @@
 	}
 
 	$effect(() => {
+		if (!conversation) scrolledFor = null;
 		if (conversation && conversation.messages.length > 0 && messagesContainer) {
 			if (!hasScrolledToBottom) {
 				sw.reset(conversation.messages.length);
+				const key = conversationKey;
 				tick().then(() => {
+					if (!messagesContainer || conversationKey !== key) return;
 					messagesContainer.scrollTop = messagesContainer.scrollHeight;
-					hasScrolledToBottom = true;
+					scrolledFor = key;
 				});
 			} else {
 				// Auto-scroll logic for new messages
@@ -542,14 +549,17 @@
 	</header>
 	<ConversationLoadBar {...target} />
 	{#if ended}<EndedSessionNotice {session} onclose={handleClose} />{/if}
-	<ConversationFind
-		messages={conversation?.messages ?? []}
-		container={messagesContainer}
-		{showTools}
-		{showThinking}
-		onjump={jumpToMessage}
-		disabled={timelineView.open || previewedSubagent !== null}
-	/>
+	{#key sessionKeyOf(session)}
+		<ConversationFind
+			messages={conversation?.messages ?? []}
+			container={messagesContainer}
+			{showTools}
+			{showThinking}
+			shownIn={toolPairing.callFor}
+			onjump={jumpToMessage}
+			disabled={timelineView.open || previewedSubagent !== null}
+		/>
+	{/key}
 
 	{#if tooltipText}
 		<div class="id-tooltip" style="left: {tooltipX}px; top: {tooltipY}px;">

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { sessions } from './fixtures';
 import { advance, expectNoUnhandledCommands, openClassic, openTab, settle } from '../harness/classic';
 
 // What the keys and buttons do. No screenshots: these flows are checked by
@@ -37,6 +38,60 @@ test.describe('waiting sessions', () => {
 	});
 });
 
+test('each session N opens starts at its own end, also when it is read slowly', async ({ page }) => {
+	const lengths = [1000, 50, 2, 450];
+	const conversationLengths = Object.fromEntries(sessions.map((session, i) => [session.id, lengths[i % lengths.length]]));
+	await openClassic(page, { conversationLengths, conversationDelayMs: 500 });
+	await page.keyboard.press('Escape');
+	const seen = new Set<string>();
+	for (let i = 0; i < 6; i += 1) {
+		await page.keyboard.press('n');
+		await settle(page);
+		await expect(overlay(page)).toContainText('Loading conversation');
+		await advance(page, 600);
+		const last = overlay(page).locator('.messages [data-msg-index]').last();
+		await expect(last).toBeInViewport();
+		const text = (await last.textContent()) ?? '';
+		const [, at, length] = /message (\d+) of (\d+)/.exec(text) ?? [];
+		expect(at, text).toBe(length);
+		seen.add(length);
+	}
+	expect(seen.size).toBeGreaterThan(1);
+});
+
+test('find in one conversation does not stay for the next', async ({ page }) => {
+	await openClassic(page);
+	await page.keyboard.press('n');
+	await settle(page);
+	await page.keyboard.press('ControlOrMeta+f');
+	await page.getByRole('textbox', { name: 'Find in conversation' }).fill('a');
+	await overlay(page).locator('.toggle-thinking').focus();
+	await page.keyboard.press('n');
+	await settle(page);
+	await expect(page.locator('.find')).toHaveCount(0);
+});
+
+test('Enter and Escape that answer an input method do nothing here', async ({ page }) => {
+	await openClassic(page);
+	await card(page, 'Dashboard table perf').click();
+	await settle(page);
+	await page.keyboard.press('ControlOrMeta+f');
+	const find = page.getByRole('textbox', { name: 'Find in conversation' });
+	await find.fill('render');
+	await settle(page);
+	const count = page.locator('.find .count');
+	await expect(count).toHaveText(/^1 of/);
+	for (const key of ['Enter', 'Escape']) {
+		await find.dispatchEvent('keydown', { key, keyCode: 229, isComposing: true, bubbles: true, cancelable: true });
+	}
+	await advance(page, 300);
+	await expect(count).toHaveText(/^1 of/);
+	await expect(overlay(page)).toBeVisible();
+	await page.keyboard.press('Enter');
+	await settle(page);
+	await expect(count).toHaveText(/^2 of/);
+});
+
 test.describe('actions answer', () => {
 	test('stopping asks first, and Escape there leaves the conversation open', async ({ page }) => {
 		await openClassic(page);
@@ -54,6 +109,10 @@ test.describe('actions answer', () => {
 		await settle(page);
 		await expect(overlay(page)).toContainText('This session has ended');
 		await expect(page.locator('.toast')).toHaveCount(0);
+		// The list still has it, same process: it survived the stop.
+		await advance(page, 11_000);
+		await expect(overlay(page)).not.toContainText('This session has ended');
+		await expect(overlay(page).getByRole('button', { name: 'Stop session' })).toBeVisible();
 	});
 
 	test('stopping from a card offers the way back', async ({ page }) => {

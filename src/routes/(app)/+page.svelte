@@ -172,7 +172,14 @@
 	let stopTarget = $state.raw<Session | null>(null);
 	let renameTarget = $state.raw<Session | null>(null);
 	/** Stopped here, but not gone from the next scan yet. */
-	let stoppedKey = $state<string | null>(null);
+	let stopped = $state.raw<{ key: string; pid: number } | null>(null);
+	/** A process that outlives its stop signal this long did not stop. */
+	const STOP_GRACE_MS = 10_000;
+	$effect(() => {
+		if (!stopped) return;
+		const timer = setTimeout(() => (stopped = null), STOP_GRACE_MS);
+		return () => clearTimeout(timer);
+	});
 	/** The Monitor's find box. */
 	let findQuery = $state('');
 
@@ -475,8 +482,11 @@
 	);
 	$effect(() => {
 		if (liveExpanded || !expandedId) lastExpanded = liveExpanded;
-		if (!liveExpanded) stoppedKey = null;
+		if (!liveExpanded) stopped = null;
 	});
+	let expandedEnded = $derived(
+		!liveExpanded || (stopped !== null && stopped.key === expandedId && stopped.pid === liveExpanded.pid)
+	);
 
 	// Demo and real sessions replace each other: nothing ended.
 	let demoShown: boolean | null = null;
@@ -494,9 +504,16 @@
 	// Polling replaces session objects; only a provider-qualified selection change
 	// should clear/reload the conversation. Read the current object untracked.
 	let conversationTarget = $derived(expandedSession ? sessionKeyOf(expandedSession) : null);
-	/** Changes when the open session wrote something. */
+	/**
+	 * Changes when the open session wrote something, and once when it ends:
+	 * its last words may come after the last scan that saw it. The latest
+	 * message is there for Claude Code sessions whose date and count come
+	 * from an index file that is written later than the transcript.
+	 */
 	let conversationVersion = $derived(
-		expandedSession ? `${conversationTarget} ${expandedSession.modified} ${expandedSession.messageCount} ${expandedSession.status}` : null
+		expandedSession
+			? [conversationTarget, expandedSession.modified, expandedSession.messageCount, expandedSession.status, !liveExpanded, expandedSession.latestMessage].join(' ')
+			: null
 	);
 	let refreshOpenConversation: (() => void) | null = null;
 	const CONVERSATION_REFRESH_MS = 2000;
@@ -516,6 +533,7 @@
 		const selected = untrack(() => expandedSession);
 		let cancelled = false;
 		let timer: ReturnType<typeof setTimeout> | undefined;
+		let stopTools: (() => void) | undefined;
 		refreshOpenConversation = null;
 		// A reported session has no conversation: its overlay shows the kept status.
 		if (sessionId && selected && providerOf(selected) !== 'reported') {
@@ -534,7 +552,14 @@
 				const gap = Math.max(CONVERSATION_REFRESH_MS, readMs * 10) - (Date.now() - lastRead);
 				timer = setTimeout(() => { timer = undefined; void refresh(false); }, Math.max(0, gap));
 			};
-			if (!polls) refreshOpenConversation = scheduleRefresh;
+			if (!polls) {
+				refreshOpenConversation = scheduleRefresh;
+				// The read with tools started before now: it can be older than what
+				// it replaced, and a read without them that is still out is dropped.
+				stopTools = toolsLoadedFor.subscribe((key) => {
+					if (key === selectedKey) scheduleRefresh();
+				});
+			}
 			async function refresh(initial: boolean) {
 				reading = true;
 				const startedAt = Date.now();
@@ -571,7 +596,7 @@
 			}
 			void refresh(true);
 		}
-		return () => { cancelled = true; refreshOpenConversation = null; clearTimeout(timer); };
+		return () => { cancelled = true; refreshOpenConversation = null; stopTools?.(); clearTimeout(timer); };
 	});
 	let seenVersion: string | null = null;
 	$effect(() => {
@@ -617,7 +642,7 @@
 			if (demoActive) sessionStore.update((list) => list.filter((s) => sessionKeyOf(s) !== sessionKeyOf(session)));
 			// Its open conversation says it ended, with the same way back.
 			if (expandedId === sessionKeyOf(session)) {
-				stoppedKey = expandedId;
+				stopped = { key: sessionKeyOf(session), pid: session.pid };
 				return;
 			}
 			const command = resumeCommand(session.provider, session.id, session.projectPath);
@@ -721,7 +746,8 @@
 		const typing = !!target && (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable);
 		// Any conversation, also one opened from History or Cost.
 		const overlayOpen = !!document.querySelector('.overlay-backdrop');
-		if (showQRModal) return;
+		// These two cover the page and have keys of their own.
+		if (showQRModal || document.querySelector('.visualizer')) return;
 
 		if ((e.metaKey || e.ctrlKey) && !e.altKey) {
 			const key = e.key.toLowerCase();
@@ -756,12 +782,12 @@
 			return;
 		}
 		// The rest acts on live sessions: on the Monitor, or in one's conversation.
-		if (overlayOpen ? !expandedId : activeTab !== 'monitor') return;
+		if (overlayOpen ? !expandedSession : activeTab !== 'monitor') return;
 		if (e.key === 'n') {
 			e.preventDefault();
 			openNextWaiting();
 		} else if (e.key === 'o') {
-			const session = expandedId ? liveExpanded : focusedSession();
+			const session = expandedSession ? liveExpanded : focusedSession();
 			if (session && canSessionAction(session, 'open')) {
 				e.preventDefault();
 				void handleOpen(session);
@@ -1157,7 +1183,7 @@
 			onstop={() => (stopTarget = expandedSession)}
 			onopen={() => handleOpen(expandedSession)}
 			onrename={() => (renameTarget = expandedSession)}
-			ended={!liveExpanded || stoppedKey === expandedId}
+			ended={expandedEnded}
 		/>
 	{/if}
 

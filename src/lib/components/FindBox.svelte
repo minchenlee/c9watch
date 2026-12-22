@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { isComposing } from '$lib/ime';
+
 	/** A view's find box. ⌘F and `/` focus the one marked `data-find-input`. */
 	interface Props {
 		value: string;
@@ -10,7 +12,7 @@
 	let input = $state<HTMLInputElement>();
 
 	function onkeydown(event: KeyboardEvent) {
-		if (event.key !== 'Escape') return;
+		if (event.key !== 'Escape' || isComposing(event)) return;
 		event.preventDefault();
 		event.stopPropagation();
 		if (value) value = '';

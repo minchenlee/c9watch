@@ -34,6 +34,12 @@ export function applySessions(data: Session[]) {
  */
 export const expandedSessionId = writable<string | null>(null);
 
+/** Opens a listed session; a notification can outlive its session. */
+function showSession(key: string) {
+	if (get(sessions).some((session) => sessionKeyOf(session) === key)) expandedSessionId.set(key);
+	else showInAppNotification('Session has ended', 'It is no longer on the Monitor. Its conversation is in History.');
+}
+
 /**
  * Store containing the conversation for the currently expanded session
  */
@@ -273,7 +279,7 @@ async function initWebSocketListeners() {
 		// carries its line in `alertText`.
 		const key = data.sessionKey ?? providerSessionKey(data.provider, data.sessionId);
 		showInAppNotification(data.title, data.body ?? data.alertText ?? '', {
-			action: { label: 'Show', run: () => expandedSessionId.set(key) }
+			action: { label: 'Show', run: () => showSession(key) }
 		});
 	});
 }

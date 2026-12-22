@@ -176,6 +176,7 @@
 		container={messagesContainer}
 		{showTools}
 		{showThinking}
+		shownIn={toolPairing.callFor}
 		onjump={jumpToMessage}
 	/>
 

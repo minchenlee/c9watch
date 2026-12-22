@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- **Waiting sessions say what they wait for.** A card, a dense row and the menu bar popover show the command, file or question a session is stopped on. Its conversation shows the whole request, with the options of a question, and a button that takes you to the terminal to answer.
+- **Waiting sessions say what they wait for.** A card, a dense row and the menu bar popover show the command, file or question a session is stopped on. Its conversation shows the whole request, with the options of a question, and a button that takes you to the terminal to answer. Remote devices show the tool's name only.
 - **Find.** A find box on the Monitor (`/` or ⌘F), find inside a conversation (⌘F, Enter for the next match), and in History: words in any order across title, prompt and project, a period filter, a result count, and the search is kept when you switch tabs.
 - **Keyboard.** `N` opens the next session waiting for you, also from inside a conversation. Arrow keys move between sessions, `O` goes to the terminal, `?` lists every key. Tab moves the focus again instead of opening a session, and `1`–`9` follow the order on screen.
 - **Rename in c9watch.** The rename button renames the session instead of telling you to type `/rename`.

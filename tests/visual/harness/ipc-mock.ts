@@ -45,6 +45,10 @@ export interface VisualOptions {
 	openError?: string | null;
 	/** When set, `rename_session` rejects with this message. */
 	renameError?: string | null;
+	/** Generated conversations of these lengths, by session id. */
+	conversationLengths?: Record<string, number>;
+	/** Each conversation read takes this much page time. */
+	conversationDelayMs?: number;
 	/** Add one session of a source with no adapter (`c9watch report`). */
 	reportedSession?: boolean;
 	/** `attention`: two unverified harnesses, and one Claude Code session
@@ -115,6 +119,18 @@ function currentRetentionPreview(days: number | null) {
 	};
 }
 
+function generatedConversation(sessionId: string, provider: unknown, length: number) {
+	return {
+		sessionId,
+		provider,
+		messages: Array.from({ length }, (_, i) => ({
+			timestamp: '2026-01-01T00:00:00.000Z',
+			messageType: i % 2 ? 'Assistant' : 'User',
+			content: `message ${i + 1} of ${length}`
+		}))
+	};
+}
+
 function handle(cmd: string, args: Args): unknown {
 	switch (cmd) {
 		case 'get_sessions':
@@ -125,6 +141,11 @@ function handle(cmd: string, args: Args): unknown {
 			return options.harness === 'attention' ? harnessDoctorAttention : harnessDoctor;
 		case 'get_conversation': {
 			const id = String(args?.sessionId);
+			const length = options.conversationLengths?.[id];
+			if (length !== undefined) {
+				const conversation = generatedConversation(id, args?.provider, length);
+				return new Promise((resolve) => setTimeout(() => resolve(conversation), options.conversationDelayMs ?? 0));
+			}
 			if (options.agentMessages && id === agentMessagesSessionId) return agentMessagesConversation;
 			if (options.activity && options.activityRich && richActivity.conversation.sessionId === id) return richActivity.conversation;
 			if (options.activity && activityConversations[id]) return activityConversations[id];

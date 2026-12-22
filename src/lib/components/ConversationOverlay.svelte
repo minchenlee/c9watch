@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onMount, type Snippet } from 'svelte';
 	import { fade } from '$lib/transitions';
+	import { isComposing } from '$lib/ime';
 
 	interface Props {
 		children: Snippet;
@@ -31,7 +32,7 @@
 	});
 </script>
 
-<svelte:window onkeydown={(event) => { if (event.key === 'Escape' && !event.defaultPrevented) onclose(); }} />
+<svelte:window onkeydown={(event) => { if (event.key === 'Escape' && !event.defaultPrevented && !isComposing(event)) onclose(); }} />
 
 <!-- svelte-ignore a11y_click_events_have_key_events -->
 <div

@@ -3,7 +3,8 @@
  * terminal shows. The card has one line of it, the overlay the whole thing.
  *
  * The backend sends the tool's input as `pendingToolInput` (conversation
- * class: remote clients without conversation access never get it). Every
+ * class; its fields are not classified for remote clients, which show only
+ * the tool's name). Every
  * function accepts unknown or malformed input and never throws.
  */
 

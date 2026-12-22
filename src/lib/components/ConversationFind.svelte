@@ -3,6 +3,7 @@
 	import type { Message } from '$lib/types';
 	import { isMessageVisible } from '$lib/message-filters';
 	import { phraseMatch } from '$lib/text-search';
+	import { isComposing } from '$lib/ime';
 
 	/**
 	 * ⌘F inside a conversation. It searches every loaded message, also the
@@ -14,13 +15,15 @@
 		container: HTMLElement | undefined;
 		showTools: boolean;
 		showThinking: boolean;
+		/** The call that shows a result, by the result's index. */
+		shownIn?: ReadonlyMap<number, number>;
 		/** Draws the message at `index` and scrolls to it. */
 		onjump: (index: number) => Promise<void>;
 		/** The find box is not available now (another view covers the messages). */
 		disabled?: boolean;
 	}
 
-	let { messages, container, showTools, showThinking, onjump, disabled = false }: Props = $props();
+	let { messages, container, showTools, showThinking, shownIn, onjump, disabled = false }: Props = $props();
 
 	let open = $state(false);
 	let query = $state('');
@@ -30,11 +33,11 @@
 	let hits = $derived.by(() => {
 		const phrase = query.trim();
 		if (!open || !phrase) return [];
-		const found: number[] = [];
+		const found = new Set<number>();
 		messages.forEach((message, index) => {
-			if (isMessageVisible(message, showTools, showThinking) && phraseMatch(message.content ?? '', phrase)) found.push(index);
+			if (isMessageVisible(message, showTools, showThinking) && phraseMatch(message.content ?? '', phrase)) found.add(shownIn?.get(index) ?? index);
 		});
-		return found;
+		return [...found].sort((a, b) => a - b);
 	});
 	let position = $derived(current === null ? -1 : hits.indexOf(current));
 
@@ -126,6 +129,7 @@
 	}
 
 	function onInputKey(event: KeyboardEvent) {
+		if (isComposing(event)) return;
 		if (event.key === 'Escape') {
 			event.preventDefault();
 			event.stopPropagation();
