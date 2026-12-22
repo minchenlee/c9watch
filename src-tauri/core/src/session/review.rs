@@ -1993,6 +1993,7 @@ fn queue_from(
             queue.to_review.push(review);
         }
     }
+    forget_unused_cards(home, used);
     queue
 }
 
@@ -2030,6 +2031,20 @@ fn record_fingerprint(
         }
         SessionProvider::Codex => Some(format!("{}:{}", home.display(), entry.timestamp)),
         _ => None,
+    }
+}
+
+/// Drops the cards of `home` that this queue did not use: sessions that
+/// left the queue's window. The app reads the queue every few minutes for
+/// as long as it runs, so without this every session it ever reviewed
+/// stayed in memory (roadmap-next R3). Cards of other homes are left alone.
+fn forget_unused_cards(home: &Path, used: &CardUse) {
+    let prefix = format!("{}:", home.display());
+    let mut cache = CARD_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(cache) = cache.as_mut() {
+        cache.retain(|key, (built_from, _)| {
+            used.keys.contains(key) || !built_from.starts_with(&prefix)
+        });
     }
 }
 
