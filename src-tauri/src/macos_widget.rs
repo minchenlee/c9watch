@@ -247,7 +247,9 @@ pub fn publish(sessions: &[Session]) {
         return;
     };
     for path in destinations(&home) {
-        if let Err(error) = state_file::write_cache(&path, &data, state_file::Access::Keep) {
+        if let Err(error) =
+            state_file::write_cache_no_follow(&path, &data, state_file::Access::Keep)
+        {
             crate::debug_log::log_warn(&format!(
                 "Failed to update desktop widget data at {}: {error}",
                 path.display()

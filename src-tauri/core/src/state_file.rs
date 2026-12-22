@@ -9,8 +9,8 @@
 //! app and the CLI share; without it the last writer drops what the others
 //! added.
 //!
-//! `scripts/test-state-files.mjs` fails when code elsewhere writes or renames
-//! a file by hand. Not here on purpose: the hook state (`claude_hooks`) and
+//! `scripts/test-state-files.mjs` fails when code elsewhere opens a file for
+//! writing or renames one, outside a list of known cases. Not here on purpose: the hook state (`claude_hooks`) and
 //! the reports (`session::report`), which are changed in place under locks of
 //! their own, and the local index, which is SQLite.
 
@@ -48,6 +48,12 @@ pub fn write(path: &Path, bytes: &[u8], access: Access) -> io::Result<()> {
 /// [`write`] for a cache, which can be built again: not flushed to the disk.
 pub fn write_cache(path: &Path, bytes: &[u8], access: Access) -> io::Result<()> {
     replace(&resolve_links(path)?, bytes, access, false)
+}
+
+/// [`write_cache`] in a folder that another program can write: a link at
+/// `path` is replaced, so it cannot point the write elsewhere.
+pub fn write_cache_no_follow(path: &Path, bytes: &[u8], access: Access) -> io::Result<()> {
+    replace(path, bytes, access, false)
 }
 
 /// [`write`] for a harness's own file, whose caller refuses links: a link
@@ -184,12 +190,25 @@ pub fn lock(path: &Path) -> io::Result<Lock> {
         match file.lock() {
             // Some network folders have no locks: saving without one is
             // better than not saving.
-            Err(e) if e.kind() == io::ErrorKind::Unsupported => break,
+            Err(e) if has_no_locks(&e) => break,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             result => break result?,
         }
     }
     Ok(Lock(file))
+}
+
+/// Whether `error` says that the file system has no locks. The kind alone
+/// does not: macOS answers `ENOTSUP`, and NFS without a lock service
+/// `ENOLCK`, which std has no kind for.
+fn has_no_locks(error: &io::Error) -> bool {
+    #[cfg(unix)]
+    if let Some(code) = error.raw_os_error() {
+        if [libc::ENOTSUP, libc::EOPNOTSUPP, libc::ENOLCK].contains(&code) {
+            return true;
+        }
+    }
+    error.kind() == io::ErrorKind::Unsupported
 }
 
 /// Why [`read_json`] gave nothing.
@@ -235,16 +254,18 @@ pub fn write_json(path: &Path, value: &impl Serialize, access: Access) -> Result
 }
 
 /// Moves a file that is not what c9watch writes out of the way, for a file
-/// whose loss must not stop later saves. Its content is kept next to it.
+/// whose loss must not stop later saves. Its content is kept next to it. A
+/// symbolic link at `path` stays; its target is moved.
 /// Call it with the [`lock`] held.
 pub(crate) fn set_aside(path: &Path) -> io::Result<PathBuf> {
+    let path = resolve_links(path)?;
     let mut name = path.file_name().unwrap_or_default().to_owned();
     name.push(format!(
         ".unreadable-{}",
         chrono::Utc::now().format("%Y%m%dT%H%M%S%3f")
     ));
     let aside = path.with_file_name(name);
-    fs::rename(path, &aside)?;
+    fs::rename(&path, &aside)?;
     Ok(aside)
 }
 
@@ -319,6 +340,13 @@ mod tests {
         assert!(is_link());
         assert_eq!(fs::read(&target).unwrap(), b"again");
 
+        // Set aside, the target moves and the link stays.
+        let aside = set_aside(&link).unwrap();
+        assert!(is_link() && !target.exists());
+        assert_eq!(aside.parent(), target.parent());
+        assert_eq!(fs::read(&aside).unwrap(), b"again");
+        write(&link, b"again", Access::Keep).unwrap();
+
         write_no_follow(&link, b"own", Access::Private).unwrap();
         assert!(!is_link());
         assert_eq!(fs::read(&target).unwrap(), b"again");
@@ -379,6 +407,15 @@ mod tests {
         });
         assert_eq!(read(&path).unwrap().len(), 80);
         assert_eq!(names(dir.path()), ["state.json", "state.json.lock"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_without_locks_is_told_from_other_errors() {
+        for code in [libc::ENOTSUP, libc::EOPNOTSUPP, libc::ENOLCK] {
+            assert!(has_no_locks(&io::Error::from_raw_os_error(code)));
+        }
+        assert!(!has_no_locks(&io::Error::from_raw_os_error(libc::EIO)));
     }
 
     #[test]
