@@ -67,7 +67,7 @@
 	import { isMessageVisible, isNavItem } from '$lib/message-filters';
 	import { sessionDisplayTitle } from '$lib/session-utils';
 	import ConversationLoadBar from './ConversationLoadBar.svelte';
-	import ConversationFind from './ConversationFind.svelte';
+	import ConversationFind, { type FoundMessage } from './ConversationFind.svelte';
 	import EndedSessionNotice from './EndedSessionNotice.svelte';
 	import PendingRequestPanel from './PendingRequestPanel.svelte';
 
@@ -226,6 +226,7 @@
 	function tipMove(e: MouseEvent) { tooltipX = e.clientX + 12; tooltipY = e.clientY + 12; }
 
 	const sw = createSlidingWindow();
+	let found = $state<FoundMessage | null>(null);
 	let target = $derived({ sessionId: session.id, provider: providerOf(session) });
 
 	let visibleMessages = $derived.by(() => {
@@ -556,6 +557,7 @@
 			{showTools}
 			{showThinking}
 			shownIn={toolPairing.callFor}
+			bind:found
 			onjump={jumpToMessage}
 			disabled={timelineView.open || previewedSubagent !== null}
 		/>
@@ -689,6 +691,7 @@
 									{projectPath}
 									run={toolPairing.runStarts.get(index) ?? null}
 									last={toolPairing.runEnds.has(index)}
+									find={found?.index === index ? found.phrase : null}
 								/>
 							{:else}
 								<MessageBubble {message} />

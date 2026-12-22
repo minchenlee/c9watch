@@ -61,6 +61,24 @@
 	let visibleRows = $state(kept.rows || PAGE_ROWS);
 	let listArea = $state<HTMLDivElement>();
 
+	// Back to where the list was when the tab was left. With a search, the rows
+	// found inside conversations come later: it is tried again once they are in,
+	// unless the list was scrolled in between.
+	let restoreTop = kept.scrollTop;
+	let restoredTo = 0;
+	function restoreScroll(last: boolean) {
+		if (!listArea || restoreTop <= 0) return;
+		listArea.scrollTop = restoreTop;
+		restoredTo = listArea.scrollTop;
+		if (last || restoredTo >= restoreTop - 1) restoreTop = 0;
+	}
+	function handleListScroll() {
+		if (!listArea) return;
+		if (restoreTop > 0 && Math.abs(listArea.scrollTop - restoredTo) < 2) return;
+		restoreTop = 0;
+		kept.scrollTop = listArea.scrollTop;
+	}
+
 	// Conversation viewer state
 	let selectedEntry = $state<HistoryEntry | null>(null);
 	let conversation = $state<Conversation | null>(null);
@@ -84,7 +102,7 @@
 		// History data is preloaded at app startup (see +page.svelte onMount);
 		// this refresh picks up anything new if the tab was reopened later.
 		refreshSessionHistory();
-		if (kept.scrollTop > 0) void tick().then(() => { if (listArea) listArea.scrollTop = kept.scrollTop; });
+		if (restoreTop > 0) void tick().then(() => restoreScroll(!query.trim()));
 	});
 
 	$effect(() => {
@@ -140,7 +158,10 @@
 					deepSearchError = e instanceof Error ? e.message : String(e);
 				}
 			} finally {
-				if (!cancelled) deepSearching = false;
+				if (!cancelled) {
+					deepSearching = false;
+					void tick().then(() => restoreScroll(true));
+				}
 			}
 		}, 300);
 		return () => {
@@ -243,6 +264,7 @@
 		const view = JSON.stringify([query, period, caseSensitive, wholeWord, sortOrder, groupByProject, byTree, $providerFilter]);
 		if (pagedFor !== null && pagedFor !== view) {
 			visibleRows = PAGE_ROWS;
+			restoreTop = 0;
 			if (listArea) listArea.scrollTop = 0;
 		}
 		pagedFor = view;
@@ -503,7 +525,7 @@
 
 	<!-- ── List ──────────────────────────────────────────────────── -->
 	<!-- svelte-ignore a11y_no_static_element_interactions -->
-	<div class="list-area" bind:this={listArea} onscroll={() => { if (listArea) kept.scrollTop = listArea.scrollTop; }} onkeydown={handleListKey}>
+	<div class="list-area" bind:this={listArea} onscroll={handleListScroll} onkeydown={handleListKey}>
 		{#if loading}
 			<div class="state-msg">Loading history...</div>
 		{:else if error}

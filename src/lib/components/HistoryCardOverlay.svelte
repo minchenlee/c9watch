@@ -14,7 +14,7 @@
 	import ProviderBadge from './ProviderBadge.svelte';
 	import { isMessageVisible } from '$lib/message-filters';
 	import ConversationLoadBar from './ConversationLoadBar.svelte';
-	import ConversationFind from './ConversationFind.svelte';
+	import ConversationFind, { type FoundMessage } from './ConversationFind.svelte';
 	import { resumeCommand as resumeCommandFor } from '$lib/resume-command';
 
 	interface Props {
@@ -40,6 +40,7 @@
 	let navMapReady = $state(false);
 
 	const sw = createSlidingWindow();
+	let found = $state<FoundMessage | null>(null);
 	let target = $derived({ sessionId: entry.sessionId, provider: entry.provider });
 
 	// Null for a harness without a known resume command: its ID is offered instead.
@@ -177,6 +178,7 @@
 		{showTools}
 		{showThinking}
 		shownIn={toolPairing.callFor}
+		bind:found
 		onjump={jumpToMessage}
 	/>
 
@@ -220,6 +222,7 @@
 									projectPath={entry.project}
 									run={toolPairing.runStarts.get(index) ?? null}
 									last={toolPairing.runEnds.has(index)}
+									find={found?.index === index ? found.phrase : null}
 								/>
 							{:else}
 								<MessageBubble {message} />

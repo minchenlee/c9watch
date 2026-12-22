@@ -45,6 +45,8 @@ export interface VisualOptions {
 	openError?: string | null;
 	/** When set, `rename_session` rejects with this message. */
 	renameError?: string | null;
+	/** Conversation search finds every History session. */
+	deepSearchAll?: boolean;
 	/** Generated conversations of these lengths, by session id. */
 	conversationLengths?: Record<string, number>;
 	/** Each conversation read takes this much page time. */
@@ -215,7 +217,9 @@ function handle(cmd: string, args: Args): unknown {
 			return options.historyGone ? historyWithGoneRow(rows) : rows;
 		}
 		case 'deep_search_sessions':
-			return [];
+			return options.deepSearchAll
+				? fx.history.map((entry) => ({ sessionId: entry.sessionId, provider: entry.provider, snippet: '…found in the conversation…' }))
+				: [];
 		case 'get_cost_data':
 			return fx.cost;
 		case 'get_memory_files':

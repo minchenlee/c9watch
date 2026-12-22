@@ -1,3 +1,10 @@
+<script module lang="ts">
+	export interface FoundMessage {
+		index: number;
+		phrase: string;
+	}
+</script>
+
 <script lang="ts">
 	import { tick } from 'svelte';
 	import type { Message } from '$lib/types';
@@ -19,11 +26,13 @@
 		shownIn?: ReadonlyMap<number, number>;
 		/** Draws the message at `index` and scrolls to it. */
 		onjump: (index: number) => Promise<void>;
+		/** The match being looked at: its tool row opens to show the words. */
+		found?: FoundMessage | null;
 		/** The find box is not available now (another view covers the messages). */
 		disabled?: boolean;
 	}
 
-	let { messages, container, showTools, showThinking, shownIn, onjump, disabled = false }: Props = $props();
+	let { messages, container, showTools, showThinking, shownIn, onjump, found = $bindable(null), disabled = false }: Props = $props();
 
 	let open = $state(false);
 	let query = $state('');
@@ -33,26 +42,21 @@
 	let hits = $derived.by(() => {
 		const phrase = query.trim();
 		if (!open || !phrase) return [];
-		const found = new Set<number>();
+		const rows = new Set<number>();
 		messages.forEach((message, index) => {
-			if (isMessageVisible(message, showTools, showThinking) && phraseMatch(message.content ?? '', phrase)) found.add(shownIn?.get(index) ?? index);
+			if (isMessageVisible(message, showTools, showThinking) && phraseMatch(message.content ?? '', phrase)) rows.add(shownIn?.get(index) ?? index);
 		});
-		return [...found].sort((a, b) => a - b);
+		return [...rows].sort((a, b) => a - b);
 	});
 	let position = $derived(current === null ? -1 : hits.indexOf(current));
 
 	const HIGHLIGHT = 'c9-find';
 	const highlights = typeof CSS !== 'undefined' && 'highlights' in CSS ? (CSS as unknown as { highlights: Map<string, unknown> }).highlights : null;
 
-	/** Marks the words in the drawn messages without touching their DOM. */
-	function paint() {
-		const HighlightClass = (globalThis as { Highlight?: new (...ranges: Range[]) => unknown }).Highlight;
-		if (!highlights || !HighlightClass) return;
-		highlights.delete(HIGHLIGHT);
-		const phrase = query.trim().toLowerCase();
-		if (!open || !phrase || !container) return;
+	/** Where the phrase is in the drawn text under `root`. */
+	function rangesIn(root: Node, phrase: string): Range[] {
 		const ranges: Range[] = [];
-		const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+		const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
 		while (walker.nextNode()) {
 			const node = walker.currentNode;
 			const text = (node.nodeValue ?? '').toLowerCase();
@@ -64,7 +68,32 @@
 				ranges.push(range);
 			}
 		}
+		return ranges;
+	}
+
+	/** Marks the words in the drawn messages without touching their DOM. */
+	function paint() {
+		const HighlightClass = (globalThis as { Highlight?: new (...ranges: Range[]) => unknown }).Highlight;
+		if (!highlights || !HighlightClass) return;
+		highlights.delete(HIGHLIGHT);
+		const phrase = query.trim().toLowerCase();
+		if (!open || !phrase || !container) return;
+		const ranges = rangesIn(container, phrase);
 		if (ranges.length > 0) highlights.set(HIGHLIGHT, new HighlightClass(...ranges));
+	}
+
+	/** Scrolls to the words themselves: a message or a tool output can be long. */
+	function showWords(row: Element | null | undefined) {
+		const range = row && rangesIn(row, query.trim().toLowerCase())[0];
+		if (!range || !container) return;
+		const box = range.startContainer.parentElement?.closest<HTMLElement>('pre.output');
+		for (const scroller of box ? [box, container] : [container]) {
+			const words = range.getBoundingClientRect();
+			const view = scroller.getBoundingClientRect();
+			if (words.top < view.top || words.bottom > view.bottom) {
+				scroller.scrollTop += words.top - view.top - scroller.clientHeight / 2;
+			}
+		}
 	}
 
 	function unmark() {
@@ -73,11 +102,15 @@
 
 	async function jump(index: number) {
 		current = index;
+		found = { index, phrase: query.trim() };
 		await onjump(index);
 		await tick();
+		if (current !== index) return;
 		unmark();
-		container?.querySelector(`[data-msg-index="${index}"]`)?.classList.add('find-current');
+		const row = container?.querySelector(`[data-msg-index="${index}"]`);
+		row?.classList.add('find-current');
 		paint();
+		showWords(row);
 	}
 
 	function step(delta: 1 | -1) {
@@ -96,6 +129,7 @@
 	function close() {
 		open = false;
 		current = null;
+		found = null;
 		unmark();
 		paint();
 	}
@@ -104,18 +138,19 @@
 	let searched = '';
 	$effect(() => {
 		const phrase = open ? query.trim() : '';
-		const found = hits;
+		const indexes = hits;
 		if (phrase === searched) return;
 		searched = phrase;
-		if (phrase && found.length > 0) void jump(found[found.length - 1]);
+		if (phrase && indexes.length > 0) void jump(indexes[indexes.length - 1]);
 		else {
 			current = null;
+			found = null;
 			unmark();
 			paint();
 		}
 	});
 
-	$effect(() => () => { highlights?.delete(HIGHLIGHT); });
+	$effect(() => () => { highlights?.delete(HIGHLIGHT); found = null; });
 
 	function onWindowKey(event: KeyboardEvent) {
 		if (event.defaultPrevented || disabled) return;

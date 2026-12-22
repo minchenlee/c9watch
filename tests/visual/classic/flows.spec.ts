@@ -212,6 +212,42 @@ test.describe('finding', () => {
 		await expect(overlay(page)).toBeVisible();
 	});
 
+	test('a match inside a tool call opens it and shows the words', async ({ page }) => {
+		await openClassic(page, { activity: true });
+		await card(page, 'OAuth2 login with Google and GitHub').click();
+		await settle(page);
+		await overlay(page).getByTitle('Show Tools', { exact: true }).click();
+		await settle(page);
+		const call = (id: string) => page.locator(`.tool-slot[data-tool-call="${id}"]`);
+		await page.keyboard.press('ControlOrMeta+f');
+		const find = page.getByRole('textbox', { name: 'Find in conversation' });
+		// Past the lines an open output shows first.
+		await find.fill('25\u2192');
+		await settle(page);
+		await expect(page.locator('.find .count')).toHaveText('1 of 1');
+		await expect(call('toolu_r1').locator('.output')).toContainText('25\u2192');
+		// Only in the record: the row shows the list, not this answer.
+		await find.fill('Todos have been modified');
+		await settle(page);
+		await expect(call('toolu_t1').getByText('Todos have been modified')).toBeInViewport();
+	});
+
+	test('History comes back to its place among rows found in conversations', async ({ page }) => {
+		await openClassic(page, { deepSearchAll: true });
+		await openTab(page, 'HISTORY');
+		await page.getByRole('textbox', { name: 'Search sessions' }).fill('zzz said long ago');
+		await advance(page, 500);
+		const list = page.locator('.list-area');
+		await list.evaluate((node) => { node.scrollTop = 500; });
+		await settle(page);
+		const place = await list.evaluate((node) => node.scrollTop);
+		expect(place).toBeGreaterThan(100);
+		await openTab(page, 'MONITOR');
+		await openTab(page, 'HISTORY');
+		await advance(page, 500);
+		await expect.poll(() => list.evaluate((node) => node.scrollTop)).toBe(place);
+	});
+
 	test('History keeps its search across tabs and explains an empty result', async ({ page }) => {
 		await openClassic(page);
 		await openTab(page, 'HISTORY');

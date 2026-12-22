@@ -1,7 +1,9 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import type { Message } from '$lib/types';
 	import type { ToolCallFacts } from '$lib/activity-utils';
 	import { TOOL_FAILED_LABEL } from '$lib/activity-utils';
+	import { phraseMatch } from '$lib/text-search';
 	import { formatMessageTime } from '$lib/time-utils';
 	import Icon from '$lib/components/ui/Icon.svelte';
 	import {
@@ -28,9 +30,11 @@
 		last?: boolean;
 		/** Start open (the REVIEW tab's change panel). Default: only a failed call. */
 		open?: boolean;
+		/** Words being looked for in this call: it opens and shows where they are. */
+		find?: string | null;
 	}
 
-	let { message, result = null, facts = null, projectPath = null, run = null, last = false, open = false }: Props = $props();
+	let { message, result = null, facts = null, projectPath = null, run = null, last = false, open = false, find = null }: Props = $props();
 
 	/** Lines of an output shown before "Show all". */
 	const PREVIEW_LINES = 12;
@@ -61,6 +65,33 @@
 		const shown = section.tail ? lines.slice(-PREVIEW_LINES) : lines.slice(0, PREVIEW_LINES);
 		return { text: shown.join('\n'), hidden: lines.length - PREVIEW_LINES, total: lines.length };
 	}
+
+	function sectionText(section: ToolSection): string {
+		switch (section.kind) {
+			case 'diff': return section.lines.map((line) => line.text).join('\n');
+			case 'todo': return section.items.map((item) => item.text).join('\n');
+			case 'fields': return section.rows.flat().join('\n');
+			default: return section.text;
+		}
+	}
+
+	$effect(() => {
+		const words = find;
+		if (!words) return;
+		untrack(() => {
+			userToggled = true;
+			let shown = false;
+			view.sections.forEach((section, index) => {
+				if (!phraseMatch(sectionText(section), words)) return;
+				shown = true;
+				if (section.kind === 'output' && !phraseMatch(outputLines(section, index).text, words)) {
+					fullOutputs = { ...fullOutputs, [index]: true };
+				}
+			});
+			// Only in the record: a field the row does not show.
+			if (!shown) showRaw = true;
+		});
+	});
 
 	let rawText = $derived(
 		result ? `${message.content}\n\n${result.content}` : message.content
