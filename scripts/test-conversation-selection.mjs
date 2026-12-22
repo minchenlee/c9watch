@@ -24,6 +24,7 @@ export function harness(initialProvider = 'codex') {
  const currentConversation = {set(v) {value = v;}};
  const watchers = new Set();
  const toolsLoadedFor = {value:null,set(v) {this.value=v;watchers.forEach(fn=>fn(v));},subscribe(fn){watchers.add(fn);fn(this.value);return ()=>watchers.delete(fn);}};
+ const conversationLoad = {value:null};
  let ended = $state(false);
  const get = s => s.value;
  const timers = new Map(); let timerId = 0;
@@ -38,7 +39,7 @@ export function harness(initialProvider = 'codex') {
  const dispose = $effect.root(() => {
  ${loader.slice(loader.indexOf("\t$effect(() => {"))}
  });
- return {requests,dispose,end(){ended=true;},watchers,toolsLoaded(conversation){value=conversation;toolsLoadedFor.set(sessionKeyOf(expandedSession));},CapabilityDisabledError,error:()=>conversationError,off:()=>conversationsOff,retry:()=>retryConversation(),refresh(){const work=[...timers.values()];timers.clear();work.forEach(fn=>fn());},value:()=>value,poll:()=>{sessions=sessions.map(s=>({...s}));},wrote(){sessions=sessions.map(s=>({...s,messageCount:(s.messageCount??0)+1}));},timers,select(provider){sessions=[{id:'same',provider}];expandedId=provider+':same';},close(){expandedId=null;}};
+ return {requests,dispose,end(){ended=true;},watchers,toolsLoading(){conversationLoad.value={kind:'tools'};},toolsLoaded(conversation){conversationLoad.value=null;value=conversation;toolsLoadedFor.set(sessionKeyOf(expandedSession));},CapabilityDisabledError,error:()=>conversationError,off:()=>conversationsOff,retry:()=>retryConversation(),refresh(){const work=[...timers.values()];timers.clear();work.forEach(fn=>fn());},value:()=>value,poll:()=>{sessions=sessions.map(s=>({...s}));},wrote(){sessions=sessions.map(s=>({...s,messageCount:(s.messageCount??0)+1}));},timers,select(provider){sessions=[{id:'same',provider}];expandedId=provider+':same';},close(){expandedId=null;}};
 }`;
 let code = compileModule(ts.transpileModule(source, {compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}}).outputText, { filename: 'conversation-selection.svelte.js', generate: 'client' }).js.code;
 code = code.replace(/from '([^']+)'/g, (_, spec) => `from '${import.meta.resolve(spec)}'`);
@@ -133,7 +134,7 @@ test('what was written while the tools loaded is read, with the tools', async ()
  try {
   flushSync();h.requests[0].resolve(response(1));await settle();
   // Read without tools before the older read with tools lands on top of it.
-  h.wrote();flushSync();h.refresh();h.requests[1].resolve(response(2));await settle();
+  h.toolsLoading();h.wrote();flushSync();h.refresh();h.requests[1].resolve(response(2));await settle();
   h.toolsLoaded(response(1,true));
   assert.equal(h.timers.size,1);h.refresh();
   assert.equal(h.requests[2].tools,true);h.requests[2].resolve(response(2,true));await settle();
@@ -143,11 +144,13 @@ test('what was written while the tools loaded is read, with the tools', async ()
  try {
   flushSync();late.requests[0].resolve(response(1));await settle();
   // Still being read without tools when the tools land: dropped, read again.
-  late.wrote();flushSync();late.refresh();late.toolsLoaded(response(1,true));
+  late.toolsLoading();late.wrote();flushSync();late.refresh();late.toolsLoaded(response(1,true));
   late.requests[1].resolve(response(2));await settle();
   assert.equal(late.value().messages.length,1);
   assert.equal(late.timers.size,1);late.refresh();
   late.requests[2].resolve(response(2,true));await settle();assert.equal(late.value().messages.length,2);
+  // Tools of a session that wrote nothing: no second read.
+  late.toolsLoading();late.toolsLoaded(response(2,true));assert.equal(late.timers.size,0);
   late.close();flushSync();assert.equal(late.watchers.size,0);
  } finally {late.dispose();}
 });

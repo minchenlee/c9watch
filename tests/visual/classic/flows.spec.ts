@@ -82,7 +82,11 @@ test('Enter and Escape that answer an input method do nothing here', async ({ pa
 	const count = page.locator('.find .count');
 	await expect(count).toHaveText(/^1 of/);
 	for (const key of ['Enter', 'Escape']) {
-		await find.dispatchEvent('keydown', { key, keyCode: 229, isComposing: true, bubbles: true, cancelable: true });
+		await find.dispatchEvent('keydown', { key, isComposing: true, bubbles: true, cancelable: true });
+		// WebKit's last key comes after the composition, marked by its code only.
+		await find.evaluate((input, key) => {
+			input.dispatchEvent(new KeyboardEvent('keydown', { key, keyCode: 229, bubbles: true, cancelable: true } as KeyboardEventInit));
+		}, key);
 	}
 	await advance(page, 300);
 	await expect(count).toHaveText(/^1 of/);

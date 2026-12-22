@@ -16,7 +16,7 @@
 		showInAppNotification
 	} from '$lib/stores/sessions';
 	import { getConversation, stopSession, openSession, renameSession, getDetectionDiagnostics, CapabilityDisabledError } from '$lib/api';
-	import { toolsLoadedFor, withConversationLoader } from '$lib/stores/conversation-loader';
+	import { conversationLoad, toolsLoadedFor, withConversationLoader } from '$lib/stores/conversation-loader';
 	import { get } from 'svelte/store';
 	import { isDemoMode, toggleDemoMode } from '$lib/demo';
 	import { isTauri, wsClient } from '$lib/ws';
@@ -542,22 +542,25 @@
 			const polls = providerOf(selected) === 'opencode';
 			let reading = false;
 			let changedWhileReading = false;
+			let overtookTools = false;
+			let dropped = false;
 			let lastRead = 0;
 			let readMs = 0;
 			// A transcript is parsed in full, so a long one is read less often:
 			// at most a tenth of the time goes to it.
-			const scheduleRefresh = () => {
+			const scheduleRefresh = (soon = false) => {
 				if (reading) { changedWhileReading = true; return; }
 				if (timer !== undefined) return;
-				const gap = Math.max(CONVERSATION_REFRESH_MS, readMs * 10) - (Date.now() - lastRead);
+				const gap = soon ? 0 : Math.max(CONVERSATION_REFRESH_MS, readMs * 10) - (Date.now() - lastRead);
 				timer = setTimeout(() => { timer = undefined; void refresh(false); }, Math.max(0, gap));
 			};
 			if (!polls) {
-				refreshOpenConversation = scheduleRefresh;
-				// The read with tools started before now: it can be older than what
-				// it replaced, and a read without them that is still out is dropped.
+				refreshOpenConversation = () => scheduleRefresh();
+				// A read with tools that a newer one without them overtook has just
+				// put older messages on screen: read again, with the tools.
 				stopTools = toolsLoadedFor.subscribe((key) => {
-					if (key === selectedKey) scheduleRefresh();
+					if (key === selectedKey && overtookTools) scheduleRefresh(true);
+					overtookTools = false;
 				});
 			}
 			async function refresh(initial: boolean) {
@@ -570,9 +573,10 @@
 						? withConversationLoader(selected!.id, selected!.provider, 'conversation', task)
 						: task());
 					if (cancelled || requestId !== conversationRequestId) return;
-					if (includeTools !== (get(toolsLoadedFor) === selectedKey)) return;
+					if (includeTools !== (get(toolsLoadedFor) === selectedKey)) { dropped = true; return; }
 					if (providerSessionKey(conv.provider ?? providerOf(selected!), conv.sessionId) !== selectedKey) return;
 					conversationError = null;
+					overtookTools = !includeTools && get(conversationLoad)?.kind === 'tools';
 					currentConversation.set(initial ? conv : keepUnchangedMessages(get(currentConversation), conv));
 				} catch (error) {
 					if (error instanceof CapabilityDisabledError) {
@@ -590,7 +594,11 @@
 					// their session changes.
 					if (!cancelled && requestId === conversationRequestId) {
 						if (polls) timer = setTimeout(() => void refresh(false), CONVERSATION_REFRESH_MS);
-						else if (changedWhileReading) { changedWhileReading = false; scheduleRefresh(); }
+						else if (dropped || changedWhileReading) {
+							const soon = dropped;
+							dropped = changedWhileReading = false;
+							scheduleRefresh(soon);
+						}
 					}
 				}
 			}
