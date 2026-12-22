@@ -120,11 +120,11 @@
 			case 'User':
 				return agentMessageParts(message) ? 'var(--text-muted)' : 'var(--text-primary)';
 			case 'Thinking':
-				return 'var(--status-permission)';
+				return 'var(--text-muted)';
 			case 'ToolUse':
 				return 'var(--status-input)';
 			case 'System':
-				return 'var(--accent-purple)';
+				return 'var(--status-working-text)';
 			default:
 				return 'var(--text-muted)';
 		}
@@ -290,10 +290,10 @@
 		position: relative;
 		display: flex;
 		align-items: baseline;
-		gap: 3px;
+		gap: 6px;
 		padding: 6px var(--space-sm) 6px var(--space-md);
 		cursor: pointer;
-		transition: all var(--transition-fast);
+		transition: background-color var(--transition-fast);
 		border: 1px solid transparent;
 	}
 
@@ -304,9 +304,8 @@
 
 	.nav-index {
 		font-family: var(--font-mono);
-		font-size: 9px;
+		font-size: 10px;
 		color: var(--text-muted);
-		opacity: 0.5;
 		flex-shrink: 0;
 		min-width: 1.8em;
 		text-align: right;
@@ -321,10 +320,10 @@
 
 	.nav-text {
 		font-family: var(--font-mono);
-		font-size: 13px;
+		font-size: 12px;
 		color: var(--text-secondary);
 		line-height: 1.4;
-		word-break: break-all;
+		overflow-wrap: anywhere;
 	}
 
 	.nav-item-descriptive:hover .nav-text {
@@ -351,12 +350,11 @@
 	}
 
 	.is-thinking {
-		opacity: 0.8;
 		padding-left: calc(var(--space-lg) + var(--space-sm));
 	}
 
 	.is-thinking .nav-text {
-		font-style: italic;
+		color: var(--text-muted);
 	}
 
 	/* Scrollbar for nav list */

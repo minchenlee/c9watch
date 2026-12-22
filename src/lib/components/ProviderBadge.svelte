@@ -28,15 +28,15 @@
 	.provider-stack { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; }
 	.provider-badge, .surface-badge {
 		display: inline-flex; align-items: center; height: 18px; padding: 0 6px;
-		border: 1px solid var(--border-default); border-radius: 2px;
-		font-family: var(--font-mono); font-size: 8px; font-weight: 700;
-		letter-spacing: .08em; white-space: nowrap; color: var(--text-muted);
+		border: 1px solid var(--border-default); 
+		font-family: var(--font-mono); font-size: 9px; font-weight: 600; line-height: 1;
+		letter-spacing: .06em; white-space: nowrap; color: var(--text-muted);
 		background: color-mix(in srgb, var(--bg-elevated) 86%, transparent);
 	}
 	/* The registry colour (`providerColor`); reported sources keep the base. */
 	.provider-badge.colored { color: var(--provider-color); border-color: color-mix(in srgb, var(--provider-color) 45%, var(--border-default)); }
 	.provider-badge.reported { color: var(--text-secondary); border-color: var(--border-default); max-width: 24ch; overflow: hidden; text-overflow: ellipsis; }
-	.surface-badge { height: 16px; padding: 0 4px; border-color: var(--border-default); border-style: dashed; font-size: 7px; color: var(--text-secondary); }
-	.compact .provider-badge { height: 16px; font-size: 7px; }
+	.surface-badge { height: 16px; padding: 0 4px; border-color: var(--border-default); border-style: dashed; font-size: 8px; color: var(--text-secondary); }
+	.compact .provider-badge { height: 16px; padding: 0 5px; font-size: 8px; }
 	.compact .surface-badge { display: none; }
 </style>

@@ -146,16 +146,12 @@
 		position: relative;
 		background: var(--bg-card);
 		border: 1px solid var(--border-default);
-		padding: var(--space-lg) var(--space-xl);
+		padding: var(--space-lg);
 		display: flex;
 		flex-direction: column;
 		gap: var(--space-md);
 		overflow: hidden;
 		transition: border-color var(--transition-fast);
-	}
-
-	.system-status-bar:hover {
-		border-color: var(--text-muted);
 	}
 
 	/* Scanline effect */
@@ -286,9 +282,9 @@
 
 	.legend-item .label {
 		font-family: var(--font-mono);
-		font-size: 14px;
+		font-size: 12px;
 		color: var(--text-secondary);
-		letter-spacing: 0.1em;
+		letter-spacing: 0.08em;
 	}
 
 	.legend-item .count {

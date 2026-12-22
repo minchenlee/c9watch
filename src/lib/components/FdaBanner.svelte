@@ -114,7 +114,6 @@
 		border: 1px solid rgba(var(--accent-amber-rgb), 0.3);
 		color: var(--accent-amber);
 		padding: 6px 16px;
-		border-radius: 6px;
 		font-size: 13px;
 		font-weight: 500;
 		cursor: pointer;

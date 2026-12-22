@@ -1,4 +1,5 @@
 <script lang="ts">
+	import Icon from '$lib/components/ui/Icon.svelte';
 	import { onMount, tick } from 'svelte';
 	import { slide } from '$lib/transitions';
 	import { cubicOut } from 'svelte/easing';
@@ -148,7 +149,7 @@
 									aria-expanded={expanded === file.filename ? 'true' : 'false'}
 								>
 									<span class="file-header-name">{file.filename}</span>
-									<span class="file-header-chevron">{expanded === file.filename ? '▾' : '▸'}</span>
+									<span class="file-header-chevron chevron-mark" class:closed={expanded !== file.filename} aria-hidden="true"><Icon name="chevron" /></span>
 								</button>
 								{#if expanded === file.filename}
 									<div class="markdown-body" transition:slide|local={{ duration: 250, easing: cubicOut }}>
@@ -174,33 +175,8 @@
 
 	/* ── Section header (matches HISTORY / COST tabs) ────────────── */
 
-	.section-header {
-		display: flex;
-		align-items: center;
-		gap: var(--space-md);
-		padding-bottom: var(--space-md);
-		border-bottom: 1px solid var(--text-primary);
-		margin-bottom: var(--space-md);
-		flex-shrink: 0;
-	}
 
-	.section-title {
-		font-family: var(--font-pixel);
-		font-size: 22px;
-		font-weight: 600;
-		color: var(--text-primary);
-		text-transform: uppercase;
-		letter-spacing: 0.1em;
-		line-height: 1;
-	}
 
-	.section-count {
-		font-family: var(--font-pixel);
-		font-size: 18px;
-		font-weight: 500;
-		line-height: 1;
-		color: var(--text-secondary);
-	}
 
 	.reveal-btn {
 		display: inline-flex;
@@ -273,13 +249,13 @@
 		padding: var(--space-sm) var(--space-md);
 		background: none;
 		border: none;
-		border-bottom: 1px solid var(--border-default);
-		color: var(--text-muted);
+		border-bottom: 1px solid var(--border-muted);
+		color: var(--text-secondary);
 		cursor: pointer;
 		text-align: left;
 		font-family: var(--font-mono);
 		font-size: 12px;
-		transition: all 0.15s ease;
+		transition: color var(--transition-fast), background-color var(--transition-fast), border-color var(--transition-fast);
 	}
 
 	.project-item:hover {
@@ -290,7 +266,7 @@
 	.project-item.selected {
 		background: rgba(255, 255, 255, 0.08);
 		color: var(--text-primary);
-		border-left: 2px solid var(--accent-amber);
+		box-shadow: inset 2px 0 0 var(--text-primary);
 	}
 
 	.project-item-name {
@@ -351,9 +327,12 @@
 		padding: var(--space-sm) var(--space-md);
 		background: rgba(255, 255, 255, 0.03);
 		border: 1px solid var(--border-default);
-		border-radius: 6px;
 		cursor: pointer;
-		transition: all 0.15s ease;
+		transition: color var(--transition-fast), background-color var(--transition-fast), border-color var(--transition-fast);
+	}
+
+	.claude-cmd:hover .cmd-copy {
+		color: var(--text-primary);
 	}
 
 	.claude-cmd:hover {
@@ -374,7 +353,7 @@
 		font-family: var(--font-mono);
 		font-size: 10px;
 		font-weight: 600;
-		color: var(--accent-amber);
+		color: var(--text-secondary);
 		flex-shrink: 0;
 		text-transform: uppercase;
 		letter-spacing: 0.05em;
@@ -384,7 +363,6 @@
 		margin-top: var(--space-sm);
 		padding: var(--space-sm) var(--space-md);
 		border: 1px solid var(--border-default);
-		border-radius: 6px;
 		font-family: var(--font-mono);
 		font-size: 11px;
 		color: var(--text-muted);
@@ -401,12 +379,10 @@
 		align-items: center;
 		justify-content: space-between;
 		width: 100%;
-		font-family: var(--font-pixel);
+		font-family: var(--font-mono);
 		font-size: 13px;
 		font-weight: 600;
-		text-transform: uppercase;
-		letter-spacing: 0.1em;
-		color: var(--accent-amber);
+		color: var(--text-secondary);
 		margin: 0;
 		padding: var(--space-sm) 0;
 		background: none;
@@ -417,7 +393,8 @@
 		transition: color 0.15s ease;
 	}
 
-	.file-header:hover {
+	.file-header:hover,
+	.file-header.expanded {
 		color: var(--text-primary);
 	}
 
@@ -428,10 +405,6 @@
 	}
 
 	.file-header-chevron {
-		font-family: var(--font-mono);
-		font-size: 12px;
-		color: var(--text-muted);
-		flex-shrink: 0;
 		margin-left: var(--space-sm);
 	}
 
@@ -445,7 +418,7 @@
 		font-family: var(--font-sans);
 		font-size: 15px;
 		line-height: 1.65;
-		color: var(--text-primary);
+		color: var(--text-body);
 	}
 
 	.markdown-body :global(h1),
@@ -459,6 +432,14 @@
 	.markdown-body :global(h1) { font-size: 20px; }
 	.markdown-body :global(h2) { font-size: 17px; }
 	.markdown-body :global(h3) { font-size: 15px; }
+
+	/* A comfortable line length; code blocks and tables may use the full width. */
+	.markdown-body > :global(p),
+	.markdown-body > :global(ul),
+	.markdown-body > :global(ol),
+	.markdown-body > :global(blockquote) {
+		max-width: 80ch;
+	}
 
 	.markdown-body :global(p) {
 		margin: var(--space-sm) 0;
@@ -477,7 +458,6 @@
 	.markdown-body :global(code) {
 		background: rgba(255, 255, 255, 0.06);
 		padding: 2px 5px;
-		border-radius: 3px;
 		font-size: 13px;
 		font-family: var(--font-mono);
 	}
@@ -490,7 +470,6 @@
 	.markdown-body :global(.code-block-wrapper) {
 		margin: var(--space-md) 0;
 		border: 1px solid var(--border-default);
-		border-radius: 6px;
 		overflow: hidden;
 	}
 
@@ -513,16 +492,17 @@
 	.markdown-body :global(pre code) {
 		background: none;
 		padding: 0;
-		border-radius: 0;
 	}
 
 	.markdown-body :global(a) {
-		color: var(--accent-amber);
-		text-decoration: none;
+		color: var(--text-primary);
+		text-decoration: underline;
+		text-decoration-color: var(--text-muted);
+		text-underline-offset: 3px;
 	}
 
 	.markdown-body :global(a:hover) {
-		text-decoration: underline;
+		text-decoration-color: currentColor;
 	}
 
 	.markdown-body :global(hr) {

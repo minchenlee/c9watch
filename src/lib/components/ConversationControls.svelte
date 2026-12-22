@@ -1,4 +1,5 @@
 <script lang="ts">
+	import Icon from '$lib/components/ui/Icon.svelte';
 	import { onDestroy } from 'svelte';
 	import type { Conversation, SessionProvider } from '$lib/types';
 	import { providerSessionKey } from '$lib/provider';
@@ -51,7 +52,7 @@
 	onclick={() => showThinking = !showThinking}
 	title={showThinking ? "Hide Thinking" : "Show Thinking"}
 >
-	<span>◇</span>
+	<span><Icon name="thinking" size={15} /></span>
 </button>
 <button
 	type="button"
@@ -62,7 +63,7 @@
 	onclick={toggleTools}
 	title={toolsLoading ? "Loading tools" : sessionLoading ? "Loading conversation" : showTools ? "Hide Tools" : "Show Tools"}
 >
-	<span>⚙</span>
+	<span><Icon name="tools" size={15} /></span>
 </button>
 <div class="header-divider"></div>
 <button type="button" class="close-button" onclick={onclose} aria-label="Close">
@@ -81,7 +82,7 @@
 		width: 32px;
 		height: 32px;
 		color: var(--text-muted);
-		transition: color var(--transition-fast);
+		transition: color var(--transition-fast), background-color var(--transition-fast);
 	}
 
 	.header-button:hover {
@@ -99,17 +100,17 @@
 	}
 
 	.header-button.active.toggle-thinking {
-		color: var(--status-permission);
-		opacity: 1;
+		color: var(--text-primary);
+		background: rgba(255, 255, 255, 0.1);
 	}
 
 	.header-button.active.toggle-tools {
-		color: var(--status-input);
-		opacity: 1;
+		color: var(--text-primary);
+		background: rgba(255, 255, 255, 0.1);
 	}
 
 	.header-button.loading.toggle-tools {
-		color: var(--status-working);
+		color: var(--status-working-text);
 		opacity: 1;
 	}
 

@@ -225,7 +225,7 @@
 
 	.popover-header {
 		display: grid;
-		grid-template-columns: minmax(0, 1fr) auto 28px;
+		grid-template-columns: auto minmax(0, 1fr) 28px;
 		align-items: center;
 		gap: 8px;
 		padding: 10px 16px;
@@ -250,7 +250,6 @@
 		height: 28px;
 		padding: 0;
 		border: none;
-		border-radius: 2px;
 		background: transparent;
 		color: var(--text-muted);
 		cursor: pointer;
