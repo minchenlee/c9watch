@@ -8,10 +8,11 @@
 //! share `message.id` and repeat its `usage`. Callers count a message once,
 //! not once per line.
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Token counts of one model run.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct TokenCounts {
     /// Input tokens that were neither written to nor read from the cache.
     pub(crate) input: u64,
@@ -55,7 +56,7 @@ impl TokenCounts {
 }
 
 /// One model run billed at the price of `model`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct BilledUsage {
     pub(crate) model: String,
     /// `standard` or `fast`.

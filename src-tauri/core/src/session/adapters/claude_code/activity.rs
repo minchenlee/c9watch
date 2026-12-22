@@ -87,15 +87,23 @@ use crate::session::activity::{
     RawActivity, RawEvent, RawKind, ReviewFacts,
 };
 use crate::session::away::{COMMAND_TOOLS, EDIT_TOOLS, SUBAGENT_TOOLS};
+use crate::session::cache::{
+    advance_incremental_entry, build_incremental_entry_parallel, open_regular, FileVersion,
+    IncrementalEntry,
+};
 use crate::session::claude_usage::{billed_usage, BilledUsage};
 use crate::session::cost::{get_pricing, token_cost};
+use crate::session::parallel_lines::{all_threads, map_lines};
 use crate::session::parser::is_system_content;
 use crate::session::sanitize::strip_system_tags;
 use crate::session::subagents::extract_tag;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
-use std::io::{BufRead, BufReader};
-use std::path::Path;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 /// The question tool. `status::is_question_tool` also accepts `Question`,
 /// which is a status label and never a recorded tool name.
@@ -130,22 +138,10 @@ const INTERRUPT_MARKERS: [&str; 2] = [
 pub(crate) fn extract(home: &Path, session_id: &str) -> Result<RawActivity, String> {
     let path = crate::session::claude_files::find_claude_session_file_under(home, session_id)
         .ok_or_else(|| format!("No Claude Code transcript found for session {session_id}"))?;
-    let file = crate::session::cache::open_regular(&path)
-        .map_err(|e| format!("Failed to open {}: {e}", path.display()))?;
-    let mut reader = BufReader::new(file);
-    let mut extractor = Extractor::default();
-    // Bytes, not `lines()`: one line that is not UTF-8 must not end the read.
-    let mut buffer = Vec::new();
-    loop {
-        buffer.clear();
-        let read = reader
-            .read_until(b'\n', &mut buffer)
-            .map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
-        if read == 0 {
-            break;
-        }
-        extractor.ingest_bytes(&buffer);
-    }
+    let file =
+        open_regular(&path).map_err(|e| format!("Failed to open {}: {e}", path.display()))?;
+    let extractor = read_transcript(&path, &file)
+        .map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
     let mut activity = extractor.finish();
     if let Some(dir) = path.parent() {
         add_nested_subagents(
@@ -155,6 +151,113 @@ pub(crate) fn extract(home: &Path, session_id: &str) -> Result<RawActivity, Stri
         );
     }
     Ok(activity)
+}
+
+/// Transcripts from this size on are kept half-read while they are live.
+const KEEP_MIN_BYTES: u64 = 1024 * 1024;
+/// A transcript that has not changed for this long is not kept: it is read
+/// once when its card opens, and does not grow.
+const KEEP_MAX_AGE: Duration = Duration::from_secs(30 * 60);
+/// Transcripts kept at once, least recently read out first.
+const KEEP_MAX_ENTRIES: usize = 4;
+
+/// The extractors of large live transcripts, as of their last complete
+/// line. The app reads the open card's activity again every few seconds
+/// while its session works; it then reads only what the file gained.
+static KEPT: Mutex<Vec<(PathBuf, IncrementalEntry<Extractor>)>> = Mutex::new(Vec::new());
+
+/// The extractor after every line of `file` (the transcript at `path`),
+/// the last one without a newline included.
+fn read_transcript(path: &Path, file: &File) -> std::io::Result<Extractor> {
+    match read_transcript_once(path, file) {
+        // Cut short by its writer meanwhile: read what it holds now.
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => read_transcript_once(path, file),
+        read => read,
+    }
+}
+
+fn read_transcript_once(path: &Path, file: &File) -> std::io::Result<Extractor> {
+    let metadata = file.metadata()?;
+    let stamp = FileVersion::from_metadata(&metadata)?;
+    let live = metadata
+        .modified()
+        .is_ok_and(|time| time.elapsed().unwrap_or_default() < KEEP_MAX_AGE);
+    // A one-shot command (it keeps its caches in `scan_store`) reads once.
+    if stamp.len >= KEEP_MIN_BYTES && live && !crate::session::scan_store::is_enabled() {
+        if let Some(extractor) = read_kept(path, file, stamp, Instant::now()) {
+            return Ok(extractor);
+        }
+    }
+    let mut extractor = Extractor::default();
+    // The records are parsed on this thread: handing the parsed values of a
+    // whole transcript from thread to thread costs more than parsing them.
+    let read = map_lines(file, stamp.len, all_threads(), <[u8]>::to_vec, |line, _| {
+        extractor.ingest(parse_line(&line))
+    })?;
+    extractor.ingest(parse_line(&read.partial));
+    Ok(extractor)
+}
+
+/// [`read_transcript`] through [`KEPT`]. `None` when the file cannot be
+/// read this way (a line that is not UTF-8, a read error).
+fn read_kept(path: &Path, file: &File, stamp: FileVersion, now: Instant) -> Option<Extractor> {
+    let kept = || KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    // Taken out while it is read: another reader of the same transcript
+    // then reads the whole file.
+    let previous = {
+        let mut kept = kept();
+        let at = kept.iter().position(|(kept_path, _)| kept_path == path);
+        at.map(|at| kept.swap_remove(at).1)
+    };
+    let entry = previous
+        .and_then(|previous| {
+            advance_incremental_entry(previous, file, stamp, now, |mut extractor, lines| {
+                for line in lines {
+                    extractor.ingest(parse_line(line.as_bytes()));
+                }
+                extractor
+            })
+        })
+        .or_else(|| {
+            build_incremental_entry_parallel(
+                file,
+                stamp,
+                now,
+                all_threads(),
+                Extractor::default(),
+                <[u8]>::to_vec,
+                |extractor, line| extractor.ingest(parse_line(&line)),
+            )
+            .ok()
+        })?;
+    let mut extractor = entry.value.clone();
+    if entry.offset < stamp.len {
+        let mut file = file;
+        let mut partial = Vec::new();
+        file.seek(SeekFrom::Start(entry.offset)).ok()?;
+        file.take(stamp.len - entry.offset)
+            .read_to_end(&mut partial)
+            .ok()?;
+        for line in partial.split(|byte| *byte == b'\n') {
+            extractor.ingest(parse_line(line));
+        }
+    }
+    let mut kept = kept();
+    kept.retain(|(kept_path, _)| kept_path != path);
+    kept.push((path.to_path_buf(), entry));
+    kept.retain(|(_, entry)| now.saturating_duration_since(entry.last_access) < KEEP_MAX_AGE);
+    if kept.len() > KEEP_MAX_ENTRIES {
+        kept.sort_by_key(|(_, entry)| std::cmp::Reverse(entry.last_access));
+        kept.truncate(KEEP_MAX_ENTRIES);
+    }
+    Some(extractor)
+}
+
+/// The record on `line`; `None` for a line that is not a JSON object.
+fn parse_line(line: &[u8]) -> Option<Value> {
+    serde_json::from_slice::<Value>(line)
+        .ok()
+        .filter(Value::is_object)
 }
 
 /// Subagents launched inside another tool call (a REPL call), which no
@@ -227,13 +330,13 @@ pub(crate) fn session_ids_under(home: &Path, prefix: &str) -> Vec<String> {
 pub(crate) fn extract_from_lines(lines: impl IntoIterator<Item = impl AsRef<str>>) -> RawActivity {
     let mut extractor = Extractor::default();
     for line in lines {
-        extractor.ingest_bytes(line.as_ref().as_bytes());
+        extractor.ingest(parse_line(line.as_ref().as_bytes()));
     }
     extractor.finish()
 }
 
 /// Token and cost totals, for one turn or for the session.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 struct UsageTotals {
     /// Model runs counted: one per message, more when it used the advisor.
     runs: u64,
@@ -303,7 +406,7 @@ impl UsageTotals {
 /// An assistant message that ended its turn, or the line that says the
 /// user stopped it, held back until the next record shows whether a
 /// `turn_duration` line describes the same end.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct HeldTurnEnd {
     message_id: Option<String>,
     timestamp: String,
@@ -311,7 +414,7 @@ struct HeldTurnEnd {
     aborted: bool,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 struct Extractor {
     project_path: Option<String>,
     /// Earliest and latest record time: (milliseconds, as recorded).
@@ -498,13 +601,11 @@ fn result_status(block: &Value) -> ActivityStatus {
 }
 
 impl Extractor {
-    fn ingest_bytes(&mut self, line: &[u8]) {
-        let Ok(value) = serde_json::from_slice::<Value>(line) else {
+    /// Reads one record (see [`parse_line`]).
+    fn ingest(&mut self, value: Option<Value>) {
+        let Some(value) = value.filter(|value| !is_true(value, "isSidechain")) else {
             return;
         };
-        if !value.is_object() || is_true(&value, "isSidechain") {
-            return;
-        }
         if let Some(branch) = str_field(&value, "gitBranch").filter(|b| !b.trim().is_empty()) {
             self.review.git_branch = Some(branch.to_string());
         }
@@ -2461,5 +2562,56 @@ mod tests {
                 .any(|e| matches!(e.kind, RawKind::Prompt | RawKind::TurnEnd { .. }));
             assert_eq!(timeline, want, "timeline: {line}");
         }
+    }
+
+    /// The kept, half-read transcript gives the activity of a whole read at
+    /// every length, a cut last line and a line that is not UTF-8 included.
+    #[test]
+    fn a_kept_transcript_that_grows_gives_the_activity_of_a_whole_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("synthetic.jsonl");
+        let mut text = Vec::new();
+        for turn in 0..40u32 {
+            let (at, id) = (1 + turn * 10, |kind: &str| format!("{kind}{turn}"));
+            for line in [
+                synthetic_prompt(at, "go"),
+                synthetic_bash(at + 1, &id("m"), &id("t"), "ls"),
+                synthetic_result(at + 2, &id("t"), Some(turn % 3 == 0), json!({})),
+                synthetic_text(at + 3, &id("n"), "end_turn"),
+                synthetic_turn_duration(at + 4, 4_000),
+            ] {
+                text.extend_from_slice(line.as_bytes());
+                text.push(b'\n');
+            }
+        }
+        let whole = |bytes: &[u8]| {
+            let mut extractor = Extractor::default();
+            for line in bytes.split(|byte| *byte == b'\n') {
+                extractor.ingest(parse_line(line));
+            }
+            extractor.finish()
+        };
+        let mut len = 0;
+        for step in [10, 300, 4_000, 1, 977, 6_000, 0, usize::MAX] {
+            let old = len;
+            len = text.len().min(len + step.min(text.len()));
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+                .unwrap();
+            std::io::Write::write_all(&mut file, &text[old..len]).unwrap();
+            let file = open_regular(&path).unwrap();
+            let stamp = FileVersion::from_metadata(&file.metadata().unwrap()).unwrap();
+            let kept = read_kept(&path, &file, stamp, Instant::now()).unwrap();
+            assert_eq!(kept.finish(), whole(&text[..len]), "after {len} bytes");
+        }
+        // Another file under the same name is not read on from the old one.
+        let other = [synthetic_prompt(1, "other"), "x".repeat(text.len())].join("\n");
+        std::fs::write(&path, &other).unwrap();
+        let file = open_regular(&path).unwrap();
+        let stamp = FileVersion::from_metadata(&file.metadata().unwrap()).unwrap();
+        let kept = read_kept(&path, &file, stamp, Instant::now()).unwrap();
+        assert_eq!(kept.finish(), whole(other.as_bytes()));
     }
 }

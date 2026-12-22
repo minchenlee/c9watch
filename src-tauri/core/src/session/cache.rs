@@ -513,6 +513,13 @@ pub(crate) struct StoredEntry<T> {
     pub(crate) value: T,
 }
 
+impl<T> StoredEntry<T> {
+    /// When the file last changed, as of this entry.
+    pub(crate) fn modified_nanos(&self) -> u64 {
+        self.modified_ns
+    }
+}
+
 impl<T> IncrementalEntry<T> {
     /// The entry for the store, with `value` as the store writes it. `None`
     /// for an entry a later process could not trust: no prefix hash, or a
@@ -601,7 +608,102 @@ pub(crate) fn refresh_incremental_entry<T>(
     build: impl FnOnce(&[String]) -> T,
     mut fold: impl FnMut(T, &[String]) -> T,
 ) -> Option<IncrementalEntry<T>> {
-    if let Some(mut existing) = previous {
+    if let Some(entry) = previous
+        .and_then(|existing| advance_incremental_entry(existing, path, stamp, now, &mut fold))
+    {
+        return Some(entry);
+    }
+
+    let (value, offset, prefix) = build_with_prefix_snapshot(path, build, fold).ok()?;
+    Some(new_incremental_entry(stamp, offset, value, prefix, now))
+}
+
+fn new_incremental_entry<T>(
+    stamp: FileVersion,
+    offset: u64,
+    value: T,
+    prefix: Option<PrefixSnapshot>,
+    now: Instant,
+) -> IncrementalEntry<T> {
+    IncrementalEntry {
+        stamp,
+        offset,
+        value,
+        prefix,
+        next_full_verify_offset: next_full_verify_offset(offset),
+        last_full_validation_at: now,
+        #[cfg(test)]
+        last_prefix_validation_bytes: 0,
+        last_access: now,
+    }
+}
+
+/// Step 4 of [`refresh_incremental_entry`] for a large file: the lines are
+/// mapped on several threads (`session::parallel_lines`) and folded in
+/// order, while another thread hashes the prefix. With `threads` at 1 all of
+/// it happens on this thread.
+pub(crate) fn build_incremental_entry_parallel<T, M: Send>(
+    file: &fs::File,
+    stamp: FileVersion,
+    now: Instant,
+    threads: usize,
+    mut value: T,
+    map: impl Fn(&[u8]) -> M + Sync,
+    mut fold: impl FnMut(&mut T, M),
+) -> io::Result<IncrementalEntry<T>> {
+    let complete = complete_lines_len(file, stamp.len)?;
+    let read_lines = || {
+        super::parallel_lines::map_lines(file, complete, threads, map, |mapped, _| {
+            fold(&mut value, mapped)
+        })
+    };
+    let (read, prefix) = if threads <= 1 {
+        (read_lines()?, hash_file_prefix(file, complete)?)
+    } else {
+        let (read, prefix) = std::thread::scope(|scope| {
+            let hash = scope.spawn(|| hash_file_prefix(file, complete));
+            (read_lines(), hash.join())
+        });
+        let prefix = prefix.map_err(|_| io::Error::other("the prefix hash thread stopped"))?;
+        (read?, prefix?)
+    };
+    Ok(new_incremental_entry(
+        stamp,
+        read.consumed,
+        value,
+        Some(prefix),
+        now,
+    ))
+}
+
+/// The offset after the last newline in the first `len` bytes of `file`.
+pub(crate) fn complete_lines_len(file: &fs::File, len: u64) -> io::Result<u64> {
+    let mut file = file.try_clone()?;
+    let mut end = len;
+    let mut buffer = Vec::new();
+    while end > 0 {
+        let start = end.saturating_sub(PREFIX_GUARD_BYTES);
+        buffer.resize((end - start) as usize, 0);
+        file.seek(SeekFrom::Start(start))?;
+        file.read_exact(&mut buffer)?;
+        if let Some(newline) = memchr::memrchr(b'\n', &buffer) {
+            return Ok(start + newline as u64 + 1);
+        }
+        end = start;
+    }
+    Ok(0)
+}
+
+/// Steps 1 to 3 of [`refresh_incremental_entry`]: `None` when the file has
+/// to be read from its start.
+pub(crate) fn advance_incremental_entry<T>(
+    mut existing: IncrementalEntry<T>,
+    path: impl Source,
+    stamp: FileVersion,
+    now: Instant,
+    mut fold: impl FnMut(T, &[String]) -> T,
+) -> Option<IncrementalEntry<T>> {
+    {
         if let Some(previous_prefix) = existing.prefix {
             if existing.stamp == stamp && stamp.supports_unchanged_fast_path() {
                 if now.saturating_duration_since(existing.last_full_validation_at)
@@ -677,19 +779,7 @@ pub(crate) fn refresh_incremental_entry<T>(
             }
         }
     }
-
-    let (value, offset, prefix) = build_with_prefix_snapshot(path, build, fold).ok()?;
-    Some(IncrementalEntry {
-        stamp,
-        offset,
-        value,
-        prefix,
-        next_full_verify_offset: next_full_verify_offset(offset),
-        last_full_validation_at: now,
-        #[cfg(test)]
-        last_prefix_validation_bytes: 0,
-        last_access: now,
-    })
+    None
 }
 
 /// Provider-neutral metadata version used by file-backed caches.

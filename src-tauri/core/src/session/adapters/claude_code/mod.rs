@@ -10,8 +10,7 @@ use crate::session::enrichment::{EnrichContext, Session};
 use crate::session::history::{DeepSearchHit, HistoryEntry, SearchQuery};
 use crate::session::local_index::import::IndexPass;
 use crate::session::owners::ProviderSourceOwners;
-use crate::session::parser::extract_message_rows;
-use crate::session::parser::parse_all_entries_with_progress;
+use crate::session::parser::{message_rows_with_progress, MessageRow};
 use crate::session::record_health::{describe, RecordHealth};
 use crate::session::source::{DetectedSession, SessionIdentity, SessionProvider};
 use crate::session::{find_claude_session_file_under, MessageType};
@@ -215,18 +214,17 @@ fn claude_conversation(
         ));
     };
 
-    let entries = parse_all_entries_with_progress(&session_file, on_progress)
+    let keep = |row: &MessageRow| {
+        include_tools
+            || !matches!(
+                row.message_type,
+                MessageType::ToolUse | MessageType::ToolResult
+            )
+    };
+    let messages = message_rows_with_progress(&session_file, keep, on_progress)
         .map_err(|e| format!("Failed to parse session file: {}", e))?;
-    let messages = extract_message_rows(&entries);
     let conversation_messages = messages
         .into_iter()
-        .filter(|row| {
-            include_tools
-                || !matches!(
-                    row.message_type,
-                    MessageType::ToolUse | MessageType::ToolResult
-                )
-        })
         .map(|row| ConversationMessage {
             timestamp: row.timestamp,
             message_type: row.message_type,

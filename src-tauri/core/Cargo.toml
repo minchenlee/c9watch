@@ -35,6 +35,7 @@ tungstenite = { version = "0.24", default-features = false, features = ["handsha
 uuid = { version = "1", features = ["v4"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 wait-timeout = "0.2"
+memchr = "2"
 # `session::sanitize` is always built.
 regex = "1"
 # The local index digests the sessions a retention change removes; the

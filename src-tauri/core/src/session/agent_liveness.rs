@@ -83,6 +83,26 @@ pub(crate) struct AgentProcessRow<'a> {
 /// Reads the open files of every same-user process that `classify` calls an
 /// agent and maps them through `key`.
 fn scan_open_files(
+    is_candidate_name: fn(&str) -> bool,
+    needs_argv: bool,
+    classify: fn(&AgentProcessRow<'_>) -> AgentProcess,
+    key: fn(&Path) -> Option<String>,
+    holders: Option<&mut HashMap<String, u32>>,
+) -> OpenFileEvidence {
+    super::process_table::with_processes(|system| {
+        scan_open_files_of(
+            system,
+            is_candidate_name,
+            needs_argv,
+            classify,
+            key,
+            holders,
+        )
+    })
+    .unwrap_or(OpenFileEvidence::Unavailable)
+}
+
+fn scan_open_files_of(
     system: &mut sysinfo::System,
     is_candidate_name: fn(&str) -> bool,
     needs_argv: bool,
@@ -91,30 +111,30 @@ fn scan_open_files(
     mut holders: Option<&mut HashMap<String, u32>>,
 ) -> OpenFileEvidence {
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, UpdateKind};
-    if !sysinfo::IS_SUPPORTED_SYSTEM {
-        return OpenFileEvidence::Unavailable;
-    }
-    system.refresh_processes_specifics(
-        ProcessesToUpdate::All,
-        true,
-        ProcessRefreshKind::new().with_user(UpdateKind::OnlyIfNotSet),
-    );
-    // The table always contains c9watch itself; empty means it failed.
-    if system.processes().is_empty() {
-        return OpenFileEvidence::Unavailable;
-    }
     let own_uid = current_uid();
-    let candidates: Vec<sysinfo::Pid> = system
+    let mut candidates: Vec<sysinfo::Pid> = system
         .processes()
         .iter()
         .filter(|(_, process)| process.name().to_str().is_some_and(is_candidate_name))
-        // Other users' processes cannot be read and do not own our sessions.
-        .filter(|(_, process)| match (own_uid, process.user_id()) {
-            (Some(own), Some(uid)) => uid_matches(uid, own),
-            _ => true,
-        })
         .map(|(pid, _)| *pid)
         .collect();
+    if !candidates.is_empty() {
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&candidates),
+            true,
+            ProcessRefreshKind::new().with_user(UpdateKind::OnlyIfNotSet),
+        );
+    }
+    // Ended since the table was read, or another user's: those cannot be
+    // read and do not own our sessions.
+    candidates.retain(|pid| {
+        system
+            .process(*pid)
+            .is_some_and(|process| match (own_uid, process.user_id()) {
+                (Some(own), Some(uid)) => uid_matches(uid, own),
+                _ => true,
+            })
+    });
     if needs_argv && !candidates.is_empty() {
         // A pid may be reused between polls, so argv is re-read.
         system.refresh_processes_specifics(
@@ -183,15 +203,11 @@ pub(crate) fn codex_rollout_key(path: &Path) -> Option<String> {
 }
 
 /// Open Codex rollouts.
-pub(crate) struct SysinfoCodexOpenFileProbe {
-    system: sysinfo::System,
-}
+pub(crate) struct SysinfoCodexOpenFileProbe;
 
 impl SysinfoCodexOpenFileProbe {
     pub(crate) fn new() -> Self {
-        Self {
-            system: sysinfo::System::new(),
-        }
+        Self
     }
 }
 
@@ -216,7 +232,6 @@ impl OpenFileProbe for SysinfoCodexOpenFileProbe {
     fn scan(&mut self) -> OpenFileEvidence {
         let mut holders = HashMap::new();
         let evidence = scan_open_files(
-            &mut self.system,
             is_codex_candidate_name,
             false,
             classify_codex_process,
@@ -271,22 +286,17 @@ pub(crate) fn cursor_chat_key(path: &Path) -> Option<String> {
 }
 
 /// Open Cursor Agent CLI chat stores.
-pub(crate) struct SysinfoCursorOpenFileProbe {
-    system: sysinfo::System,
-}
+pub(crate) struct SysinfoCursorOpenFileProbe;
 
 impl SysinfoCursorOpenFileProbe {
     pub(crate) fn new() -> Self {
-        Self {
-            system: sysinfo::System::new(),
-        }
+        Self
     }
 }
 
 impl OpenFileProbe for SysinfoCursorOpenFileProbe {
     fn scan(&mut self) -> OpenFileEvidence {
         scan_open_files(
-            &mut self.system,
             is_cursor_candidate_name,
             true,
             classify_cursor_process,
