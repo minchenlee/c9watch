@@ -387,14 +387,15 @@ pub fn get_pending_tool_name_with(
     None
 }
 
-/// Gets the input of the first pending tool that needs permission.
+/// Gets the input of the tool [`get_pending_tool_name_with`] names: the first
+/// pending one that needs permission or asks the user a question.
 /// Returns the full tool_use JSON value so the agent knows what action is being requested.
 pub fn get_pending_tool_input_with(
     entries: &[SessionEntry],
     checker: &PermissionChecker,
 ) -> Option<serde_json::Value> {
     pending_tool_uses(&last_assistant(entries)?.content)
-        .find(|(name, input)| !checker.is_auto_approved(name, input))
+        .find(|(name, input)| *name == "AskUserQuestion" || !checker.is_auto_approved(name, input))
         .map(|(_, input)| input.clone())
 }
 
@@ -1085,11 +1086,12 @@ mod tests {
 
     /// Pins the contract of `get_pending_tool_input_with`: the input of the
     /// first pending tool, in content order, that the checker does not
-    /// auto-approve, read from the last assistant message only. Completed and
-    /// auto-approved tools (including AskUserQuestion) are skipped.
+    /// auto-approve or that asks a question, read from the last assistant
+    /// message only: the tool the name lookup returns. Completed and
+    /// auto-approved tools are skipped.
     #[test]
-    fn test_get_pending_tool_input_first_non_auto_approved_pending_tool() {
-        // No allow rules: Read and AskUserQuestion never prompt, Bash and Write do.
+    fn test_get_pending_tool_input_is_the_input_of_the_named_tool() {
+        // No allow rules: Read never prompts, Bash and Write do.
         let checker = PermissionChecker::from_files(&[]);
         let older = assistant_with(vec![tool_use(
             "toolu_old",
@@ -1107,9 +1109,8 @@ mod tests {
         let entries = vec![older, last];
         assert_eq!(
             get_pending_tool_input_with(&entries, &checker),
-            Some(serde_json::json!({"file_path": "/w"}))
+            Some(serde_json::json!({"q": 1}))
         );
-        // The name lookup short-circuits on the pending AskUserQuestion first.
         assert_eq!(
             get_pending_tool_name_with(&entries, &checker),
             Some("AskUserQuestion".to_string())

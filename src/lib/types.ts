@@ -125,6 +125,9 @@ export interface Session {
   /** Name of the tool or reason awaiting attention (if status is NeedsAttention) */
   pendingToolName: string | null;
 
+  /** The input of that tool: the command, file or question. Claude Code only; remote clients need conversation access. */
+  pendingToolInput?: unknown;
+
   /** What the session waits for; omitted while it works or by older backends. */
   waitingFor?: WaitingFor;
 
