@@ -23,6 +23,8 @@ test.describe('waiting sessions', () => {
 		await openClassic(page);
 		await page.keyboard.press('Tab');
 		await expect(overlay(page)).toHaveCount(0);
+		// WebKit's Tab skips buttons and lands in the find box; Escape leaves it.
+		await page.keyboard.press('Escape');
 		await page.keyboard.press('n');
 		await settle(page);
 		const first = await page.locator('#overlay-title').textContent();
