@@ -56,6 +56,7 @@ impl Fixture {
             cost_available: true,
             input_tokens: 10,
             total_tokens: 10,
+            counting: 2,
             ..CostDayInput::default()
         };
         index.merge_cost_days(&identity, &[day], 1).unwrap();
@@ -398,7 +399,7 @@ fn merging_the_cost_of_many_gone_sessions_is_fast() {
             for d in 1..=3 {
                 tx.execute(
                     "INSERT INTO cost_days VALUES ('claudeCode', ?1, ?2, 'm', 't', 1.0, 1, \
-                     1, 1, 1, 0, 2)",
+                     1, 1, 1, 0, 2, 2)",
                     rusqlite::params![id, format!("2026-01-0{d}")],
                 )
                 .unwrap();

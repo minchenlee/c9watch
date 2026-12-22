@@ -5,5 +5,5 @@
 {"type": "user", "permissionDecision": {"decision": "accept", "source": "config", "reasonType": "classifier"}, "sandboxed": true, "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_01Do7exKL69kttnUdp4kCZb9"}]}}
 {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "toolu_011x8oqgJo1KDpciWPgJy19v", "name": "Bash", "input": {"command": "grep -q 2 out.txt"}}]}}
 {"type": "user", "permissionDecision": {"decision": "accept", "source": "config", "reasonType": "classifier"}, "sandboxed": true, "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_011x8oqgJo1KDpciWPgJy19v"}]}}
-{"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "toolu_01PJcHD6xyrkuKrPb92uMT1g", "name": "Bash", "input": {"command": "/Users/liminchen/.cache/c9-refactor-target/debug/c0-done --report \"out.txt committed\""}}]}}
+{"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "toolu_01PJcHD6xyrkuKrPb92uMT1g", "name": "Bash", "input": {"command": "/Users/you/.cache/c9-refactor-target/debug/c0-done --report \"out.txt committed\""}}]}}
 {"type": "user", "permissionDecision": {"decision": "accept", "source": "config", "reasonType": "classifier"}, "sandboxed": true, "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_01PJcHD6xyrkuKrPb92uMT1g"}]}}

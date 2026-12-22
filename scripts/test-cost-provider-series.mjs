@@ -11,6 +11,8 @@ import { createModuleLoader } from './typescript-fixture.mjs';
 const loader = createModuleLoader();
 await loader.load('./provider', '../src/lib/provider.ts');
 const {
+	axisMax,
+	calendarDays,
 	PROVIDER_SERIES,
 	seriesColor,
 	providerSeriesBlocks,
@@ -19,6 +21,7 @@ const {
 	summarizeCostDays,
 	summarizeCostSessions
 } = await loader.load('./cost-semantics', '../src/lib/cost-semantics.ts');
+const { buildSessionCostMap, modelDisplayName, modelVersionRank } = await loader.load('./cost-utils', '../src/lib/cost-utils.ts');
 
 const registry = JSON.parse(readFileSync(new URL('../src-tauri/core/src/harness/registry.json', import.meta.url), 'utf8'));
 const fill = (id) => registry.providers.find((p) => p.provider === id).color.fill;
@@ -177,5 +180,57 @@ test('summarizeCostDays is bit-identical to the old per-day window totals', () =
 		assert.ok(Object.is(actual.cost, expected.cost), `cost ${actual.cost} != ${expected.cost}`);
 		assert.ok(Object.is(actual.tokens, expected.tokens));
 		assert.ok(Object.is(actual.unpricedTokens, expected.unpricedTokens));
+	}
+});
+
+test('Claude models are named with their version', () => {
+	const names = {
+		'claude-opus-5-6': 'Opus 5.6',
+		'claude-opus-5-5[1m]': 'Opus 5.5',
+		'claude-opus-5': 'Opus 5',
+		'claude-sonnet-4-5-20250929': 'Sonnet 4.5',
+		'claude-fable-5-2': 'Fable 5.2',
+		'gpt-5.4': 'gpt-5.4',
+		unknown: '—'
+	};
+	for (const [id, name] of Object.entries(names)) assert.equal(modelDisplayName(id), name);
+});
+
+test('a version ranks by the newer versions of its family in the data', () => {
+	const used = ['claude-opus-5-6', 'claude-opus-5-6[1m]', 'claude-opus-5-5', 'claude-opus-5', 'claude-fable-5-2', 'gpt-5.4'];
+	const rank = (model) => modelVersionRank(model, used);
+	assert.deepEqual(['claude-opus-5-6', 'claude-opus-5-5', 'claude-opus-5', 'claude-fable-5-2', 'gpt-5.4'].map(rank), [0, 1, 2, 0, 0]);
+});
+
+test('the chart has every calendar day, with the empty ones', () => {
+	const day = (date) => ({ date, cost: 1, sessions: [{}] });
+	const days = [day('2026-03-02'), day('2026-02-27')];
+	const got = calendarDays(days, '2026-03-02', 4);
+	assert.deepEqual(got.map((d) => [d.date, d.sessions.length]), [['2026-03-02', 1], ['2026-03-01', 0], ['2026-02-28', 0], ['2026-02-27', 1]]);
+	// West of UTC a record can be dated tomorrow.
+	assert.equal(calendarDays(days, '2026-03-01', 2)[0].date, '2026-03-02');
+});
+
+test('the axis ends at a round number whose half is round', () => {
+	assert.deepEqual([0, 0.7, 1, 1.2, 37, 4.1, 612].map(axisMax), [0, 1, 1, 2, 40, 5, 1000]);
+});
+
+test('a session shows the model that cost most on its latest day', () => {
+	const record = (date, model, cost, time) => ({ sessionId: 's', provider: 'claudeCode', date, model, cost, costAvailable: true, totalTokens: 1, timestamp: `${date}T${time}Z` });
+	const map = buildSessionCostMap({ dailyCosts: [
+		{ sessions: [record('2026-03-02', 'claude-opus-5-6', 5, '10:00:00'), record('2026-03-02', 'claude-haiku-5-5', 1, '11:00:00')] },
+		{ sessions: [record('2026-03-01', 'claude-fable-5-2', 50, '10:00:00')] }
+	] });
+	const [session] = map.values();
+	assert.equal(session.model, 'claude-opus-5-6');
+	assert.equal(session.cost, 56);
+	assert.equal(session.timestamp, '2026-03-02T11:00:00Z');
+});
+
+test('a session with one priced model has a cost', () => {
+	const record = (model, cost, costAvailable) => ({ sessionId: 's', provider: 'claudeCode', date: '2026-03-02', model, cost, costAvailable, totalTokens: 1, timestamp: '2026-03-02T10:00:00Z' });
+	for (const records of [[record('a', 12, true), record('b', 0, false)], [record('b', 0, false), record('a', 12, true)]]) {
+		const [session] = buildSessionCostMap({ dailyCosts: [{ sessions: records }] }).values();
+		assert.deepEqual([session.cost, session.costAvailable, session.model], [12, true, 'a']);
 	}
 });

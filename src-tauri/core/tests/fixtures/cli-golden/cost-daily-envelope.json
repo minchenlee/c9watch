@@ -5,10 +5,10 @@
     {
       "items": [
         {
-          "cost": 2.9524062560000006,
+          "cost": 1.5826376559999995,
           "date": "2026-01-01",
           "sessionCount": 3,
-          "totalTokens": 1242888
+          "totalTokens": 1231926
         }
       ],
       "schema": 1

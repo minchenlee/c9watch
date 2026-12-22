@@ -16,7 +16,7 @@
     "src-tauri/examples/notification_smoke.rs": "4214798dd90893aeb3ef9986614628e766ce8077f576b1f16c1c6c9dcdabbb69",
     "src/app.css": "7ef476b80af321aa46acbafd65dec5dff01ef9671b1d65406ca3fba9b0b94612"
   },
-  "qaApp": "/Users/liminchen/Applications/c9watch Notification QA.app",
+  "qaApp": "/Users/you/Applications/c9watch Notification QA.app",
   "qaBinarySha256": "b67277c2a76e5c6d48c2c5dc43198038dfbd52d770013eb583918818c0acb0fd",
   "svelteCheck": {
     "errors": 0,
@@ -120,7 +120,7 @@
       "src/lib/components/NotificationSettings.svelte": "a63595671bd3da478661f2d86bba734bd090e844715a5362550b60ab7dc72c5a",
       "src/lib/components/SettingsTab.svelte": "caee29f911fc8a6f44f85250469baddf635eaffd90da12697295623c3afcdcc3"
     },
-    "installedQa": "/Users/liminchen/Applications/c9watch Notification QA.app",
+    "installedQa": "/Users/you/Applications/c9watch Notification QA.app",
     "nativeQA": [
       "900x600 and zoomed desktop screenshots inspected",
       "Event On/Off updates aria-pressed and unsaved status",

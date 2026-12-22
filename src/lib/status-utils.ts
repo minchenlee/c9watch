@@ -64,6 +64,11 @@ export function getSessionStatusShortLabel(
 	}
 }
 
+/** A status colour as small text: the working purple uses its lighter, readable step. */
+export function statusTextColor(color: string): string {
+	return color === 'var(--status-working)' ? 'var(--status-working-text)' : color;
+}
+
 export function getSubagentStatusColor(status: SubagentInfo['status']): string {
 	return status === 'running' ? 'var(--status-working)' : 'var(--text-muted)';
 }

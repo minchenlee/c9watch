@@ -15,7 +15,7 @@
       "readOnly": false,
       "retentionDays": 365,
       "schema": 1,
-      "schemaVersion": 2,
+      "schemaVersion": 3,
       "sessions": 2,
       "sessionsWithActivity": 1
     }

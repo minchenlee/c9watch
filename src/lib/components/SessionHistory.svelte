@@ -1,4 +1,5 @@
 <script lang="ts">
+	import Icon from '$lib/components/ui/Icon.svelte';
 	import { onMount } from 'svelte';
 	import { projectKey, projectLabel } from '$lib/project-group';
 	import { arrangeByTree, type TreeRowMeta } from '$lib/history-tree';
@@ -470,7 +471,7 @@
 						tabindex="0"
 						aria-label={collapsedProjects.has(group.project) ? 'Expand group' : 'Collapse group'}
 					>
-						<span class="collapse-toggle" aria-hidden="true">{collapsedProjects.has(group.project) ? '▶' : '▼'}</span>
+						<span class="collapse-toggle chevron-mark" class:closed={collapsedProjects.has(group.project)} aria-hidden="true"><Icon name="chevron" /></span>
 						<span class="group-name">{group.projectName}</span>
 						<span class="group-count">{groups?.[gi]?.entries.length ?? group.entries.length}{#if byTree && group.trees > 0}<span class="group-trees">&nbsp;· {group.trees} {group.trees === 1 ? 'tree' : 'trees'}</span>{/if}</span>
 					</div>
@@ -575,6 +576,10 @@
 		border-bottom: 1px solid var(--border-default);
 	}
 
+	.controls .section-header {
+		margin-bottom: var(--space-sm);
+	}
+
 	.search-row {
 		display: flex;
 		align-items: stretch;
@@ -642,26 +647,8 @@
 		gap: var(--space-md);
 	}
 
-	.sort-group {
-		display: flex;
-		border: 1px solid var(--border-default);
-	}
 
-	.option-btn {
-		font-family: var(--font-pixel);
-		font-size: 10px;
-		letter-spacing: 0.05em;
-		padding: 4px var(--space-sm);
-		background: transparent;
-		border: none;
-		color: var(--text-muted);
-		cursor: pointer;
-	}
 
-	.option-btn.active {
-		background: rgba(255, 255, 255, 0.1);
-		color: var(--text-primary);
-	}
 
 	.list-area {
 		flex: 1;
@@ -669,7 +656,7 @@
 		padding: var(--space-md) 0;
 		display: flex;
 		flex-direction: column;
-		gap: var(--space-sm);
+		gap: var(--space-xs);
 	}
 
 	.state-msg {
@@ -687,17 +674,18 @@
 	}
 
 	.session-row {
+		flex-shrink: 0;
 		width: 100%;
 		text-align: left;
 		background: var(--bg-card);
 		border: 1px solid var(--border-muted);
-		padding: var(--space-md);
+		padding: 10px var(--space-md);
 		cursor: pointer;
 		display: flex;
 		flex-direction: row;
 		align-items: flex-start;
 		gap: var(--space-md);
-		transition: border-color var(--transition-fast);
+		transition: border-color var(--transition-fast), background-color var(--transition-fast);
 	}
 
 	.session-row:hover {
@@ -738,11 +726,9 @@
 	}
 
 	.row-project {
-		font-family: var(--font-sans);
-		font-size: 13px;
-		font-weight: 600;
-		color: var(--text-primary);
-		letter-spacing: 0.05em;
+		font-family: var(--font-mono);
+		font-size: 12px;
+		color: var(--text-secondary);
 	}
 
 	.row-time {
@@ -754,10 +740,12 @@
 	.active-badge {
 		font-family: var(--font-pixel);
 		font-size: 9px;
-		font-weight: 700;
 		color: var(--accent-green);
 		background: color-mix(in srgb, var(--accent-green) 10%, transparent);
-		padding: 1px 5px;
+		display: inline-flex;
+		align-items: center;
+		height: 16px;
+		padding: 0 5px;
 		border: 1px solid color-mix(in srgb, var(--accent-green) 30%, transparent);
 		letter-spacing: 0.08em;
 		line-height: 1;
@@ -769,8 +757,11 @@
 		font-family: var(--font-pixel);
 		font-size: 9px;
 		color: var(--text-muted);
-		padding: 1px 5px;
-		border: 1px solid var(--border-muted);
+		display: inline-flex;
+		align-items: center;
+		height: 16px;
+		padding: 0 5px;
+		border: 1px solid var(--border-default);
 		letter-spacing: 0.08em;
 		line-height: 1;
 		text-transform: uppercase;
@@ -779,8 +770,8 @@
 	}
 
 	.row-prompt {
-		font-family: var(--font-mono);
-		font-size: 13px;
+		font-family: var(--font-sans);
+		font-size: 14px;
 		color: var(--text-secondary);
 		white-space: nowrap;
 		overflow: hidden;
@@ -788,11 +779,17 @@
 	}
 
 	.row-title {
-		color: var(--accent-amber);
+		font-weight: 500;
+		color: var(--text-primary);
 		margin-right: var(--space-sm);
 	}
 
 	.row-display {
+		color: var(--text-body);
+	}
+
+	/* Beside a title, the prompt is the second thing to read. */
+	.row-title + .row-display {
 		color: var(--text-muted);
 	}
 
@@ -807,9 +804,8 @@
 
 	/* Keyword highlight inside session rows */
 	.row-prompt :global(mark) {
-		background: transparent;
-		color: var(--accent-amber);
-		font-weight: 600;
+		background: rgba(255, 255, 255, 0.16);
+		color: var(--text-primary);
 	}
 
 	.project-group {
@@ -830,9 +826,9 @@
 
 	.group-name {
 		font-family: var(--font-sans);
-		font-size: 16px;
+		font-size: 15px;
+		font-weight: 600;
 		color: var(--text-primary);
-		letter-spacing: 0.1em;
 	}
 
 	.group-count {
@@ -905,41 +901,9 @@
 		color: var(--text-primary);
 	}
 
-	.collapse-toggle {
-		color: var(--text-muted);
-		font-family: var(--font-mono);
-		font-size: 11px;
-		line-height: 1;
-		flex-shrink: 0;
-	}
 
-	.section-header {
-		display: flex;
-		align-items: center;
-		gap: var(--space-md);
-		padding-bottom: var(--space-md);
-		border-bottom: 1px solid var(--text-primary);
-		margin-bottom: var(--space-md);
-		flex-shrink: 0;
-	}
 
-	.section-title {
-		font-family: var(--font-pixel);
-		font-size: 22px;
-		font-weight: 600;
-		color: var(--text-primary);
-		text-transform: uppercase;
-		letter-spacing: 0.1em;
-		line-height: 1;
-	}
 
-	.section-count {
-		font-family: var(--font-pixel);
-		font-size: 18px;
-		font-weight: 500;
-		line-height: 1;
-		color: var(--text-secondary);
-	}
 
 
 	.row-number {

@@ -205,7 +205,7 @@ pub(super) fn enrich_search_hit(hit: session::DeepSearchHit) -> serde_json::Valu
         let (project_path_encoded, modified) = find_session_metadata(&hit.session_id);
 
         // Decode the encoded project path back to a real filesystem path
-        // e.g. "-Users-liminchen-Documents-GitHub-c9watch" -> "/Users/liminchen/Documents/GitHub/c9watch"
+        // e.g. "-Users-you-Documents-GitHub-c9watch" -> "/Users/you/Documents/GitHub/c9watch"
         (
             project_path_encoded.map(|encoded| decode_project_path(&encoded)),
             modified,
@@ -264,7 +264,7 @@ fn decode_project_path(encoded: &str) -> String {
 
     // 2. Heuristic: the encoded form is a path with non-alphanumeric chars replaced by `-`.
     //    We can't perfectly reverse it, but common patterns work:
-    //    "-Users-liminchen-Documents-GitHub-c9watch" -> "/Users/liminchen/Documents/GitHub/c9watch"
+    //    "-Users-you-Documents-GitHub-c9watch" -> "/Users/you/Documents/GitHub/c9watch"
     //    This works because most path components are alphanumeric.
     if encoded.starts_with('-') {
         let decoded = encoded.replacen('-', "/", 1); // First `-` -> `/`

@@ -72,13 +72,19 @@
 
 	/* Text Colors - High Contrast */
 	--text-primary: #ffffff;
-	--text-secondary: #888888;
-	--text-muted: #666666;
+	--text-secondary: #a3a3a3;
+	/* The dimmest text. Still 4.5:1 or more on every card surface. */
+	--text-muted: #828282;
+	/* Long-form reading: conversation and memory text. */
+	--text-body: #d6d6d6;
 	/* Longer help text on dark form surfaces. */
-	--text-description: #aaaaaa;
+	--text-description: #b0b0b0;
 
 	/* Status Colors - Sharp & Clear */
 	--status-working: #7928ca;
+	/* The working purple is too dark for small text (2.6:1 on a card).
+	   Fills keep --status-working; labels use this lighter step. */
+	--status-working-text: #a97cf2;
 	--status-working-glow: rgba(121, 40, 202, 0.25);
 	--status-permission: #ff6600;
 	--status-permission-glow: rgba(var(--accent-amber-rgb), 0.25);
@@ -89,6 +95,8 @@
 
 	/* Accent Colors - Minimal Palette */
 	--accent-blue: #0070f3;
+	/* The same blue, light enough to read as small text on the dark surfaces. */
+	--accent-blue-text: #5aa2ff;
 	--accent-green: #00ff88;
 	--accent-amber: #ff6600;
 	/* --accent-amber as r, g, b for translucent amber: rgba(var(--accent-amber-rgb), 0.2).
@@ -99,8 +107,10 @@
 	--accent-pink: #ff69b4;
 
 	/* Borders - Sharp & Thin */
-	--border-default: #333333;
-	--border-muted: #222222;
+	--border-default: #303030;
+	--border-muted: #1f1f1f;
+	/* Hovered surfaces. */
+	--border-strong: #4a4a4a;
 	--border-focus: #ffffff;
 	--border-glow: rgba(255, 255, 255, 0.1);
 
@@ -136,10 +146,14 @@
 	--font-pixel-grid: 'Geist Pixel Grid', var(--font-mono);
 
 	/* Transitions */
-	--transition-fast: 100ms linear;
-	--transition-normal: 150ms linear;
-	--transition-slow: 250ms linear;
-	--transition-spring: 200ms linear;
+	--ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+	--transition-fast: 120ms var(--ease-out);
+	--transition-normal: 180ms var(--ease-out);
+	--transition-slow: 280ms var(--ease-out);
+	--transition-spring: 220ms var(--ease-out);
+
+	/* Every page header is this tall, so its rule stays put when the tab changes. */
+	--page-header-height: 47px;
 }
 
 /* CSS Reset */
@@ -344,6 +358,83 @@ input, textarea, select {
 	border-width: 0;
 }
 
+/* Page header, shared by every tab: title, count, controls, rule. */
+.section-header {
+	display: flex;
+	align-items: center;
+	gap: var(--space-md);
+	flex-shrink: 0;
+	height: var(--page-header-height);
+	padding-bottom: var(--space-md);
+	margin-bottom: var(--space-lg);
+	border-bottom: 1px solid var(--text-primary);
+}
+
+.section-title {
+	font-family: var(--font-pixel);
+	font-size: 22px;
+	font-weight: 600;
+	line-height: 1;
+	letter-spacing: 0.08em;
+	text-transform: uppercase;
+	white-space: nowrap;
+	color: var(--text-primary);
+}
+
+.section-count {
+	font-family: var(--font-pixel);
+	font-size: 18px;
+	font-weight: 500;
+	line-height: 1;
+	color: var(--text-muted);
+}
+
+/* Segmented choice: one bordered box, the chosen part lit. */
+.sort-group {
+	display: flex;
+	height: 26px;
+	border: 1px solid var(--border-default);
+}
+
+.option-btn {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-xs);
+	padding: 0 10px;
+	font-family: var(--font-pixel);
+	font-size: 10px;
+	letter-spacing: 0.06em;
+	text-transform: uppercase;
+	white-space: nowrap;
+	color: var(--text-muted);
+	transition: color var(--transition-fast), background-color var(--transition-fast);
+}
+
+.option-btn + .option-btn {
+	border-left: 1px solid var(--border-muted);
+}
+
+.option-btn:hover {
+	color: var(--text-primary);
+}
+
+.option-btn.active {
+	color: var(--text-primary);
+	background: rgba(255, 255, 255, 0.1);
+}
+
+/* Disclosure arrow: points down when open, right when closed. */
+.chevron-mark {
+	display: inline-flex;
+	flex-shrink: 0;
+	color: var(--text-muted);
+	transition: transform var(--transition-normal);
+}
+
+.chevron-mark.closed {
+	transform: rotate(-90deg);
+}
+
 /* Panel utility */
 .panel {
 	background: var(--bg-card);
@@ -352,8 +443,16 @@ input, textarea, select {
 
 /* ── Mobile Responsive ─────────────────────────────────────────────── */
 @media (max-width: 768px) {
+	:root {
+		--page-header-height: auto;
+	}
+
 	body {
 		font-size: 13px;
+	}
+
+	.sort-group {
+		height: auto;
 	}
 
 	/* Larger touch targets */

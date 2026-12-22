@@ -187,10 +187,11 @@ pub struct ActivitySummary {
 /// | `reasoningOutputTokens` | always 0: not recorded apart from the output | `reasoning_output_tokens` (part of `outputTokens`) |
 /// | `totalTokens` | `inputTokens + outputTokens`: cache reads and writes are not in it | `total_tokens` as recorded (`inputTokens + outputTokens`) |
 ///
-/// The price: Claude Code `cost::calculate_cost` over input, output, cache
-/// writes and cache reads; Codex `cost::estimate_codex_cost` over uncached
+/// The price: Claude Code `cost::token_cost` over input, output, cache
+/// writes (by lifetime) and cache reads; Codex `cost::estimate_codex_cost` over uncached
 /// input, cached input and output. Claude Code usage is counted once per
-/// message id (the `cost` command counts every line).
+/// message id, as in the `cost` command, which also adds the session's
+/// subagents.
 ///
 /// `cost` is `null` and `costAvailable` false when a counted model has no
 /// price. The `cost` command prints `0` with `costAvailable: false` for the

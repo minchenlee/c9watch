@@ -6,6 +6,7 @@ mod agent_liveness;
 pub mod alerts;
 mod cache;
 pub mod claude_files;
+pub(crate) mod claude_usage;
 pub use claude_files::{find_claude_session_file, find_claude_session_file_under};
 pub mod agent_messages;
 pub mod codex;

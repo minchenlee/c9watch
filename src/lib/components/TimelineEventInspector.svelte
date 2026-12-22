@@ -235,9 +235,9 @@
 		white-space: nowrap;
 	}
 	.event-kind.command { color: var(--status-input); }
-	.event-kind.file { color: var(--accent-blue); }
-	.event-kind.tool { color: var(--accent-purple); }
-	.event-kind.agent { color: var(--status-working); }
+	.event-kind.file { color: var(--accent-blue-text); }
+	.event-kind.tool { color: var(--status-working-text); }
+	.event-kind.agent { color: var(--status-working-text); }
 	.event-kind.conversation { color: var(--text-primary); }
 	.inspector-content dl { display: flex; flex-direction: column; gap: var(--space-md); }
 	.inspector-content dl div { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: var(--space-sm); }
@@ -254,7 +254,7 @@
 	.inspector-content dd[class^='status-'] { display: flex; align-items: center; gap: 6px; }
 	.inspector-content dd[class^='status-'] span { width: 6px; height: 6px; background: currentColor; }
 	.inspector-content dd.status-success { color: var(--status-input); }
-	.inspector-content dd.status-running { color: var(--status-working); }
+	.inspector-content dd.status-running { color: var(--status-working-text); }
 	.inspector-content dd.status-error { color: var(--accent-red); }
 	.inspect-block { margin-top: var(--space-lg); }
 	.inspect-block:first-child { margin-top: 0; }
