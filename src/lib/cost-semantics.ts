@@ -104,3 +104,33 @@ export function selectChartDays(days: DailyCost[], mode: CostMode): DailyCost[] 
 		return day.sessions.some(isCostAvailable);
 	});
 }
+
+function shiftDate(date: string, days: number): string {
+	const shifted = new Date(`${date}T00:00:00Z`);
+	shifted.setUTCDate(shifted.getUTCDate() + days);
+	return shifted.toISOString().slice(0, 10);
+}
+
+/**
+ * The `count` calendar days up to `today`, newest first. A day without data is
+ * there, empty, so the chart shows the gap. Records carry UTC dates, so west
+ * of UTC the newest one can be a day ahead of `today`: the range then ends
+ * there.
+ */
+export function calendarDays(days: DailyCost[], today: string, count: number): DailyCost[] {
+	const byDate = new Map(days.map((day) => [day.date, day]));
+	const tomorrow = shiftDate(today, 1);
+	const end = byDate.has(tomorrow) ? tomorrow : today;
+	return Array.from({ length: count }, (_, index) => {
+		const date = shiftDate(end, -index);
+		return byDate.get(date) ?? { date, cost: 0, sessions: [] };
+	});
+}
+
+/** The smallest of 1, 2, 4, 5 or 10 times a power of ten that holds `max`: halves are round too. */
+export function axisMax(max: number): number {
+	if (!isFinite(max) || max <= 0) return 0;
+	const power = 10 ** Math.floor(Math.log10(max));
+	const step = [1, 2, 4, 5, 10].find((candidate) => max <= candidate * power) ?? 10;
+	return step * power;
+}

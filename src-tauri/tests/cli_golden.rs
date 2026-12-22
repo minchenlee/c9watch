@@ -970,6 +970,7 @@ impl IndexHome {
             output_tokens: 300,
             reasoning_output_tokens: 0,
             total_tokens: 1300,
+            counting: 2,
         };
         index.merge_cost_days(&gone, &[day], 1).unwrap();
         let summary = ActivitySummary {

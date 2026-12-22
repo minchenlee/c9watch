@@ -9,10 +9,10 @@
 use rusqlite::{Connection, TransactionBehavior};
 
 /// Schema version this build writes. Bump it by appending to [`MIGRATIONS`].
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 /// `MIGRATIONS[n]` takes a database from version `n` to version `n + 1`.
-const MIGRATIONS: [&str; SCHEMA_VERSION as usize] = [V1, V2];
+const MIGRATIONS: [&str; SCHEMA_VERSION as usize] = [V1, V2, V3];
 
 /// Version 1: session metadata, per-day cost rows and settings.
 ///
@@ -94,6 +94,12 @@ CREATE TABLE relations (
     PRIMARY KEY (parent_provider, parent_session, child_provider, child_session, kind)
 );
 CREATE INDEX relations_by_child ON relations (child_provider, child_session);
+";
+
+/// Version 3: the rule each cost row was counted by
+/// ([`super::cost_counting`]). Rows written before are rule 1.
+pub const V3: &str = "
+ALTER TABLE cost_days ADD COLUMN counting INTEGER NOT NULL DEFAULT 1;
 ";
 
 /// `PRAGMA user_version` of `conn`.

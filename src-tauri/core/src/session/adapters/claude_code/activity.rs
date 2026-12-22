@@ -69,12 +69,14 @@
 //! One assistant message is written as several lines (one per content
 //! block) that share `message.id` and repeat the same `usage`. Usage is
 //! counted once per `message.id`, taking the last line read for that id.
-//! (`cost.rs` counts every line; its numbers are not changed here.) A line
-//! without a `message.id` is counted on its own. `<synthetic>` messages are
-//! not counted, as in `cost.rs`.
+//! A line without a `message.id` is counted on its own. What a message is
+//! billed for comes from `claude_usage::billed_usage`, as in `cost.rs`:
+//! `<synthetic>` messages are not counted, runs of the advisor tool are, at
+//! the price of their own model. Subagents have transcripts of their own,
+//! which `cost.rs` adds to the session and this timeline does not.
 //!
 //! A message belongs to the turn that is open when the next message, or the
-//! turn end, is read. The price is `cost::calculate_cost`, summed in record
+//! turn end, is read. The price is `cost::token_cost`, summed in record
 //! order; `cost` is `None` as soon as one counted message has a model
 //! without a price. `model` follows `activity::primary_model`: the model
 //! with the most `totalTokens` (input + output), the first one read on a
@@ -85,7 +87,8 @@ use crate::session::activity::{
     RawActivity, RawEvent, RawKind, ReviewFacts,
 };
 use crate::session::away::{COMMAND_TOOLS, EDIT_TOOLS, SUBAGENT_TOOLS};
-use crate::session::cost::{calculate_cost, get_pricing};
+use crate::session::claude_usage::{billed_usage, BilledUsage};
+use crate::session::cost::{get_pricing, token_cost};
 use crate::session::parser::is_system_content;
 use crate::session::sanitize::strip_system_tags;
 use crate::session::subagents::extract_tag;
@@ -229,21 +232,11 @@ pub(crate) fn extract_from_lines(lines: impl IntoIterator<Item = impl AsRef<str>
     extractor.finish()
 }
 
-/// The usage of one assistant message.
-#[derive(Debug, Clone)]
-struct MessageUsage {
-    model: String,
-    speed: String,
-    input: u64,
-    output: u64,
-    cache_creation: u64,
-    cache_read: u64,
-}
-
 /// Token and cost totals, for one turn or for the session.
 #[derive(Debug, Default)]
 struct UsageTotals {
-    messages: u64,
+    /// Model runs counted: one per message, more when it used the advisor.
+    runs: u64,
     input: u64,
     output: u64,
     cache_write: u64,
@@ -257,30 +250,23 @@ struct UsageTotals {
 }
 
 impl UsageTotals {
-    fn add(&mut self, usage: &MessageUsage) {
-        let cost = calculate_cost(
-            &usage.model,
-            &usage.speed,
-            usage.input,
-            usage.output,
-            usage.cache_creation,
-            usage.cache_read,
-        );
-        self.messages += 1;
-        self.input += usage.input;
-        self.output += usage.output;
-        self.cache_write += usage.cache_creation;
-        self.cache_read += usage.cache_read;
-        self.cost += cost;
-        self.unpriced |= get_pricing(&usage.model, &usage.speed).is_none();
-        let tokens = usage.input + usage.output;
+    fn add(&mut self, run: &BilledUsage) {
+        let tokens = &run.tokens;
+        self.runs += 1;
+        self.input += tokens.input;
+        self.output += tokens.output;
+        self.cache_write += tokens.cache_write();
+        self.cache_read += tokens.cache_read;
+        self.cost += token_cost(&run.model, &run.speed, tokens);
+        self.unpriced |= get_pricing(&run.model, &run.speed).is_none();
+        let tokens = tokens.input + tokens.output;
         match self
             .models
             .iter_mut()
-            .find(|(model, _)| *model == usage.model)
+            .find(|(model, _)| *model == run.model)
         {
             Some((_, total)) => *total += tokens,
-            None => self.models.push((usage.model.clone(), tokens)),
+            None => self.models.push((run.model.clone(), tokens)),
         }
     }
 
@@ -288,7 +274,7 @@ impl UsageTotals {
     /// mean in `cost::SessionCostRecord` (see `activity::ActivityCost`):
     /// `total_tokens` is input + output, without cache reads and writes.
     fn to_cost(&self) -> Option<ActivityCost> {
-        if self.messages == 0 {
+        if self.runs == 0 {
             return None;
         }
         let cost = (!self.unpriced).then_some(self.cost);
@@ -336,7 +322,7 @@ struct Extractor {
     /// Async agent id (from the launch result) → Agent/Task tool_use id.
     async_agent_ids: HashMap<String, String>,
     /// The message whose lines are being read: its id and its usage.
-    open_usage: Option<(Option<String>, MessageUsage)>,
+    open_usage: Option<(Option<String>, Vec<BilledUsage>)>,
     counted_message_ids: HashSet<String>,
     turn: UsageTotals,
     session: UsageTotals,
@@ -583,18 +569,16 @@ impl Extractor {
         if let Some(id) = id {
             self.counted_message_ids.insert(id);
         }
-        self.turn.add(&usage);
-        self.session.add(&usage);
+        for run in &usage {
+            self.turn.add(run);
+            self.session.add(run);
+        }
     }
 
     fn record_usage(&mut self, message: &Value) {
-        let Some(usage) = message.get("usage").filter(|usage| usage.is_object()) else {
+        let Some(usage) = billed_usage(message) else {
             return;
         };
-        let model = str_field(message, "model").unwrap_or("unknown");
-        if model == "<synthetic>" {
-            return;
-        }
         let id = str_field(message, "id").filter(|id| !id.is_empty());
         let same_message = match (&self.open_usage, id) {
             (Some((Some(open), _)), Some(id)) => open == id,
@@ -608,15 +592,6 @@ impl Extractor {
                 return;
             }
         }
-        let tokens = |key: &str| usage.get(key).and_then(Value::as_u64).unwrap_or(0);
-        let usage = MessageUsage {
-            model: model.to_string(),
-            speed: str_field(usage, "speed").unwrap_or("standard").to_string(),
-            input: tokens("input_tokens"),
-            output: tokens("output_tokens"),
-            cache_creation: tokens("cache_creation_input_tokens"),
-            cache_read: tokens("cache_read_input_tokens"),
-        };
         // The same message again: the last line read is the one counted.
         self.open_usage = Some((id.map(str::to_string), usage));
     }
@@ -922,6 +897,7 @@ mod tests {
     use crate::session::activity::{
         assemble, session_activity_in, ActivityDetail, SessionActivity, WaitReason,
     };
+    use crate::session::cost::calculate_cost;
     use crate::session::source::SessionProvider;
     use serde_json::json;
 

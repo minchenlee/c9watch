@@ -5,12 +5,14 @@
 	import TokenDistanceVisualizer from './token-distance/TokenDistanceVisualizer.svelte';
 	import HistoryCardOverlay from './HistoryCardOverlay.svelte';
 	import { costData as costDataStore, costMode, refreshCostData } from '$lib/stores/cost';
-	import { formatCost, formatTokens, modelDisplayName } from '$lib/cost-utils';
+	import { claudeModel, formatCost, formatTokens, modelDisplayName, modelVersionRank } from '$lib/cost-utils';
 	import { flyIn } from '$lib/transitions';
 	import { providerFilter } from '$lib/stores/provider-filter';
 	import { matchesProvider, providerFill, providerFilterLabel, providerOf, providerSessionKey } from '$lib/provider';
 	import ProviderBadge from './ProviderBadge.svelte';
 	import {
+		axisMax,
+		calendarDays,
 		isCostAvailable,
 		PROVIDER_SERIES,
 		seriesColor,
@@ -24,6 +26,7 @@
 
 	type TimeScale = 'daily' | 'weekly' | 'monthly';
 	type CostSessionRow = SessionCostRecord & {
+		/** Most used first. */
 		models: string[];
 		unpricedTokens: number;
 	};
@@ -73,6 +76,7 @@
 	/** Merge per-day/per-model accounting fragments into one visible session row. */
 	function mergeSessionRows(sessions: SessionCostRecord[]): CostSessionRow[] {
 		const rows = new Map<string, CostSessionRow>();
+		const usage = new Map<string, Map<string, number>>();
 		for (const [index, session] of sessions.entries()) {
 			const provider = providerOf(session);
 			const key = session.sessionId
@@ -80,6 +84,9 @@
 				: `${provider}:${session.date}:${session.timestamp}:${session.model}:${index}`;
 			const unpricedTokens = isCostAvailable(session) ? 0 : session.totalTokens;
 			const model = session.model || 'unknown';
+			const byModel = usage.get(key) ?? new Map<string, number>();
+			byModel.set(model, (byModel.get(model) ?? 0) + (mode === 'usd' ? session.cost : session.totalTokens));
+			usage.set(key, byModel);
 			const existing = rows.get(key);
 			if (!existing) {
 				rows.set(key, { ...session, models: [model], unpricedTokens });
@@ -94,7 +101,6 @@
 			existing.totalTokens += session.totalTokens;
 			existing.unpricedTokens += unpricedTokens;
 			existing.costAvailable = existing.unpricedTokens < existing.totalTokens;
-			if (!existing.models.includes(model)) existing.models.push(model);
 			if (session.timestamp > existing.timestamp) {
 				existing.timestamp = session.timestamp;
 				existing.date = session.date;
@@ -103,15 +109,16 @@
 			}
 			if (session.sessionName) existing.sessionName = session.sessionName;
 		}
+		for (const [key, row] of rows) {
+			row.models = Array.from(usage.get(key)!).sort((a, b) => b[1] - a[1]).map(([model]) => model);
+		}
 		return Array.from(rows.values());
 	}
 
 	function sessionModelLabel(session: CostSessionRow): string {
-		if (session.models.length === 1) {
-			const model = session.models[0];
-			return model === 'unknown' ? 'UNPRICED' : modelDisplayName(model);
-		}
-		return `${session.models.length} MODELS`;
+		const model = session.models[0];
+		const name = model === 'unknown' ? 'UNPRICED' : modelDisplayName(model);
+		return session.models.length === 1 ? name : `${name} +${session.models.length - 1}`;
 	}
 
 	function sessionModelTitle(session: CostSessionRow): string {
@@ -131,20 +138,20 @@
 		'#22d3ee'
 	];
 
-	/** Light to dark, one hue: Claude Code's `color.text`, `color.fill`, then darker. */
-	// Claude models are steps of the Claude Code colour: Sonnet lighter, Haiku deeper.
-	const CLAUDE_MODEL_STEPS = { sonnet: '#fadccb', opus: providerFill('claudeCode')!, haiku: '#cf8a63' };
+	// Claude models are steps of the Claude Code colour: Sonnet lighter, Haiku
+	// deeper, Fable and Mythos deepest. Versions of a family share its step and
+	// differ by pattern (`modelPattern`).
+	const CLAUDE_MODEL_STEPS = { sonnet: '#fadccb', opus: providerFill('claudeCode')!, haiku: '#cf8a63', fable: '#8f4a2a', mythos: '#8f4a2a' };
 
 	/** Keep model colors stable across the bar and legend, regardless of usage order. */
 	function modelColor(model: string, provider: SessionProvider): string {
 		const normalized = model.trim().toLowerCase();
 		if (!normalized || normalized === '-') return 'var(--text-muted)';
 
-		// Claude models: three steps of Claude Code's clay, so they read as one
+		// Claude models: steps of Claude Code's clay, so they read as one
 		// provider (and not as another provider's colour, as they used to).
-		if (normalized.startsWith('claude-opus')) return CLAUDE_MODEL_STEPS.opus;
-		if (normalized.startsWith('claude-sonnet')) return CLAUDE_MODEL_STEPS.sonnet;
-		if (normalized.startsWith('claude-haiku')) return CLAUDE_MODEL_STEPS.haiku;
+		const claude = claudeModel(normalized);
+		if (claude) return CLAUDE_MODEL_STEPS[claude.family];
 
 		if (normalized.includes('terra')) return '#00c2a8';
 		if (normalized.includes('sol')) return 'var(--accent-blue)';
@@ -166,6 +173,11 @@
 		}
 
 		return 'var(--text-muted)';
+	}
+
+	/** Solid for the newest version of a Claude family in the data, then half filled, then outlined. */
+	function modelPattern(model: string): string {
+		return ['', 'older', 'oldest'][Math.min(modelVersionRank(model, usedModels), 2)];
 	}
 
 	// ── State ────────────────────────────────────────────────────────
@@ -197,12 +209,16 @@
 	let usedProviders = $derived(new Set(costData?.dailyCosts.flatMap((day) => day.sessions.map((session) => session.provider)) ?? []));
 	/** Claude Code and Codex always show; the other harnesses only when they have usage. */
 	let legendSeries = $derived(PROVIDER_SERIES.filter((series) => series.alwaysInLegend || usedProviders.has(series.provider)));
+	/** All models in the data, not only the window's, so a model looks the same in every window. */
+	let usedModels = $derived(new Set(rawCostData?.modelCosts.map((cost) => cost.model) ?? []));
 	let collapsedProjects = $state<Set<string>>(new Set());
 	let modelTrackWidth = $state(0);
 	let projectTrackWidth = $state(0);
 	let timeScale = $state<TimeScale>('daily');
 	let dropdownOpen = $state(false);
 	let hoveredBucket = $state<string | null>(null);
+	/** The chart bar whose day, week or month the page shows; null for the current one. */
+	let selectedBucket = $state<string | null>(null);
 	let expandedProjects = $state<Set<string>>(new Set());
 	let showVisualizer = $state(false);
 	let selectedEntry = $state<HistoryEntry | null>(null);
@@ -316,25 +332,27 @@
 		});
 	}
 
-	/** Returns the date range [startInclusive, endExclusive) for current time scale window */
+	/** Returns the date range [startInclusive, endExclusive) of the selected bar, else of the current day, week or month */
 	function getTimeWindow(): { start: string; end: string } {
 		const now = new Date();
 		const todayStr = toLocalDateStr(now);
 
 		if (timeScale === 'daily') {
-			const tomorrow = new Date(now);
-			tomorrow.setDate(tomorrow.getDate() + 1);
-			return { start: todayStr, end: toLocalDateStr(tomorrow) };
+			const start = selectedBucket ?? todayStr;
+			const next = new Date(start + 'T00:00:00');
+			next.setDate(next.getDate() + 1);
+			return { start, end: toLocalDateStr(next) };
 		}
 		if (timeScale === 'weekly') {
-			const weekStart = getWeekStart(todayStr);
+			const weekStart = selectedBucket ?? getWeekStart(todayStr);
 			const weekEnd = new Date(weekStart + 'T00:00:00');
 			weekEnd.setDate(weekEnd.getDate() + 7);
 			return { start: weekStart, end: toLocalDateStr(weekEnd) };
 		}
 		// monthly
-		const monthStart = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
-		const nextMonth = new Date(now.getFullYear(), now.getMonth() + 1, 1);
+		const monthStart = `${selectedBucket ?? todayStr.slice(0, 7)}-01`;
+		const nextMonth = new Date(monthStart + 'T00:00:00');
+		nextMonth.setMonth(nextMonth.getMonth() + 1);
 		return { start: monthStart, end: toLocalDateStr(nextMonth) };
 	}
 
@@ -345,7 +363,8 @@
 		const today = toLocalDateStr(new Date());
 
 		if (timeScale === 'daily') {
-			return days.slice(0, 14).map(d => {
+			if (days.length === 0) return [];
+			return calendarDays(days, today, 14).map(d => {
 				const summary = summarizeCostSessions(d.sessions);
 				return {
 					key: d.date,
@@ -443,7 +462,12 @@
 		return Math.max(...timeBuckets.map(b => b.tokens));
 	});
 
-	let bucketScaleMax = $derived(mode === 'usd' ? maxBucketCost : maxBucketTokens);
+	let bucketScaleMax = $derived(axisMax(mode === 'usd' ? maxBucketCost : maxBucketTokens));
+	let selectedLabel = $derived(chronoBuckets.find((bucket) => bucket.key === selectedBucket)?.label ?? null);
+
+	function axisLabel(value: number): string {
+		return (mode === 'usd' ? formatCost(value) : formatTokens(value)).replace(/\.0+(?=\D|$)/, '');
+	}
 	let maxProjectTokens = $derived.by(() => {
 		if (filteredProjectCosts.length === 0) return 0;
 		return Math.max(...filteredProjectCosts.map(p => p.totalTokens));
@@ -452,6 +476,8 @@
 	let scaleLabel = $derived(
 		timeScale === 'daily' ? 'DAILY' : timeScale === 'weekly' ? 'WEEKLY' : 'MONTHLY'
 	);
+
+	let scaleUnit = $derived(timeScale === 'daily' ? 'day' : timeScale === 'weekly' ? 'week' : 'month');
 
 	let scaleSectionTitle = $derived.by(() => {
 		const suffix = mode === 'usd' ? 'COST' : 'TOKENS';
@@ -540,7 +566,7 @@
 
 	/** Combined model bar: allocates blocks proportionally like StatusBar */
 	let modelStatusArray = $derived.by(() => {
-		if (filteredModelCosts.length === 0) return Array<string>(modelBarColumns).fill('');
+		if (filteredModelCosts.length === 0) return Array<{ color: string; pattern: string } | null>(modelBarColumns).fill(null);
 
 		const models = filteredModelCosts;
 		const percentages = models.map(mc => (mc.percentage / 100) * modelBarColumns);
@@ -560,12 +586,12 @@
 			allocated++;
 		}
 
-		const arr: string[] = [];
+		const arr: Array<{ color: string; pattern: string } | null> = [];
 		for (let i = 0; i < models.length; i++) {
-			const color = modelColor(models[i].model, models[i].provider);
-			for (let j = 0; j < result[i]; j++) arr.push(color);
+			const block = { color: modelColor(models[i].model, models[i].provider), pattern: modelPattern(models[i].model) };
+			for (let j = 0; j < result[i]; j++) arr.push(block);
 		}
-		while (arr.length < modelBarColumns) arr.push('');
+		while (arr.length < modelBarColumns) arr.push(null);
 		return arr;
 	});
 
@@ -577,7 +603,12 @@
 	// ── Actions ──────────────────────────────────────────────────────
 	function setTimeScale(scale: TimeScale) {
 		timeScale = scale;
+		selectedBucket = null;
 		collapsedProjects = new Set();
+	}
+
+	function toggleBucket(key: string) {
+		selectedBucket = selectedBucket === key ? null : key;
 	}
 
 	function toggleProjectCollapse(project: string) {
@@ -622,6 +653,11 @@
 		<span class="section-title">COST TRACKER</span>
 		{#if costData}
 			<span class="section-total" class:unpriced={mode === 'usd' && filteredUnpricedTokens > 0} in:flyIn={{ index: 0, stride: 40 }}>{formatAggregate(filteredTotalCost, filteredTotalTokens, filteredUnpricedTokens)}</span>
+			{#if selectedLabel}
+				<button class="window-chip" onclick={() => selectedBucket = null} title="Back to the current {scaleUnit}">
+					{selectedLabel} <span aria-hidden="true">×</span>
+				</button>
+			{/if}
 			<div class="mode-toggle" role="group" aria-label="Display mode" in:flyIn={{ index: 1, stride: 40 }}>
 				<button
 					class="mode-btn"
@@ -688,7 +724,7 @@
 				{/each}
 			</div>
 			{#if filteredProjectCosts.length === 0}
-				<div class="state-msg">No {providerFilterLabel($providerFilter)} usage data available.</div>
+				<div class="state-msg">No {$providerFilter === 'all' ? '' : `${providerFilterLabel($providerFilter)} `}usage in this {scaleUnit}.</div>
 			{/if}
 			<!-- ── BY MODEL ───────────────────────────────────────── -->
 			<div class="model-status-bar" in:flyIn={{ index: 0, duration: 650, stride: 90 }}>
@@ -696,8 +732,8 @@
 
 				<div class="progress-track" bind:clientWidth={modelTrackWidth}>
 					<div class="grid-container" style="grid-template-columns: repeat({modelBarColumns}, 1fr);">
-						{#each modelStatusArray as status}
-							<div class="rect" class:filled={status !== ''} style={status ? `--model-color: ${status}` : undefined}></div>
+						{#each modelStatusArray as block}
+							<div class="rect {block?.pattern ?? ''}" class:filled={block !== null} style={block ? `--model-color: ${block.color}` : undefined}></div>
 						{/each}
 					</div>
 				</div>
@@ -705,7 +741,7 @@
 				<div class="model-legend">
 					{#each filteredModelCosts as mc (mc.key)}
 						<div class="model-legend-item">
-							<span class="dot" style={`--model-color: ${modelColor(mc.model, mc.provider)}`}></span>
+							<span class="dot {modelPattern(mc.model)}" style={`--model-color: ${modelColor(mc.model, mc.provider)}`}></span>
 							<span class="model-legend-label">{mc.displayName.toUpperCase()}</span>
 							<span class="model-legend-cost" class:unpriced={mode === 'usd' && mc.unpricedTokens === mc.tokens}>{formatAggregate(mc.cost, mc.tokens, mc.unpricedTokens)}</span>
 							<span class="model-legend-pct">{mode === 'usd' && mc.unpricedTokens === mc.tokens ? '—' : `${mc.percentage.toFixed(0)}%`}</span>
@@ -723,15 +759,26 @@
 				{#if mode === 'usd' && chronoBuckets.length === 0 && filteredUnpricedTokens > 0}
 					<div class="chart-unpriced-state">NO PRICED USD DATA · {formatTokens(filteredUnpricedTokens)} TOKENS AVAILABLE IN TOKENS MODE</div>
 				{:else}
-				<div class="vchart-area">
+				<div class="vchart-area" class:has-selection={selectedBucket !== null}>
+					{#if bucketScaleMax > 0}
+						<div class="vchart-grid" aria-hidden="true">
+							<span class="vchart-tick">{axisLabel(bucketScaleMax)}</span>
+							<span class="vchart-tick">{axisLabel(bucketScaleMax / 2)}</span>
+						</div>
+					{/if}
 					{#each chronoBuckets as bucket (bucket.key)}
 						{@const barValue = mode === 'usd' ? bucket.cost : bucket.tokens}
 						{@const providerGradient = providerUsageGradient(bucket.sessions)}
-						<div
+						<button
 							class="vchart-col"
+							class:selected={selectedBucket === bucket.key}
+							disabled={bucket.sessions.length === 0}
+							onclick={() => toggleBucket(bucket.key)}
 							onmouseenter={() => hoveredBucket = bucket.key}
 							onmouseleave={() => hoveredBucket = null}
-							role="img"
+							onfocus={() => hoveredBucket = bucket.key}
+							onblur={() => hoveredBucket = null}
+							aria-pressed={selectedBucket === bucket.key}
 							aria-label="{bucket.label}: {formatAggregate(bucket.cost, bucket.tokens, bucket.unpricedTokens)}; {providerBreakdownLabel(bucket.sessions)}"
 						>
 							{#if hoveredBucket === bucket.key}
@@ -745,13 +792,13 @@
 								<div
 									class="vchart-bar"
 									class:vchart-bar-empty={barValue === 0}
-								style="height: {bucketScaleMax > 0 ? (barValue / bucketScaleMax) * 100 : 0}%; --provider-gradient: {providerGradient}"
+									style="height: {bucketScaleMax > 0 ? (barValue / bucketScaleMax) * 100 : 0}%; --provider-gradient: {providerGradient}"
 								></div>
 							</div>
 							<span class="vchart-label">
 								{bucket.label}
 							</span>
-						</div>
+						</button>
 					{/each}
 				</div>
 				{/if}
@@ -1110,6 +1157,18 @@
 
 	.rect.filled { background-color: var(--model-color); box-shadow: 0 0 4px color-mix(in srgb, var(--model-color) 30%, transparent); }
 
+	/* Older versions of a Claude family: half filled, then outlined. */
+	.rect.filled.older,
+	.model-legend-item .dot.older {
+		background: linear-gradient(135deg, var(--model-color) 50%, color-mix(in srgb, var(--model-color) 25%, transparent) 50%);
+	}
+
+	.rect.filled.oldest,
+	.model-legend-item .dot.oldest {
+		background: transparent;
+		border: 1px solid var(--model-color);
+	}
+
 	.model-legend {
 		display: flex;
 		flex-wrap: wrap;
@@ -1162,7 +1221,7 @@
 
 	/* ── Grid bar track (for project inline bars) ────────────────── */
 	.grid-bar-track {
-		flex: 1;
+		flex: none;
 		height: 10px;
 		background: var(--bg-elevated);
 		border: 1px solid var(--border-default);
@@ -1175,8 +1234,28 @@
 		display: flex;
 		align-items: flex-end;
 		gap: 8px;
-		height: 180px;
-		padding: var(--space-sm) 0;
+		height: 200px;
+		padding: var(--space-sm) 0 var(--space-sm) 48px;
+		position: relative;
+		--vchart-label-height: 20px;
+	}
+
+	/* The top and the middle of the scale, behind the bars. */
+	.vchart-grid {
+		position: absolute;
+		inset: var(--space-sm) 0 calc(var(--space-sm) + var(--vchart-label-height)) 0;
+		display: grid;
+		grid-template-rows: 1fr 1fr;
+		pointer-events: none;
+	}
+
+	.vchart-tick {
+		border-top: 1px solid var(--border-default);
+		padding-top: 2px;
+		font-family: var(--font-mono);
+		font-size: 10px;
+		line-height: 1;
+		color: var(--text-muted);
 	}
 
 	.chart-unpriced-state {
@@ -1199,6 +1278,24 @@
 		align-items: center;
 		height: 100%;
 		position: relative;
+		min-width: 0;
+		padding: 0;
+		border: 0;
+		background: none;
+		cursor: pointer;
+	}
+
+	.vchart-col:disabled {
+		cursor: default;
+	}
+
+	.vchart-col:focus-visible {
+		outline: 1px solid var(--text-primary);
+		outline-offset: 2px;
+	}
+
+	.has-selection .vchart-col:not(.selected) .vchart-bar {
+		filter: brightness(0.35);
 	}
 
 	.vchart-bar-wrap {
@@ -1211,6 +1308,7 @@
 
 	.vchart-bar {
 		width: 100%;
+		max-width: 56px;
 		min-height: 2px;
 		background:
 			repeating-linear-gradient(
@@ -1240,8 +1338,9 @@
 	.vchart-label {
 		font-family: var(--font-mono);
 		font-size: 11px;
-		color: var(--text-primary);
-		margin-top: 4px;
+		color: var(--text-muted);
+		height: var(--vchart-label-height);
+		line-height: var(--vchart-label-height);
 		white-space: nowrap;
 		text-align: center;
 	}
@@ -1430,6 +1529,21 @@
 	.mode-toggle {
 		display: flex;
 		border: 1px solid var(--border-default);
+	}
+
+	.window-chip {
+		font-family: var(--font-pixel);
+		font-size: 11px;
+		letter-spacing: 0.05em;
+		padding: 4px var(--space-sm);
+		background: transparent;
+		border: 1px solid var(--border-default);
+		color: var(--text-primary);
+		cursor: pointer;
+	}
+
+	.window-chip:hover {
+		border-color: var(--text-muted);
 	}
 
 	.mode-btn {

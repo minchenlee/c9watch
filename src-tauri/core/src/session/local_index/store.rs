@@ -321,8 +321,10 @@ impl LocalIndex {
     /// its models) are greater than the live day's ([`stored_day_wins`]):
     /// a session-day's usage only grows unless one of its source files was
     /// deleted, so the larger day is the more complete one. Equal totals
-    /// take the live rows. Stored dates that `days` does not name are kept. A stored day is never deleted here,
-    /// only by [`LocalIndex::prune`] and [`LocalIndex::clear`]: the live set
+    /// take the live rows. Stored dates that `days` does not name are kept,
+    /// except rows counted by an older rule ([`CostDayInput::is_outdated`]):
+    /// those go as soon as the session has live rows, which cannot be
+    /// compared with them. No other stored day is deleted here, only by [`LocalIndex::prune`] and [`LocalIndex::clear`]: the live set
     /// shrinks when one of several source files of a session is deleted or
     /// a folder cannot be read for a moment, and the index must not shrink
     /// with it. Returns whether a row changed.
@@ -340,7 +342,10 @@ impl LocalIndex {
             .writer()?
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let stored_all = select_cost_days(&tx, identity)?;
-        let stored_totals = day_totals(&stored_all);
+        let (outdated, current): (Vec<_>, Vec<_>) = stored_all
+            .into_iter()
+            .partition(|day| day.is_outdated(identity.provider));
+        let stored_totals = day_totals(&current);
         let live_totals = day_totals(&merged);
         // The dates whose live rows replace the stored ones: every live
         // date, unless the stored day used more tokens (see above).
@@ -354,16 +359,19 @@ impl LocalIndex {
             .into_iter()
             .filter(|day| live_dates.contains(&day.date))
             .collect();
-        let stored: Vec<CostDayInput> = stored_all
+        let stored: Vec<CostDayInput> = current
             .iter()
             .filter(|day| live_dates.contains(&day.date))
             .cloned()
             .collect();
-        if same_days(&stored, &merged) {
+        if outdated.is_empty() && same_days(&stored, &merged) {
             return Ok(false);
         }
         let provider = identity.provider.as_key();
-        for date in &live_dates {
+        for date in live_dates
+            .iter()
+            .chain(outdated.iter().map(|day| &day.date))
+        {
             tx.execute(
                 "DELETE FROM cost_days WHERE provider = ?1 AND session_id = ?2 AND date = ?3",
                 params![provider, identity.session_id, date],
@@ -373,8 +381,8 @@ impl LocalIndex {
             let mut insert = tx.prepare(
                 "INSERT INTO cost_days (provider, session_id, date, model, timestamp, cost, \
                  cost_available, input_tokens, cached_input_tokens, output_tokens, \
-                 reasoning_output_tokens, total_tokens) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                 reasoning_output_tokens, total_tokens, counting) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             )?;
             for day in &merged {
                 insert.execute(params![
@@ -390,6 +398,7 @@ impl LocalIndex {
                     to_sql_int(day.output_tokens),
                     to_sql_int(day.reasoning_output_tokens),
                     to_sql_int(day.total_tokens),
+                    day.counting,
                 ])?;
             }
         }
@@ -693,8 +702,9 @@ impl LocalIndex {
             std::collections::HashMap::new();
         for chunk in identities.chunks(COST_DAYS_CHUNK) {
             let values = vec!["(?, ?)"; chunk.len()].join(", ");
+            let columns = cost_day_columns(self.schema_version);
             let sql = format!(
-                "SELECT provider, session_id, {COST_DAY_COLUMNS} FROM cost_days \
+                "SELECT provider, session_id, {columns} FROM cost_days \
                  WHERE (provider, session_id) IN (VALUES {values}) \
                  ORDER BY provider, session_id, date, model"
             );
@@ -1389,8 +1399,9 @@ fn select_cost_days(
     identity: &SessionIdentity,
 ) -> rusqlite::Result<Vec<CostDayInput>> {
     let mut statement = conn.prepare_cached(&format!(
-        "SELECT {COST_DAY_COLUMNS} FROM cost_days WHERE provider = ?1 AND session_id = ?2 \
-         ORDER BY date, model"
+        "SELECT {} FROM cost_days WHERE provider = ?1 AND session_id = ?2 \
+         ORDER BY date, model",
+        cost_day_columns(SCHEMA_VERSION)
     ))?;
     let rows = statement.query_map(
         params![identity.provider.as_key(), identity.session_id],
@@ -1403,10 +1414,20 @@ fn select_cost_days(
 /// each, well under SQLite's parameter limit.
 const COST_DAYS_CHUNK: usize = 400;
 
-const COST_DAY_COLUMNS: &str = "date, model, timestamp, cost, cost_available, input_tokens, \
-     cached_input_tokens, output_tokens, reasoning_output_tokens, total_tokens";
+/// The columns [`cost_day_from_sql`] reads, from a file of schema
+/// `version`: a file opened read-only is not migrated, and every row of one
+/// older than version 3 was counted by rule 1.
+fn cost_day_columns(version: i64) -> &'static str {
+    if version >= 3 {
+        "date, model, timestamp, cost, cost_available, input_tokens, cached_input_tokens, \
+         output_tokens, reasoning_output_tokens, total_tokens, counting"
+    } else {
+        "date, model, timestamp, cost, cost_available, input_tokens, cached_input_tokens, \
+         output_tokens, reasoning_output_tokens, total_tokens, 1"
+    }
+}
 
-/// A [`COST_DAY_COLUMNS`] row starting at column `at`.
+/// A [`cost_day_columns`] row starting at column `at`.
 fn cost_day_from_sql(row: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<CostDayInput> {
     Ok(CostDayInput {
         date: row.get(at)?,
@@ -1419,6 +1440,7 @@ fn cost_day_from_sql(row: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<Cos
         output_tokens: from_sql_int(row.get(at + 7)?),
         reasoning_output_tokens: from_sql_int(row.get(at + 8)?),
         total_tokens: from_sql_int(row.get(at + 9)?),
+        counting: row.get(at + 10)?,
     })
 }
 

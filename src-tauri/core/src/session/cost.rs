@@ -1,16 +1,21 @@
 // src-tauri/core/src/session/cost.rs
 
+use super::cache::FileVersion;
+use super::claude_usage::{billed_usage, BilledUsage, TokenCounts};
 use super::project_name_from_path;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
-use std::path::PathBuf;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 /// Per-model pricing in USD per million tokens.
 pub(crate) struct ModelPricing {
     input: f64,
-    cache_write: f64,
+    /// A cache write kept for 5 minutes: 1.25x input.
+    cache_write_5m: f64,
+    /// A cache write kept for 1 hour: 2x input.
+    cache_write_1h: f64,
     cache_read: f64,
     output: f64,
 }
@@ -61,8 +66,10 @@ pub(crate) fn estimate_codex_cost(
 /// Map model ID strings to their pricing. Handles both dated and undated variants.
 ///
 /// Prices in USD per million tokens: Claude Code v2.1.76 binary (2026-03-15)
-/// for 4.5/4.6 and older; the Claude API model table (checked 2026-12-09) for
-/// Opus 4.7 and later, Sonnet 5.x, Haiku 5.5 and Fable/Mythos 5.x.
+/// for 4.5/4.6 and older; https://platform.claude.com/docs/en/about-claude/pricing
+/// (checked 2026-12-22) for Opus 4.7 and later, Sonnet 5.x, Haiku 5.5 and
+/// Fable/Mythos 5.x. Not modelled: the 1.1x of US-only inference and
+/// per-use charges such as web search.
 /// Prefixes are tested longest first: `claude-opus-5-5` before `claude-opus-5`.
 pub(crate) fn get_pricing(model: &str, speed: &str) -> Option<ModelPricing> {
     get_pricing_for_prompt(model, speed, 0)
@@ -76,15 +83,16 @@ const HAIKU_5_5_TIER_TOKENS: u64 = 100_000;
 /// long. Only Claude Haiku 5.5 prices by prompt length.
 fn get_pricing_for_prompt(model: &str, speed: &str, prompt_tokens: u64) -> Option<ModelPricing> {
     let fast = speed == "fast";
-    // (input, output, cache read) per MTok. A 5-minute cache write is 1.25x
+    let is = |prefixes: &[&str]| prefixes.iter().any(|prefix| model.starts_with(prefix));
+    // (input, output, cache read) per MTok; cache writes are a multiple of
     // input on every model. `fast_x` multiplies every rate in fast mode.
-    let (input, output, cache_read, fast_x) = if model.starts_with("claude-sonnet-5-5") {
+    let (input, output, cache_read, fast_x) = if is(&["claude-sonnet-5-6", "claude-sonnet-5-5"]) {
         (2.0, 10.0, 0.10, 1.0)
     } else if model.starts_with("claude-sonnet-5") {
         (2.0, 10.0, 0.20, 1.0)
     } else if model.starts_with("claude-sonnet") {
         (3.0, 15.0, 0.30, 1.0)
-    } else if model.starts_with("claude-opus-5-5") {
+    } else if is(&["claude-opus-5-6", "claude-opus-5-5"]) {
         (4.0, 20.0, 0.20, 2.0)
     } else if model.starts_with("claude-opus-5") {
         (5.0, 25.0, 0.50, 2.0)
@@ -116,40 +124,51 @@ fn get_pricing_for_prompt(model: &str, speed: &str, prompt_tokens: u64) -> Optio
     let x = if fast { fast_x } else { 1.0 };
     Some(ModelPricing {
         input: input * x,
-        cache_write: input * 1.25 * x,
+        cache_write_5m: input * 1.25 * x,
+        cache_write_1h: input * 2.0 * x,
         cache_read: cache_read * x,
         output: output * x,
     })
 }
 
-/// Calculate USD cost from token counts, model ID, and speed mode.
+/// USD cost of one model run. 0 for a model without a price.
+pub(crate) fn token_cost(model: &str, speed: &str, tokens: &TokenCounts) -> f64 {
+    let Some(pricing) = get_pricing_for_prompt(model, speed, tokens.prompt()) else {
+        return 0.0;
+    };
+    (tokens.input as f64 * pricing.input
+        + tokens.output as f64 * pricing.output
+        + tokens.cache_write_5m as f64 * pricing.cache_write_5m
+        + tokens.cache_write_1h as f64 * pricing.cache_write_1h
+        + tokens.cache_read as f64 * pricing.cache_read)
+        / 1_000_000.0
+}
+
+/// [`token_cost`] of one run whose cache writes were all for 5 minutes.
+#[cfg(test)]
 pub(crate) fn calculate_cost(
     model: &str,
     speed: &str,
-    input_tokens: u64,
-    output_tokens: u64,
-    cache_creation: u64,
+    input: u64,
+    output: u64,
+    cache_write_5m: u64,
     cache_read: u64,
 ) -> f64 {
-    let prompt_tokens = input_tokens + cache_creation + cache_read;
-    let Some(pricing) = get_pricing_for_prompt(model, speed, prompt_tokens) else {
-        return 0.0;
+    let tokens = TokenCounts {
+        input,
+        output,
+        cache_write_5m,
+        cache_write_1h: 0,
+        cache_read,
     };
-    (input_tokens as f64 * pricing.input
-        + output_tokens as f64 * pricing.output
-        + cache_creation as f64 * pricing.cache_write
-        + cache_read as f64 * pricing.cache_read)
-        / 1_000_000.0
+    token_cost(model, speed, &tokens)
 }
 
 /// Token usage extracted from a single assistant message line.
 struct UsageEntry {
-    model: String,
-    speed: String,
-    input_tokens: u64,
-    output_tokens: u64,
-    cache_creation_input_tokens: u64,
-    cache_read_input_tokens: u64,
+    /// `message.id`: the lines of one message share it.
+    message_id: Option<String>,
+    runs: Vec<BilledUsage>,
     timestamp: String,
     session_id: String,
     cwd: String,
@@ -176,56 +195,19 @@ fn parse_line(line: &str) -> Option<ParsedLine> {
     match entry_type {
         "assistant" => {
             let msg = obj.get("message")?;
-            let usage = msg.get("usage")?;
-            let model = msg
-                .get("model")
-                .and_then(|v| v.as_str())
-                .unwrap_or("unknown");
-
-            // Skip synthetic messages — they carry zero tokens and produce empty cost records
-            if model == "<synthetic>" {
-                return None;
-            }
-
-            let speed = usage
-                .get("speed")
-                .and_then(|v| v.as_str())
-                .unwrap_or("standard");
-
+            let text = |value: &Value, key: &str| {
+                value
+                    .get(key)
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string()
+            };
             Some(ParsedLine::Usage(UsageEntry {
-                model: model.to_string(),
-                speed: speed.to_string(),
-                input_tokens: usage
-                    .get("input_tokens")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(0),
-                output_tokens: usage
-                    .get("output_tokens")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(0),
-                cache_creation_input_tokens: usage
-                    .get("cache_creation_input_tokens")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(0),
-                cache_read_input_tokens: usage
-                    .get("cache_read_input_tokens")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(0),
-                timestamp: obj
-                    .get("timestamp")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string(),
-                session_id: obj
-                    .get("sessionId")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string(),
-                cwd: obj
-                    .get("cwd")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string(),
+                message_id: Some(text(msg, "id")).filter(|id| !id.is_empty()),
+                runs: billed_usage(msg)?,
+                timestamp: text(&obj, "timestamp"),
+                session_id: text(&obj, "sessionId"),
+                cwd: text(&obj, "cwd"),
             }))
         }
         "custom-title" => {
@@ -279,7 +261,7 @@ fn parse_line(line: &str) -> Option<ParsedLine> {
     }
 }
 
-/// A single session's cost record (stored in cache).
+/// What one session used of one model on one day (stored in cache).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionCostRecord {
@@ -292,7 +274,7 @@ pub struct SessionCostRecord {
     pub worktree: Option<String>,
     pub project: String,
     pub project_name: String,
-    pub model: String, // primary model (highest cost)
+    pub model: String,
     #[serde(default = "default_provider")]
     pub provider: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -374,7 +356,7 @@ pub struct ModelCost {
 }
 
 /// Bump this when pricing or token counting logic changes to force cache rebuild.
-const CACHE_VERSION: u32 = 7;
+const CACHE_VERSION: u32 = 8;
 
 /// Threads that scan changed transcripts. Each streams its file but keeps
 /// that file's usage entries until it ends, so this caps how many files'
@@ -387,10 +369,31 @@ struct CostCache {
     /// Cache format version — mismatches trigger full rebuild
     #[serde(default)]
     version: u32,
-    /// Per-file mtime (unix seconds) — used to skip unchanged files
-    file_mtimes: HashMap<String, u64>,
-    /// All session cost records
-    sessions: Vec<SessionCostRecord>,
+    /// What each transcript held when it was last read, by path. A deleted
+    /// transcript keeps its entry.
+    files: HashMap<String, CachedFile>,
+}
+
+impl CostCache {
+    /// The cache at `path`, empty when missing, unreadable or of another
+    /// version.
+    fn load(path: &Path) -> Self {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|json| serde_json::from_str(&json).ok())
+            .filter(|cache: &CostCache| cache.version == CACHE_VERSION)
+            .unwrap_or(CostCache {
+                version: CACHE_VERSION,
+                files: HashMap::new(),
+            })
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CachedFile {
+    len: u64,
+    modified_nanos: u64,
+    records: Vec<SessionCostRecord>,
 }
 
 /// Map a model ID to a short display name: "claude-opus-5-5" -> "Opus 5.5",
@@ -427,16 +430,19 @@ fn date_from_timestamp(ts: &str) -> String {
     ts.get(..10).unwrap_or("unknown").to_string()
 }
 
-/// Scan a single JSONL file and return per-(session, date) cost records.
-fn scan_file(path: &std::path::Path) -> Vec<SessionCostRecord> {
+/// Scan a single JSONL file and return one cost record per (session, date,
+/// model), sorted. `None` when the file cannot be opened.
+///
+/// A message counts once, at the time of its first line and with the usage
+/// of its last one: Claude Code repeats a message's usage on the line of
+/// every content block.
+fn scan_file(path: &Path) -> Option<Vec<SessionCostRecord>> {
     // Stream line by line: a live transcript can be hundreds of MB.
-    let Ok(file) = std::fs::File::open(path) else {
-        return vec![];
-    };
+    let file = std::fs::File::open(path).ok()?;
     let lines = std::io::BufRead::lines(std::io::BufReader::new(file)).map_while(Result::ok);
 
-    // Group entries by (session_id, date) in a single pass, and collect session name info
-    let mut by_key: HashMap<(String, String), Vec<UsageEntry>> = HashMap::new();
+    let mut messages: Vec<UsageEntry> = Vec::new();
+    let mut message_at: HashMap<String, usize> = HashMap::new();
     let mut cwd_by_session: HashMap<String, String> = HashMap::new();
     let mut custom_titles: HashMap<String, String> = HashMap::new();
     let mut first_user_msg: HashMap<String, String> = HashMap::new();
@@ -444,15 +450,22 @@ fn scan_file(path: &std::path::Path) -> Vec<SessionCostRecord> {
     for line in lines {
         match parse_line(&line) {
             Some(ParsedLine::Usage(entry)) => {
-                if !entry.session_id.is_empty() {
-                    let sid = entry.session_id.clone();
-                    if !entry.cwd.is_empty() {
-                        cwd_by_session
-                            .entry(sid.clone())
-                            .or_insert_with(|| entry.cwd.clone());
+                if entry.session_id.is_empty() {
+                    continue;
+                }
+                if !entry.cwd.is_empty() {
+                    cwd_by_session
+                        .entry(entry.session_id.clone())
+                        .or_insert_with(|| entry.cwd.clone());
+                }
+                match entry.message_id.as_ref().and_then(|id| message_at.get(id)) {
+                    Some(&at) => messages[at].runs = entry.runs,
+                    None => {
+                        if let Some(id) = &entry.message_id {
+                            message_at.insert(id.clone(), messages.len());
+                        }
+                        messages.push(entry);
                     }
-                    let date = date_from_timestamp(&entry.timestamp);
-                    by_key.entry((sid, date)).or_default().push(entry);
                 }
             }
             Some(ParsedLine::Name(SessionNameInfo::CustomTitle { session_id, title })) => {
@@ -468,98 +481,94 @@ fn scan_file(path: &std::path::Path) -> Vec<SessionCostRecord> {
         }
     }
 
-    // Pre-compute project_name per session to avoid redundant path parsing
-    let name_by_session: HashMap<&str, String> = cwd_by_session
-        .iter()
-        .map(|(sid, cwd)| (sid.as_str(), project_name_from_path(cwd)))
-        .collect();
+    // Resolve session name: custom title > first user message (truncated) > empty
+    let session_name = |session_id: &str| -> String {
+        if let Some(title) = custom_titles.get(session_id) {
+            return title.clone();
+        }
+        let Some(message) = first_user_msg.get(session_id) else {
+            return String::new();
+        };
+        let truncated: String = message.chars().take(40).collect();
+        if truncated.len() < message.len() {
+            format!("{}…", truncated)
+        } else {
+            truncated
+        }
+    };
 
-    let mut records = Vec::new();
+    let mut records = Records::default();
+    for message in &messages {
+        for run in &message.runs {
+            let tokens = &run.tokens;
+            let cwd = cwd_by_session.get(&message.session_id);
+            records.add(SessionCostRecord {
+                session_id: message.session_id.clone(),
+                repo_root: None,
+                worktree: None,
+                project: cwd.cloned().unwrap_or_default(),
+                project_name: String::new(),
+                model: run.model.clone(),
+                provider: default_provider(),
+                surface: None,
+                agent_kind: None,
+                cost: token_cost(&run.model, &run.speed, tokens),
+                cost_available: get_pricing(&run.model, &run.speed).is_some(),
+                input_tokens: tokens.input,
+                cached_input_tokens: tokens.cache_read,
+                output_tokens: tokens.output,
+                reasoning_output_tokens: 0,
+                total_tokens: tokens.input + tokens.output,
+                timestamp: message.timestamp.clone(),
+                date: date_from_timestamp(&message.timestamp),
+                session_name: String::new(),
+                source_gone: false,
+            });
+        }
+    }
+    let mut records = records.into_vec();
+    for record in &mut records {
+        record.project_name = project_name_from_path(&record.project);
+        record.session_name = session_name(&record.session_id);
+    }
+    Some(records)
+}
 
-    for ((session_id, date), day_entries) in by_key {
-        let cwd = cwd_by_session.get(&session_id).cloned().unwrap_or_default();
-        let project_name = name_by_session
-            .get(session_id.as_str())
-            .cloned()
-            .unwrap_or_else(|| project_name_from_path(&cwd));
+/// Claude Code cost records, one per (session, date, model).
+#[derive(Default)]
+struct Records(BTreeMap<(String, String, String), SessionCostRecord>);
 
-        let mut cost_by_model: HashMap<String, f64> = HashMap::new();
-        let mut total_cost = 0.0;
-        let mut total_tokens: u64 = 0;
-        let mut input_tokens: u64 = 0;
-        let mut cached_input_tokens: u64 = 0;
-        let mut output_tokens: u64 = 0;
-        let mut cost_available = false;
-        let mut earliest_ts = &day_entries[0].timestamp;
-
-        for e in &day_entries {
-            let c = calculate_cost(
-                &e.model,
-                &e.speed,
-                e.input_tokens,
-                e.output_tokens,
-                e.cache_creation_input_tokens,
-                e.cache_read_input_tokens,
-            );
-            total_cost += c;
-            total_tokens += e.input_tokens + e.output_tokens;
-            input_tokens += e.input_tokens;
-            cached_input_tokens += e.cache_read_input_tokens;
-            output_tokens += e.output_tokens;
-            cost_available |= get_pricing(&e.model, &e.speed).is_some();
-            *cost_by_model.entry(e.model.clone()).or_default() += c;
-            if e.timestamp < *earliest_ts {
-                earliest_ts = &e.timestamp;
+impl Records {
+    /// Add `record` to the one of the same session, date and model. The
+    /// first one added gives the session fields.
+    fn add(&mut self, record: SessionCostRecord) {
+        let key = (
+            record.session_id.clone(),
+            record.date.clone(),
+            record.model.clone(),
+        );
+        match self.0.entry(key) {
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                slot.insert(record);
+            }
+            std::collections::btree_map::Entry::Occupied(mut slot) => {
+                let into = slot.get_mut();
+                into.cost += record.cost;
+                into.cost_available |= record.cost_available;
+                into.input_tokens += record.input_tokens;
+                into.cached_input_tokens += record.cached_input_tokens;
+                into.output_tokens += record.output_tokens;
+                into.total_tokens += record.total_tokens;
+                if record.timestamp < into.timestamp {
+                    into.timestamp = record.timestamp;
+                }
             }
         }
-
-        let primary_model = cost_by_model
-            .iter()
-            .max_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal))
-            .map(|(m, _)| m.clone())
-            .unwrap_or_default();
-
-        // Resolve session name: custom title > first user message (truncated) > empty
-        let session_name = custom_titles
-            .get(&session_id)
-            .cloned()
-            .or_else(|| {
-                first_user_msg.get(&session_id).map(|msg| {
-                    let truncated: String = msg.chars().take(40).collect();
-                    if truncated.len() < msg.len() {
-                        format!("{}…", truncated)
-                    } else {
-                        truncated
-                    }
-                })
-            })
-            .unwrap_or_default();
-
-        records.push(SessionCostRecord {
-            session_id,
-            repo_root: None,
-            worktree: None,
-            project: cwd,
-            project_name,
-            model: primary_model,
-            provider: default_provider(),
-            surface: None,
-            agent_kind: None,
-            cost: total_cost,
-            cost_available,
-            input_tokens,
-            cached_input_tokens,
-            output_tokens,
-            reasoning_output_tokens: 0,
-            total_tokens,
-            timestamp: earliest_ts.clone(),
-            date,
-            session_name,
-            source_gone: false,
-        });
     }
 
-    records
+    fn into_vec(self) -> Vec<SessionCostRecord> {
+        self.0.into_values().collect()
+    }
 }
 
 pub(crate) fn codex_cost_records(home_dir: &std::path::Path) -> Vec<SessionCostRecord> {
@@ -651,7 +660,7 @@ pub fn get_cost_data_in(
 }
 
 /// The flat cost records that [`get_cost_data_in`] aggregates: one per
-/// (session, day) for Claude Code and Pi, one per (session, day, model) for
+/// (session, day) for Pi, one per (session, day, model) for Claude Code and
 /// Codex. Updates the Claude Code cache at `cache_path` as
 /// [`get_cost_data_in`] does.
 pub fn session_records_in(
@@ -675,143 +684,205 @@ pub(crate) fn session_records_with(
     Ok(sessions)
 }
 
-/// Claude Code's cost records: every transcript under `~/.claude/projects/`,
-/// through the cache at `cache_path`, which is updated.
-pub(crate) fn claude_cost_records(
-    home_dir: &std::path::Path,
-    cache_path: &std::path::Path,
-) -> Result<Vec<SessionCostRecord>, String> {
-    let projects_dir = home_dir.join(".claude").join("projects");
+/// A transcript below `~/.claude/projects/<project>/`.
+struct Transcript {
+    path: PathBuf,
+    /// The path below the project folder: the same transcript when Claude
+    /// Code moves it to another project folder.
+    name: PathBuf,
+}
 
-    // Load existing cache, rebuild if version mismatch (pricing/logic changed)
-    let mut cache: CostCache = std::fs::read_to_string(cache_path)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .map(|c: CostCache| {
-            if c.version != CACHE_VERSION {
-                CostCache {
-                    version: CACHE_VERSION,
-                    file_mtimes: HashMap::new(),
-                    sessions: vec![],
-                }
-            } else {
-                c
-            }
-        })
-        .unwrap_or(CostCache {
-            version: CACHE_VERSION,
-            file_mtimes: HashMap::new(),
-            sessions: vec![],
-        });
-
-    // Collect all JSONL candidate files with their mtimes
-    let mut candidates: Vec<(String, PathBuf, u64)> = Vec::new();
-    if let Ok(project_entries) = std::fs::read_dir(&projects_dir) {
-        for project_entry in project_entries.flatten() {
-            let project_path = project_entry.path();
-            if !project_path.is_dir() {
-                continue;
-            }
-            if let Ok(files) = std::fs::read_dir(&project_path) {
-                for file_entry in files.flatten() {
-                    let file_path = file_entry.path();
-                    if file_path.extension().and_then(|e| e.to_str()) == Some("jsonl") {
-                        if let Some(stem) = file_path.file_stem().and_then(|s| s.to_str()) {
-                            if !stem.starts_with("agent-") && stem.contains('-') {
-                                let mtime = file_entry
-                                    .metadata()
-                                    .and_then(|m| m.modified())
-                                    .ok()
-                                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                                    .map(|d| d.as_secs())
-                                    .unwrap_or(0);
-                                let key = file_path.to_string_lossy().to_string();
-                                candidates.push((key, file_path, mtime));
-                            }
-                        }
-                    }
-                }
-            }
-        }
+/// The session transcripts `<project>/<id>.jsonl` and the subagent
+/// transcripts anywhere below `<project>/<id>/subagents/`. Subagent links
+/// are skipped: they point at a transcript that is listed by itself.
+fn claude_transcripts(projects_dir: &Path) -> Vec<Transcript> {
+    fn entries(dir: &Path) -> impl Iterator<Item = std::fs::DirEntry> {
+        std::fs::read_dir(dir).into_iter().flatten().flatten()
+    }
+    fn is_dir(entry: &std::fs::DirEntry) -> bool {
+        entry.file_type().is_ok_and(|kind| kind.is_dir())
+    }
+    fn is_jsonl(path: &Path) -> bool {
+        path.extension().and_then(|e| e.to_str()) == Some("jsonl")
+    }
+    fn is_agent(path: &Path) -> bool {
+        path.file_stem()
+            .and_then(|s| s.to_str())
+            .is_some_and(|stem| stem.starts_with("agent-"))
     }
 
-    // Find files that are new or modified since last cache
-    let files_to_scan: Vec<(String, PathBuf)> = candidates
-        .iter()
-        .filter(|(key, _, mtime)| {
-            cache
-                .file_mtimes
-                .get(key)
-                .is_none_or(|cached_mtime| mtime > cached_mtime)
-        })
-        .map(|(key, path, _)| (key.clone(), path.clone()))
-        .collect();
-
-    if !files_to_scan.is_empty() {
-        // Remove stale session records from files we're about to re-scan
-        let rescan_paths: std::collections::HashSet<&str> =
-            files_to_scan.iter().map(|(k, _)| k.as_str()).collect();
-
-        // We need to identify which sessions came from which file.
-        // Since we don't track that, re-scan all changed files and
-        // remove sessions whose session_id appears in the new scan.
-        // A few workers share the file list, so only a few transcripts are
-        // in memory at once, whatever the number of changed files.
-        let new_records: Vec<SessionCostRecord> = {
-            let matched: Mutex<Vec<SessionCostRecord>> = Mutex::new(Vec::new());
-            let next = AtomicUsize::new(0);
-            let workers = std::thread::available_parallelism()
-                .map_or(1, |n| n.get())
-                .min(COST_SCAN_WORKERS);
-            std::thread::scope(|scope| {
-                let handles: Vec<_> = (0..workers)
-                    .map(|_| {
-                        scope.spawn(|| {
-                            while let Some((_, path)) =
-                                files_to_scan.get(next.fetch_add(1, Ordering::Relaxed))
-                            {
-                                let records = scan_file(path);
-                                matched.lock().unwrap().extend(records);
-                            }
-                        })
-                    })
-                    .collect();
-                for h in handles {
-                    let _ = h.join();
-                }
-            });
-            matched
-                .into_inner()
-                .map_err(|e| format!("Mutex poisoned: {e}"))?
-        };
-
-        // Merge: remove old records for sessions that appear in new_records
-        let new_session_ids: std::collections::HashSet<&str> =
-            new_records.iter().map(|r| r.session_id.as_str()).collect();
-        cache
-            .sessions
-            .retain(|r| !new_session_ids.contains(r.session_id.as_str()));
-        cache.sessions.extend(new_records);
-
-        // Update mtimes for scanned files
-        for (key, _, mtime) in &candidates {
-            if rescan_paths.contains(key.as_str()) {
-                cache.file_mtimes.insert(key.clone(), *mtime);
+    let mut paths = Vec::new();
+    for project in entries(projects_dir).map(|entry| entry.path()) {
+        let mut found = Vec::new();
+        let mut folders = Vec::new();
+        for entry in entries(&project) {
+            let path = entry.path();
+            if is_dir(&entry) {
+                folders.push(path.join("subagents"));
+            } else if is_jsonl(&path)
+                && !is_agent(&path)
+                && path
+                    .file_stem()
+                    .is_some_and(|stem| stem.to_string_lossy().contains('-'))
+            {
+                found.push(path);
             }
         }
-
-        // Also add mtimes for files we didn't scan (first-time cache build)
-        for (key, _, mtime) in &candidates {
-            cache.file_mtimes.entry(key.clone()).or_insert(*mtime);
+        while let Some(folder) = folders.pop() {
+            for entry in entries(&folder) {
+                let path = entry.path();
+                if is_dir(&entry) {
+                    folders.push(path);
+                } else if is_jsonl(&path)
+                    && is_agent(&path)
+                    && entry.file_type().is_ok_and(|kind| kind.is_file())
+                {
+                    found.push(path);
+                }
+            }
         }
+        paths.extend(found.into_iter().map(|path| Transcript {
+            name: path.strip_prefix(&project).unwrap_or(&path).to_path_buf(),
+            path,
+        }));
+    }
+    paths
+}
 
-        // Write updated cache
+/// The session whose subagent wrote the transcript at `path`:
+/// `<project>/<id>/subagents/…`. `None` for a session's own transcript.
+fn parent_session(path: &Path, projects_dir: &Path) -> Option<String> {
+    let mut parts = path.strip_prefix(projects_dir).ok()?.components().skip(1);
+    let session = parts.next()?;
+    parts.next()?;
+    Some(session.as_os_str().to_string_lossy().into_owned())
+}
+
+/// Claude Code's cost records: every transcript under `~/.claude/projects/`,
+/// through the cache at `cache_path`, which is updated. One record per
+/// session, day and model; a session's subagents count towards it.
+///
+/// Known limit: a message is counted once per file. A forked session that
+/// copies its parent's messages counts them again.
+pub(crate) fn claude_cost_records(
+    home_dir: &Path,
+    cache_path: &Path,
+) -> Result<Vec<SessionCostRecord>, String> {
+    let projects_dir = home_dir.join(".claude").join("projects");
+    let mut cache = CostCache::load(cache_path);
+    let transcripts = claude_transcripts(&projects_dir);
+
+    // Files that are new or changed since they were cached.
+    let to_scan: Vec<(String, &Path, u64, u64)> = transcripts
+        .iter()
+        .filter_map(|transcript| {
+            let version = FileVersion::read(&transcript.path).ok()?;
+            let modified = u64::try_from(version.modified_nanos).unwrap_or(u64::MAX);
+            let key = transcript.path.to_string_lossy().into_owned();
+            let unchanged = cache.files.get(&key).is_some_and(|cached| {
+                cached.len == version.len && cached.modified_nanos == modified
+            });
+            (!unchanged).then_some((key, transcript.path.as_path(), version.len, modified))
+        })
+        .collect();
+
+    // A few workers share the file list, so only a few transcripts are in
+    // memory at once, whatever the number of changed files.
+    let scanned: Mutex<Vec<(String, CachedFile)>> = Mutex::new(Vec::new());
+    let next = AtomicUsize::new(0);
+    let workers = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(COST_SCAN_WORKERS)
+        .min(to_scan.len());
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                while let Some((key, path, len, modified_nanos)) =
+                    to_scan.get(next.fetch_add(1, Ordering::Relaxed))
+                {
+                    if let Some(records) = scan_file(path) {
+                        let file = CachedFile {
+                            len: *len,
+                            modified_nanos: *modified_nanos,
+                            records,
+                        };
+                        scanned.lock().unwrap().push((key.clone(), file));
+                    }
+                }
+            });
+        }
+    });
+    let scanned = scanned
+        .into_inner()
+        .map_err(|e| format!("Mutex poisoned: {e}"))?;
+
+    // A cached file that is gone but now sits in another project folder was
+    // moved: its old entry would count it twice.
+    let present: HashSet<&Path> = transcripts.iter().map(|t| t.path.as_path()).collect();
+    let names: HashSet<&Path> = transcripts.iter().map(|t| t.name.as_path()).collect();
+    let before = cache.files.len();
+    cache.files.retain(|key, _| {
+        let path = Path::new(key);
+        let name: PathBuf = path
+            .strip_prefix(&projects_dir)
+            .unwrap_or(path)
+            .components()
+            .skip(1)
+            .collect();
+        present.contains(path) || !names.contains(name.as_path())
+    });
+    let changed = !scanned.is_empty() || cache.files.len() != before;
+    cache.files.extend(scanned);
+
+    if changed {
         if let Ok(json) = serde_json::to_string(&cache) {
             let _ = replace_file(cache_path, json.as_bytes());
         }
     }
+    Ok(session_records(cache.files, &projects_dir))
+}
 
-    Ok(cache.sessions)
+/// The records of all `files`, with each subagent's usage added to the
+/// session that started it.
+fn session_records(
+    files: HashMap<String, CachedFile>,
+    projects_dir: &Path,
+) -> Vec<SessionCostRecord> {
+    let mut files: Vec<(String, CachedFile)> = files.into_iter().collect();
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    let (subagents, sessions): (Vec<_>, Vec<_>) = files
+        .into_iter()
+        .map(|(key, file)| (parent_session(Path::new(&key), projects_dir), file.records))
+        .partition(|(parent, _)| parent.is_some());
+
+    let mut records = Records::default();
+    // Project, its name and the session name, by session.
+    let mut fields: HashMap<String, (String, String, String)> = HashMap::new();
+    for record in sessions.into_iter().flat_map(|(_, records)| records) {
+        fields.entry(record.session_id.clone()).or_insert_with(|| {
+            (
+                record.project.clone(),
+                record.project_name.clone(),
+                record.session_name.clone(),
+            )
+        });
+        records.add(record);
+    }
+    for (parent, subagent_records) in subagents {
+        for mut record in subagent_records {
+            record.session_id = parent.clone().unwrap_or_default();
+            // A subagent may work in a folder of its own, and its first
+            // message is not the session's.
+            record.session_name = String::new();
+            if let Some((project, project_name, session_name)) = fields.get(&record.session_id) {
+                record.project = project.clone();
+                record.project_name = project_name.clone();
+                record.session_name = session_name.clone();
+            }
+            records.add(record);
+        }
+    }
+    records.into_vec()
 }
 
 /// Temp files of [`replace_file`] older than this are left from a crash and
@@ -986,7 +1057,6 @@ pub(crate) fn aggregate(sessions: &[SessionCostRecord]) -> CostData {
     // --- Model costs (sorted by cost desc) ---
     let mut by_model: HashMap<(String, String), (f64, u64, bool)> = HashMap::new();
     for s in sessions {
-        // Attribute entire session cost to its primary model for simplicity
         let entry = by_model
             .entry((s.provider.clone(), s.model.clone()))
             .or_insert((0.0, 0, false));
@@ -1040,7 +1110,7 @@ mod tests {
 
     fn assert_rates(model: &str, speed: &str, want: (f64, f64, f64, f64)) {
         let p = get_pricing(model, speed).unwrap_or_else(|| panic!("{model} has no price"));
-        let got = (p.input, p.cache_write, p.cache_read, p.output);
+        let got = (p.input, p.cache_write_5m, p.cache_read, p.output);
         let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
         assert!(
             close(got.0, want.0)
@@ -1247,11 +1317,11 @@ mod tests {
         let line = r#"{"type":"assistant","sessionId":"abc-123","timestamp":"2026-02-28T10:00:00Z","cwd":"/Users/you/proj","message":{"model":"claude-sonnet-4-6","role":"assistant","id":"m1","content":[],"usage":{"input_tokens":100,"output_tokens":200,"cache_creation_input_tokens":300,"cache_read_input_tokens":400}}}"#;
         let parsed = parse_line(line).unwrap();
         if let ParsedLine::Usage(entry) = parsed {
-            assert_eq!(entry.model, "claude-sonnet-4-6");
-            assert_eq!(entry.input_tokens, 100);
-            assert_eq!(entry.output_tokens, 200);
-            assert_eq!(entry.cache_creation_input_tokens, 300);
-            assert_eq!(entry.cache_read_input_tokens, 400);
+            assert_eq!(entry.runs[0].model, "claude-sonnet-4-6");
+            assert_eq!(entry.runs[0].tokens.input, 100);
+            assert_eq!(entry.runs[0].tokens.output, 200);
+            assert_eq!(entry.runs[0].tokens.cache_write_5m, 300);
+            assert_eq!(entry.runs[0].tokens.cache_read, 400);
             assert_eq!(entry.session_id, "abc-123");
         } else {
             panic!("Expected ParsedLine::Usage");
@@ -1459,7 +1529,7 @@ mod tests {
         let written: CostCache =
             serde_json::from_str(&std::fs::read_to_string(&cache).unwrap()).unwrap();
         assert_eq!(written.version, CACHE_VERSION);
-        assert_eq!(written.sessions.len(), 1);
+        assert_eq!(written.files.len(), 1);
         let mut names: Vec<_> = std::fs::read_dir(&cache_dir)
             .unwrap()
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
@@ -1486,7 +1556,7 @@ mod tests {
         ].join("\n");
         std::fs::write(&file, &content).unwrap();
 
-        let records = scan_file(&file);
+        let records = scan_file(&file).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
 
         assert_eq!(records.len(), 2, "Should produce 2 records for 2 days");
@@ -1528,7 +1598,7 @@ mod tests {
         ].join("\n");
         std::fs::write(&file, &content).unwrap();
 
-        let records = scan_file(&file);
+        let records = scan_file(&file).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
 
         assert_eq!(
@@ -1683,7 +1753,7 @@ mod tests {
         ].join("\n");
         std::fs::write(&file, &content).unwrap();
 
-        let records = scan_file(&file);
+        let records = scan_file(&file).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
 
         assert_eq!(records.len(), 2);
@@ -1762,5 +1832,231 @@ mod tests {
             .unwrap();
         assert!((day20.cost - 1.0).abs() < 1e-10);
         assert!((day21.cost - 2.0).abs() < 1e-10);
+    }
+
+    /// One assistant line: `id` is the message, `usage` its token counts.
+    fn assistant_line(session: &str, at: &str, id: &str, model: &str, usage: &str) -> String {
+        format!(
+            r#"{{"type":"assistant","sessionId":"{session}","timestamp":"{at}","cwd":"/tmp/proj","message":{{"id":"{id}","model":"{model}","content":[],"usage":{usage}}}}}"#
+        )
+    }
+
+    /// A home with the transcripts `files` (path below the project folder,
+    /// lines) in `.claude/projects/-p/`.
+    fn claude_home(files: &[(&str, &[String])]) -> tempfile::TempDir {
+        let home = tempfile::tempdir().unwrap();
+        for (name, lines) in files {
+            write_transcript(home.path(), name, lines);
+        }
+        home
+    }
+
+    fn write_transcript(home: &Path, name: &str, lines: &[String]) {
+        let path = home.join(".claude/projects/-p").join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, lines.join("\n")).unwrap();
+    }
+
+    fn records_of(home: &Path) -> Vec<SessionCostRecord> {
+        claude_cost_records(home, &home.join("cost-cache.json")).unwrap()
+    }
+
+    /// (session, date, model, total tokens) of each record.
+    fn rows(records: &[SessionCostRecord]) -> Vec<(&str, &str, &str, u64)> {
+        records
+            .iter()
+            .map(|r| {
+                (
+                    r.session_id.as_str(),
+                    r.date.as_str(),
+                    r.model.as_str(),
+                    r.total_tokens,
+                )
+            })
+            .collect()
+    }
+
+    const MILLION_IN: &str = r#"{"input_tokens":1000000,"output_tokens":0}"#;
+
+    #[test]
+    fn opus_and_sonnet_5_6_have_their_own_prices() {
+        assert_rates("claude-opus-5-6", "standard", (4.0, 5.0, 0.20, 20.0));
+        assert_rates("claude-opus-5-6[1m]", "standard", (4.0, 5.0, 0.20, 20.0));
+        assert_rates("claude-opus-5-6", "fast", (8.0, 10.0, 0.40, 40.0));
+        assert_rates("claude-sonnet-5-6", "standard", (2.0, 2.5, 0.10, 10.0));
+    }
+
+    #[test]
+    fn a_one_hour_cache_write_costs_twice_the_input() {
+        let tokens = TokenCounts {
+            cache_write_5m: 1_000_000,
+            cache_write_1h: 1_000_000,
+            ..TokenCounts::default()
+        };
+        let cost = token_cost("claude-opus-5-6", "standard", &tokens);
+        assert!((cost - 13.0).abs() < 1e-9, "{cost}");
+    }
+
+    #[test]
+    fn a_message_of_several_lines_counts_once_with_its_last_usage() {
+        let line =
+            |at: &str, usage: &str| assistant_line("s-1", at, "m1", "claude-opus-5-6", usage);
+        let home = claude_home(&[(
+            "s-1.jsonl",
+            &[
+                line(
+                    "2026-12-01T23:59:58Z",
+                    r#"{"input_tokens":10,"output_tokens":1}"#,
+                ),
+                line(
+                    "2026-12-01T23:59:59Z",
+                    r#"{"input_tokens":10,"output_tokens":7}"#,
+                ),
+                // Past midnight: still the day the message began.
+                line(
+                    "2026-12-02T00:00:01Z",
+                    r#"{"input_tokens":10,"output_tokens":7}"#,
+                ),
+            ],
+        )]);
+        let records = records_of(home.path());
+        assert_eq!(
+            rows(&records),
+            [("s-1", "2026-12-01", "claude-opus-5-6", 17)]
+        );
+        assert_eq!(records[0].timestamp, "2026-12-01T23:59:58Z");
+    }
+
+    #[test]
+    fn each_model_of_a_day_has_its_own_record() {
+        let at = "2026-12-01T10:00:00Z";
+        let home = claude_home(&[(
+            "s-1.jsonl",
+            &[
+                assistant_line("s-1", at, "m1", "claude-opus-5-6", MILLION_IN),
+                assistant_line("s-1", at, "m2", "claude-haiku-4-5", MILLION_IN),
+                assistant_line("s-1", at, "m3", "claude-future-1", MILLION_IN),
+            ],
+        )]);
+        let data = aggregate(&records_of(home.path()));
+        let models: Vec<_> = data
+            .model_costs
+            .iter()
+            .map(|m| (m.model.as_str(), m.cost, m.cost_available))
+            .collect();
+        assert_eq!(
+            models,
+            [
+                ("claude-opus-5-6", 4.0, true),
+                ("claude-haiku-4-5", 1.0, true),
+                ("claude-future-1", 0.0, false),
+            ]
+        );
+        assert_eq!(data.unpriced_tokens, 1_000_000);
+    }
+
+    #[test]
+    fn subagents_count_towards_the_session_that_started_them() {
+        let at = "2026-12-01T10:00:00Z";
+        let title = r#"{"type":"custom-title","sessionId":"s-1","customTitle":"Mine"}"#;
+        let in_other_folder = |id: &str| {
+            assistant_line("s-1", at, id, "claude-opus-5-6", MILLION_IN)
+                .replace("/tmp/proj", "/tmp/worktree")
+        };
+        let home = claude_home(&[
+            (
+                "s-1.jsonl",
+                &[
+                    title.to_string(),
+                    assistant_line("s-1", at, "m1", "claude-opus-5-6", MILLION_IN),
+                ],
+            ),
+            ("s-1/subagents/agent-a.jsonl", &[in_other_folder("m2")]),
+            (
+                "s-1/subagents/workflows/w/agent-b.jsonl",
+                &[in_other_folder("m3")],
+            ),
+            // Not a transcript of a subagent.
+            (
+                "s-1/subagents/workflows/w/journal.jsonl",
+                &[in_other_folder("m4")],
+            ),
+        ]);
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(
+            home.path()
+                .join(".claude/projects/-p/s-1/subagents/agent-a.jsonl"),
+            home.path()
+                .join(".claude/projects/-p/s-1/subagents/agent-link.jsonl"),
+        )
+        .unwrap();
+        let records = records_of(home.path());
+        assert_eq!(
+            rows(&records),
+            [("s-1", "2026-12-01", "claude-opus-5-6", 3_000_000)]
+        );
+        assert_eq!(records[0].project, "/tmp/proj");
+        assert_eq!(records[0].project_name, "proj");
+        assert_eq!(records[0].session_name, "Mine");
+    }
+
+    #[test]
+    fn the_cache_follows_changed_deleted_and_moved_transcripts() {
+        let at = "2026-12-01T10:00:00Z";
+        let line = |id: &str| assistant_line("s-1", at, id, "claude-opus-5-6", MILLION_IN);
+        let total = |home: &Path| -> u64 { records_of(home).iter().map(|r| r.total_tokens).sum() };
+        let home = claude_home(&[
+            ("s-1.jsonl", &[line("m1")]),
+            ("s-1/subagents/agent-a.jsonl", &[line("m2")]),
+        ]);
+        let project = home.path().join(".claude/projects/-p");
+        assert_eq!(total(home.path()), 2_000_000);
+        assert_eq!(total(home.path()), 2_000_000, "read from the cache");
+
+        // Rewritten within the same second: seen by its size and time.
+        write_transcript(home.path(), "s-1.jsonl", &[line("m1"), line("m3")]);
+        assert_eq!(total(home.path()), 3_000_000);
+
+        // Deleted by Claude Code: what was read stays counted.
+        std::fs::remove_file(project.join("s-1/subagents/agent-a.jsonl")).unwrap();
+        assert_eq!(total(home.path()), 3_000_000);
+
+        // Moved to another project folder: not counted twice.
+        let other = home.path().join(".claude/projects/-q");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::rename(project.join("s-1.jsonl"), other.join("s-1.jsonl")).unwrap();
+        assert_eq!(total(home.path()), 3_000_000);
+    }
+
+    /// `cost` and `activity` read the same transcript to the same numbers.
+    #[test]
+    fn cost_and_activity_agree() {
+        let at = "2026-12-01T10:00:00Z";
+        let usage = r#"{"input_tokens":5,"output_tokens":50,"cache_creation_input_tokens":900,"cache_read_input_tokens":4000,"cache_creation":{"ephemeral_1h_input_tokens":800,"ephemeral_5m_input_tokens":100}}"#;
+        let advised = r#"{"input_tokens":2,"output_tokens":20,"iterations":[{"type":"message","input_tokens":1,"output_tokens":10},{"type":"advisor_message","model":"claude-fable-5-2","input_tokens":3000,"output_tokens":300},{"type":"message","input_tokens":1,"output_tokens":10}]}"#;
+        let home = claude_home(&[(
+            "s-1.jsonl",
+            &[
+                assistant_line("s-1", at, "m1", "claude-opus-5-6", usage),
+                assistant_line("s-1", at, "m1", "claude-opus-5-6", usage),
+                assistant_line("s-1", at, "m2", "claude-opus-5-6", advised),
+            ],
+        )]);
+        let data = aggregate(&records_of(home.path()));
+        assert_eq!(data.model_costs.len(), 2);
+        let lines =
+            std::fs::read_to_string(home.path().join(".claude/projects/-p/s-1.jsonl")).unwrap();
+        let raw =
+            crate::session::adapters::claude_code::activity::extract_from_lines(lines.lines());
+        let activity = crate::session::activity::assemble(
+            crate::session::source::SessionProvider::ClaudeCode,
+            "s-1",
+            raw,
+        )
+        .summary
+        .cost
+        .unwrap();
+        assert!((activity.cost.unwrap() - data.total_cost).abs() < 1e-12);
+        assert_eq!(activity.total_tokens, data.total_tokens);
     }
 }

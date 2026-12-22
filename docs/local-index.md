@@ -61,23 +61,25 @@ most 500 paths per session; the full count is kept). It does not hold the
 events, so no command text and no subagent description. An open wait
 (`waitingSince`) is never stored.
 
-`activity_schema` is the version of the stored summary (2 today). It is not
+`activity_schema` is the version of the stored summary (3 today). It is not
 the `schema` that `c9watch activity` prints, which stays 1. A summary stored
 with an older version is read again from its transcript at the next import.
 Once the transcript is gone that cannot happen, so an older summary is shown
 with only what it is known to hold. A version-1 summary has no cost `model`
 (it was picked by an earlier rule). A version-1 Claude Code summary shows
 `cacheWriteTokens: 0` with `cacheWriteTokensUnknown: true`: that build did
-not record cache writes, and its `cost` includes them. A stored summary
+not record cache writes, and its `cost` includes them. A version-2 Claude
+Code `cost` has the older prices: one-hour cache writes as five-minute ones,
+and no advisor runs. A stored summary
 that cannot be read is logged and shown as unreadable, not as missing.
 
 **`cost_days`**, one row per session, day and model, the same rows `cost`
 shows: `date`, `model`, `timestamp` (the earliest usage of the day), `cost`
 (USD), `cost_available`, and the token counts `input_tokens`,
 `cached_input_tokens`, `output_tokens`, `reasoning_output_tokens`,
-`total_tokens`. Claude Code and Pi have one row per session and day (with
-the day's main model), Codex one per session, day and model. Cursor has no
-cost data. An import compares each day of a session, live against stored,
+`total_tokens`, and `counting` (below). Pi has one row per session and day
+(with the day's main model), Claude Code and Codex one per session, day and
+model. Cursor has no cost data. An import compares each day of a session, live against stored,
 by its total tokens over all models. The side with more tokens is kept
 whole: the live rows replace the stored ones when the live day has at least
 as many tokens, else the stored rows stay. The two sides are never mixed,
@@ -88,6 +90,14 @@ cost when one file is deleted, also when both files have the same date.
 This is not exact: the kept day is the larger of the two, not their union.
 When a day lost one file and gained new usage in the other, it shows
 whichever side has more tokens.
+
+`counting` is the rule the row was counted by. Claude Code rows written
+before schema version 3 are rule 1: they counted a message once per
+transcript line and left out subagents, so they are often too high. Rule 2
+counts each message once and adds subagents. A rule-1 row is never compared
+with live data: it is dropped as soon as its session has live rows. Only a
+session whose records are gone everywhere else keeps its rule-1 rows, since
+nothing is left to count again.
 
 **`relations`** (v2), one row per pair of sessions and kind of link:
 `parent_provider`, `parent_session`, `child_provider`, `child_session`,
@@ -241,7 +251,8 @@ records. It also gets its stored days whose date none of its live records
 has (for example the days of one deleted rollout of a Codex thread). A
 date both have is taken whole from the side with more tokens: the live
 records, unless the stored day is larger (part of that day was in a file
-since deleted). The two sides are never mixed, so no day is counted twice.
+since deleted). Stored Claude Code days counted by the older rule are not
+used for such a session. The two sides are never mixed, so no day is counted twice.
 This relies on the live data and the index putting a usage on the same
 date: every loader dates a record by the UTC date of its timestamp, and a
 test pins that. If a loader ever dated records differently, a session
