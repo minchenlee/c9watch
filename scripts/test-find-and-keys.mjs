@@ -6,6 +6,7 @@ const { load } = createModuleLoader();
 const { matchesQuery, markParts } = await load('./text-search', '../src/lib/text-search.ts');
 const { nextBox } = await load('./spatial-nav', '../src/lib/spatial-nav.ts');
 const { nextWaiting } = await load('./waiting-order', '../src/lib/waiting-order.ts');
+await load('./provider', '../src/lib/provider.ts');
 const { resumeCommand } = await load('./resume-command', '../src/lib/resume-command.ts');
 const { keepUnchangedMessages } = await load('./conversation-merge', '../src/lib/conversation-merge.ts');
 const { periodStart } = await load('./history-period', '../src/lib/history-period.ts');

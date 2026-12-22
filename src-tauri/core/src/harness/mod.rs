@@ -156,6 +156,16 @@ pub struct HarnessEntry {
     pub monitor_hint_reason: Option<String>,
     /// Dotted JSON path of the harness version inside a record, if any.
     pub record_version: Option<String>,
+    /// What only some providers have and the UI asks about. The adapter's
+    /// [`Capabilities`](crate::session::adapters::Capabilities) decide; this
+    /// repeats them for the frontend, which reads this file (tested).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<Feature>,
+    /// The shell command that continues a session in its project folder,
+    /// with `{id}` for the session id. `None`: not known, and the UI offers
+    /// the id only. Never guess one: a wrong command starts a new session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_command: Option<String>,
     /// The folder (or, for OpenCode, the database file) the data is in, or
     /// several folders.
     pub data_root: OneOrMany,
@@ -166,6 +176,16 @@ pub struct HarnessEntry {
     /// files.
     pub record_files: Option<OneOrMany>,
     pub known_record_types: Vec<String>,
+}
+
+/// `features` of a registry entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Feature {
+    /// The activity timeline (`c9watch activity`).
+    Activity,
+    /// The review card (`c9watch review`).
+    Review,
 }
 
 /// `color` of a registry entry: two `#rrggbb` values of one hue.
@@ -1332,6 +1352,35 @@ mod tests {
                 serde_json::to_value(&e.record_files).unwrap(),
                 raw["recordFiles"]
             );
+        }
+    }
+
+    #[test]
+    fn features_are_the_adapters_capabilities() {
+        for e in &registry().providers {
+            let c = crate::session::adapters::capabilities(e.provider);
+            let mut expected = Vec::new();
+            if c.activity {
+                expected.push(Feature::Activity);
+            }
+            if c.review {
+                expected.push(Feature::Review);
+            }
+            assert_eq!(e.features, expected, "{}", e.label);
+        }
+    }
+
+    /// The UI puts the id in unquoted.
+    #[test]
+    fn resume_commands_start_the_harness_and_hold_the_id_once() {
+        for e in &registry().providers {
+            let Some(command) = &e.resume_command else {
+                continue;
+            };
+            let words: Vec<_> = command.split(' ').collect();
+            assert!(e.binaries.iter().any(|b| b == words[0]), "{command}");
+            assert_eq!(words.iter().filter(|w| **w == "{id}").count(), 1);
+            assert_eq!(command.matches("{id}").count(), 1, "{command}");
         }
     }
 

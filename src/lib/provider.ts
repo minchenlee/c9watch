@@ -3,6 +3,8 @@ import harnessRegistry from '../../src-tauri/core/src/harness/registry.json';
 
 export type ProviderFilter = 'all' | SessionProvider;
 export type SessionAction = 'open' | 'stop' | 'rename' | 'conversation';
+/** `features` of a registry entry: what only some harnesses have. */
+export type ProviderFeature = 'activity' | 'review';
 type ProviderRecord = { provider?: SessionProvider | null };
 
 /**
@@ -13,15 +15,18 @@ type ProviderRecord = { provider?: SessionProvider | null };
  * `shortLabel` is the tag of dense rows. `color` is the provider's colour on
  * badges, menu markers and dense-row tags; `fill` the same hue for charts.
  * Neither is ever a status colour (`scripts/test-provider-colors.mjs`).
+ * `resumeCommand` holds `{id}` for the session id; null when none is known.
  */
-export const PROVIDERS: ReadonlyArray<{ id: SessionProvider; label: string; filterLabel: string; shortLabel: string; color: string; fill: string }> =
+export const PROVIDERS: ReadonlyArray<{ id: SessionProvider; label: string; filterLabel: string; shortLabel: string; color: string; fill: string; features: readonly string[]; resumeCommand: string | null }> =
 	harnessRegistry.providers.map((entry) => ({
 		id: entry.provider,
 		label: entry.label.toUpperCase(),
 		filterLabel: entry.label,
 		shortLabel: entry.shortLabel,
 		color: entry.color.text,
-		fill: entry.color.fill
+		fill: entry.color.fill,
+		features: entry.features ?? [],
+		resumeCommand: entry.resumeCommand ?? null
 	}));
 
 /**
@@ -41,6 +46,10 @@ export function isKnownProvider(value: unknown): value is SessionProvider {
 
 function providerEntry(provider: string) {
 	return PROVIDERS.find((p) => p.id === provider);
+}
+
+export function providerHas(provider: string, feature: ProviderFeature): boolean {
+	return providerEntry(provider)?.features.includes(feature) ?? false;
 }
 
 export function providerOf(record: ProviderRecord): SessionProvider {

@@ -23,7 +23,7 @@
 	} from '$lib/stores/review';
 	import { sessions } from '$lib/stores/sessions';
 	import { providerFilter } from '$lib/stores/provider-filter';
-	import { canSessionAction, matchesProvider, sessionKeyOf } from '$lib/provider';
+	import { PROVIDERS, canSessionAction, matchesProvider, providerHas, sessionKeyOf } from '$lib/provider';
 	import { sessionDisplayTitle } from '$lib/session-utils';
 	import { inspectTimelineEvent, timelineFromActivity, type InspectorTabId, type TimelineEvent } from '$lib/timeline';
 	import { parseToolUse, pairToolCalls } from '$lib/tool-calls';
@@ -152,7 +152,9 @@
 	let liveSession = $derived(selected ? ($sessions.find((s) => sessionKeyOf(s) === selected.sessionKey) ?? null) : null);
 	/** The title Monitor shows for a live session, so both read the same. */
 	let liveTitle = $derived(liveSession ? sessionDisplayTitle(liveSession) || null : null);
-	let unsupportedFilter = $derived(!['all', 'claudeCode', 'codex'].includes(String($providerFilter)));
+	/** The harnesses with review cards. */
+	const covered = PROVIDERS.filter((p) => providerHas(p.id, 'review')).map((p) => p.filterLabel);
+	let unsupportedFilter = $derived($providerFilter !== 'all' && !providerHas($providerFilter, 'review'));
 	let marked = $derived(new Map((selected?.flags ?? []).map((flag) => [`activity-${flag.seq}`, flag.title])));
 	let canJump = $derived(liveSession !== null && canSessionAction(liveSession, 'open'));
 	let timelineEvents = $derived(timelineFromActivity(activity).events);
@@ -763,10 +765,10 @@
 		{:else if toReview.length === 0}
 			<div class="list-note">
 				{unsupportedFilter
-					? 'Review covers Claude Code and Codex sessions only. Pick All, Claude Code or Codex in Show.'
+					? `Review covers ${covered.join(' and ')} sessions only. Pick All, ${covered.join(' or ')} in Show.`
 					: onlyFlagged && allToReview.length > 0
 						? 'No flagged session to review.'
-						: `Nothing to review. Claude Code and Codex sessions that changed files or ran commands in the last ${REVIEW_WINDOW_HOURS} hours show up here once they end.`}
+						: `Nothing to review. ${covered.join(' and ')} sessions that changed files or ran commands in the last ${REVIEW_WINDOW_HOURS} hours show up here once they end.`}
 			</div>
 		{/if}
 		{#each toReviewRows as row, i (row.item.sessionKey)}
