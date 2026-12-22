@@ -3,6 +3,7 @@
 	import type { ToolCallFacts } from '$lib/activity-utils';
 	import { TOOL_FAILED_LABEL } from '$lib/activity-utils';
 	import { formatMessageTime } from '$lib/time-utils';
+	import Icon from '$lib/components/ui/Icon.svelte';
 	import {
 		describeLoneResult,
 		describeToolCall,
@@ -89,7 +90,9 @@
 		disabled={!expandable}
 		onclick={toggle}
 	>
-		<span class="chev" aria-hidden="true">{expandable ? (expanded ? '▾' : '▸') : ''}</span>
+		<span class="chevron-mark" class:closed={!expanded}>
+			{#if expandable}<Icon name="chevron" size={10} />{/if}
+		</span>
 		<span class="tool">{view.label}</span>
 		<span class="arg" title={view.arg}>{view.arg}</span>
 		<span class="note" title={view.note}>{view.note}</span>
@@ -215,7 +218,6 @@
 		padding: 5px var(--space-sm);
 		margin: 0;
 		border: none;
-		border-radius: 2px;
 		background: none;
 		color: inherit;
 		font-family: var(--font-mono);
@@ -235,11 +237,6 @@
 	.tool-row:focus-visible {
 		outline: 1px solid var(--border-focus);
 		outline-offset: -1px;
-	}
-
-	.chev {
-		color: var(--text-muted);
-		font-size: 10px;
 	}
 
 	.tool {

@@ -130,17 +130,15 @@
 
 	.message-bubble.user {
 		border-left: 2px solid var(--text-primary);
-		background: rgba(255, 255, 255, 0.01);
+		background: rgba(255, 255, 255, 0.04);
 	}
 
 	.message-bubble.assistant {
-		border-left-color: var(--text-muted);
+		border-left-color: var(--border-default);
 	}
 
 	.message-bubble.thinking {
-		border-left: 1px dashed var(--status-permission);
-		background: rgba(var(--accent-amber-rgb), 0.03);
-		opacity: 0.8;
+		border-left: 1px dashed var(--border-default);
 	}
 
 	.message-bubble.tool-use {
@@ -156,8 +154,7 @@
 
 	.message-bubble.system {
 		border-left: 1px solid var(--accent-purple);
-		background: color-mix(in srgb, var(--accent-purple) 3%, transparent);
-		opacity: 0.7;
+		background: color-mix(in srgb, var(--accent-purple) 5%, transparent);
 	}
 
 	.message-bubble.agent-message {
@@ -218,8 +215,9 @@
 		color: var(--text-primary);
 	}
 
-	.message-bubble.thinking .message-role {
-		color: var(--status-permission);
+	.message-bubble.thinking .message-content {
+		color: var(--text-muted);
+		font-size: 14px;
 	}
 
 	.message-bubble.tool-use .message-role {
@@ -227,7 +225,7 @@
 	}
 
 	.message-bubble.system .message-role {
-		color: var(--accent-purple);
+		color: var(--status-working-text);
 	}
 
 	.message-time {
@@ -239,11 +237,19 @@
 	}
 
 	.message-content {
-		color: var(--text-secondary);
+		color: var(--text-body);
 		font-size: 15px;
 		line-height: 1.6;
 		white-space: normal;
 		word-wrap: break-word;
+	}
+
+	/* A comfortable line length; code blocks and tables may use the full width. */
+	.message-content > :global(p),
+	.message-content > :global(ul),
+	.message-content > :global(ol),
+	.message-content > :global(blockquote) {
+		max-width: 84ch;
 	}
 
 	.message-content :global(p) {
@@ -371,14 +377,14 @@
 	}
 
 	.message-content :global(a) {
-		color: var(--status-input);
+		color: var(--text-primary);
 		text-decoration: underline;
+		text-decoration-color: var(--text-muted);
 		text-underline-offset: 2px;
-		transition: color var(--transition-fast);
 	}
 
 	.message-content :global(a:hover) {
-		color: var(--text-primary);
+		text-decoration-color: currentColor;
 	}
 
 	.message-images {

@@ -1,4 +1,6 @@
 <script lang="ts">
+	import Select from '$lib/components/ui/Select.svelte';
+	import Icon from '$lib/components/ui/Icon.svelte';
 	import { onMount } from 'svelte';
 	import { acceptsConversation, loadPreviewConversation } from '$lib/stores/conversation-loader';
 	import type { HistoryEntry, Conversation, CostData, SessionCostRecord, SessionProvider } from '$lib/types';
@@ -215,7 +217,6 @@
 	let modelTrackWidth = $state(0);
 	let projectTrackWidth = $state(0);
 	let timeScale = $state<TimeScale>('daily');
-	let dropdownOpen = $state(false);
 	let hoveredBucket = $state<string | null>(null);
 	/** The chart bar whose day, week or month the page shows; null for the current one. */
 	let selectedBucket = $state<string | null>(null);
@@ -476,9 +477,11 @@
 		return Math.max(...filteredProjectCosts.map(p => p.totalTokens));
 	});
 
-	let scaleLabel = $derived(
-		timeScale === 'daily' ? 'DAILY' : timeScale === 'weekly' ? 'WEEKLY' : 'MONTHLY'
-	);
+	const SCALE_OPTIONS: ReadonlyArray<{ value: TimeScale; label: string }> = [
+		{ value: 'daily', label: 'Daily' },
+		{ value: 'weekly', label: 'Weekly' },
+		{ value: 'monthly', label: 'Monthly' }
+	];
 
 	let scaleUnit = $derived(timeScale === 'daily' ? 'day' : timeScale === 'weekly' ? 'week' : 'month');
 
@@ -632,13 +635,6 @@
 		}
 	}
 
-	// ── Click-outside to close dropdown ─────────────────────────────
-	$effect(() => {
-		if (!dropdownOpen) return;
-		const close = () => { dropdownOpen = false; };
-		document.addEventListener('click', close);
-		return () => document.removeEventListener('click', close);
-	});
 
 	// ── Lifecycle ────────────────────────────────────────────────────
 	onMount(async () => {
@@ -661,15 +657,15 @@
 					{selectedLabel} <span aria-hidden="true">×</span>
 				</button>
 			{/if}
-			<div class="mode-toggle" role="group" aria-label="Display mode" in:flyIn={{ index: 1, stride: 40 }}>
+			<div class="sort-group" role="group" aria-label="Display mode" in:flyIn={{ index: 1, stride: 40 }}>
 				<button
-					class="mode-btn"
+					class="option-btn"
 					class:active={mode === 'usd'}
 					onclick={() => costMode.set('usd')}
 					title="Show costs in USD"
 				>USD</button>
 				<button
-					class="mode-btn"
+					class="option-btn"
 					class:active={mode === 'tokens'}
 					onclick={() => costMode.set('tokens')}
 					title="Show totals in tokens"
@@ -679,24 +675,14 @@
 				DISTANCE
 			</button>
 		{/if}
-		<div class="scale-dropdown" onclick={(e) => e.stopPropagation()}>
-			<button class="scale-trigger" onclick={() => dropdownOpen = !dropdownOpen}>
-				{scaleLabel} ▾
-			</button>
-			{#if dropdownOpen}
-				<div class="scale-menu">
-					{#each ['daily', 'weekly', 'monthly'] as scale}
-						<button
-							class="scale-option"
-							class:active={timeScale === scale}
-							onclick={() => { setTimeScale(scale as TimeScale); dropdownOpen = false; }}
-						>
-							{scale.toUpperCase()}
-						</button>
-					{/each}
-				</div>
-			{/if}
-		</div>
+		<Select
+			class="scale-select"
+			options={SCALE_OPTIONS}
+			value={timeScale}
+			ariaLabel="Time scale"
+			onchange={setTimeScale}
+			--select-height="26px"
+		/>
 	</div>
 
 	{#if loading}
@@ -835,7 +821,7 @@
 							tabindex="0"
 							aria-label={collapsedProjects.has(proj.project) ? 'Expand project' : 'Collapse project'}
 						>
-							<span class="collapse-toggle" aria-hidden="true">{collapsedProjects.has(proj.project) ? '▶' : '▼'}</span>
+							<span class="collapse-toggle chevron-mark" class:closed={collapsedProjects.has(proj.project)} aria-hidden="true"><Icon name="chevron" /></span>
 							<span class="group-name">{proj.projectName.toUpperCase()} <span class="group-count">({proj.displaySessions.length})</span></span>
 							<span class="group-cost" class:unpriced={mode === 'usd' && proj.unpricedTokens === proj.totalTokens}>{formatAggregate(proj.totalCost, proj.totalTokens, proj.unpricedTokens)}</span>
 						</div>
@@ -861,7 +847,7 @@
 							{#each expandedProjects.has(proj.project) ? sorted : sorted.slice(0, 5) as session (providerSessionKey(session.provider, session.sessionId) + '-' + session.timestamp)}
 								<!-- svelte-ignore a11y_click_events_have_key_events -->
 								<!-- svelte-ignore a11y_no_static_element_interactions -->
-								<div class="session-detail" class:codex-session={session.provider === 'codex'} onclick={() => handleSessionClick(session)}>
+								<div class="session-detail" onclick={() => handleSessionClick(session)}>
 									<ProviderBadge provider={session.provider} surface={session.surface} compact />
 									<span class="detail-name" title={session.sessionName || session.sessionId}>{session.sessionName || session.sessionId.slice(0, 8)}</span>
 									<span class="detail-session-id" title={session.sessionId}>{session.sessionId.slice(0, 8)}</span>
@@ -921,25 +907,7 @@
 		overflow: hidden;
 	}
 
-	.section-header {
-		display: flex;
-		align-items: center;
-		gap: var(--space-md);
-		padding-bottom: var(--space-md);
-		border-bottom: 1px solid var(--text-primary);
-		margin-bottom: var(--space-md);
-		flex-shrink: 0;
-	}
 
-	.section-title {
-		font-family: var(--font-pixel);
-		font-size: 22px;
-		font-weight: 600;
-		color: var(--text-primary);
-		text-transform: uppercase;
-		letter-spacing: 0.1em;
-		line-height: 1;
-	}
 
 	.section-total {
 		font-family: var(--font-pixel);
@@ -953,14 +921,14 @@
 	.model-legend-cost.unpriced,
 	.group-cost.unpriced,
 	.detail-cost.unpriced {
-		color: var(--accent-amber);
+		color: var(--text-muted);
 		letter-spacing: 0.06em;
 	}
 
 	.list-area {
 		flex: 1;
 		overflow-y: auto;
-		padding: var(--space-lg) 0;
+		padding: 0 0 var(--space-lg);
 		display: flex;
 		flex-direction: column;
 		gap: var(--space-xl);
@@ -968,12 +936,11 @@
 
 	.pricing-note {
 		display: flex;
-		flex-wrap: wrap;
 		align-items: baseline;
 		gap: var(--space-md);
 		padding: var(--space-sm) var(--space-md);
-		border-left: 2px solid var(--accent-amber);
-		background: color-mix(in srgb, var(--accent-amber) 7%, transparent);
+		border-left: 2px solid var(--border-default);
+		background: rgba(255, 255, 255, 0.03);
 		font-family: var(--font-mono);
 		font-size: 12px;
 		line-height: 1.5;
@@ -985,7 +952,7 @@
 		font-family: var(--font-pixel);
 		font-size: 10px;
 		letter-spacing: 0.08em;
-		color: var(--accent-amber);
+		color: var(--text-primary);
 	}
 
 	.provider-usage-legend {
@@ -1019,10 +986,10 @@
 
 	.sub-header {
 		font-family: var(--font-pixel);
-		font-size: 16px;
+		font-size: 14px;
 		text-transform: uppercase;
 		color: var(--text-secondary);
-		letter-spacing: 0.1em;
+		letter-spacing: 0.08em;
 		line-height: 1;
 	}
 
@@ -1042,77 +1009,25 @@
 		text-align: center;
 	}
 
-	.scale-dropdown {
-		position: relative;
-	}
 
-	.scale-trigger {
-		font-family: var(--font-pixel);
-		font-size: 11px;
-		letter-spacing: 0.05em;
-		padding: 4px var(--space-sm);
-		background: transparent;
-		border: 1px solid var(--border-default);
-		color: var(--text-secondary);
-		cursor: pointer;
-		text-transform: uppercase;
-	}
 
-	.scale-trigger:hover {
-		border-color: var(--text-muted);
-		color: var(--text-primary);
-	}
 
-	.scale-menu {
-		position: absolute;
-		top: 100%;
-		right: 0;
-		margin-top: 2px;
-		background: var(--bg-card);
-		border: 1px solid var(--border-default);
-		z-index: 10;
-		display: flex;
-		flex-direction: column;
-	}
 
-	.scale-option {
-		font-family: var(--font-pixel);
-		font-size: 11px;
-		letter-spacing: 0.05em;
-		padding: 6px var(--space-md);
-		background: transparent;
-		border: none;
-		color: var(--text-muted);
-		cursor: pointer;
-		text-align: left;
-		white-space: nowrap;
-	}
 
-	.scale-option:hover {
-		background: rgba(255, 255, 255, 0.1);
-		color: var(--text-primary);
-	}
 
-	.scale-option.active {
-		color: var(--text-primary);
-	}
 
 	/* ── Model status bar (StatusBar-style card) ────────────────── */
 	.model-status-bar {
 		position: relative;
 		background: var(--bg-card);
 		border: 1px solid var(--border-default);
-		padding: var(--space-lg) var(--space-xl);
+		padding: var(--space-lg);
 		display: flex;
 		flex-direction: column;
 		gap: var(--space-md);
 		overflow: hidden;
 		transition: border-color var(--transition-fast);
 		flex-shrink: 0;
-	}
-
-	.model-status-bar:hover {
-		border-color: var(--text-muted);
 	}
 
 	/* Scanline effect */
@@ -1158,7 +1073,7 @@
 		border-radius: 1px;
 	}
 
-	.rect.filled { background-color: var(--model-color); box-shadow: 0 0 4px color-mix(in srgb, var(--model-color) 30%, transparent); }
+	.rect.filled { background-color: var(--model-color); }
 
 	/* Older versions of a Claude family: half filled, then outlined. */
 	.rect.filled.older,
@@ -1192,9 +1107,9 @@
 
 	.model-legend-label {
 		font-family: var(--font-mono);
-		font-size: 14px;
+		font-size: 12px;
 		color: var(--text-secondary);
-		letter-spacing: 0.1em;
+		letter-spacing: 0.08em;
 	}
 
 	.model-legend-cost {
@@ -1253,8 +1168,8 @@
 	}
 
 	.vchart-tick {
-		border-top: 1px solid var(--border-default);
-		padding-top: 2px;
+		border-top: 1px solid var(--border-muted);
+		padding-top: 4px;
 		font-family: var(--font-mono);
 		font-size: 10px;
 		line-height: 1;
@@ -1265,11 +1180,11 @@
 		display: grid;
 		place-items: center;
 		min-height: 120px;
-		border: 1px dashed color-mix(in srgb, var(--accent-amber) 45%, var(--border-default));
+		border: 1px dashed var(--border-default);
 		font-family: var(--font-mono);
 		font-size: 11px;
 		letter-spacing: 0.06em;
-		color: var(--accent-amber);
+		color: var(--text-secondary);
 		text-align: center;
 		padding: var(--space-lg);
 	}
@@ -1311,30 +1226,28 @@
 
 	.vchart-bar {
 		width: 100%;
-		max-width: 56px;
+		max-width: 40px;
 		min-height: 2px;
 		background:
 			repeating-linear-gradient(
 				0deg,
 				transparent,
 				transparent 3px,
-				rgba(0, 0, 0, 0.2) 3px,
-				rgba(0, 0, 0, 0.2) 4px
+				rgba(0, 0, 0, 0.35) 3px,
+				rgba(0, 0, 0, 0.35) 4px
 			),
 			var(--provider-gradient);
-		box-shadow: 0 0 4px color-mix(in srgb, var(--text-secondary) 30%, transparent);
-		transition: height 300ms ease;
+		transition: height 300ms var(--ease-out), filter var(--transition-fast);
 	}
 
 	.vchart-col:hover .vchart-bar {
-		box-shadow: 0 0 8px color-mix(in srgb, var(--text-secondary) 50%, transparent);
+		filter: brightness(1.15);
 	}
 
 	.vchart-bar-empty {
 		background: var(--border-default);
 		background-image: none;
-		box-shadow: none;
-		opacity: 0.4;
+		opacity: 0.6;
 		min-height: 2px;
 	}
 
@@ -1382,7 +1295,7 @@
 	.vchart-tooltip-unpriced {
 		font-family: var(--font-mono);
 		font-size: 9px;
-		color: var(--accent-amber);
+		color: var(--text-secondary);
 		letter-spacing: 0.04em;
 	}
 
@@ -1401,10 +1314,6 @@
 		font-family: var(--font-mono);
 		font-size: 13px;
 		cursor: pointer;
-	}
-
-	.session-detail.codex-session {
-		box-shadow: inset 2px 0 0 color-mix(in srgb, var(--accent-blue) 70%, transparent);
 	}
 
 	.session-detail:hover {
@@ -1442,10 +1351,6 @@
 		white-space: nowrap;
 	}
 
-	.session-detail.codex-session .detail-cost {
-		color: var(--accent-blue);
-	}
-
 	/* ── Project groups ───────────────────────────────────────────── */
 	.project-group {
 		display: flex;
@@ -1468,13 +1373,6 @@
 		color: var(--text-primary);
 	}
 
-	.collapse-toggle {
-		color: var(--text-muted);
-		font-family: var(--font-mono);
-		font-size: 11px;
-		line-height: 1;
-		flex-shrink: 0;
-	}
 
 	.group-name {
 		font-family: var(--font-pixel);
@@ -1511,35 +1409,10 @@
 	}
 
 	/* ── Sort/toggle buttons ──────────────────────────────────────── */
-	.sort-group {
-		display: flex;
-		border: 1px solid var(--border-default);
-	}
 
-	.option-btn {
-		font-family: var(--font-pixel);
-		font-size: 10px;
-		letter-spacing: 0.05em;
-		padding: 4px var(--space-sm);
-		background: transparent;
-		border: none;
-		color: var(--text-muted);
-		cursor: pointer;
-	}
 
-	.option-btn:hover {
-		color: var(--text-primary);
-		background: rgba(255, 255, 255, 0.1);
-	}
 
-	.option-btn.active {
-		color: var(--accent-amber);
-	}
 
-	.mode-toggle {
-		display: flex;
-		border: 1px solid var(--border-default);
-	}
 
 	.window-chip {
 		font-family: var(--font-pixel);
@@ -1556,44 +1429,27 @@
 		border-color: var(--text-muted);
 	}
 
-	.mode-btn {
-		font-family: var(--font-pixel);
-		font-size: 10px;
-		letter-spacing: 0.1em;
-		padding: 4px var(--space-sm);
-		background: transparent;
-		border: none;
-		color: var(--text-muted);
-		cursor: pointer;
-		text-transform: uppercase;
-	}
 
-	.mode-btn:hover {
-		color: var(--text-primary);
-		background: rgba(255, 255, 255, 0.08);
-	}
 
-	.mode-btn.active {
-		color: var(--accent-amber);
-	}
 
 	.distance-btn {
 		font-family: var(--font-pixel);
-		font-size: 11px;
+		font-size: 10px;
 		text-transform: uppercase;
-		letter-spacing: 0.05em;
-		color: var(--accent-amber);
+		letter-spacing: 0.06em;
+		color: var(--text-secondary);
 		background: none;
-		border: 1px solid var(--accent-amber);
-		padding: 2px 8px;
+		border: 1px solid var(--border-default);
+		height: 26px;
+		padding: 0 10px;
 		cursor: pointer;
-		transition: background 0.15s, color 0.15s;
+		transition: border-color var(--transition-fast), color var(--transition-fast);
 		margin-left: auto;
 	}
 
 	.distance-btn:hover {
-		background: var(--accent-amber);
-		color: var(--bg-base);
+		border-color: var(--text-muted);
+		color: var(--text-primary);
 	}
 
 </style>
