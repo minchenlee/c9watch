@@ -43,8 +43,8 @@
 {/if}
 
 <style>
-	.provider-filter { display: inline-flex; padding: 2px; gap: 2px; border: 1px solid var(--border-muted); border-radius: 4px; background: var(--bg-base); }
-	.provider-filter button { border: 0; border-radius: 2px; padding: 5px 8px; background: transparent; color: var(--text-muted); font: 700 9px/1 var(--font-mono); letter-spacing: .04em; cursor: pointer; transition: color var(--transition-fast), background var(--transition-fast); }
+	.provider-filter { display: inline-flex; padding: 2px; gap: 2px; border: 1px solid var(--border-muted); background: var(--bg-base); }
+	.provider-filter button { border: 0; padding: 5px 8px; background: transparent; color: var(--text-muted); font: 700 9px/1 var(--font-mono); letter-spacing: .04em; cursor: pointer; transition: color var(--transition-fast), background var(--transition-fast); }
 	.provider-filter button:hover { color: var(--text-primary); }
 	.provider-filter button.active { color: var(--text-primary); background: var(--bg-elevated); box-shadow: inset 0 0 0 1px var(--border-default); }
 	.compact button { padding: 4px 6px; font-size: 8px; }

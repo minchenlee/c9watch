@@ -8,7 +8,7 @@
 	import type { MessagePeer, Session } from '$lib/types';
 	import { visibleSubagentsBySession, type SubagentInfo } from '$lib/stores/subagents';
 	import { buildSessionTree, type SessionTreeNode } from '$lib/session-tree';
-	import { getSessionStatusColor, getSessionStatusLabel, getSubagentStatusColor, getSubagentStatusLabel } from '$lib/status-utils';
+	import { getSessionStatusColor, getSessionStatusLabel, getSubagentStatusColor, statusTextColor, getSubagentStatusLabel } from '$lib/status-utils';
 	import { sessionDisplayTitle } from '$lib/session-utils';
 	import { canSessionAction, sessionKeyOf } from '$lib/provider';
 	import ProviderBadge from './ProviderBadge.svelte';
@@ -120,7 +120,7 @@
 					>{sessionDisplayTitle(session) || session.sessionName}</button>
 					<span class="col col-prov"><ProviderBadge provider={session.provider} surface={session.surface} compact /></span>
 					<span class="tree-project col-proj">{session.sessionName}</span>
-					<span class="tree-status col-stat" style="color: {statusColor}" title={uncertain ? uncertainStatusTitle(session) : undefined}>
+					<span class="tree-status col-stat" style="color: {statusTextColor(statusColor)}" title={uncertain ? uncertainStatusTitle(session) : undefined}>
 						{uncertain ? 'Unknown' : getSessionStatusLabel(session.status, session.pendingToolName)}
 					</span>
 				{:else if node.type === 'ended'}
@@ -135,7 +135,7 @@
 					<span class="tree-title subagent">{subagent.description || subagent.agentType}</span>
 					<span class="col col-prov"></span>
 					<span class="tree-project col-proj">{subagent.agentType}</span>
-					<span class="tree-status col-stat" style="color: {getSubagentStatusColor(subagent.status)}">
+					<span class="tree-status col-stat" style="color: {statusTextColor(getSubagentStatusColor(subagent.status))}">
 						{getSubagentStatusLabel(subagent.status)}
 					</span>
 				{/if}

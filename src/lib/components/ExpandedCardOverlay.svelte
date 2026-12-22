@@ -31,6 +31,7 @@
 </script>
 
 <script lang="ts">
+	import Icon from '$lib/components/ui/Icon.svelte';
 	import { projectLabel, worktreeLabel } from '$lib/project-group';
 	import { onMount, tick, untrack } from 'svelte';
 	import { fade, flyIn, flyInX } from '$lib/transitions';
@@ -59,7 +60,7 @@
 	import { visibleSubagentsBySession } from '$lib/stores/subagents';
 	import { formatTokens } from '$lib/cost-utils';
 	import { formatTimeSince, formatDurationMs } from '$lib/time-utils';
-	import { getSessionStatusColor, getSessionStatusLabel, getSubagentStatusColor, getSubagentStatusLabel } from '$lib/status-utils';
+	import { getSessionStatusColor, statusTextColor, getSessionStatusLabel, getSubagentStatusColor, getSubagentStatusLabel } from '$lib/status-utils';
 	import { isTauri } from '$lib/ws';
 	import ProviderBadge from './ProviderBadge.svelte';
 	import { canSessionAction, providerFilterLabel, providerOf, providerSessionKey, sessionKeyOf } from '$lib/provider';
@@ -450,7 +451,7 @@
 					{#if isStatusUncertain(session)}
 						<span class="status-label" style="color: var(--text-muted)" title={uncertainStatusTitle(session)}>Unknown</span>
 					{:else}
-						<span class="status-label" style="color: {getSessionStatusColor(session.status)}">{getSessionStatusLabel(session.status, session.pendingToolName)}</span>
+						<span class="status-label" style="color: {statusTextColor(getSessionStatusColor(session.status))}">{getSessionStatusLabel(session.status, session.pendingToolName)}</span>
 					{/if}
 					<span class="separator">·</span>
 					<span class="session-name-badge">{session.repoRoot ? projectLabel(session.repoRoot) : session.sessionName}</span>
@@ -528,7 +529,7 @@
 					<div class="subagent-preview-meta">
 						<span class="subagent-type">{previewedSubagent.agentType}</span>
 						<span class="subagent-sep">·</span>
-						<span class="subagent-status" style="color: {getSubagentStatusColor(previewedSubagent.status)}">
+						<span class="subagent-status" style="color: {statusTextColor(getSubagentStatusColor(previewedSubagent.status))}">
 							{getSubagentStatusLabel(previewedSubagent.status)}
 						</span>
 						<span class="subagent-sep">·</span>
@@ -690,7 +691,7 @@
 					onclick={() => navCollapsed = !navCollapsed}
 					aria-expanded={!navCollapsed}
 				>
-					<span class="panel-chevron" class:rotated={navCollapsed}>▾</span>
+					<span class="chevron-mark" class:closed={navCollapsed} aria-hidden="true"><Icon name="chevron" size={11} /></span>
 					<span class="panel-title">Navigation</span>
 					<span class="panel-count">{navItemCount}</span>
 				</button>
@@ -720,7 +721,7 @@
 						onclick={() => subagentsCollapsed = !subagentsCollapsed}
 						aria-expanded={!subagentsCollapsed}
 					>
-						<span class="panel-chevron" class:rotated={subagentsCollapsed}>▾</span>
+						<span class="chevron-mark" class:closed={subagentsCollapsed} aria-hidden="true"><Icon name="chevron" size={11} /></span>
 						<span class="panel-title">Subagents</span>
 						<span class="panel-count">{mySubagents.length}</span>
 					</button>
@@ -743,7 +744,7 @@
 									<span class="subagent-row-meta">
 										<span class="subagent-type">{sa.agentType}</span>
 										<span class="subagent-sep">·</span>
-										<span class="subagent-status" style="color: {getSubagentStatusColor(sa.status)}">
+										<span class="subagent-status" style="color: {statusTextColor(getSubagentStatusColor(sa.status))}">
 											{getSubagentStatusLabel(sa.status)}
 										</span>
 										<span class="subagent-sep">·</span>
@@ -879,25 +880,14 @@
 		background: color-mix(in srgb, var(--text-muted) 6%, transparent);
 	}
 
-	.panel-chevron {
-		font-family: var(--font-mono);
-		font-size: 11px;
-		color: var(--text-muted);
-		transition: transform 0.2s ease;
-		display: inline-block;
-		flex-shrink: 0;
-	}
 
-	.panel-chevron.rotated {
-		transform: rotate(-90deg);
-	}
 
 	.panel-title {
 		font-family: var(--font-pixel);
 		font-size: 12px;
 		text-transform: uppercase;
 		letter-spacing: 0.1em;
-		color: var(--text-muted);
+		color: var(--text-secondary);
 		flex: 1;
 	}
 
@@ -905,7 +895,6 @@
 		font-family: var(--font-mono);
 		font-size: 11px;
 		color: var(--text-muted);
-		opacity: 0.5;
 	}
 
 	/* Collapsed panel: no bottom border on header since there's nothing below */
@@ -1028,23 +1017,19 @@
 		font-weight: 600;
 		color: var(--text-primary);
 		margin: 0;
-		letter-spacing: 0.05em;
+		letter-spacing: -0.005em;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
-		max-width: 500px;
+		max-width: 640px;
 	}
 
 	.session-name-badge {
 		font-family: var(--font-mono);
-		font-size: 11px;
-		font-weight: 500;
-		color: var(--text-muted);
-		background: var(--bg-elevated);
-		padding: 2px 6px;
-		border: 1px solid var(--border-default);
-		text-transform: uppercase;
-		letter-spacing: 0.1em;
+		font-size: 12px;
+		color: var(--text-secondary);
+		text-transform: none;
+		letter-spacing: 0;
 	}
 
 	.subagents-side-panel {
@@ -1106,7 +1091,7 @@
 	}
 
 	.subagent-type {
-		color: var(--accent-purple, #b98cff);
+		color: var(--status-working-text);
 		text-transform: uppercase;
 		letter-spacing: 0.1em;
 	}
@@ -1225,7 +1210,7 @@
 	}
 
 	.subagent-agent-id {
-		color: var(--accent-purple, #b98cff);
+		color: var(--status-working-text);
 	}
 
 	.git-info {
@@ -1243,6 +1228,8 @@
 		text-overflow: ellipsis;
 		white-space: nowrap;
 		max-width: 200px;
+		text-transform: none;
+		letter-spacing: 0;
 	}
 
 	.header-meta {

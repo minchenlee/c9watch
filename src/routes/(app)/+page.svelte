@@ -1,4 +1,5 @@
 <script lang="ts">
+	import Icon from '$lib/components/ui/Icon.svelte';
 	import { fade } from '$lib/transitions';
 	import { projectKey, projectLabel } from '$lib/project-group';
 	import { fadeIn, flyIn, listFlip } from '$lib/transitions';
@@ -645,7 +646,7 @@
 			class:active={activeTab === 'monitor'}
 			onclick={() => (activeTab = 'monitor')}
 		>
-			<span class="tab-icon">■</span>
+			<span class="tab-icon"><Icon name="monitor" size={11} strokeWidth={2.25} /></span>
 			<span class="tab-label">MONITOR</span>
 		</button>
 		<button
@@ -653,7 +654,7 @@
 			class:active={activeTab === 'review'}
 			onclick={() => (activeTab = 'review')}
 		>
-			<span class="tab-icon">✓</span>
+			<span class="tab-icon"><Icon name="review" size={11} strokeWidth={2.25} /></span>
 			<span class="tab-label">REVIEW</span>
 			{#if reviewCount > 0}<span class="tab-count">{reviewCount}</span>{/if}
 		</button>
@@ -662,7 +663,7 @@
 			class:active={activeTab === 'history'}
 			onclick={() => (activeTab = 'history')}
 		>
-			<span class="tab-icon">⌕</span>
+			<span class="tab-icon"><Icon name="history" size={11} strokeWidth={2.25} /></span>
 			<span class="tab-label">HISTORY</span>
 		</button>
 		<button
@@ -670,7 +671,7 @@
 			class:active={activeTab === 'cost'}
 			onclick={() => (activeTab = 'cost')}
 		>
-			<span class="tab-icon">$</span>
+			<span class="tab-icon"><Icon name="cost" size={11} strokeWidth={2.25} /></span>
 			<span class="tab-label">COST</span>
 		</button>
 		<button
@@ -678,7 +679,7 @@
 			class:active={activeTab === 'memory'}
 			onclick={() => (activeTab = 'memory')}
 		>
-			<span class="tab-icon">◆</span>
+			<span class="tab-icon"><Icon name="memory" size={11} strokeWidth={2.25} /></span>
 			<span class="tab-label">MEMORY</span>
 		</button>
 		<!-- Drag handle: fills remaining space. The grip dots are absolutely
@@ -696,7 +697,7 @@
 			class:active={activeTab === 'settings'}
 			onclick={() => (activeTab = 'settings')}
 		>
-			<span class="tab-icon">⚙</span>
+			<span class="tab-icon"><Icon name="settings" size={11} strokeWidth={2.25} /></span>
 			<span class="tab-label">SETTINGS</span>
 		</button>
 	</div>
@@ -727,7 +728,7 @@
 	<main class="grid-container" class:dense={isDense} in:fadeIn>
 		<div class="sections-container">
 			<section class="system-section" in:flyIn|global={{ index: 0 }}>
-				<div class="project-header">
+				<div class="project-header page-head">
 					<span class="project-name">System status</span>
 					<button
 						class="attention-inbox-count"
@@ -955,8 +956,8 @@
 						{@const baseIdx = allGroupOffsets[gi] ?? 0}
 						<section class="project-section" in:flyIn|global={{ index: baseIdx }} animate:listFlip={{ duration: 400 }}>
 							<div class="status-header all-view {group.type}">
-								<span class="status-indicator {group.type}" style="width: 8px; height: 8px;"></span>
-								<span class="project-name" style="font-size: 16px;">{group.label}</span>
+								<span class="status-indicator {group.type}"></span>
+								<span class="project-name">{group.label}</span>
 								<span class="project-count">{group.sessions.length}</span>
 							</div>
 
@@ -1098,7 +1099,7 @@
 	/* With the REVIEW tab the tabs reach the window's middle below this
 	   width, where the centered grip would sit on them. The region still
 	   drags the window. At 768px and below the tabs are hidden. */
-	@media (min-width: 769px) and (max-width: 1000px) {
+	@media (min-width: 769px) and (max-width: 1100px) {
 		.drag-dots {
 			display: none;
 		}
@@ -1107,7 +1108,7 @@
 	.tab-btn {
 		display: flex;
 		align-items: center;
-		gap: var(--space-xs);
+		gap: 6px;
 		padding: 0 var(--space-md);
 		background: transparent;
 		border: none;
@@ -1115,8 +1116,8 @@
 		color: var(--text-muted);
 		cursor: pointer;
 		font-family: var(--font-pixel);
-		font-size: 10px;
-		letter-spacing: 0.08em;
+		font-size: 11px;
+		letter-spacing: 0.06em;
 		transition: color 80ms ease-out, border-bottom-color 80ms ease-out;
 		-webkit-app-region: no-drag;
 	}
@@ -1131,11 +1132,12 @@
 	}
 
 	.tab-icon {
-		font-size: 8px;
+		display: flex;
+		opacity: 0.8;
 	}
 
-	.tab-label {
-		font-size: 10px;
+	.tab-btn.active .tab-icon {
+		opacity: 1;
 	}
 
 	.grid-container {
@@ -1167,7 +1169,7 @@
 	.sections-container {
 		display: flex;
 		flex-direction: column;
-		gap: var(--space-3xl);
+		gap: 40px;
 		margin: 0 auto;
 		width: 100%;
 	}
@@ -1175,25 +1177,43 @@
 	.project-section {
 		display: flex;
 		flex-direction: column;
-		gap: var(--space-xl);
+		gap: var(--space-lg);
 	}
 
 	.project-header {
 		display: flex;
 		align-items: center;
 		gap: var(--space-md);
+		padding-bottom: 10px;
+		border-bottom: 1px solid var(--border-default);
+	}
+
+	/* The page's own header outranks the project headings under it. */
+	.project-header.page-head {
+		height: var(--page-header-height);
 		padding-bottom: var(--space-md);
-		border-bottom: 1px solid var(--text-primary);
-		margin-bottom: var(--space-md);
+		margin-bottom: var(--space-lg);
+		border-bottom-color: var(--text-primary);
+	}
+
+	.page-head .project-name {
+		order: -2;
+		font-size: 22px;
+		white-space: nowrap;
+	}
+
+	.page-head .project-count {
+		order: -1;
+		font-size: 18px;
 	}
 
 	.project-name {
 		font-family: var(--font-pixel);
-		font-size: 22px;
+		font-size: 16px;
 		font-weight: 600;
 		color: var(--text-primary);
 		text-transform: uppercase;
-		letter-spacing: 0.1em;
+		letter-spacing: 0.08em;
 		line-height: 1;
 	}
 
@@ -1224,10 +1244,10 @@
 
 	.project-count {
 		font-family: var(--font-pixel);
-		font-size: 18px;
+		font-size: 14px;
 		font-weight: 500;
 		line-height: 1;
-		color: var(--text-secondary);
+		color: var(--text-muted);
 	}
 
 	.status-groups {
@@ -1243,16 +1263,16 @@
 		flex-direction: column;
 		gap: var(--space-md);
 		min-width: 350px;
-		max-width: 400px;
+		max-width: 560px;
 		flex: 1;
 	}
 
 	.status-header {
 		display: flex;
 		align-items: center;
-		padding: var(--space-sm) var(--space-md);
-		background: rgba(255, 255, 255, 0.03);
-		border-left: 3px solid var(--border-default);
+		padding: 6px var(--space-md);
+		background: rgba(255, 255, 255, 0.04);
+		border-left: 2px solid var(--border-default);
 		gap: var(--space-sm);
 	}
 
@@ -1264,9 +1284,9 @@
 
 	.status-header.all-view {
 		background: transparent;
-		padding-left: 0;
-		margin-bottom: var(--space-md);
+		padding: 0 0 10px;
 		border-left: none;
+		border-bottom: 1px solid var(--border-default);
 	}
 
 	.status-group.empty {
@@ -1321,7 +1341,7 @@
 	.session-grid {
 		display: flex;
 		flex-direction: column;
-		gap: var(--space-lg);
+		gap: var(--space-md);
 	}
 
 	/* Empty State */
@@ -1437,7 +1457,7 @@
 		background: transparent;
 		color: var(--text-muted);
 		cursor: pointer;
-		transition: all 0.2s ease;
+		transition: color var(--transition-fast), background-color var(--transition-fast), border-color var(--transition-fast);
 	}
 
 	.toggle-btn:hover {
@@ -1454,7 +1474,7 @@
 	.all-sessions-grid {
 		display: grid;
 		grid-template-columns: repeat(auto-fill, minmax(350px, 1fr));
-		gap: var(--space-lg);
+		gap: var(--space-md);
 	}
 
 	.all-sessions-grid.compact {
@@ -1471,13 +1491,11 @@
 	.demo-toggle {
 		width: auto;
 		padding: 0 var(--space-sm);
-		gap: var(--space-xs);
-		color: var(--accent-amber);
+		gap: 6px;
 	}
 
 	.demo-toggle:hover {
-		color: var(--accent-amber);
-		background: rgba(var(--accent-amber-rgb), 0.1);
+		color: var(--text-primary);
 	}
 
 	.demo-toggle.active {
@@ -1489,27 +1507,25 @@
 	.demo-label {
 		font-family: var(--font-pixel);
 		font-size: 10px;
-		font-weight: 700;
-		letter-spacing: 0.05em;
+		font-weight: 500;
+		letter-spacing: 0.06em;
 	}
 
 	.mobile-connect-btn {
 		width: auto;
 		padding: 0 var(--space-sm);
-		gap: var(--space-xs);
-		color: var(--accent-blue);
+		gap: 6px;
 	}
 
 	.mobile-connect-btn:hover {
-		color: var(--accent-blue);
-		background: rgba(0, 112, 243, 0.1);
+		color: var(--text-primary);
 	}
 
 	.mobile-label {
 		font-family: var(--font-pixel);
 		font-size: 10px;
-		font-weight: 700;
-		letter-spacing: 0.05em;
+		font-weight: 500;
+		letter-spacing: 0.06em;
 	}
 
 	.demo-badge {
@@ -1553,6 +1569,7 @@
 
 	.dense .system-section .project-header {
 		gap: var(--space-sm);
+		height: auto;
 		padding-bottom: 6px;
 		margin-bottom: 0;
 		border-bottom-color: var(--border-default);
@@ -1619,6 +1636,18 @@
 			font-size: 14px;
 		}
 
+		.project-header.page-head {
+			min-height: 47px;
+		}
+
+		.page-head .project-name {
+			font-size: 16px;
+		}
+
+		.page-head .project-count {
+			font-size: 14px;
+		}
+
 		/* Stack status groups vertically on mobile */
 		.status-groups {
 			flex-direction: column;
@@ -1671,7 +1700,8 @@
 			height: 32px;
 		}
 
-		.demo-toggle {
+		.toggle-btn.demo-toggle {
+			width: auto;
 			padding: 0 var(--space-xs);
 		}
 

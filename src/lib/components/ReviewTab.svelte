@@ -1,4 +1,5 @@
 <script lang="ts">
+	import Icon from '$lib/components/ui/Icon.svelte';
 	// REVIEW tab: the sessions to review (left) and the review card of the
 	// selected one (right). The card's flags are rules over the session's
 	// records (`c9watch review`), never a model's judgement, and no flag is
@@ -721,7 +722,7 @@
 		<div class="list-head">
 			<span>To review · {allToReview.length} <i class="window">last {REVIEW_WINDOW_HOURS}h</i></span>
 			<button type="button" class="refresh-btn" onclick={() => refreshReviewQueue()} disabled={$reviewLoading} title="Read the sessions again">
-				{$reviewLoading ? 'reading…' : '↻ Refresh'}
+				{#if $reviewLoading}reading…{:else}<Icon name="refresh" size={11} />Refresh{/if}
 			</button>
 		</div>
 		{#if $reviewQueue?.storeError}
@@ -997,7 +998,7 @@
 									<span class="tt">{flag.title}</span>
 									<span class="ev">{@render evidence(flag)}</span>
 								</span>
-								<span class="go" aria-hidden="true">▸</span>
+								<span class="go chevron-mark closed" aria-hidden="true"><Icon name="chevron" /></span>
 							</button>
 						{/each}
 					</div>
@@ -1098,7 +1099,7 @@
 		flex: 1;
 		min-height: 0;
 		display: grid;
-		grid-template-columns: 340px 1fr;
+		grid-template-columns: 340px minmax(0, 1fr);
 		font-size: 13px;
 	}
 	.list {
@@ -1115,17 +1116,21 @@
 		text-transform: uppercase;
 		display: flex;
 		justify-content: space-between;
-		align-items: baseline;
+		align-items: center;
 	}
 	.reviewed-head { margin-top: 14px; }
 	.window { font-style: normal; letter-spacing: 0.04em; text-transform: none; margin-left: 6px; color: var(--text-muted); }
 	.refresh-btn {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		height: 26px;
 		font: 11px var(--font-mono);
 		letter-spacing: 0.04em;
 		color: var(--text-secondary);
 		background: none;
 		border: 1px solid var(--border-default);
-		padding: 3px 8px;
+		padding: 0 10px;
 		cursor: pointer;
 		text-transform: none;
 	}
@@ -1250,7 +1255,7 @@
 		cursor: pointer;
 	}
 	.tree-back:hover { color: var(--text-primary); text-decoration: underline; text-underline-offset: 3px; }
-	.item.done { opacity: 0.45; }
+	.item.done { opacity: 0.6; }
 	.item.done.sel { opacity: 0.8; }
 	.r1 { display: flex; gap: 8px; align-items: center; }
 	.ti { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; }
@@ -1398,7 +1403,7 @@
 	}
 	.ev q { color: var(--text-description); }
 	.ev b { font-weight: 600; }
-	.go { font-family: var(--font-mono); color: var(--text-muted); }
+	.go { align-self: center; }
 	.flag:hover .go { color: var(--text-primary); }
 
 	.cols { display: grid; grid-template-columns: 1fr 1fr; gap: 28px; }
@@ -1415,8 +1420,10 @@
 		border: 0;
 		text-align: left;
 	}
-	.row.link { cursor: pointer; }
-	.row.link:hover .p { color: var(--text-primary); text-decoration: underline; text-underline-offset: 3px; }
+	/* .link underlines text buttons; a file or command row is a list row. */
+	.row.link { margin-left: 0; text-decoration: none; cursor: pointer; transition: background-color var(--transition-fast); }
+	.row.link:hover { background: var(--bg-elevated); }
+	.row.link:hover .p { color: var(--text-primary); }
 	.row.dim { opacity: 0.55; }
 	.row .p { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 	.row.empty .p { color: var(--text-muted); }
