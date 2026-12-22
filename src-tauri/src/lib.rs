@@ -40,7 +40,7 @@ pub mod ws_auth;
 #[cfg(feature = "gui")]
 use actions::open_session as open_session_action;
 #[cfg(feature = "gui")]
-use polling::{start_polling, Session};
+use polling::Session;
 #[cfg(feature = "gui")]
 use session::conversation::{Conversation, ConversationProgress};
 // Re-export for web_server.rs which uses crate::get_conversation_data
@@ -966,14 +966,21 @@ pub fn run() {
                 }
             });
             app.manage(polling::LatestDiagnostics::default());
-            local_index_commands::start(app.handle());
 
-            // ── Polling loop ────────────────────────────────────
-            start_polling(
-                app.handle().clone(),
+            // ── Engine: the poll and the local index worker ─────
+            let local_index = Arc::new(c9watch_core::engine::index::LocalIndexState::new(
+                session::local_index::default_index_path(),
+            ));
+            app.manage(local_index.clone());
+            c9watch_core::engine::start(
                 detector_state.clone(),
-                sessions_tx,
-                notifications_tx,
+                local_index,
+                polling::AppHost {
+                    app: app.handle().clone(),
+                    sessions_tx,
+                    notifications_tx,
+                },
+                c9watch_core::engine::Schedule::default(),
             );
 
             // ── Main window: hide on close + recheck backend on focus ─────────

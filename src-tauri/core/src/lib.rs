@@ -11,6 +11,7 @@ pub mod claude_path;
 pub mod claude_usage;
 pub mod codex_hooks_install;
 pub mod debug_log;
+pub mod engine;
 pub mod harness;
 pub mod jump;
 pub mod log_line;
