@@ -1,0 +1,191 @@
+import { expect, test, type Page } from '@playwright/test';
+import { advance, expectNoUnhandledCommands, openClassic, openTab, settle } from '../harness/classic';
+
+// What the keys and buttons do. No screenshots: these flows are checked by
+// what is on the page, so they need no baselines.
+
+const card = (page: Page, title: string) => page.locator('.session-card', { hasText: title });
+const overlay = (page: Page) => page.locator('.overlay-backdrop');
+
+test.describe('waiting sessions', () => {
+	test('the card and the conversation say what is asked', async ({ page }) => {
+		await openClassic(page);
+		await expect(card(page, 'npm install passport-google-oauth20 passport-github2')).toBeVisible();
+		await card(page, 'Rate limiter cache backend').click();
+		await settle(page);
+		const panel = overlay(page).locator('.pending');
+		await expect(panel).toContainText('Should the rate limiter use Redis or the in-memory store?');
+		await expect(panel.getByRole('listitem')).toHaveCount(2);
+		await expectNoUnhandledCommands(page);
+	});
+
+	test('N opens them one after the other, Tab stays Tab', async ({ page }) => {
+		await openClassic(page);
+		await page.keyboard.press('Tab');
+		await expect(overlay(page)).toHaveCount(0);
+		await page.keyboard.press('n');
+		await settle(page);
+		const first = await page.locator('#overlay-title').textContent();
+		await page.keyboard.press('n');
+		await settle(page);
+		expect(await page.locator('#overlay-title').textContent()).not.toBe(first);
+		await page.keyboard.press('Escape');
+		await advance(page, 300);
+		await expect(overlay(page)).toHaveCount(0);
+	});
+});
+
+test.describe('actions answer', () => {
+	test('stopping asks first, and Escape there leaves the conversation open', async ({ page }) => {
+		await openClassic(page);
+		await card(page, 'Rate limiter cache backend').click();
+		await settle(page);
+		await overlay(page).getByRole('button', { name: 'Stop session' }).click();
+		const dialog = page.getByRole('dialog', { name: /^Stop/ });
+		await expect(dialog.getByRole('button', { name: 'Keep running' })).toBeFocused();
+		await page.keyboard.press('Escape');
+		await advance(page, 300);
+		await expect(dialog).toHaveCount(0);
+		await expect(overlay(page)).toBeVisible();
+		await overlay(page).getByRole('button', { name: 'Stop session' }).click();
+		await dialog.getByRole('button', { name: 'Stop session' }).click();
+		await settle(page);
+		await expect(overlay(page)).toContainText('This session has ended');
+		await expect(page.locator('.toast')).toHaveCount(0);
+	});
+
+	test('stopping from a card offers the way back', async ({ page }) => {
+		await openClassic(page);
+		await card(page, 'Rate limiter cache backend').getByRole('button', { name: 'STOP' }).click();
+		await page.getByRole('dialog', { name: /^Stop/ }).getByRole('button', { name: 'Stop session' }).click();
+		await settle(page);
+		await expect(page.locator('.toast')).toContainText('Session stopped');
+		await expect(page.locator('.toast').getByRole('button', { name: 'Copy resume command' })).toBeVisible();
+	});
+
+	test('a session that ends while it is read stays readable', async ({ page }) => {
+		await openClassic(page);
+		await page.keyboard.press('ControlOrMeta+d');
+		await settle(page);
+		await page.locator('.session-card').first().click();
+		await settle(page);
+		const title = await page.locator('#overlay-title').textContent();
+		await overlay(page).getByRole('button', { name: 'Stop session' }).click();
+		await page.getByRole('dialog', { name: /^Stop/ }).getByRole('button', { name: 'Stop session' }).click();
+		await settle(page);
+		await expect(overlay(page)).toContainText('This session has ended');
+		await expect(page.locator('#overlay-title')).toHaveText(title ?? '');
+		await expect(overlay(page).getByRole('button', { name: 'Stop session' })).toHaveCount(0);
+	});
+
+	test('renaming happens here, and says why when it cannot', async ({ page }) => {
+		await openClassic(page);
+		await card(page, 'Rate limiter cache backend').getByRole('button', { name: 'RENAME' }).click();
+		const input = page.getByRole('textbox', { name: 'Session name' });
+		await expect(input).toBeFocused();
+		await expect(input).toHaveValue('Rate limiter cache backend');
+		await input.fill('Limiter store');
+		await page.keyboard.press('Enter');
+		await settle(page);
+		await expect(card(page, 'Limiter store')).toBeVisible();
+		await expect(page.getByRole('dialog')).toHaveCount(0);
+	});
+
+	test('a refused rename keeps the dialog and the text', async ({ page }) => {
+		await openClassic(page, { renameError: 'The session file is read-only.' });
+		await card(page, 'Rate limiter cache backend').getByRole('button', { name: 'RENAME' }).click();
+		await page.getByRole('textbox', { name: 'Session name' }).fill('Limiter store');
+		await page.keyboard.press('Enter');
+		await settle(page);
+		await expect(page.getByRole('alert')).toContainText('The session file is read-only.');
+		await expect(page.getByRole('textbox', { name: 'Session name' })).toHaveValue('Limiter store');
+	});
+
+	test('a failed open says so', async ({ page }) => {
+		await openClassic(page, { openError: 'No window found for this session.' });
+		await card(page, 'Rate limiter cache backend').focus();
+		await page.keyboard.press('o');
+		await settle(page);
+		await expect(page.locator('.toast')).toContainText('No window found for this session.');
+	});
+});
+
+test.describe('finding', () => {
+	test('the Monitor find box narrows, counts and clears', async ({ page }) => {
+		await openClassic(page);
+		await page.setViewportSize({ width: 1440, height: 900 });
+		await page.keyboard.press('/');
+		const find = page.getByRole('textbox', { name: 'Find a session' });
+		await expect(find).toBeFocused();
+		await find.fill('limiter redis');
+		await expect(page.locator('.session-card')).toHaveCount(1);
+		await expect(page.locator('.system-section .project-count')).toContainText('1 of');
+		await find.fill('no such thing');
+		await expect(page.getByText('No live session matches')).toBeVisible();
+		await page.getByRole('button', { name: 'Clear search' }).click();
+		expect(await page.locator('.session-card').count()).toBeGreaterThan(1);
+	});
+
+	test('find inside a conversation steps through messages and closes alone', async ({ page }) => {
+		await openClassic(page);
+		await card(page, 'Dashboard table perf').click();
+		await settle(page);
+		await page.keyboard.press('ControlOrMeta+f');
+		const find = page.getByRole('textbox', { name: 'Find in conversation' });
+		await expect(find).toBeFocused();
+		await find.fill('render');
+		await settle(page);
+		const count = page.locator('.find .count');
+		await expect(count).toHaveText(/^1 of \d+$/);
+		await expect(page.locator('.find-current')).toBeInViewport();
+		await page.keyboard.press('Enter');
+		await settle(page);
+		await expect(count).toHaveText(/^2 of \d+$/);
+		await page.keyboard.press('Escape');
+		await settle(page);
+		await expect(find).toHaveCount(0);
+		await expect(overlay(page)).toBeVisible();
+	});
+
+	test('History keeps its search across tabs and explains an empty result', async ({ page }) => {
+		await openClassic(page);
+		await openTab(page, 'HISTORY');
+		const search = page.getByRole('textbox', { name: 'Search sessions' });
+		await search.fill('zzz nothing');
+		await advance(page, 500);
+		await expect(page.getByText('Nothing matches “zzz nothing”.')).toBeVisible();
+		await page.getByRole('button', { name: 'Clear search' }).click();
+		await search.fill('auth');
+		await advance(page, 500);
+		await openTab(page, 'MONITOR');
+		await openTab(page, 'HISTORY');
+		await expect(search).toHaveValue('auth');
+		await search.press('ArrowDown');
+		await expect(page.locator('.session-row').first()).toBeFocused();
+		await page.keyboard.press('Enter');
+		await settle(page);
+		await expect(overlay(page)).toBeVisible();
+		await page.keyboard.press('Escape');
+		await advance(page, 300);
+		await expect(page.locator('.session-row').first()).toBeFocused();
+	});
+});
+
+test('digits and arrows follow the screen, ? lists the keys', async ({ page }) => {
+	await openClassic(page);
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await settle(page);
+	const cards = page.locator('.grid-container [data-session-key]');
+	await page.keyboard.press('ArrowDown');
+	await expect(cards.first()).toBeFocused();
+	await page.keyboard.press('2');
+	await settle(page);
+	await expect(page.locator('#overlay-title')).toHaveText((await cards.nth(1).locator('.card-main-title').textContent())!.trim());
+	await page.keyboard.press('Escape');
+	await advance(page, 300);
+	await page.keyboard.press('?');
+	await expect(page.getByRole('dialog', { name: 'Keyboard shortcuts' })).toBeVisible();
+	await page.keyboard.press('Escape');
+	await advance(page, 300);
+	await expect(page.getByRole('dialog')).toHaveCount(0);
+});

@@ -13,6 +13,7 @@
 	import { canSessionAction, sessionKeyOf } from '$lib/provider';
 	import ProviderBadge from './ProviderBadge.svelte';
 	import { isStatusUncertain, uncertainStatusTitle } from '$lib/harness-utils';
+	import { pendingRequest } from '$lib/pending-request';
 
 	interface Props {
 		/** Live sessions, in the order roots are listed. */
@@ -115,12 +116,13 @@
 					<button
 						type="button"
 						class="tree-title"
+						data-session-key={node.key}
 						disabled={!expandable}
 						onclick={() => onexpand?.(session)}
 					>{sessionDisplayTitle(session) || session.sessionName}</button>
 					<span class="col col-prov"><ProviderBadge provider={session.provider} surface={session.surface} compact /></span>
 					<span class="tree-project col-proj">{session.sessionName}</span>
-					<span class="tree-status col-stat" style="color: {statusColor}" title={uncertain ? uncertainStatusTitle(session) : undefined}>
+					<span class="tree-status col-stat" style="color: {statusColor}" title={uncertain ? uncertainStatusTitle(session) : pendingRequest(session)?.line || undefined}>
 						{uncertain ? 'Unknown' : getSessionStatusLabel(session.status, session.pendingToolName)}
 					</span>
 				{:else if node.type === 'ended'}

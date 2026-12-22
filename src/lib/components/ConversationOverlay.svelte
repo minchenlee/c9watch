@@ -1,5 +1,5 @@
 <script lang="ts">
-	import type { Snippet } from 'svelte';
+	import { onMount, type Snippet } from 'svelte';
 	import { fade } from '$lib/transitions';
 
 	interface Props {
@@ -20,13 +20,23 @@
 	}: Props = $props();
 
 	let navSheetOpen = $state(false);
+	let backdrop = $state<HTMLDivElement>();
+
+	// Keys go to the conversation while it is open, then back to the row or
+	// card it was opened from.
+	onMount(() => {
+		const before = document.activeElement as HTMLElement | null;
+		backdrop?.focus({ preventScroll: true });
+		return () => { if (before?.isConnected) before.focus({ preventScroll: true }); };
+	});
 </script>
 
-<svelte:window onkeydown={(event) => { if (event.key === 'Escape') onclose(); }} />
+<svelte:window onkeydown={(event) => { if (event.key === 'Escape' && !event.defaultPrevented) onclose(); }} />
 
 <!-- svelte-ignore a11y_click_events_have_key_events -->
 <div
 	class="overlay-backdrop"
+	bind:this={backdrop}
 	onclick={(event) => { if (event.target === event.currentTarget) onclose(); }}
 	role="dialog"
 	aria-modal="true"

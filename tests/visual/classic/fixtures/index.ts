@@ -63,6 +63,7 @@ export const sessions: Session[] = [
 		latestMessage: 'I need to run `npm install passport-google-oauth20` — allow?',
 		lastAssistantMessage: 'Google and GitHub providers are wired. Next I install the passport strategy.',
 		pendingToolName: 'Bash',
+		pendingToolInput: { command: 'npm install passport-google-oauth20 passport-github2', description: 'Install the passport strategies' },
 		waitingFor: { kind: 'approval', tool: 'Bash' }
 	},
 	{
@@ -97,6 +98,19 @@ export const sessions: Session[] = [
 		latestMessage: 'Should the rate limiter use Redis or the in-memory store?',
 		lastAssistantMessage: 'Both backends work. Redis survives restarts; memory is faster.',
 		pendingToolName: 'AskUserQuestion',
+		pendingToolInput: {
+			questions: [
+				{
+					header: 'Backend',
+					question: 'Should the rate limiter use Redis or the in-memory store?',
+					multiSelect: false,
+					options: [
+						{ label: 'Redis', description: 'Survives restarts and is shared by every instance. Needs a server.' },
+						{ label: 'In-memory', description: 'Fastest and nothing to run. Limits reset on restart.' }
+					]
+				}
+			]
+		},
 		waitingFor: { kind: 'question' }
 	},
 	{

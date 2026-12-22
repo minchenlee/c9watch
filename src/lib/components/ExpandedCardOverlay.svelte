@@ -62,10 +62,13 @@
 	import { getSessionStatusColor, getSessionStatusLabel, getSubagentStatusColor, getSubagentStatusLabel } from '$lib/status-utils';
 	import { isTauri } from '$lib/ws';
 	import ProviderBadge from './ProviderBadge.svelte';
-	import { canSessionAction, providerFilterLabel, providerOf, providerSessionKey, sessionKeyOf } from '$lib/provider';
+	import { canSessionAction, providerFilterLabel, providerOf, providerSessionKey, sessionKeyOf, sessionReturnKind } from '$lib/provider';
 	import { isMessageVisible, isNavItem } from '$lib/message-filters';
 	import { sessionDisplayTitle } from '$lib/session-utils';
 	import ConversationLoadBar from './ConversationLoadBar.svelte';
+	import ConversationFind from './ConversationFind.svelte';
+	import EndedSessionNotice from './EndedSessionNotice.svelte';
+	import PendingRequestPanel from './PendingRequestPanel.svelte';
 
 	interface Props {
 		session: Session;
@@ -77,9 +80,12 @@
 		onclose?: () => void;
 		onstop?: () => void;
 		onopen?: () => void;
+		onrename?: () => void;
+		/** The session is gone from the Monitor; this is its last state. */
+		ended?: boolean;
 	}
 
-	let { session, conversation, loadError = null, conversationsOff = false, onretry, onclose, onstop, onopen }: Props = $props();
+	let { session, conversation, loadError = null, conversationsOff = false, onretry, onclose, onstop, onopen, onrename, ended = false }: Props = $props();
 
 	// Activity of this session: the side panel's summary, and the duration,
 	// failure and changed files of the conversation's tool rows. The side
@@ -250,6 +256,11 @@
 		await sw.scrollToIndex(index, messagesContainer, conversation.messages.length);
 	}
 
+	async function jumpToMessage(index: number) {
+		if (!messagesContainer || !conversation) return;
+		await sw.scrollToIndex(index, messagesContainer, conversation.messages.length, { behavior: 'auto', block: 'center' });
+	}
+
 	$effect(() => {
 		if (conversation && conversation.messages.length > 0 && messagesContainer) {
 			if (!hasScrolledToBottom) {
@@ -272,8 +283,25 @@
 		}
 	});
 
+	// The request panel takes height from the messages: keep the end in view.
+	let areaHeight = $state(0);
+	let previousHeight = 0;
+	$effect(() => {
+		const shrunk = previousHeight - areaHeight;
+		previousHeight = areaHeight;
+		if (!hasScrolledToBottom || shrunk <= 0) return;
+		const below = messagesContainer.scrollHeight - messagesContainer.scrollTop - messagesContainer.clientHeight;
+		if (below - shrunk < 150) messagesContainer.scrollTop = messagesContainer.scrollHeight;
+	});
+
 	let isPermission = $derived(session.status === SessionStatus.NeedsAttention);
 	let isWaitingInput = $derived(session.status === SessionStatus.WaitingForInput);
+
+	let openTitle = $derived(
+		sessionReturnKind(session) === 'native' ? 'Go to its terminal (O)'
+		: session.openTarget === 'project' ? 'Open its project (O)'
+		: 'Open its app (O)'
+	);
 
 	function subagentKey(subagent: SubagentInfo): string {
 		return providerSessionKey(subagent.provider, subagent.id);
@@ -447,7 +475,9 @@
 					</span>
 				</div>
 				<div class="header-meta">
-					{#if isStatusUncertain(session)}
+					{#if ended}
+						<span class="status-label" style="color: var(--text-muted)">Ended</span>
+					{:else if isStatusUncertain(session)}
 						<span class="status-label" style="color: var(--text-muted)" title={uncertainStatusTitle(session)}>Unknown</span>
 					{:else}
 						<span class="status-label" style="color: {getSessionStatusColor(session.status)}">{getSessionStatusLabel(session.status, session.pendingToolName)}</span>
@@ -479,15 +509,23 @@
 			{#if visibleCodexParentId}
 				<button type="button" class="header-button" onclick={() => expandedSessionId.set(visibleCodexParentId)} title="Back to parent session" aria-label="Back to parent session">←</button>
 			{/if}
-			{#if canSessionAction(session, 'stop')}
-				<button type="button" class="header-button" onclick={() => onstop?.()} title="Stop Session">
+			{#if !ended && canSessionAction(session, 'rename')}
+				<button type="button" class="header-button" onclick={() => onrename?.()} title="Rename session" aria-label="Rename session">
+					<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+						<path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
+						<path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
+					</svg>
+				</button>
+			{/if}
+			{#if !ended && canSessionAction(session, 'stop')}
+				<button type="button" class="header-button" onclick={() => onstop?.()} title="Stop session" aria-label="Stop session">
 					<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
 						<rect x="6" y="6" width="12" height="12" rx="1" />
 					</svg>
 				</button>
 			{/if}
-			{#if canSessionAction(session, 'open')}
-				<button type="button" class="header-button" onclick={() => onopen?.()} title="Open in IDE">
+			{#if !ended && canSessionAction(session, 'open')}
+				<button type="button" class="header-button" onclick={() => onopen?.()} title={openTitle} aria-label={openTitle}>
 					<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
 						<polyline points="12 6 18 6 18 12" />
 						<line x1="7" y1="17" x2="18" y2="6" />
@@ -502,6 +540,15 @@
 		</div>
 	</header>
 	<ConversationLoadBar {...target} />
+	{#if ended}<EndedSessionNotice {session} onclose={handleClose} />{/if}
+	<ConversationFind
+		messages={conversation?.messages ?? []}
+		container={messagesContainer}
+		{showTools}
+		{showThinking}
+		onjump={jumpToMessage}
+		disabled={timelineView.open || previewedSubagent !== null}
+	/>
 
 	{#if tooltipText}
 		<div class="id-tooltip" style="left: {tooltipX}px; top: {tooltipY}px;">
@@ -517,6 +564,7 @@
 		aria-hidden={timelineView.open ? 'true' : undefined}
 		inert={timelineView.open}
 		bind:this={messagesContainer}
+		bind:clientHeight={areaHeight}
 		onscroll={handleScroll}
 	>
 		{#if previewedSubagent}
@@ -646,6 +694,7 @@
 		</div>
 	{/if}
 	</div>
+	{#if !ended}<PendingRequestPanel {session} {projectPath} {onopen} />{/if}
 
 	{#snippet sidebar()}
 		<!-- Desktop: right column (navigation, tasks, and subagents) -->

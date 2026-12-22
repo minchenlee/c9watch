@@ -79,6 +79,18 @@ export function demoWaitingFor(status: SessionStatus, pendingToolName: string | 
 	return pendingToolName ? { kind: 'approval', tool: pendingToolName } : { kind: 'attention' };
 }
 
+/** What the waiting demo sessions ask to run (`pendingToolInput`). */
+const demoPendingInput: Record<string, { tool: string; input: unknown }> = {
+	'demo-1': {
+		tool: 'Write',
+		input: {
+			file_path: '/Users/demo/projects/web-app/src/auth/providers.ts',
+			content: "import { Google, GitHub } from 'arctic';\n\nexport const providers = {\n\tgoogle: new Google(env.GOOGLE_ID, env.GOOGLE_SECRET, callback('google')),\n\tgithub: new GitHub(env.GITHUB_ID, env.GITHUB_SECRET, callback('github'))\n};\n"
+		}
+	},
+	'demo-3': { tool: 'Bash', input: { command: 'npm install ioredis', description: 'Install the Redis client' } }
+};
+
 /** Last assistant line per demo session (what the backend would send). */
 const demoLastAssistant: Record<string, string> = {
 	'demo-1': 'Google and GitHub providers are wired; next I write src/auth/providers.ts.',
@@ -105,8 +117,10 @@ export function getDemoAwayActivity(requests: AwayRequest[]): Record<string, Awa
 }
 
 export function withDemoAwayFields(session: Session): Session {
+	const pending = demoPendingInput[session.id];
 	return {
 		...session,
+		pendingToolInput: pending && pending.tool === session.pendingToolName ? pending.input : undefined,
 		waitingFor: demoWaitingFor(session.status, session.pendingToolName),
 		lastAssistantMessage: demoLastAssistant[session.id]
 	};

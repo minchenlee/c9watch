@@ -14,16 +14,21 @@
 	import ProviderBadge from './ProviderBadge.svelte';
 	import { isMessageVisible } from '$lib/message-filters';
 	import ConversationLoadBar from './ConversationLoadBar.svelte';
+	import ConversationFind from './ConversationFind.svelte';
+	import { resumeCommand as resumeCommandFor } from '$lib/resume-command';
 
 	interface Props {
 		entry: HistoryEntry;
 		conversation: Conversation | null;
 		searchQuery?: string;
+		/** Why the conversation could not be read. */
+		loadError?: string | null;
+		onretry?: () => void;
 		onclose: () => void;
 		onconversation?: (conversation: Conversation) => void;
 	}
 
-	let { entry, conversation, searchQuery, onclose, onconversation }: Props = $props();
+	let { entry, conversation, searchQuery, loadError = null, onretry, onclose, onconversation }: Props = $props();
 
 	let messagesContainer = $state<HTMLDivElement>(undefined!);
 	let hasScrolledToBottom = $state(false);
@@ -37,15 +42,8 @@
 	const sw = createSlidingWindow();
 	let target = $derived({ sessionId: entry.sessionId, provider: entry.provider });
 
-	let resumeCommand = $derived(
-		entry.provider === 'codex'
-			? `cd "${entry.project}" && codex resume ${entry.sessionId}`
-			: entry.provider === 'cursor'
-				? `Cursor Agent · ${entry.sessionId}`
-				: entry.provider === 'pi'
-					? `pi agent · ${entry.sessionId}`
-			: `cd "${entry.project}" && claude --resume ${entry.sessionId}`
-	);
+	// Null for a harness without a known resume command: its ID is offered instead.
+	let resumeCommand = $derived(resumeCommandFor(entry.provider, entry.sessionId, entry.project));
 
 	let visibleMessages = $derived.by(() => {
 		if (!conversation) return [];
@@ -99,6 +97,11 @@
 		}
 	});
 
+	async function jumpToMessage(index: number) {
+		if (!messagesContainer || !conversation) return;
+		await sw.scrollToIndex(index, messagesContainer, conversation.messages.length, { behavior: 'auto', block: 'center' });
+	}
+
 	async function scrollToMessageIndex(index: number) {
 		if (!messagesContainer || !conversation) return;
 		sw.expandToIndex(index, conversation.messages.length);
@@ -122,7 +125,11 @@
 
 
 	async function copyResumeCommand() {
-		await navigator.clipboard.writeText(resumeCommand);
+		try {
+			await navigator.clipboard.writeText(resumeCommand ?? entry.sessionId);
+		} catch {
+			return; // the text stays selectable in the chip
+		}
 		copied = true;
 		setTimeout(() => {
 			copied = false;
@@ -145,28 +152,16 @@
 			</div>
 		</div>
 
-		{#if entry.provider === 'cursor'}
-			<div class="resume-chip readonly" title="Cursor Agent transcripts are read-only">
-				<span class="resume-label">READ ONLY</span>
-				<code class="resume-cmd">Cursor Agent transcript</code>
-			</div>
-		{:else if entry.provider === 'pi'}
-			<div class="resume-chip readonly" title="pi agent transcripts are read-only">
-				<span class="resume-label">READ ONLY</span>
-				<code class="resume-cmd">pi agent transcript</code>
-			</div>
-		{:else}
-			<button
-				type="button"
-				class="resume-chip"
-				class:copied
-				onclick={copyResumeCommand}
-				title="Click to copy resume command"
-			>
-				<span class="resume-label">{copied ? 'COPIED!' : 'RESUME'}</span>
-				<code class="resume-cmd">{resumeCommand}</code>
-			</button>
-		{/if}
+		<button
+			type="button"
+			class="resume-chip"
+			class:copied
+			onclick={copyResumeCommand}
+			title={resumeCommand ? `Copy: ${resumeCommand}` : `Copy the session ID: ${entry.sessionId}`}
+		>
+			<span class="resume-label">{copied ? 'COPIED!' : resumeCommand ? 'RESUME' : 'SESSION ID'}</span>
+			<code class="resume-cmd">{resumeCommand ?? entry.sessionId}</code>
+		</button>
 
 		<div class="header-actions">
 			<ConversationControls
@@ -176,10 +171,23 @@
 		</div>
 	</header>
 	<ConversationLoadBar {...target} />
+	<ConversationFind
+		messages={conversation?.messages ?? []}
+		container={messagesContainer}
+		{showTools}
+		{showThinking}
+		onjump={jumpToMessage}
+	/>
 
 	<!-- Conversation Area -->
 	<div class="conversation-area" bind:this={messagesContainer} onscroll={handleScroll}>
-		{#if !conversation}
+		{#if !conversation && loadError}
+			<div class="loading-state" role="alert">
+				<p>Could not load conversation</p>
+				<p>{loadError}</p>
+				{#if onretry}<button type="button" class="retry-conversation" onclick={onretry}>RETRY</button>{/if}
+			</div>
+		{:else if !conversation}
 			<div class="loading-state">
 				<p>Loading conversation...</p>
 			</div>
@@ -328,15 +336,6 @@
 		border-color: var(--accent-green);
 	}
 
-	.resume-chip.readonly {
-		cursor: default;
-		opacity: 0.8;
-	}
-
-	.resume-chip.readonly:hover {
-		border-color: var(--border-default);
-	}
-
 	.resume-label {
 		font-family: var(--font-pixel);
 		font-size: 9px;
@@ -398,6 +397,8 @@
 			box-shadow: none;
 		}
 	}
+
+	.retry-conversation { padding: 8px 12px; border: 1px solid var(--border-default); border-radius: var(--radius-sm); background: var(--bg-elevated); color: var(--text-primary); font: 11px var(--font-mono); cursor: pointer; }
 
 	.loading-state,
 	.empty-state {

@@ -5,6 +5,7 @@
 	import { onMount, untrack } from 'svelte';
 	import { browser } from '$app/environment';
 	import {
+		sessions as sessionStore,
 		sortedSessions,
 		attentionInbox,
 		expandedSessionId,
@@ -13,7 +14,7 @@
 		sessionsLoaded,
 		showInAppNotification
 	} from '$lib/stores/sessions';
-	import { getConversation, stopSession, openSession, getDetectionDiagnostics, CapabilityDisabledError } from '$lib/api';
+	import { getConversation, stopSession, openSession, renameSession, getDetectionDiagnostics, CapabilityDisabledError } from '$lib/api';
 	import { toolsLoadedFor, withConversationLoader } from '$lib/stores/conversation-loader';
 	import { get } from 'svelte/store';
 	import { isDemoMode, toggleDemoMode } from '$lib/demo';
@@ -34,10 +35,20 @@
 	import ExpandedCardOverlay from '$lib/components/ExpandedCardOverlay.svelte';
 	import ReportedSessionOverlay from '$lib/components/ReportedSessionOverlay.svelte';
 	import ToastNotifications from '$lib/components/ToastNotifications.svelte';
+	import StopSessionDialog from '$lib/components/StopSessionDialog.svelte';
+	import RenameSessionDialog from '$lib/components/RenameSessionDialog.svelte';
+	import ShortcutsDialog from '$lib/components/ShortcutsDialog.svelte';
+	import FindBox from '$lib/components/FindBox.svelte';
+	import NoMatches from '$lib/components/NoMatches.svelte';
+	import { sessionMatches } from '$lib/session-search';
+	import { nextBox, type Direction } from '$lib/spatial-nav';
+	import { nextWaiting } from '$lib/waiting-order';
+	import { keepUnchangedMessages } from '$lib/conversation-merge';
+	import { resumeCommand } from '$lib/resume-command';
+	import { sessionDisplayTitle } from '$lib/session-utils';
 	import QRCodeModal from '$lib/components/QRCodeModal.svelte';
 	import ConnectionScreen from '$lib/components/ConnectionScreen.svelte';
 	import type { Session } from '$lib/types';
-	import { SessionStatus } from '$lib/types';
 	import { countStatusBuckets, monitorBuckets, sessionBucket, type StatusBucket } from '$lib/status-utils';
 	import { isStatusUncertain } from '$lib/harness-utils';
 	import SessionHistory from '$lib/components/SessionHistory.svelte';
@@ -61,7 +72,7 @@
 	import type { HiddenClaudeSession, SessionProvider, UnreadableSource } from '$lib/types';
 	import ProviderFilter from '$lib/components/ProviderFilter.svelte';
 	import { providerFilter } from '$lib/stores/provider-filter';
-	import { PROVIDERS, isHiddenInternalSession, matchesProvider, providerFilterLabel, providerSessionKey, providerOf, sessionKeyOf } from '$lib/provider';
+	import { PROVIDERS, canSessionAction, isHiddenInternalSession, matchesProvider, providerFilterLabel, providerSessionKey, providerOf, sessionKeyOf } from '$lib/provider';
 
 	// Keep observing when the Monitor tab or duration fields are hidden.
 	onMount(() => observedWorkingSince.subscribe(() => {}));
@@ -156,7 +167,13 @@
 	let staleProviders = $state<SessionProvider[]>([]);
 	let unreadableSources = $state<UnreadableSource[]>([]);
 	let showDebugConsole = $state(false);
-	let showRenameHint = $state(false);
+	let showShortcuts = $state(false);
+	let stopTarget = $state.raw<Session | null>(null);
+	let renameTarget = $state.raw<Session | null>(null);
+	/** Stopped here, but not gone from the next scan yet. */
+	let stoppedKey = $state<string | null>(null);
+	/** The Monitor's find box. */
+	let findQuery = $state('');
 
 	// Detect macOS native fullscreen to switch tab-bar padding.
 	// CSS `display-mode: fullscreen` does NOT fire for native macOS fullscreen.
@@ -291,39 +308,6 @@
 		}
 	});
 
-	$effect(() => {
-		if (!browser) return;
-
-		const tabByKey: Record<string, typeof activeTab> = {
-			'1': 'monitor',
-			'2': 'review',
-			'3': 'history',
-			'4': 'cost',
-			'5': 'memory',
-			'6': 'settings'
-		};
-
-		const handler = (e: KeyboardEvent) => {
-			if (!(e.metaKey || e.ctrlKey)) return;
-			if (e.altKey || e.shiftKey) return;
-			const tab = tabByKey[e.key];
-			if (!tab) return;
-
-			const target = e.target as HTMLElement | null;
-			if (target) {
-				const tag = target.tagName;
-				if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-				if (target.isContentEditable) return;
-			}
-
-			e.preventDefault();
-			activeTab = tab;
-		};
-
-		window.addEventListener('keydown', handler);
-		return () => window.removeEventListener('keydown', handler);
-	});
-
 	type ProjectGroup = Record<StatusBucket, Session[]> & {
 		path: string;
 		displayName: string;
@@ -447,10 +431,14 @@
 			: []
 	);
 
-	let projectGroups = $derived(groupByProjectAndStatus(filteredSessions));
+	// What the find box leaves of them. The status bar keeps counting them all.
+	let shownSessions = $derived(filteredSessions.filter((session) => sessionMatches(session, findQuery)));
+	let shownTree = $derived(treeSessions.filter((session) => sessionMatches(session, findQuery)));
+
+	let projectGroups = $derived(groupByProjectAndStatus(shownSessions));
 	// Roadmap M2: an Unknown column only while a session's status is uncertain.
-	let buckets = $derived(monitorBuckets(filteredSessions.some(isStatusUncertain)));
-	let allStatusGroups = $derived(groupSessionsByStatus(filteredSessions));
+	let buckets = $derived(monitorBuckets(shownSessions.some(isStatusUncertain)));
+	let allStatusGroups = $derived(groupSessionsByStatus(shownSessions));
 
 	// Running-offset arrays so entry animations share a single index namespace
 	// per tab (like CostTracker). Each group's starting index is the cumulative
@@ -477,7 +465,24 @@
 
 	let filteredSummary = $derived(countStatusBuckets(filteredSessions));
 
-	let expandedSession = $derived(sessions.find((s) => sessionKeyOf(s) === expandedId) || null);
+	let liveExpanded = $derived(sessions.find((s) => sessionKeyOf(s) === expandedId) || null);
+	// A session can end while its conversation is being read: keep its last
+	// state on screen, marked as ended, until the reader closes it.
+	let lastExpanded = $state.raw<Session | null>(null);
+	let expandedSession = $derived(
+		liveExpanded ?? (expandedId && lastExpanded && sessionKeyOf(lastExpanded) === expandedId ? lastExpanded : null)
+	);
+	$effect(() => {
+		if (liveExpanded || !expandedId) lastExpanded = liveExpanded;
+		if (!liveExpanded) stoppedKey = null;
+	});
+
+	// Demo and real sessions replace each other: nothing ended.
+	let demoShown: boolean | null = null;
+	$effect(() => {
+		if (demoShown !== null && demoShown !== demoActive) expandedSessionId.set(null);
+		demoShown = demoActive;
+	});
 
 	$effect(() => {
 		if (expandedSession && !matchesProvider(expandedSession, $providerFilter)) {
@@ -488,6 +493,12 @@
 	// Polling replaces session objects; only a provider-qualified selection change
 	// should clear/reload the conversation. Read the current object untracked.
 	let conversationTarget = $derived(expandedSession ? sessionKeyOf(expandedSession) : null);
+	/** Changes when the open session wrote something. */
+	let conversationVersion = $derived(
+		expandedSession ? `${conversationTarget} ${expandedSession.modified} ${expandedSession.messageCount} ${expandedSession.status}` : null
+	);
+	let refreshOpenConversation: (() => void) | null = null;
+	const CONVERSATION_REFRESH_MS = 2000;
 	let conversationRequestId = 0;
 	let conversationError = $state<string | null>(null);
 	/** The desktop does not serve conversations to this remote device. */
@@ -503,12 +514,29 @@
 		currentConversation.set(null);
 		const selected = untrack(() => expandedSession);
 		let cancelled = false;
-		let timer: ReturnType<typeof setTimeout>;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		refreshOpenConversation = null;
 		// A reported session has no conversation: its overlay shows the kept status.
 		if (sessionId && selected && providerOf(selected) !== 'reported') {
 			const selectedKey = sessionKeyOf(selected);
 			toolsLoadedFor.set(null);
+			const polls = providerOf(selected) === 'opencode';
+			let reading = false;
+			let changedWhileReading = false;
+			let lastRead = 0;
+			let readMs = 0;
+			// A transcript is parsed in full, so a long one is read less often:
+			// at most a tenth of the time goes to it.
+			const scheduleRefresh = () => {
+				if (reading) { changedWhileReading = true; return; }
+				if (timer !== undefined) return;
+				const gap = Math.max(CONVERSATION_REFRESH_MS, readMs * 10) - (Date.now() - lastRead);
+				timer = setTimeout(() => { timer = undefined; void refresh(false); }, Math.max(0, gap));
+			};
+			if (!polls) refreshOpenConversation = scheduleRefresh;
 			async function refresh(initial: boolean) {
+				reading = true;
+				const startedAt = Date.now();
 				const includeTools = get(toolsLoadedFor) === selectedKey;
 				try {
 					const task = () => getConversation(selected!.id, selected!.provider, includeTools);
@@ -519,7 +547,7 @@
 					if (includeTools !== (get(toolsLoadedFor) === selectedKey)) return;
 					if (providerSessionKey(conv.provider ?? providerOf(selected!), conv.sessionId) !== selectedKey) return;
 					conversationError = null;
-					currentConversation.set(conv);
+					currentConversation.set(initial ? conv : keepUnchangedMessages(get(currentConversation), conv));
 				} catch (error) {
 					if (error instanceof CapabilityDisabledError) {
 						if (!cancelled && requestId === conversationRequestId) conversationsOff = true;
@@ -529,15 +557,27 @@
 					console.error('Failed to fetch conversation:', error);
 					// Keep the last successful preview during transient refresh failures.
 				} finally {
-					// Local providers parse transcripts in full; only OpenCode needs HTTP polling.
-					if (providerOf(selected!) === 'opencode' && !cancelled && requestId === conversationRequestId) {
-						timer = setTimeout(() => void refresh(false), 2000);
+					reading = false;
+					lastRead = Date.now();
+					readMs = lastRead - startedAt;
+					// OpenCode is polled over HTTP; the others are read again when
+					// their session changes.
+					if (!cancelled && requestId === conversationRequestId) {
+						if (polls) timer = setTimeout(() => void refresh(false), CONVERSATION_REFRESH_MS);
+						else if (changedWhileReading) { changedWhileReading = false; scheduleRefresh(); }
 					}
 				}
 			}
 			void refresh(true);
 		}
-		return () => { cancelled = true; clearTimeout(timer); };
+		return () => { cancelled = true; refreshOpenConversation = null; clearTimeout(timer); };
+	});
+	let seenVersion: string | null = null;
+	$effect(() => {
+		const version = conversationVersion;
+		const sameSession = seenVersion !== null && conversationTarget !== null && seenVersion.startsWith(`${conversationTarget} `);
+		if (sameSession && version !== seenVersion) refreshOpenConversation?.();
+		seenVersion = version;
 	});
 
 	function handleExpand(session: Session) {
@@ -552,14 +592,51 @@
 		return error instanceof Error ? error.message : String(error);
 	}
 
-	async function handleStop(session: Session) {
+	/** Problems stay longer than news: there is a reason to read. */
+	const ERROR_TOAST_MS = 10_000;
+
+	function sessionLabel(session: Session): string {
+		return sessionDisplayTitle(session) || session.sessionName;
+	}
+
+	async function copyToClipboard(text: string, copied: string) {
+		try {
+			await navigator.clipboard.writeText(text);
+			showInAppNotification(copied, text);
+		} catch {
+			showInAppNotification('Could not copy', text, { durationMs: ERROR_TOAST_MS });
+		}
+	}
+
+	/** Stopping ends work in progress, so it asks first (StopSessionDialog). */
+	async function stopConfirmed(session: Session) {
+		stopTarget = null;
 		try {
 			await stopSession(session);
+			if (demoActive) sessionStore.update((list) => list.filter((s) => sessionKeyOf(s) !== sessionKeyOf(session)));
+			// Its open conversation says it ended, with the same way back.
+			if (expandedId === sessionKeyOf(session)) {
+				stoppedKey = expandedId;
+				return;
+			}
+			const command = resumeCommand(session.provider, session.id, session.projectPath);
+			showInAppNotification('Session stopped', sessionLabel(session), {
+				durationMs: ERROR_TOAST_MS,
+				action: command
+					? { label: 'Copy resume command', run: () => void copyToClipboard(command, 'Resume command copied') }
+					: undefined
+			});
 		} catch (error) {
 			console.error('Failed to stop session:', error);
 			// The backend refuses a stop it cannot verify; say why.
-			showInAppNotification('Could not stop session', errorText(error));
+			showInAppNotification('Could not stop session', errorText(error), { durationMs: ERROR_TOAST_MS });
 		}
+	}
+
+	async function saveName(session: Session, name: string) {
+		await renameSession(session.id, name, session.provider);
+		// Shown now; the next scan reads the same name back.
+		sessionStore.update((list) => list.map((s) => (sessionKeyOf(s) === sessionKeyOf(session) ? { ...s, customTitle: name } : s)));
 	}
 
 	async function handleOpen(session: Session) {
@@ -572,6 +649,7 @@
 				return;
 			}
 			console.error('Failed to open session:', error);
+			showInAppNotification('Could not open session', errorText(error), { durationMs: ERROR_TOAST_MS });
 		}
 	}
 
@@ -593,46 +671,117 @@
 		}
 	}
 
+	const TABS = ['monitor', 'review', 'history', 'cost', 'memory', 'settings'] as const;
+
+	/** Shows a tab; a conversation open over it would hide it. */
+	function goToTab(tab: typeof activeTab) {
+		expandedSessionId.set(null);
+		activeTab = tab;
+	}
+
+	function openNextWaiting() {
+		const openable = filteredSessions.filter((session) => canSessionAction(session, 'conversation'));
+		const next = nextWaiting(openable, expandedId, sessionKeyOf);
+		if (next) handleExpand(next);
+		else showInAppNotification('Nothing else is waiting', 'No other session needs you right now.');
+	}
+
+	/** The Monitor's sessions as they are on screen, top to bottom. */
+	const sessionElements = () => [...document.querySelectorAll<HTMLElement>('.grid-container [data-session-key]')];
+
+	function focusedSession(): Session | null {
+		const key = document.activeElement?.closest<HTMLElement>('[data-session-key]')?.dataset.sessionKey;
+		return sessions.find((session) => sessionKeyOf(session) === key) ?? null;
+	}
+
+	function moveFocus(direction: Direction) {
+		const elements = sessionElements();
+		const from = elements.findIndex((element) => element.contains(document.activeElement));
+		const to = from < 0 ? 0 : nextBox(elements.map((element) => element.getBoundingClientRect()), from, direction);
+		elements[to]?.focus();
+		elements[to]?.scrollIntoView({ block: 'nearest' });
+	}
+
+	/** Focuses the shown tab's find box; false when it has none. */
+	function focusFind(): boolean {
+		const input = document.querySelector<HTMLInputElement>('[data-find-input]');
+		input?.focus();
+		input?.select();
+		return !!input;
+	}
+
+	const ARROWS: Record<string, Direction> = {
+		ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right', k: 'up', j: 'down'
+	};
+
 	function handleKeydown(e: KeyboardEvent) {
-		const tag = (e.target as HTMLElement)?.tagName;
-		if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+		if (e.defaultPrevented) return;
+		const target = e.target as HTMLElement | null;
+		const typing = !!target && (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable);
+		// Any conversation, also one opened from History or Cost.
+		const overlayOpen = !!document.querySelector('.overlay-backdrop');
+		if (showQRModal) return;
 
-		// Cmd+Shift+D → debug console (check shift first to avoid triggering demo toggle)
-		// On macOS, e.key is lowercase 'd' even with Shift held when Cmd is pressed
-		if ((e.key === 'd' || e.key === 'D') && e.shiftKey && (e.metaKey || e.ctrlKey)) {
-			e.preventDefault();
-			showDebugConsole = !showDebugConsole;
-			return;
-		}
-
-		if (e.key === 'd' && (e.metaKey || e.ctrlKey)) {
-			e.preventDefault();
-			toggleDemoMode();
-			return;
-		}
-		if (e.key >= '1' && e.key <= '9' && !expandedId && !e.metaKey && !e.ctrlKey) {
-			const index = parseInt(e.key) - 1;
-			if (index < filteredSessions.length) {
-				handleExpand(filteredSessions[index]);
+		if ((e.metaKey || e.ctrlKey) && !e.altKey) {
+			const key = e.key.toLowerCase();
+			if (e.shiftKey) {
+				if (key === 'd' && !typing) {
+					e.preventDefault();
+					showDebugConsole = !showDebugConsole;
+				}
+				return;
 			}
-		}
-		if (e.key === 'Tab' && !expandedId) {
-			// Find first session needing attention across all projects
-			const needsAction = filteredSessions.filter(s =>
-				s.status === SessionStatus.NeedsAttention ||
-				s.status === SessionStatus.WaitingForInput
-			);
-			if (needsAction.length > 0) {
+			const tab = key === ',' ? 'settings' : TABS[Number(key) - 1];
+			if (tab) {
 				e.preventDefault();
-				handleExpand(needsAction[0]);
+				goToTab(tab);
+			} else if (key === 'd' && !typing) {
+				e.preventDefault();
+				toggleDemoMode();
+			} else if (key === 'f' && !overlayOpen && focusFind()) {
+				e.preventDefault();
+			}
+			return;
+		}
+		if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
+
+		if (e.key === '?') {
+			e.preventDefault();
+			showShortcuts = true;
+			return;
+		}
+		if (e.key === '/' && !overlayOpen) {
+			if (focusFind()) e.preventDefault();
+			return;
+		}
+		// The rest acts on live sessions: on the Monitor, or in one's conversation.
+		if (overlayOpen ? !expandedId : activeTab !== 'monitor') return;
+		if (e.key === 'n') {
+			e.preventDefault();
+			openNextWaiting();
+		} else if (e.key === 'o') {
+			const session = expandedId ? liveExpanded : focusedSession();
+			if (session && canSessionAction(session, 'open')) {
+				e.preventDefault();
+				void handleOpen(session);
+			}
+		} else if (!overlayOpen) {
+			const direction = ARROWS[e.key];
+			if (direction) {
+				// A menu or a button keeps its arrows; cards and the bare page move.
+				if (target && target !== document.body && !target.closest('[data-session-key]')) return;
+				e.preventDefault();
+				moveFocus(direction);
+			} else if (/^[1-9]$/.test(e.key)) {
+				const key = sessionElements()[Number(e.key) - 1]?.dataset.sessionKey;
+				const session = sessions.find((s) => sessionKeyOf(s) === key);
+				if (session && canSessionAction(session, 'conversation')) handleExpand(session);
 			}
 		}
 	}
-
-
 </script>
 
-<svelte:window on:keydown={handleKeydown} />
+<svelte:window onkeydown={handleKeydown} />
 
 {#if needsConnection}
 	<ConnectionScreen onconnected={() => (needsConnection = false)} />
@@ -699,6 +848,9 @@
 			<span class="tab-icon">⚙</span>
 			<span class="tab-label">SETTINGS</span>
 		</button>
+		<button class="tab-btn" onclick={() => (showShortcuts = true)} title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">
+			<span class="tab-label">?</span>
+		</button>
 	</div>
 
 	<UpdateBanner onViewDetails={() => (activeTab = 'settings')} />
@@ -738,7 +890,7 @@
 					>
 						{attentionItems.length}{' '}<span class="attention-label">attention item{attentionItems.length === 1 ? '' : 's'}</span><span class="attention-label-short">attn</span>
 					</button>
-					<span class="project-count">{filteredSessions.length}</span>
+					<span class="project-count">{findQuery.trim() ? `${(isTree ? shownTree : shownSessions).length} of ` : ''}{(isTree ? treeSessions : filteredSessions).length}</span>
 					<button
 						class="toggle-btn demo-toggle"
 						class:active={demoActive}
@@ -767,6 +919,9 @@
 						</button>
 					{/if}
 					<div class="header-spacer"></div>
+					{#if filteredSessions.length > 0 || findQuery}
+						<FindBox bind:value={findQuery} placeholder="Find…" label="Find a session" />
+					{/if}
 					<Select
 						class="monitor-sort"
 						options={sortOptions}
@@ -878,7 +1033,7 @@
 					</div>
 					<div class="empty-content">
 						<h2>{$providerFilter === 'all' ? 'No sessions' : `No ${providerFilterLabel($providerFilter)} sessions`}</h2>
-						<p>{ $providerFilter === 'all' ? 'Start a Claude Code, Codex, or Cursor Agent session' : `Start a ${providerFilterLabel($providerFilter)} session` }</p>
+						<p>{ $providerFilter === 'all' ? 'Start one in any terminal or editor: Claude Code, Codex, OpenCode and others are picked up.' : `Start a ${providerFilterLabel($providerFilter)} session` }</p>
 						<div class="empty-hint">
 							<span class="hint-icon">
 								<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -891,10 +1046,12 @@
 						</div>
 					</div>
 				</div>
+			{:else if findQuery.trim() && (isTree ? shownTree : shownSessions).length === 0}
+				<NoMatches text={`No live session matches “${findQuery.trim()}”.`} hint="Ended sessions are in History." onclear={() => (findQuery = '')} />
 			{:else}
 
 				{#if isTree}
-					<SessionTree sessions={treeSessions} onexpand={handleExpand} />
+					<SessionTree sessions={shownTree} onexpand={handleExpand} />
 				{:else if viewMode === 'dense'}
 					<DenseBoard
 						groups={projectGroups}
@@ -903,7 +1060,7 @@
 						compact={isCompact}
 						fontScale={denseFontScale}
 						onexpand={handleExpand}
-						onstop={handleStop}
+						onstop={(session) => (stopTarget = session)}
 						onopen={(session) => handleOpen(session)}
 					/>
 				{:else if viewMode === 'project'}
@@ -938,9 +1095,9 @@
 													{session}
 													compact={isCompact}
 													onexpand={() => handleExpand(session)}
-													onstop={() => handleStop(session)}
+													onstop={() => (stopTarget = session)}
 													onopen={() => handleOpen(session)}
-													onrename={() => showRenameHint = true}
+													onrename={() => (renameTarget = session)}
 												/>
 											</div>
 										{/each}
@@ -971,9 +1128,9 @@
 											{session}
 											compact={isCompact}
 											onexpand={() => handleExpand(session)}
-											onstop={() => handleStop(session)}
+											onstop={() => (stopTarget = session)}
 											onopen={() => handleOpen(session)}
-											onrename={() => showRenameHint = true}
+											onrename={() => (renameTarget = session)}
 										/>
 									</div>
 								{/each}
@@ -996,8 +1153,10 @@
 			{conversationsOff}
 			onretry={retryConversation}
 			onclose={handleClose}
-			onstop={() => handleStop(expandedSession)}
+			onstop={() => (stopTarget = expandedSession)}
 			onopen={() => handleOpen(expandedSession)}
+			onrename={() => (renameTarget = expandedSession)}
+			ended={!liveExpanded || stoppedKey === expandedId}
 		/>
 	{/if}
 
@@ -1008,26 +1167,16 @@
 	<ToastNotifications />
 	<DebugConsole visible={showDebugConsole} onclose={() => (showDebugConsole = false)} />
 
-	{#if showRenameHint}
-		<!-- svelte-ignore a11y_click_events_have_key_events -->
-		<!-- svelte-ignore a11y_no_static_element_interactions -->
-		<div class="rename-hint-backdrop" transition:fade={{ duration: 150 }} onclick={() => showRenameHint = false}>
-			<div class="rename-hint-modal" onclick={(e) => e.stopPropagation()}>
-				<div class="rename-hint-header">
-					<span class="rename-hint-icon">
-						<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-							<path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
-							<path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
-						</svg>
-					</span>
-					<span class="rename-hint-title">Rename Session</span>
-				</div>
-				<p class="rename-hint-text">Use the <code>/rename</code> command in your Claude Code session to rename it.</p>
-				<div class="rename-hint-example">/rename my-task-name</div>
-				<p class="rename-hint-sub">The new name will automatically appear in c9watch.</p>
-				<button type="button" class="rename-hint-close" onclick={() => showRenameHint = false}>GOT IT</button>
-			</div>
-		</div>
+	{#if stopTarget}
+		{@const target = stopTarget}
+		<StopSessionDialog session={target} onconfirm={() => stopConfirmed(target)} oncancel={() => (stopTarget = null)} />
+	{/if}
+	{#if renameTarget}
+		{@const target = renameTarget}
+		<RenameSessionDialog session={target} onsave={(name) => saveName(target, name)} onclose={() => (renameTarget = null)} />
+	{/if}
+	{#if showShortcuts}
+		<ShortcutsDialog onclose={() => (showShortcuts = false)} />
 	{/if}
 </div>
 {/if}
@@ -1102,6 +1251,11 @@
 		.drag-dots {
 			display: none;
 		}
+
+		/* Room for the find box: the title stays on one line. */
+		.system-section .project-name { white-space: nowrap; }
+		.system-section .attention-label { display: none; }
+		.system-section .attention-label-short { display: inline; }
 	}
 
 	.tab-btn {
@@ -1701,102 +1855,4 @@
 	}
 
 	/* ── Rename Hint Modal ───────────────────────────────────────── */
-	.rename-hint-backdrop {
-		position: fixed;
-		inset: 0;
-		background: var(--bg-overlay);
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		z-index: 2000;
-	}
-
-	.rename-hint-modal {
-		display: flex;
-		flex-direction: column;
-		align-items: center;
-		gap: var(--space-md);
-		padding: var(--space-2xl) var(--space-2xl);
-		background: var(--bg-card);
-		border: 1px solid var(--border-default);
-		box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
-		max-width: 380px;
-		width: 100%;
-	}
-
-	.rename-hint-header {
-		display: flex;
-		align-items: center;
-		gap: var(--space-sm);
-	}
-
-	.rename-hint-icon {
-		color: var(--text-muted);
-	}
-
-	.rename-hint-title {
-		font-family: var(--font-pixel);
-		font-size: 16px;
-		font-weight: 600;
-		color: var(--text-primary);
-		text-transform: uppercase;
-		letter-spacing: 0.1em;
-	}
-
-	.rename-hint-text {
-		font-family: var(--font-mono);
-		font-size: 13px;
-		color: var(--text-secondary);
-		text-align: center;
-		margin: 0;
-		line-height: 1.5;
-	}
-
-	.rename-hint-text code {
-		font-family: var(--font-mono);
-		color: var(--text-primary);
-		background: var(--bg-elevated);
-		padding: 2px 6px;
-		border: 1px solid var(--border-default);
-	}
-
-	.rename-hint-example {
-		font-family: var(--font-mono);
-		font-size: 14px;
-		color: var(--status-input);
-		background: var(--bg-elevated);
-		padding: 8px 16px;
-		border: 1px solid var(--border-default);
-		letter-spacing: 0.02em;
-		width: 100%;
-		text-align: center;
-	}
-
-	.rename-hint-sub {
-		font-family: var(--font-mono);
-		font-size: 11px;
-		color: var(--text-muted);
-		text-align: center;
-		margin: 0;
-	}
-
-	.rename-hint-close {
-		font-family: var(--font-mono);
-		font-size: 11px;
-		font-weight: 600;
-		color: var(--bg-base);
-		background: var(--text-primary);
-		border: 1px solid var(--text-primary);
-		padding: 6px 24px;
-		text-transform: uppercase;
-		letter-spacing: 0.1em;
-		cursor: pointer;
-		transition: all var(--transition-fast);
-		margin-top: var(--space-xs);
-	}
-
-	.rename-hint-close:hover {
-		background: var(--text-secondary);
-		border-color: var(--text-secondary);
-	}
 </style>

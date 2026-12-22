@@ -26,6 +26,7 @@ export function harness(initialProvider = 'codex') {
  const timers = new Map(); let timerId = 0;
  const setTimeout = fn => {timers.set(++timerId,fn);return timerId;};
  const clearTimeout = id => timers.delete(id);
+ const keepUnchangedMessages = (_previous, next) => next;
  const requests = [];
  const getConversation = (id,provider) => new Promise((resolve,reject) => requests.push({id,provider,resolve,reject}));
  const withConversationLoader = (_id,_provider,_kind,task) => task();
@@ -34,7 +35,7 @@ export function harness(initialProvider = 'codex') {
  const dispose = $effect.root(() => {
  ${loader.slice(loader.indexOf("\t$effect(() => {"))}
  });
- return {requests,dispose,CapabilityDisabledError,error:()=>conversationError,off:()=>conversationsOff,retry:()=>retryConversation(),refresh(){const work=[...timers.values()];timers.clear();work.forEach(fn=>fn());},value:()=>value,poll:()=>{sessions=sessions.map(s=>({...s}));},select(provider){sessions=[{id:'same',provider}];expandedId=provider+':same';},close(){expandedId=null;}};
+ return {requests,dispose,CapabilityDisabledError,error:()=>conversationError,off:()=>conversationsOff,retry:()=>retryConversation(),refresh(){const work=[...timers.values()];timers.clear();work.forEach(fn=>fn());},value:()=>value,poll:()=>{sessions=sessions.map(s=>({...s}));},wrote(){sessions=sessions.map(s=>({...s,messageCount:(s.messageCount??0)+1}));},timers,select(provider){sessions=[{id:'same',provider}];expandedId=provider+':same';},close(){expandedId=null;}};
 }`;
 let code = compileModule(ts.transpileModule(source, {compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}}).outputText, { filename: 'conversation-selection.svelte.js', generate: 'client' }).js.code;
 code = code.replace(/from '([^']+)'/g, (_, spec) => `from '${import.meta.resolve(spec)}'`);
@@ -100,6 +101,36 @@ test('provider switch rejects stale replies and reopening loads again', async ()
   h.refresh();assert.equal(h.requests.length,3);
   h.close();flushSync();h.requests[2].resolve(updated);await settle();
   assert.equal(h.value(),null);h.refresh();assert.equal(h.requests.length,3);
+ } finally {h.dispose();}
+});
+
+test('an open conversation is read again when its session writes, one read at a time', async () => {
+ const h=harness('claudeCode');
+ const response=n=>({sessionId:'same',provider:'claudeCode',messages:Array.from({length:n},(_,i)=>({content:String(i)}))});
+ try {
+  flushSync();
+  // Written during the first read: read again after it, once.
+  h.wrote();flushSync();h.wrote();flushSync();assert.equal(h.requests.length,1);
+  h.requests[0].resolve(response(1));await settle();
+  assert.equal(h.timers.size,1);h.refresh();assert.equal(h.requests.length,2);
+  h.requests[1].resolve(response(2));await settle();assert.equal(h.value().messages.length,2);
+  // Nothing written: nothing read.
+  h.poll();flushSync();assert.equal(h.timers.size,0);
+  h.wrote();flushSync();h.wrote();flushSync();assert.equal(h.timers.size,1);
+  h.refresh();assert.equal(h.requests.length,3);
+  // A failed read keeps the conversation on screen.
+  h.requests[2].reject(new Error('gone'));await settle();assert.equal(h.value().messages.length,2);
+  h.wrote();flushSync();h.close();flushSync();assert.equal(h.timers.size,0);assert.equal(h.value(),null);
+ } finally {h.dispose();}
+});
+
+test('switching sessions starts the new one once', async () => {
+ const h=harness('claudeCode');
+ try {
+  flushSync();h.select('codex');flushSync();
+  assert.equal(h.requests.length,2);assert.equal(h.timers.size,0);
+  h.requests[1].resolve({sessionId:'same',provider:'codex',messages:[]});await settle();
+  assert.equal(h.timers.size,0);
  } finally {h.dispose();}
 });
 

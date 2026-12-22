@@ -41,6 +41,10 @@ export interface VisualOptions {
 	retentionRace?: boolean;
 	/** When set, `stop_session` rejects with this message. */
 	stopError?: string | null;
+	/** When set, `open_session` rejects with this message. */
+	openError?: string | null;
+	/** When set, `rename_session` rejects with this message. */
+	renameError?: string | null;
 	/** Add one session of a source with no adapter (`c9watch report`). */
 	reportedSession?: boolean;
 	/** `attention`: two unverified harnesses, and one Claude Code session
@@ -226,7 +230,11 @@ function handle(cmd: string, args: Args): unknown {
 			if (options.stopError) throw options.stopError;
 			return null;
 		case 'open_session':
+			if (options.openError) throw options.openError;
+			return null;
 		case 'rename_session':
+			if (options.renameError) throw options.renameError;
+			return null;
 		case 'show_main_window':
 		case 'reveal_in_file_manager':
 		case 'test_native_notification':

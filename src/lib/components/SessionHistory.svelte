@@ -1,5 +1,16 @@
+<script module lang="ts">
+	import type { HistoryPeriod } from '$lib/history-period';
+
+	// The tab is torn down when another one is shown. What was being looked
+	// for, and how far down the list, is kept until the app closes.
+	const kept = { query: '', period: 'any' as HistoryPeriod, rows: 0, scrollTop: 0 };
+</script>
+
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, tick } from 'svelte';
+	import { HISTORY_PERIODS, periodStart } from '$lib/history-period';
+	import { markParts, matchesQuery } from '$lib/text-search';
+	import NoMatches from './NoMatches.svelte';
 	import { projectKey, projectLabel } from '$lib/project-group';
 	import { arrangeByTree, type TreeRowMeta } from '$lib/history-tree';
 	import { browser } from '$app/environment';
@@ -25,7 +36,8 @@
 	let loading = $derived($historyLoading);
 	let error = $derived($historyError);
 
-	let query = $state('');
+	let query = $state(kept.query);
+	let period = $state<HistoryPeriod>(kept.period);
 	let sortOrder = $state<'newest' | 'oldest'>('newest');
 	let groupByProject = $state(false);
 	// BY TREE: grouped by project, related sessions drawn as trees.
@@ -35,6 +47,8 @@
 	let wholeWord = $state(false);
 
 	let deepSearching = $state(false);
+	/** Why the conversations could not be searched. */
+	let deepSearchError = $state<string | null>(null);
 	// Map of sessionId → matching snippet. null = no search run yet.
 	let deepSearchResults = $state<Map<string, string> | null>(null);
 	const entryKey = (entry: HistoryEntry) => providerSessionKey(entry.provider, entry.sessionId);
@@ -42,11 +56,13 @@
 	// Rows are drawn in pages: the first PAGE_ROWS, then PAGE_ROWS more each
 	// time the sentinel below the list scrolls into view.
 	const PAGE_ROWS = 100;
-	let visibleRows = $state(PAGE_ROWS);
+	let visibleRows = $state(kept.rows || PAGE_ROWS);
+	let listArea = $state<HTMLDivElement>();
 
 	// Conversation viewer state
 	let selectedEntry = $state<HistoryEntry | null>(null);
 	let conversation = $state<Conversation | null>(null);
+	let conversationError = $state<string | null>(null);
 	let conversationRequestId = 0;
 	// ── Persistence ──────────────────────────────────────────────────
 	onMount(() => {
@@ -66,6 +82,13 @@
 		// History data is preloaded at app startup (see +page.svelte onMount);
 		// this refresh picks up anything new if the tab was reopened later.
 		refreshSessionHistory();
+		if (kept.scrollTop > 0) void tick().then(() => { if (listArea) listArea.scrollTop = kept.scrollTop; });
+	});
+
+	$effect(() => {
+		kept.query = query;
+		kept.period = period;
+		kept.rows = visibleRows;
 	});
 
 	$effect(() => {
@@ -92,6 +115,7 @@
 		const q = query;
 		const cs = caseSensitive;
 		const ww = wholeWord;
+		deepSearchError = null;
 		if (!q.trim()) {
 			deepSearchResults = null;
 			deepSearching = false;
@@ -109,7 +133,10 @@
 					);
 				}
 			} catch (e) {
-				if (!cancelled) console.error('Deep search failed:', e);
+				if (!cancelled) {
+					console.error('Deep search failed:', e);
+					deepSearchError = e instanceof Error ? e.message : String(e);
+				}
 			} finally {
 				if (!cancelled) deepSearching = false;
 			}
@@ -119,30 +146,6 @@
 			clearTimeout(timer);
 		};
 	});
-
-	// ── Match helpers ────────────────────────────────────────────────
-	/** Normalize a string for comparison given the current case-sensitivity mode. */
-	function norm(s: string): string {
-		return caseSensitive ? s : s.toLowerCase();
-	}
-
-	/** Whole-word match: true if `needle` appears in `haystack` flanked by non-alphanumerics. */
-	function phraseMatch(haystack: string, needle: string): boolean {
-		if (!needle) return false;
-		if (!wholeWord) return haystack.includes(needle);
-		let from = 0;
-		while (from <= haystack.length) {
-			const pos = haystack.indexOf(needle, from);
-			if (pos < 0) return false;
-			const before = pos === 0 ? '' : haystack.charAt(pos - 1);
-			const after = pos + needle.length >= haystack.length ? '' : haystack.charAt(pos + needle.length);
-			const boundaryBefore = before === '' || !/[a-z0-9]/i.test(before);
-			const boundaryAfter = after === '' || !/[a-z0-9]/i.test(after);
-			if (boundaryBefore && boundaryAfter) return true;
-			from = pos + 1;
-		}
-		return false;
-	}
 
 	function entryTitle(entry: HistoryEntry): string {
 		return entry.customTitle || entry.codexTitle || entry.cursorTitle || entry.aiTitle || '';
@@ -159,17 +162,10 @@
 		let entries = allEntries.filter((entry) => matchesProvider(entry, $providerFilter));
 
 		if (query.trim()) {
-			const needle = norm(query);
-			entries = entries.filter((e) => {
-				const display = norm(e.display);
-				const project = norm(`${e.projectName} ${rowProject(e)}`);
-				const title = norm(entryTitle(e));
-				return (
-					phraseMatch(display, needle) ||
-					phraseMatch(project, needle) ||
-					phraseMatch(title, needle)
-				);
-			});
+			const options = { caseSensitive, wholeWord };
+			entries = entries.filter((e) =>
+				matchesQuery([entryTitle(e), e.display, e.projectName, rowProject(e), e.sessionId], query, options)
+			);
 
 			// If deep search has run, also include sessions that matched full content
 			if (deepSearchResults !== null) {
@@ -184,7 +180,8 @@
 				entries = allEntries.filter((e) => matchesProvider(e, $providerFilter) && deepSearchResults!.has(entryKey(e)));
 		}
 
-		return [...entries].sort((a, b) =>
+		const since = periodStart(period);
+		return entries.filter((e) => e.timestamp >= since).sort((a, b) =>
 			sortOrder === 'newest' ? b.timestamp - a.timestamp : a.timestamp - b.timestamp
 		);
 	});
@@ -238,11 +235,15 @@
 	});
 
 	// A new filter, sort or grouping starts again from the first page.
+	// Not a refetch of the same list, and not the tab coming back.
+	let pagedFor: string | null = null;
 	$effect(() => {
-		void filtered;
-		void groupByProject;
-		void byTree;
-		visibleRows = PAGE_ROWS;
+		const view = JSON.stringify([query, period, caseSensitive, wholeWord, sortOrder, groupByProject, byTree, $providerFilter]);
+		if (pagedFor !== null && pagedFor !== view) {
+			visibleRows = PAGE_ROWS;
+			if (listArea) listArea.scrollTop = 0;
+		}
+		pagedFor = view;
 	});
 
 	let shownFlat = $derived(filtered.slice(0, visibleRows));
@@ -298,15 +299,67 @@
 		collapsedProjects = next;
 	}
 
+	// ── Narrowing (search and period) ────────────────────────────────
+	let narrowed = $derived(!!query.trim() || period !== 'any');
+	let periodLabel = $derived(HISTORY_PERIODS.find((option) => option.id === period)?.phrase ?? '');
+	let noMatchText = $derived(
+		query.trim() ? `Nothing matches “${query.trim()}”${periodLabel ? ` ${periodLabel}` : ''}.` : `No sessions ${periodLabel}.`
+	);
+	let noMatchHint = $derived.by(() => {
+		if (!query.trim()) return undefined;
+		const limits = [
+			period !== 'any' && 'the period',
+			$providerFilter !== 'all' && `the ${providerFilterLabel($providerFilter)} filter`,
+			caseSensitive && 'match case',
+			wholeWord && 'whole word'
+		].filter(Boolean);
+		return limits.length > 0 ? `Also limited by ${limits.join(', ')}.` : 'Titles, prompts, projects and conversations were searched.';
+	});
+
+	function clearNarrowing() {
+		if (query.trim()) query = '';
+		else period = 'any';
+	}
+
+	// ── Keys ─────────────────────────────────────────────────────────
+	const rowElements = () => [...(listArea?.querySelectorAll<HTMLElement>('.session-row') ?? [])];
+
+	function handleSearchKey(event: KeyboardEvent) {
+		if (event.key === 'ArrowDown') {
+			event.preventDefault();
+			rowElements()[0]?.focus();
+		} else if (event.key === 'Enter' && query.trim()) {
+			rowElements()[0]?.click();
+		} else if (event.key === 'Escape' && query) {
+			event.preventDefault();
+			query = '';
+		}
+	}
+
+	function handleListKey(event: KeyboardEvent) {
+		if (event.metaKey || event.ctrlKey || event.altKey) return;
+		const step = event.key === 'ArrowDown' || event.key === 'j' ? 1 : event.key === 'ArrowUp' || event.key === 'k' ? -1 : 0;
+		if (!step) return;
+		const rows = rowElements();
+		const at = rows.indexOf(document.activeElement as HTMLElement);
+		if (at < 0) return;
+		event.preventDefault();
+		if (at + step < 0) document.querySelector<HTMLInputElement>('[data-find-input]')?.focus();
+		else rows[at + step]?.focus();
+	}
+
 	// ── Actions ──────────────────────────────────────────────────────
 	async function handleSelectEntry(entry: HistoryEntry) {
 		const requestId = ++conversationRequestId;
 		selectedEntry = entry;
 		conversation = null;
+		conversationError = null;
 		// The transcript is gone: the overlay shows the kept summary instead.
 		if (isSourceGone(entry)) return;
 		await loadPreviewConversation(entry, () => requestId === conversationRequestId, (conv) => {
 			conversation = conv;
+		}, undefined, (message) => {
+			conversationError = message;
 		});
 	}
 
@@ -317,31 +370,12 @@
 
 	// ── Helpers ──────────────────────────────────────────────────────
 
-	/** Wrap every occurrence of the query phrase in `text` with <mark> tags.
+	/** Wrap the query phrase (else its words) in `text` with <mark> tags.
 	 * Honors the current caseSensitive + wholeWord toggle state. */
 	function highlight(text: string, kw: string): string {
-		if (!kw.trim()) return escapeHtml(text);
-		const escapedQuery = kw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-		const pattern = wholeWord ? `(?<![a-z0-9])${escapedQuery}(?![a-z0-9])` : escapedQuery;
-		const flags = caseSensitive ? 'g' : 'gi';
-		let re: RegExp;
-		try {
-			re = new RegExp(pattern, flags);
-		} catch {
-			return escapeHtml(text);
-		}
-		// Walk the source string so the <mark> wraps the matched substring with
-		// its original casing, then escape only the surrounding segments.
-		let out = '';
-		let last = 0;
-		for (const m of text.matchAll(re)) {
-			const start = m.index ?? 0;
-			out += escapeHtml(text.slice(last, start));
-			out += `<mark>${escapeHtml(m[0])}</mark>`;
-			last = start + m[0].length;
-		}
-		out += escapeHtml(text.slice(last));
-		return out;
+		return markParts(text, kw, { caseSensitive, wholeWord })
+			.map((part) => (part.hit ? `<mark>${escapeHtml(part.text)}</mark>` : escapeHtml(part.text)))
+			.join('');
 	}
 
 	function escapeHtml(s: string): string {
@@ -368,7 +402,12 @@
 	<div class="controls">
 		<div class="section-header" in:flyIn|global={{ index: 0, duration: 350, stride: 25 }}>
 			<span class="section-title">SESSION HISTORY</span>
-			<span class="section-count">{allEntries.length}</span>
+			<span class="section-count">{narrowed && !loading ? `${filtered.length} of ` : ''}{allEntries.length}</span>
+			{#if deepSearching}
+				<span class="search-state" role="status">Searching conversations…</span>
+			{:else if deepSearchError}
+				<span class="search-state failed" role="alert" title={deepSearchError}>Conversations could not be searched. Titles and prompts only.</span>
+			{/if}
 		</div>
 
 		<div class="search-row" in:flyIn|global={{ index: 1, duration: 350, stride: 25 }}>
@@ -376,7 +415,10 @@
 				class="search-input"
 				type="text"
 				placeholder="Search sessions..."
+				aria-label="Search sessions"
+				data-find-input
 				bind:value={query}
+				onkeydown={handleSearchKey}
 			/>
 			<div class="match-toggle" role="group" aria-label="Search match options">
 				<button
@@ -429,6 +471,17 @@
 				>BY TREE</button>
 			</div>
 
+			<div class="sort-group" role="group" aria-label="Period">
+				{#each HISTORY_PERIODS as option (option.id)}
+					<button
+						class="option-btn"
+						class:active={period === option.id}
+						aria-pressed={period === option.id}
+						onclick={() => (period = option.id)}
+					>{option.label}</button>
+				{/each}
+			</div>
+
 			{#if groupByProject}
 			<div class="sort-group">
 				<button class="option-btn" onclick={() => {
@@ -445,18 +498,21 @@
 		</div>
 	</div>
 
-	{#if deepSearching}
-		<div class="searching-indicator">Searching...</div>
-	{/if}
-
 	<!-- ── List ──────────────────────────────────────────────────── -->
-	<div class="list-area">
+	<!-- svelte-ignore a11y_no_static_element_interactions -->
+	<div class="list-area" bind:this={listArea} onscroll={() => { if (listArea) kept.scrollTop = listArea.scrollTop; }} onkeydown={handleListKey}>
 		{#if loading}
 			<div class="state-msg">Loading history...</div>
 		{:else if error}
 			<div class="state-msg error">Error: {error}</div>
 		{:else if filtered.length === 0}
-				<div class="state-msg">No {providerFilterLabel($providerFilter)} sessions found.</div>
+			{#if narrowed && deepSearching}
+				<div class="state-msg">Searching conversations...</div>
+			{:else if narrowed}
+				<NoMatches text={noMatchText} hint={noMatchHint} clearLabel={query.trim() ? 'Clear search' : 'Show any time'} onclear={clearNarrowing} />
+			{:else}
+				<div class="state-msg">{$providerFilter === 'all' ? 'No past sessions yet.' : `No past ${providerFilterLabel($providerFilter)} sessions.`}</div>
+			{/if}
 		{:else if groupByProject && shownGroups}
 			{#each shownGroups as group, gi (group.project)}
 				{@const baseIdx = (groupOffsets[gi] ?? 0) + 3}
@@ -466,6 +522,8 @@
 					<div
 						class="group-header"
 						onclick={() => toggleProjectCollapse(group.project)}
+						onkeydown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); toggleProjectCollapse(group.project); } }}
+						aria-expanded={!collapsedProjects.has(group.project)}
 						role="button"
 						tabindex="0"
 						aria-label={collapsedProjects.has(group.project) ? 'Expand group' : 'Collapse group'}
@@ -546,6 +604,8 @@
 	<HistoryCardOverlay
 		entry={selectedEntry}
 		{conversation}
+		loadError={conversationError}
+		onretry={() => { if (selectedEntry) void handleSelectEntry(selectedEntry); }}
 		searchQuery={query.trim() && deepSearchResults?.has(entryKey(selectedEntry)) ? query.trim() : undefined}
 		onclose={handleCloseConversation}
 		onconversation={(conv) => {
@@ -887,14 +947,13 @@
 		margin-left: var(--space-sm);
 	}
 
-	.searching-indicator {
-		flex-shrink: 0;
-		padding: var(--space-xs) var(--space-xl);
-		font-family: var(--font-mono);
-		font-size: 11px;
-		color: var(--text-muted);
-		text-transform: uppercase;
-		letter-spacing: 0.05em;
+	.search-state {
+		font-size: 12px;
+		color: var(--text-secondary);
+	}
+
+	.search-state.failed {
+		color: var(--accent-red);
 	}
 
 	.group-header {

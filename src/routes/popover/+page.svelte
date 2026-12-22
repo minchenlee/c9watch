@@ -7,6 +7,7 @@
 	import { countStatusBuckets } from '$lib/status-utils';
 	import { isStatusUncertain } from '$lib/harness-utils';
 	import { sessionDisplayTitle } from '$lib/session-utils';
+	import { pendingRequest } from '$lib/pending-request';
 	import type { Session } from '$lib/types';
 	import { invoke } from '$lib/data/commands';
 	import { listen } from '$lib/data/platform';
@@ -128,11 +129,16 @@
 		}
 	}
 
+	/** The session whose open failed last, and why. */
+	let openError = $state<{ key: string; text: string } | null>(null);
+
 	async function handleOpen(session: Session) {
+		openError = null;
 		try {
 			await openSession(session);
 		} catch (error) {
 			console.error('Failed to open:', error);
+			openError = { key: sessionKeyOf(session), text: error instanceof Error ? error.message : String(error) };
 		}
 	}
 
@@ -178,6 +184,7 @@
 		{:else}
 			<div class="session-list">
 				{#each sessions as session (sessionKeyOf(session))}
+					{@const latest = pendingRequest(session)?.line || session.latestMessage}
 					<button class="session-card" disabled={!canSessionAction(session, 'open')} onclick={() => handleOpen(session)}>
 						<div class="card-top">
 							<span class="session-dot" style="background: {isStatusUncertain(session) ? 'var(--text-muted)' : getStatusColor(session.status)}"></span>
@@ -192,8 +199,10 @@
 							{/if}
 						</div>
 						<div class="card-title">{sessionDisplayTitle(session) || (session.provider === 'reported' ? session.id : '')}</div>
-						{#if session.latestMessage}
-							<div class="card-latest">{session.latestMessage}</div>
+						{#if openError?.key === sessionKeyOf(session)}
+							<div class="card-latest open-error" role="alert" title={openError.text}>Could not open: {openError.text}</div>
+						{:else if latest}
+							<div class="card-latest" title={latest}>{latest}</div>
 						{/if}
 					</button>
 				{/each}
@@ -447,4 +456,7 @@
 		padding-left: 14px;
 	}
 
+	.open-error {
+		color: var(--accent-red);
+	}
 </style>

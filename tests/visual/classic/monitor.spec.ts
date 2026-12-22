@@ -271,6 +271,7 @@ test.describe('monitor tab', () => {
 	test('in-app toast after a failed stop', async ({ page }) => {
 		await openClassic(page, { stopError: 'The session process changed. Refresh and try again.' });
 		await card(page, 'Rate limiter cache backend').getByRole('button', { name: 'STOP' }).click();
+		await page.getByRole('dialog').getByRole('button', { name: 'Stop session' }).click();
 		await settle(page);
 		await snap(page, 'monitor-toast');
 	});

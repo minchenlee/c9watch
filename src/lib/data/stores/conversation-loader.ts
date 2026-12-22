@@ -137,13 +137,15 @@ const defaultPreviewLoaderDeps: PreviewLoaderDeps = {
  * Load the conversation for a HISTORY / COST preview overlay without tool
  * dumps. `apply` runs only when the response is still wanted: the request is
  * still current (`isCurrent`), the overlay has not already loaded tools for
- * this session, and the response is for the requested session.
+ * this session, and the response is for the requested session. `onError` gets
+ * the reason when the open entry could not be read.
  */
 export async function loadPreviewConversation(
 	entry: PreviewTarget,
 	isCurrent: () => boolean,
 	apply: (conv: Conversation) => void,
-	deps: PreviewLoaderDeps = defaultPreviewLoaderDeps
+	deps: PreviewLoaderDeps = defaultPreviewLoaderDeps,
+	onError?: (message: string) => void
 ): Promise<void> {
 	deps.toolsLoadedFor.set(null);
 	try {
@@ -158,7 +160,9 @@ export async function loadPreviewConversation(
 	} catch (e) {
 		// Conversations off for this remote device: nothing to show, not a fault.
 		if (e instanceof CapabilityDisabledError) return;
-		if (isCurrent()) console.error('Failed to load conversation:', e);
+		if (!isCurrent()) return;
+		console.error('Failed to load conversation:', e);
+		onError?.(e instanceof Error ? e.message : String(e));
 	}
 }
 
