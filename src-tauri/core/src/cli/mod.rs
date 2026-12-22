@@ -1022,7 +1022,7 @@ fn subagent_output(
     let provider = provider.unwrap_or(session::SessionProvider::ClaudeCode);
     if !session::adapters::capabilities(provider).subagent_calls {
         return Err(format!(
-            "subagents are read from Claude Code sessions only; this is a {} session",
+            "only Claude Code keeps subagent transcripts; this is a {} session",
             provider.label()
         ));
     }
@@ -1708,7 +1708,10 @@ mod dispatch_tests {
             panic!("must not read")
         })
         .unwrap_err();
-        assert!(codex.contains("Claude Code sessions only"), "{codex}");
+        assert!(
+            codex.contains("only Claude Code keeps subagent transcripts"),
+            "{codex}"
+        );
     }
 
     #[test]
