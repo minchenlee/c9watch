@@ -99,6 +99,20 @@ export const activityConversations: Record<string, Conversation> = {
 	}
 };
 
+/** The approval session with one edit of 120 lines and thirty messages after it. */
+export const longEditConversation: Conversation = {
+	...base,
+	messages: [
+		...base.messages.slice(0, 1),
+		use(30, 'Edit', 'call-long', {
+			file_path: '/Users/dev/sample-project/src/long.rs',
+			old_string: 'x',
+			new_string: Array.from({ length: 120 }, (_, i) => `added line ${i + 1}`).join('\n')
+		}),
+		...Array.from({ length: 30 }, (_, i) => ({ timestamp: at(29), messageType: 'Assistant' as const, content: `after ${i + 1}` }))
+	]
+};
+
 /**
  * A subagent of the approval session, served only with the harness's
  * `activitySubagents` option (other tests keep their Subagents panels).

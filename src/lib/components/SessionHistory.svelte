@@ -62,21 +62,20 @@
 	let listArea = $state<HTMLDivElement>();
 
 	// Back to where the list was when the tab was left. With a search, the rows
-	// found inside conversations come later: it is tried again once they are in,
-	// unless the list was scrolled in between.
+	// found inside conversations come later, some above the ones already there:
+	// it is done again once they are in, unless the reader took over.
 	let restoreTop = kept.scrollTop;
-	let restoredTo = 0;
 	function restoreScroll(last: boolean) {
 		if (!listArea || restoreTop <= 0) return;
 		listArea.scrollTop = restoreTop;
-		restoredTo = listArea.scrollTop;
-		if (last || restoredTo >= restoreTop - 1) restoreTop = 0;
+		if (last) restoreTop = 0;
 	}
 	function handleListScroll() {
-		if (!listArea) return;
-		if (restoreTop > 0 && Math.abs(listArea.scrollTop - restoredTo) < 2) return;
+		// Until then the list also scrolls by itself, as rows come in above.
+		if (listArea && restoreTop <= 0) kept.scrollTop = listArea.scrollTop;
+	}
+	function takeOver() {
 		restoreTop = 0;
-		kept.scrollTop = listArea.scrollTop;
 	}
 
 	// Conversation viewer state
@@ -525,7 +524,7 @@
 
 	<!-- ── List ──────────────────────────────────────────────────── -->
 	<!-- svelte-ignore a11y_no_static_element_interactions -->
-	<div class="list-area" bind:this={listArea} onscroll={handleListScroll} onkeydown={handleListKey}>
+	<div class="list-area" bind:this={listArea} onscroll={handleListScroll} onwheel={takeOver} ontouchmove={takeOver} onpointerdown={takeOver} onkeydown={(event) => { takeOver(); handleListKey(event); }}>
 		{#if loading}
 			<div class="state-msg">Loading history...</div>
 		{:else if error}

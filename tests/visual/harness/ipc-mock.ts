@@ -9,7 +9,7 @@
 import { mockIPC, mockWindows } from '@tauri-apps/api/mocks';
 import * as fx from '../classic/fixtures';
 import { reviewActivity, reviewChanges, reviewConversation, reviewQueue, markReviewed, markManyReviewed } from '../classic/fixtures/review';
-import { activity, activityConversations, activitySubagents, largeActivity, richActivity } from '../classic/fixtures/activity';
+import { activity, activityConversations, longEditConversation, activitySubagents, largeActivity, richActivity } from '../classic/fixtures/activity';
 import { harnessDoctor, harnessDoctorAttention, uncertainReason } from '../classic/fixtures/harness';
 import { goneActivity, goneSessionId, historyWithGoneRow, localIndexStatus, retentionChange, retentionPreview } from '../classic/fixtures/local-index';
 import { orchestrationHistory, orchestrationReviews, orchestrationSessions } from '../classic/fixtures/orchestration';
@@ -45,6 +45,8 @@ export interface VisualOptions {
 	openError?: string | null;
 	/** When set, `rename_session` rejects with this message. */
 	renameError?: string | null;
+	/** The approval session has one very long edit. */
+	longEdit?: boolean;
 	/** Conversation search finds every History session. */
 	deepSearchAll?: boolean;
 	/** Generated conversations of these lengths, by session id. */
@@ -148,6 +150,7 @@ function handle(cmd: string, args: Args): unknown {
 				const conversation = generatedConversation(id, args?.provider, length);
 				return new Promise((resolve) => setTimeout(() => resolve(conversation), options.conversationDelayMs ?? 0));
 			}
+			if (options.longEdit && id === longEditConversation.sessionId) return longEditConversation;
 			if (options.agentMessages && id === agentMessagesSessionId) return agentMessagesConversation;
 			if (options.activity && options.activityRich && richActivity.conversation.sessionId === id) return richActivity.conversation;
 			if (options.activity && activityConversations[id]) return activityConversations[id];

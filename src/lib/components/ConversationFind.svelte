@@ -82,12 +82,20 @@
 		if (ranges.length > 0) highlights.set(HIGHLIGHT, new HighlightClass(...ranges));
 	}
 
-	/** Scrolls to the words themselves: a message or a tool output can be long. */
+	/** The boxes that scroll around `node`, innermost first, up to the conversation. */
+	function scrollersOf(node: Node, outermost: HTMLElement): HTMLElement[] {
+		const boxes: HTMLElement[] = [];
+		for (let box = node.parentElement; box && box !== outermost; box = box.parentElement) {
+			if (box.scrollHeight > box.clientHeight && /auto|scroll/.test(getComputedStyle(box).overflowY)) boxes.push(box);
+		}
+		return [...boxes, outermost];
+	}
+
+	/** Scrolls to the words themselves: a message, an output or a diff can be long. */
 	function showWords(row: Element | null | undefined) {
 		const range = row && rangesIn(row, query.trim().toLowerCase())[0];
 		if (!range || !container) return;
-		const box = range.startContainer.parentElement?.closest<HTMLElement>('pre.output');
-		for (const scroller of box ? [box, container] : [container]) {
+		for (const scroller of scrollersOf(range.startContainer, container)) {
 			const words = range.getBoundingClientRect();
 			const view = scroller.getBoundingClientRect();
 			if (words.top < view.top || words.bottom > view.bottom) {

@@ -31,7 +31,7 @@
 		/** Start open (the REVIEW tab's change panel). Default: only a failed call. */
 		open?: boolean;
 		/** Words being looked for in this call: it opens and shows where they are. */
-		find?: string | null;
+		find?: { phrase: string } | null;
 	}
 
 	let { message, result = null, facts = null, projectPath = null, run = null, last = false, open = false, find = null }: Props = $props();
@@ -76,11 +76,13 @@
 	}
 
 	$effect(() => {
-		const words = find;
+		const words = find?.phrase;
 		if (!words) return;
 		untrack(() => {
+			// The messages moved (the tool rows were loaded): not this call any more.
+			if (!phraseMatch(rawText, words)) return;
 			userToggled = true;
-			let shown = false;
+			let shown = [view.label, view.arg, view.note].some((text) => phraseMatch(text ?? '', words));
 			view.sections.forEach((section, index) => {
 				if (!phraseMatch(sectionText(section), words)) return;
 				shown = true;

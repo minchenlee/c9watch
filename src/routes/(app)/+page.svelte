@@ -585,6 +585,11 @@
 					}
 					if (!cancelled && requestId === conversationRequestId) conversationError = String(error);
 					console.error('Failed to fetch conversation:', error);
+					// What it would have brought is not in the tools read either.
+					if (!includeTools) {
+						if (get(toolsLoadedFor) === selectedKey) dropped = true;
+						else if (get(conversationLoad)?.kind === 'tools') overtookTools = true;
+					}
 					// Keep the last successful preview during transient refresh failures.
 				} finally {
 					reading = false;

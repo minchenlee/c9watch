@@ -691,7 +691,7 @@
 									{projectPath}
 									run={toolPairing.runStarts.get(index) ?? null}
 									last={toolPairing.runEnds.has(index)}
-									find={found?.index === index ? found.phrase : null}
+									find={found?.index === index ? found : null}
 								/>
 							{:else}
 								<MessageBubble {message} />

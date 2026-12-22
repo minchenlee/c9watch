@@ -226,6 +226,7 @@ test.describe('finding', () => {
 		await settle(page);
 		await expect(page.locator('.find .count')).toHaveText('1 of 1');
 		await expect(call('toolu_r1').locator('.output')).toContainText('25\u2192');
+		await expect(call('toolu_r1')).toBeInViewport();
 		// Only in the record: the row shows the list, not this answer.
 		await find.fill('Todos have been modified');
 		await settle(page);
@@ -246,6 +247,39 @@ test.describe('finding', () => {
 		await openTab(page, 'HISTORY');
 		await advance(page, 500);
 		await expect.poll(() => list.evaluate((node) => node.scrollTop)).toBe(place);
+	});
+
+	test('a match deep in a long edit is scrolled to inside its box', async ({ page }) => {
+		await openClassic(page, { longEdit: true });
+		await card(page, 'OAuth2 login with Google and GitHub').click();
+		await settle(page);
+		await overlay(page).getByTitle('Show Tools', { exact: true }).click();
+		await settle(page);
+		await page.keyboard.press('ControlOrMeta+f');
+		const find = page.getByRole('textbox', { name: 'Find in conversation' });
+		await find.fill('added line 101');
+		await settle(page);
+		await expect(page.locator('.tool-slot .d', { hasText: 'added line 101' })).toBeInViewport();
+		await expect(page.locator('.output.raw')).toHaveCount(0);
+	});
+
+	test('History comes back to its place when title matches are there first', async ({ page }) => {
+		await openClassic(page, { deepSearchAll: true });
+		await openTab(page, 'HISTORY');
+		await page.getByRole('textbox', { name: 'Search sessions' }).fill('the');
+		await advance(page, 500);
+		const list = page.locator('.list-area');
+		await list.evaluate((node) => { node.scrollTop = 700; });
+		await settle(page);
+		await openTab(page, 'MONITOR');
+		await openTab(page, 'HISTORY');
+		await advance(page, 500);
+		await advance(page, 100);
+		await expect.poll(() => list.evaluate((node) => node.scrollTop)).toBe(700);
+		await openTab(page, 'MONITOR');
+		await openTab(page, 'HISTORY');
+		await advance(page, 600);
+		await expect.poll(() => list.evaluate((node) => node.scrollTop)).toBe(700);
 	});
 
 	test('History keeps its search across tabs and explains an empty result', async ({ page }) => {
