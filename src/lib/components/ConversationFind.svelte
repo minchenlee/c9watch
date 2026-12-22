@@ -189,6 +189,6 @@
 	button:hover:not(:disabled) { color: var(--text-primary); }
 	button:disabled { opacity: 0.4; cursor: default; }
 
-	:global(::highlight(c9-find)) { background-color: var(--accent-amber); color: var(--bg-base); }
-	:global(.find-current) { box-shadow: -2px 0 0 0 var(--accent-amber); }
+	:global(::highlight(c9-find)) { background-color: rgba(255, 255, 255, 0.24); color: var(--text-primary); }
+	:global(.find-current) { outline: 1px solid var(--text-primary); outline-offset: 4px; }
 </style>
