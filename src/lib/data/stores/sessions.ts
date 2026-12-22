@@ -8,7 +8,7 @@ import type { Session, Conversation } from '../../types';
 import { SessionStatus } from '../../types';
 import { isDemoMode } from '../../demo/mode';
 import { wsClient, useWebSocket, getStoredConnection, isTauri } from '../../ws';
-import { providerOf, resolveCodexHierarchy, sessionReturnKind, sessionKeyOf } from '../../provider';
+import { providerOf, providerSessionKey, resolveCodexHierarchy, sessionReturnKind, sessionKeyOf } from '../../provider';
 import { initConversationProgressListener } from './conversation-loader';
 
 /**
@@ -34,6 +34,12 @@ export function applySessions(data: Session[]) {
  */
 export const expandedSessionId = writable<string | null>(null);
 
+/** Opens a listed session; a notification can outlive its session. */
+function showSession(key: string) {
+	if (get(sessions).some((session) => sessionKeyOf(session) === key)) expandedSessionId.set(key);
+	else showInAppNotification('Session has ended', 'It is no longer on the Monitor. Its conversation is in History.');
+}
+
 /**
  * Store containing the conversation for the currently expanded session
  */
@@ -51,21 +57,56 @@ export interface InAppNotification {
 	id: number;
 	title: string;
 	body: string;
+	action?: { label: string; run: () => void };
+	durationMs: number;
 }
 export const inAppNotifications = writable<InAppNotification[]>([]);
 let notifCounter = 0;
 
-export function showInAppNotification(title: string, body: string) {
-	const id = ++notifCounter;
-	inAppNotifications.update((list) => [...list, { id, title, body }]);
-	// Flash page title
-	const originalTitle = document.title;
+const notifTimers = new Map<number, ReturnType<typeof setTimeout>>();
+/** The page's own title while a notification flashes in its place. */
+let flashedTitle: { original: string; timer: ReturnType<typeof setTimeout> } | null = null;
+
+function flashPageTitle(title: string) {
+	const original = flashedTitle?.original ?? document.title;
+	if (flashedTitle) clearTimeout(flashedTitle.timer);
 	document.title = `🔔 ${title}`;
-	setTimeout(() => { document.title = originalTitle; }, 3000);
-	// Auto-dismiss after 5s
-	setTimeout(() => {
-		inAppNotifications.update((list) => list.filter((n) => n.id !== id));
-	}, 5000);
+	flashedTitle = {
+		original,
+		timer: setTimeout(() => {
+			document.title = original;
+			flashedTitle = null;
+		}, 3000)
+	};
+}
+
+export function dismissNotification(id: number) {
+	holdNotification(id);
+	inAppNotifications.update((list) => list.filter((n) => n.id !== id));
+}
+
+/** Keeps a toast on screen (the pointer or the focus is on it). */
+export function holdNotification(id: number) {
+	clearTimeout(notifTimers.get(id));
+	notifTimers.delete(id);
+}
+
+/** Lets a held toast go after its time. */
+export function releaseNotification(id: number) {
+	holdNotification(id);
+	const shown = get(inAppNotifications).find((n) => n.id === id);
+	if (shown) notifTimers.set(id, setTimeout(() => dismissNotification(id), shown.durationMs));
+}
+
+export function showInAppNotification(
+	title: string,
+	body: string,
+	options: { action?: InAppNotification['action']; durationMs?: number } = {}
+) {
+	const id = ++notifCounter;
+	inAppNotifications.update((list) => [...list, { id, title, body, action: options.action, durationMs: options.durationMs ?? 5000 }]);
+	flashPageTitle(title);
+	releaseNotification(id);
 }
 
 export const codexHierarchy = derived(sessions, resolveCodexHierarchy);
@@ -236,7 +277,10 @@ async function initWebSocketListeners() {
 		if (get(isDemoMode)) return;
 		// Without conversation access `body` is withheld; an alert still
 		// carries its line in `alertText`.
-		showInAppNotification(data.title, data.body ?? data.alertText ?? '');
+		const key = data.sessionKey ?? providerSessionKey(data.provider, data.sessionId);
+		showInAppNotification(data.title, data.body ?? data.alertText ?? '', {
+			action: { label: 'Show', run: () => showSession(key) }
+		});
 	});
 }
 

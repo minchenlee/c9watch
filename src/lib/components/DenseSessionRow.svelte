@@ -9,6 +9,7 @@
 	import { awayActivityLabel, awayActivityShortLabel } from '$lib/session-utils';
 	import { getSessionStatusShortLabel } from '$lib/status-utils';
 	import { isStatusUncertain, uncertainStatusTitle } from '$lib/harness-utils';
+	import { pendingRequest } from '$lib/pending-request';
 	import SessionModelLabel from './SessionModelLabel.svelte';
 	import WorkingDuration from './WorkingDuration.svelte';
 	import { monitorCardPreferences } from '$lib/stores/monitor-card-preferences';
@@ -67,8 +68,10 @@
 				? session.pendingToolName
 				: null
 	);
+	let request = $derived(pendingRequest(session));
 	let preview = $derived(
-		session.waitingFor
+		request?.line ? request.line
+		: session.waitingFor
 			? session.lastAssistantMessage || session.latestMessage || session.firstPrompt
 			: session.latestMessage || session.firstPrompt
 	);
@@ -127,13 +130,14 @@
 	onkeydown={handleKeydown}
 	role="button"
 	tabindex="0"
+	data-session-key={key}
 	aria-label={`${title} — ${statusWord.toLowerCase()}`}
 >
 	<span class="rail" aria-hidden="true"></span>
 
 	<div class="body">
 		<div class="line">
-			<span class="chip" title={uncertain ? uncertainStatusTitle(session) : undefined}>{statusWord}</span>
+			<span class="chip" title={uncertain ? uncertainStatusTitle(session) : request?.line || undefined}>{statusWord}</span>
 			<span class="title" title={`${title}\n${session.id}`}>{title}</span>
 			{#if $monitorCardPreferences.gitBranch && session.gitBranch}
 				<span class="branch" title={`Branch: ${session.gitBranch}`}>{session.gitBranch}</span>

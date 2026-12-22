@@ -224,6 +224,7 @@
 	let showVisualizer = $state(false);
 	let selectedEntry = $state<HistoryEntry | null>(null);
 	let conversation = $state<Conversation | null>(null);
+	let conversationError = $state<string | null>(null);
 
 	type SortField = 'date' | 'cost';
 	type SortDir = 'asc' | 'desc';
@@ -328,8 +329,11 @@
 			surface: session.surface,
 		};
 		conversation = null;
+		conversationError = null;
 		await loadPreviewConversation(session, () => requestId === conversationRequestId, (conv) => {
 			conversation = conv;
+		}, undefined, (message) => {
+			conversationError = message;
 		});
 	}
 
@@ -895,7 +899,7 @@
 	/>
 {/if}
 {#if selectedEntry}
-	<HistoryCardOverlay entry={selectedEntry} {conversation} onclose={() => { selectedEntry = null; conversation = null; }} onconversation={(conv) => { if (acceptsConversation(selectedEntry, conv)) conversation = conv; }} />
+	<HistoryCardOverlay entry={selectedEntry} {conversation} loadError={conversationError} onclose={() => { selectedEntry = null; conversation = null; }} onconversation={(conv) => { if (acceptsConversation(selectedEntry, conv)) conversation = conv; }} />
 {/if}
 </div>
 

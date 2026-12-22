@@ -117,6 +117,6 @@ test('the overlay shows a calm off state when conversations are off', () => {
 });
 
 test('a refused stop shows its reason in a toast', () => {
-  const stop = page.slice(page.indexOf('async function handleStop'), page.indexOf('async function handleOpen'));
-  assert.match(stop, /showInAppNotification\('Could not stop session', errorText\(error\)\)/);
+  const stop = page.slice(page.indexOf('async function stopConfirmed'), page.indexOf('async function handleOpen'));
+  assert.match(stop, /showInAppNotification\('Could not stop session', errorText\(error\), /);
 });

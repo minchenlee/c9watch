@@ -17,6 +17,7 @@
 	import { formatTimeSince } from '$lib/time-utils';
 	import { getSessionStatusColor, statusTextColor, getSessionStatusLabel } from '$lib/status-utils';
 	import { isStatusUncertain, uncertainStatusTitle } from '$lib/harness-utils';
+	import { pendingRequest } from '$lib/pending-request';
 
 	interface Props {
 		session: Session;
@@ -79,6 +80,8 @@
 
 	// Away summary: only for sessions that wait on the user.
 	let waitingLabel = $derived(waitingForLabel(session.waitingFor));
+	// What it asks or wants to run: the line that decides whether to go there.
+	let request = $derived(pendingRequest(session));
 	let away = $derived(session.waitingFor ? $awayActivity[sessionKeyOf(session)] : undefined);
 	let awayTitle = $derived(
 		away
@@ -112,7 +115,7 @@
 	let statusLabel = $derived(
 		uncertain ? 'Unknown' : waitingLabel || getSessionStatusLabel(session.status, session.pendingToolName)
 	);
-	let statusTitle = $derived(uncertain ? uncertainStatusTitle(session) : undefined);
+	let statusTitle = $derived(uncertain ? uncertainStatusTitle(session) : request?.line || undefined);
 
 	let worktree = $derived(worktreeLabel(session.worktree, session.gitBranch));
 
@@ -197,6 +200,7 @@
 	onkeydown={handleCardKeydown}
 	role="button"
 	tabindex="0"
+	data-session-key={sessionKeyOf(session)}
 >
 	<!-- Card Content -->
 	<div class="card-body">
@@ -279,7 +283,9 @@
 
 		{#if !compact}
 			<!-- Message Preview -->
-			{#if session.waitingFor}
+			{#if request?.line}
+				<p class="pending-line" class:question={request.kind === 'question'} title={request.line}>{request.line}</p>
+			{:else if session.waitingFor}
 				<!-- Away summary: last assistant line + activity since the user last looked -->
 				<div class="away-summary">
 					<p class="away-line away-message" title={session.lastAssistantMessage ?? ''}>
@@ -727,6 +733,26 @@
 	.away-activity span {
 		overflow: hidden;
 		text-overflow: ellipsis;
+	}
+
+	/* The command, file or question the session is stopped on */
+	.pending-line {
+		display: -webkit-box;
+		-webkit-line-clamp: 2;
+		line-clamp: 2;
+		-webkit-box-orient: vertical;
+		overflow: hidden;
+		margin: var(--space-xs) 0;
+		font-family: var(--font-mono);
+		font-size: 13px;
+		line-height: 1.5;
+		color: var(--text-primary);
+		overflow-wrap: anywhere;
+	}
+
+	.pending-line.question {
+		font-family: inherit;
+		font-size: 14px;
 	}
 
 	/* Task Preview */

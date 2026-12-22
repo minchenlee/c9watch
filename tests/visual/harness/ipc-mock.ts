@@ -9,7 +9,7 @@
 import { mockIPC, mockWindows } from '@tauri-apps/api/mocks';
 import * as fx from '../classic/fixtures';
 import { reviewActivity, reviewChanges, reviewConversation, reviewQueue, markReviewed, markManyReviewed } from '../classic/fixtures/review';
-import { activity, activityConversations, activitySubagents, largeActivity, richActivity } from '../classic/fixtures/activity';
+import { activity, activityConversations, longEditConversation, activitySubagents, largeActivity, richActivity } from '../classic/fixtures/activity';
 import { harnessDoctor, harnessDoctorAttention, uncertainReason } from '../classic/fixtures/harness';
 import { goneActivity, goneSessionId, historyWithGoneRow, localIndexStatus, retentionChange, retentionPreview } from '../classic/fixtures/local-index';
 import { orchestrationHistory, orchestrationReviews, orchestrationSessions } from '../classic/fixtures/orchestration';
@@ -41,6 +41,18 @@ export interface VisualOptions {
 	retentionRace?: boolean;
 	/** When set, `stop_session` rejects with this message. */
 	stopError?: string | null;
+	/** When set, `open_session` rejects with this message. */
+	openError?: string | null;
+	/** When set, `rename_session` rejects with this message. */
+	renameError?: string | null;
+	/** The approval session has one very long edit. */
+	longEdit?: boolean;
+	/** Conversation search finds every History session. */
+	deepSearchAll?: boolean;
+	/** Generated conversations of these lengths, by session id. */
+	conversationLengths?: Record<string, number>;
+	/** Each conversation read takes this much page time. */
+	conversationDelayMs?: number;
 	/** Add one session of a source with no adapter (`c9watch report`). */
 	reportedSession?: boolean;
 	/** `attention`: two unverified harnesses, and one Claude Code session
@@ -111,6 +123,18 @@ function currentRetentionPreview(days: number | null) {
 	};
 }
 
+function generatedConversation(sessionId: string, provider: unknown, length: number) {
+	return {
+		sessionId,
+		provider,
+		messages: Array.from({ length }, (_, i) => ({
+			timestamp: '2026-01-01T00:00:00.000Z',
+			messageType: i % 2 ? 'Assistant' : 'User',
+			content: `message ${i + 1} of ${length}`
+		}))
+	};
+}
+
 function handle(cmd: string, args: Args): unknown {
 	switch (cmd) {
 		case 'get_sessions':
@@ -121,6 +145,12 @@ function handle(cmd: string, args: Args): unknown {
 			return options.harness === 'attention' ? harnessDoctorAttention : harnessDoctor;
 		case 'get_conversation': {
 			const id = String(args?.sessionId);
+			const length = options.conversationLengths?.[id];
+			if (length !== undefined) {
+				const conversation = generatedConversation(id, args?.provider, length);
+				return new Promise((resolve) => setTimeout(() => resolve(conversation), options.conversationDelayMs ?? 0));
+			}
+			if (options.longEdit && id === longEditConversation.sessionId) return longEditConversation;
 			if (options.agentMessages && id === agentMessagesSessionId) return agentMessagesConversation;
 			if (options.activity && options.activityRich && richActivity.conversation.sessionId === id) return richActivity.conversation;
 			if (options.activity && activityConversations[id]) return activityConversations[id];
@@ -190,7 +220,9 @@ function handle(cmd: string, args: Args): unknown {
 			return options.historyGone ? historyWithGoneRow(rows) : rows;
 		}
 		case 'deep_search_sessions':
-			return [];
+			return options.deepSearchAll
+				? fx.history.map((entry) => ({ sessionId: entry.sessionId, provider: entry.provider, snippet: '…found in the conversation…' }))
+				: [];
 		case 'get_cost_data':
 			return fx.cost;
 		case 'get_memory_files':
@@ -226,7 +258,11 @@ function handle(cmd: string, args: Args): unknown {
 			if (options.stopError) throw options.stopError;
 			return null;
 		case 'open_session':
+			if (options.openError) throw options.openError;
+			return null;
 		case 'rename_session':
+			if (options.renameError) throw options.renameError;
+			return null;
 		case 'show_main_window':
 		case 'reveal_in_file_manager':
 		case 'test_native_notification':
