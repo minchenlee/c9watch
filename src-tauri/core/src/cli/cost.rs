@@ -144,6 +144,9 @@ struct SessionCostBreakdown {
     source_gone: bool,
 }
 
+/// Distinct sessions, as (provider, session id).
+type SessionSet<'a> = std::collections::HashSet<(&'a str, &'a str)>;
+
 #[derive(Debug)]
 struct DailyRow {
     date: String,
@@ -232,6 +235,8 @@ fn build_session_breakdown(
 }
 
 fn breakdown_to_json(b: &SessionCostBreakdown) -> serde_json::Value {
+    // `byDay` has a row per day and model.
+    let days: std::collections::HashSet<&str> = b.daily.iter().map(|d| d.date.as_str()).collect();
     let by_day: Vec<serde_json::Value> = b
         .daily
         .iter()
@@ -252,7 +257,7 @@ fn breakdown_to_json(b: &SessionCostBreakdown) -> serde_json::Value {
         "projectName": b.project_name,
         "totalCost": b.total_cost,
         "totalTokens": b.total_tokens,
-        "turns": b.daily.len(),
+        "turns": days.len(),
         "models": b.models,
         "earliest": b.earliest,
         "latest": b.latest,
@@ -370,22 +375,23 @@ pub(super) fn cmd_cost(
     };
 
     if daily {
-        let mut by_date: std::collections::HashMap<String, (f64, u64, u32)> =
+        let mut by_date: std::collections::HashMap<String, (f64, u64, SessionSet)> =
             std::collections::HashMap::new();
         for s in &sessions {
-            let e = by_date.entry(s.date.clone()).or_insert((0.0, 0, 0));
+            let e = by_date.entry(s.date.clone()).or_default();
             e.0 += s.cost;
             e.1 += s.total_tokens;
-            e.2 += 1;
+            // One session has a record per day and model.
+            e.2.insert((&s.provider, &s.session_id));
         }
         let mut rows: Vec<_> = by_date
             .into_iter()
-            .map(|(date, (cost, tokens, count))| {
+            .map(|(date, (cost, tokens, sessions))| {
                 serde_json::json!({
                     "date": date,
                     "cost": cost,
                     "totalTokens": tokens,
-                    "sessionCount": count,
+                    "sessionCount": sessions.len(),
                 })
             })
             .collect();
@@ -394,7 +400,7 @@ pub(super) fn cmd_cost(
     }
 
     if weekly {
-        let mut by_week: std::collections::HashMap<String, (f64, u64, u32)> =
+        let mut by_week: std::collections::HashMap<String, (f64, u64, SessionSet)> =
             std::collections::HashMap::new();
         for s in &sessions {
             let Ok(d) = chrono::NaiveDate::parse_from_str(&s.date, "%Y-%m-%d") else {
@@ -406,19 +412,20 @@ pub(super) fn cmd_cost(
                 chrono::NaiveDate::from_isoywd_opt(iso.year(), iso.week(), chrono::Weekday::Mon)
                     .unwrap_or(d);
             let key = week_start.format("%Y-%m-%d").to_string();
-            let e = by_week.entry(key).or_insert((0.0, 0, 0));
+            let e = by_week.entry(key).or_default();
             e.0 += s.cost;
             e.1 += s.total_tokens;
-            e.2 += 1;
+            // One session has a record per day and model.
+            e.2.insert((&s.provider, &s.session_id));
         }
         let mut rows: Vec<_> = by_week
             .into_iter()
-            .map(|(week_start, (cost, tokens, count))| {
+            .map(|(week_start, (cost, tokens, sessions))| {
                 serde_json::json!({
                     "weekStart": week_start,
                     "cost": cost,
                     "totalTokens": tokens,
-                    "sessionCount": count,
+                    "sessionCount": sessions.len(),
                 })
             })
             .collect();

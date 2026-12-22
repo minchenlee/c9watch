@@ -338,19 +338,19 @@
 		const todayStr = toLocalDateStr(now);
 
 		if (timeScale === 'daily') {
-			const start = selectedBucket ?? todayStr;
+			const start = activeBucket ?? todayStr;
 			const next = new Date(start + 'T00:00:00');
 			next.setDate(next.getDate() + 1);
 			return { start, end: toLocalDateStr(next) };
 		}
 		if (timeScale === 'weekly') {
-			const weekStart = selectedBucket ?? getWeekStart(todayStr);
+			const weekStart = activeBucket ?? getWeekStart(todayStr);
 			const weekEnd = new Date(weekStart + 'T00:00:00');
 			weekEnd.setDate(weekEnd.getDate() + 7);
 			return { start: weekStart, end: toLocalDateStr(weekEnd) };
 		}
 		// monthly
-		const monthStart = `${selectedBucket ?? todayStr.slice(0, 7)}-01`;
+		const monthStart = `${activeBucket ?? todayStr.slice(0, 7)}-01`;
 		const nextMonth = new Date(monthStart + 'T00:00:00');
 		nextMonth.setMonth(nextMonth.getMonth() + 1);
 		return { start: monthStart, end: toLocalDateStr(nextMonth) };
@@ -364,7 +364,7 @@
 
 		if (timeScale === 'daily') {
 			if (days.length === 0) return [];
-			return calendarDays(days, today, 14).map(d => {
+			return calendarDays(costData.dailyCosts, today, 14).map(d => {
 				const summary = summarizeCostSessions(d.sessions);
 				return {
 					key: d.date,
@@ -452,6 +452,10 @@
 	/** Chronological order (oldest → newest) for the bar chart */
 	let chronoBuckets = $derived([...timeBuckets].reverse());
 
+	let selectedLabel = $derived(chronoBuckets.find((bucket) => bucket.key === selectedBucket)?.label ?? null);
+	/** The selection, while its bar is on the chart: a filter can take the bar away. */
+	let activeBucket = $derived(selectedLabel === null ? null : selectedBucket);
+
 	let maxBucketCost = $derived.by(() => {
 		if (timeBuckets.length === 0) return 0;
 		return Math.max(...timeBuckets.map(b => b.cost));
@@ -463,7 +467,6 @@
 	});
 
 	let bucketScaleMax = $derived(axisMax(mode === 'usd' ? maxBucketCost : maxBucketTokens));
-	let selectedLabel = $derived(chronoBuckets.find((bucket) => bucket.key === selectedBucket)?.label ?? null);
 
 	function axisLabel(value: number): string {
 		return (mode === 'usd' ? formatCost(value) : formatTokens(value)).replace(/\.0+(?=\D|$)/, '');
@@ -759,7 +762,7 @@
 				{#if mode === 'usd' && chronoBuckets.length === 0 && filteredUnpricedTokens > 0}
 					<div class="chart-unpriced-state">NO PRICED USD DATA · {formatTokens(filteredUnpricedTokens)} TOKENS AVAILABLE IN TOKENS MODE</div>
 				{:else}
-				<div class="vchart-area" class:has-selection={selectedBucket !== null}>
+				<div class="vchart-area" class:has-selection={activeBucket !== null}>
 					{#if bucketScaleMax > 0}
 						<div class="vchart-grid" aria-hidden="true">
 							<span class="vchart-tick">{axisLabel(bucketScaleMax)}</span>

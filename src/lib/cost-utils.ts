@@ -38,7 +38,8 @@ export function formatCostOrTokens(usd: number, tokens: number, mode: CostMode, 
  * Build a map of sessionId -> aggregated cost record from the CostData payload.
  * A session can appear on multiple days (split per date); we sum cost and
  * totalTokens across days and models. The model shown is the one that cost
- * the most on the session's latest day.
+ * the most on the session's latest day. The cost is that of the priced
+ * models; it is unavailable only when none has a price.
  */
 export function buildSessionCostMap(data: CostData | null): Map<string, SessionCostRecord> {
 	const map = new Map<string, SessionCostRecord>();
@@ -60,7 +61,7 @@ export function buildSessionCostMap(data: CostData | null): Map<string, SessionC
 				existing.cachedInputTokens = (existing.cachedInputTokens || 0) + (rec.cachedInputTokens || 0);
 				existing.outputTokens = (existing.outputTokens || 0) + (rec.outputTokens || 0);
 				existing.reasoningOutputTokens = (existing.reasoningOutputTokens || 0) + (rec.reasoningOutputTokens || 0);
-				existing.costAvailable = isCostAvailable(existing) && isCostAvailable(rec);
+				existing.costAvailable = isCostAvailable(existing) || isCostAvailable(rec);
 				if (rec.date > existing.date || (rec.date === existing.date && rec.cost > shownCost.get(key)!)) {
 					existing.model = rec.model;
 					existing.date = rec.date;

@@ -226,3 +226,11 @@ test('a session shows the model that cost most on its latest day', () => {
 	assert.equal(session.cost, 56);
 	assert.equal(session.timestamp, '2026-03-02T11:00:00Z');
 });
+
+test('a session with one priced model has a cost', () => {
+	const record = (model, cost, costAvailable) => ({ sessionId: 's', provider: 'claudeCode', date: '2026-03-02', model, cost, costAvailable, totalTokens: 1, timestamp: '2026-03-02T10:00:00Z' });
+	for (const records of [[record('a', 12, true), record('b', 0, false)], [record('b', 0, false), record('a', 12, true)]]) {
+		const [session] = buildSessionCostMap({ dailyCosts: [{ sessions: records }] }).values();
+		assert.deepEqual([session.cost, session.costAvailable, session.model], [12, true, 'a']);
+	}
+});

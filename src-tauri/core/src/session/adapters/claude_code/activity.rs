@@ -80,7 +80,7 @@
 //! order; `cost` is `None` as soon as one counted message has a model
 //! without a price. `model` follows `activity::primary_model`: the model
 //! with the most `totalTokens` (input + output), the first one read on a
-//! tie. Cache writes are counted in `cacheWriteTokens`.
+//! tie; advisor runs do not count for it. Cache writes are counted in `cacheWriteTokens`.
 
 use crate::session::activity::{
     primary_model, skips_a_test, ActivityCost, ActivityStatus, AgentMessage, FileOp, LineCount,
@@ -259,6 +259,9 @@ impl UsageTotals {
         self.cache_read += tokens.cache_read;
         self.cost += token_cost(&run.model, &run.speed, tokens);
         self.unpriced |= get_pricing(&run.model, &run.speed).is_none();
+        if run.advisor {
+            return;
+        }
         let tokens = tokens.input + tokens.output;
         match self
             .models

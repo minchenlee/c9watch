@@ -843,13 +843,25 @@ pub(crate) fn claude_cost_records(
 }
 
 /// The records of all `files`, with each subagent's usage added to the
-/// session that started it.
+/// session that started it. Subagents of a session whose own transcript was
+/// deleted before it was cached are left out: a part of a session must not
+/// stand in for the whole one that the local index may still hold.
 fn session_records(
     files: HashMap<String, CachedFile>,
     projects_dir: &Path,
 ) -> Vec<SessionCostRecord> {
     let mut files: Vec<(String, CachedFile)> = files.into_iter().collect();
     files.sort_by(|a, b| a.0.cmp(&b.0));
+    let own: HashSet<String> = files
+        .iter()
+        .filter_map(|(key, _)| {
+            let path = Path::new(key);
+            match parent_session(path, projects_dir) {
+                Some(_) => None,
+                None => path.file_stem().map(|id| id.to_string_lossy().into_owned()),
+            }
+        })
+        .collect();
     let (subagents, sessions): (Vec<_>, Vec<_>) = files
         .into_iter()
         .map(|(key, file)| (parent_session(Path::new(&key), projects_dir), file.records))
@@ -869,8 +881,11 @@ fn session_records(
         records.add(record);
     }
     for (parent, subagent_records) in subagents {
+        let Some(parent) = parent.filter(|id| own.contains(id)) else {
+            continue;
+        };
         for mut record in subagent_records {
-            record.session_id = parent.clone().unwrap_or_default();
+            record.session_id = parent.clone();
             // A subagent may work in a folder of its own, and its first
             // message is not the session's.
             record.session_name = String::new();
@@ -2001,6 +2016,19 @@ mod tests {
     }
 
     #[test]
+    fn subagents_alone_are_not_the_session() {
+        let line = assistant_line(
+            "s-1",
+            "2026-12-01T10:00:00Z",
+            "m1",
+            "claude-opus-5-6",
+            MILLION_IN,
+        );
+        let home = claude_home(&[("s-1/subagents/agent-a.jsonl", &[line])]);
+        assert!(records_of(home.path()).is_empty());
+    }
+
+    #[test]
     fn the_cache_follows_changed_deleted_and_moved_transcripts() {
         let at = "2026-12-01T10:00:00Z";
         let line = |id: &str| assistant_line("s-1", at, id, "claude-opus-5-6", MILLION_IN);
@@ -2058,5 +2086,6 @@ mod tests {
         .unwrap();
         assert!((activity.cost.unwrap() - data.total_cost).abs() < 1e-12);
         assert_eq!(activity.total_tokens, data.total_tokens);
+        assert_eq!(activity.model.as_deref(), Some("claude-opus-5-6"));
     }
 }

@@ -61,6 +61,8 @@ pub(crate) struct BilledUsage {
     /// `standard` or `fast`.
     pub(crate) speed: String,
     pub(crate) tokens: TokenCounts,
+    /// A run of the advisor tool: billed, but not the model that answered.
+    pub(crate) advisor: bool,
 }
 
 /// The model runs billed for `message` (an assistant line's `message`).
@@ -71,7 +73,7 @@ pub(crate) struct BilledUsage {
 /// lists several, each is a run of its own and the top level leaves some
 /// out: the runs of the advisor tool (`advisor_message`), which name their
 /// own `model`, are only in `iterations`. An iteration without a `model` ran
-/// on the message's.
+/// on the message's. The message's `speed` is not the advisor's.
 pub(crate) fn billed_usage(message: &Value) -> Option<Vec<BilledUsage>> {
     let usage = message.get("usage").filter(|usage| usage.is_object())?;
     let text =
@@ -85,13 +87,22 @@ pub(crate) fn billed_usage(message: &Value) -> Option<Vec<BilledUsage>> {
         model: text(usage, "model").unwrap_or_else(|| model.clone()),
         speed: speed.clone(),
         tokens: TokenCounts::read(usage),
+        advisor: false,
+    };
+    let iteration = |usage: &Value| {
+        let mut run = run(usage);
+        run.advisor = usage.get("type").and_then(Value::as_str) == Some("advisor_message");
+        if run.advisor {
+            run.speed = text(usage, "speed").unwrap_or_else(|| "standard".to_string());
+        }
+        run
     };
     let iterations = usage
         .get("iterations")
         .and_then(Value::as_array)
         .filter(|iterations| iterations.len() > 1 && iterations.iter().all(Value::is_object));
     Some(match iterations {
-        Some(iterations) => iterations.iter().map(run).collect(),
+        Some(iterations) => iterations.iter().map(iteration).collect(),
         None => vec![run(usage)],
     })
 }
@@ -138,7 +149,7 @@ mod tests {
     fn an_advisor_run_is_billed_at_its_own_model() {
         // The top level is the sum of the `message` runs only.
         let message = json!({ "model": "claude-opus-5-5", "usage": {
-            "input_tokens": 3, "output_tokens": 30, "cache_read_input_tokens": 0,
+            "input_tokens": 3, "output_tokens": 30, "speed": "fast",
             "iterations": [
                 { "type": "message", "input_tokens": 1, "output_tokens": 10 },
                 { "type": "advisor_message", "model": "claude-fable-5-2",
@@ -149,15 +160,17 @@ mod tests {
         let billed: Vec<_> = billed_usage(&message)
             .unwrap()
             .into_iter()
-            .map(|run| (run.model, run.tokens.input, run.tokens.output))
+            .map(|run| (run.model, run.speed, run.advisor, run.tokens.input))
             .collect();
-        let row = |model: &str, input, output| (model.to_string(), input, output);
+        let row = |model: &str, speed: &str, advisor, input| {
+            (model.to_string(), speed.to_string(), advisor, input)
+        };
         assert_eq!(
             billed,
             [
-                row("claude-opus-5-5", 1, 10),
-                row("claude-fable-5-2", 5_000, 400),
-                row("claude-opus-5-5", 2, 20),
+                row("claude-opus-5-5", "fast", false, 1),
+                row("claude-fable-5-2", "standard", true, 5_000),
+                row("claude-opus-5-5", "fast", false, 2),
             ]
         );
     }
