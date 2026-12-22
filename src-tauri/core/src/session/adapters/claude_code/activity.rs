@@ -93,7 +93,7 @@ use crate::session::cache::{
 };
 use crate::session::claude_usage::{billed_usage, BilledUsage};
 use crate::session::cost::{get_pricing, token_cost};
-use crate::session::parallel_lines::map_lines;
+use crate::session::parallel_lines::{all_threads, map_lines};
 use crate::session::parser::is_system_content;
 use crate::session::sanitize::strip_system_tags;
 use crate::session::subagents::extract_tag;
@@ -169,6 +169,14 @@ static KEPT: Mutex<Vec<(PathBuf, IncrementalEntry<Extractor>)>> = Mutex::new(Vec
 /// The extractor after every line of `file` (the transcript at `path`),
 /// the last one without a newline included.
 fn read_transcript(path: &Path, file: &File) -> std::io::Result<Extractor> {
+    match read_transcript_once(path, file) {
+        // Cut short by its writer meanwhile: read what it holds now.
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => read_transcript_once(path, file),
+        read => read,
+    }
+}
+
+fn read_transcript_once(path: &Path, file: &File) -> std::io::Result<Extractor> {
     let metadata = file.metadata()?;
     let stamp = FileVersion::from_metadata(&metadata)?;
     let live = metadata
@@ -183,7 +191,7 @@ fn read_transcript(path: &Path, file: &File) -> std::io::Result<Extractor> {
     let mut extractor = Extractor::default();
     // The records are parsed on this thread: handing the parsed values of a
     // whole transcript from thread to thread costs more than parsing them.
-    let read = map_lines(file, stamp.len, <[u8]>::to_vec, |line, _| {
+    let read = map_lines(file, stamp.len, all_threads(), <[u8]>::to_vec, |line, _| {
         extractor.ingest(parse_line(&line))
     })?;
     extractor.ingest(parse_line(&read.partial));
@@ -215,6 +223,7 @@ fn read_kept(path: &Path, file: &File, stamp: FileVersion, now: Instant) -> Opti
                 file,
                 stamp,
                 now,
+                all_threads(),
                 Extractor::default(),
                 <[u8]>::to_vec,
                 |extractor, line| extractor.ingest(parse_line(&line)),

@@ -36,18 +36,21 @@ struct Chunk<T> {
 }
 
 /// Calls `map` with every complete line (without its newline) of the first
-/// `len` bytes of `file`, on several threads, and `fold` with the results in
+/// `len` bytes of `file`, on up to `threads` threads, and `fold` with the results in
 /// file order on this one. `fold` also gets the offset read so far.
 pub(crate) fn map_lines<T: Send>(
     file: &File,
     len: u64,
+    threads: usize,
     map: impl Fn(&[u8]) -> T + Sync,
     fold: impl FnMut(T, u64),
 ) -> io::Result<ReadLines> {
-    let workers = std::thread::available_parallelism()
-        .map_or(1, |n| n.get())
-        .min(MAX_WORKERS);
-    map_lines_with(file, len, CHUNK_BYTES, workers, map, fold)
+    map_lines_with(file, len, CHUNK_BYTES, threads.min(MAX_WORKERS), map, fold)
+}
+
+/// The `threads` for a file that is read alone.
+pub(crate) fn all_threads() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get())
 }
 
 fn map_lines_with<T: Send>(

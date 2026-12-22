@@ -76,9 +76,12 @@
 			// visible part, the list moves with them so that nothing jumps.
 			let last = node.offsetHeight;
 			const size = new ResizeObserver(() => {
+				// The whole list is hidden (a narrow window): nothing moved.
+				if (!navList?.clientHeight) return;
 				const height = node.offsetHeight;
 				if (drawn[index]) measured.set(index, { rows, height });
-				if (navList && node.offsetTop - navList.offsetTop + last <= navList.scrollTop) {
+				// `last` is 0 for a block that was added while the list was hidden.
+				if (last > 0 && node.offsetTop - navList.offsetTop + last <= navList.scrollTop) {
 					navList.scrollTop += height - last;
 				}
 				last = height;
@@ -271,6 +274,8 @@
 		flex-direction: column;
 		gap: 2px;
 		overflow-y: auto;
+		/* `block` keeps the place itself; the browser must not do it too. */
+		overflow-anchor: none;
 		padding-right: 0;
 	}
 

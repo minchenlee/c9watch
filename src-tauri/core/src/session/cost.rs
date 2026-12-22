@@ -582,11 +582,15 @@ struct StoredScan {
     cwd_by_session: HashMap<String, String>,
     custom_titles: HashMap<String, String>,
     first_user_msg: HashMap<String, String>,
+    /// When the whole part of the file counted here was last read or
+    /// checked, in milliseconds since 1970.
+    checked_at: u64,
 }
 
 impl StoredScan {
-    fn from_scan(scan: &CostScan) -> Self {
+    fn from_scan(scan: &CostScan, checked_at: u64) -> Self {
         Self {
+            checked_at,
             open: scan.open.clone(),
             records: scan.records.0.values().cloned().collect(),
             cost_bits: scan.records.0.values().map(|r| r.cost.to_bits()).collect(),
@@ -622,14 +626,23 @@ impl StoredScan {
     }
 }
 
-/// Transcripts from this size on are read on several threads, and read on
-/// from where the last read ended when they grew.
+/// Transcripts from this size on are read on from where the last read ended
+/// when they grew.
 const RESUME_MIN_BYTES: u64 = 1024 * 1024;
 
 /// A transcript that has not changed for this long is not kept in the
 /// [`ResumeStore`]: most never grow again, and one that does is read whole
 /// once.
 const RESUME_MAX_AGE_NANOS: u64 = 3 * 24 * 60 * 60 * 1_000_000_000;
+
+/// Transcripts from this size on may be read on several threads. That costs
+/// more than reading files side by side, one thread each, so it is only for
+/// one that would still be read when all others are done.
+const PARALLEL_MIN_BYTES: u64 = 128 * 1024 * 1024;
+
+/// How long a kept read end is trusted after the start and end of its part of
+/// the transcript were checked, before that whole part is checked again.
+const RESUME_FULL_CHECK_MILLIS: u64 = 10 * 60 * 1000;
 
 /// Layout of [`ResumeStore`]. Bump [`CACHE_VERSION`] for a change to pricing
 /// or counting: it drops this file's entries too.
@@ -682,20 +695,29 @@ fn scan_file(path: &Path) -> Option<Vec<SessionCostRecord>> {
     Some(scan.finish())
 }
 
-/// [`scan_file`] for a large transcript: on several threads, or only what it
-/// gained since `previous` was stored. Also returns where this read ended.
-/// `None` when it cannot be read this way.
+/// [`scan_file`] for a large transcript: only what it gained since `previous`
+/// was stored, or all of it on up to `threads` threads. Also returns where
+/// this read ended. `None` when it cannot be read this way.
 fn scan_large_file(
     path: &Path,
     previous: Option<StoredEntry<StoredScan>>,
+    threads: usize,
 ) -> Option<(Vec<SessionCostRecord>, Option<StoredEntry<StoredScan>>)> {
     use std::io::{Read, Seek, SeekFrom};
     let mut file = open_regular(path).ok()?;
     let stamp = FileVersion::from_metadata(&file.metadata().ok()?).ok()?;
     let now = std::time::Instant::now();
+    let wall_now = unix_millis();
+    let mut checked_at = wall_now;
 
     let resumed = previous.and_then(|previous| {
-        let previous = IncrementalEntry::from_stored(previous, StoredScan::into_scan, now);
+        let last_check = previous.value.checked_at;
+        let mut previous = IncrementalEntry::from_stored(previous, StoredScan::into_scan, now);
+        if wall_now.abs_diff(last_check) >= RESUME_FULL_CHECK_MILLIS {
+            previous.next_full_verify_offset = 0;
+        } else {
+            checked_at = last_check;
+        }
         advance_incremental_entry(previous, &file, stamp, now, |mut scan, lines| {
             for line in lines {
                 scan.ingest(parse_line(line));
@@ -707,6 +729,7 @@ fn scan_large_file(
     let mut entry = match resumed {
         Some(entry) => entry,
         None => {
+            checked_at = wall_now;
             // `scan_file` stops at a line that is not UTF-8; leave such a
             // file to it.
             let mut readable = true;
@@ -714,6 +737,7 @@ fn scan_large_file(
                 &file,
                 stamp,
                 now,
+                threads,
                 CostScan::default(),
                 |line| std::str::from_utf8(line).map(parse_line),
                 |scan, line| match line {
@@ -746,7 +770,10 @@ fn scan_large_file(
         }
     }
     entry.value.settle(OPEN_MESSAGES);
-    Some((scan.finish(), entry.to_stored(StoredScan::from_scan)))
+    Some((
+        scan.finish(),
+        entry.to_stored(|scan| StoredScan::from_scan(scan, checked_at)),
+    ))
 }
 
 /// Claude Code cost records, one per (session, date, model).
@@ -1030,41 +1057,7 @@ pub(crate) fn claude_cost_records(
         })
         .collect();
 
-    let (large, to_scan): (Vec<_>, Vec<_>) = to_scan
-        .into_iter()
-        .partition(|(_, _, len, _)| *len >= RESUME_MIN_BYTES);
-    let large = scan_large_files(cache_path, &transcripts, large);
-
-    // A few workers share the file list, so only a few transcripts are in
-    // memory at once, whatever the number of changed files.
-    let scanned: Mutex<Vec<(String, CachedFile)>> = Mutex::new(Vec::new());
-    let next = AtomicUsize::new(0);
-    let workers = std::thread::available_parallelism()
-        .map_or(1, |n| n.get())
-        .min(COST_SCAN_WORKERS)
-        .min(to_scan.len());
-    std::thread::scope(|scope| {
-        for _ in 0..workers {
-            scope.spawn(|| {
-                while let Some((key, path, len, modified_nanos)) =
-                    to_scan.get(next.fetch_add(1, Ordering::Relaxed))
-                {
-                    if let Some(records) = scan_file(path) {
-                        let file = CachedFile {
-                            len: *len,
-                            modified_nanos: *modified_nanos,
-                            records,
-                        };
-                        scanned.lock().unwrap().push((key.clone(), file));
-                    }
-                }
-            });
-        }
-    });
-    let mut scanned = scanned
-        .into_inner()
-        .map_err(|e| format!("Mutex poisoned: {e}"))?;
-    scanned.extend(large);
+    let scanned = scan_changed_files(cache_path, &transcripts, to_scan);
 
     // A cached file that is gone but now sits in another project folder was
     // moved: its old entry would count it twice.
@@ -1092,52 +1085,106 @@ pub(crate) fn claude_cost_records(
     Ok(session_records(cache.files, &projects_dir))
 }
 
-/// Scans the changed large transcripts `files` (path, length and change time
-/// as in [`claude_cost_records`]) one after the other, each on several
-/// threads or from where its last read ended, and updates the
-/// [`ResumeStore`] beside `cache_path`.
-fn scan_large_files(
+fn unix_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |now| u64::try_from(now.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// Scans the changed transcripts `files` (path, length and change time as in
+/// [`claude_cost_records`]), and updates the [`ResumeStore`] beside
+/// `cache_path` when one of them is large.
+fn scan_changed_files(
     cache_path: &Path,
     transcripts: &[Transcript],
-    files: Vec<(String, &Path, u64, u64)>,
+    mut files: Vec<(String, &Path, u64, u64)>,
 ) -> Vec<(String, CachedFile)> {
-    if files.is_empty() {
-        return Vec::new();
-    }
+    // The largest first, so that no worker is left alone with one at the end.
+    files.sort_by_key(|(_, _, len, _)| std::cmp::Reverse(*len));
     let store_path = ResumeStore::path(cache_path);
-    let mut store = ResumeStore::load(&store_path);
-    let oldest = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |now| u64::try_from(now.as_nanos()).unwrap_or(u64::MAX))
+    let any_large = files
+        .first()
+        .is_some_and(|(_, _, len, _)| *len >= RESUME_MIN_BYTES);
+    let store = any_large.then(|| Mutex::new(ResumeStore::load(&store_path)));
+    let oldest = unix_millis()
+        .saturating_mul(1_000_000)
         .saturating_sub(RESUME_MAX_AGE_NANOS);
-    let mut scanned = Vec::new();
-    for (key, path, len, modified_nanos) in files {
-        let previous = store.files.remove(&key);
-        let records = match scan_large_file(path, previous) {
+    let cores = super::parallel_lines::all_threads();
+
+    let scan = |(key, path, len, modified_nanos): &(String, &Path, u64, u64), threads: usize| {
+        let lock = |store| Mutex::lock(store).unwrap_or_else(|e| e.into_inner());
+        let previous = store.as_ref().and_then(|s| lock(s).files.remove(key));
+        // Where the read of a small or old transcript ended is not kept, and
+        // finding it out means reading the file twice.
+        let recent = *len >= RESUME_MIN_BYTES && *modified_nanos >= oldest;
+        let large = if recent || previous.is_some() || threads > 1 {
+            scan_large_file(path, previous, threads)
+        } else {
+            None
+        };
+        let records = match large {
             Some((records, end)) => {
-                if let Some(end) = end.filter(|_| modified_nanos >= oldest) {
-                    store.files.insert(key.clone(), end);
+                if let (Some(end), Some(store)) = (end.filter(|_| recent), &store) {
+                    lock(store).files.insert(key.clone(), end);
                 }
                 records
             }
-            None => match scan_file(path) {
-                Some(records) => records,
-                None => continue,
-            },
+            None => scan_file(path)?,
         };
         let file = CachedFile {
-            len,
-            modified_nanos,
+            len: *len,
+            modified_nanos: *modified_nanos,
             records,
         };
-        scanned.push((key, file));
+        Some((key.clone(), file))
+    };
+
+    let workers = cores.min(COST_SCAN_WORKERS);
+    let mut rest = files.as_slice();
+    let mut left: u64 = files.iter().map(|(_, _, len, _)| len).sum();
+    let mut scanned = Vec::new();
+    while let Some((file, others)) = rest.split_first() {
+        if file.2 < PARALLEL_MIN_BYTES || file.2 <= left / workers as u64 {
+            break;
+        }
+        scanned.extend(scan(file, cores));
+        left -= file.2;
+        rest = others;
     }
-    let present: HashSet<&Path> = transcripts.iter().map(|t| t.path.as_path()).collect();
-    store
-        .files
-        .retain(|key, entry| present.contains(Path::new(key)) && entry.modified_nanos() >= oldest);
-    if let Ok(json) = serde_json::to_vec(&store) {
-        let _ = replace_file(&store_path, &json);
+
+    // A few workers share the file list, so only a few transcripts are in
+    // memory at once, whatever the number of changed files.
+    let next = AtomicUsize::new(0);
+    let workers = workers.min(rest.len());
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..workers)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut scanned = Vec::new();
+                    while let Some(file) = rest.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        scanned.extend(scan(file, 1));
+                    }
+                    scanned
+                })
+            })
+            .collect();
+        for worker in workers {
+            match worker.join() {
+                Ok(files) => scanned.extend(files),
+                Err(panic) => std::panic::resume_unwind(panic),
+            }
+        }
+    });
+
+    if let Some(store) = store {
+        let mut store = store.into_inner().unwrap_or_else(|e| e.into_inner());
+        let present: HashSet<&Path> = transcripts.iter().map(|t| t.path.as_path()).collect();
+        store.files.retain(|key, entry| {
+            present.contains(Path::new(key)) && entry.modified_nanos() >= oldest
+        });
+        if let Ok(json) = serde_json::to_vec(&store) {
+            let _ = replace_file(&store_path, &json);
+        }
     }
     scanned
 }
@@ -2409,7 +2456,7 @@ mod tests {
         // The stored form, as a file keeps it between two commands.
         let end =
             end.map(|end| serde_json::from_str(&serde_json::to_string(&end).unwrap()).unwrap());
-        let (records, end) = scan_large_file(path, end).unwrap();
+        let (records, end) = scan_large_file(path, end, 2).unwrap();
         let bits = |records: &[SessionCostRecord]| -> Vec<u64> {
             records.iter().map(|r| r.cost.to_bits()).collect()
         };
@@ -2531,5 +2578,50 @@ mod tests {
             json(&records_of(home.path())),
             json(&scan_file(&path).unwrap())
         );
+    }
+
+    /// The end of the last read is kept only for a recent transcript, and an
+    /// edit in the middle that both ends of it do not show is found once the
+    /// kept end is due for a whole check.
+    #[test]
+    fn a_kept_read_end_is_for_recent_files_and_is_checked_whole_in_time() {
+        let pad = format!("{{\"pad\":\"{}\"}}\n", "x".repeat(3 * 1024 * 1024));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s-1.jsonl");
+        let line = |output: u32| {
+            let usage = format!(r#"{{"input_tokens":5,"output_tokens":{output}}}"#);
+            let at = "2026-12-20T10:00:00.000Z";
+            assistant_line("s-1", at, "mid", "claude-opus-5-6", &usage) + "\n"
+        };
+        std::fs::write(&path, format!("{pad}{}{pad}", line(100))).unwrap();
+        let mut end = read_on(&path, None).unwrap();
+        std::fs::write(&path, format!("{pad}{}{pad}{{}}\n", line(999))).unwrap();
+        end.value.checked_at -= RESUME_FULL_CHECK_MILLIS;
+        read_on(&path, Some(end));
+
+        let lines = |session: &str| {
+            let line = line(7).replace("s-1", session);
+            vec![pad.trim_end().to_string(), line]
+        };
+        let home = claude_home(&[
+            ("s-old.jsonl", &lines("s-old")),
+            ("s-new.jsonl", &lines("s-new")),
+        ]);
+        let old = home.path().join(".claude/projects/-p/s-old.jsonl");
+        let week = std::time::Duration::from_secs(7 * 24 * 60 * 60);
+        std::fs::File::options()
+            .write(true)
+            .open(&old)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - week)
+            .unwrap();
+        let output: u64 = records_of(home.path())
+            .iter()
+            .map(|r| r.output_tokens)
+            .sum();
+        assert_eq!(output, 14);
+        let store = ResumeStore::load(&ResumeStore::path(&home.path().join("cost-cache.json")));
+        assert_eq!(store.files.len(), 1);
+        assert!(store.files.keys().all(|key| key.ends_with("s-new.jsonl")));
     }
 }

@@ -71,7 +71,7 @@ fn titles_read_on(
     file: &File,
     stamp: NativeTitleStamp,
     cached: &CachedTitles,
-) -> Option<NativeTitles> {
+) -> Option<(NativeTitles, bool)> {
     let (offset, guard) = cached.resume.as_ref()?;
     if !crate::session::cache::can_incrementally_read(cached.stamp, stamp)
         || crate::session::cache::prefix_guard_words(file, *offset).as_ref() != Some(guard)
@@ -90,7 +90,7 @@ pub(crate) fn get_cached_native_titles(path: &Path) -> NativeTitles {
 
 fn get_cached_native_titles_with(
     path: &Path,
-    read_titles: impl FnOnce(File) -> std::io::Result<NativeTitles>,
+    read_titles: impl FnOnce(File) -> std::io::Result<(NativeTitles, bool)>,
 ) -> NativeTitles {
     native_titles_cached(path, path, read_titles)
 }
@@ -103,7 +103,7 @@ fn get_cached_native_titles_with(
 fn native_titles_cached(
     path: &Path,
     source: impl crate::session::cache::Source,
-    read_titles: impl FnOnce(File) -> std::io::Result<NativeTitles>,
+    read_titles: impl FnOnce(File) -> std::io::Result<(NativeTitles, bool)>,
 ) -> NativeTitles {
     let opened = source.open().ok();
     let stamp = opened
@@ -126,20 +126,22 @@ fn native_titles_cached(
         }
         let resume = titles_resume(&file, stamp);
         // Cache miss or stale — read on, or re-scan
-        let titles = match cached.and_then(|cached| titles_read_on(&file, stamp, cached)) {
-            Some(titles) => titles,
-            None => match read_titles(file) {
-                Ok(titles) => titles,
-                Err(_) => {
-                    cache.remove(path);
-                    return NativeTitles::default();
-                }
-            },
-        };
+        let (titles, complete) =
+            match cached.and_then(|cached| titles_read_on(&file, stamp, cached)) {
+                Some(titles) => titles,
+                None => match read_titles(file) {
+                    Ok(titles) => titles,
+                    Err(_) => {
+                        cache.remove(path);
+                        return NativeTitles::default();
+                    }
+                },
+            };
         let entry = CachedTitles {
             stamp,
             titles: titles.clone(),
-            resume,
+            // Nothing after the line that ended the scan may count later.
+            resume: resume.filter(|_| complete),
         };
         cache.insert(path.to_path_buf(), entry);
         if stamp.supports_unchanged_fast_path() {
@@ -148,7 +150,7 @@ fn native_titles_cached(
         titles
     } else {
         // Mutex poisoned — fallback to direct read
-        read_titles(file).unwrap_or_default()
+        read_titles(file).unwrap_or_default().0
     }
 }
 
@@ -2660,7 +2662,9 @@ mod live_native_titles_tests {
     }
 
     fn whole_file_scan(path: &Path) -> NativeTitles {
-        crate::session::parser::native_titles_from(File::open(path).unwrap()).unwrap()
+        crate::session::parser::native_titles_from(File::open(path).unwrap())
+            .unwrap()
+            .0
     }
 
     /// A transcript that grows has only its new lines read: the cached
@@ -3156,6 +3160,16 @@ mod tail_cache_tests {
         assert_eq!(custom(false), "c");
 
         std::fs::write(&path, format!("{}\n{pad}\n{pad}\n", title("d"))).unwrap();
+        assert_eq!(custom(true), "d");
+
+        // A whole read stops at a line that isn't UTF-8: so must a later one.
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        file.write_all(b"\xff\n").unwrap();
+        assert_eq!(custom(false), "d");
+        append(&format!("{}\n", title("e")));
         assert_eq!(custom(true), "d");
     }
 }

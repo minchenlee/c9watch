@@ -15,14 +15,16 @@ use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 /// the pause between two polls (`file_events`), so each poll reads anew.
 const SHARED_FOR: Duration = Duration::from_millis(250);
 
-/// How often every process is read again although no id came or went: an id
-/// that ended and was given to another process between two polls.
+/// How often the table starts over although no id came or went: an id may
+/// have been given to another process between two polls, and a process that
+/// ran `exec` keeps its first name in a table that already knows it.
 const FULL_READ_EVERY: Duration = Duration::from_secs(30);
 
 struct Table {
     system: System,
     read_at: Option<Instant>,
-    read_fully_at: Option<Instant>,
+    /// When every process was first read into this `system`.
+    started_at: Option<Instant>,
 }
 
 static TABLE: Mutex<Option<Table>> = Mutex::new(None);
@@ -40,16 +42,14 @@ enum Read {
 fn plan(
     now: Instant,
     read_at: Option<Instant>,
-    read_fully_at: Option<Instant>,
     known: &HashSet<u32>,
     list: impl FnOnce() -> Option<HashSet<u32>>,
 ) -> Read {
-    let since = |at: Option<Instant>| at.map(|at| now.saturating_duration_since(at));
-    if since(read_at).is_some_and(|age| age < SHARED_FOR) {
-        return Read::Nothing;
-    }
-    if since(read_fully_at).is_none_or(|age| age >= FULL_READ_EVERY) {
+    let Some(read_at) = read_at else {
         return Read::All;
+    };
+    if now.saturating_duration_since(read_at) < SHARED_FOR {
+        return Read::Nothing;
     }
     match list() {
         Some(running) if !running.is_empty() => {
@@ -72,9 +72,19 @@ pub(crate) fn with_processes<R>(read: impl FnOnce(&mut System) -> R) -> Option<R
     let table = table.get_or_insert_with(|| Table {
         system: System::new(),
         read_at: None,
-        read_fully_at: None,
+        started_at: None,
     });
     let now = Instant::now();
+    if table
+        .started_at
+        .is_none_or(|at| now.saturating_duration_since(at) >= FULL_READ_EVERY)
+    {
+        *table = Table {
+            system: System::new(),
+            read_at: None,
+            started_at: Some(now),
+        };
+    }
     let kind = ProcessRefreshKind::new().with_cmd(UpdateKind::OnlyIfNotSet);
     let known: HashSet<u32> = table
         .system
@@ -82,14 +92,13 @@ pub(crate) fn with_processes<R>(read: impl FnOnce(&mut System) -> R) -> Option<R
         .keys()
         .map(|p| p.as_u32())
         .collect();
-    match plan(now, table.read_at, table.read_fully_at, &known, list_pids) {
+    match plan(now, table.read_at, &known, list_pids) {
         Read::Nothing => {}
         Read::All => {
             table
                 .system
                 .refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
             table.read_at = Some(now);
-            table.read_fully_at = Some(now);
         }
         Read::Changed(pids) => {
             if !pids.is_empty() {
@@ -105,8 +114,7 @@ pub(crate) fn with_processes<R>(read: impl FnOnce(&mut System) -> R) -> Option<R
     }
     // The table always contains c9watch itself; empty means it failed.
     if table.system.processes().is_empty() {
-        table.read_at = None;
-        table.read_fully_at = None;
+        table.started_at = None;
         return None;
     }
     Some(read(&mut table.system))
@@ -155,10 +163,8 @@ mod tests {
         let start = Instant::now();
         let at = |ms: u64| start + Duration::from_millis(ms);
         let known = ids(&[1, 2, 3]);
-        let plan_at = |ms, list: Option<HashSet<u32>>| {
-            plan(at(ms), Some(start), Some(start), &known, || list)
-        };
-        assert_eq!(plan(start, None, None, &ids(&[]), || None), Read::All);
+        let plan_at = |ms, list: Option<HashSet<u32>>| plan(at(ms), Some(start), &known, || list);
+        assert_eq!(plan(start, None, &ids(&[]), || None), Read::All);
         assert_eq!(plan_at(100, None), Read::Nothing);
         assert_eq!(plan_at(500, Some(known.clone())), Read::Changed(vec![]));
         let Read::Changed(mut changed) = plan_at(500, Some(ids(&[1, 3, 4]))) else {
@@ -169,7 +175,6 @@ mod tests {
         // No list of ids, or a failed one: everything is read.
         assert_eq!(plan_at(500, None), Read::All);
         assert_eq!(plan_at(500, Some(ids(&[]))), Read::All);
-        assert_eq!(plan_at(30_000, Some(known.clone())), Read::All);
     }
 
     /// A process that starts and ends shows up and goes away, with its

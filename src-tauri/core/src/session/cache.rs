@@ -640,25 +640,33 @@ fn new_incremental_entry<T>(
 
 /// Step 4 of [`refresh_incremental_entry`] for a large file: the lines are
 /// mapped on several threads (`session::parallel_lines`) and folded in
-/// order, while another thread hashes the prefix.
+/// order, while another thread hashes the prefix. With `threads` at 1 all of
+/// it happens on this thread.
 pub(crate) fn build_incremental_entry_parallel<T, M: Send>(
     file: &fs::File,
     stamp: FileVersion,
     now: Instant,
+    threads: usize,
     mut value: T,
     map: impl Fn(&[u8]) -> M + Sync,
     mut fold: impl FnMut(&mut T, M),
 ) -> io::Result<IncrementalEntry<T>> {
     let complete = complete_lines_len(file, stamp.len)?;
-    let (read, prefix) = std::thread::scope(|scope| {
-        let hash = scope.spawn(|| hash_file_prefix(file, complete));
-        let read = super::parallel_lines::map_lines(file, complete, map, |mapped, _| {
+    let read_lines = || {
+        super::parallel_lines::map_lines(file, complete, threads, map, |mapped, _| {
             fold(&mut value, mapped)
+        })
+    };
+    let (read, prefix) = if threads <= 1 {
+        (read_lines()?, hash_file_prefix(file, complete)?)
+    } else {
+        let (read, prefix) = std::thread::scope(|scope| {
+            let hash = scope.spawn(|| hash_file_prefix(file, complete));
+            (read_lines(), hash.join())
         });
-        (read, hash.join())
-    });
-    let read = read?;
-    let prefix = prefix.map_err(|_| io::Error::other("the prefix hash thread stopped"))??;
+        let prefix = prefix.map_err(|_| io::Error::other("the prefix hash thread stopped"))?;
+        (read?, prefix?)
+    };
     Ok(new_incremental_entry(
         stamp,
         read.consumed,

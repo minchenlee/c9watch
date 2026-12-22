@@ -446,10 +446,25 @@ pub(crate) fn message_rows_with_progress(
     keep: impl Fn(&MessageRow) -> bool + Sync,
     on_progress: &mut dyn FnMut(u64, u64),
 ) -> Result<Vec<MessageRow>, String> {
-    let failed = |e: std::io::Error| format!("Failed to read JSONL file: {e}");
     let file = super::cache::open_regular(path)
         .map_err(|e| format!("Failed to open JSONL file: {}", e))?;
-    let total = file.metadata().map(|m| m.len()).unwrap_or(0);
+    match read_message_rows(&file, &keep, on_progress) {
+        // Cut short by its writer meanwhile: read what it holds now.
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
+            read_message_rows(&file, &keep, on_progress)
+        }
+        read => read,
+    }
+    .map_err(|e| format!("Failed to read JSONL file: {e}"))
+}
+
+fn read_message_rows(
+    file: &std::fs::File,
+    keep: &(impl Fn(&MessageRow) -> bool + Sync),
+    on_progress: &mut dyn FnMut(u64, u64),
+) -> std::io::Result<Vec<MessageRow>> {
+    use super::parallel_lines::{all_threads, map_lines};
+    let total = file.metadata()?.len();
     let parse = |line: &[u8]| -> std::io::Result<Vec<MessageRow>> {
         // A line that is not UTF-8 fails the read; one that is not a known
         // record is left out.
@@ -466,19 +481,18 @@ pub(crate) fn message_rows_with_progress(
     on_progress(0, total);
     let mut rows = Vec::new();
     let mut error = None;
-    let read = super::parallel_lines::map_lines(&file, total, parse, |parsed, position| {
+    let read = map_lines(file, total, all_threads(), parse, |parsed, position| {
         match parsed {
             Ok(parsed) => rows.extend(parsed),
             Err(e) => error = error.take().or(Some(e)),
         }
         on_progress(position, total);
-    })
-    .map_err(failed)?;
+    })?;
     if let Some(e) = error {
-        return Err(failed(e));
+        return Err(e);
     }
     // The last line while it has no newline yet.
-    rows.extend(parse(&read.partial).map_err(failed)?);
+    rows.extend(parse(&read.partial)?);
     on_progress(total, total);
     Ok(rows)
 }
@@ -832,45 +846,46 @@ pub fn get_native_custom_title_from_file(path: &std::path::Path) -> Option<Strin
         .custom
 }
 
-/// The native titles of an open file, read from its start.
-pub(crate) fn native_titles_from(mut file: std::fs::File) -> std::io::Result<NativeTitles> {
+/// The native titles of an open file, read from its start, and whether the
+/// scan reached its end (`false`: it stopped at a line that isn't UTF-8).
+pub(crate) fn native_titles_from(mut file: std::fs::File) -> std::io::Result<(NativeTitles, bool)> {
     file.seek(std::io::SeekFrom::Start(0))?;
     let (titles, result) = scan_native_titles(file);
-    result?;
-    Ok(titles)
+    Ok((titles, result?))
 }
 
 /// The native titles of an open file whose lines before `offset` gave
-/// `titles`.
+/// `titles`, and whether the scan reached its end.
 pub(crate) fn native_titles_after(
     mut file: std::fs::File,
     offset: u64,
     titles: NativeTitles,
-) -> std::io::Result<NativeTitles> {
+) -> std::io::Result<(NativeTitles, bool)> {
     file.seek(std::io::SeekFrom::Start(offset))?;
     let (new, result) = scan_native_titles(file);
-    result?;
-    Ok(NativeTitles {
+    let titles = NativeTitles {
         custom: new.custom.or(titles.custom),
         ai: new.ai.or(titles.ai),
-    })
+    };
+    Ok((titles, result?))
 }
 
 /// Retain one line at a time, and keep I/O failure separate from no title.
 /// A line that isn't valid UTF-8 ends the scan with the titles found so far,
 /// as a complete result: rescanning an unchanged file gives the same answer.
-/// The last entry of each kind wins.
-fn scan_native_titles(reader: impl Read) -> (NativeTitles, std::io::Result<()>) {
+/// The last entry of each kind wins. The result is `false` when such a line
+/// ended the scan.
+fn scan_native_titles(reader: impl Read) -> (NativeTitles, std::io::Result<bool>) {
     let mut reader = BufReader::new(reader);
     let mut line = String::new();
     let mut titles = NativeTitles::default();
     loop {
         line.clear();
         match reader.read_line(&mut line) {
-            Ok(0) => return (titles, Ok(())),
+            Ok(0) => return (titles, Ok(true)),
             Ok(_) => {}
             Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
-                return (titles, Ok(()))
+                return (titles, Ok(false))
             }
             Err(error) => return (titles, Err(error)),
         }
