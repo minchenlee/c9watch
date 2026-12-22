@@ -223,7 +223,8 @@ An import:
    be read is tried again on the next pass.
 
 Besides the index, an import writes the files that History and Cost already
-write when they load: the Claude Code cost cache (`~/.claude/cost-cache.json`)
+write when they load: the Claude Code cost cache (`~/.claude/cost-cache.json`, with
+`cost-cache.resume.json` beside it)
 when a transcript changed, and the Codex archive cache
 (`~/.codex/c9watch-archive-cache.json`, with its listing file
 `~/.codex/c9watch-archive-cache.listing.json`) when a rollout changed. It adds no
