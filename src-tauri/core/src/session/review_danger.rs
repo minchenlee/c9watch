@@ -10,6 +10,7 @@
 
 use super::review::Severity;
 use super::review_rules::{segments, Segment};
+use crate::state_file;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -186,18 +187,9 @@ impl DangerConfig {
     /// Checks the rules, then writes the file in one step.
     pub fn save(&self, path: &Path) -> Result<(), String> {
         DangerRules::from_config(self)?;
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
         let mut out = self.clone();
         out.schema = DANGER_SCHEMA;
-        let text = serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?;
-        let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
-        std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
-        std::fs::rename(&tmp, path).map_err(|e| {
-            let _ = std::fs::remove_file(&tmp);
-            e.to_string()
-        })
+        state_file::write_json(path, &out, state_file::Access::Keep)
     }
 }
 

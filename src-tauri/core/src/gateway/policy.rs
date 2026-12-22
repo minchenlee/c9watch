@@ -5,7 +5,6 @@
 //! port 9210. LAN access is an explicit opt-in.
 
 use serde::{Deserialize, Serialize};
-use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::Path;
 
@@ -151,26 +150,7 @@ pub fn load(path: &Path) -> RemoteAccess {
 /// created with 0600 (never wider, not even for a moment), then renamed over
 /// the real file.
 pub fn save(path: &Path, remote: &RemoteAccess) -> Result<(), String> {
-    let dir = path.parent().ok_or("Missing remote access directory")?;
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let bytes = serde_json::to_vec_pretty(remote).map_err(|e| e.to_string())?;
-    let tmp = path.with_extension("json.tmp");
-    // `mode` applies only when the file is created, so a stale temp file
-    // with wider bits must go first.
-    match std::fs::remove_file(&tmp) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e.to_string()),
-    }
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(&tmp).map_err(|e| e.to_string())?;
-    file.write_all(&bytes)
-        .and_then(|_| file.sync_all())
-        .map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+    crate::state_file::write_json(path, remote, crate::state_file::Access::Private)
 }
 
 /// The IP addresses of the interfaces that are up, without loopback and
@@ -293,25 +273,11 @@ mod tests {
         };
         save(&path, &remote).unwrap();
         assert_eq!(load(&path), remote);
-        assert!(!path.with_extension("json.tmp").exists());
         #[cfg(unix)]
         {
             let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
         }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn save_replaces_a_stale_world_readable_temp_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(FILE_NAME);
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, b"old").unwrap();
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644)).unwrap();
-        save(&path, &RemoteAccess::default()).unwrap();
-        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
     }
 
     #[test]

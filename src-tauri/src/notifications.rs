@@ -198,15 +198,11 @@ pub fn save_notification_preferences(
     }
     preferences.alerts.validate()?;
     let mut data = state.data.lock().map_err(|e| e.to_string())?;
-    std::fs::create_dir_all(state.path.parent().ok_or("Missing preferences directory")?)
-        .map_err(|e| e.to_string())?;
-    let tmp = state.path.with_extension("json.tmp");
-    std::fs::write(
-        &tmp,
-        serde_json::to_vec_pretty(&preferences).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
-    std::fs::rename(tmp, &state.path).map_err(|e| e.to_string())?;
+    c9watch_core::state_file::write_json(
+        &state.path,
+        &preferences,
+        c9watch_core::state_file::Access::Keep,
+    )?;
     data.prefs = preferences.clone();
     Ok(preferences)
 }

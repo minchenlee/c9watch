@@ -15,6 +15,7 @@ pub mod harness;
 pub mod jump;
 pub mod log_line;
 pub mod session;
+pub mod state_file;
 
 #[cfg(feature = "gui")]
 pub mod gateway;
