@@ -1000,6 +1000,17 @@ fn remove_stale_temps(path: &std::path::Path, name: &str) {
     }
 }
 
+/// Newest first; records of one time by session and model, so two runs print
+/// the same order.
+fn newest_first(records: &mut [SessionCostRecord]) {
+    records.sort_by(|a, b| {
+        b.timestamp
+            .cmp(&a.timestamp)
+            .then_with(|| a.session_id.cmp(&b.session_id))
+            .then_with(|| a.model.cmp(&b.model))
+    });
+}
+
 /// Aggregate flat session records into the CostData structure.
 pub(crate) fn aggregate(sessions: &[SessionCostRecord]) -> CostData {
     let total_cost: f64 = sessions.iter().map(|s| s.cost).sum();
@@ -1018,7 +1029,7 @@ pub(crate) fn aggregate(sessions: &[SessionCostRecord]) -> CostData {
     let mut daily_costs: Vec<DailyCost> = by_date
         .into_iter()
         .map(|(date, mut sess)| {
-            sess.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+            newest_first(&mut sess);
             let cost = sess.iter().map(|s| s.cost).sum();
             DailyCost {
                 date,
@@ -1042,7 +1053,7 @@ pub(crate) fn aggregate(sessions: &[SessionCostRecord]) -> CostData {
     let mut project_costs: Vec<ProjectCost> = by_project
         .into_iter()
         .map(|(project, mut sess)| {
-            sess.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+            newest_first(&mut sess);
             let total = sess.iter().map(|s| s.cost).sum();
             let project_name = match sess.first() {
                 Some(first) if first.repo_root.is_some() => super::repo::RepoIdentity {
