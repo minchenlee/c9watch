@@ -39,3 +39,9 @@ test('isQuestionTool matches only the question names', () => {
   assert.equal(utils.isQuestionTool(null), false);
   assert.equal(utils.isQuestionTool(undefined), false);
 });
+
+test('status text colour: only the working purple changes, to its readable step', () => {
+  assert.equal(utils.statusTextColor('var(--status-working)'), 'var(--status-working-text)');
+  assert.equal(utils.statusTextColor('var(--status-permission)'), 'var(--status-permission)');
+  assert.equal(utils.statusTextColor('var(--text-muted)'), 'var(--text-muted)');
+});

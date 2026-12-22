@@ -7,6 +7,7 @@
 	// the side column (`onInspect`).
 	import { tick, untrack } from 'svelte';
 	import { SvelteSet } from 'svelte/reactivity';
+	import Icon from '$lib/components/ui/Icon.svelte';
 	import { formatActivityDuration } from '$lib/activity-utils';
 	import { countLabel, formatTimelineTime, type TimelineCategory, type TimelineEvent } from '$lib/timeline';
 	import { buildTimelineList, rowBar, turnRows, type TimelineListRow, type TimelineTurnBlock } from '$lib/timeline-list';
@@ -292,7 +293,7 @@
 			{/if}
 			<section class="turn" data-block={block.id} class:running={block.status === 'running'}>
 				<button type="button" class="turn-head" aria-expanded={isOpen(block)} onclick={() => toggle(block)}>
-					<span class="chevron" aria-hidden="true">{isOpen(block) ? '▾' : '▸'}</span>
+					<span class="chevron-mark" class:closed={!isOpen(block)}><Icon name="chevron" size={10} /></span>
 					<span class="turn-name">{block.turn === 0 ? 'Before the first prompt' : `Turn ${block.turn}`}</span>
 					<span class="turn-prompt">{block.prompt ?? ''}</span>
 					<span class="turn-facts">
@@ -557,11 +558,6 @@
 		background: rgba(255, 255, 255, 0.03);
 	}
 
-	.chevron {
-		width: 10px;
-		color: var(--text-muted);
-	}
-
 	.turn-name {
 		font-size: 12px;
 		font-weight: 600;
@@ -595,7 +591,7 @@
 
 	.row {
 		display: grid;
-		grid-template-columns: 74px 72px minmax(0, 1fr) minmax(80px, 160px) 58px;
+		grid-template-columns: 78px 72px minmax(0, 1fr) minmax(80px, 160px) 58px;
 		align-items: center;
 		gap: 10px;
 		width: 100%;
@@ -624,6 +620,7 @@
 		font-size: 11px;
 		color: var(--text-muted);
 		font-variant-numeric: tabular-nums;
+		white-space: nowrap;
 	}
 
 	.tag {
@@ -639,9 +636,9 @@
 	}
 
 	.tag.command { color: var(--status-input); border-color: color-mix(in srgb, var(--status-input) 35%, transparent); }
-	.tag.tool { color: var(--accent-purple); border-color: color-mix(in srgb, var(--accent-purple) 35%, transparent); }
-	.tag.file { color: var(--accent-blue); border-color: color-mix(in srgb, var(--accent-blue) 35%, transparent); }
-	.tag.agent { color: var(--status-working); border-color: color-mix(in srgb, var(--status-working) 35%, transparent); }
+	.tag.tool { color: var(--status-working-text); border-color: color-mix(in srgb, var(--accent-purple) 35%, transparent); }
+	.tag.file { color: var(--accent-blue-text); border-color: color-mix(in srgb, var(--accent-blue) 35%, transparent); }
+	.tag.agent { color: var(--status-working-text); border-color: color-mix(in srgb, var(--status-working) 35%, transparent); }
 
 	.label {
 		overflow: hidden;
@@ -742,7 +739,7 @@
 
 	@media (max-width: 900px) {
 		.row {
-			grid-template-columns: 64px 64px minmax(0, 1fr) 54px;
+			grid-template-columns: 78px 64px minmax(0, 1fr) 54px;
 		}
 
 		.bar {

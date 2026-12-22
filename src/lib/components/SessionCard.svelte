@@ -15,7 +15,7 @@
 	import { awayActivityLabel, leadOf, sessionDisplayTitle, teammatesOf, waitingForLabel } from '$lib/session-utils';
 	import { sessions as allSessions } from '$lib/stores/sessions';
 	import { formatTimeSince } from '$lib/time-utils';
-	import { getSessionStatusColor, getSessionStatusLabel } from '$lib/status-utils';
+	import { getSessionStatusColor, statusTextColor, getSessionStatusLabel } from '$lib/status-utils';
 	import { isStatusUncertain, uncertainStatusTitle } from '$lib/harness-utils';
 	import { pendingRequest } from '$lib/pending-request';
 
@@ -111,11 +111,13 @@
 
 	// A status c9watch cannot tell shows as Unknown, never as a status (roadmap M2).
 	let uncertain = $derived(isStatusUncertain(session));
-	let statusColor = $derived(uncertain ? 'var(--text-muted)' : getSessionStatusColor(session.status));
+	let statusColor = $derived(uncertain ? 'var(--text-muted)' : statusTextColor(getSessionStatusColor(session.status)));
 	let statusLabel = $derived(
 		uncertain ? 'Unknown' : waitingLabel || getSessionStatusLabel(session.status, session.pendingToolName)
 	);
 	let statusTitle = $derived(uncertain ? uncertainStatusTitle(session) : request?.line || undefined);
+
+	let worktree = $derived(worktreeLabel(session.worktree, session.gitBranch));
 
 	function handleCardClick(e: MouseEvent) {
 		const target = e.target as HTMLElement;
@@ -164,6 +166,28 @@
 	}
 
 </script>
+
+{#snippet badges()}
+	<div class="badge-group">
+		{#if sourceHealthMeta}
+			<span class="source-health-badge {sourceHealthMeta.modifier}" title={sourceHealthMeta.title}>{sourceHealthMeta.label}</span>
+		{/if}
+		<SessionModelLabel
+			model={$monitorCardPreferences.model ? session.model : null}
+			reasoningEffort={$monitorCardPreferences.reasoningEffort ? session.reasoningEffort : null}
+		/>
+		<span class="session-name-badge">{session.repoRoot ? projectLabel(session.repoRoot) : session.sessionName}</span>
+		{#if isBackground}
+			<span class="kind-badge" aria-label="Background-pinned session" title="Background-pinned session">BG</span>
+		{/if}
+		{#if teamBadge}
+			<span class="team-badge" aria-label={teamBadge.title} title={teamBadge.title}>{teamBadge.label}</span>
+		{/if}
+		{#if entrypointLabel}
+			<span class="entrypoint-badge" aria-label={`Entrypoint: ${entrypointLabel}`} title={`Entrypoint: ${entrypointLabel}`}>{entrypointLabel}</span>
+		{/if}
+	</div>
+{/snippet}
 
 <div
 	class="session-card"
@@ -221,32 +245,21 @@
 			</div>
 		{/if}
 
-		<!-- Project & Stats Row -->
-			<div class="stats-row">
-				<div class="badge-group">
-					{#if sourceHealthMeta}
-						<span class="source-health-badge {sourceHealthMeta.modifier}" title={sourceHealthMeta.title}>{sourceHealthMeta.label}</span>
-					{/if}
-					<SessionModelLabel
-						model={$monitorCardPreferences.model ? session.model : null}
-						reasoningEffort={$monitorCardPreferences.reasoningEffort ? session.reasoningEffort : null}
-					/>
-					{#if $monitorCardPreferences.workingDuration && session.status === SessionStatus.Working}
-						<WorkingDuration sessionKey={sessionKeyOf(session)} turnStartedAt={session.turnStartedAtMs} {compact} />
-					{/if}
-					<span class="session-name-badge">{session.repoRoot ? projectLabel(session.repoRoot) : session.sessionName}</span>
-				{#if isBackground}
-					<span class="kind-badge" aria-label="Background-pinned session" title="Background-pinned session">BG</span>
-				{/if}
-				{#if teamBadge}
-					<span class="team-badge" aria-label={teamBadge.title} title={teamBadge.title}>{teamBadge.label}</span>
-				{/if}
-				{#if entrypointLabel}
-					<span class="entrypoint-badge" aria-label={`Entrypoint: ${entrypointLabel}`} title={`Entrypoint: ${entrypointLabel}`}>{entrypointLabel}</span>
-				{/if}
+		<!-- Status first: what the session needs, then its counters -->
+		<div class="stats-row">
+			<div class="status-label" style="color: {statusColor}" title={statusTitle}>
+				<span class="status-mark" aria-hidden="true"></span>
+				<span class="status-text">{statusLabel}</span>
 			</div>
-
-			{#if !compact}
+			{#if $monitorCardPreferences.workingDuration && session.status === SessionStatus.Working}
+				<WorkingDuration sessionKey={sessionKeyOf(session)} turnStartedAt={session.turnStartedAtMs} compact />
+			{/if}
+			{#if compact}
+				{@render badges()}
+				{#if $monitorCardPreferences.cost && costLabel}
+					<span class="cost-pill compact-pill" title={$costMode === 'usd' ? 'Session cost' : 'Session tokens'}>{costLabel}</span>
+				{/if}
+			{:else}
 				<div class="stats-group">
 					{#if $monitorCardPreferences.messageCount}
 						<span class="message-count">
@@ -266,40 +279,7 @@
 					{/if}
 				</div>
 			{/if}
-			
-			{#if compact}
-				{#if $monitorCardPreferences.cost && costLabel}
-					<span class="cost-pill compact-pill" title={$costMode === 'usd' ? 'Session cost' : 'Session tokens'}>{costLabel}</span>
-				{/if}
-				<div class="status-label" style="color: {statusColor}" title={statusTitle}>
-					{statusLabel}
-				</div>
-			{/if}
 		</div>
-
-		{#if !compact}
-			<!-- Git Branch -->
-			{@const worktree = worktreeLabel(session.worktree, session.gitBranch)}
-			{#if $monitorCardPreferences.gitBranch && (session.gitBranch || worktree)}
-				<div class="git-branch">
-					<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-						<line x1="6" y1="3" x2="6" y2="15" />
-						<circle cx="18" cy="6" r="3" />
-						<circle cx="6" cy="18" r="3" />
-						<path d="M18 9a9 9 0 0 1-9 9" />
-					</svg>
-					{#if session.gitBranch}<span class="branch-name">{session.gitBranch}</span>{/if}
-					{#if worktree}
-						<span class="worktree-name" title={`Worktree ${worktree}: ${session.projectPath}`}>{session.gitBranch ? '· ' : ''}{worktree}</span>
-					{/if}
-				</div>
-			{/if}
-
-			<!-- Status Label -->
-			<div class="status-label" style="color: {statusColor}" title={statusTitle}>
-				{statusLabel}
-			</div>
-		{/if}
 
 		{#if !compact}
 			<!-- Message Preview -->
@@ -322,6 +302,26 @@
 			{:else}
 				<p class="task-preview">{session.latestMessage || session.firstPrompt}</p>
 			{/if}
+
+			<!-- Where it runs: source health, project, branch -->
+			<div class="meta-row">
+				{@render badges()}
+				<!-- Git Branch -->
+				{#if $monitorCardPreferences.gitBranch && (session.gitBranch || worktree)}
+					<div class="git-branch">
+						<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+							<line x1="6" y1="3" x2="6" y2="15" />
+							<circle cx="18" cy="6" r="3" />
+							<circle cx="6" cy="18" r="3" />
+							<path d="M18 9a9 9 0 0 1-9 9" />
+						</svg>
+						{#if session.gitBranch}<span class="branch-name">{session.gitBranch}</span>{/if}
+						{#if worktree}
+							<span class="worktree-name" title={`Worktree ${worktree}: ${session.projectPath}`}>{session.gitBranch ? '· ' : ''}{worktree}</span>
+						{/if}
+					</div>
+				{/if}
+			</div>
 
 			<!-- Bottom Actions -->
 				<div class="card-actions-container">
@@ -378,22 +378,22 @@
 		position: relative;
 		display: flex;
 		gap: var(--space-lg);
-		padding: var(--space-lg);
+		padding: 14px var(--space-lg) var(--space-md);
 		background: var(--bg-card);
 		border: 1px solid var(--border-default);
 		cursor: pointer;
 		/* Hover only. `transition: all` also animates layout when preview text
 		   changes on each refresh, and WebKit retains those transitions. */
-		transition: border-color 0.2s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.2s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+		transition: border-color 0.2s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.2s cubic-bezier(0.16, 1, 0.3, 1);
 		text-align: left;
 		width: 100%;
-		min-height: 235px;
+		/* Every card is the same height, and none can clip its buttons. */
+		min-height: 214px;
 	}
 
 
 	.session-card:hover {
-		border-color: var(--text-muted);
-		box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
+		border-color: var(--border-strong);
 		background: var(--bg-card-hover);
 	}
 
@@ -435,7 +435,8 @@
 		margin: 0;
 		overflow: hidden;
 		text-overflow: ellipsis;
-		letter-spacing: 0.05em;
+		line-height: 1.3;
+		letter-spacing: -0.005em;
 		display: -webkit-box;
 		-webkit-line-clamp: 2;
 		line-clamp: 2;
@@ -490,14 +491,8 @@
 
 	.session-name-badge {
 		font-family: var(--font-mono);
-		font-size: 11px;
-		font-weight: 500;
-		color: var(--text-muted);
-		background: var(--bg-elevated);
-		padding: 2px 6px;
-		border: 1px solid var(--border-default);
-		text-transform: uppercase;
-		letter-spacing: 0.1em;
+		font-size: 12px;
+		color: var(--text-secondary);
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
@@ -513,7 +508,7 @@
 	.badge-group {
 		display: inline-flex;
 		align-items: center;
-		gap: var(--space-xs);
+		gap: var(--space-sm);
 		min-width: 0;
 	}
 
@@ -547,14 +542,22 @@
 		font-family: var(--font-pixel);
 		font-size: 10px;
 		font-weight: 500;
-		padding: 2px 6px;
+		padding: 1px 5px;
 		border: 1px solid var(--border-default);
 		text-transform: uppercase;
-		letter-spacing: 0.1em;
+		letter-spacing: 0.08em;
 		display: inline-block;
 		vertical-align: middle;
 		color: var(--text-secondary);
 		background: transparent;
+	}
+
+	/* LIVE is the normal state: plain text. The other states keep a box. */
+	.source-health-badge.fresh {
+		padding: 0;
+		border-color: transparent;
+		border-width: 0;
+		color: var(--text-muted);
 	}
 
 	.kind-badge {
@@ -563,7 +566,7 @@
 		font-weight: 500;
 		color: var(--accent-blue);
 		background: color-mix(in srgb, var(--accent-blue) 12%, transparent);
-		padding: 2px 6px;
+		padding: 1px 5px;
 		border: 1px solid color-mix(in srgb, var(--accent-blue) 40%, transparent);
 		text-transform: uppercase;
 		letter-spacing: 0.1em;
@@ -577,7 +580,7 @@
 		font-weight: 500;
 		color: var(--accent-pink);
 		background: color-mix(in srgb, var(--accent-pink) 12%, transparent);
-		padding: 2px 6px;
+		padding: 1px 5px;
 		border: 1px solid color-mix(in srgb, var(--accent-pink) 40%, transparent);
 		text-transform: uppercase;
 		letter-spacing: 0.1em;
@@ -592,7 +595,7 @@
 		font-weight: 500;
 		color: var(--accent-purple);
 		background: color-mix(in srgb, var(--accent-purple) 12%, transparent);
-		padding: 2px 6px;
+		padding: 1px 5px;
 		border: 1px solid color-mix(in srgb, var(--accent-purple) 40%, transparent);
 		text-transform: uppercase;
 		letter-spacing: 0.1em;
@@ -611,7 +614,6 @@
 		font-family: var(--font-mono);
 		font-size: 12px;
 		color: var(--text-muted);
-		text-transform: lowercase;
 		min-width: 0;
 	}
 
@@ -646,13 +648,51 @@
 	}
 
 
+	/* Project and branch, the quiet line above the buttons */
+	.meta-row {
+		display: flex;
+		align-items: center;
+		gap: var(--space-md);
+		min-width: 0;
+		margin-top: auto;
+	}
+
+	.meta-row > .badge-group {
+		flex: 0 1 auto;
+	}
+
+	.meta-row > .git-branch {
+		flex: 0 1 auto;
+	}
+
+	.status-mark {
+		flex-shrink: 0;
+		width: 6px;
+		height: 6px;
+		background: currentColor;
+	}
+
+	.status-text {
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	.stats-row > :global(.working-duration) {
+		margin-right: auto;
+	}
+
 	/* Status Label */
 	.status-label {
+		display: flex;
+		align-items: center;
+		gap: var(--space-sm);
+		min-width: 0;
+		white-space: nowrap;
 		font-family: var(--font-mono);
 		font-size: 12px;
 		font-weight: 500;
 		text-transform: uppercase;
-		letter-spacing: 0.1em;
+		letter-spacing: 0.06em;
 	}
 
 	/* Away Summary (replaces the 2-line task preview, so the card does not grow) */
@@ -660,7 +700,6 @@
 		display: flex;
 		flex-direction: column;
 		gap: 2px;
-		margin: var(--space-xs) 0;
 		min-width: 0;
 	}
 
@@ -675,7 +714,7 @@
 	.away-message {
 		font-size: 14px;
 		line-height: 1.5;
-		color: var(--text-secondary);
+		color: var(--text-body);
 	}
 
 	.away-activity {
@@ -719,14 +758,13 @@
 	/* Task Preview */
 	.task-preview {
 		font-size: 14px;
-		color: var(--text-secondary);
+		color: var(--text-body);
 		line-height: 1.5;
 		display: -webkit-box;
 		-webkit-line-clamp: 2;
 		line-clamp: 2;
 		-webkit-box-orient: vertical;
 		overflow: hidden;
-		margin: var(--space-xs) 0;
 	}
 
 	.message-count {
@@ -772,10 +810,10 @@
 	}
 
 	.card-actions-container {
-		margin-top: auto;
 		display: flex;
 		justify-content: flex-end;
-		padding-top: var(--space-sm);
+		padding-top: 10px;
+		border-top: 1px solid var(--border-muted);
 	}
 
 	.card-actions {
@@ -787,16 +825,17 @@
 		display: flex;
 		align-items: center;
 		gap: 6px;
-		padding: 4px 8px;
-		background: var(--bg-base);
-		border: 1px solid var(--border-default);
+		height: 26px;
+		padding: 0 9px;
+		background: transparent;
+		border: 1px solid transparent;
 		color: var(--text-muted);
 		font-family: var(--font-mono);
 		font-size: 10px;
 		font-weight: 600;
 		text-transform: uppercase;
-		letter-spacing: 0.1em;
-		transition: background-color 0.2s ease, color 0.2s ease, border-color 0.2s ease;
+		letter-spacing: 0.08em;
+		transition: background-color var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
 		cursor: pointer;
 	}
 
@@ -839,10 +878,14 @@
 		max-width: 150px;
 	}
 
+	.session-card.compact .stats-row > :global(.working-duration) {
+		margin-right: 0;
+	}
+
 	.session-card.compact .card-body {
 		gap: 4px;
 		justify-content: center;
-		padding-right: 32px;
+		padding-right: 36px;
 	}
 
 	.session-card.compact .card-main-title {
@@ -852,15 +895,9 @@
 		margin-bottom: 2px;
 	}
 
-	.session-card.compact .stats-row {
-		flex-direction: column;
-		align-items: flex-start;
-		gap: 2px;
-	}
-
 	.session-card.compact .status-label {
-		font-size: 10px;
-		margin-top: 0;
+		flex-shrink: 0;
+		font-size: 11px;
 	}
 
 	.session-card.compact .stats-row {
@@ -891,7 +928,6 @@
 		width: 28px;
 		height: 28px;
 		justify-content: center;
-		border-radius: 4px;
 	}
 
 	/* ── Mobile Responsive ─────────────────────────────────────── */

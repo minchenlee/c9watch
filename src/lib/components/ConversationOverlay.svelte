@@ -239,7 +239,6 @@
 			width: 36px;
 			height: 4px;
 			background: var(--border-default);
-			border-radius: 2px;
 		}
 	}
 </style>

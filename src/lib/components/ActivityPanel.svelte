@@ -1,4 +1,5 @@
 <script lang="ts">
+	import Icon from '$lib/components/ui/Icon.svelte';
 	import { flyInX } from '$lib/transitions';
 	import type { SessionActivity } from '$lib/types';
 	import { activitySummaryLabel, hasActivity, waitingSinceLabel } from '$lib/activity-utils';
@@ -28,7 +29,7 @@
 			onclick={onToggle}
 			aria-expanded={!collapsed}
 		>
-			<span class="panel-chevron" class:rotated={collapsed}>▾</span>
+			<span class="chevron-mark" class:closed={collapsed} aria-hidden="true"><Icon name="chevron" size={11} /></span>
 			<span class="panel-title">Activity</span>
 		</button>
 		{#if !collapsed}
@@ -74,25 +75,14 @@
 		border-bottom: none;
 	}
 
-	.panel-chevron {
-		font-family: var(--font-mono);
-		font-size: 11px;
-		color: var(--text-muted);
-		transition: transform 0.2s ease;
-		display: inline-block;
-		flex-shrink: 0;
-	}
 
-	.panel-chevron.rotated {
-		transform: rotate(-90deg);
-	}
 
 	.panel-title {
 		font-family: var(--font-pixel);
 		font-size: 12px;
 		text-transform: uppercase;
 		letter-spacing: 0.1em;
-		color: var(--text-muted);
+		color: var(--text-secondary);
 		flex: 1;
 	}
 

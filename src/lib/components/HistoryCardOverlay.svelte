@@ -294,7 +294,7 @@
 		font-weight: 600;
 		color: var(--text-primary);
 		margin: 0;
-		letter-spacing: 0.05em;
+		letter-spacing: -0.005em;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
@@ -391,7 +391,7 @@
 
 	@keyframes search-flash {
 		0%, 15% {
-			box-shadow: inset 0 0 0 1px var(--accent-amber), 0 0 12px rgba(255, 191, 0, 0.25);
+			box-shadow: inset 0 0 0 1px var(--text-primary);
 		}
 		100% {
 			box-shadow: none;
