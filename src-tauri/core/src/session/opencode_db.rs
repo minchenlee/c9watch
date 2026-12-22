@@ -454,15 +454,11 @@ fn test_processes() -> Option<OpencodeProcesses> {
 }
 
 /// sysinfo-backed probe (the Pi probe's scan with OpenCode's names).
-pub(crate) struct SysinfoOpencodeProbe {
-    system: sysinfo::System,
-}
+pub(crate) struct SysinfoOpencodeProbe;
 
 impl SysinfoOpencodeProbe {
     pub(crate) fn new() -> Self {
-        Self {
-            system: sysinfo::System::new(),
-        }
+        Self
     }
 }
 
@@ -472,7 +468,6 @@ impl OpencodeProcessProbe for SysinfoOpencodeProbe {
             return processes;
         }
         processes_from_evidence(super::pi_liveness::scan_processes(
-            &mut self.system,
             is_opencode_candidate_name,
             classify_opencode_process,
         ))

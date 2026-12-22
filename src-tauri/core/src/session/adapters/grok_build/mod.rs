@@ -345,28 +345,13 @@ fn is_agent_host_process(name: &str, cmd: &[&str]) -> bool {
 }
 
 /// One scan of the process table: names, start times and, to tell a
-/// `node` agent host, arguments (read once per process; no working
-/// folders, nothing kept). The `System` is kept so sysinfo adds new pids
-/// only.
+/// `node` agent host, arguments (no working folders, nothing kept).
 fn scan_processes() -> Processes {
-    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, UpdateKind};
-    static SYSTEM: LazyLock<Mutex<sysinfo::System>> =
-        LazyLock::new(|| Mutex::new(sysinfo::System::new()));
-    if !sysinfo::IS_SUPPORTED_SYSTEM {
-        return Processes::Unavailable;
-    }
-    let Ok(mut system) = SYSTEM.lock() else {
-        return Processes::Unavailable;
-    };
-    system.refresh_processes_specifics(
-        ProcessesToUpdate::All,
-        true,
-        ProcessRefreshKind::new().with_cmd(UpdateKind::OnlyIfNotSet),
-    );
-    // The table always holds c9watch itself; empty means it failed.
-    if system.processes().is_empty() {
-        return Processes::Unavailable;
-    }
+    crate::session::process_table::with_processes(|system| live_processes(system))
+        .unwrap_or(Processes::Unavailable)
+}
+
+fn live_processes(system: &sysinfo::System) -> Processes {
     Processes::Live(
         system
             .processes()

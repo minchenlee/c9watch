@@ -1,4 +1,5 @@
 <script lang="ts">
+	import type { Attachment } from 'svelte/attachments';
 	import type { Conversation, Message } from '$lib/types';
 	import { flyIn } from '$lib/transitions';
 	import { isNavItem } from '$lib/message-filters';
@@ -26,6 +27,72 @@
 			.map((msg, index) => ({ msg, index }))
 			.filter(({ msg }) => isNavItem(msg, showTools, showThinking));
 	});
+
+	// A long list is drawn in blocks: only the blocks near the visible part
+	// hold rows, the others are empty boxes of the same height. A conversation
+	// can have tens of thousands of items, and every row is several elements.
+	const BLOCK_ROWS = 100;
+	/** Height of a row before any block was measured. */
+	const ROW_ESTIMATE = 48;
+	/** How far outside the visible part blocks are already drawn. */
+	const BLOCK_MARGIN = '800px 0px';
+
+	let blocks = $derived.by(() => {
+		if (items.length <= 2 * BLOCK_ROWS) return [items];
+		const out: (typeof items)[] = [];
+		for (let i = 0; i < items.length; i += BLOCK_ROWS) out.push(items.slice(i, i + BLOCK_ROWS));
+		return out;
+	});
+	let navList = $state<HTMLDivElement>();
+	/** Which blocks hold their rows. */
+	let drawn = $state<Record<number, boolean>>({});
+	/** Last height of each block that was drawn, and with how many rows. */
+	const measured = new Map<number, { rows: number; height: number }>();
+
+	function blockHeight(rows: number, index: number): number {
+		const known = measured.get(index);
+		if (known?.rows === rows) return known.height;
+		let height = 0;
+		let count = 0;
+		for (const block of measured.values()) {
+			height += block.height;
+			count += block.rows;
+		}
+		return Math.round(rows * (count > 0 ? height / count : ROW_ESTIMATE));
+	}
+
+	/** Draws the block while it is near the visible part of the list. */
+	function block(index: number, rows: number): Attachment<HTMLElement> {
+		return (node) => {
+			const near = new IntersectionObserver(
+				(entries) => {
+					if (entries.at(-1)?.isIntersecting) drawn[index] = true;
+					else delete drawn[index];
+				},
+				{ root: navList, rootMargin: BLOCK_MARGIN }
+			);
+			near.observe(node);
+			// Drawn rows are rarely as high as the empty box was. Above the
+			// visible part, the list moves with them so that nothing jumps.
+			let last = node.offsetHeight;
+			const size = new ResizeObserver(() => {
+				// The whole list is hidden (a narrow window): nothing moved.
+				if (!navList?.clientHeight) return;
+				const height = node.offsetHeight;
+				if (drawn[index]) measured.set(index, { rows, height });
+				// `last` is 0 for a block that was added while the list was hidden.
+				if (last > 0 && node.offsetTop - navList.offsetTop + last <= navList.scrollTop) {
+					navList.scrollTop += height - last;
+				}
+				last = height;
+			});
+			size.observe(node);
+			return () => {
+				near.disconnect();
+				size.disconnect();
+			};
+		};
+	}
 
 	/** An agent's message by its sender and text, without the wrapper. */
 	function navText(message: Message): string {
@@ -98,6 +165,24 @@
 	}
 </script>
 
+{#snippet row({ msg, index }: { msg: Message; index: number }, i: number)}
+	<!-- svelte-ignore a11y_click_events_have_key_events -->
+	<!-- svelte-ignore a11y_no_static_element_interactions -->
+	<div
+		class="nav-item-descriptive"
+		class:is-user={msg.messageType === 'User'}
+		class:is-thinking={msg.messageType === 'Thinking'}
+		style="--item-color: {getMessageColor(msg)}"
+		onclick={() => scrollToMessage(index)}
+		in:flyIn|global={i < 0 ? { index: 0, y: 0, duration: 0 } : { index: i, y: 4, stride: 12, duration: 150 }}
+	>
+		<span class="nav-index">{index + 1}</span>
+		<span class="nav-icon">{getMessageIcon(msg)}</span>
+		<span class="nav-text">{truncateContent(msg.messageType === 'ToolUse' ? toolCallTitle(msg, projectPath) || msg.content : navText(msg))}</span>
+		<div class="nav-indicator"></div>
+	</div>
+{/snippet}
+
 <div class="nav-map-floating" class:embedded={hideHeader || embedded} class:hidden={!items.length}>
 	{#if !hideHeader}
 		<div class="nav-header">
@@ -105,24 +190,26 @@
 			<span class="nav-count">{items.length} items</span>
 		</div>
 	{/if}
-	<div class="nav-list">
-		{#each items as { msg, index }, i (index)}
-			<!-- svelte-ignore a11y_click_events_have_key_events -->
-			<!-- svelte-ignore a11y_no_static_element_interactions -->
-			<div
-				class="nav-item-descriptive"
-				class:is-user={msg.messageType === 'User'}
-				class:is-thinking={msg.messageType === 'Thinking'}
-				style="--item-color: {getMessageColor(msg)}"
-				onclick={() => scrollToMessage(index)}
-				in:flyIn|global={{ index: i, y: 4, stride: 12, duration: 150 }}
-			>
-				<span class="nav-index">{index + 1}</span>
-				<span class="nav-icon">{getMessageIcon(msg)}</span>
-				<span class="nav-text">{truncateContent(msg.messageType === 'ToolUse' ? toolCallTitle(msg, projectPath) || msg.content : navText(msg))}</span>
-				<div class="nav-indicator"></div>
-			</div>
-		{/each}
+	<div class="nav-list" bind:this={navList}>
+		{#if blocks.length === 1}
+			{#each items as item, i (item.index)}
+				{@render row(item, i)}
+			{/each}
+		{:else}
+			{#each blocks as rows, b (b)}
+				<div
+					class="nav-block"
+					style:height={drawn[b] ? undefined : `${blockHeight(rows.length, b)}px`}
+					{@attach block(b, rows.length)}
+				>
+					{#if drawn[b]}
+						{#each rows as item (item.index)}
+							{@render row(item, -1)}
+						{/each}
+					{/if}
+				</div>
+			{/each}
+		{/if}
 	</div>
 </div>
 
@@ -187,7 +274,16 @@
 		flex-direction: column;
 		gap: 2px;
 		overflow-y: auto;
+		/* `block` keeps the place itself; the browser must not do it too. */
+		overflow-anchor: none;
 		padding-right: 0;
+	}
+
+	.nav-block {
+		display: flex;
+		flex-direction: column;
+		flex-shrink: 0;
+		gap: 2px;
 	}
 
 	.nav-item-descriptive {
