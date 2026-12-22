@@ -840,6 +840,22 @@ pub(crate) fn native_titles_from(mut file: std::fs::File) -> std::io::Result<Nat
     Ok(titles)
 }
 
+/// The native titles of an open file whose lines before `offset` gave
+/// `titles`.
+pub(crate) fn native_titles_after(
+    mut file: std::fs::File,
+    offset: u64,
+    titles: NativeTitles,
+) -> std::io::Result<NativeTitles> {
+    file.seek(std::io::SeekFrom::Start(offset))?;
+    let (new, result) = scan_native_titles(file);
+    result?;
+    Ok(NativeTitles {
+        custom: new.custom.or(titles.custom),
+        ai: new.ai.or(titles.ai),
+    })
+}
+
 /// Retain one line at a time, and keep I/O failure separate from no title.
 /// A line that isn't valid UTF-8 ends the scan with the titles found so far,
 /// as a complete result: rescanning an unchanged file gives the same answer.

@@ -39,9 +39,48 @@ type NativeTitleStamp = FileVersion;
 
 /// Stores the file stamp and cached title to avoid re-scanning JSONL files
 /// every poll cycle while still falling back safely on weak metadata systems.
-static NATIVE_TITLE_CACHE: LazyLock<
-    Mutex<HashMap<std::path::PathBuf, (NativeTitleStamp, NativeTitles)>>,
-> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static NATIVE_TITLE_CACHE: LazyLock<Mutex<HashMap<std::path::PathBuf, CachedTitles>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+#[derive(Debug, Clone, PartialEq)]
+struct CachedTitles {
+    stamp: NativeTitleStamp,
+    titles: NativeTitles,
+    /// The offset after the last complete line of a large transcript, and
+    /// the `prefix_guard_words` up to there: when it grew, only the new
+    /// lines are read.
+    resume: Option<(u64, Vec<u64>)>,
+}
+
+/// Transcripts from this size on are read on from [`CachedTitles::resume`].
+const TITLES_RESUME_MIN_BYTES: u64 = 1024 * 1024;
+
+fn titles_resume(file: &File, stamp: NativeTitleStamp) -> Option<(u64, Vec<u64>)> {
+    if stamp.len < TITLES_RESUME_MIN_BYTES || !stamp.supports_unchanged_fast_path() {
+        return None;
+    }
+    let offset = crate::session::cache::complete_lines_len(file, stamp.len).ok()?;
+    let guard = crate::session::cache::prefix_guard_words(file, offset)?;
+    Some((offset, guard))
+}
+
+/// The titles of a transcript that only grew since `cached`: the last entry
+/// of each kind wins, so the lines before are not needed again. `None` when
+/// it has to be read from its start.
+fn titles_read_on(
+    file: &File,
+    stamp: NativeTitleStamp,
+    cached: &CachedTitles,
+) -> Option<NativeTitles> {
+    let (offset, guard) = cached.resume.as_ref()?;
+    if !crate::session::cache::can_incrementally_read(cached.stamp, stamp)
+        || crate::session::cache::prefix_guard_words(file, *offset).as_ref() != Some(guard)
+    {
+        return None;
+    }
+    let file = file.try_clone().ok()?;
+    crate::session::parser::native_titles_after(file, *offset, cached.titles.clone()).ok()
+}
 
 /// Look up the native custom and AI titles for a session JSONL, using a strong
 /// file stamp when the platform provides one and a safe re-scan otherwise.
@@ -79,20 +118,30 @@ fn native_titles_cached(
 
     if let Ok(mut cache) = NATIVE_TITLE_CACHE.lock() {
         seed_titles_from_store(&mut cache);
-        if let Some((cached_stamp, cached_titles)) = cache.get(path) {
-            if *cached_stamp == stamp && stamp.supports_unchanged_fast_path() {
-                return cached_titles.clone();
+        let cached = cache.get(path);
+        if let Some(cached) = cached {
+            if cached.stamp == stamp && stamp.supports_unchanged_fast_path() {
+                return cached.titles.clone();
             }
         }
-        // Cache miss or stale — re-scan
-        let titles = match read_titles(file) {
-            Ok(titles) => titles,
-            Err(_) => {
-                cache.remove(path);
-                return NativeTitles::default();
-            }
+        let resume = titles_resume(&file, stamp);
+        // Cache miss or stale — read on, or re-scan
+        let titles = match cached.and_then(|cached| titles_read_on(&file, stamp, cached)) {
+            Some(titles) => titles,
+            None => match read_titles(file) {
+                Ok(titles) => titles,
+                Err(_) => {
+                    cache.remove(path);
+                    return NativeTitles::default();
+                }
+            },
         };
-        cache.insert(path.to_path_buf(), (stamp, titles.clone()));
+        let entry = CachedTitles {
+            stamp,
+            titles: titles.clone(),
+            resume,
+        };
+        cache.insert(path.to_path_buf(), entry);
         if stamp.supports_unchanged_fast_path() {
             crate::session::scan_store::mark_dirty();
         }
@@ -121,12 +170,12 @@ struct StoredTitles {
     custom: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ai: Option<String>,
+    /// [`CachedTitles::resume`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    resume: Option<(u64, Vec<u64>)>,
 }
 
-fn seed_titles(
-    cache: &mut HashMap<std::path::PathBuf, (NativeTitleStamp, NativeTitles)>,
-    stored: Vec<StoredTitles>,
-) {
+fn seed_titles(cache: &mut HashMap<std::path::PathBuf, CachedTitles>, stored: Vec<StoredTitles>) {
     for entry in stored {
         let (len, modified_nanos, changed_nanos, identity) = entry.stamp;
         let stamp = FileVersion {
@@ -139,20 +188,19 @@ fn seed_titles(
         if !stamp.supports_unchanged_fast_path() {
             continue;
         }
-        cache.entry(entry.path).or_insert((
+        cache.entry(entry.path).or_insert(CachedTitles {
             stamp,
-            NativeTitles {
+            titles: NativeTitles {
                 custom: entry.custom,
                 ai: entry.ai,
             },
-        ));
+            resume: entry.resume,
+        });
     }
 }
 
 /// Starts the title cache from the stored section, once per process.
-fn seed_titles_from_store(
-    cache: &mut HashMap<std::path::PathBuf, (NativeTitleStamp, NativeTitles)>,
-) {
+fn seed_titles_from_store(cache: &mut HashMap<std::path::PathBuf, CachedTitles>) {
     static SEEDED: std::sync::Once = std::sync::Once::new();
     SEEDED.call_once(|| {
         if let Some(stored) = crate::session::scan_store::take_section(TITLES_SECTION) {
@@ -161,13 +209,16 @@ fn seed_titles_from_store(
     });
 }
 
-fn stored_titles(
-    cache: &HashMap<std::path::PathBuf, (NativeTitleStamp, NativeTitles)>,
-) -> Vec<StoredTitles> {
+fn stored_titles(cache: &HashMap<std::path::PathBuf, CachedTitles>) -> Vec<StoredTitles> {
     let mut stored: Vec<StoredTitles> = cache
         .iter()
-        .filter(|(_, (stamp, _))| stamp.supports_unchanged_fast_path())
-        .filter_map(|(path, (stamp, titles))| {
+        .filter(|(_, cached)| cached.stamp.supports_unchanged_fast_path())
+        .filter_map(|(path, cached)| {
+            let CachedTitles {
+                stamp,
+                titles,
+                resume,
+            } = cached;
             Some(StoredTitles {
                 path: path.clone(),
                 stamp: (
@@ -178,6 +229,7 @@ fn stored_titles(
                 ),
                 custom: titles.custom.clone(),
                 ai: titles.ai.clone(),
+                resume: resume.clone(),
             })
         })
         .collect();
@@ -3042,15 +3094,14 @@ mod tail_cache_tests {
             custom: Some("renamed".to_string()),
             ai: None,
         };
+        let cached = |stamp| CachedTitles {
+            stamp,
+            titles: titles.clone(),
+            resume: Some((8, vec![1, u64::MAX])),
+        };
         let mut cache = HashMap::new();
-        cache.insert(
-            std::path::PathBuf::from("/p/a.jsonl"),
-            (strong, titles.clone()),
-        );
-        cache.insert(
-            std::path::PathBuf::from("/p/b.jsonl"),
-            (weak, titles.clone()),
-        );
+        cache.insert(std::path::PathBuf::from("/p/a.jsonl"), cached(strong));
+        cache.insert(std::path::PathBuf::from("/p/b.jsonl"), cached(weak));
 
         let json = serde_json::to_value(stored_titles(&cache)).unwrap();
         let stored: Vec<StoredTitles> = serde_json::from_value(json).unwrap();
@@ -3060,7 +3111,51 @@ mod tail_cache_tests {
         seed_titles(&mut seeded, stored);
         assert_eq!(
             seeded.get(std::path::Path::new("/p/a.jsonl")),
-            Some(&(strong, titles))
+            Some(&cached(strong))
         );
+    }
+
+    /// A large transcript that only grew is not read from its start again;
+    /// one that was rewritten is.
+    #[test]
+    fn titles_of_a_grown_large_transcript_are_read_on() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("t.jsonl");
+        let title =
+            |t: &str| format!(r#"{{"type":"custom-title","customTitle":"{t}","sessionId":"s"}}"#);
+        let pad = format!(
+            r#"{{"pad":"{}"}}"#,
+            "x".repeat(TITLES_RESUME_MIN_BYTES as usize)
+        );
+        std::fs::write(
+            &path,
+            format!("{}\n{pad}\n{}", title("a"), &title("b")[..20]),
+        )
+        .unwrap();
+        let custom = |may_rescan: bool| {
+            let titles = get_cached_native_titles_with(&path, |file| {
+                assert!(may_rescan, "read from the start again");
+                crate::session::parser::native_titles_from(file)
+            });
+            titles.custom.unwrap()
+        };
+        let append = |text: &str| {
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap();
+            file.write_all(text.as_bytes()).unwrap();
+        };
+        assert_eq!(custom(true), "a");
+        // The cut line is finished, then lines without a title follow.
+        append(&title("b")[20..]);
+        assert_eq!(custom(false), "b");
+        append("\n{}\n");
+        assert_eq!(custom(false), "b");
+        append(&format!("{}\n", title("c")));
+        assert_eq!(custom(false), "c");
+
+        std::fs::write(&path, format!("{}\n{pad}\n{pad}\n", title("d"))).unwrap();
+        assert_eq!(custom(true), "d");
     }
 }

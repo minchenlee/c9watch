@@ -669,7 +669,7 @@ pub(crate) fn build_incremental_entry_parallel<T, M: Send>(
 }
 
 /// The offset after the last newline in the first `len` bytes of `file`.
-fn complete_lines_len(file: &fs::File, len: u64) -> io::Result<u64> {
+pub(crate) fn complete_lines_len(file: &fs::File, len: u64) -> io::Result<u64> {
     let mut file = file.try_clone()?;
     let mut end = len;
     let mut buffer = Vec::new();
