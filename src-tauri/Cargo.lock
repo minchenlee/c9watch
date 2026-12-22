@@ -522,6 +522,7 @@ dependencies = [
  "dirs 5.0.1",
  "jsonschema",
  "libc",
+ "memchr",
  "notify",
  "rand 0.8.5",
  "regex",

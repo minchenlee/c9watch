@@ -437,6 +437,52 @@ pub fn parse_all_entries_with_progress<P: AsRef<Path>>(
     Ok(parse_jsonl_entries(&lines))
 }
 
+/// The conversation rows of the transcript at `path` that `keep` accepts,
+/// in file order: [`extract_message_rows`] over
+/// [`parse_all_entries_with_progress`], read on several threads and without
+/// holding the file's lines or entries in memory.
+pub(crate) fn message_rows_with_progress(
+    path: &Path,
+    keep: impl Fn(&MessageRow) -> bool + Sync,
+    on_progress: &mut dyn FnMut(u64, u64),
+) -> Result<Vec<MessageRow>, String> {
+    let failed = |e: std::io::Error| format!("Failed to read JSONL file: {e}");
+    let file = super::cache::open_regular(path)
+        .map_err(|e| format!("Failed to open JSONL file: {}", e))?;
+    let total = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let parse = |line: &[u8]| -> std::io::Result<Vec<MessageRow>> {
+        // A line that is not UTF-8 fails the read; one that is not a known
+        // record is left out.
+        let line = std::str::from_utf8(line)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        let Ok(entry) = serde_json::from_str::<SessionEntry>(line) else {
+            return Ok(Vec::new());
+        };
+        let mut rows = extract_message_rows(std::slice::from_ref(&entry));
+        rows.retain(|row| keep(row));
+        Ok(rows)
+    };
+
+    on_progress(0, total);
+    let mut rows = Vec::new();
+    let mut error = None;
+    let read = super::parallel_lines::map_lines(&file, total, parse, |parsed, position| {
+        match parsed {
+            Ok(parsed) => rows.extend(parsed),
+            Err(e) => error = error.take().or(Some(e)),
+        }
+        on_progress(position, total);
+    })
+    .map_err(failed)?;
+    if let Some(e) = error {
+        return Err(failed(e));
+    }
+    // The last line while it has no newline yet.
+    rows.extend(parse(&read.partial).map_err(failed)?);
+    on_progress(total, total);
+    Ok(rows)
+}
+
 /// Known XML tag prefixes that indicate system-generated (non-user) messages.
 /// Claude Code injects these into the JSONL as `type: "user"` entries.
 const SYSTEM_TAG_PREFIXES: &[&str] = &[
@@ -1686,5 +1732,47 @@ mod tests {
     fn test_get_native_custom_title_not_found() {
         let entries = vec![SessionEntry::Unknown];
         assert_eq!(get_native_custom_title(&entries), None);
+    }
+
+    #[test]
+    fn rows_read_on_several_threads_are_those_of_a_plain_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.jsonl");
+        let mut text = String::new();
+        for i in 0..3000 {
+            text += &format!(
+                "{{\"type\":\"user\",\"uuid\":\"u{i}\",\"timestamp\":\"t{i}\",\"message\":{{\"role\":\"user\",\"content\":\"question {i} {}\"}}}}\n",
+                "中".repeat(300)
+            );
+            text += "not json\n\r\n";
+            text += &format!(
+                "{{\"type\":\"assistant\",\"uuid\":\"a{i}\",\"timestamp\":\"t{i}\",\"message\":{{\"role\":\"assistant\",\"model\":\"m\",\"id\":\"m{i}\",\"content\":[{{\"type\":\"text\",\"text\":\"answer {i}\"}},{{\"type\":\"tool_use\",\"id\":\"c{i}\",\"name\":\"Bash\",\"input\":{{}}}}]}}}}\n"
+            );
+        }
+        // The last line has no newline yet.
+        let text = text.trim_end();
+        std::fs::write(&path, text).unwrap();
+        assert!(text.len() > 2 * 1024 * 1024);
+
+        let plain = extract_message_rows(&parse_all_entries(&path).unwrap());
+        assert_eq!(plain.len(), 9000);
+        let mut progress = Vec::new();
+        let rows = message_rows_with_progress(&path, |_| true, &mut |read, total| {
+            progress.push((read, total))
+        });
+        assert_eq!(rows.unwrap(), plain);
+        assert!(progress.is_sorted());
+        assert_eq!(
+            progress.last(),
+            Some(&(text.len() as u64, text.len() as u64))
+        );
+
+        let no_tools = |row: &MessageRow| row.message_type != MessageType::ToolUse;
+        let rows = message_rows_with_progress(&path, no_tools, &mut |_, _| {}).unwrap();
+        assert_eq!(rows.len(), 6000);
+
+        std::fs::write(&path, b"{}\n\xff\xfe\n").unwrap();
+        assert!(parse_all_entries(&path).is_err());
+        assert!(message_rows_with_progress(&path, |_| true, &mut |_, _| {}).is_err());
     }
 }

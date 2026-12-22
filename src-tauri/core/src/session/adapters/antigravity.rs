@@ -698,23 +698,11 @@ fn presence_id(presence: &Path, path: &Path) -> Option<String> {
 
 /// Which conversations the running `agy` processes hold open.
 fn scan_liveness(presence: &Path) -> Liveness {
-    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, UpdateKind};
-    static SYSTEM: LazyLock<Mutex<sysinfo::System>> =
-        LazyLock::new(|| Mutex::new(sysinfo::System::new()));
-    if !sysinfo::IS_SUPPORTED_SYSTEM {
-        return Liveness::Unknown;
-    }
-    let Ok(mut system) = SYSTEM.lock() else {
-        return Liveness::Unknown;
-    };
-    system.refresh_processes_specifics(
-        ProcessesToUpdate::All,
-        true,
-        ProcessRefreshKind::new().with_cmd(UpdateKind::OnlyIfNotSet),
-    );
-    if system.processes().is_empty() {
-        return Liveness::Unknown;
-    }
+    crate::session::process_table::with_processes(|system| scan_liveness_of(system, presence))
+        .unwrap_or(Liveness::Unknown)
+}
+
+fn scan_liveness_of(system: &sysinfo::System, presence: &Path) -> Liveness {
     // The presence folder as the processes see it (symbolic links resolved).
     let presence = std::fs::canonicalize(presence).unwrap_or_else(|_| presence.to_path_buf());
     let mut live = BTreeMap::new();

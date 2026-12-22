@@ -1,6 +1,9 @@
 // src-tauri/core/src/session/cost.rs
 
-use super::cache::FileVersion;
+use super::cache::{
+    advance_incremental_entry, build_incremental_entry_parallel, open_regular, FileVersion,
+    IncrementalEntry, StoredEntry,
+};
 use super::claude_usage::{billed_usage, BilledUsage, TokenCounts};
 use super::project_name_from_path;
 use serde::{Deserialize, Serialize};
@@ -165,6 +168,7 @@ pub(crate) fn calculate_cost(
 }
 
 /// Token usage extracted from a single assistant message line.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct UsageEntry {
     /// `message.id`: the lines of one message share it.
     message_id: Option<String>,
@@ -430,83 +434,335 @@ fn date_from_timestamp(ts: &str) -> String {
     ts.get(..10).unwrap_or("unknown").to_string()
 }
 
-/// Scan a single JSONL file and return one cost record per (session, date,
-/// model), sorted. `None` when the file cannot be opened.
+/// The cost records of one transcript while its lines are read: one per
+/// (session, date, model).
 ///
 /// A message counts once, at the time of its first line and with the usage
 /// of its last one: Claude Code repeats a message's usage on the line of
 /// every content block.
-fn scan_file(path: &Path) -> Option<Vec<SessionCostRecord>> {
-    // Stream line by line: a live transcript can be hundreds of MB.
-    let file = std::fs::File::open(path).ok()?;
-    let lines = std::io::BufRead::lines(std::io::BufReader::new(file)).map_while(Result::ok);
+#[derive(Debug, Clone, Default)]
+struct CostScan {
+    /// Messages not yet added to `records`, in file order.
+    open: Vec<UsageEntry>,
+    /// `message.id` → index in `open`.
+    open_at: HashMap<String, usize>,
+    /// The messages before them ([`Self::settle`]), added up. Their project
+    /// and names are filled in by [`Self::finish`].
+    records: Records,
+    /// [`id_hash`] of every message id in `records`.
+    settled: HashSet<u64>,
+    /// A settled message had another line, so its usage may have changed:
+    /// `records` cannot be used and the file has to be read again.
+    reopened: bool,
+    cwd_by_session: HashMap<String, String>,
+    custom_titles: HashMap<String, String>,
+    /// The start of the first user message, one character longer than a
+    /// session name shows.
+    first_user_msg: HashMap<String, String>,
+}
 
-    let mut messages: Vec<UsageEntry> = Vec::new();
-    let mut message_at: HashMap<String, usize> = HashMap::new();
-    let mut cwd_by_session: HashMap<String, String> = HashMap::new();
-    let mut custom_titles: HashMap<String, String> = HashMap::new();
-    let mut first_user_msg: HashMap<String, String> = HashMap::new();
+/// Characters of the first user message that name a session without a title.
+const NAME_CHARS: usize = 40;
 
-    for line in lines {
-        match parse_line(&line) {
+/// Messages [`CostScan::settle`] leaves open. The lines of one message
+/// follow each other closely; this leaves room for a few in between.
+const OPEN_MESSAGES: usize = 64;
+
+/// The first 8 bytes of the id's SHA-256: two ids that share them only cost
+/// a full read. Stable between builds, as it is stored.
+fn id_hash(id: &str) -> u64 {
+    use sha2::Digest;
+    let digest = sha2::Sha256::digest(id.as_bytes());
+    u64::from_be_bytes(digest[..8].try_into().unwrap_or_default())
+}
+
+impl CostScan {
+    fn ingest(&mut self, line: Option<ParsedLine>) {
+        match line {
             Some(ParsedLine::Usage(entry)) => {
                 if entry.session_id.is_empty() {
-                    continue;
+                    return;
                 }
-                if !entry.cwd.is_empty() {
-                    cwd_by_session
-                        .entry(entry.session_id.clone())
-                        .or_insert_with(|| entry.cwd.clone());
+                if !entry.cwd.is_empty() && !self.cwd_by_session.contains_key(&entry.session_id) {
+                    self.cwd_by_session
+                        .insert(entry.session_id.clone(), entry.cwd.clone());
                 }
-                match entry.message_id.as_ref().and_then(|id| message_at.get(id)) {
-                    Some(&at) => messages[at].runs = entry.runs,
-                    None => {
-                        if let Some(id) = &entry.message_id {
-                            message_at.insert(id.clone(), messages.len());
-                        }
-                        messages.push(entry);
-                    }
+                let Some(id) = &entry.message_id else {
+                    self.open.push(entry);
+                    return;
+                };
+                if let Some(&at) = self.open_at.get(id) {
+                    self.open[at].runs = entry.runs;
+                } else if !self.settled.is_empty() && self.settled.contains(&id_hash(id)) {
+                    self.reopened = true;
+                } else {
+                    self.open_at.insert(id.clone(), self.open.len());
+                    self.open.push(entry);
                 }
             }
             Some(ParsedLine::Name(SessionNameInfo::CustomTitle { session_id, title })) => {
-                custom_titles.insert(session_id, title);
+                self.custom_titles.insert(session_id, title);
             }
             Some(ParsedLine::Name(SessionNameInfo::FirstUserMessage {
                 session_id,
                 content,
             })) => {
-                first_user_msg.entry(session_id).or_insert(content);
+                self.first_user_msg
+                    .entry(session_id)
+                    .or_insert_with(|| content.chars().take(NAME_CHARS + 1).collect());
             }
             None => {}
         }
     }
 
-    // Resolve session name: custom title > first user message (truncated) > empty
-    let session_name = |session_id: &str| -> String {
-        if let Some(title) = custom_titles.get(session_id) {
-            return title.clone();
+    /// Adds all but the last `keep` open messages to the records.
+    fn settle(&mut self, keep: usize) {
+        let count = self.open.len().saturating_sub(keep);
+        if count == 0 {
+            return;
         }
-        let Some(message) = first_user_msg.get(session_id) else {
-            return String::new();
+        for message in self.open.drain(..count) {
+            if let Some(id) = &message.message_id {
+                self.settled.insert(id_hash(id));
+            }
+            self.records.add_message(&message);
+        }
+        self.open_at = self
+            .open
+            .iter()
+            .enumerate()
+            .filter_map(|(at, message)| Some((message.message_id.clone()?, at)))
+            .collect();
+    }
+
+    /// The records of every message read, sorted.
+    fn finish(mut self) -> Vec<SessionCostRecord> {
+        for message in &self.open {
+            self.records.add_message(message);
+        }
+        // Resolve session name: custom title > first user message (truncated) > empty
+        let session_name = |session_id: &str| -> String {
+            if let Some(title) = self.custom_titles.get(session_id) {
+                return title.clone();
+            }
+            let Some(message) = self.first_user_msg.get(session_id) else {
+                return String::new();
+            };
+            let truncated: String = message.chars().take(NAME_CHARS).collect();
+            if truncated.len() < message.len() {
+                format!("{}…", truncated)
+            } else {
+                truncated
+            }
         };
-        let truncated: String = message.chars().take(40).collect();
-        if truncated.len() < message.len() {
-            format!("{}…", truncated)
-        } else {
-            truncated
+        let mut records = self.records.into_vec();
+        for record in &mut records {
+            record.project = self
+                .cwd_by_session
+                .get(&record.session_id)
+                .cloned()
+                .unwrap_or_default();
+            record.project_name = project_name_from_path(&record.project);
+            record.session_name = session_name(&record.session_id);
+        }
+        records
+    }
+}
+
+/// A [`CostScan`] as [`ResumeStore`] keeps it, after [`CostScan::settle`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredScan {
+    open: Vec<UsageEntry>,
+    records: Vec<SessionCostRecord>,
+    /// The bits of each record's `cost`: a number read back from JSON can
+    /// differ in its last digit, and these are added to.
+    cost_bits: Vec<u64>,
+    settled: Vec<u64>,
+    cwd_by_session: HashMap<String, String>,
+    custom_titles: HashMap<String, String>,
+    first_user_msg: HashMap<String, String>,
+}
+
+impl StoredScan {
+    fn from_scan(scan: &CostScan) -> Self {
+        Self {
+            open: scan.open.clone(),
+            records: scan.records.0.values().cloned().collect(),
+            cost_bits: scan.records.0.values().map(|r| r.cost.to_bits()).collect(),
+            settled: scan.settled.iter().copied().collect(),
+            cwd_by_session: scan.cwd_by_session.clone(),
+            custom_titles: scan.custom_titles.clone(),
+            first_user_msg: scan.first_user_msg.clone(),
+        }
+    }
+
+    fn into_scan(self) -> CostScan {
+        let mut scan = CostScan {
+            open: self.open,
+            open_at: HashMap::new(),
+            records: Records::default(),
+            settled: self.settled.into_iter().collect(),
+            reopened: false,
+            cwd_by_session: self.cwd_by_session,
+            custom_titles: self.custom_titles,
+            first_user_msg: self.first_user_msg,
+        };
+        for (mut record, cost) in self.records.into_iter().zip(self.cost_bits) {
+            record.cost = f64::from_bits(cost);
+            scan.records.add(record);
+        }
+        scan.open_at = scan
+            .open
+            .iter()
+            .enumerate()
+            .filter_map(|(at, message)| Some((message.message_id.clone()?, at)))
+            .collect();
+        scan
+    }
+}
+
+/// Transcripts from this size on are read on several threads, and read on
+/// from where the last read ended when they grew.
+const RESUME_MIN_BYTES: u64 = 1024 * 1024;
+
+/// A transcript that has not changed for this long is not kept in the
+/// [`ResumeStore`]: most never grow again, and one that does is read whole
+/// once.
+const RESUME_MAX_AGE_NANOS: u64 = 3 * 24 * 60 * 60 * 1_000_000_000;
+
+/// Layout of [`ResumeStore`]. Bump [`CACHE_VERSION`] for a change to pricing
+/// or counting: it drops this file's entries too.
+const RESUME_VERSION: u32 = 1;
+
+/// Where the read of each large, recent transcript ended, and what was
+/// counted up to there. It stands beside the cost cache in a file of its
+/// own, read only when a large transcript changed, and can be deleted at
+/// any time.
+#[derive(Debug, Serialize, Deserialize)]
+struct ResumeStore {
+    version: u32,
+    cache_version: u32,
+    /// By transcript path.
+    files: HashMap<String, StoredEntry<StoredScan>>,
+}
+
+impl ResumeStore {
+    fn path(cache_path: &Path) -> PathBuf {
+        cache_path.with_extension("resume.json")
+    }
+
+    /// The store at `path`, empty when missing, unreadable or of another
+    /// version.
+    fn load(path: &Path) -> Self {
+        std::fs::read(path)
+            .ok()
+            .and_then(|json| serde_json::from_slice(&json).ok())
+            .filter(|store: &ResumeStore| {
+                store.version == RESUME_VERSION && store.cache_version == CACHE_VERSION
+            })
+            .unwrap_or(ResumeStore {
+                version: RESUME_VERSION,
+                cache_version: CACHE_VERSION,
+                files: HashMap::new(),
+            })
+    }
+}
+
+/// The cost records of the transcript at `path`. `None` when it cannot be
+/// opened.
+fn scan_file(path: &Path) -> Option<Vec<SessionCostRecord>> {
+    // Stream line by line: a live transcript can be hundreds of MB.
+    let file = std::fs::File::open(path).ok()?;
+    let lines = std::io::BufRead::lines(std::io::BufReader::new(file)).map_while(Result::ok);
+    let mut scan = CostScan::default();
+    for line in lines {
+        scan.ingest(parse_line(&line));
+    }
+    Some(scan.finish())
+}
+
+/// [`scan_file`] for a large transcript: on several threads, or only what it
+/// gained since `previous` was stored. Also returns where this read ended.
+/// `None` when it cannot be read this way.
+fn scan_large_file(
+    path: &Path,
+    previous: Option<StoredEntry<StoredScan>>,
+) -> Option<(Vec<SessionCostRecord>, Option<StoredEntry<StoredScan>>)> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = open_regular(path).ok()?;
+    let stamp = FileVersion::from_metadata(&file.metadata().ok()?).ok()?;
+    let now = std::time::Instant::now();
+
+    let resumed = previous.and_then(|previous| {
+        let previous = IncrementalEntry::from_stored(previous, StoredScan::into_scan, now);
+        advance_incremental_entry(previous, &file, stamp, now, |mut scan, lines| {
+            for line in lines {
+                scan.ingest(parse_line(line));
+            }
+            scan
+        })
+        .filter(|entry| !entry.value.reopened)
+    });
+    let mut entry = match resumed {
+        Some(entry) => entry,
+        None => {
+            // `scan_file` stops at a line that is not UTF-8; leave such a
+            // file to it.
+            let mut readable = true;
+            let entry = build_incremental_entry_parallel(
+                &file,
+                stamp,
+                now,
+                CostScan::default(),
+                |line| std::str::from_utf8(line).map(parse_line),
+                |scan, line| match line {
+                    Ok(line) => scan.ingest(line),
+                    Err(_) => readable = false,
+                },
+            )
+            .ok()?;
+            if !readable {
+                return None;
+            }
+            entry
         }
     };
 
-    let mut records = Records::default();
-    for message in &messages {
+    let mut scan = entry.value.clone();
+    if entry.offset < stamp.len {
+        // The last line while it has no newline yet.
+        let mut rest = Vec::new();
+        file.seek(SeekFrom::Start(entry.offset)).ok()?;
+        (&file)
+            .take(stamp.len - entry.offset)
+            .read_to_end(&mut rest)
+            .ok()?;
+        for line in std::str::from_utf8(&rest).unwrap_or_default().lines() {
+            scan.ingest(parse_line(line));
+        }
+        if scan.reopened {
+            return None;
+        }
+    }
+    entry.value.settle(OPEN_MESSAGES);
+    Some((scan.finish(), entry.to_stored(StoredScan::from_scan)))
+}
+
+/// Claude Code cost records, one per (session, date, model).
+#[derive(Debug, Clone, Default)]
+struct Records(BTreeMap<(String, String, String), SessionCostRecord>);
+
+impl Records {
+    /// Add what `message` was billed. The session fields are left empty.
+    fn add_message(&mut self, message: &UsageEntry) {
         for run in &message.runs {
             let tokens = &run.tokens;
-            let cwd = cwd_by_session.get(&message.session_id);
-            records.add(SessionCostRecord {
+            self.add(SessionCostRecord {
                 session_id: message.session_id.clone(),
                 repo_root: None,
                 worktree: None,
-                project: cwd.cloned().unwrap_or_default(),
+                project: String::new(),
                 project_name: String::new(),
                 model: run.model.clone(),
                 provider: default_provider(),
@@ -526,19 +782,7 @@ fn scan_file(path: &Path) -> Option<Vec<SessionCostRecord>> {
             });
         }
     }
-    let mut records = records.into_vec();
-    for record in &mut records {
-        record.project_name = project_name_from_path(&record.project);
-        record.session_name = session_name(&record.session_id);
-    }
-    Some(records)
-}
 
-/// Claude Code cost records, one per (session, date, model).
-#[derive(Default)]
-struct Records(BTreeMap<(String, String, String), SessionCostRecord>);
-
-impl Records {
     /// Add `record` to the one of the same session, date and model. The
     /// first one added gives the session fields.
     fn add(&mut self, record: SessionCostRecord) {
@@ -786,6 +1030,11 @@ pub(crate) fn claude_cost_records(
         })
         .collect();
 
+    let (large, to_scan): (Vec<_>, Vec<_>) = to_scan
+        .into_iter()
+        .partition(|(_, _, len, _)| *len >= RESUME_MIN_BYTES);
+    let large = scan_large_files(cache_path, &transcripts, large);
+
     // A few workers share the file list, so only a few transcripts are in
     // memory at once, whatever the number of changed files.
     let scanned: Mutex<Vec<(String, CachedFile)>> = Mutex::new(Vec::new());
@@ -812,9 +1061,10 @@ pub(crate) fn claude_cost_records(
             });
         }
     });
-    let scanned = scanned
+    let mut scanned = scanned
         .into_inner()
         .map_err(|e| format!("Mutex poisoned: {e}"))?;
+    scanned.extend(large);
 
     // A cached file that is gone but now sits in another project folder was
     // moved: its old entry would count it twice.
@@ -840,6 +1090,56 @@ pub(crate) fn claude_cost_records(
         }
     }
     Ok(session_records(cache.files, &projects_dir))
+}
+
+/// Scans the changed large transcripts `files` (path, length and change time
+/// as in [`claude_cost_records`]) one after the other, each on several
+/// threads or from where its last read ended, and updates the
+/// [`ResumeStore`] beside `cache_path`.
+fn scan_large_files(
+    cache_path: &Path,
+    transcripts: &[Transcript],
+    files: Vec<(String, &Path, u64, u64)>,
+) -> Vec<(String, CachedFile)> {
+    if files.is_empty() {
+        return Vec::new();
+    }
+    let store_path = ResumeStore::path(cache_path);
+    let mut store = ResumeStore::load(&store_path);
+    let oldest = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |now| u64::try_from(now.as_nanos()).unwrap_or(u64::MAX))
+        .saturating_sub(RESUME_MAX_AGE_NANOS);
+    let mut scanned = Vec::new();
+    for (key, path, len, modified_nanos) in files {
+        let previous = store.files.remove(&key);
+        let records = match scan_large_file(path, previous) {
+            Some((records, end)) => {
+                if let Some(end) = end.filter(|_| modified_nanos >= oldest) {
+                    store.files.insert(key.clone(), end);
+                }
+                records
+            }
+            None => match scan_file(path) {
+                Some(records) => records,
+                None => continue,
+            },
+        };
+        let file = CachedFile {
+            len,
+            modified_nanos,
+            records,
+        };
+        scanned.push((key, file));
+    }
+    let present: HashSet<&Path> = transcripts.iter().map(|t| t.path.as_path()).collect();
+    store
+        .files
+        .retain(|key, entry| present.contains(Path::new(key)) && entry.modified_nanos() >= oldest);
+    if let Ok(json) = serde_json::to_vec(&store) {
+        let _ = replace_file(&store_path, &json);
+    }
+    scanned
 }
 
 /// The records of all `files`, with each subagent's usage added to the
@@ -2098,5 +2398,138 @@ mod tests {
         assert!((activity.cost.unwrap() - data.total_cost).abs() < 1e-12);
         assert_eq!(activity.total_tokens, data.total_tokens);
         assert_eq!(activity.model.as_deref(), Some("claude-opus-5-6"));
+    }
+
+    /// Reads `path` on from `end` as the app does, and checks the result
+    /// against a plain read of the whole file, to the last bit of each cost.
+    fn read_on(
+        path: &Path,
+        end: Option<StoredEntry<StoredScan>>,
+    ) -> Option<StoredEntry<StoredScan>> {
+        // The stored form, as a file keeps it between two commands.
+        let end =
+            end.map(|end| serde_json::from_str(&serde_json::to_string(&end).unwrap()).unwrap());
+        let (records, end) = scan_large_file(path, end).unwrap();
+        let bits = |records: &[SessionCostRecord]| -> Vec<u64> {
+            records.iter().map(|r| r.cost.to_bits()).collect()
+        };
+        let whole = scan_file(path).unwrap();
+        assert_eq!(bits(&records), bits(&whole));
+        assert_eq!(
+            serde_json::to_string(&records).unwrap(),
+            serde_json::to_string(&whole).unwrap()
+        );
+        end
+    }
+
+    /// Lines of `count` messages over several days and models, two lines a
+    /// message, the usage of the second one larger.
+    fn many_messages(count: usize) -> String {
+        let mut text = String::from(
+            "{\"type\":\"user\",\"sessionId\":\"s-1\",\"message\":{\"role\":\"user\",\"content\":\"A first message that is longer than the forty characters shown\"}}\n",
+        );
+        for i in 0..count {
+            let at = format!("2026-12-{:02}T10:00:00.000Z", 1 + i / 150);
+            let model = ["claude-opus-5-6", "claude-sonnet-5-6"][i % 7 / 6];
+            for output in [1 + i, 10 + 3 * i] {
+                let usage = format!(r#"{{"input_tokens":{},"output_tokens":{output}}}"#, i % 13);
+                text += &assistant_line("s-1", &at, &format!("m{i}"), model, &usage);
+                text.push('\n');
+            }
+        }
+        text
+    }
+
+    #[test]
+    fn reading_on_from_the_last_read_gives_the_records_of_a_whole_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s-1.jsonl");
+        let text = many_messages(400);
+        let mut end = None;
+        // Steps that cut lines, and messages between their two lines.
+        let mut len = 0;
+        for step in [0, 1, 500, 40_000, 77, 3, 20_001, 13, usize::MAX] {
+            len = text.len().min(len + step.min(text.len()));
+            let old = std::fs::metadata(&path).map_or(0, |m| m.len() as usize);
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+                .unwrap();
+            std::io::Write::write_all(&mut file, &text.as_bytes()[old..len]).unwrap();
+            end = read_on(&path, end);
+            assert!(end.is_some());
+        }
+        assert_eq!(len, text.len());
+        let settled = end.unwrap();
+        let settled = serde_json::to_value(&settled).unwrap()["value"]["settled"].clone();
+        assert_eq!(settled.as_array().unwrap().len(), 400 - OPEN_MESSAGES);
+    }
+
+    #[test]
+    fn a_later_line_of_a_settled_message_is_counted_like_in_a_whole_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s-1.jsonl");
+        let mut text = many_messages(200);
+        std::fs::write(&path, &text).unwrap();
+        let end = read_on(&path, None);
+        text += &assistant_line(
+            "s-1",
+            "2026-12-20T10:00:00.000Z",
+            "m3",
+            "claude-opus-5-6",
+            r#"{"input_tokens":5,"output_tokens":900000}"#,
+        );
+        text.push('\n');
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        let old = std::fs::metadata(&path).unwrap().len() as usize;
+        std::io::Write::write_all(&mut file, &text.as_bytes()[old..]).unwrap();
+        let end = read_on(&path, end);
+        // Rewritten in place, longer than before: read from the start.
+        let other = many_messages(300).replace("m1", "n1");
+        std::fs::write(&path, other).unwrap();
+        read_on(&path, end);
+    }
+
+    /// A large transcript goes through the same cache as a small one, and a
+    /// second read keeps where the first ended beside it.
+    #[test]
+    fn a_large_transcript_that_grows_is_read_on_from_the_kept_place() {
+        let mut lines: Vec<String> = many_messages(400).lines().map(str::to_string).collect();
+        lines.push(format!(
+            r#"{{"type":"noise","pad":"{}"}}"#,
+            "x".repeat(RESUME_MIN_BYTES as usize)
+        ));
+        // A newline at the end of the file.
+        lines.push(String::new());
+        let home = claude_home(&[("s-1.jsonl", &lines)]);
+        let path = home.path().join(".claude/projects/-p/s-1.jsonl");
+        let json = |records: &[SessionCostRecord]| serde_json::to_string(records).unwrap();
+        assert_eq!(
+            json(&records_of(home.path())),
+            json(&scan_file(&path).unwrap())
+        );
+        let store = ResumeStore::load(&ResumeStore::path(&home.path().join("cost-cache.json")));
+        assert_eq!(store.files.len(), 1);
+
+        let more = assistant_line(
+            "s-1",
+            "2026-12-20T10:00:00.000Z",
+            "new",
+            "claude-opus-5-6",
+            r#"{"input_tokens":5,"output_tokens":7}"#,
+        );
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        std::io::Write::write_all(&mut file, format!("{more}\n").as_bytes()).unwrap();
+        assert_eq!(
+            json(&records_of(home.path())),
+            json(&scan_file(&path).unwrap())
+        );
     }
 }

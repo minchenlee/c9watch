@@ -272,11 +272,9 @@ impl PiProcessProbe for NoPiProcessProbe {
     }
 }
 
-/// sysinfo-backed probe. The `System` persists across polls so sysinfo only
-/// creates rows for new pids. A scan lists every pid with the minimal
-/// refresh kind, then reads argv and cwd only for node/bun/pi rows.
+/// sysinfo-backed probe over the shared table (`session::process_table`).
+/// A scan reads argv and cwd only for node/bun/pi rows.
 pub(crate) struct SysinfoPiProcessProbe {
-    system: sysinfo::System,
     flavor: super::pi::PiFlavor,
 }
 
@@ -286,46 +284,37 @@ impl SysinfoPiProcessProbe {
     }
 
     pub(crate) fn for_flavor(flavor: super::pi::PiFlavor) -> Self {
-        Self {
-            system: sysinfo::System::new(),
-            flavor,
-        }
+        Self { flavor }
     }
 }
 
 impl PiProcessProbe for SysinfoPiProcessProbe {
     fn scan(&mut self) -> PiProcessEvidence {
         match self.flavor {
-            super::pi::PiFlavor::Pi => {
-                scan_processes(&mut self.system, is_pi_candidate_name, classify_pi_process)
-            }
-            super::pi::PiFlavor::Omp => scan_processes(
-                &mut self.system,
-                is_omp_candidate_name,
-                classify_omp_process,
-            ),
+            super::pi::PiFlavor::Pi => scan_processes(is_pi_candidate_name, classify_pi_process),
+            super::pi::PiFlavor::Omp => scan_processes(is_omp_candidate_name, classify_omp_process),
         }
     }
 }
 
-/// List every pid with the minimal refresh kind, then read argv and cwd only
-/// for rows whose name passes `is_candidate_name`, and fold the classified
-/// rows into evidence. `system` persists across polls so sysinfo only creates
-/// rows for new pids.
+/// Read argv and cwd for the rows of the shared process table whose name
+/// passes `is_candidate_name`, and fold the classified rows into evidence.
 pub(crate) fn scan_processes(
+    is_candidate_name: fn(&str) -> bool,
+    classify: fn(&PiProcessRow<'_>) -> PiProcessClass,
+) -> PiProcessEvidence {
+    super::process_table::with_processes(|system| {
+        scan_processes_of(system, is_candidate_name, classify)
+    })
+    .unwrap_or(PiProcessEvidence::Unavailable)
+}
+
+fn scan_processes_of(
     system: &mut sysinfo::System,
     is_candidate_name: fn(&str) -> bool,
     classify: fn(&PiProcessRow<'_>) -> PiProcessClass,
 ) -> PiProcessEvidence {
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, UpdateKind};
-    if !sysinfo::IS_SUPPORTED_SYSTEM {
-        return PiProcessEvidence::Unavailable;
-    }
-    system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::new());
-    // The table always contains c9watch itself; empty means it failed.
-    if system.processes().is_empty() {
-        return PiProcessEvidence::Unavailable;
-    }
     let candidates: Vec<sysinfo::Pid> = system
         .processes()
         .iter()
@@ -338,7 +327,7 @@ pub(crate) fn scan_processes(
     // A pid may be reused between polls, so argv and cwd are re-read.
     system.refresh_processes_specifics(
         ProcessesToUpdate::Some(&candidates),
-        false,
+        true,
         ProcessRefreshKind::new()
             .with_cmd(UpdateKind::Always)
             .with_cwd(UpdateKind::Always),
@@ -445,26 +434,26 @@ mod tests {
             probe.scan();
             warm.push(started.elapsed());
         }
-        for (pid, process) in probe.system.processes() {
-            let name = process.name().to_string_lossy();
-            let argv0 = process
-                .cmd()
-                .first()
-                .map(|a| a.to_string_lossy().into_owned());
-            if name == "pi" || argv0.as_deref().is_some_and(|a| basename(a) == "pi") {
-                eprintln!(
-                    "pid={pid} name={name:?} cmd={:?} exe={:?} cwd={:?} start={}",
-                    process.cmd(),
-                    process.exe(),
-                    process.cwd(),
-                    process.start_time()
-                );
+        let count = super::super::process_table::with_processes(|system| {
+            for (pid, process) in system.processes() {
+                let name = process.name().to_string_lossy();
+                let argv0 = process
+                    .cmd()
+                    .first()
+                    .map(|a| a.to_string_lossy().into_owned());
+                if name == "pi" || argv0.as_deref().is_some_and(|a| basename(a) == "pi") {
+                    eprintln!(
+                        "pid={pid} name={name:?} cmd={:?} exe={:?} cwd={:?} start={}",
+                        process.cmd(),
+                        process.exe(),
+                        process.cwd(),
+                        process.start_time()
+                    );
+                }
             }
-        }
-        eprintln!(
-            "processes={} evidence={first:?}",
-            probe.system.processes().len()
-        );
+            system.processes().len()
+        });
+        eprintln!("processes={count:?} evidence={first:?}");
         eprintln!("cold={cold:?} warm={warm:?}");
     }
 
