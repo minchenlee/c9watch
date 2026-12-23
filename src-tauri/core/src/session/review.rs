@@ -497,7 +497,7 @@ fn record_review_in(
     provider: SessionProvider,
 ) -> Result<SessionReview, String> {
     let adapter = super::adapters::adapter(provider);
-    if !adapter.capabilities().activity {
+    if !adapter.capabilities().review {
         return Err(format!(
             "review is not supported for {} sessions (supported: Claude Code, Codex)",
             provider.label()

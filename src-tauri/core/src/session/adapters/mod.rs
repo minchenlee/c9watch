@@ -86,7 +86,8 @@ pub struct Capabilities {
     pub conversation: bool,
     /// An activity timeline can be extracted (`c9watch activity`, M13).
     pub activity: bool,
-    /// A review card can be built (`c9watch review`, the Review tab).
+    /// A review card can be built (`c9watch review`, the Review tab). It is
+    /// built from the timeline, so it needs `activity`.
     pub review: bool,
     /// Priced usage records (Cost tab, `cost` alert rule).
     pub cost: bool,

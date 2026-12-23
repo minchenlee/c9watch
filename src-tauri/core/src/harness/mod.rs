@@ -1359,6 +1359,7 @@ mod tests {
     fn features_are_the_adapters_capabilities() {
         for e in &registry().providers {
             let c = crate::session::adapters::capabilities(e.provider);
+            assert!(c.activity || !c.review, "{}: no timeline", e.label);
             let mut expected = Vec::new();
             if c.activity {
                 expected.push(Feature::Activity);
