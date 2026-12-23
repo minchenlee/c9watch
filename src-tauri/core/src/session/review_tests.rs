@@ -308,6 +308,10 @@ fn a_run_without_the_changes_says_nothing_about_them() {
         ));
         assert_eq!(kinds(&review), []);
         assert_eq!(review.verdict.level, VerdictLevel::Clear, "{commands:?}");
+        assert_eq!(
+            review.verdict.text,
+            "No flags. The last test run passed, but a command changed files after it."
+        );
     }
 }
 
@@ -926,6 +930,10 @@ fn a_piped_run_has_the_result_its_output_shows() {
     let review = after("");
     assert!(review.flags.is_empty(), "{:?}", review.flags);
     assert_eq!(review.verdict.level, VerdictLevel::Clear);
+    assert_eq!(
+        review.verdict.text,
+        "No flags. The result of the last test run is not known."
+    );
     let last = &review.commands.items[1];
     assert_eq!(last.result, Some(RunResult::Unknown));
     assert_eq!(last.unknown_because.as_deref(), Some("piped"));
@@ -1618,7 +1626,7 @@ fn cards_of_sessions_that_left_the_queue_window_are_dropped_from_memory() {
 #[test]
 fn a_stored_card_keeps_the_fields_its_json_leaves_out() {
     let mut review = oauth_session("All tests pass.");
-    review.facts.passed_after_last_edit = true;
+    review.facts.tested = Tested::Yes;
     review.facts.child_sessions = vec!["child".to_string()];
     assert!(!review.files.items.is_empty());
     review.files.items[0].no_test_needed = true;

@@ -857,8 +857,8 @@ event of the session's [activity](#activity--what-a-session-did) (`seq`). No
 flag is not a pass: the verdict is `passed` only when the last test run (or
 check) passed after the last edit. A command after it that is made to change
 files (`git merge`, `git pull`, `sed -i`, `cat > src/app.ts`) raises no flag,
-but the verdict is then `clear`. A run between `git stash` and `git stash pop`
-is not one of the work.
+but the verdict is then `clear`, and its sentence says why. A run between `git
+stash` and `git stash pop` is not one of the work.
 
 **Results.** A test or check run's `result` is `passed`, `failed` or `unknown`.
 c9watch reads the whole command, how it ended and what it printed:

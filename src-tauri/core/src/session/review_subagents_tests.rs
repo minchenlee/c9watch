@@ -315,13 +315,18 @@ fn a_subagent_without_a_record_may_have_done_anything() {
             *shown = Some(status);
         }
         let main = main_agent(vec![edited(5, CODE, "e1"), helper, ran(40, OK, "c1")]);
-        card_of(main, &[]).verdict.level
+        card_of(main, &[]).verdict
     };
-    assert_eq!(review(Some(60), OK), VerdictLevel::Clear);
-    assert_eq!(review(None, ActivityStatus::Pending), VerdictLevel::Clear);
+    for verdict in [review(Some(60), OK), review(None, ActivityStatus::Pending)] {
+        assert_eq!(verdict.level, VerdictLevel::Clear);
+        assert_eq!(
+            verdict.text,
+            "No flags. The last test run passed, but a subagent whose record is not there worked after it."
+        );
+    }
     // It ended before the tests, or never started.
-    assert_eq!(review(Some(30), OK), VerdictLevel::Passed);
-    assert_eq!(review(Some(60), FAILED), VerdictLevel::Passed);
+    assert_eq!(review(Some(30), OK).level, VerdictLevel::Passed);
+    assert_eq!(review(Some(60), FAILED).level, VerdictLevel::Passed);
 
     // It may have run the tests.
     let main = main_agent(vec![edited(5, CODE, "e1"), started(20, Some(30), "a1")]);

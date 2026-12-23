@@ -553,25 +553,27 @@ pub struct ReviewNumbers {
     pub last_test: Option<LastRun>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_check: Option<LastRun>,
-    /// The last run passed, after the last edit.
+    /// Whether the last run passed on the work as it is at the end.
     #[serde(skip)]
-    pub passed_after_last_edit: bool,
+    pub tested: Tested,
     /// The subagents with a card of their own whose records this card was
     /// built from too.
     #[serde(skip)]
     pub child_sessions: Vec<String>,
 }
 
-impl ReviewNumbers {
-    /// What the last run was, when it passed after the last edit.
-    fn passed_run(&self) -> Option<&'static str> {
-        let word = if self.last_test.is_some() {
-            "test run"
-        } else {
-            "check"
-        };
-        self.passed_after_last_edit.then_some(word)
-    }
+/// Whether the last run passed on the work as it is at the end.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Tested {
+    /// None ran, it did not pass, or files were edited after it.
+    #[default]
+    No,
+    Yes,
+    /// It passed, and a command changed files after it.
+    ChangedAfter,
+    /// It passed, and a subagent whose record is not there worked after it.
+    UnseenAfter,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -679,13 +681,13 @@ impl SessionReview {
         self.facts = ReviewNumbers {
             last_test: other.facts.last_test,
             last_check: other.facts.last_check,
-            passed_after_last_edit: other.facts.passed_after_last_edit,
+            tested: other.facts.tested,
             duration_ms: other.facts.duration_ms,
             ..std::mem::take(&mut self.facts)
         };
         self.ended_at = other.ended_at;
         self.ended_as = other.ended_as;
-        self.verdict = verdict(&self.flags, self.facts.passed_run());
+        self.verdict = verdict(&self.flags, &self.facts);
     }
 }
 
@@ -1148,12 +1150,18 @@ fn build_review(record: &Record, home: Option<&Path>, rules: &DangerRules) -> Se
     sort_flags(&mut notes);
 
     let is_changed_after = last_run_of.is_some_and(|run| run.changed_after);
-    let passed_after_last_edit = last_run.is_some_and(|run| {
-        run.result == Some(RunResult::Passed)
-            && edited_after(run.seq).is_empty()
-            && !is_changed_after
-            && !record.is_unread_after(&run.timestamp)
-    });
+    let tested = match last_run {
+        Some(run) if run.result == Some(RunResult::Passed) && edited_after(run.seq).is_empty() => {
+            if is_changed_after {
+                Tested::ChangedAfter
+            } else if record.is_unread_after(&run.timestamp) {
+                Tested::UnseenAfter
+            } else {
+                Tested::Yes
+            }
+        }
+        _ => Tested::No,
+    };
     let ended_as = ended_as(activity, claimed_high || claim.is_some());
     let summary = &activity.summary;
     let duration_ms = match (&summary.started_at, &summary.ended_at) {
@@ -1169,7 +1177,7 @@ fn build_review(record: &Record, home: Option<&Path>, rules: &DangerRules) -> Se
         subagents: summary.subagents,
         last_test,
         last_check,
-        passed_after_last_edit,
+        tested,
         child_sessions: Vec::new(),
     };
     SessionReview {
@@ -1183,7 +1191,7 @@ fn build_review(record: &Record, home: Option<&Path>, rules: &DangerRules) -> Se
         started_at: summary.started_at.clone(),
         ended_at: summary.ended_at.clone(),
         ended_as,
-        verdict: verdict(&flags, facts_row.passed_run()),
+        verdict: verdict(&flags, &facts_row),
         flags,
         notes,
         files,
@@ -1233,8 +1241,7 @@ fn may_have_run_unseen(record: &Record) -> bool {
             })
 }
 
-/// `passed`: what the last run was, when it passed after the last edit.
-fn verdict(flags: &[ReviewFlag], passed: Option<&str>) -> Verdict {
+fn verdict(flags: &[ReviewFlag], facts: &ReviewNumbers) -> Verdict {
     let more = |n: usize| match n {
         0 => String::new(),
         1 => " 1 more flag below.".to_string(),
@@ -1263,24 +1270,45 @@ fn verdict(flags: &[ReviewFlag], passed: Option<&str>) -> Verdict {
             text: format!("{}.{}", high.title, more(flags.len() - 1)),
         };
     }
-    match (flags.len(), passed) {
-        (0, Some(run)) => Verdict {
-            level: VerdictLevel::Passed,
-            text: format!("No flags, and the last {run} passed after the last edit."),
-        },
-        (0, None) => Verdict {
-            level: VerdictLevel::Clear,
-            text: "No flags. The rules cover failing or missing test runs, test changes, sensitive paths and dangerous commands; no flag is not a pass.".to_string(),
-        },
-        (1, _) => Verdict {
-            level: VerdictLevel::Look,
-            text: "1 thing to look at before you trust this.".to_string(),
-        },
-        (n, _) => Verdict {
-            level: VerdictLevel::Look,
-            text: format!("{n} things to look at before you trust this."),
-        },
-    }
+    let (level, text) = match flags.len() {
+        0 => no_flags(facts),
+        1 => (
+            VerdictLevel::Look,
+            "1 thing to look at before you trust this.".to_string(),
+        ),
+        n => (
+            VerdictLevel::Look,
+            format!("{n} things to look at before you trust this."),
+        ),
+    };
+    Verdict { level, text }
+}
+
+/// The verdict without a flag. It is no pass when the tests did not pass on
+/// the work as it is at the end, and then says why.
+fn no_flags(facts: &ReviewNumbers) -> (VerdictLevel, String) {
+    let (run, name) = match (&facts.last_test, &facts.last_check) {
+        (Some(run), _) => (Some(run), "test run"),
+        (None, run) => (run.as_ref(), "check"),
+    };
+    let is_unknown = run.is_some_and(|run| run.result == RunResult::Unknown);
+    let text = match facts.tested {
+        Tested::Yes => {
+            let text = format!("No flags, and the last {name} passed after the last edit.");
+            return (VerdictLevel::Passed, text);
+        }
+        Tested::ChangedAfter => {
+            format!("No flags. The last {name} passed, but a command changed files after it.")
+        }
+        Tested::UnseenAfter => format!(
+            "No flags. The last {name} passed, but a subagent whose record is not there worked after it."
+        ),
+        Tested::No if is_unknown => {
+            format!("No flags. The result of the last {name} is not known.")
+        }
+        Tested::No => "No flags. The rules cover failing or missing test runs, test changes, sensitive paths and dangerous commands; no flag is not a pass.".to_string(),
+    };
+    (VerdictLevel::Clear, text)
 }
 
 fn ended_as(activity: &SessionActivity, claims: bool) -> EndedAs {
@@ -2268,7 +2296,7 @@ fn add_unrecorded_changes(
     review.flags.extend(flag);
     review.files.unrecorded = listed.into_iter().map(|(file, _)| file).collect();
     sort_flags(&mut review.flags);
-    review.verdict = verdict(&review.flags, review.facts.passed_run());
+    review.verdict = verdict(&review.flags, &review.facts);
 }
 
 // ── Time ────────────────────────────────────────────────────────────
@@ -2693,7 +2721,7 @@ struct StoredCard {
     review: SessionReview,
     /// The card's fields that its JSON leaves out (`serde(skip)`), which a
     /// later step still reads. A field added there must be added here too.
-    passed_after_last_edit: bool,
+    tested: Tested,
     child_sessions: Vec<String>,
     /// `no_test_needed` of each of `review.files.items`, in order.
     no_test_needed: Vec<bool>,
@@ -2710,7 +2738,7 @@ impl StoredCard {
             provider,
             session_id: session_id.to_string(),
             built_from: built_from.to_string(),
-            passed_after_last_edit: review.facts.passed_after_last_edit,
+            tested: review.facts.tested,
             child_sessions: review.facts.child_sessions.clone(),
             no_test_needed: review
                 .files
@@ -2728,7 +2756,7 @@ impl StoredCard {
         if self.no_test_needed.len() != review.files.items.len() {
             return None;
         }
-        review.facts.passed_after_last_edit = self.passed_after_last_edit;
+        review.facts.tested = self.tested;
         review.facts.child_sessions = self.child_sessions;
         for (file, flag) in review.files.items.iter_mut().zip(self.no_test_needed) {
             file.no_test_needed = flag;
