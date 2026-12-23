@@ -147,9 +147,27 @@ pub(crate) fn steps(segments: &[Segment], list: usize) -> Vec<Step> {
 /// and so is a heredoc given to a shell (`bash <<'EOF'`). Other heredocs
 /// are left out.
 pub(crate) fn segments(command: &str) -> Vec<Segment> {
-    let mut reader = Reader::new(command, 0);
+    segments_of(command, &|words| {
+        let text = script_of(words)?;
+        Some(Script { text, once: true })
+    })
+}
+
+/// [`segments`], where `script_in` gives the script that the words of a
+/// command run, which is read in its place.
+pub(crate) fn segments_of(command: &str, script_in: &ScriptIn) -> Vec<Segment> {
+    let mut reader = Reader::new(command, 0, script_in);
     reader.read_list(End::Text, 0, 0, &Context::default());
     reader.out
+}
+
+type ScriptIn = dyn Fn(&[String]) -> Option<Script>;
+
+/// The script that a command gives to a shell.
+pub(crate) struct Script {
+    pub text: String,
+    /// It runs once. If not, it is read as the body of a loop.
+    pub once: bool,
 }
 
 /// Nesting beyond this is left as text.
@@ -264,7 +282,8 @@ struct OpenGroup {
     is_function: bool,
 }
 
-struct Reader {
+struct Reader<'a> {
+    script_in: &'a ScriptIn,
     chars: Vec<char>,
     at: usize,
     out: Vec<Segment>,
@@ -275,9 +294,10 @@ struct Reader {
     bodies: Vec<Option<String>>,
 }
 
-impl Reader {
-    fn new(text: &str, lists: usize) -> Self {
+impl<'a> Reader<'a> {
+    fn new(text: &str, lists: usize, script_in: &'a ScriptIn) -> Self {
         Self {
+            script_in,
             chars: text.chars().collect(),
             at: 0,
             out: Vec::new(),
@@ -1117,10 +1137,15 @@ impl Reader {
         segment.errexit = state.context.errexit;
         segment.negated = std::mem::take(&mut state.negated);
         state.closed = None;
-        state.context.apply_set(&segment.words);
+        // In a pipe it runs in a shell of its own; after `||` it may not
+        // run.
+        let before = self.out.last().filter(|last| last.list == state.list);
+        if op != "|" && before.is_none_or(|last| !matches!(last.op, "|" | "||")) {
+            state.context.apply_set(&segment.words);
+        }
         let index = self.out.len();
         self.out.push(segment);
-        if !state.heredoc_keys.is_empty() || script_of(&self.out[index].words).is_some() {
+        if !state.heredoc_keys.is_empty() || (self.script_in)(&self.out[index].words).is_some() {
             state
                 .scripts
                 .push((index, std::mem::take(&mut state.heredoc_keys)));
@@ -1134,18 +1159,19 @@ impl Reader {
         // Last first, so the indexes of the others stay right.
         for (index, keys) in std::mem::take(&mut state.scripts).into_iter().rev() {
             let segment = &self.out[index];
-            let script = script_of(&segment.words).or_else(|| {
-                reads_script_from_input(segment)
+            let script = (self.script_in)(&segment.words).or_else(|| {
+                let text = reads_script_from_input(segment)
                     .then(|| keys.iter().rev().find_map(|key| self.bodies[*key].clone()))
-                    .flatten()
+                    .flatten()?;
+                Some(Script { text, once: true })
             });
             let Some(script) = script.filter(|_| state.depth < MAX_DEPTH) else {
                 continue;
             };
-            let mut inner = Reader::new(&script, self.lists);
+            let mut inner = Reader::new(&script.text, self.lists, self.script_in);
             let mut context = Context {
-                conditional: segment.conditional,
-                times: segment.times,
+                conditional: segment.conditional || !script.once,
+                times: segment.times.filter(|_| script.once),
                 elevated: segment.elevated
                     || program_at(&segment.words).is_some_and(|program| program.elevated),
                 pipefail: false,
@@ -1159,7 +1185,9 @@ impl Reader {
             }
             let is_eval = program_at(&segment.words)
                 .is_some_and(|program| program_name(&segment.words[program.at]) == "eval");
-            let kind = if is_eval {
+            let kind = if !script.once {
+                Group::Branch
+            } else if is_eval {
                 Group::Brace
             } else {
                 Group::Subshell

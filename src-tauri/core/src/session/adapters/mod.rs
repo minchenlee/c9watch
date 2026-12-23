@@ -32,6 +32,7 @@ use crate::session::history::{DeepSearchHit, HistoryEntry, SearchQuery};
 use crate::session::local_index::import::IndexPass;
 use crate::session::owners::ProviderSourceOwners;
 use crate::session::record_health::RecordHealth;
+use crate::session::review_subagents::SubagentActivity;
 use crate::session::source::{
     DetectedSession, DetectionDiagnostics, ProviderPayload, SessionIdentity, SessionProvider,
 };
@@ -471,11 +472,17 @@ pub trait ProviderAdapter: Sync {
         Err(crate::session::activity::not_supported(self.provider()))
     }
 
-    /// The files that the subagents of `session_id` changed, as their own
-    /// records name them. Empty for a harness whose subagents are sessions
-    /// of their own (Codex), or that has none.
-    fn subagent_edits(&self, home: &Path, session_id: &str) -> Vec<String> {
-        let _ = (home, session_id);
+    /// What the subagents of `session_id` did, as their own records tell it,
+    /// for the review card (`session::review_subagents`). `activity` is what
+    /// [`Self::activity`] gave for the session. Needs
+    /// [`Capabilities::review`].
+    fn subagents(
+        &self,
+        home: &Path,
+        session_id: &str,
+        activity: &RawActivity,
+    ) -> Vec<SubagentActivity> {
+        let _ = (home, session_id, activity);
         Vec::new()
     }
 

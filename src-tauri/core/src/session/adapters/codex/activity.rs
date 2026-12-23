@@ -143,6 +143,7 @@ use crate::session::activity::{
     RawActivity, RawEvent, RawKind, ReviewFacts,
 };
 use crate::session::codex_archive::CodexTokenUsage;
+use crate::session::review_subagents::SubagentActivity;
 use crate::session::rollout_file;
 use crate::session::skipped_tests::EditedLines;
 use crate::session::source::{SessionIdentity, SessionProvider};
@@ -209,6 +210,59 @@ pub(crate) fn extract_under(sessions_root: &Path, thread_id: &str) -> Result<Raw
     raw.events
         .extend(child_thread_events(&others, thread_id, days));
     Ok(raw)
+}
+
+/// What the threads that a session spawned did, and those that these spawned,
+/// for the review card. `activity` is that of the session.
+pub(crate) fn subagents(home: &Path, activity: &RawActivity) -> Vec<SubagentActivity> {
+    subagents_under(
+        &crate::session::codex_archive::default_sessions_root(home),
+        activity,
+    )
+}
+
+/// [`subagents`] with the rollout files read under `sessions_root`.
+fn subagents_under(sessions_root: &Path, activity: &RawActivity) -> Vec<SubagentActivity> {
+    fn spawned(activity: &RawActivity) -> impl Iterator<Item = (&String, Option<&String>)> {
+        activity
+            .events
+            .iter()
+            .filter_map(|event| match &event.kind {
+                RawKind::Subagent {
+                    child_session_key: Some(key),
+                    agent_type,
+                    ..
+                } => Some((key, agent_type.as_ref())),
+                _ => None,
+            })
+    }
+    // Its key, the key of the one among the session's own that it is or
+    // belongs to, and its role.
+    let mut open: Vec<(String, String, Option<String>)> = spawned(activity)
+        .map(|(key, role)| (key.clone(), key.clone(), role.cloned()))
+        .collect();
+    let mut seen: HashSet<String> = open.iter().map(|(key, ..)| key.clone()).collect();
+    let mut found = Vec::new();
+    while let Some((key, shown_as, label)) = open.pop() {
+        let Some((_, thread_id)) = key.split_once(':') else {
+            continue;
+        };
+        let Ok(activity) = extract_under(sessions_root, thread_id) else {
+            continue;
+        };
+        for (key, role) in spawned(&activity) {
+            if seen.insert(key.clone()) {
+                open.push((key.clone(), shown_as.clone(), role.cloned()));
+            }
+        }
+        found.push(SubagentActivity {
+            shown_as: Some(shown_as),
+            label,
+            own_session: Some(thread_id.to_string()),
+            activity,
+        });
+    }
+    found
 }
 
 /// The ids of the Codex threads under `home/.codex/sessions` that start with
@@ -372,6 +426,8 @@ struct Extractor {
     review: ReviewFacts,
     session_cwd: Option<String>,
     turn_cwd: Option<String>,
+    /// The git branch when the thread started.
+    first_branch: Option<String>,
     first: Option<(i64, String)>,
     last: Option<(i64, String)>,
     /// Model of the latest `turn_context`.
@@ -488,9 +544,11 @@ impl Extractor {
             Some("session_meta") => {
                 if let Some(cwd) = non_empty_str(payload.get("cwd")) {
                     self.session_cwd = Some(cwd.to_string());
+                    self.review.set_folder(timestamp, cwd);
                 }
                 if let Some(branch) = non_empty_str(payload.pointer("/git/branch")) {
                     self.review.git_branch = Some(branch.to_string());
+                    self.first_branch.get_or_insert_with(|| branch.to_string());
                 }
                 let history_mode = payload.get("history_mode").and_then(Value::as_str);
                 self.patches.paginated = history_mode == Some("paginated");
@@ -499,8 +557,9 @@ impl Extractor {
                 if let Some(model) = payload.get("model").and_then(Value::as_str) {
                     self.model = model.to_string();
                 }
-                if self.turn_cwd.is_none() {
-                    self.turn_cwd = non_empty_str(payload.get("cwd")).map(str::to_string);
+                if let Some(cwd) = non_empty_str(payload.get("cwd")) {
+                    self.turn_cwd.get_or_insert_with(|| cwd.to_string());
+                    self.review.set_folder(timestamp, cwd);
                 }
             }
             Some("event_msg") if payload_type == Some("token_count") => {
@@ -1079,11 +1138,20 @@ impl Extractor {
             )
             .map(|(_, count)| count)
             .collect();
+        let events: Vec<RawEvent> = self.events.into_iter().flatten().collect();
+        let first_command = events
+            .iter()
+            .find(|event| matches!(event.kind, RawKind::Command { .. }));
+        self.review.branches = first_command
+            .and_then(|event| event.call_id.clone())
+            .zip(self.first_branch)
+            .into_iter()
+            .collect();
         RawActivity {
             project_path: self.session_cwd.or(self.turn_cwd),
             started_at: self.first.map(|(_, timestamp)| timestamp),
             ended_at: self.last.map(|(_, timestamp)| timestamp),
-            events: self.events.into_iter().flatten().collect(),
+            events,
             cost: self.session_usage.cost(),
             review: self.review,
         }
@@ -2504,6 +2572,12 @@ mod tests {
         ]);
         let facts = raw.review;
         assert_eq!(facts.git_branch.as_deref(), Some("feature/x"));
+        // The branch of the start: the first command is on it.
+        assert_eq!(
+            facts.branches,
+            [("c1".to_string(), "feature/x".to_string())]
+        );
+        assert_eq!(facts.folders, [(at(0), "/synthetic/project".to_string())]);
         let message = facts.last_agent_message.unwrap();
         assert_eq!(
             (message.timestamp.as_str(), message.text.as_str()),
@@ -4202,6 +4276,80 @@ mod tests {
                 json!(format!("codex:{after}")),
             ]
         );
+    }
+
+    /// What a spawned thread did, and one that this one spawned, is read for
+    /// the review card of the first.
+    #[test]
+    fn synthetic_spawned_threads_are_read_for_the_card() {
+        let child_meta = |seconds, id: &str, parent: &str, role: &str| {
+            line(
+                seconds,
+                "session_meta",
+                json!({"id": id, "cwd": "/synthetic/project",
+                    "source": {"subagent": {"thread_spawn": {
+                        "parent_thread_id": parent, "depth": 1, "agent_role": role}}}}),
+            )
+        };
+        let grandchild = "00000000-0000-7000-8000-00000000cccc";
+        let name = |time: &str, thread: &str| rollout_name("2026-03-01", time, thread);
+        let run = |seconds, id: &str, command: &str| {
+            function_call(seconds, "exec_command", id, json!({"cmd": command}))
+        };
+        let root = synthetic_root(&[
+            (
+                &name("10-00-00", THREAD),
+                &[
+                    meta(0),
+                    run(1, "c1", "cargo test"),
+                    exit_output(2, "c1", 0),
+                    event(90, json!({"type": "task_complete"})),
+                ],
+            ),
+            (
+                &name("10-00-30", CHILD),
+                &[
+                    child_meta(30, CHILD, THREAD, "worker"),
+                    run(31, "c2", "npm test"),
+                    exit_output(32, "c2", 1),
+                ],
+            ),
+            (
+                &name("10-00-40", grandchild),
+                &[
+                    child_meta(40, grandchild, CHILD, "explorer"),
+                    run(41, "c3", "ls"),
+                ],
+            ),
+        ]);
+        let raw = extract_under(root.path(), THREAD).unwrap();
+        let found = subagents_under(root.path(), &raw);
+        let found: Vec<_> = found
+            .iter()
+            .map(|subagent| {
+                assert_eq!(
+                    subagent.shown_as.as_deref(),
+                    Some(format!("codex:{CHILD}").as_str())
+                );
+                let commands = subagent.activity.events.iter();
+                let commands: Vec<_> = commands.filter_map(|event| event.call_id.clone()).collect();
+                (
+                    subagent.own_session.as_deref().unwrap(),
+                    subagent.label.as_deref().unwrap(),
+                    commands,
+                )
+            })
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (CHILD, "worker", vec!["c2".to_string()]),
+                (grandchild, "explorer", vec!["c3".to_string()]),
+            ]
+        );
+        // A thread that is gone is left out.
+        std::fs::remove_file(root.path().join(name("10-00-30", CHILD))).unwrap();
+        assert_eq!(subagents_under(root.path(), &raw), []);
     }
 
     /// Codex compressed the first file of a resumed thread and its

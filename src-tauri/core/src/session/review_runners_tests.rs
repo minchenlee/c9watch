@@ -1,7 +1,7 @@
 use super::*;
 
 fn runner(command: &str) -> Option<Runner> {
-    let segments = segments(command);
+    let segments = commands_in(command);
     let mut runs = segments.iter().filter_map(|s| run_in(&s.words));
     runs.next().map(|run| run.runner)
 }
@@ -129,15 +129,90 @@ fn commands_that_only_name_a_test() {
 
 #[test]
 fn a_run_on_another_machine_or_in_a_container() {
-    let run = |command: &str| {
-        let segments = segments(command);
-        run_in(&segments[0].words).unwrap()
+    let words = |command: &str| -> Vec<(String, bool)> {
+        let segments = commands_in(command);
+        let each = segments.iter();
+        each.map(|s| (s.words.join(" "), s.times == Some(1)))
+            .collect()
     };
-    assert!(run("ssh box 'cd app && npm test'").by_status);
-    assert!(run("docker exec app sh -c 'npm test'").by_status);
-    // The exit status is `tail`'s, there as here.
-    assert!(!run("ssh box 'npm test 2>&1 | tail -5'").by_status);
-    assert!(!run("docker exec app sh -c 'npm test; true'").by_status);
+    let once = |texts: &[&str]| -> Vec<(String, bool)> {
+        let each = texts.iter();
+        each.map(|text| ((*text).to_string(), true)).collect()
+    };
+    for command in [
+        "ssh -p 22 box 'cd app && npm test 2>&1 | tail -5'",
+        "ssh box cd app '&&' npm test '2>&1' '|' tail -5",
+        "docker exec -it app sh -c 'cd app && npm test 2>&1 | tail -5'",
+        "docker compose run --rm app bash -lc 'cd app && npm test 2>&1 | tail -5'",
+        "timeout 60 bash -c 'cd app && npm test 2>&1 | tail -5'",
+    ] {
+        assert_eq!(
+            words(command),
+            once(&["cd app", "npm test", "tail -5"]),
+            "{command}"
+        );
+        assert_eq!(check_kind(command), Some(CheckKind::Test), "{command}");
+    }
+    assert_eq!(words("ssh box"), once(&["ssh box"]));
+    // Once for each file.
+    let each = "xargs -I{} sh -c 'npm test -- {}'";
+    assert_eq!(words(each), [("npm test -- {}".to_string(), false)]);
+}
+
+#[test]
+fn what_the_options_of_a_run_change() {
+    let run = |command: &str| {
+        let segments = commands_in(command);
+        segments.iter().find_map(|s| run_in(&s.words)).unwrap()
+    };
+    for (command, goes_on) in [
+        ("npm test", false),
+        ("npm test -w web", false),
+        ("npm test --workspaces --if-present", true),
+        ("npm test -w web -w api", true),
+        ("pnpm test", false),
+        ("pnpm --filter web test", false),
+        ("pnpm -r test", true),
+        ("pnpm --filter './packages/*' test", true),
+        ("yarn workspaces foreach -A run test", true),
+        ("make test", false),
+        ("make -j4 test", false),
+        ("make -kj4 test", true),
+        ("make -C kit test", false),
+        ("make --keep-going test", true),
+        ("mvn -Dmaven.test.failure.ignore=true verify", true),
+        ("./run-tests.sh", true),
+        ("bash scripts/test.sh", true),
+        // One file of tests has one summary.
+        ("node login.test.mjs", false),
+        ("ruby test/login_test.rb", false),
+    ] {
+        assert_eq!(run(command).goes_on, goes_on, "{command}");
+    }
+    for (command, by_status) in [
+        ("ruff check .", true),
+        ("ruff check --exit-zero .", false),
+        ("golangci-lint run --issues-exit-code=0", false),
+        ("mvn -fn verify", false),
+        // npm 7 and 8 end with 0 when the tests of a package fail.
+        ("npm test --workspaces", false),
+        // `find` does not care either, but for `-exec … +`.
+        ("find . -name '*.test.js' -exec npx mocha {} ';'", false),
+        ("find . -name '*.test.js' -exec npx mocha {} +", true),
+        ("find . -name '*.test.js' | xargs npx mocha", true),
+    ] {
+        assert_eq!(run(command).by_status, by_status, "{command}");
+    }
+    for (command, repeated) in [
+        ("xargs npx mocha", false),
+        ("xargs -n1 npx mocha", true),
+        ("xargs -P 4 -I{} npx mocha {}", true),
+        ("find . -exec npx mocha {} ';'", true),
+    ] {
+        assert_eq!(run(command).repeated, repeated, "{command}");
+    }
+    assert!(run("npx eslint . --max-warnings 0").strict);
+    assert!(!run("npx eslint .").strict);
 }
 
 #[test]

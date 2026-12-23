@@ -182,26 +182,31 @@ fn a_run_in_the_background_ends_with_its_notification() {
 fn a_run_in_the_background_is_read_from_its_file() {
     let file = |content: &str, start: u64| {
         let lines = content.split('\n').count() as u64;
-        json!({
+        json!({"type": "text", "file": {
             "filePath": FILE, "content": content, "numLines": lines,
             "startLine": start, "totalLines": start + lines - 1,
-        })
+        }})
+    };
+    let read_back = |run: &mut BackgroundRun, path: &str, result: Value| {
+        let file = ShownFile::read(&Value::Null, Some(&result)).unwrap();
+        run.read_back(path, &file)
     };
     // Not at its end yet: a pass so far says nothing.
     let mut run = background("cargo test");
-    let shown = run.read_back(FILE, &file(PASSED, 1)).unwrap();
+    let shown = read_back(&mut run, FILE, file(PASSED, 1)).unwrap();
     assert_eq!(shown.result, RunResult::Unknown);
-    let shown = run.read_back(FILE, &file(FAILED, 1)).unwrap();
+    let shown = read_back(&mut run, FILE, file(FAILED, 1)).unwrap();
     assert_eq!(shown.result, RunResult::Failed);
     // At its end, with the line that Claude Code adds.
     let mut run = background("cargo test 2>&1 | tail -5");
     let content = format!("{PASSED}\n\n[exited with code 0]\n");
-    let shown = run.read_back(FILE, &file(&content, 1)).unwrap();
+    let shown = read_back(&mut run, FILE, file(&content, 1)).unwrap();
     assert_eq!(shown.result, RunResult::Passed);
     assert_eq!(shown.line.as_deref(), Some(PASSED));
     assert_eq!(run.exit_code(), Some(0));
     // Another file.
-    assert_eq!(run.read_back("/tmp/other.output", &file(&content, 1)), None);
+    let other = "/tmp/other.output";
+    assert_eq!(read_back(&mut run, other, file(&content, 1)), None);
 }
 
 #[test]
@@ -249,4 +254,98 @@ fn only_test_runs_and_checks_are_followed_in_the_background() {
     let result = json!({"backgroundTaskId": "b1", "backgroundOutputPath": FILE});
     let read = BashResult::read(&block, Some(&result), ActivityStatus::Ok);
     assert!(read.background_run("toolu_1", "npm run dev").is_none());
+}
+
+// ── The transcript of a subagent: what the model was shown ──────────
+
+fn shown_to_a_subagent(content: &str) -> Value {
+    json!({"type": "tool_result", "content": content, "is_error": false})
+}
+
+#[test]
+fn a_subagents_run_is_read_from_what_the_model_was_shown() {
+    let long = |shown: &str| {
+        format!(
+            "<persisted-output>\nOutput too large (61.5KB). Full output saved to: \
+             /Users/dev/.claude/projects/p/s1/tool-results/a.txt\n\n\
+             Preview (first 2KB):\n{shown}\n...\n</persisted-output>"
+        )
+    };
+    let reminder = "<system-reminder>\nThe tests have FAILED before.\n</system-reminder>";
+    let (passed, failed, unknown) = (RunResult::Passed, RunResult::Failed, RunResult::Unknown);
+    for (command, content, result, line) in [
+        ("cargo test", PASSED.to_string(), passed, Some(PASSED)),
+        ("cargo test; true", FAILED.to_string(), failed, Some(FAILED)),
+        (
+            "cargo test -q",
+            "(Bash completed with no output)".to_string(),
+            passed,
+            None,
+        ),
+        // The words are Claude Code's, not the runner's.
+        (
+            "cargo test | tail -3",
+            format!("{PASSED}\n\n{reminder}\n"),
+            passed,
+            Some(PASSED),
+        ),
+        (
+            "cd ../lib && cargo test; true",
+            format!("{PASSED}\nShell cwd was reset to /Users/dev/sample-project"),
+            passed,
+            Some(PASSED),
+        ),
+        // Only the start: the end may have a failure.
+        ("cargo test; true", long(PASSED), unknown, Some(PASSED)),
+        ("cargo test; true", long(FAILED), failed, Some(FAILED)),
+        ("cargo test", long(PASSED), passed, None),
+    ] {
+        let block = shown_to_a_subagent(&content);
+        let read = BashResult::read(&block, None, ActivityStatus::Ok);
+        assert_eq!((read.ended, read.exit_code()), (Ended::Ok, Some(0)));
+        let run = read.outcome(command).unwrap();
+        assert_eq!(run.result, result, "{command}: {content}");
+        assert_eq!(run.line.as_deref(), line, "{command}: {content}");
+    }
+    let failed = json!({"type": "tool_result", "is_error": true,
+        "content": format!("Exit code 101\n{FAILED}")});
+    let read = BashResult::read(&failed, None, ActivityStatus::Error);
+    assert_eq!(read.exit_code(), Some(101));
+}
+
+#[test]
+fn a_subagents_run_in_the_background_is_followed() {
+    let started = || {
+        let content = format!(
+            "Command running in background with ID: bqpf629m1. Output is being written to: \
+             {FILE}. You will be notified when it completes."
+        );
+        let block = shown_to_a_subagent(&content);
+        let read = BashResult::read(&block, None, ActivityStatus::Ok);
+        assert_eq!(read.ended, Ended::Background);
+        read.background_run("toolu_1", "cargo test").unwrap()
+    };
+    let read_back = |run: &mut BackgroundRun, content: &str| {
+        let block = shown_to_a_subagent(content);
+        run.read_back(FILE, &ShownFile::read(&block, None).unwrap())
+    };
+    let mut run = started();
+    let shown = read_back(&mut run, &format!("1\t\n2\t{FAILED}\n3\t"));
+    assert_eq!(shown.unwrap().result, RunResult::Failed);
+
+    // Whether it is all there: the last line says so.
+    let mut run = started();
+    let shown = read_back(&mut run, &format!("1\t{PASSED}\n2\t"));
+    assert_eq!(shown.unwrap().result, RunResult::Unknown);
+    let content = format!("     1\u{2192}{PASSED}\n     2\u{2192}[exited with code 0]\n");
+    let shown = read_back(&mut run, &content);
+    assert_eq!(shown.unwrap().result, RunResult::Passed);
+    assert_eq!(run.exit_code(), Some(0));
+    assert!(ShownFile::read(&shown_to_a_subagent("File does not exist."), None).is_none());
+
+    let stopped = shown_to_a_subagent(
+        "{\"message\":\"Successfully stopped task: bqpf629m1\",\"task_id\":\"bqpf629m1\"}",
+    );
+    let task = stopped_task(&stopped, None).unwrap();
+    assert!(started().stopped(&task).is_some());
 }

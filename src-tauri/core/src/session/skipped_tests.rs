@@ -33,6 +33,19 @@ impl EditedLines {
         self.skips_removed += u32::from(self.skips_a_test(line));
     }
 
+    /// Adds what changes `old` into `new`, line by line.
+    pub fn replace(&mut self, old: &str, new: &str) {
+        let old: Vec<&str> = old.lines().collect();
+        let new: Vec<&str> = new.lines().collect();
+        let kept = kept_lines(&old, &new);
+        let (mut left, mut right) = (0, 0);
+        for (old_at, new_at) in kept.into_iter().chain([(old.len(), new.len())]) {
+            old[left..old_at].iter().for_each(|line| self.remove(line));
+            new[right..new_at].iter().for_each(|line| self.add(line));
+            (left, right) = (old_at + 1, new_at + 1);
+        }
+    }
+
     /// Lines that skip a test, beyond those that were there: moving or
     /// rewording one skips nothing.
     pub fn skips(&self) -> u32 {
@@ -47,6 +60,50 @@ impl EditedLines {
             })
         })
     }
+}
+
+/// The lines of `old` that are still there in `new`, by their index in both:
+/// a longest common subsequence. Of two long texts, only what they begin and
+/// end with.
+fn kept_lines(old: &[&str], new: &[&str]) -> Vec<(usize, usize)> {
+    const MAX_CELLS: usize = 1_000_000;
+    let same = |(a, b): &(&&str, &&str)| a == b;
+    let start = old.iter().zip(new).take_while(same).count();
+    let (old_rest, new_rest) = (&old[start..], &new[start..]);
+    let pairs_back = old_rest.iter().rev().zip(new_rest.iter().rev());
+    let end = pairs_back.take_while(same).count();
+    let rows = &old_rest[..old_rest.len() - end];
+    let columns = &new_rest[..new_rest.len() - end];
+
+    let mut kept: Vec<(usize, usize)> = (0..start).map(|at| (at, at)).collect();
+    let width = columns.len() + 1;
+    if (rows.len() + 1) * width <= MAX_CELLS {
+        // The length of the longest one from each pair of lines on.
+        let mut longest = vec![0_u32; (rows.len() + 1) * width];
+        for (row, old_line) in rows.iter().enumerate().rev() {
+            for (column, new_line) in columns.iter().enumerate().rev() {
+                longest[row * width + column] = if old_line == new_line {
+                    longest[(row + 1) * width + column + 1] + 1
+                } else {
+                    let down = longest[(row + 1) * width + column];
+                    down.max(longest[row * width + column + 1])
+                };
+            }
+        }
+        let (mut row, mut column) = (0, 0);
+        while row < rows.len() && column < columns.len() {
+            if rows[row] == columns[column] {
+                kept.push((start + row, start + column));
+                (row, column) = (row + 1, column + 1);
+            } else if longest[(row + 1) * width + column] >= longest[row * width + column + 1] {
+                row += 1;
+            } else {
+                column += 1;
+            }
+        }
+    }
+    kept.extend((0..end).map(|at| (old.len() - end + at, new.len() - end + at)));
+    kept
 }
 
 /// How a test is skipped in the language of the file at `path`.
@@ -189,6 +246,41 @@ mod tests {
         ] {
             assert!(!skips(path, line), "{path}: {line}");
         }
+    }
+
+    #[test]
+    fn a_text_that_replaces_another_adds_and_removes_whole_lines() {
+        let counts = |old: &str, new: &str| {
+            let mut edit = EditedLines::of("a.test.ts");
+            edit.replace(old, new);
+            (edit.added, edit.removed, edit.skips())
+        };
+        assert_eq!(counts("a", "a"), (0, 0, 0));
+        assert_eq!(counts("", "a\nb\n"), (2, 0, 0));
+        assert_eq!(counts("a\nb\n", ""), (0, 2, 0));
+        assert_eq!(counts("a\nb\nc", "a\nc"), (0, 1, 0));
+        assert_eq!(counts("a\nb\nc", "a\nx\ny\nc"), (2, 1, 0));
+        assert_eq!(counts("a\nb\nc\nd", "b\nx\nd\ne"), (2, 2, 0));
+        assert_eq!(counts("a\na\na", "a\na"), (0, 1, 0));
+        assert_eq!(counts("a\nb\na", "b\na\nb"), (1, 1, 0));
+        assert_eq!(
+            counts(
+                "it('logs in', () => {\n  go();\n});",
+                "it.skip('logs in', () => {\n  go();\n});"
+            ),
+            (1, 1, 1)
+        );
+        // Moved with the test it was on.
+        assert_eq!(
+            counts("it.skip('a');\nit('b');", "it('b');\nit.skip('a');"),
+            (1, 1, 0)
+        );
+        // Too long to compare line by line: only the ends are.
+        let long = |word: &str| -> String {
+            let lines = (0..2000).map(|at| format!("{word} {at}\n"));
+            format!("first\n{}last\n", lines.collect::<String>())
+        };
+        assert_eq!(counts(&long("a"), &long("b")), (2000, 2000, 0));
     }
 
     #[test]

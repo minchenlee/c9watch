@@ -16,6 +16,7 @@ use crate::session::local_index::import::IndexPass;
 use crate::session::local_index::{source_state, SourceState};
 use crate::session::owners::ProviderSourceOwners;
 use crate::session::report::{CodexThread, CodexThreads, CodexWaits, ReportRecord};
+use crate::session::review_subagents::SubagentActivity;
 use crate::session::source::SessionProvider;
 use crate::session::source::{
     health_from_last_timestamp, DetectedSession, ProviderPayload, SessionIdentity,
@@ -232,6 +233,15 @@ impl ProviderAdapter for CodexAdapter {
 
     fn activity(&self, home: &Path, session_id: &str) -> Result<RawActivity, String> {
         activity::extract(home, session_id)
+    }
+
+    fn subagents(
+        &self,
+        home: &Path,
+        _session_id: &str,
+        activity: &RawActivity,
+    ) -> Vec<SubagentActivity> {
+        activity::subagents(home, activity)
     }
 
     fn activity_session_ids(&self, home: &Path, prefix: &str) -> Vec<String> {

@@ -984,7 +984,46 @@ struct AgentMeta {
     /// The parent transcript's tool call the launch happened in (the REPL
     /// call), when it is not `tool_use_id` itself.
     enclosing_tool_use_id: Option<String>,
+    /// The subagent that started this one, when it was not the main agent.
+    parent_agent_id: Option<String>,
     finished: Option<bool>,
+}
+
+/// How a subagent was started, from the meta file beside its transcript.
+pub(crate) struct SubagentStart(AgentMeta);
+
+impl SubagentStart {
+    pub fn read(transcript: &Path) -> Option<Self> {
+        let text = fs::read_to_string(transcript.with_extension("meta.json")).ok()?;
+        serde_json::from_str(&text).ok().map(Self)
+    }
+
+    /// What it was asked to do, else its type.
+    pub fn label(&self) -> Option<String> {
+        let texts = [&self.0.description, &self.0.agent_type];
+        let label = texts.into_iter().flatten().find(|t| !t.trim().is_empty());
+        label.cloned()
+    }
+
+    /// The one of `calls` that started it, or that started the subagent it
+    /// belongs to. `others`: the subagents of the session, by agent id.
+    pub fn call_in(
+        &self,
+        calls: &HashSet<&str>,
+        others: &HashMap<String, SubagentStart>,
+    ) -> Option<String> {
+        let mut meta = &self.0;
+        // Not more steps than there are subagents: no way around in a ring.
+        for _ in 0..=others.len() {
+            let ids = [&meta.tool_use_id, &meta.enclosing_tool_use_id];
+            let mut ids = ids.into_iter().flatten();
+            if let Some(id) = ids.find(|id| calls.contains(id.as_str())) {
+                return Some(id.clone());
+            }
+            meta = &others.get(meta.parent_agent_id.as_deref()?)?.0;
+        }
+        None
+    }
 }
 
 /// The transcript of the nested subagent (see [`nested_subagents`]) whose

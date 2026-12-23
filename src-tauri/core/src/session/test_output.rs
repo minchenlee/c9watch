@@ -92,6 +92,12 @@ impl Runner {
         matches!(self, Self::Script | Self::Yarn)
     }
 
+    /// Can be told to end with 0 when tests failed, where the command does
+    /// not show it: in a script, a Makefile or a `pom.xml`.
+    pub(crate) fn can_ignore_tests(self) -> bool {
+        self.is_script() || matches!(self, Self::Maven | Self::Gradle)
+    }
+
     /// Prints nothing when all is well.
     fn is_silent(self) -> bool {
         matches!(
@@ -153,8 +159,11 @@ enum Mark {
     Fail,
     /// One of its tests failed: that tells when the summary is not there.
     OneFail,
-    /// Something in a script failed. It counts unless a run passed after it.
+    /// What starts a script says that it failed. When a run passed after
+    /// that, something went on, and the result is not clear.
     WeakFail,
+    /// A program crashed: the script itself when nothing passed after it.
+    Crash,
     /// It ended without running a test.
     Empty,
     /// Another part begins.
@@ -184,7 +193,9 @@ const fn rule(runner: Runner, mark: Mark, pattern: &'static str) -> Rule {
     }
 }
 
-use Mark::{Empty, Fail, First, OneFail, Part, PartPass, Pass, Second, Start, Stopped, WeakFail};
+use Mark::{
+    Crash, Empty, Fail, First, OneFail, Part, PartPass, Pass, Second, Start, Stopped, WeakFail,
+};
 use Runner as R;
 
 const RULES: &[Rule] = &[
@@ -541,10 +552,11 @@ const RULES: &[Rule] = &[
     rule(R::Tox, Start, r"^nox > Ran ([0-9]+) sessions:$"),
     rule(R::Tox, Part, r"^nox > \* .*: (?:success|skipped)$"),
     rule(R::Gradle, Pass, r"^BUILD SUCCESSFUL in "),
+    // With `ignoreFailures` the build is successful all the same.
     rule(
         R::Gradle,
         Fail,
-        r"^(?:BUILD FAILED in |FAILURE: Build failed)",
+        r"^(?:BUILD FAILED in |FAILURE: Build failed|There were failing tests\.)",
     ),
     rule(R::Maven, Pass, r"^(?:\[INFO\] )?BUILD SUCCESS$"),
     rule(
@@ -581,7 +593,7 @@ const RULES: &[Rule] = &[
     rule(
         R::Eslint,
         Fail,
-        r"^[✖×] [0-9]+ problems? \([1-9][0-9]* errors?",
+        r"^(?:[✖×] [0-9]+ problems? \([1-9][0-9]* errors?|ESLint found too many warnings )",
     ),
     rule(R::SvelteCheck, Pass, r"^svelte-check found 0 errors"),
     rule(
@@ -654,7 +666,7 @@ const RULES: &[Rule] = &[
     rule(
         R::Script,
         WeakFail,
-        r"^npm (?:ERR!|error) (?:Test failed|code E|Lifecycle script|Missing script)",
+        r"^npm (?:ERR!|error) +(?:Test failed|Missing script|Lifecycle script|Error: command failed|(?:code|path|workspace|location|command) \S|(?:in workspace|at location): )",
     ),
     rule(
         R::Script,
@@ -681,8 +693,14 @@ const RULES: &[Rule] = &[
         WeakFail,
         r"^\[(?:warn|error)\] Code style issues found",
     ),
+    // `make -k`, `make -i` go on; the first says so at its end.
+    rule(
+        R::Script,
+        WeakFail,
+        r"^g?make(?:\[[0-9]+\])?: Target .* not remade because of errors",
+    ),
     // The last line when an error ends the process.
-    rule(R::Script, WeakFail, r"^Node\.js v[0-9]+\.[0-9]+\.[0-9]+$"),
+    rule(R::Script, Crash, r"^Node\.js v[0-9]+\.[0-9]+\.[0-9]+$"),
     rule(R::Yarn, Pass, r"^(?:✨ +)?Done in [0-9.]+s\.$"),
 ];
 
@@ -748,6 +766,11 @@ pub(crate) struct View {
     pub filters: Vec<LineFilter>,
     /// It went through a program that can have changed anything.
     pub opaque: bool,
+    /// What it printed on standard error is not there.
+    pub no_errors: bool,
+    /// What cut the start read the output of other runs too, or of several
+    /// rounds of a loop: the end of this run can be missing.
+    pub joint: bool,
 }
 
 impl View {
@@ -766,7 +789,7 @@ pub(crate) struct LineFilter {
 }
 
 impl LineFilter {
-    fn lets(&self, line: &str) -> bool {
+    pub(crate) fn lets(&self, line: &str) -> bool {
         self.any_of.iter().any(|re| re.is_match(line)) != self.invert
     }
 }
@@ -782,6 +805,15 @@ pub(crate) struct Run {
     /// It also measures how much of the code the tests run, which can make
     /// it fail.
     pub coverage: bool,
+    /// After a part that failed it runs the next, and its last lines need
+    /// not say so: see [`Found::goes_on`](super::review_runners::Found).
+    pub goes_on: bool,
+    /// Warnings make it fail too.
+    pub strict: bool,
+    /// The words of its command.
+    pub words: Vec<String>,
+    /// Where the command goes before it (`cd web && …`).
+    pub folders: Vec<String>,
 }
 
 /// What the output says about a run.
@@ -792,11 +824,31 @@ pub(crate) enum Said {
     Passed(Option<String>),
     /// It looks passed, but the lines may leave out that it failed.
     Unclear(String),
-    Failed(String),
+    /// It looks passed, but before that a part of it failed, as the line
+    /// says.
+    PartFailed(String),
+    Failed {
+        line: String,
+        by: By,
+    },
     /// It ended without running a test.
-    NoneRan(String),
+    NoneRan {
+        line: String,
+        /// Nothing else can have made it fail.
+        at_end: bool,
+    },
     /// The runner is not there, or the script or folder is not.
     NotStarted(String),
+}
+
+/// What says that a run failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum By {
+    /// A test runner, of its own tests.
+    Tests,
+    Check,
+    /// The program that started the script: `npm error …`, `make: *** …`.
+    Wrapper,
 }
 
 /// One run's summary.
@@ -812,6 +864,19 @@ struct Report {
     doubtful: bool,
     /// How many runs it can stand for (a line per test binary).
     count: u32,
+    /// The line before it where a part of the script failed.
+    after_failure: Option<usize>,
+}
+
+impl Report {
+    fn failed_by(&self) -> By {
+        match self.runner {
+            R::Script | R::Yarn => By::Wrapper,
+            R::Coverage => By::Check,
+            runner if runner.is_check() => By::Check,
+            _ => By::Tests,
+        }
+    }
 }
 
 impl Run {
@@ -830,6 +895,28 @@ impl Run {
             || self.runner.is_script()
                 && report.runner != R::Yarn
                 && (self.kind == CheckKind::Check || !report.passed || !report.runner.is_check())
+    }
+
+    /// Whether the view may leave out that a part of the run failed.
+    fn may_hide_a_part(&self) -> bool {
+        // The last lines of the parts that one run can have, of tools that
+        // do not count for each other.
+        const FAILURES: &[&str] = &[
+            "test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+            "      Tests  1 failed | 4 passed (5)",
+            "Tests:       1 failed, 4 passed, 5 total",
+            "# fail 1",
+            "1 failed, 4 passed in 0.01s",
+            "FAIL\tlab/a\t0.005s",
+        ];
+        let view = &self.view;
+        // `npm error …`, `make: *** …` and Jest's summary are on standard
+        // error, and more can come after a summary.
+        (self.runner.is_script() && (view.no_errors || view.end_cut))
+            || (self.goes_on
+                && (view.start_cut
+                    || view.end_cut
+                    || FAILURES.iter().any(|line| !view.shows(line))))
     }
 
     /// Whether the view may leave out that too little of the code ran in
@@ -852,30 +939,43 @@ impl Run {
 pub(crate) fn read(lines: &[String], runs: &[Run]) -> Vec<Option<Said>> {
     let mut out: Vec<Option<Said>> = vec![None; runs.len()];
     let reports = reports(lines, runs);
-    let not_started = || {
-        let line = lines.iter().find(|line| NOT_STARTED.is_match(line))?;
-        Some(Said::NotStarted(shown(line)))
-    };
     // `npm test` failed because its script or its tool is not there.
-    let is_script = |report: &Report| report.runner == R::Script && !report.passed;
-    if runs.len() == 1 && reports.iter().all(is_script) {
-        if let Some(said) = not_started() {
-            return vec![Some(said)];
+    let is_wrapper = |report: &Report| report.runner == R::Script && !report.passed;
+    for (out, run) in out.iter_mut().zip(runs) {
+        let own = reports.iter().filter(|report| run.can_print(report));
+        if own.into_iter().all(is_wrapper) {
+            *out = not_started(lines, run).map(|at| Said::NotStarted(shown(&lines[at])));
         }
     }
+    if out.iter().all(Option::is_some) {
+        return out;
+    }
 
-    let said = |report: &Report, run: &Run| {
+    let said = |report: &Report, index: usize| {
+        let run = &runs[index];
         let line = shown(&lines[report.line]);
         let view = &run.view;
         // Of the parts of a run, those with tests may be cut.
         let in_parts = matches!(report.runner, R::CargoTest | R::Go | R::Dotnet);
         let is_part = in_parts && (view.start_cut || !view.filters.is_empty());
         if !report.passed {
-            Said::Failed(line)
-        } else if report.doubtful || run.may_hide_coverage(report) {
+            let by = report.failed_by();
+            Said::Failed { line, by }
+        } else if let Some(at) = report.after_failure.filter(|_| runs.len() == 1) {
+            Said::PartFailed(shown(&lines[at]))
+        } else if report.doubtful
+            || run.may_hide_coverage(report)
+            || run.may_hide_a_part()
+            || (view.joint && (index + 1 < runs.len() || run.times != 1))
+            || (in_parts && may_be_anothers(report, run, runs))
+            || (run.strict && has_warnings(&line))
+        {
             Said::Unclear(line)
         } else if report.ran == Some(0) && !is_part {
-            Said::NoneRan(line)
+            Said::NoneRan {
+                line,
+                at_end: is_all_there_is(lines, report),
+            }
         } else if report.ran == Some(0) && report.runner == R::Go {
             // `[no test files]` says nothing of the other packages.
             Said::Unclear(line)
@@ -885,19 +985,19 @@ pub(crate) fn read(lines: &[String], runs: &[Run]) -> Vec<Option<Said>> {
     };
     // A checker prints a line for each error, and those are its own.
     let is_anothers = |run: &Run, report: &Report| {
-        report.runner.is_check()
-            && run.runner != report.runner
-            && runs.iter().any(|other| other.runner == report.runner)
+        run.runner != report.runner && runs.iter().any(|other| other.runner == report.runner)
     };
     let one_each = runs.len() > 1
         && reports.len() == runs.len()
         && runs.iter().zip(&reports).all(|(run, report)| {
             run.times == 1 && run.can_print(report) && !is_anothers(run, report)
         })
-        && reports.iter().all(|report| report.runner != R::Coverage);
+        && reports
+            .iter()
+            .all(|report| report.runner != R::Coverage && report.after_failure.is_none());
     if one_each {
-        for ((out, run), report) in out.iter_mut().zip(runs).zip(&reports) {
-            *out = Some(said(report, run));
+        for (index, (out, report)) in out.iter_mut().zip(&reports).enumerate() {
+            *out = Some(said(report, index));
         }
         return out;
     }
@@ -913,8 +1013,16 @@ pub(crate) fn read(lines: &[String], runs: &[Run]) -> Vec<Option<Said>> {
                 .iter()
                 .position(is_own)
                 .or_else(|| runs.iter().position(|run| run.can_print(report)));
-            if let Some(run) = run {
-                out[run].get_or_insert_with(|| said(report, &runs[run]));
+            // What the tests say of themselves comes first.
+            let is_better = |run: usize| match &out[run] {
+                None => true,
+                Some(Said::Failed { by, .. }) => {
+                    *by != By::Tests && report.failed_by() == By::Tests
+                }
+                Some(_) => false,
+            };
+            if let Some(run) = run.filter(|run| is_better(*run)) {
+                out[run] = Some(said(report, run));
             }
         }
         return out;
@@ -923,7 +1031,7 @@ pub(crate) fn read(lines: &[String], runs: &[Run]) -> Vec<Option<Said>> {
     // A pass: a summary for each run of the kind.
     for kind in [CheckKind::Test, CheckKind::Check] {
         let own: Vec<usize> = (0..runs.len())
-            .filter(|run| runs[*run].kind == kind)
+            .filter(|run| runs[*run].kind == kind && out[*run].is_none())
             .collect();
         let mut left: Vec<(&Report, u32)> = reports
             .iter()
@@ -934,12 +1042,15 @@ pub(crate) fn read(lines: &[String], runs: &[Run]) -> Vec<Option<Said>> {
         // The tools first: a script can have printed any of the others.
         let mut order = own.clone();
         order.sort_by_key(|run| runs[*run].runner.is_script());
+        let last_script = runs.iter().rposition(|run| run.runner.is_script());
         for run in order {
-            let found = left
-                .iter_mut()
-                .find(|(report, count)| *count >= runs[run].times && runs[run].can_print(report));
-            if let Some((report, count)) = found {
-                *count -= runs[run].times;
+            // When a script failed, what passed after that is not its own.
+            let can_be_its = |report: &Report| {
+                !runs[run].runner.is_script()
+                    || report.after_failure.is_none()
+                    || (last_script == Some(run) && !is_anothers(&runs[run], report))
+            };
+            if let Some(report) = take_summaries(&mut left, &runs[run], can_be_its) {
                 given.push((run, report));
             }
         }
@@ -958,7 +1069,7 @@ pub(crate) fn read(lines: &[String], runs: &[Run]) -> Vec<Option<Said>> {
                 .iter()
                 .filter(|other| own.len() == 1 && other.passed && runs[run].can_print(other))
                 .max_by_key(|other| (other.ran.unwrap_or(0), !other.doubtful, other.line));
-            out[run] = Some(match (said(report, &runs[run]), best) {
+            out[run] = Some(match (said(report, run), best) {
                 (Said::Passed(_), Some(best)) => Said::Passed(Some(shown(&lines[best.line]))),
                 (said, _) => said,
             });
@@ -972,10 +1083,86 @@ pub(crate) fn read(lines: &[String], runs: &[Run]) -> Vec<Option<Said>> {
     }
     if let ([out @ None], [run]) = (&mut out[..], runs) {
         let unclear = reports.iter().rev().find(|report| run.can_print(report));
-        *out = not_started().or_else(|| unclear.map(|report| said(report, run)));
+        // One that is clear stands for fewer rounds than there were.
+        *out = unclear.map(|report| Said::Unclear(shown(&lines[report.line])));
     }
     out
 }
+
+/// Takes a passing summary for each time that `run` ran out of `left` (with
+/// how many runs each can stand for), when there are as many; the last one.
+fn take_summaries<'a>(
+    left: &mut [(&'a Report, u32)],
+    run: &Run,
+    can_be_its: impl Fn(&Report) -> bool,
+) -> Option<&'a Report> {
+    // What a tool printed itself is not what a script printed.
+    let is_free = |report: &Report, count: u32| !run.runner.is_script() || count == report.count;
+    let enough = left.iter_mut().find(|(report, count)| {
+        *count >= run.times
+            && run.can_print(report)
+            && is_free(report, *count)
+            && can_be_its(report)
+    });
+    if let Some((report, count)) = enough {
+        *count -= run.times;
+        return Some(report);
+    }
+    // A tool prints one each time. A script can print several.
+    let mut own: Vec<_> = left
+        .iter_mut()
+        .filter(|(report, count)| *count > 0 && report.runner == run.runner)
+        .collect();
+    if run.runner.is_script() || u32::try_from(own.len()).ok()? < run.times {
+        return None;
+    }
+    let mut last = None;
+    for (report, count) in own.iter_mut().take(run.times as usize) {
+        *count = 0;
+        last = Some(*report);
+    }
+    last
+}
+
+/// Whether all the lines of `report`, one per test binary or package, can be
+/// those of another run, or another round of it, because this one ended
+/// before its first.
+fn may_be_anothers(report: &Report, run: &Run, runs: &[Run]) -> bool {
+    let ended_early = match report.runner {
+        R::CargoTest => "error: could not compile `a` (lib test) due to 1 previous error",
+        R::Go => "FAIL\tlab/a [build failed]",
+        _ => "/work/a.cs(1,1): error CS1002: ; expected [/work/a.csproj]",
+    };
+    let several = runs.iter().filter(|run| run.can_print(report)).count() > 1 || run.times != 1;
+    several && (run.view.no_errors || !run.view.shows(ended_early))
+}
+
+/// Whether the summary of a checker counts warnings.
+fn has_warnings(line: &str) -> bool {
+    static WARNINGS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\b[1-9][0-9]* warnings?\b").expect("a valid pattern"));
+    WARNINGS.is_match(line)
+}
+
+/// Whether a run that found no test ended there: a script can do more after
+/// it, and fail at that.
+fn is_all_there_is(lines: &[String], report: &Report) -> bool {
+    match report.runner {
+        // It says the exit status, and then where it looked.
+        R::Vitest | R::Jest => !lines[report.line].ends_with("code 0"),
+        _ => lines[report.end + 1..]
+            .iter()
+            .all(|line| line.is_empty() || line.starts_with("npm ") || BY_WRAPPER.is_match(line)),
+    }
+}
+
+/// What the program that started a script prints after one that failed.
+static BY_WRAPPER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"^(?:g?make(?:\[[0-9]+\])?: | *(?:ELIFECYCLE|WARN) |error Command failed |info Visit |error: script "|error: [Rr]ecipe )"#,
+    )
+    .expect("a valid pattern")
+});
 
 /// The summaries in the lines that can be one of the runs', by line.
 fn reports(lines: &[String], runs: &[Run]) -> Vec<Report> {
@@ -1011,6 +1198,10 @@ fn reports(lines: &[String], runs: &[Run]) -> Vec<Report> {
     let mut runners: Vec<Runner> = found.iter().map(|f| f.runner).collect();
     runners.sort_by_key(|runner| *runner as u8);
     runners.dedup();
+    // `ok 1 - a test` is in the output of both.
+    if runners.contains(&R::Tap) && runs.iter().all(|run| run.runner != R::Bats) {
+        runners.retain(|runner| *runner != R::Bats);
+    }
     let mut reports: Vec<Report> = Vec::new();
     for runner in runners {
         // The views of the runs this could be a summary of.
@@ -1039,8 +1230,9 @@ fn reports(lines: &[String], runs: &[Run]) -> Vec<Report> {
     });
     reports.dedup_by_key(|report| (report.line, report.passed));
 
-    // `make: *** Error 1` and a type error in a script do not count when
-    // tests passed after them: the script went on.
+    // `make: *** Error 1` and a type error in a script are not its result
+    // when tests passed after them: the script went on. Whether it passed
+    // is not clear then, unless it was a check that it does not mind.
     let is_weak = |report: &Report| {
         report.runner == R::Script || (report.runner.is_check() && !is_own(report.runner))
     };
@@ -1049,9 +1241,41 @@ fn reports(lines: &[String], runs: &[Run]) -> Vec<Report> {
         .filter(|report| report.passed && !report.runner.is_check())
         .map(|report| report.end)
         .max();
+    // `npm test -ws` and `pnpm -r test` print this for each package whose
+    // tests failed.
+    let is_package = |report: &Report| {
+        let line = &lines[report.line];
+        line.contains("ERR_PNPM_RECURSIVE_")
+            || (line.starts_with("npm ") && line.contains(" Lifecycle script"))
+    };
+    let goes_on = runs.iter().all(|run| run.goes_on);
+    let mut failed_part = None;
     reports.retain(|report| {
-        report.passed || !is_weak(report) || last_pass.is_none_or(|end| report.line > end)
+        if report.passed || !is_weak(report) || last_pass.is_none_or(|end| report.line > end) {
+            return true;
+        }
+        // What the tests start can crash too, and that can be a test.
+        let is_wrapper = report.runner == R::Script
+            && (goes_on || runs.len() > 1 || !is_crash(&lines[report.line]));
+        if is_wrapper {
+            failed_part.get_or_insert(report.line);
+        }
+        is_wrapper && is_package(report) && goes_on
     });
+    for report in reports.iter_mut().filter(|report| report.passed) {
+        report.after_failure = failed_part.filter(|line| *line < report.line);
+    }
+    if let [run] = runs {
+        let is_script = run.runner.is_script();
+        let is_part = ((is_script || run.times != 1)
+            && reports.iter().any(|report| found_none(lines, report)))
+            || (is_script && run.view.start_cut && is_after_another(lines))
+            // A suite that does not load can end without a summary.
+            || (is_script && goes_on && lines.iter().any(|line| is_error(line)));
+        for report in reports.iter_mut().filter(|report| report.passed) {
+            report.doubtful |= is_part && report.ran != Some(0);
+        }
+    }
 
     // What a script does after the tests can fail in a way not known here.
     if runs.iter().any(|run| run.runner.is_script()) {
@@ -1066,6 +1290,44 @@ fn reports(lines: &[String], runs: &[Run]) -> Vec<Report> {
     reports
 }
 
+/// Whether `report` is of a runner that found no test, and ends with an error
+/// at that.
+fn found_none(lines: &[String], report: &Report) -> bool {
+    let line = &lines[report.line];
+    report.passed
+        && report.ran == Some(0)
+        && (matches!(
+            report.runner,
+            R::Pytest | R::Unittest | R::Playwright | R::Nextest | R::Dart
+        ) || line.ends_with("exiting with code 1"))
+}
+
+/// Whether a package manager started a script after others: `> b@1.0.0 test`
+/// with something before it.
+fn is_after_another(lines: &[String]) -> bool {
+    static HEADER: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^> \S+@[0-9]\S* \S+(?: /.*)?$").expect("a valid pattern"));
+    lines
+        .iter()
+        .skip_while(|line| line.is_empty())
+        .skip(1)
+        .any(|line| HEADER.is_match(line))
+}
+
+/// Whether a line is that of an error: `TypeError: …`, `Traceback (…`.
+fn is_error(line: &str) -> bool {
+    static ERROR: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^\W*(?:(?:[A-Za-z_][\w.]*)?(?:Error|Exception)|ERROR|FATAL|FAIL(?:ED|URE)?|error|fatal|panic|Traceback|not ok)\b")
+            .expect("a valid pattern")
+    });
+    ERROR.is_match(line)
+}
+
+/// Whether a line is the last that Node.js prints when an error ends it.
+fn is_crash(line: &str) -> bool {
+    line.starts_with("Node.js v")
+}
+
 /// Whether a line speaks of a failure.
 fn says_trouble(line: &str) -> bool {
     static NONE: LazyLock<Regex> = LazyLock::new(|| {
@@ -1073,34 +1335,122 @@ fn says_trouble(line: &str) -> bool {
             .expect("a valid pattern")
     });
     static TROUBLE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)\b(?:errors?|err|fail|fails|failed|failures?|failing|fatal|panic|panicked|exception|traceback|abort|aborted|killed|denied|not ok|not found|no such|missing|invalid|unknown|unable|cannot|couldn't|can't|could not|did not|not the \w+ command)\b|error:|ERR!|[✗✘✖❌]")
+        Regex::new(r"(?i)\b(?:errors?|err|fail|fails|failed|failures?|failing|fatal|panic|panicked|exception|traceback|abort|aborted|killed|denied|not ok|not found|no such|missing|invalid|unknown|unable|cannot|couldn't|can't|could not|did not|not the \w+ command)\b|\b(?:code|status) [1-9]|error:|ERR!|[✗✘✖❌]")
             .expect("a valid pattern")
     });
     !line.is_empty() && TROUBLE.is_match(&NONE.replace_all(line, ""))
 }
 
-/// The run did not start: its program, script or folder is not there.
-static NOT_STARTED: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r#"(?x)
-        :\ command\ not\ found(?:$|:)                       # bash, zsh
-        | ^(?:/bin/)?sh:\ (?:line\ )?[0-9]+:\ .*:\ not\ found$
-        | \bcd:\ .*(?:[Nn]o\ such\ file|[Nn]ot\ a\ directory)
-        | ^npm\ (?:ERR!|error)\ (?:[Mm]issing\ script|could\ not\ determine\ executable|enoent\ Could\ not\ read\ package\.json|npx\ canceled\ due\ to\ missing\ packages)
-        | ^Command\ "[^"]+"\ not\ found
-        | ^note:\ a\ package\.json\ script\ "[^"]+"\ was\ not\ found
-        | \bERR_PNPM_(?:NO_SCRIPT|NO_IMPORTER_MANIFEST_FOUND|RECURSIVE_EXEC_FIRST_FAIL.*not\ found)
-        | ^error:?\ (?:Command|Script\ not\ found)\ "[^"]+"(?:\ not\ found)?
-        | ^Usage\ Error:\ Couldn't\ find\ a\ script
-        | :\ No\ module\ named\ \S+$
-        | ^error:\ (?:no\ such\ command|could\ not\ find\ `Cargo\.toml`)
-        | ^g?make:\ \*\*\*\ No\ (?:rule\ to\ make\ target|targets\ specified)
-        | ^go:\ (?:go\.mod\ file\ not\ found|cannot\ find\ main\ module)
-        | This\ is\ not\ the\ tsc\ command
-        "#,
-    )
-    .expect("a valid pattern")
-});
+/// The line that says that a run did not start: its program, its script or
+/// its folder is not there. What runs in the tests can print such lines
+/// too, so it has to be about what the command names.
+fn not_started(lines: &[String], run: &Run) -> Option<usize> {
+    /// The first group is what is missing.
+    static MISSING: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+        [
+            // bash, zsh, dash; Poetry, Bundler, pyenv, rbenv
+            r"^(?:.*[:)] ?)?[Cc]ommand not found: (\S+)$",
+            r"^(?:.*: )?([^\s:]+): command not found$",
+            r"^\S*sh: (?:line )?[0-9]+: ([^\s:]+): not found$",
+            r"^(?:.*: )?([^\s:]+): (?:No such file or directory|Permission denied)$",
+            // Python, Node.js
+            r"^\S*python\S*: No module named (\S+?)(?:\.__main__;.*)?$",
+            r"can't open file '([^']+)'",
+            r"^Error: Cannot find module '([^']+)'$",
+            // The scripts of a package
+            r#"^npm (?:ERR!|error) [Mm]issing script: "?([^"\s]+)"?$"#,
+            r#"\bERR_PNPM_NO_SCRIPT\S*\s+Missing script: "?([^"\s]+)"#,
+            r#"^(?:error |.*ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL +)?Command "([^"]+)" not found"#,
+            r#"^(?:error: Script not found|note: a package\.json script) "([^"]+)""#,
+            r#"^Usage Error: Couldn't find a script named "([^"]+)""#,
+            // Other runners of tools and targets
+            r"^error: Failed to spawn: `([^`]+)`",
+            r"^Error: the command (\S+) could not be found within PATH",
+            r"^error: no such command: `([^`]+)`",
+            r"^g?make: \*\*\* No rule to make target ['`]([^']+)'\.  Stop",
+            r"^error: Justfile does not contain recipe `([^`]+)`",
+            r#"^task: Task "([^"]+)" does not exist"#,
+            r"^Don't know how to build task '([^']+)'",
+        ]
+        .iter()
+        .map(|pattern| Regex::new(pattern).expect("a valid pattern"))
+        .collect()
+    });
+    static FOLDER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"\bcd(?::[0-9]+)?: (?:(?:no such file or directory|not a directory): (.+)|(.+): (?:No such file or directory|Not a directory))$",
+        )
+        .expect("a valid pattern")
+    });
+    /// A program, and what it says when it has nothing to run.
+    static NOTHING_THERE: LazyLock<Vec<(&str, Regex)>> = LazyLock::new(|| {
+        [
+            ("npm", r"^npm (?:ERR!|error) (?:enoent Could not read package\.json|No workspaces found)|^-ws is not a valid "),
+            ("npx", r"^npm (?:ERR!|error) (?:could not determine executable|npx canceled due to missing packages)"),
+            ("tsc", r"This is not the tsc command"),
+            ("pnpm", r"\bERR_PNPM_NO_IMPORTER_MANIFEST_FOUND\b"),
+            ("yarn", r"^error Couldn't find a package\.json file"),
+            ("cargo", r"^error: (?:could not find `Cargo\.toml`|unexpected argument |package ID specification .* did not match|no (?:test|bin|example|bench) target named )"),
+            ("go", r"^go: (?:go\.mod file not found|cannot find main module)"),
+            ("make", r"^g?make: \*\*\* No targets specified"),
+            ("just", r"^error: No justfile found"),
+            ("mvn", r"there is no POM in this directory"),
+            ("docker", r"^(?:Error(?: response from daemon)?: No such (?:container|service)|(?:ERROR: )?Cannot connect to the Docker daemon|service .* is not running)"),
+            ("ssh", r"^ssh: (?:connect to host |Could not resolve hostname )"),
+        ]
+        .iter()
+        .map(|(program, pattern)| (*program, Regex::new(pattern).expect("a valid pattern")))
+        .collect()
+    });
+    let words = &run.words;
+    // The file with its folders, or its name alone.
+    let is_named = |name: &str| {
+        words.iter().any(|word| {
+            word == name
+                || (name.starts_with('/') && name.ends_with(&format!("/{word}")))
+                || word.rsplit('/').next() == Some(name)
+        }) || (name == "test"
+            && words
+                .iter()
+                .any(|word| matches!(word.as_str(), "t" | "tst")))
+    };
+    // `npm test` starts `vitest`, which is not installed. npm prints the
+    // script before it runs it.
+    let is_scripts_own = |name: &str| {
+        let starts = |script: &str| {
+            super::shell::segments(script)
+                .iter()
+                .any(|segment| segment.words.iter().any(|word| word == name))
+        };
+        run.runner.is_script()
+            && (super::review_runners::run_in(&[name.to_string()]).is_some()
+                || lines.iter().filter_map(|line| script_in(line)).any(starts))
+    };
+    lines.iter().position(|line| {
+        if let Some(groups) = FOLDER.captures(line) {
+            let folder = groups.get(1).or(groups.get(2));
+            return run.folders.iter().any(|own| {
+                own.starts_with(['~', '$']) || folder.is_some_and(|folder| folder.as_str() == own)
+            });
+        }
+        let missing = MISSING.iter().find_map(|pattern| pattern.captures(line));
+        if let Some(name) = missing.and_then(|groups| groups.get(1)) {
+            return is_named(name.as_str()) || is_scripts_own(name.as_str());
+        }
+        NOTHING_THERE.iter().any(|(program, pattern)| {
+            words
+                .iter()
+                .any(|word| word.rsplit('/').next() == Some(program))
+                && pattern.is_match(line)
+        })
+    })
+}
+
+/// The script in a line that a package manager prints before it runs it:
+/// `> vitest run`, and `$ vitest run` with Yarn and Bun.
+fn script_in(line: &str) -> Option<&str> {
+    line.strip_prefix("> ").or_else(|| line.strip_prefix("$ "))
+}
 
 /// A line as the card shows it.
 fn shown(line: &str) -> String {
@@ -1113,7 +1463,8 @@ fn shown(line: &str) -> String {
 /// nothing in the lines speaks of a problem.
 fn is_silent_pass(lines: &[String], run: &Run) -> bool {
     let view = &run.view;
-    let is_cut = view.end_cut || view.opaque || !view.filters.is_empty();
+    // A tool that is not there, or that crashes, says so on standard error.
+    let is_cut = view.end_cut || view.opaque || view.no_errors || !view.filters.is_empty();
     if is_cut || lines.iter().any(|line| says_trouble(line)) {
         return false;
     }
@@ -1129,10 +1480,7 @@ fn is_silent_pass(lines: &[String], run: &Run) -> bool {
             Some(before) => !is_header(*at) || is_header(before),
             None => !is_header(*at) || view.start_cut,
         })
-        .filter_map(|at| {
-            let line = &lines[at];
-            line.strip_prefix("> ").or_else(|| line.strip_prefix("$ "))
-        })
+        .filter_map(|at| script_in(&lines[at]))
         .collect();
     let (mut silent, mut nested) = (0, 0);
     for segment in scripts
@@ -1160,6 +1508,7 @@ fn reports_of(runner: Runner, own: &[&Found], lines: &[String], views: &[&View])
         ran: found.ran,
         doubtful: passed && views.iter().any(|view| view.opaque),
         count: 1,
+        after_failure: None,
     };
     // A failure that would come after the lines, or that a filter leaves
     // out, may be missing.
@@ -1170,7 +1519,7 @@ fn reports_of(runner: Runner, own: &[&Found], lines: &[String], views: &[&View])
     };
     let mut out: Vec<Report> = own
         .iter()
-        .filter(|f| matches!(f.mark, Mark::Fail | Mark::WeakFail))
+        .filter(|f| matches!(f.mark, Mark::Fail | Mark::WeakFail | Mark::Crash))
         .map(|f| report(f, false))
         .collect();
     if out.is_empty() {
@@ -1267,12 +1616,14 @@ fn reports_of(runner: Runner, own: &[&Found], lines: &[String], views: &[&View])
                 });
             }
         }
+        // A line per project, and none for all of them.
         R::Dotnet => {
             let oks: Vec<&&Found> = of(Mark::PartPass).collect();
             if let Some(last) = oks.last() {
                 out.push(Report {
                     ran: Some(oks.iter().filter_map(|f| f.ran).sum()),
-                    doubtful: hides(true, &["Failed!  - Failed:     1, Passed:     4,"]),
+                    doubtful: hides(true, &["Failed!  - Failed:     1, Passed:     4,"])
+                        || views.iter().any(|view| view.start_cut),
                     count: count(oks.len()),
                     ..report(last, true)
                 });
@@ -1396,6 +1747,13 @@ fn reports_of(runner: Runner, own: &[&Found], lines: &[String], views: &[&View])
                     .filter_map(|n| n.parse().ok())
                     .collect();
                 out.push(report(f, numbers.first() == numbers.get(1)));
+            }
+        }
+        // `mix test` in a project of several (`==> app`): one for each.
+        R::Counted if lines.iter().any(|line| line.starts_with("==> ")) => {
+            let is_cut = views.iter().any(|view| view.start_cut);
+            for report in &mut out {
+                report.doubtful |= report.passed && is_cut;
             }
         }
         _ => {}

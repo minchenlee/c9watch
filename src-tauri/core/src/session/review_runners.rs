@@ -3,10 +3,10 @@
 //! package's scripts (`npm run test:unit`) and of script files
 //! (`./scripts/test.sh`).
 
-use super::review::{CheckKind, RunResult};
-use super::review_runs::{outcome, Ended};
+use super::review::CheckKind;
 use super::shell::{
-    is_assignment, program_at, program_name, script_of, segments, skip_options, SHELL_PROGRAMS,
+    is_assignment, program_at, program_name, script_of, segments_of, skip_options, Script, Segment,
+    SHELL_PROGRAMS,
 };
 use super::test_output::Runner;
 use regex::Regex;
@@ -18,7 +18,30 @@ pub fn check_kind(command: &str) -> Option<CheckKind> {
     if !may_be_run(command) {
         return None;
     }
-    kind_of(segments(command).iter().filter_map(|s| run_in(&s.words)))
+    kind_of(commands_in(command).iter().filter_map(|s| run_in(&s.words)))
+}
+
+/// The commands of `command`, with those that it gives to a shell on another
+/// machine or in a container: `ssh host 'cd app && npm test'`,
+/// `docker exec app sh -c '…'`.
+pub(crate) fn commands_in(command: &str) -> Vec<Segment> {
+    segments_of(command, &|words| {
+        let program = launched(words)?;
+        let text = if program_name(&program[0]) == "ssh" {
+            let host = skip_options(
+                program,
+                1,
+                &["-i", "-p", "-o", "-l", "-F", "-J", "-L", "-R", "-D", "-S"],
+            );
+            let script = program.get(host + 1..)?;
+            (!script.is_empty()).then(|| script.join(" "))?
+        } else {
+            script_of(program)?
+        };
+        let before = &words[..words.len() - program.len()];
+        let once = rounds(before).is_none();
+        Some(Script { text, once })
+    })
 }
 
 pub(crate) fn kind_of(runs: impl Iterator<Item = Found>) -> Option<CheckKind> {
@@ -43,48 +66,161 @@ pub(crate) fn may_be_run(command: &str) -> bool {
 pub(crate) struct Found {
     pub kind: CheckKind,
     pub runner: Runner,
-    /// Its exit status is the result. Not so for `ssh host 'npm test |
-    /// tail'`.
+    /// Exit status 0 says that it passed. Not so with `--exit-zero`.
     pub by_status: bool,
+    /// After a part that failed it runs the next, and when that passes the
+    /// last lines do not say that one failed: `npm test --workspaces`,
+    /// `./run-tests.sh`.
+    pub goes_on: bool,
+    /// It runs more than once, and how often is not known: `xargs -n1
+    /// pytest`.
+    pub repeated: bool,
+    /// Warnings make it fail too: `eslint --max-warnings 0`.
+    pub strict: bool,
+}
+
+impl Found {
+    const fn new(kind: CheckKind, runner: Runner) -> Self {
+        Self {
+            kind,
+            runner,
+            by_status: true,
+            goes_on: false,
+            repeated: false,
+            strict: false,
+        }
+    }
+
+    /// [`Self::new`], for a program and its arguments.
+    fn with_options(self, name: &str, args: &[String]) -> Self {
+        let has = |flags: &[&str]| args.iter().any(|arg| flags.contains(&arg.as_str()));
+        let starts = |flag: &str| args.iter().any(|arg| arg.starts_with(flag));
+        // `-k`, `-ki`, `-kj4`.
+        let has_letter = |letters: &[char]| {
+            args.iter().any(|arg| {
+                let flags = arg.strip_prefix('-').unwrap_or_default();
+                let letters_only = flags.trim_end_matches(|c: char| c.is_ascii_digit());
+                !letters_only.starts_with(['-', 'C', 'f', 'I', 'o', 'W'])
+                    && letters_only.chars().all(|c| c.is_ascii_alphabetic())
+                    && letters_only.contains(letters)
+            })
+        };
+        // The scripts of several packages.
+        let of_packages = match name {
+            "npm" => {
+                let named = args
+                    .iter()
+                    .filter(|arg| *arg == "-w" || arg.starts_with("--workspace"));
+                has(&["-ws", "--workspaces", "--include-workspace-root"])
+                    || starts("--workspaces=")
+                    || named.count() > 1
+            }
+            "pnpm" | "bun" => {
+                has(&["-r", "--recursive", "recursive"])
+                    || args.windows(2).any(|pair| {
+                        matches!(pair[0].as_str(), "--filter" | "-F")
+                            && pair[1].contains(['*', '.', '{', '[', '!'])
+                    })
+                    || args.iter().any(|arg| {
+                        arg.strip_prefix("--filter=")
+                            .is_some_and(|names| names.contains(['*', '.', '{', '[', '!']))
+                    })
+            }
+            "yarn" => has(&["foreach"]),
+            _ => false,
+        };
+        // It ends with 0 whatever it finds, or can.
+        let hides_status = match name {
+            // npm 7 and 8 do.
+            "npm" => of_packages,
+            "mvn" | "mvnw" => {
+                has(&["-fn", "--fail-never"])
+                    || args.iter().any(|arg| {
+                        let arg = arg.to_ascii_lowercase();
+                        arg.contains("failure.ignore") || arg.contains("testfailureignore")
+                    })
+            }
+            _ => {
+                has(&["--exit-zero", "--ignore-run-fail"])
+                    || starts("--issues-exit-code")
+                    || starts("--failure-exit-code")
+            }
+        };
+        Self {
+            by_status: self.by_status && !hides_status,
+            goes_on: self.goes_on
+                || of_packages
+                || match name {
+                    "make" | "gmake" => {
+                        has(&["--keep-going", "--ignore-errors"]) || has_letter(&['k', 'i'])
+                    }
+                    "ninja" | "cmake" => has_letter(&['k']),
+                    "mvn" | "mvnw" => hides_status,
+                    _ => false,
+                },
+            strict: starts("--max-warnings")
+                || has(&["--fail-on-warnings", "--error-on-warnings", "--warnings"]),
+            ..self
+        }
+    }
 }
 
 const fn test(runner: Runner) -> Option<Found> {
-    Some(Found {
-        kind: CheckKind::Test,
-        runner,
-        by_status: true,
-    })
+    Some(Found::new(CheckKind::Test, runner))
 }
 
 const fn check(runner: Runner) -> Option<Found> {
-    Some(Found {
-        kind: CheckKind::Check,
-        runner,
-        by_status: true,
-    })
+    Some(Found::new(CheckKind::Check, runner))
 }
 
 /// The run of a kind, in a format that is not known.
 fn script(kind: CheckKind) -> Option<Found> {
-    match kind {
-        CheckKind::Test => test(Runner::Script),
-        CheckKind::Check => check(Runner::Script),
-    }
+    Some(Found::new(kind, Runner::Script))
 }
 
-/// What a simple command runs, if that is tests or a check.
+/// A run of the file at `path`. Whether a script ends at the first failure is
+/// not known; a file of tests has one summary.
+fn file_run(path: &str) -> Option<Found> {
+    Some(Found {
+        goes_on: !is_test_file(path),
+        ..Found::new(file_kind(path)?, Runner::Script)
+    })
+}
+
+/// What a simple command runs, if that is tests or a check. The script of
+/// `ssh` or of a shell is no run by itself: see [`commands_in`].
 pub(crate) fn run_in(words: &[String]) -> Option<Found> {
-    let words = launched(words)?;
-    if let Some(script) = elsewhere(words) {
-        let inner = kind_of(segments(&script).iter().filter_map(|s| run_in(&s.words)))?;
-        let gives = |ended| outcome(&script, ended, None).map(|outcome| outcome.result);
-        return Some(Found {
-            kind: inner,
-            runner: Runner::Script,
-            by_status: gives(Ended::Ok) == Some(RunResult::Passed)
-                && gives(Ended::Failed(None)) == Some(RunResult::Failed),
-        });
+    let program = launched(words)?;
+    let found = run_of(program)?;
+    let name = tool_name(&program[0]);
+    let rounds = rounds(&words[..words.len() - program.len()]);
+    let found = found.with_options(&name, &program[1..]);
+    Some(Found {
+        // `find` ends with 0 whatever `-exec … ;` does.
+        by_status: found.by_status && !(rounds == Some("find") && words.last()? != "+"),
+        repeated: rounds.is_some(),
+        ..found
+    })
+}
+
+/// What of the words before a program runs it again and again.
+fn rounds(before: &[String]) -> Option<&'static str> {
+    let at = |name: &str| before.iter().position(|word| program_name(word) == name);
+    if at("find").is_some() {
+        return Some("find");
     }
+    let options = &before[at("xargs")? + 1..];
+    options
+        .iter()
+        .any(|arg| {
+            ["-n", "-L", "-I", "-P", "-i", "-l", "--max", "--replace"]
+                .iter()
+                .any(|flag| arg.starts_with(flag))
+        })
+        .then_some("xargs")
+}
+
+fn run_of(words: &[String]) -> Option<Found> {
     let (program, args) = words.split_first()?;
     let has = |flags: &[&str]| args.iter().any(|arg| flags.contains(&arg.as_str()));
     if has(&[
@@ -111,7 +247,7 @@ pub(crate) fn run_in(words: &[String]) -> Option<Found> {
         return script_run(&name, args);
     }
     if program.contains('/') {
-        return file_kind(program).and_then(script);
+        return file_run(program);
     }
     None
 }
@@ -119,7 +255,7 @@ pub(crate) fn run_in(words: &[String]) -> Option<Found> {
 /// The languages of the code that the runs in `command` test or check;
 /// `None` when that can be any: `make test`, `./ci.sh`.
 pub(crate) fn languages(command: &str) -> Option<Vec<&'static str>> {
-    let segments = segments(command);
+    let segments = commands_in(command);
     let runs = segments.iter().filter(|s| run_in(&s.words).is_some());
     let mut found = runs
         .map(|segment| language(launched(&segment.words)?))
@@ -167,7 +303,7 @@ pub(crate) struct RunScope {
 impl RunScope {
     /// Of the first run in `command`.
     pub fn of(command: &str) -> Option<Self> {
-        let segments = segments(command);
+        let segments = commands_in(command);
         let mut each = segments.iter().map(|segment| segment.words.as_slice());
         let words = each.find(|words| run_in(words).is_some())?;
         let words = &words[program_at(words)?.at..];
@@ -335,6 +471,10 @@ fn launched(words: &[String]) -> Option<&[String]> {
                 ],
             )),
             "uvx" => Some(skip_options(words, 1, UV_OPTIONS)),
+            "find" => words
+                .iter()
+                .position(|word| matches!(word.as_str(), "-exec" | "-execdir"))
+                .map(|at| at + 1),
             "npm" | "pnpm" | "yarn" | "bun" => {
                 let sub = skip_options(words, 1, MANAGER_OPTIONS);
                 is(sub, &["exec", "dlx", "x"]).then(|| skip_options(words, sub + 1, UV_OPTIONS))
@@ -443,21 +583,6 @@ const DOCKER_OPTIONS: &[&str] = &[
     "--index",
 ];
 
-/// The script that a command gives to a shell on another machine or in a
-/// container: `ssh host 'cd app && npm test'`, `docker exec app sh -c '…'`.
-fn elsewhere(words: &[String]) -> Option<String> {
-    if program_name(&words[0]) != "ssh" {
-        return script_of(words);
-    }
-    let host = skip_options(
-        words,
-        1,
-        &["-i", "-p", "-o", "-l", "-F", "-J", "-L", "-R", "-D", "-S"],
-    );
-    let script = words.get(host + 1..)?;
-    (!script.is_empty()).then(|| script.join(" "))
-}
-
 /// A tool this module knows: `Some(None)` when what it does here is no run.
 fn known_tool(name: &str, args: &[String]) -> Option<Option<Found>> {
     let has = |flags: &[&str]| args.iter().any(|arg| flags.contains(&arg.as_str()));
@@ -475,11 +600,7 @@ fn known_tool(name: &str, args: &[String]) -> Option<Option<Found>> {
             .filter_map(|word| name_kind(word));
         kinds
             .min_by_key(|kind| *kind != CheckKind::Test)
-            .map(|kind| Found {
-                kind,
-                runner,
-                by_status: true,
-            })
+            .map(|kind| Found::new(kind, runner))
     };
     Some(match name {
         "pytest" | "py.test" => test(Runner::Pytest),
@@ -585,11 +706,7 @@ fn known_tool(name: &str, args: &[String]) -> Option<Option<Found>> {
                     found => kind.or(found),
                 };
             }
-            kind.map(|kind| Found {
-                kind,
-                runner: Runner::Gradle,
-                by_status: true,
-            })
+            kind.map(|kind| Found::new(kind, Runner::Gradle))
         }
         "make" | "gmake" if has(&["-n", "--just-print"]) => None,
         "make" | "gmake" | "just" | "task" | "rake" | "mage" | "invoke" | "inv" | "gulp"
@@ -603,11 +720,7 @@ fn known_tool(name: &str, args: &[String]) -> Option<Option<Found>> {
             .iter()
             .filter_map(|arg| name_kind(arg.rsplit(['=', ':']).next().unwrap_or(arg)))
             .min_by_key(|kind| *kind != CheckKind::Test)
-            .map(|kind| Found {
-                kind,
-                runner: Runner::Nx,
-                by_status: true,
-            }),
+            .map(|kind| Found::new(kind, Runner::Nx)),
         "pre-commit" | "prek" | "lefthook" if sub == "run" => check(Runner::Script),
         "tsc" | "vue-tsc" | "tsgo" => check(Runner::Tsc),
         "svelte-check" => check(Runner::SvelteCheck),
@@ -659,13 +772,7 @@ fn package_script(manager: &str, args: &[String]) -> Option<Found> {
     } else {
         Runner::Script
     };
-    let found = |kind| {
-        Some(Found {
-            kind,
-            runner,
-            by_status: true,
-        })
-    };
+    let found = |kind| Some(Found::new(kind, runner));
     if !is_run {
         match (manager, name) {
             ("bun", "test") => return test(Runner::Bun),
@@ -716,7 +823,16 @@ fn script_run(interpreter: &str, args: &[String]) -> Option<Found> {
         }
         _ => {}
     }
-    file_kind(file).and_then(script)
+    file_run(file)
+}
+
+/// `login.test.ts`, `login_test.rb`, `test_login.py`.
+fn is_test_file(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    [".test.", ".spec.", "_test."]
+        .iter()
+        .any(|part| name.contains(part))
+        || (name.starts_with("test_") && name.ends_with(".py"))
 }
 
 /// The kind of a script file of the project, by its name. A scratch file
@@ -740,12 +856,9 @@ fn file_kind(path: &str) -> Option<CheckKind> {
     // `tests/run.sh`
     let runs_its_folder = matches!(stem, "run" | "all" | "run-all" | "run_all" | "main")
         && folders.next().and_then(name_kind) == Some(CheckKind::Test);
-    let is_test_file = [".test.", ".spec.", "_test."]
-        .iter()
-        .any(|t| name.contains(t));
     match name_kind(stem) {
         Some(CheckKind::Test) => Some(CheckKind::Test),
-        _ if is_test_file || runs_its_folder => Some(CheckKind::Test),
+        _ if is_test_file(path) || runs_its_folder => Some(CheckKind::Test),
         // `check_prices.py` is not a check of the code.
         Some(CheckKind::Check)
             if name_parts(stem).iter().all(|part| {

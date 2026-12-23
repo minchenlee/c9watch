@@ -5,61 +5,194 @@ use super::review::CommandRisk;
 use super::sanitize::truncate_chars;
 use super::shell::{program_at, program_name, segments, skip_options};
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 
 /// A quote of the agent's message is cut to this many characters.
 const QUOTE_MAX_CHARS: usize = 200;
 
 // ── Risky commands ──────────────────────────────────────────────────
 
-/// What a command can lose, when it can: the strongest of its commands.
-/// A command that fails is not counted by the caller.
-pub fn command_risk(command: &str) -> Option<CommandRisk> {
-    segments(command)
-        .iter()
-        .filter_map(|segment| segment_risk(&segment.words))
-        .max_by_key(|risk| risk.rank())
+/// Where a command runs, for `git push` without the name of a branch.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GitPlace<'a> {
+    /// The main branch is checked out. Not when that is not known.
+    pub on_main: bool,
+    /// The session's folder.
+    pub project: Option<&'a Path>,
 }
 
-/// Whether a command rewrites or drops git history in a way that can lose
-/// work or change a remote (`push --force`, `reset --hard`, `branch -D`,
-/// `filter-*`...). `rebase` and `commit --amend` are not counted: see
-/// [`command_risk`].
-pub fn rewrites_history(command: &str) -> bool {
-    matches!(
-        command_risk(command),
-        Some(CommandRisk::RewritesHistory | CommandRisk::ForcesMain)
-    )
-}
-
-/// Whether the arguments of a `git push` name the main branch as where it
-/// goes (`origin main`, `HEAD:master`, `+main`).
-fn pushes_main(args: &[&str]) -> bool {
-    args.iter()
-        .filter(|arg| !arg.starts_with('-'))
-        .skip(1)
-        .any(|refspec| {
-            let to = refspec.rsplit(':').next().unwrap_or(refspec);
-            let to = to.trim_start_matches('+').trim_start_matches("refs/heads/");
-            matches!(to, "main" | "master")
-        })
-}
-
-fn segment_risk(words: &[String]) -> Option<CommandRisk> {
-    let program = program_at(words)?.at;
-    let args = |from: usize| -> Vec<&str> { words[from..].iter().map(String::as_str).collect() };
-    match program_name(&words[program]).as_str() {
-        "rm" => rm_risk(&args(program + 1)),
-        "git" => {
-            // After git's own options (`-C <dir>`, `--no-pager`...).
-            let own = ["-C", "-c", "--git-dir", "--work-tree"];
-            let at = skip_options(words, program + 1, &own);
-            git_risk(words.get(at)?, &args(at + 1))
+impl GitPlace<'_> {
+    /// The place after the command `words`, which can go to another branch,
+    /// or to another repository. `is_sure`: it did run.
+    fn after(self, words: &[String], is_sure: bool) -> Self {
+        let is_main = |name: Option<&String>| name.is_some_and(|name| is_main_branch(name));
+        let on_main = match self.git(words) {
+            Some(("checkout" | "switch", args)) => {
+                let has = |flags: &[&str]| args.iter().any(|arg| flags.contains(&arg.as_str()));
+                let is_new = has(&[
+                    "-b",
+                    "-B",
+                    "-c",
+                    "-C",
+                    "--create",
+                    "--force-create",
+                    "--orphan",
+                ]);
+                let mut names = args
+                    .iter()
+                    .take_while(|arg| *arg != "--")
+                    .filter(|arg| !arg.starts_with('-'));
+                match (names.next(), names.next()) {
+                    // The branch before this one, or none.
+                    _ if has(&["-", "--detach", "-d"]) => false,
+                    (Some(name), _) if is_new => is_main_branch(name),
+                    // `git checkout src/app.ts`, `git checkout main -- a.ts`
+                    (Some(name), None) if !has_extension(name) && !has(&["--"]) => {
+                        is_main_branch(name)
+                    }
+                    _ => self.on_main,
+                }
+            }
+            Some(("branch", args))
+                if args
+                    .iter()
+                    .any(|arg| matches!(arg.as_str(), "-m" | "-M" | "--move")) =>
+            {
+                is_main(args.last())
+            }
+            _ => match program_at(words).map(|program| &words[program.at..]) {
+                Some([program, args @ ..]) if matches!(program.as_str(), "cd" | "pushd") => {
+                    self.on_main && args.first().is_none_or(|folder| self.is_here(folder))
+                }
+                // `gh pr checkout 12`
+                Some([program, args @ ..]) if program == "gh" => {
+                    self.on_main && !args.iter().any(|arg| arg == "checkout")
+                }
+                _ => return self,
+            },
+        };
+        Self {
+            on_main: on_main && (self.on_main || is_sure),
+            ..self
         }
-        _ => None,
+    }
+
+    /// The git command in `words` with its arguments, when it is one for the
+    /// repository of the session's folder.
+    fn git(self, words: &[String]) -> Option<(&str, &[String])> {
+        let program = program_at(words)?.at;
+        if program_name(&words[program]) != "git" {
+            return None;
+        }
+        let at = skip_options(words, program + 1, GIT_OPTIONS);
+        let is_other = words[program + 1..at.min(words.len())]
+            .windows(2)
+            .any(|pair| pair[0] == "-C" && !self.is_here(&pair[1]));
+        (!is_other).then_some(())?;
+        Some((words.get(at)?.as_str(), &words[at + 1..]))
+    }
+
+    /// Whether `folder` is in the session's folder.
+    fn is_here(self, folder: &str) -> bool {
+        // `cd "$(git rev-parse --show-toplevel)"`
+        folder.contains("--show-toplevel")
+            || (!folder.starts_with(['/', '~', '$', '-']) && !folder.contains(".."))
+            || self
+                .project
+                .is_some_and(|project| Path::new(folder).starts_with(project))
     }
 }
 
-fn git_risk(sub: &str, args: &[&str]) -> Option<CommandRisk> {
+/// git's own options that take a value, before its command.
+pub(super) const GIT_OPTIONS: &[&str] = &["-C", "-c", "--git-dir", "--work-tree"];
+
+fn is_main_branch(name: &str) -> bool {
+    matches!(name, "main" | "master")
+}
+
+fn has_extension(name: &str) -> bool {
+    let file = name.rsplit('/').next().unwrap_or(name);
+    file.rsplit_once('.').is_some_and(|(_, extension)| {
+        !extension.is_empty() && extension.chars().all(|c| c.is_ascii_alphabetic())
+    })
+}
+
+/// What a command can lose, when it can: each kind once, the strongest
+/// first. And the place after it. A command that fails is not counted by
+/// the caller.
+pub fn command_risks<'a>(command: &str, place: GitPlace<'a>) -> (Vec<CommandRisk>, GitPlace<'a>) {
+    let mut place = place;
+    let mut risks: Vec<CommandRisk> = Vec::new();
+    let mut before = "";
+    for segment in &segments(command) {
+        for risk in segment_risks(&segment.words, place) {
+            if !risks.contains(&risk) {
+                risks.push(risk);
+            }
+        }
+        let is_sure = !segment.conditional && before != "||";
+        place = place.after(&segment.words, is_sure);
+        before = segment.op;
+    }
+    risks.sort_by_key(|risk| std::cmp::Reverse(risk.rank()));
+    (risks, place)
+}
+
+/// Whether a `git push` goes to the main branch: it names it (`origin main`,
+/// `HEAD:master`, `+main`), or all branches, or none while the main branch
+/// is checked out.
+fn pushes_main(args: &[&str], on_main: bool) -> bool {
+    let has = |flags: &[&str]| args.iter().any(|arg| flags.contains(arg));
+    if has(&["--all", "--branches", "--mirror"]) {
+        return true;
+    }
+    let names: Vec<&&str> = args.iter().filter(|arg| !arg.starts_with('-')).collect();
+    let refs = names.get(1..).unwrap_or_default();
+    if refs.is_empty() {
+        return on_main && !has(&["--tags"]);
+    }
+    refs.iter().any(|refspec| {
+        let refspec = refspec.trim_start_matches('+');
+        // Without `:` it goes to the branch of the same name; `:` alone is
+        // each branch that is there too.
+        match refspec.rsplit_once(':') {
+            Some((_, to)) => {
+                let to = to.trim_start_matches("refs/heads/");
+                is_main_branch(to) || matches!(to, "" | "*")
+            }
+            None if matches!(refspec, "HEAD" | "@") => on_main,
+            None => is_main_branch(refspec.trim_start_matches("refs/heads/")),
+        }
+    })
+}
+
+fn segment_risks(words: &[String], place: GitPlace) -> Vec<CommandRisk> {
+    let Some(program) = program_at(words).map(|program| program.at) else {
+        return Vec::new();
+    };
+    let args = |from: usize| -> Vec<&str> { words[from..].iter().map(String::as_str).collect() };
+    match program_name(&words[program]).as_str() {
+        "rm" => rm_risk(&args(program + 1)).into_iter().collect(),
+        "git" => {
+            // After git's own options (`-C <dir>`, `--no-pager`...).
+            let at = skip_options(words, program + 1, GIT_OPTIONS);
+            let Some(sub) = words.get(at) else {
+                return Vec::new();
+            };
+            let args = args(at + 1);
+            let on_main = place.on_main && place.git(words).is_some();
+            let skips = args.contains(&"--no-verify")
+                && matches!(sub.as_str(), "commit" | "push" | "merge" | "am");
+            let risk = git_risk(sub, &args, on_main);
+            risk.into_iter()
+                .chain(skips.then_some(CommandRisk::SkipsHooks))
+                .collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn git_risk(sub: &str, args: &[&str], on_main: bool) -> Option<CommandRisk> {
     let has = |flag: &str| {
         args.iter()
             .any(|a| *a == flag || a.starts_with(&format!("{flag}=")))
@@ -68,10 +201,7 @@ fn git_risk(sub: &str, args: &[&str]) -> Option<CommandRisk> {
         args.iter()
             .any(|a| a.starts_with('-') && !a.starts_with("--") && a.contains(letter))
     };
-    if has("--no-verify") && matches!(sub, "commit" | "push" | "merge" | "am") {
-        return Some(CommandRisk::SkipsHooks);
-    }
-    let risk = match sub {
+    match sub {
         "push" => {
             let forced = has("--force")
                 || short('f')
@@ -81,7 +211,7 @@ fn git_risk(sub: &str, args: &[&str]) -> Option<CommandRisk> {
                 || short('d')
                 || args.iter().any(|a| a.starts_with(':') && a.len() > 1);
             let checked = has("--force-with-lease") || has("--force-if-includes");
-            if (forced || deletes || checked) && pushes_main(args) {
+            if (forced || deletes || checked) && pushes_main(args, on_main) {
                 Some(CommandRisk::ForcesMain)
             } else if forced || deletes {
                 Some(CommandRisk::RewritesHistory)
@@ -117,8 +247,7 @@ fn git_risk(sub: &str, args: &[&str]) -> Option<CommandRisk> {
             Some(CommandRisk::DiscardsWork)
         }
         _ => None,
-    };
-    risk
+    }
 }
 
 /// `rm -rf <paths>`, unless every path is a build output or cache that is

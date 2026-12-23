@@ -6,8 +6,9 @@
 //!
 //! # What is read from which record
 //!
-//! Lines with `isSidechain: true`, lines that are not JSON and record types
-//! not named here add nothing.
+//! Lines with `isSidechain: true` (a subagent's, in the record of the main
+//! agent), lines that are not JSON and record types not named here add
+//! nothing.
 //!
 //! - **Prompt**: a `user` line that is not `isMeta`, not a compaction
 //!   summary, holds no `tool_result`, and whose text is not system content
@@ -64,6 +65,20 @@
 //! a turn going or end it (`stop_hook_summary` lines add nothing), and
 //! `isVisibleInTranscriptOnly` lines.
 //!
+//! # Subagents
+//!
+//! A subagent has a transcript of its own, `<session>/subagents/**/
+//! agent-<id>.jsonl`, with `isSidechain: true` on every line, and an
+//! `agent-<id>.meta.json` beside it that names the call which started it.
+//! The timeline shows that call; what the subagent ran and edited is read
+//! for the review card only ([`subagents`]). Its lines are the same but for
+//! two things (Claude Code 2.1.357):
+//!
+//! - There is no `toolUseResult`: see `bash.rs`, and [`InputLines`] for the
+//!   lines of an edit.
+//! - A `<task-notification>` comes in an `attachment` line, as a
+//!   `queued_command`.
+//!
 //! # Cost
 //!
 //! One assistant message is written as several lines (one per content
@@ -82,7 +97,7 @@
 //! with the most `totalTokens` (input + output), the first one read on a
 //! tie; advisor runs do not count for it. Cache writes are counted in `cacheWriteTokens`.
 
-use super::bash::{BackgroundRun, BashResult};
+use super::bash::{stopped_task, BackgroundRun, BashResult, ShownFile};
 use crate::session::activity::{
     primary_model, ActivityCost, ActivityStatus, AgentMessage, FileOp, LineCount, RawActivity,
     RawEvent, RawKind, ReviewFacts,
@@ -97,13 +112,14 @@ use crate::session::claude_usage::{billed_usage, BilledUsage};
 use crate::session::cost::{get_pricing, token_cost};
 use crate::session::parallel_lines::{all_threads, map_lines};
 use crate::session::parser::is_system_content;
+use crate::session::review_subagents::SubagentActivity;
 use crate::session::sanitize::strip_system_tags;
 use crate::session::skipped_tests::EditedLines;
-use crate::session::subagents::extract_tag;
+use crate::session::subagents::{extract_tag, SubagentStart};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -156,37 +172,53 @@ pub(crate) fn extract(home: &Path, session_id: &str) -> Result<RawActivity, Stri
     Ok(activity)
 }
 
-/// The files that the subagents of `session_id` changed, as their edit
-/// calls name them. A call that failed changed nothing.
-pub(crate) fn subagent_edits(home: &Path, session_id: &str) -> Vec<String> {
+/// What the subagents of `session_id` did, for the review card. `activity`
+/// is that of the main agent.
+pub(crate) fn subagents(
+    home: &Path,
+    session_id: &str,
+    activity: &RawActivity,
+) -> Vec<SubagentActivity> {
     let Some(path) = find_claude_session_file_under(home, session_id) else {
         return Vec::new();
     };
     let folder = path.with_extension("").join("subagents");
-    let mut edits = Vec::new();
-    for transcript in subagent_transcripts(vec![folder]) {
-        let Ok(file) = open_regular(&transcript) else {
-            continue;
-        };
-        let mut extractor = Extractor::default();
-        for line in BufReader::new(file).split(b'\n').map_while(Result::ok) {
-            let mut record = parse_line(&line);
-            // On every line of a subagent; the extractor of the main agent
-            // leaves such lines out.
-            if let Some(Value::Object(record)) = &mut record {
-                record.remove("isSidechain");
-            }
-            extractor.ingest(record);
-        }
-        let events = extractor.finish().events.into_iter();
-        edits.extend(events.filter_map(|event| match event.kind {
-            RawKind::FileEdit { path, status, .. } => {
-                (status != Some(ActivityStatus::Error)).then_some(path)
-            }
-            _ => None,
-        }));
-    }
-    edits
+    let mut transcripts = subagent_transcripts(vec![folder]);
+    transcripts.sort();
+    let starts: HashMap<String, SubagentStart> = transcripts
+        .iter()
+        .filter_map(|path| Some((agent_id(path)?.to_string(), SubagentStart::read(path)?)))
+        .collect();
+    let calls: HashSet<&str> = activity
+        .events
+        .iter()
+        .filter_map(|event| event.call_id.as_deref())
+        .collect();
+    transcripts
+        .iter()
+        .filter_map(|path| {
+            let file = open_regular(path).ok()?;
+            let extractor = Extractor {
+                is_subagent: true,
+                ..Extractor::default()
+            };
+            let activity = read_whole(&file, file.metadata().ok()?.len(), extractor)
+                .ok()?
+                .finish();
+            let start = agent_id(path).and_then(|id| starts.get(id));
+            Some(SubagentActivity {
+                shown_as: start.and_then(|start| start.call_in(&calls, &starts)),
+                label: start.and_then(|start| start.label()),
+                own_session: None,
+                activity,
+            })
+        })
+        .collect()
+}
+
+/// `<id>` of `agent-<id>.jsonl`.
+fn agent_id(transcript: &Path) -> Option<&str> {
+    transcript.file_stem()?.to_str()?.strip_prefix("agent-")
 }
 
 /// Transcripts from this size on are kept half-read while they are live.
@@ -224,10 +256,14 @@ fn read_transcript_once(path: &Path, file: &File) -> std::io::Result<Extractor> 
             return Ok(extractor);
         }
     }
-    let mut extractor = Extractor::default();
+    read_whole(file, stamp.len, Extractor::default())
+}
+
+/// `extractor` after every line in the first `len` bytes of `file`.
+fn read_whole(file: &File, len: u64, mut extractor: Extractor) -> std::io::Result<Extractor> {
     // The records are parsed on this thread: handing the parsed values of a
     // whole transcript from thread to thread costs more than parsing them.
-    let read = map_lines(file, stamp.len, all_threads(), <[u8]>::to_vec, |line, _| {
+    let read = map_lines(file, len, all_threads(), <[u8]>::to_vec, |line, _| {
         extractor.ingest(parse_line(&line))
     })?;
     extractor.ingest(parse_line(&read.partial));
@@ -450,8 +486,63 @@ struct HeldTurnEnd {
     aborted: bool,
 }
 
+/// The lines that an edit call adds and removes, by its input: what the
+/// record of a subagent has. The result says whether the edit was made.
+#[derive(Debug, Clone)]
+struct InputLines {
+    lines: EditedLines,
+    /// Right only when the file is new: what a `Write` replaces is not
+    /// recorded.
+    of_new_file: bool,
+}
+
+impl InputLines {
+    fn of(tool: &str, path: &str, input: &Value) -> Option<Self> {
+        let mut lines = EditedLines::of(path);
+        let mut replace = |edit: &Value| {
+            // How often is not recorded.
+            if is_true(edit, "replace_all") {
+                return None;
+            }
+            let (old, new) = (
+                str_field(edit, "old_string")?,
+                str_field(edit, "new_string")?,
+            );
+            lines.replace(old, new);
+            Some(())
+        };
+        match tool {
+            "Edit" => replace(input)?,
+            "MultiEdit" => {
+                let mut edits = input.get("edits")?.as_array()?.iter();
+                edits.try_for_each(replace)?;
+            }
+            "Write" => lines.replace("", str_field(input, "content")?),
+            _ => return None,
+        }
+        Some(Self {
+            lines,
+            of_new_file: tool == "Write",
+        })
+    }
+
+    /// The lines, now that the call has the result `block`.
+    fn made(self, block: &Value) -> Option<EditedLines> {
+        let is_new = || {
+            let text = match block.get("content") {
+                Some(Value::String(text)) => text.clone(),
+                content => message_text(content),
+            };
+            text.starts_with("File created")
+        };
+        (!self.of_new_file || is_new()).then_some(self.lines)
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 struct Extractor {
+    /// The transcript is that of a subagent.
+    is_subagent: bool,
     project_path: Option<String>,
     /// Earliest and latest record time: (milliseconds, as recorded).
     started: Option<(i64, String)>,
@@ -463,6 +554,8 @@ struct Extractor {
     open_calls: HashMap<String, usize>,
     /// Async agent id (from the launch result) → Agent/Task tool_use id.
     async_agent_ids: HashMap<String, String>,
+    /// The edits of a subagent, by tool_use id, until their result is read.
+    input_lines: HashMap<String, InputLines>,
     /// The message whose lines are being read: its id and its usage.
     open_usage: Option<(Option<String>, Vec<BilledUsage>)>,
     counted_message_ids: HashSet<String>,
@@ -488,6 +581,11 @@ pub(super) fn str_field<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
 
 pub(super) fn is_true(value: &Value, key: &str) -> bool {
     value.get(key).and_then(Value::as_bool) == Some(true)
+}
+
+/// The git branch that a record says was checked out.
+fn branch_of(record: &Value) -> Option<&str> {
+    str_field(record, "gitBranch").filter(|branch| !branch.trim().is_empty())
 }
 
 fn blocks(content: Option<&Value>) -> impl Iterator<Item = &Value> {
@@ -609,16 +707,16 @@ fn result_status(block: &Value) -> ActivityStatus {
 impl Extractor {
     /// Reads one record (see [`parse_line`]).
     fn ingest(&mut self, value: Option<Value>) {
-        let Some(value) = value.filter(|value| !is_true(value, "isSidechain")) else {
+        let is_read = |value: &Value| self.is_subagent || !is_true(value, "isSidechain");
+        let Some(value) = value.filter(is_read) else {
             return;
         };
-        if let Some(branch) = str_field(&value, "gitBranch").filter(|b| !b.trim().is_empty()) {
+        if let Some(branch) = branch_of(&value) {
             self.review.git_branch = Some(branch.to_string());
         }
+        let folder = str_field(&value, "cwd").filter(|cwd| !cwd.is_empty());
         if self.project_path.is_none() {
-            self.project_path = str_field(&value, "cwd")
-                .filter(|cwd| !cwd.is_empty())
-                .map(str::to_string);
+            self.project_path = folder.map(str::to_string);
         }
         let Some(timestamp) = str_field(&value, "timestamp").filter(|time| !time.is_empty()) else {
             // `queue-operation` lines always have a timestamp; the record
@@ -637,6 +735,9 @@ impl Extractor {
                 self.ended = Some((millis, timestamp.to_string()));
             }
         }
+        if let Some(folder) = folder {
+            self.review.set_folder(timestamp, folder);
+        }
         match str_field(&value, "type") {
             Some("assistant") => self.assistant(&value, timestamp),
             Some("user") => self.user(&value, timestamp),
@@ -651,6 +752,15 @@ impl Extractor {
                 if let Some(text) = str_field(&value, "content") {
                     self.notification(text, timestamp);
                 }
+            }
+            Some("attachment") => {
+                let queued = value
+                    .get("attachment")
+                    .filter(|attachment| str_field(attachment, "type") == Some("queued_command"));
+                self.notification(
+                    &message_text(queued.and_then(|q| q.get("prompt"))),
+                    timestamp,
+                );
             }
             _ => {}
         }
@@ -782,6 +892,11 @@ impl Extractor {
                 let Some(path) = path else {
                     continue;
                 };
+                if self.is_subagent {
+                    let lines = input.and_then(|input| InputLines::of(name, &path, input));
+                    self.input_lines
+                        .extend(lines.map(|lines| (id.to_string(), lines)));
+                }
                 RawKind::FileEdit {
                     tool: name.to_string(),
                     op: edit_op(name),
@@ -790,6 +905,10 @@ impl Extractor {
                     status: Some(ActivityStatus::Pending),
                 }
             } else if COMMAND_TOOLS.contains(&name) {
+                if let Some(branch) = branch_of(value) {
+                    let branch = (id.to_string(), branch.to_string());
+                    self.review.branches.push(branch);
+                }
                 RawKind::Command {
                     tool: name.to_string(),
                     text: input_str("command"),
@@ -863,8 +982,12 @@ impl Extractor {
                     status: slot, path, ..
                 } => {
                     *slot = Some(status);
+                    let by_input = self.input_lines.remove(id);
                     if status == ActivityStatus::Ok {
-                        if let Some(lines) = launch.and_then(|r| edited_lines(path, r)) {
+                        let lines = launch
+                            .and_then(|r| edited_lines(path, r))
+                            .or_else(|| by_input?.made(block));
+                        if let Some(lines) = lines {
                             let count = LineCount::new(Some(id), path, &lines);
                             self.review.line_counts.push(count);
                         }
@@ -913,21 +1036,27 @@ impl Extractor {
                     }
                 }
                 RawKind::ToolCall {
+                    tool,
                     target,
                     ended_at,
                     status: slot,
-                    ..
                 } => {
                     *ended_at = Some(timestamp.to_string());
                     *slot = Some(status);
-                    let field = |key: &str| launch.and_then(|result| result.get(key));
-                    for run in &mut self.background {
-                        let shown = match (target.as_deref(), field("file"), field("task_id")) {
-                            (Some(path), Some(file), _) => run.read_back(path, file),
-                            (_, _, Some(task)) => run.stopped(task.as_str().unwrap_or_default()),
-                            _ => None,
-                        };
-                        self.review.set_run(&run.call_id, shown);
+                    if self.background.is_empty() {
+                        // Nothing that it could be about.
+                    } else if tool == "Read" {
+                        let file = ShownFile::read(block, launch);
+                        for run in &mut self.background {
+                            let shown = target.as_deref().zip(file.as_ref());
+                            let shown = shown.and_then(|(path, file)| run.read_back(path, file));
+                            self.review.set_run(&run.call_id, shown);
+                        }
+                    } else if let Some(task) = stopped_task(block, launch) {
+                        for run in &mut self.background {
+                            let stopped = run.stopped(&task);
+                            self.review.set_run(&run.call_id, stopped);
+                        }
                     }
                 }
                 RawKind::Question { ended_at } => *ended_at = Some(timestamp.to_string()),
@@ -1031,6 +1160,7 @@ mod tests {
         assemble, session_activity_in, ActivityDetail, SessionActivity, WaitReason,
     };
     use crate::session::cost::calculate_cost;
+    use crate::session::review::RunResult;
     use crate::session::source::SessionProvider;
     use serde_json::json;
 
@@ -1141,6 +1271,31 @@ mod tests {
             facts.exit_codes,
             [("b1".to_string(), 1), ("b2".to_string(), 0)]
         );
+        let branches: Vec<(&str, &str)> = facts
+            .branches
+            .iter()
+            .map(|(id, branch)| (id.as_str(), branch.as_str()))
+            .collect();
+        assert_eq!(branches, [("b1", "feature"), ("b2", "feature")]);
+    }
+
+    /// The agent can go to another folder (`cd`, `EnterWorktree`).
+    #[test]
+    fn synthetic_folders_are_kept_with_their_time() {
+        let there = |seconds: u32, folder: &str| {
+            synthetic_line(seconds, "user", json!({"cwd": folder, "isMeta": true}))
+        };
+        let raw = extract_from_lines([
+            there(0, "/p"),
+            there(1, "/p"),
+            there(2, "/p/.claude/worktrees/fix"),
+            there(3, ""),
+            there(4, "/p"),
+        ]);
+        assert_eq!(raw.project_path.as_deref(), Some("/p"));
+        let folders = [(0, "/p"), (2, "/p/.claude/worktrees/fix"), (4, "/p")];
+        let folders = folders.map(|(seconds, folder)| (at(seconds), folder.to_string()));
+        assert_eq!(raw.review.folders, folders);
     }
 
     #[test]
@@ -1417,6 +1572,164 @@ mod tests {
             }
             other => panic!("not a subagent: {other:?}"),
         }
+    }
+
+    /// What two subagents did, in the shapes that Claude Code 2.1.357
+    /// writes: the second one was started by the first.
+    #[test]
+    fn what_subagents_did_is_read_from_their_transcripts() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join(".claude/projects/-p");
+        let folder = dir.join("synthetic/subagents");
+        std::fs::create_dir_all(&folder).unwrap();
+        let agent = json!({"subagent_type": "general-purpose", "description": "Fix the sum"});
+        let main = [
+            synthetic_prompt(1, "go"),
+            synthetic_tool_use(5, "m1", "toolu_agent", "Agent", agent),
+        ];
+        std::fs::write(dir.join("synthetic.jsonl"), main.join("\n") + "\n").unwrap();
+
+        let write = |id: &str, meta: Value, lines: &[String]| {
+            let lines = lines.iter().map(|line| {
+                let mut line: Value = serde_json::from_str(line).unwrap();
+                line["isSidechain"] = json!(true);
+                line["agentId"] = json!(id);
+                line.to_string() + "\n"
+            });
+            let path = folder.join(format!("agent-{id}.jsonl"));
+            std::fs::write(&path, lines.collect::<String>()).unwrap();
+            std::fs::write(path.with_extension("meta.json"), meta.to_string()).unwrap();
+        };
+        let result = |seconds: u32, id: &str, content: &str| {
+            let block = json!({"type": "tool_result", "tool_use_id": id, "content": content,
+                "is_error": content.starts_with("Exit code")});
+            let message = json!({"role": "user", "content": [block]});
+            synthetic_line(seconds, "user", json!({ "message": message }))
+        };
+        let edit = |seconds: u32, id: &str, input: Value| {
+            let name = if input.get("content").is_some() {
+                "Write"
+            } else {
+                "Edit"
+            };
+            synthetic_tool_use(seconds, &format!("m{seconds}"), id, name, input)
+        };
+        let updated = "The file /p/a.rs has been updated successfully. (file state is current)";
+        let notification = "<task-notification>\n<task-id>b1</task-id>\n\
+            <tool-use-id>toolu_run</tool-use-id>\n<status>failed</status>\n\
+            <summary>Background command \"Run it\" failed with exit code 101</summary>\n\
+            </task-notification>";
+        write(
+            "a1",
+            json!({"agentType": "general-purpose", "description": "Fix the sum",
+                "toolUseId": "toolu_agent"}),
+            &[
+                synthetic_prompt(6, "Fix the sum"),
+                edit(
+                    7,
+                    "e1",
+                    json!({"file_path": "/p/a.rs", "old_string": "x\ny", "new_string": "x\nz\nw"}),
+                ),
+                result(8, "e1", updated),
+                // How often is not recorded.
+                edit(
+                    9,
+                    "e2",
+                    json!({"file_path": "/p/a.rs", "old_string": "x", "new_string": "v",
+                        "replace_all": true}),
+                ),
+                result(10, "e2", updated),
+                edit(
+                    11,
+                    "e3",
+                    json!({"file_path": "/p/new.rs", "content": "a\nb\n"}),
+                ),
+                result(
+                    12,
+                    "e3",
+                    "File created successfully at: /p/new.rs (file state is current)",
+                ),
+                // What was there before is not recorded.
+                edit(
+                    13,
+                    "e4",
+                    json!({"file_path": "/p/new.rs", "content": "c\n"}),
+                ),
+                result(14, "e4", updated),
+                synthetic_bash(15, "m15", "toolu_run", "cargo test"),
+                result(
+                    16,
+                    "toolu_run",
+                    "Command running in background with ID: b1. Output is being written to: \
+                     /tmp/claude-0/s/tasks/b1.output. You will be notified when it completes.",
+                ),
+                synthetic_line(
+                    17,
+                    "attachment",
+                    json!({"attachment": {"type": "queued_command", "prompt": notification}}),
+                ),
+            ],
+        );
+        write(
+            "b2",
+            json!({"agentType": "Explore", "toolUseId": "toolu_inner", "parentAgentId": "a1"}),
+            &[
+                synthetic_prompt(9, "Look"),
+                synthetic_bash(10, "m1", "toolu_ls", "ls"),
+                result(11, "toolu_ls", "(Bash completed with no output)"),
+            ],
+        );
+        // A folder of a workflow run, and a record without a meta file.
+        std::fs::create_dir_all(folder.join("workflows/w1")).unwrap();
+        std::fs::write(
+            folder.join("workflows/w1/agent-c3.jsonl"),
+            synthetic_prompt(20, "Look") + "\n",
+        )
+        .unwrap();
+
+        let raw = extract(home.path(), "synthetic").unwrap();
+        // The timeline does not show what they did.
+        assert!(raw.review.runs.is_empty() && raw.review.line_counts.is_empty());
+        let mut found = subagents(home.path(), "synthetic", &raw);
+        found.sort_by_key(|subagent| subagent.activity.started_at.clone());
+        let shown: Vec<_> = found
+            .iter()
+            .map(|subagent| (subagent.shown_as.as_deref(), subagent.label.as_deref()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (Some("toolu_agent"), Some("Fix the sum")),
+                (Some("toolu_inner"), Some("Explore")),
+                (None, None),
+            ]
+        );
+        assert!(found.iter().all(|subagent| subagent.own_session.is_none()));
+
+        let facts = &found[0].activity.review;
+        let counts = facts.line_counts.iter();
+        let counts: Vec<_> = counts
+            .map(|count| {
+                (
+                    count.call_id.as_deref().unwrap(),
+                    count.added,
+                    count.removed,
+                )
+            })
+            .collect();
+        assert_eq!(counts, [("e1", 2, 1), ("e3", 2, 0)]);
+        assert_eq!(facts.runs[0].1.result, RunResult::Failed);
+        assert_eq!(facts.exit_codes, [("toolu_run".to_string(), 101)]);
+        assert_eq!(found[1].activity.review.exit_codes[0].1, 0);
+
+        // The timeline shows no call for the second one: it belongs to the
+        // first.
+        let main_only = extract_from_lines(main);
+        let found = subagents(home.path(), "synthetic", &main_only);
+        let inner = found
+            .iter()
+            .find(|subagent| subagent.label.as_deref() == Some("Explore"));
+        assert_eq!(inner.unwrap().shown_as.as_deref(), Some("toolu_agent"));
     }
 
     // ── Synthetic lines ─────────────────────────────────────────────

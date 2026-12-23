@@ -447,6 +447,12 @@ pub struct RawActivity {
 pub struct ReviewFacts {
     /// The git branch the session last recorded.
     pub git_branch: Option<String>,
+    /// The git branch a command started on, by the command's call id, where
+    /// the records give one.
+    pub branches: Vec<(String, String)>,
+    /// The folders the agent worked in, each with the time it is first
+    /// recorded (RFC 3339), in time order.
+    pub folders: Vec<(String, String)>,
     /// The last text the agent wrote (not a subagent's), as recorded.
     pub last_agent_message: Option<AgentMessage>,
     /// Lines added and removed by one tool call on one file, when the
@@ -472,6 +478,14 @@ impl ReviewFacts {
         match self.runs.iter_mut().find(|(id, _)| id == call_id) {
             Some((_, kept)) => *kept = kept.clone().updated(outcome),
             None => self.runs.push((call_id.to_string(), outcome)),
+        }
+    }
+
+    /// The agent works in `folder` at `timestamp`, the latest so far.
+    pub(crate) fn set_folder(&mut self, timestamp: &str, folder: &str) {
+        if self.folders.last().is_none_or(|(_, last)| last != folder) {
+            self.folders
+                .push((timestamp.to_string(), folder.to_string()));
         }
     }
 

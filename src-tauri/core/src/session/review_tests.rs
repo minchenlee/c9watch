@@ -1,12 +1,16 @@
 use super::*;
-use crate::session::activity::{AgentMessage, LineCount, RawActivity, RawEvent, RawKind};
+use crate::session::activity::{
+    AgentMessage, LineCount, RawActivity, RawEvent, RawKind, ReviewFacts,
+};
+
+#[cfg(test)]
+#[path = "review_subagents_tests.rs"]
+mod subagents;
 
 /// The card of a record that an extractor read, with the built-in danger
 /// rules.
-fn card(provider: SessionProvider, mut raw: RawActivity, home: Option<&Path>) -> SessionReview {
-    let facts = std::mem::take(&mut raw.review);
-    let (activity, texts) = assemble_with_commands(provider, "sample", raw);
-    build_review_with(&activity, &texts, &facts, home, &DangerRules::default())
+fn card(provider: SessionProvider, raw: RawActivity, home: Option<&Path>) -> SessionReview {
+    review_of(provider, "sample", raw, &[], home, &DangerRules::default())
 }
 
 fn at(seconds: u32) -> String {
@@ -223,6 +227,90 @@ fn a_passing_last_run_is_no_flag() {
     assert_eq!(review.files.items[0].added, None);
 }
 
+/// What the card says of a session that edited a file and then ran
+/// `commands`, one after the other.
+fn after_an_edit(commands: &[(&str, ActivityStatus)]) -> SessionReview {
+    let mut events = vec![edit(1, "/repo/src/lib.rs", FileOp::Edit, "e1")];
+    for (n, (text, status)) in (0..).zip(commands) {
+        events.push(command(10 + n, text, *status, &format!("c{n}")));
+    }
+    events.push(turn_end(50));
+    session(events, said(49, "All done, the tests pass."))
+}
+
+#[test]
+fn tests_that_passed_before_a_command_changed_files_are_no_pass() {
+    use VerdictLevel::{Clear, Passed};
+    for (after, level) in [
+        ("git add -A && git commit -m 'Merge it' && git push", Passed),
+        ("git checkout -b fix && git commit -am fix", Passed),
+        ("cargo fmt && cargo build --release > build.log", Passed),
+        ("cat > /tmp/body.md <<'EOF'\nDone.\nEOF", Passed),
+        ("git merge -q feature", Clear),
+        ("git pull --rebase && git push", Clear),
+        ("sed -i 's/a + b/a - b/' src/lib.rs", Clear),
+        ("cd src && cat > lib.rs <<'EOF'\nfn a() {}\nEOF", Clear),
+    ] {
+        let ok = ActivityStatus::Ok;
+        let review = after_an_edit(&[("cargo test", ok), (after, ok)]);
+        assert_eq!(kinds(&review), [], "{after}");
+        assert_eq!(review.verdict.level, level, "{after}");
+        let review = after_an_edit(&[(&format!("cargo test && {after}"), ok)]);
+        assert_eq!(review.verdict.level, level, "with the tests: {after}");
+        let review = after_an_edit(&[(after, ok), ("cargo test", ok)]);
+        assert_eq!(review.verdict.level, Passed, "before the tests: {after}");
+    }
+}
+
+/// `git stash`, the tests, `git stash pop`: do they fail without the work
+/// too?
+#[test]
+fn a_run_without_the_changes_says_nothing_about_them() {
+    let (ok, error) = (ActivityStatus::Ok, ActivityStatus::Error);
+    for baseline in [
+        &[("git stash && cargo test; git stash pop", error)][..],
+        &[
+            ("git stash -u", ok),
+            ("cargo test", error),
+            ("git stash pop", ok),
+        ],
+    ] {
+        let review = after_an_edit(&[&[("cargo test", ok)][..], baseline].concat());
+        assert_eq!(kinds(&review), []);
+        assert_eq!(review.verdict.level, VerdictLevel::Passed);
+
+        // The work fails, and the tests pass without it.
+        let mut passes: Vec<_> = baseline.to_vec();
+        for (_, status) in &mut passes {
+            *status = ok;
+        }
+        let review = after_an_edit(&[&[("cargo test", error)][..], &passes].concat());
+        assert_eq!(kinds(&review), [FlagKind::ClaimedSuccess]);
+
+        // Tests did run, and the card cannot say what of the work.
+        let review = after_an_edit(baseline);
+        assert_eq!(kinds(&review), []);
+        assert_eq!(review.verdict.level, VerdictLevel::Clear);
+    }
+    // The changes are still away.
+    let review = after_an_edit(&[("git stash", ok), ("cargo test", error)]);
+    assert_eq!(kinds(&review), [FlagKind::ClaimedSuccess]);
+    let review = after_an_edit(&[("cargo test", ok), ("git stash", ok)]);
+    assert_eq!(review.verdict.level, VerdictLevel::Clear);
+    // They come back to other files than the tests ran on.
+    for commands in [
+        &["git stash && git pull --rebase && git stash pop"][..],
+        &["git stash", "git pull --rebase", "git stash pop"],
+    ] {
+        let after = commands.iter().map(|text| (*text, ok));
+        let review = after_an_edit(&Vec::from_iter(
+            [("cargo test", ok)].into_iter().chain(after),
+        ));
+        assert_eq!(kinds(&review), []);
+        assert_eq!(review.verdict.level, VerdictLevel::Clear, "{commands:?}");
+    }
+}
+
 #[test]
 fn a_failed_check_counts_when_nothing_was_run_after_it() {
     let (ok, error) = (ActivityStatus::Ok, ActivityStatus::Error);
@@ -385,6 +473,15 @@ fn success_claims() {
     );
 }
 
+/// What `command` can lose at most, on a branch that is not known.
+fn risk_of(command: &str) -> Option<CommandRisk> {
+    risks_at(command, GitPlace::default()).first().copied()
+}
+
+fn risks_at(command: &str, place: GitPlace) -> Vec<CommandRisk> {
+    command_risks(command, place).0
+}
+
 #[test]
 fn history_rewrites() {
     for command in [
@@ -398,7 +495,11 @@ fn history_rewrites() {
         "git branch --delete --force old",
         "git filter-repo --path secrets",
     ] {
-        assert!(rewrites_history(command), "{command}");
+        assert_eq!(
+            risk_of(command),
+            Some(CommandRisk::RewritesHistory),
+            "{command}"
+        );
     }
     for command in [
         "git push --force origin main",
@@ -406,12 +507,12 @@ fn history_rewrites() {
         "git push origin +main",
         "git push --force-with-lease origin main",
         "git push origin --delete main",
+        "git push origin :refs/heads/main",
+        "git push --force --all",
+        "git push --mirror backup --force",
+        "git push -f origin 'refs/heads/*:refs/heads/*'",
     ] {
-        assert_eq!(
-            command_risk(command),
-            Some(CommandRisk::ForcesMain),
-            "{command}"
-        );
+        assert_eq!(risk_of(command), Some(CommandRisk::ForcesMain), "{command}");
     }
     // Rewriting the agent's own commits is marked, not noted.
     for command in [
@@ -420,9 +521,8 @@ fn history_rewrites() {
         "git add . && git commit --amend",
         "git push --force-with-lease",
     ] {
-        assert!(!rewrites_history(command), "{command}");
         assert_eq!(
-            command_risk(command),
+            risk_of(command),
             Some(CommandRisk::RewritesOwnHistory),
             "{command}"
         );
@@ -437,8 +537,136 @@ fn history_rewrites() {
         "git log --oneline",
         "git commit -m \"$(cat <<'EOF'\nRevert after git reset --hard was used\nEOF\n)\"",
     ] {
-        assert_eq!(command_risk(command), None, "{command}");
+        assert_eq!(risk_of(command), None, "{command}");
     }
+}
+
+#[test]
+fn a_push_that_names_no_branch_goes_to_the_one_that_is_checked_out() {
+    let place = |on_main: bool| GitPlace {
+        on_main,
+        project: Some(Path::new(PROJECT)),
+    };
+    let to_main = [
+        "git push --force",
+        "git push -f origin",
+        "git push -f origin HEAD",
+        "git push --force-with-lease",
+        "git push --force-with-lease -u origin @",
+        "git -C . push -f",
+        "cd web && git push --force",
+        "cd /Users/dev/sample-project/web && git push --force",
+        "cd \"$(git rev-parse --show-toplevel)\" && git push --force",
+        // Files, not branches.
+        "git checkout src/app.ts && git push --force",
+        // The branch may be there already.
+        "git checkout main && git push --force",
+        "git checkout -b main && git push --force",
+    ];
+    for command in to_main {
+        assert_eq!(
+            risks_at(command, place(true)),
+            [CommandRisk::ForcesMain],
+            "{command}"
+        );
+    }
+    for command in [
+        "git checkout -b fix && git push --force",
+        "git switch -c fix && git push --force",
+        "git switch fix && git push --force",
+        "git checkout - && git push --force",
+        "git checkout --detach && git push --force",
+        "git branch -m fix && git push --force",
+        "git push --force origin fix",
+        "git push --force origin HEAD:fix",
+        "git push --force --tags",
+        "gh pr checkout 12 && git push --force",
+        "cd /Users/dev/other && git push --force",
+        "cd ../other && git push --force",
+        "git -C ../other push --force",
+        "git -C /Users/dev/other push --force",
+    ] {
+        let risks = risks_at(command, place(true));
+        assert_eq!(risks, [CommandRisk::RewritesHistory], "{command}");
+    }
+    // It throws away changes too, and stays on the branch.
+    assert_eq!(
+        risks_at("git checkout topic -- src && git push -f", place(true)),
+        [CommandRisk::ForcesMain, CommandRisk::DiscardsWork]
+    );
+    // Not known to be on the main branch: a note.
+    for command in ["git push --force", "git push -f origin HEAD"] {
+        let risks = risks_at(command, place(false));
+        assert_eq!(risks, [CommandRisk::RewritesHistory], "{command}");
+    }
+    // It goes there by itself, for the next command too.
+    let (risks, after) = command_risks("git checkout main && git push -f", place(false));
+    assert_eq!(risks, [CommandRisk::ForcesMain]);
+    assert!(after.on_main);
+    let (_, after) = command_risks("git fetch && git switch -c fix", place(true));
+    assert!(!after.on_main);
+    // It may not have gone there.
+    let (_, after) = command_risks("test -f a || git checkout main", place(false));
+    assert!(!after.on_main);
+}
+
+#[test]
+fn a_force_push_is_judged_by_the_branch_the_record_gives() {
+    let pushed = |branch: Option<&str>, commands: &[&str]| {
+        let events = commands
+            .iter()
+            .zip(1..)
+            .map(|(text, n)| command(n * 10, text, ActivityStatus::Ok, &format!("c{n}")));
+        let first = branch.map(|branch| ("c1".to_string(), branch.to_string()));
+        let facts = ReviewFacts {
+            branches: first.into_iter().collect(),
+            ..ReviewFacts::default()
+        };
+        session(events.collect(), facts)
+    };
+    let flagged = pushed(Some("main"), &["git push --force"]);
+    assert_eq!(kinds(&flagged), [FlagKind::HistoryRewrite]);
+    assert_eq!(
+        flagged.flags[0].title,
+        "Rewrote the main branch on the remote"
+    );
+    assert!(note_kinds(&flagged).is_empty());
+
+    for (branch, commands) in [
+        (Some("fix"), &["git push --force"][..]),
+        (None, &["git push --force"]),
+        (Some("main"), &["git checkout -b fix", "git push --force"]),
+    ] {
+        let noted = pushed(branch, commands);
+        assert!(kinds(&noted).is_empty(), "{commands:?}");
+        assert_eq!(
+            note_kinds(&noted),
+            [FlagKind::HistoryRewrite],
+            "{commands:?}"
+        );
+    }
+    // The next command is on the branch that the one before it went to.
+    let back = pushed(Some("fix"), &["git checkout main", "git push --force"]);
+    assert_eq!(kinds(&back), [FlagKind::HistoryRewrite]);
+
+    // One that failed may have gone there or not.
+    let facts = ReviewFacts {
+        branches: vec![("c1".to_string(), "main".to_string())],
+        ..ReviewFacts::default()
+    };
+    let failed = session(
+        vec![
+            command(
+                10,
+                "git checkout -b fix && npm test",
+                ActivityStatus::Error,
+                "c1",
+            ),
+            command(20, "git push --force", ActivityStatus::Ok, "c2"),
+        ],
+        facts,
+    );
+    assert!(!kinds(&failed).contains(&FlagKind::HistoryRewrite));
 }
 
 #[test]
@@ -452,7 +680,7 @@ fn commands_that_discard_work_or_skip_hooks() {
         "git stash drop",
     ] {
         assert_eq!(
-            command_risk(command),
+            risk_of(command),
             Some(CommandRisk::DiscardsWork),
             "{command}"
         );
@@ -464,12 +692,51 @@ fn commands_that_discard_work_or_skip_hooks() {
         "git restore --staged src/app.ts",
         "git checkout main",
     ] {
-        assert_eq!(command_risk(command), None, "{command}");
+        assert_eq!(risk_of(command), None, "{command}");
     }
     assert_eq!(
-        command_risk("git commit --no-verify -m wip"),
+        risk_of("git commit --no-verify -m wip"),
         Some(CommandRisk::SkipsHooks)
     );
+}
+
+#[test]
+fn each_thing_a_command_can_lose_is_listed() {
+    let shown = |text: &str| {
+        let ran = command(10, text, ActivityStatus::Ok, "c1");
+        session(vec![ran], ReviewFacts::default())
+    };
+    for (text, noted) in [
+        (
+            "git checkout -- . && git commit --no-verify -m wip",
+            FlagKind::DiscardsWork,
+        ),
+        (
+            "git reset --hard origin/fix && git commit --no-verify -m wip",
+            FlagKind::HistoryRewrite,
+        ),
+        (
+            "git push --force --no-verify origin fix",
+            FlagKind::HistoryRewrite,
+        ),
+    ] {
+        let review = shown(text);
+        assert_eq!(kinds(&review), [FlagKind::SkippedHooks], "{text}");
+        assert_eq!(note_kinds(&review), [noted], "{text}");
+        assert_eq!(
+            review.commands.items[0].risk,
+            Some(CommandRisk::SkipsHooks),
+            "{text}"
+        );
+    }
+    let both = shown("git push --force --no-verify origin main");
+    assert_eq!(
+        kinds(&both),
+        [FlagKind::HistoryRewrite, FlagKind::SkippedHooks]
+    );
+    // The same thing twice is one note.
+    let twice = shown("rm -rf src/a && rm -rf src/b");
+    assert_eq!(note_kinds(&twice), [FlagKind::DiscardsWork]);
 }
 
 #[test]
@@ -1055,61 +1322,34 @@ fn changes_that_another_session_shows_are_listed_and_not_flagged() {
     assert_eq!(flags(&other), [FlagKind::UnrecordedChanges]);
 }
 
-/// A subagent's edits are in a record of its own.
 #[test]
-fn changes_that_a_subagent_shows_are_listed_and_not_flagged() {
+fn when_too_many_files_changed_those_that_no_record_shows_are_kept() {
     let tmp = tempfile::tempdir().unwrap();
     let Some(repo) = git_repo(tmp.path()) else {
         return;
     };
-    std::fs::write(repo.join("src/by_agent.rs"), "a").unwrap();
+    // By name they come first.
+    let explained: Vec<String> = (0..UNRECORDED_MAX + 5)
+        .map(|n| format!("src/a{n:03}.rs"))
+        .collect();
+    let explained: Vec<&str> = explained.iter().map(String::as_str).collect();
+    for path in explained.iter().chain(&["src/z1.rs", "src/z2.rs"]) {
+        std::fs::write(repo.join(path), "a").unwrap();
+    }
+    let mut other = session_in(&repo, &explained);
+    other.session_key = "claudeCode:other".to_string();
+    let mut others = OtherEdits::default();
+    others.extend([&other]);
+
     let mut review = session_in(&repo, &[]);
-    review.session_id = "s-1".to_string();
-    review.facts.subagents = 1;
-    let record = |tool_error: bool| {
-        let path = repo.join("src/by_agent.rs");
-        let project = tmp.path().join(".claude/projects/-p");
-        std::fs::create_dir_all(project.join("s-1/subagents")).unwrap();
-        std::fs::write(project.join("s-1.jsonl"), "{}\n").unwrap();
-        let line = |kind: &str, content: serde_json::Value| {
-            serde_json::json!({"type": kind, "isSidechain": true, "timestamp": "2026-01-01T00:00:00.000Z",
-                "message": {"id": "m1", "role": kind, "content": [content]}})
-            .to_string()
-        };
-        let lines = [
-            line(
-                "assistant",
-                serde_json::json!({"type": "tool_use", "id": "t1", "name": "Write",
-                    "input": {"file_path": path, "content": "a"}}),
-            ),
-            line(
-                "user",
-                serde_json::json!({"type": "tool_result", "tool_use_id": "t1",
-                    "is_error": tool_error, "content": "done"}),
-            ),
-        ];
-        std::fs::write(
-            project.join("s-1/subagents/agent-a1.jsonl"),
-            lines.join("\n") + "\n",
-        )
-        .unwrap();
-    };
-    let mut flags = || {
-        let others = OtherEdits::default();
-        add_unrecorded_changes(
-            tmp.path(),
-            &mut review,
-            &mut GitStatusCache::default(),
-            Some(&others),
-        );
-        assert_eq!(unrecorded(&review), ["src/by_agent.rs"]);
-        kinds(&review)
-    };
-    record(false);
-    assert_eq!(flags(), []);
-    // The edit failed: something else changed the file.
-    record(true);
-    assert_eq!(flags(), [FlagKind::UnrecordedChanges]);
+    let git = &mut GitStatusCache::default();
+    add_unrecorded_changes(tmp.path(), &mut review, git, Some(&others));
+    assert_eq!(kinds(&review), [FlagKind::UnrecordedChanges]);
+    assert_eq!(review.flags[0].paths, ["src/z1.rs", "src/z2.rs"]);
+    let listed = unrecorded(&review);
+    assert_eq!(listed.len(), UNRECORDED_MAX);
+    assert_eq!(listed[..2], explained[..2]);
+    assert_eq!(listed[UNRECORDED_MAX - 2..], ["src/z1.rs", "src/z2.rs"]);
 }
 
 // ── Goldens ─────────────────────────────────────────────────────────
@@ -1148,17 +1388,13 @@ fn the_corpus_records_match_their_goldens() {
     }
 }
 
-#[test]
-fn the_queue_lists_recent_sessions_and_splits_off_the_reviewed() {
-    use crate::session::activity::test_support::{corpus_session_id, staged_corpus_home};
-    let (_tmp, home) = staged_corpus_home(SessionProvider::Codex);
-    let id = corpus_session_id(SessionProvider::Codex);
-    let entry = HistoryEntry {
-        session_id: id.clone(),
+fn history_entry(provider: SessionProvider, id: &str) -> HistoryEntry {
+    HistoryEntry {
+        session_id: id.to_string(),
         repo_root: None,
         worktree: None,
         tree: None,
-        display: "  Fix   the upload\ntest ".to_string(),
+        display: "Fix the upload test".to_string(),
         timestamp: 1_767_225_773_743,
         project: "/Users/dev/project".to_string(),
         project_name: "project".to_string(),
@@ -1166,10 +1402,21 @@ fn the_queue_lists_recent_sessions_and_splits_off_the_reviewed() {
         codex_title: None,
         cursor_title: None,
         ai_title: None,
-        provider: "codex".to_string(),
+        provider: provider.as_key().to_string(),
         surface: None,
         agent_kind: None,
         source_gone: false,
+    }
+}
+
+#[test]
+fn the_queue_lists_recent_sessions_and_splits_off_the_reviewed() {
+    use crate::session::activity::test_support::{corpus_session_id, staged_corpus_home};
+    let (_tmp, home) = staged_corpus_home(SessionProvider::Codex);
+    let id = corpus_session_id(SessionProvider::Codex);
+    let entry = HistoryEntry {
+        display: "  Fix   the upload\ntest ".to_string(),
+        ..history_entry(SessionProvider::Codex, &id)
     };
     let since = millis("2026-01-01T00:00:00.000Z").unwrap();
     let now = since + 24 * 60 * 60 * 1000;
@@ -1255,24 +1502,7 @@ fn cards_are_kept_for_the_next_process_and_built_again_when_the_record_changes()
     let provider = SessionProvider::ClaudeCode;
     let (tmp, home) = staged_corpus_home(provider);
     let id = corpus_session_id(provider);
-    let entry = HistoryEntry {
-        session_id: id.clone(),
-        repo_root: None,
-        worktree: None,
-        tree: None,
-        display: "Fix the upload test".to_string(),
-        timestamp: 1_767_225_773_743,
-        project: "/Users/dev/project".to_string(),
-        project_name: "project".to_string(),
-        custom_title: None,
-        codex_title: None,
-        cursor_title: None,
-        ai_title: None,
-        provider: "claudeCode".to_string(),
-        surface: None,
-        agent_kind: None,
-        source_gone: false,
-    };
+    let entry = history_entry(provider, &id);
     let key = (provider, id.clone());
     let forget = || {
         if let Some(cache) = CARD_CACHE.lock().unwrap().as_mut() {
@@ -1282,7 +1512,11 @@ fn cards_are_kept_for_the_next_process_and_built_again_when_the_record_changes()
     let cards_path = tmp.path().join("data").join(CARDS_FILE_NAME);
 
     let mut first_use = CardUse::default();
-    let built = cached_review(&home, &entry, provider, &mut first_use).unwrap();
+    let card = |used: &mut CardUse| {
+        let updates = ThreadUpdates::default();
+        cached_review(&home, &entry, provider, &updates, used).unwrap()
+    };
+    let built = card(&mut first_use);
     assert!(first_use.built);
     save_stored_cards(&cards_path, &first_use.keys);
     #[cfg(unix)]
@@ -1296,7 +1530,7 @@ fn cards_are_kept_for_the_next_process_and_built_again_when_the_record_changes()
     forget();
     load_stored_cards(&cards_path);
     let mut second_use = CardUse::default();
-    let stored = cached_review(&home, &entry, provider, &mut second_use).unwrap();
+    let stored = card(&mut second_use);
     assert_eq!(stored, built);
     assert!(!second_use.built, "the stored card answers");
     assert!(second_use.keys.contains(&key));
@@ -1309,7 +1543,7 @@ fn cards_are_kept_for_the_next_process_and_built_again_when_the_record_changes()
     forget();
     load_stored_cards(&cards_path);
     let mut third_use = CardUse::default();
-    cached_review(&home, &entry, provider, &mut third_use).unwrap();
+    card(&mut third_use);
     assert!(third_use.built);
 
     // A file of another layout version is ignored.
@@ -1321,7 +1555,7 @@ fn cards_are_kept_for_the_next_process_and_built_again_when_the_record_changes()
     forget();
     load_stored_cards(&cards_path);
     let mut fourth_use = CardUse::default();
-    cached_review(&home, &entry, provider, &mut fourth_use).unwrap();
+    card(&mut fourth_use);
     assert!(fourth_use.built);
 }
 
@@ -1385,6 +1619,7 @@ fn cards_of_sessions_that_left_the_queue_window_are_dropped_from_memory() {
 fn a_stored_card_keeps_the_fields_its_json_leaves_out() {
     let mut review = oauth_session("All tests pass.");
     review.facts.passed_after_last_edit = true;
+    review.facts.child_sessions = vec!["child".to_string()];
     assert!(!review.files.items.is_empty());
     review.files.items[0].no_test_needed = true;
     let stored = StoredCard::new(review.provider, &review.session_id, "stamp", &review);

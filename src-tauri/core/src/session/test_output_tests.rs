@@ -51,6 +51,10 @@ fn run(runner: Runner, view: View) -> Run {
         view,
         times: 1,
         coverage: false,
+        goes_on: false,
+        strict: false,
+        words: Vec::new(),
+        folders: Vec::new(),
     }
 }
 
@@ -63,8 +67,17 @@ fn passed(line: &str) -> Option<Said> {
     Some(Said::Passed(Some(line.to_string())))
 }
 
+fn unclear(line: &str) -> Option<Said> {
+    Some(Said::Unclear(line.to_string()))
+}
+
+fn failed_by(by: By, line: &str) -> Option<Said> {
+    let line = line.to_string();
+    Some(Said::Failed { line, by })
+}
+
 fn failed(line: &str) -> Option<Said> {
-    Some(Said::Failed(line.to_string()))
+    failed_by(By::Tests, line)
 }
 
 #[test]
@@ -118,7 +131,7 @@ fn a_summary_gives_the_result() {
         (
             R::Jest,
             "Tests:       3 passed, 3 total",
-            Some(Said::Unclear("Tests: 3 passed, 3 total".to_string())),
+            unclear("Tests: 3 passed, 3 total"),
         ),
         // Whether it ended says nothing about a summary that is not there.
         (R::Script, "> app@1.0.0 test\n> ./run.sh\n\nall good", None),
@@ -153,14 +166,11 @@ fn a_view_that_can_hide_a_failure_gives_no_pass() {
         },
     ] {
         let read = said(R::CargoTest, view.clone(), ok);
-        assert_eq!(read, Some(Said::Unclear(ok.to_string())), "{view:?}");
+        assert_eq!(read, unclear(ok), "{view:?}");
     }
     // Another test program began, and did not say how it ended.
     let begun = format!("{ok}\n     Running tests/api.rs (target/debug/deps/api-1)\n");
-    assert_eq!(
-        said(R::CargoTest, View::default(), &begun),
-        Some(Said::Unclear(ok.to_string()))
-    );
+    assert_eq!(said(R::CargoTest, View::default(), &begun), unclear(ok));
 }
 
 #[test]
@@ -195,11 +205,11 @@ fn each_of_several_runs_gets_its_own_summary() {
     // Two errors are one failed type check, and not that of `npm test`.
     assert_eq!(
         both(format!("{types}\n{types}"), [R::Script, R::Tsc]),
-        [None, failed(types)]
+        [None, failed_by(By::Check, types)]
     );
     assert_eq!(
         both(format!("{ok}\n{types}\n{types}"), [R::Script, R::Tsc])[1],
-        failed(types)
+        failed_by(By::Check, types)
     );
     // One summary for two runs that can both have printed it.
     assert_eq!(both(ok.to_string(), [R::Vitest, R::Vitest]), [None, None]);
@@ -221,36 +231,202 @@ fn each_of_several_runs_gets_its_own_summary() {
         ),
         [
             None,
-            failed("FAIL Required test coverage of 90% not reached. Total coverage: 81.82%")
+            failed_by(
+                By::Check,
+                "FAIL Required test coverage of 90% not reached. Total coverage: 81.82%"
+            )
         ]
     );
 }
 
+/// A script file, `npm test --workspaces`: after a suite that failed comes
+/// the next.
+#[test]
+fn a_run_of_several_suites_is_not_the_last_one() {
+    let ok = "Tests:       3 passed, 3 total";
+    let suites = "Test Suites: 1 passed, 1 total";
+    let jest = format!("{suites}\n{ok}");
+    let pytest = "==== 1 failed, 4 passed in 0.04s ====";
+    let read = |goes_on: bool, view: View, text: &str| {
+        let mut run = run(R::Script, view);
+        run.goes_on = goes_on;
+        read(&clean_lines(text), &[run]).remove(0)
+    };
+    let cut = |start: bool, end: bool| View {
+        start_cut: start,
+        end_cut: end,
+        ..View::default()
+    };
+    let shown = shown(ok);
+    // One that ends at the first failure, and one that does not.
+    assert_eq!(read(false, cut(true, false), &jest), passed(&shown));
+    assert_eq!(read(true, cut(true, false), &jest), unclear(&shown));
+    assert_eq!(read(true, View::default(), &jest), passed(&shown));
+    // Another suite can come after the last line.
+    assert_eq!(read(false, cut(false, true), &jest), unclear(&shown));
+    // What failed is on standard error.
+    let no_errors = View {
+        no_errors: true,
+        ..View::default()
+    };
+    assert_eq!(read(false, no_errors, &jest), unclear(&shown));
+    // Whichever comes last.
+    let line = "1 failed, 4 passed in 0.04s";
+    for text in [format!("{pytest}\n{jest}"), format!("{jest}\n{pytest}")] {
+        assert_eq!(read(true, View::default(), &text), failed(line), "{text}");
+    }
+    // `make: *** Error 1`, and it went on.
+    let made = "make: *** [Makefile:3: unit] Error 1";
+    assert_eq!(
+        read(false, View::default(), &format!("{made}\n{jest}")),
+        Some(Said::PartFailed(made.to_string()))
+    );
+    assert_eq!(
+        read(false, View::default(), &format!("{jest}\n{made}")),
+        failed_by(By::Wrapper, made)
+    );
+    // The tests' own line says more than that of what started them.
+    assert_eq!(
+        read(false, View::default(), &format!("{pytest}\n{made}")),
+        failed(line)
+    );
+    // npm says so for each package.
+    let package = "npm error Lifecycle script `test` failed with error:\nnpm error code 1";
+    assert_eq!(
+        read(true, View::default(), &format!("{package}\n{jest}")),
+        failed_by(
+            By::Wrapper,
+            "npm error Lifecycle script `test` failed with error:"
+        )
+    );
+    // The start is cut, and another package came before this one.
+    let second = format!("x\n\n> b@1.0.0 test\n> jest\n\n{jest}");
+    assert_eq!(read(false, cut(true, false), &second), unclear(&shown));
+}
+
+/// `for i in 1 2 3; do npx jest; done`
+#[test]
+fn each_round_of_a_loop_needs_its_summary() {
+    let ok = "Test Suites: 1 passed, 1 total\nTests:       3 passed, 3 total";
+    let line = "Tests: 3 passed, 3 total";
+    let read = |times: u32, joint: bool, text: &str| {
+        let mut run = run(R::Jest, View::default());
+        run.times = times;
+        run.view.start_cut = joint;
+        run.view.joint = joint;
+        read(&clean_lines(text), &[run]).remove(0)
+    };
+    let three = [ok; 3].join("\n");
+    assert_eq!(read(3, false, &three), passed(line));
+    // One round did not say how it ended.
+    assert_eq!(read(3, false, &[ok; 2].join("\n")), unclear(line));
+    // `done | tail -20`
+    assert_eq!(read(3, true, &three), unclear(line));
+    // Nobody knows how many there were.
+    assert_eq!(read(u32::MAX, false, &three), unclear(line));
+}
+
+#[test]
+fn warnings_fail_a_check_that_allows_none() {
+    let mut eslint = run(R::Eslint, View::default());
+    let text = "✖ 2 problems (0 errors, 2 warnings)";
+    let read = |run: &Run| read(&clean_lines(text), std::slice::from_ref(run)).remove(0);
+    assert_eq!(read(&eslint), passed(text));
+    eslint.strict = true;
+    assert_eq!(read(&eslint), unclear(text));
+}
+
 #[test]
 fn a_run_that_did_not_start_or_found_no_test() {
-    for (runner, text) in [
-        (R::Vitest, "sh: 1: vitest: not found"),
-        (R::Pytest, "bash: line 1: pytest: command not found"),
-        (R::Script, "npm error Missing script: \"test\""),
-        (R::Pytest, "/usr/bin/python3: No module named pytest"),
-    ] {
-        assert_eq!(
-            said(runner, View::default(), text),
-            Some(Said::NotStarted(text.to_string())),
-            "{text}"
-        );
-    }
-    for (runner, text) in [
-        (R::Pytest, "no tests ran in 0.01s"),
+    let read = |command: &str, text: &str| {
+        let segments = crate::session::shell::segments(command);
+        let words = &segments.last().unwrap().words;
+        let found = crate::session::review_runners::run_in(words).unwrap();
+        let mut run = run(found.runner, View::default());
+        run.words.clone_from(words);
+        run.folders = segments
+            .iter()
+            .filter(|segment| segment.words[0] == "cd")
+            .map(|segment| segment.words[1].clone())
+            .collect();
+        read(&clean_lines(text), &[run]).remove(0)
+    };
+    for (command, text) in [
+        ("npx vitest run", "sh: 1: vitest: not found"),
+        ("pytest -q", "bash: line 1: pytest: command not found"),
+        ("pytest -q", "zsh: command not found: pytest"),
+        ("npm test", "npm error Missing script: \"test\""),
+        ("npm t", "npm ERR! missing script: test"),
         (
-            R::CargoTest,
-            "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out",
+            "python3 -m pytest",
+            "/usr/bin/python3: No module named pytest",
+        ),
+        (
+            "./scripts/test.sh",
+            "bash: ./scripts/test.sh: No such file or directory",
+        ),
+        (
+            "make test",
+            "make: *** No rule to make target 'test'.  Stop.",
+        ),
+        (
+            "cd app && npm test",
+            "bash: line 1: cd: app: No such file or directory",
+        ),
+        (
+            "cargo test",
+            "error: could not find `Cargo.toml` in `/work` or any parent directory",
+        ),
+        // The script's own tool.
+        ("npm test", "sh: 1: vitest: not found"),
+        (
+            "npm test",
+            "> app@1.0.0 test\n> ./check.sh\n\nsh: 1: ./check.sh: not found",
         ),
     ] {
+        let expected = Some(Said::NotStarted(shown(text.lines().last().unwrap())));
+        assert_eq!(read(command, text), expected, "{command}: {text}");
+    }
+    // Not what the command names: something that the tests start.
+    for (command, text) in [
+        ("pytest -q", "/usr/bin/python3: No module named flask"),
+        ("cargo test", "bash: line 1: jq: command not found"),
+        ("npm test", "sh: 1: jq: not found"),
+        (
+            "cd app && npm test",
+            "bash: line 1: cd: /srv/data: No such file or directory",
+        ),
+        (
+            "./scripts/test.sh",
+            "make: *** No rule to make target 'clean'.  Stop.",
+        ),
+    ] {
+        let not_there = matches!(read(command, text), Some(Said::NotStarted(_)));
+        assert!(!not_there, "{command}: {text}");
+    }
+
+    let none = "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out";
+    for (command, text, line, at_end) in [
+        (
+            "pytest",
+            "no tests ran in 0.01s",
+            "no tests ran in 0.01s",
+            true,
+        ),
+        ("cargo test nope", none, none, true),
+        // The script did something else after it.
+        (
+            "npm test",
+            "no tests ran in 0.01s\ndeploying",
+            "no tests ran in 0.01s",
+            false,
+        ),
+    ] {
+        let line = line.to_string();
         assert_eq!(
-            said(runner, View::default(), text),
-            Some(Said::NoneRan(text.to_string())),
-            "{text}"
+            read(command, text),
+            Some(Said::NoneRan { line, at_end }),
+            "{command}: {text}"
         );
     }
 }
@@ -269,18 +445,21 @@ fn recorded_outputs_give_the_result_of_the_run() {
         let mut run = run(found.runner, View::default());
         run.kind = found.kind;
         run.coverage = recorded.command.contains("cov");
+        run.goes_on = found.goes_on;
+        run.strict = found.strict;
+        run.words = words.last().unwrap().words.clone();
         let name = format!("{}: {}", recorded.name, recorded.command);
         match read(&clean_lines(&recorded.output), &[run]).remove(0) {
             Some(Said::Passed(_)) => {
                 assert!(recorded.code == 0 && !recorded.none_ran, "{name}: passed")
             }
-            Some(Said::Failed(line)) => {
+            Some(Said::Failed { line, .. } | Said::PartFailed(line)) => {
                 assert!(
                     recorded.code != 0 && !recorded.none_ran,
                     "{name}: failed, {line}"
                 )
             }
-            Some(Said::NoneRan(line) | Said::NotStarted(line)) => {
+            Some(Said::NoneRan { line, .. } | Said::NotStarted(line)) => {
                 assert!(recorded.none_ran || recorded.code != 0, "{name}: {line}")
             }
             Some(Said::Unclear(_)) | None => silent += 1,

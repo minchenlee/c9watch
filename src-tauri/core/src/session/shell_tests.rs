@@ -327,6 +327,30 @@ fn shell_options() {
     // Only from there on, and not outside a subshell.
     assert!(!segments("npm test | cat; set -o pipefail")[0].pipefail);
     assert_eq!(flags("(set -e; a); npm test"), (false, false));
+    // `set` in a pipe is in a shell of its own, and may not run after `||`.
+    assert_eq!(flags("set -e | cat; npm test"), (false, false));
+    assert_eq!(flags("a || set -e; npm test"), (false, false));
+    assert_eq!(flags("a && set -e; npm test"), (false, true));
+}
+
+#[test]
+fn a_script_that_runs_again_and_again_is_read_as_a_loop() {
+    let segments = segments_of("xargs sh -c 'a; b'; c", &|words| {
+        let text = script_of(&words[1..])?;
+        Some(Script { text, once: false })
+    });
+    let read: Vec<_> = segments
+        .iter()
+        .map(|s| (s.words.join(" "), s.times, s.conditional))
+        .collect();
+    assert_eq!(
+        read,
+        [
+            ("a".to_string(), None, true),
+            ("b".to_string(), None, true),
+            ("c".to_string(), Some(1), false),
+        ]
+    );
 }
 
 #[test]

@@ -28,8 +28,7 @@ pub(crate) fn files(segment: &Segment, program: ProgramAt) -> Vec<(String, Acces
     if only_names(&name, args) {
         return out;
     }
-    let writes = name == "tee" || (name == "sed" && args.iter().any(|arg| arg.starts_with("-i")));
-    let access = if writes {
+    let access = if name == "tee" || edits_in_place(&name, args) {
         Access::CommandWrite
     } else {
         Access::Command
@@ -56,6 +55,20 @@ pub(crate) fn files(segment: &Segment, program: ProgramAt) -> Vec<(String, Acces
         out.push((path.to_string(), access));
     }
     out
+}
+
+/// `sed -i`, `sed -Ei.bak`, `perl -pi`: it changes the files it reads.
+fn edits_in_place(program: &str, args: &[String]) -> bool {
+    let others = match program {
+        "sed" => "nErsuz",
+        "perl" | "ruby" => "pnlaw0",
+        _ => return false,
+    };
+    args.iter().any(|arg| {
+        let flags = arg.strip_prefix('-').unwrap_or_default();
+        let flags = flags.trim_start_matches(|flag| others.contains(flag));
+        flags.starts_with('i') || flags.starts_with("-in-place")
+    })
 }
 
 /// `host:path` is on another machine.
@@ -336,7 +349,8 @@ mod tests {
             ("sed -i '' 's/A=1/A=2/' .env", vec![">.env"]),
             ("awk -F= '{print $1}' .env", vec![".env"]),
             ("node -e event.key", vec![]),
-            ("perl -pi -e 's/a/b/' .env", vec![".env"]),
+            ("perl -pi -e 's/a/b/' .env", vec![">.env"]),
+            ("perl -ne 'print if /i/' .env", vec![".env"]),
             ("python3 -c event.key", vec![]),
             ("find . -name server.key", vec!["."]),
             ("git log -S event.key", vec![]),

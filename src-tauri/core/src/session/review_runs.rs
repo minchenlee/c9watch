@@ -16,12 +16,11 @@
 //! ([`RunOutcome::line`]).
 
 use super::review::{CheckKind, RunResult};
-use super::review_runners::{kind_of, may_be_run, run_in, Found};
+use super::review_runners::{commands_in, kind_of, may_be_run, run_in, Found};
 use super::shell::{
-    is_assignment, program_at, program_name, segments, steps, Group, Part, RedirectKind, Segment,
-    Step, BOTH,
+    is_assignment, program_at, program_name, steps, Group, Part, RedirectKind, Segment, Step, BOTH,
 };
-use super::test_output::{clean_lines, read, LineFilter, Run, Said, View};
+use super::test_output::{clean_lines, read, By, LineFilter, Run, Said, View};
 use regex::Regex;
 use std::sync::LazyLock;
 
@@ -107,7 +106,8 @@ const BACKGROUND: &str = "in the background";
 const MORE_AFTER: &str = "followed by another command";
 const BRANCH: &str = "in a branch or loop";
 const CAPTURED: &str = "its output was captured";
-const ELSEWHERE: &str = "its exit status is not known";
+const ALWAYS_OK: &str = "ends with 0 whatever it finds";
+const PART_FAILED: &str = "a part of it failed";
 const NONE_RAN: &str = "no test ran";
 const NOT_STARTED: &str = "did not start";
 const STOPPED: &str = "stopped before its end";
@@ -146,7 +146,7 @@ fn outcome_of(command: &str, ended: Ended, printed: Option<Printed>) -> Option<R
     if !may_be_run(command) {
         return None;
     }
-    let segments = segments(command);
+    let segments = commands_in(command);
     let runs: Vec<(usize, Found)> = segments
         .iter()
         .enumerate()
@@ -168,17 +168,27 @@ fn outcome_of(command: &str, ended: Ended, printed: Option<Printed>) -> Option<R
 
     let record = Record::new(&segments, &places, printed);
     let said = record.said(&runs);
-    let plain = Flow::new(&segments, &places, &runs, &record, ended).solve(&tree, |_| None);
+    // `trap 'exit 0' EXIT` gives the shell another exit status.
+    let is_trap = |segment: &Segment| {
+        segment.words.first().is_some_and(|word| word == "trap")
+            && segment.words.iter().any(|word| word.contains("exit"))
+    };
+    let status = if segments.iter().any(is_trap) {
+        Ended::Background
+    } else {
+        ended
+    };
+    let plain = Flow::new(&segments, &places, &runs, &record, status).solve(&tree, |_| None);
     // What the output says of one run can settle the others.
     let known = |at: usize| {
         let index = runs.iter().position(|(run, _)| *run == at)?;
         match (plain[index].result(), &said[index]) {
             (None, Some(Said::Passed(_))) => Some(true),
-            (None, Some(Said::Failed(_))) => Some(false),
+            (None, Some(Said::Failed { .. })) => Some(false),
             _ => None,
         }
     };
-    let settled = Flow::new(&segments, &places, &runs, &record, ended).solve(&tree, known);
+    let settled = Flow::new(&segments, &places, &runs, &record, status).solve(&tree, known);
 
     let each: Vec<One> = runs
         .iter()
@@ -186,12 +196,40 @@ fn outcome_of(command: &str, ended: Ended, printed: Option<Printed>) -> Option<R
         .map(|(index, (at, run))| {
             let place = places[*at].as_ref();
             let said = said[index].as_ref();
-            let by_status = |ways: Ways| ways.result().filter(|_| run.by_status);
+            let by_status = |ways: Ways| ways.result().filter(|ok| run.by_status || !ok);
             if settled[index].is_not_run() {
                 return One::NotRun;
             }
             match (by_status(plain[index]).or(by_status(settled[index])), said) {
-                (_, Some(Said::NoneRan(line))) => One::NoTests(NONE_RAN, Some(line.clone())),
+                // A script can fail at something else after it.
+                (Some(false), Some(Said::NoneRan { at_end: false, .. }))
+                    if run.runner.can_ignore_tests() =>
+                {
+                    One::Failed(None)
+                }
+                (_, Some(Said::NoneRan { line, .. })) => One::NoTests(NONE_RAN, Some(line.clone())),
+                // `|| true` in a script, `-` in a Makefile: the tests failed
+                // all the same.
+                (
+                    Some(true),
+                    Some(Said::Failed {
+                        line,
+                        by: By::Tests,
+                    }),
+                ) if run.kind == CheckKind::Test && run.runner.can_ignore_tests() => {
+                    One::Failed(Some(line.clone()))
+                }
+                (
+                    Some(true),
+                    Some(
+                        Said::PartFailed(_)
+                        | Said::Failed {
+                            by: By::Wrapper, ..
+                        },
+                    ),
+                ) if run.runner.can_ignore_tests() => One::Unknown(PART_FAILED, None),
+                (Some(false), Some(Said::PartFailed(line))) => One::Failed(Some(line.clone())),
+                (None, Some(Said::PartFailed(_))) => One::Unknown(PART_FAILED, None),
                 (Some(true), said) => One::Passed(match said {
                     Some(Said::Passed(line)) => line.clone(),
                     _ => None,
@@ -200,7 +238,7 @@ fn outcome_of(command: &str, ended: Ended, printed: Option<Printed>) -> Option<R
                     One::NoTests(NOT_STARTED, Some(line.clone()))
                 }
                 (Some(false), said) => match (ended, said) {
-                    (_, Some(Said::Failed(line))) => One::Failed(Some(line.clone())),
+                    (_, Some(Said::Failed { line, .. })) => One::Failed(Some(line.clone())),
                     (Ended::Failed(Some(126 | 127)), _) => One::NoTests(NOT_STARTED, None),
                     // Killed, or out of time.
                     (Ended::Failed(Some(124 | 130 | 137 | 141 | 143)), _) => {
@@ -209,7 +247,7 @@ fn outcome_of(command: &str, ended: Ended, printed: Option<Printed>) -> Option<R
                     _ => One::Failed(None),
                 },
                 (None, Some(Said::Passed(line))) => One::Passed(line.clone()),
-                (None, Some(Said::Failed(line))) => One::Failed(Some(line.clone())),
+                (None, Some(Said::Failed { line, .. })) => One::Failed(Some(line.clone())),
                 (None, said) => {
                     let because = match place {
                         _ if ended == Ended::Background => BACKGROUND,
@@ -221,7 +259,7 @@ fn outcome_of(command: &str, ended: Ended, printed: Option<Printed>) -> Option<R
                             PIPED
                         }
                         Some(place) if place.or_after => OR_AFTER,
-                        Some(_) if !run.by_status => ELSEWHERE,
+                        Some(_) if !run.by_status => ALWAYS_OK,
                         Some(_) => MORE_AFTER,
                     };
                     One::Unknown(
@@ -310,6 +348,8 @@ impl One {
 struct Place<'a> {
     /// What reads its output, in order.
     readers: Vec<&'a Part>,
+    /// How many of them, the last ones, read all of a loop it is in.
+    outside: usize,
     /// It reads what another command prints.
     reads_pipe: bool,
     background: bool,
@@ -343,7 +383,10 @@ fn place<'a>(steps: &'a [Step], outer: &Place<'a>, out: &mut [Option<Place<'a>>]
         match &step.part {
             Part::Command(index) => out[*index] = Some(here),
             Part::Group(kind, inner) => {
-                here.branch |= *kind == Group::Branch;
+                if *kind == Group::Branch {
+                    here.branch = true;
+                    here.outside = here.readers.len();
+                }
                 place(inner, &here, out);
             }
         }
@@ -390,8 +433,8 @@ enum Filter {
     End(Option<usize>),
     /// `head`, with the number of lines
     Start(Option<usize>),
-    /// `grep`
-    Lines(LineFilter),
+    /// `grep`, with the number of lines after which it stops.
+    Lines(LineFilter, Option<usize>),
     /// Anything else.
     Changed,
 }
@@ -413,7 +456,7 @@ fn filter(words: &[String]) -> Filter {
         "sed"
             if args
                 .iter()
-                .all(|arg| arg.starts_with("s/") || matches!(arg.as_str(), "-E" | "-r" | "-e")) =>
+                .all(|arg| matches!(arg.as_str(), "-E" | "-r" | "-e") || keeps_failures(arg)) =>
         {
             Filter::Whole
         }
@@ -424,11 +467,31 @@ fn filter(words: &[String]) -> Filter {
         {
             Filter::Whole
         }
-        "grep" | "egrep" | "fgrep" | "zgrep" | "rg" => {
-            grep(&name, args).map_or(Filter::Changed, Filter::Lines)
-        }
+        "grep" | "egrep" | "fgrep" | "zgrep" | "rg" => grep(&name, args).unwrap_or(Filter::Changed),
         _ => Filter::Changed,
     }
+}
+
+/// Whether `sed` with this script leaves the words that tell of a failure
+/// (`s/\x1b\[[0-9;]*m//g`).
+fn keeps_failures(script: &str) -> bool {
+    let pattern = script
+        .strip_prefix("s/")
+        .and_then(|rest| rest.split('/').next());
+    pattern.is_some_and(|pattern| {
+        let pattern = pattern.replace(r"\(", "(").replace(r"\)", ")");
+        Regex::new(&pattern).is_ok_and(|pattern| {
+            pattern.as_str().starts_with('^')
+                || ![
+                    "test result: FAILED.",
+                    "1 failed, 4 passed",
+                    "FAIL",
+                    "error",
+                ]
+                .iter()
+                .any(|line| pattern.is_match(line))
+        })
+    })
 }
 
 /// The number of lines of `tail -20`, `-n 20` or `--lines=20`; 10 without.
@@ -447,7 +510,7 @@ fn line_count(args: &[String]) -> Option<usize> {
 }
 
 /// The lines `grep` lets through, if that can be told.
-fn grep(name: &str, args: &[String]) -> Option<LineFilter> {
+fn grep(name: &str, args: &[String]) -> Option<Filter> {
     // Basic, extended or fixed patterns.
     let mut syntax = match name {
         "egrep" | "rg" => 'E',
@@ -457,12 +520,22 @@ fn grep(name: &str, args: &[String]) -> Option<LineFilter> {
     let (mut any_case, mut words, mut whole, mut invert) = (false, false, false, false);
     let mut patterns: Vec<&str> = Vec::new();
     let mut free: Vec<&str> = Vec::new();
+    // `-m 1`; 0 when it is not a number.
+    let mut most: Option<usize> = None;
     let mut args = args.iter().map(String::as_str);
     while let Some(arg) = args.next() {
         if let Some(long) = arg.strip_prefix("--") {
-            match long.split('=').next().unwrap_or(long) {
+            let (option, value) = match long.split_once('=') {
+                Some((option, value)) => (option, Some(value)),
+                None => (long, None),
+            };
+            match option {
                 "color" | "colour" | "line-buffered" | "text" | "no-filename" | "no-messages"
-                | "context" | "after-context" | "before-context" | "max-count" => {}
+                | "context" | "after-context" | "before-context" => {}
+                "max-count" => {
+                    let value = value.or_else(|| args.next())?;
+                    most = Some(value.parse().unwrap_or(0));
+                }
                 "ignore-case" => any_case = true,
                 "invert-match" => invert = true,
                 "extended-regexp" | "perl-regexp" => syntax = 'E',
@@ -492,8 +565,10 @@ fn grep(name: &str, args: &[String]) -> Option<LineFilter> {
                 'A' | 'B' | 'C' | 'm' | 'e' => {
                     let rest = &arg[1 + at + 1..];
                     let value = if rest.is_empty() { args.next()? } else { rest };
-                    if flag == 'e' {
-                        patterns.push(value);
+                    match flag {
+                        'e' => patterns.push(value),
+                        'm' => most = Some(value.parse().unwrap_or(0)),
+                        _ => {}
                     }
                     break;
                 }
@@ -528,7 +603,7 @@ fn grep(name: &str, args: &[String]) -> Option<LineFilter> {
         }
         any_of.push(Regex::new(&regex).ok()?);
     }
-    Some(LineFilter { any_of, invert })
+    Some(Filter::Lines(LineFilter { any_of, invert }, most))
 }
 
 /// A basic regular expression as an extended one: `a\|b` is `a|b`, and
@@ -768,6 +843,7 @@ impl<'a> Record<'a> {
             ..View::default()
         };
         let (out, err) = streams(segment);
+        view.no_errors = matches!(err, Stream::File(_) | Stream::Nowhere);
         if out != Stream::Out && err != Stream::Out {
             // Past the pipe, or not at all.
             return (out == Stream::Err || err == Stream::Err).then_some(view);
@@ -798,7 +874,13 @@ impl<'a> Record<'a> {
         }
         // In a file, which a later command prints.
         let mut files: Vec<String> = Vec::new();
-        for stream in <[Stream; 2]>::from(streams(segment)) {
+        let (out, err) = streams(segment);
+        let no_errors = match &err {
+            Stream::Nowhere => true,
+            Stream::File(_) => err != out,
+            Stream::Out | Stream::Err => false,
+        };
+        for stream in [out, err] {
             files.extend(match stream {
                 Stream::File(file) => Some(file),
                 _ => None,
@@ -831,6 +913,7 @@ impl<'a> Record<'a> {
             let Some(mut view) = self.view(place, segment) else {
                 continue;
             };
+            view.no_errors = no_errors;
             view.pass(filter(&words));
             let is_better = best
                 .as_ref()
@@ -840,6 +923,19 @@ impl<'a> Record<'a> {
             }
         }
         best
+    }
+
+    /// Where the commands before the one at `at` go: `cd web`.
+    fn folders(&self, at: usize) -> Vec<String> {
+        let mut folders = Vec::new();
+        for segment in &self.segments[..at] {
+            if let [program, folder, ..] = segment.words.as_slice() {
+                if matches!(program.as_str(), "cd" | "pushd") {
+                    folders.push(folder.clone());
+                }
+            }
+        }
+        folders
     }
 
     /// The lines that the command at `at` can have printed: those between
@@ -863,6 +959,35 @@ impl<'a> Record<'a> {
         (start, end.max(start))
     }
 
+    /// Whether what cut the start of the output of the run at `at` cut that
+    /// of another run, or another round of its loop, with it.
+    fn is_joint(&self, at: usize, shown_at: usize, runs: &[(usize, Found)]) -> bool {
+        let is_tail = |reader: &&&Part| {
+            matches!(reader, Part::Command(index)
+                if matches!(filter(&self.segments[*index].words), Filter::End(_)))
+        };
+        let tails = |at: usize| {
+            let place = self.places[at].as_ref();
+            place.into_iter().flat_map(|place| &place.readers)
+        };
+        let is_loop = self.segments[at].times != Some(1);
+        let outside = self.places[at].as_ref().map_or(0, |place| place.outside);
+        let is_others = |other: usize| {
+            self.shown(other)
+                .is_some_and(|(shown, _)| shown == shown_at && shown != other)
+                || tails(at)
+                    .filter(is_tail)
+                    .any(|tail| tails(other).any(|reader| std::ptr::eq(*reader, *tail)))
+        };
+        (is_loop
+            && (self.start_cut
+                || shown_at != at
+                || tails(at).rev().take(outside).any(|tail| is_tail(&tail))))
+            || runs
+                .iter()
+                .any(|(other, _)| *other != at && (self.start_cut || is_others(*other)))
+    }
+
     /// What the output says about each run.
     fn said(&self, runs: &[(usize, Found)]) -> Vec<Option<Said>> {
         let mut out = vec![None; runs.len()];
@@ -874,31 +999,45 @@ impl<'a> Record<'a> {
                 continue;
             };
             let lines = self.lines_of(shown_at);
-            let count = lines.1 - lines.0;
+            // Claude Code leaves out the empty lines at both ends of what a
+            // command printed, so as many as four can be missing here.
+            let own = &self.lines[lines.0..lines.1];
+            let is_end = lines.0 == 0 || lines.1 == self.lines.len();
+            let shows_empty = view.filters.iter().all(|filter| filter.lets(""));
+            let count = match is_end && shows_empty {
+                true if own.iter().all(String::is_empty) => 4,
+                true => own.len() + 4,
+                false => own.len(),
+            };
             view.end_cut |= view
                 .head
                 .is_some_and(|most| count >= most || self.start_cut);
             view.start_cut |= view.tail.is_some_and(|most| count >= most);
+            view.joint = view.start_cut && self.is_joint(*at, shown_at, runs);
             // It goes on after a failure, and says so on standard error.
             let words = &self.segments[*at].words;
-            if words.iter().any(|word| word == "--no-fail-fast")
-                && !matches!(streams(&self.segments[*at]).1, Stream::Out | Stream::Err)
-            {
+            if words.iter().any(|word| word == "--no-fail-fast") && view.no_errors {
                 view.opaque = true;
             }
-            // How often it ran: a loop over words that are written out.
-            let times = self.segments[*at].times.unwrap_or(u32::MAX);
             let run = Run {
                 kind: found.kind,
                 runner: found.runner,
                 view,
-                times,
+                // How often it ran: a loop over words that are written out.
+                times: self.segments[*at]
+                    .times
+                    .filter(|_| !found.repeated)
+                    .unwrap_or(u32::MAX),
                 coverage: words.iter().any(|word| {
                     word.contains("coverage")
                         || word.contains("--cov")
                         || word == "c8"
                         || word == "nyc"
                 }),
+                goes_on: found.goes_on,
+                strict: found.strict,
+                words: words.clone(),
+                folders: self.folders(*at),
             };
             match parts.iter_mut().find(|(part, _)| *part == lines) {
                 Some((_, runs)) => runs.push((index, run)),
@@ -935,7 +1074,10 @@ impl View {
             Filter::End(None) => self.start_cut = true,
             Filter::Start(Some(lines)) => self.head = Some(lines),
             Filter::Start(None) => self.end_cut = true,
-            Filter::Lines(filter) => self.filters.push(filter),
+            Filter::Lines(filter, most) => {
+                self.filters.push(filter);
+                self.head = most;
+            }
             Filter::Whole | Filter::Changed => {}
         }
     }
@@ -1098,7 +1240,8 @@ impl<'a> Flow<'a> {
     /// of runs that are known already.
     fn solve(mut self, tree: &[Step], known: impl Fn(usize) -> Option<bool>) -> Vec<Ways> {
         let nothing = vec![Ways::default(); self.runs.len()];
-        // What comes before the first run decides nothing about it.
+        // What comes before the first run decides nothing about it, unless
+        // it can end the text.
         let is_run = |at: usize| self.runs.iter().any(|(run, _)| *run == at);
         let Some(first) = tree.iter().position(|step| step.part.any(&is_run)) else {
             return nothing;
@@ -1107,6 +1250,15 @@ impl<'a> Flow<'a> {
             .rev()
             .find(|at| !matches!(tree[*at].op, "&&" | "||" | "|"))
             .map_or(0, |at| at + 1);
+        let can_end = tree[..start]
+            .iter()
+            .position(|step| self.can_exit(&step.part));
+        let start = can_end.map_or(start, |end| {
+            (0..end)
+                .rev()
+                .find(|at| !matches!(tree[*at].op, "&&" | "||" | "|"))
+                .map_or(0, |at| at + 1)
+        });
         let tree = &tree[start..];
         for (index, echo) in self.record.echoes.iter().enumerate() {
             if echo.found.is_some() && !echo.codes.is_empty() {

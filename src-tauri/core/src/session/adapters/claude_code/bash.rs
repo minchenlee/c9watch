@@ -18,6 +18,15 @@
 //!   exit code in its `<summary>`. The file ends with
 //!   `[exited with code 1]`; the agent reads it with `Read`, `tail`...
 //! - Refused, blocked or cancelled: `is_error` without `Exit code`.
+//!
+//! The transcript of a subagent has no `toolUseResult`, so `content` has to
+//! tell all of this:
+//!
+//! - Of an output that is too long, the start is between
+//!   `<persisted-output>` tags. No output is `(Bash completed with no
+//!   output)`.
+//! - The id and the file of a task in the background are in its text.
+//! - `Read` gives numbered lines, and nothing on how many there are.
 
 use super::activity::{is_true, message_text, str_field};
 use crate::session::activity::ActivityStatus;
@@ -44,10 +53,7 @@ pub(super) struct BashResult<'a> {
 impl<'a> BashResult<'a> {
     /// `block` is the `tool_result`, `result` the `toolUseResult`.
     pub fn read(block: &'a Value, result: Option<&'a Value>, status: ActivityStatus) -> Self {
-        let content = match block.get("content") {
-            Some(Value::String(text)) => Cow::Borrowed(text.as_str()),
-            content => Cow::Owned(message_text(content)),
-        };
+        let content = message_or_text(block);
         let field = |key: &str| result.and_then(|result| str_field(result, key));
         let interrupted = result.is_some_and(|result| is_true(result, "interrupted"));
         if status == ActivityStatus::Error {
@@ -60,10 +66,18 @@ impl<'a> BashResult<'a> {
             };
             return Self::new(ended, Cow::Owned(output));
         }
-        let task = field("backgroundTaskId");
+        let stdout = field("stdout");
+        // Without `stdout`, after what the command printed before it went on.
+        static TASK: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"(?m)^Command .*\bbackground(?:ed)?\b.*? with ID: ([\w-]+)")
+                .expect("a valid pattern")
+        });
+        let task = field("backgroundTaskId").or_else(|| {
+            let found = stdout.is_none().then(|| TASK.captures(&content))??;
+            found.get(1).map(|id| id.as_str())
+        });
         let moved = result.is_some_and(|result| is_true(result, "backgroundedByUser"));
-        let first_line = content.lines().next().unwrap_or_default();
-        if task.is_some() || moved || first_line.contains("running in background") {
+        if task.is_some() || moved {
             let mut background = Self::new(Ended::Background, Cow::Borrowed(""));
             let path = field("backgroundOutputPath")
                 .map(str::to_string)
@@ -75,10 +89,13 @@ impl<'a> BashResult<'a> {
             background.background = task.map(|task| (task.to_string(), path.unwrap_or_default()));
             return background;
         }
-        let output = match (field("stdout"), field("stderr").unwrap_or_default()) {
-            (None, _) => content,
-            (Some(stdout), "") => Cow::Borrowed(stdout),
-            (Some(stdout), stderr) => Cow::Owned(format!("{stdout}\n{stderr}")),
+        let (output, end_cut) = match (stdout, field("stderr").unwrap_or_default()) {
+            (None, _) => match shown_output(&content) {
+                (all, false) if all.len() == content.len() => (content, false),
+                (output, end_cut) => (Cow::Owned(output.to_string()), end_cut),
+            },
+            (Some(stdout), "") => (Cow::Borrowed(stdout), false),
+            (Some(stdout), stderr) => (Cow::Owned(format!("{stdout}\n{stderr}")), false),
         };
         let ended = if interrupted {
             Ended::Stopped
@@ -86,15 +103,25 @@ impl<'a> BashResult<'a> {
             Ended::Ok
         };
         let mut ok = Self::new(ended, output);
-        ok.end_cut = field("persistedOutputPath").is_some();
+        ok.end_cut = end_cut || field("persistedOutputPath").is_some();
         ok
     }
 
-    fn new(ended: Ended, output: Cow<'a, str>) -> Self {
+    fn new(ended: Ended, mut output: Cow<'a, str>) -> Self {
         static CUT: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(r"(?m)^\s*\.\.\. \[\d+ (?:characters|lines) truncated\] \.\.\.\s*$")
                 .expect("a valid pattern")
         });
+        // Claude Code's own words, after a command that left the project.
+        static RESET: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"(?m)^Shell cwd was reset to .+\s*\z").expect("a valid pattern")
+        });
+        if let Some(at) = RESET.find(&output).map(|found| found.start()) {
+            match &mut output {
+                Cow::Borrowed(text) => *text = &text[..at],
+                Cow::Owned(text) => text.truncate(at),
+            }
+        }
         let cut = CUT.find_iter(&output).last().map(|found| found.range());
         Self {
             ended,
@@ -142,6 +169,99 @@ impl<'a> BashResult<'a> {
             output_path,
             ended: Ended::Background,
         })
+    }
+}
+
+/// The output that `content` shows of a command that did not fail, and
+/// whether that is only its start.
+fn shown_output(content: &str) -> (&str, bool) {
+    let mut shown = content.trim_end();
+    while shown.ends_with("</system-reminder>") {
+        let Some(at) = shown.rfind("<system-reminder>") else {
+            break;
+        };
+        shown = shown[..at].trim_end();
+    }
+    if matches!(
+        shown.trim(),
+        "(Bash completed with no output)" | "Tool ran without output"
+    ) {
+        return ("", false);
+    }
+    let is_start = [
+        "<persisted-output>",
+        "<truncated-output>",
+        "Output too large",
+        "(output truncated",
+    ];
+    if !is_start.iter().any(|start| shown.starts_with(start)) {
+        return (shown, false);
+    }
+    // The lines before the output are about it.
+    let output = shown
+        .split_once("Preview (first ")
+        .map_or(shown, |(_, preview)| preview);
+    let output = output.split_once('\n').map_or("", |(_, output)| output);
+    let output = output
+        .trim_end_matches("</persisted-output>")
+        .trim_end_matches("</truncated-output>")
+        .trim_end();
+    (output.strip_suffix("\n...").unwrap_or(output), true)
+}
+
+/// What `Read` shows of a file.
+pub(super) struct ShownFile<'a> {
+    text: Cow<'a, str>,
+    /// It begins after the file's first line.
+    start_cut: bool,
+    /// It ends before the last one. `None`: the record does not say.
+    end_cut: Option<bool>,
+}
+
+impl<'a> ShownFile<'a> {
+    /// `block` is the `tool_result`, `result` the `toolUseResult`.
+    pub fn read(block: &Value, result: Option<&'a Value>) -> Option<Self> {
+        if let Some(file) = result.and_then(|result| result.get("file")) {
+            let number = |key: &str| file.get(key).and_then(Value::as_u64);
+            let start = number("startLine").unwrap_or(1);
+            let end = start + number("numLines").unwrap_or(0);
+            return Some(Self {
+                text: Cow::Borrowed(str_field(file, "content")?),
+                start_cut: start > 1,
+                end_cut: Some(number("totalLines").is_some_and(|total| end <= total)),
+            });
+        }
+        // `12<tab>text`, or an arrow for the tab in older versions.
+        static NUMBER: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"^\s*(\d+)[\t→]").expect("a valid pattern"));
+        let content = message_or_text(block);
+        let first = NUMBER.captures(&content)?[1].parse::<u64>().ok()?;
+        let lines = content.lines().map_while(|line| {
+            let number = NUMBER.find(line)?;
+            Some(&line[number.end()..])
+        });
+        Some(Self {
+            text: Cow::Owned(lines.collect::<Vec<_>>().join("\n")),
+            start_cut: first > 1,
+            end_cut: None,
+        })
+    }
+}
+
+/// The text of a `tool_result`: a string, or its text blocks.
+fn message_or_text(block: &Value) -> Cow<'_, str> {
+    match block.get("content") {
+        Some(Value::String(text)) => Cow::Borrowed(text.as_str()),
+        content => Cow::Owned(message_text(content)),
+    }
+}
+
+/// The task that a call stopped.
+pub(super) fn stopped_task(block: &Value, result: Option<&Value>) -> Option<String> {
+    let id = |value: &Value| str_field(value, "task_id").map(str::to_string);
+    match result {
+        Some(result) => id(result),
+        None => id(&serde_json::from_str(&message_or_text(block)).ok()?),
     }
 }
 
@@ -209,20 +329,17 @@ impl BackgroundRun {
         outcome(&self.command, self.ended, None)
     }
 
-    /// What `Read` shows of its output file: `file` of the result.
-    pub fn read_back(&mut self, path: &str, file: &Value) -> Option<RunOutcome> {
+    /// What `Read` shows of its output file.
+    pub fn read_back(&mut self, path: &str, file: &ShownFile) -> Option<RunOutcome> {
         if path != self.output_path {
             return None;
         }
-        let text = self.without_exit_line(str_field(file, "content")?);
-        let number = |key: &str| file.get(key).and_then(Value::as_u64);
-        let start = number("startLine").unwrap_or(1);
-        let end = start + number("numLines").unwrap_or(0);
+        let text = self.without_exit_line(&file.text);
+        let has_exit_line = text.len() < file.text.len();
         let printed = Printed {
             text,
-            start: (start > 1).then_some(""),
-            end_cut: self.ended == Ended::Background
-                || number("totalLines").is_some_and(|total| end <= total),
+            start: file.start_cut.then_some(""),
+            end_cut: self.ended == Ended::Background || file.end_cut.unwrap_or(!has_exit_line),
         };
         outcome(&self.command, self.ended, Some(printed))
     }

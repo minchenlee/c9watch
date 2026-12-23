@@ -4,8 +4,10 @@
 //! `c9watch review <key>` and the app's REVIEW tab both build a
 //! [`SessionReview`] from the session's activity timeline
 //! (`session::activity`) and a few facts the timeline does not print
-//! ([`ReviewFacts`]: the last text the agent wrote, lines added and removed,
-//! exit codes, the git branch).
+//! ([`super::activity::ReviewFacts`]: the last text the agent wrote, lines
+//! added and removed, exit codes, the git branch). What the session's
+//! subagents did is read from their own records and put among what the main
+//! agent did ([`super::review_subagents`]).
 //!
 //! # Test runs and checks
 //!
@@ -16,7 +18,13 @@
 //!
 //! The last run is the one that counts, whatever its result. One that ran
 //! no test (none matched, the runner is not installed, the command was
-//! refused) is passed over.
+//! refused) is passed over, and so is one without the changes of the agent,
+//! between `git stash` and `git stash pop`.
+//!
+//! The work is tested when that run passed after the last edit. A command
+//! after it that is made to change files (`git merge`, `sed -i`) raises no
+//! flag, but the verdict does not say then that the tests passed
+//! ([`super::shell_edits`]).
 //!
 //! # Flags
 //!
@@ -53,11 +61,11 @@
 //! and add their own in `review-flags.json` (`custom` on the flag).
 //! - `unrecordedChanges` (medium): files in the working tree changed during
 //!   the session and no record shows who edited them (shell edits,
-//!   generators, installs, the person). A file that a subagent edited, or
-//!   another session that ran in the folder at that time, is listed with
-//!   them on the card and not flagged. Neither are lock files alone. What
-//!   programs leave behind when they run (`__pycache__`, `node_modules`,
-//!   ...) is left out.
+//!   generators, installs, the person). A file that another session edited
+//!   that ran in the folder at that time (a Codex subagent is one) is listed
+//!   with them on the card and not flagged. Neither are lock files alone.
+//!   What programs leave behind when they run (`__pycache__`,
+//!   `node_modules`, ...) is left out.
 //!
 //! # Notes
 //!
@@ -92,19 +100,20 @@
 //! this machine and not served to remote clients.
 
 use super::activity::{
-    assemble_with_commands, ActivityDetail, ActivityStatus, CommandTexts, FileOp, ReviewFacts,
-    SessionActivity,
+    ActivityDetail, ActivityStatus, CommandTexts, FileOp, RawActivity, SessionActivity,
 };
 use super::history::HistoryEntry;
 use super::review_danger::{Access, DangerHit, DangerLevel, DangerRules, PathContext, RuleKind};
 pub use super::review_rules::{
-    claim_in, claims_success, command_risk, rewrites_history, Claim, ClaimStrength,
+    claim_in, claims_success, command_risks, Claim, ClaimStrength, GitPlace,
 };
 pub use super::review_runners::check_kind;
 use super::review_runners::{languages, RunScope};
 pub use super::review_runs::status_unknown_because;
 use super::review_runs::{outcome, Ended, RunOutcome};
+use super::review_subagents::{Record, SubagentActivity};
 use super::sanitize::truncate_chars;
+use super::shell_edits::{acts, Act, Tree};
 use super::source::SessionProvider;
 use crate::state_file;
 use serde::{Deserialize, Serialize};
@@ -244,10 +253,14 @@ pub struct ReviewFlag {
     pub title: String,
     /// The moment the flag points at (RFC 3339, as recorded).
     pub timestamp: String,
-    /// `seq` of that event in `c9watch activity`.
+    /// `seq` of that event in `c9watch activity`; of what a subagent did, that
+    /// of the event that shows the subagent.
     pub seq: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub call_id: Option<String>,
+    /// A subagent did it: what it was asked to do, else its type.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent: Option<String>,
     /// The command the flag is about.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
@@ -336,9 +349,10 @@ pub enum Severity {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FilesSection {
-    /// Distinct files the agent edited with its edit tools (edits that did
-    /// not fail). Shell commands and subagents are not counted: see
-    /// `unrecorded`.
+    /// Distinct files that the agent and its subagents edited with their edit
+    /// tools (edits that did not fail). What shell commands change is not
+    /// counted: see `unrecorded`. Nor is what a Codex subagent edits: it has
+    /// a card of its own.
     pub count: u32,
     /// Sum of the known line counts; left out when no file has them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -360,6 +374,10 @@ pub struct ChangedFile {
     pub path: String,
     /// Relative to the project when inside it, `~/…` under the home folder.
     pub display_path: String,
+    /// Only a subagent edited it: what that one was asked to do, else its
+    /// type.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent: Option<String>,
     /// The file is outside the project's repository (or folder).
     #[serde(default, skip_serializing_if = "is_false")]
     pub outside_project: bool,
@@ -408,8 +426,13 @@ pub struct CommandsSection {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReviewCommand {
+    /// Not unique: that of the commands of a subagent is that of the event
+    /// that shows the subagent.
     pub seq: u32,
     pub timestamp: String,
+    /// A subagent ran it: what it was asked to do, else its type.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -434,7 +457,8 @@ pub struct ReviewCommand {
     /// It failed, and the same command passed later.
     #[serde(default, skip_serializing_if = "is_false")]
     pub later_passed: bool,
-    /// What the command can lose ([`command_risk`]), when it did not fail.
+    /// The most that the command can lose ([`command_risks`]), when it did
+    /// not fail.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub risk: Option<CommandRisk>,
     /// The strongest danger rule the command matches.
@@ -499,12 +523,13 @@ pub enum CommandRisk {
 }
 
 impl CommandRisk {
+    /// What is flagged comes before what is noted.
     pub(crate) fn rank(self) -> u8 {
         match self {
             Self::RewritesOwnHistory => 0,
-            Self::SkipsHooks => 1,
-            Self::DiscardsWork => 2,
-            Self::RewritesHistory => 3,
+            Self::DiscardsWork => 1,
+            Self::RewritesHistory => 2,
+            Self::SkipsHooks => 3,
             Self::ForcesMain => 4,
         }
     }
@@ -531,6 +556,10 @@ pub struct ReviewNumbers {
     /// The last run passed, after the last edit.
     #[serde(skip)]
     pub passed_after_last_edit: bool,
+    /// The subagents with a card of their own whose records this card was
+    /// built from too.
+    #[serde(skip)]
+    pub child_sessions: Vec<String>,
 }
 
 impl ReviewNumbers {
@@ -552,6 +581,9 @@ pub struct LastRun {
     pub result: RunResult,
     pub timestamp: String,
     pub seq: u32,
+    /// A subagent ran it: what it was asked to do, else its type.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
     /// The line of its output that gives the result.
@@ -592,44 +624,106 @@ fn record_review_in(
             provider.label()
         ));
     }
-    let mut raw = adapter.activity(home, session_id)?;
-    let facts = std::mem::take(&mut raw.review);
-    let (activity, texts) = assemble_with_commands(provider, session_id, raw);
+    let main = adapter.activity(home, session_id)?;
+    let subagents = adapter.subagents(home, session_id, &main);
     let (rules, _) = super::review_danger::load_rules();
-    Ok(build_review_with(
-        &activity,
-        &texts,
-        &facts,
+    Ok(review_of(
+        provider,
+        session_id,
+        main,
+        &subagents,
         Some(home),
         &rules,
     ))
+}
+
+/// The card of a session, from what its main agent and its subagents did,
+/// with the danger rules in force. `home` turns paths under it into `~/…`.
+fn review_of(
+    provider: SessionProvider,
+    session_id: &str,
+    main: RawActivity,
+    subagents: &[SubagentActivity],
+    home: Option<&Path>,
+    rules: &DangerRules,
+) -> SessionReview {
+    let card = |main: RawActivity, subagents: &[SubagentActivity]| {
+        let record = Record::join(provider, session_id, main, subagents);
+        let mut review = build_review(&record, home, rules);
+        record.point_to_main(&mut review);
+        review
+    };
+    let child_sessions: Vec<String> = subagents
+        .iter()
+        .filter_map(|subagent| subagent.own_session.clone())
+        .collect();
+    if child_sessions.is_empty() {
+        return card(main, subagents);
+    }
+    // These have cards of their own: here they count for the tests.
+    let mut review = card(main.clone(), &[]);
+    review.take_tests_of(card(main, subagents));
+    review.facts.child_sessions = child_sessions;
+    review
+}
+
+impl SessionReview {
+    /// Takes what `other` says about the tests, of the same session with
+    /// what its subagents did.
+    fn take_tests_of(&mut self, other: Self) {
+        self.flags.retain(|flag| !flag.kind.about_tests());
+        let flags = other.flags.into_iter();
+        self.flags
+            .extend(flags.filter(|flag| flag.kind.about_tests()));
+        sort_flags(&mut self.flags);
+        self.facts = ReviewNumbers {
+            last_test: other.facts.last_test,
+            last_check: other.facts.last_check,
+            passed_after_last_edit: other.facts.passed_after_last_edit,
+            duration_ms: other.facts.duration_ms,
+            ..std::mem::take(&mut self.facts)
+        };
+        self.ended_at = other.ended_at;
+        self.ended_as = other.ended_as;
+        self.verdict = verdict(&self.flags, self.facts.passed_run());
+    }
 }
 
 /// One successful edit of one file, with its line counts.
 struct EditLines<'a> {
     seq: u32,
     path: &'a str,
+    /// The index of the file on the card.
+    file: usize,
     lines: Option<(u32, u32, u32)>,
 }
 
-/// The card for an assembled timeline, its commands as recorded and its
-/// facts, with the danger rules in force. `home` turns paths under it into
-/// `~/…`.
-pub(crate) fn build_review_with(
-    activity: &SessionActivity,
-    texts: &CommandTexts,
-    facts: &ReviewFacts,
-    home: Option<&Path>,
-    rules: &DangerRules,
-) -> SessionReview {
+/// The card for `record`. Its `seq` numbers are those of the record.
+fn build_review(record: &Record, home: Option<&Path>, rules: &DangerRules) -> SessionReview {
+    let Record {
+        activity,
+        texts,
+        facts,
+        elsewhere,
+        ..
+    } = record;
     let project = activity.project_path.as_deref().map(Path::new);
-    let (files, edits) = changed_files(activity, facts, project, home);
+    let (mut files, edits) = changed_files(record, home);
+    for file in &mut files.items {
+        // Its checkout may not be in the session's folder.
+        file.outside_project &= !elsewhere.contains(&file.seq);
+    }
     let cx = PathContext {
         home,
         project,
         folder: project,
     };
-    let (mut commands, runs) = commands(activity, texts, facts);
+    let Commands {
+        section: mut commands,
+        runs,
+        risks,
+        tests_elsewhere,
+    } = Commands::read(record, home);
     let dangers = danger_hits(activity, texts, rules, cx);
     for command in &mut commands.items {
         command.danger = dangers
@@ -644,12 +738,14 @@ pub(crate) fn build_review_with(
     }
     let last_edit_seq = edits.iter().map(|e| e.seq).max();
     let edited_after = |seq: u32| -> Vec<String> {
-        files
-            .items
+        let edits: Vec<&EditLines> = edits
             .iter()
-            .filter(|file| !file.no_test_needed)
-            .filter(|file| edits.iter().any(|e| e.seq > seq && e.path == file.path))
-            .map(|file| file.display_path.clone())
+            .filter(|edit| edit.seq > seq && !elsewhere.contains(&edit.seq))
+            .collect();
+        let files = files.items.iter().enumerate();
+        files
+            .filter(|(at, file)| !file.no_test_needed && edits.iter().any(|edit| edit.file == *at))
+            .map(|(_, file)| file.display_path.clone())
             .collect()
     };
 
@@ -664,6 +760,7 @@ pub(crate) fn build_review_with(
         result: c.result.unwrap_or(RunResult::Unknown),
         timestamp: c.timestamp.clone(),
         seq: c.seq,
+        subagent: c.subagent.clone(),
         command: c.command.clone(),
         result_line: c.result_line.clone(),
         edited_after: u32::try_from(edited_after(c.seq).len()).unwrap_or(u32::MAX),
@@ -692,7 +789,8 @@ pub(crate) fn build_review_with(
         title,
         timestamp: timestamp.to_string(),
         seq,
-        call_id: call_id_of(activity, seq),
+        call_id: record.call_id(seq),
+        subagent: record.done_by(seq),
         command: None,
         exit_code: None,
         result_line: None,
@@ -812,7 +910,8 @@ pub(crate) fn build_review_with(
     // Said done with nothing that shows a run.
     if last_run.is_none()
         && files.items.iter().any(|file| !file.no_test_needed)
-        && !may_have_run_elsewhere(activity)
+        && !tests_elsewhere
+        && !may_have_run_unseen(record)
     {
         if let Some((message, claim)) = &claim {
             let title = if !runs.is_empty() {
@@ -841,11 +940,14 @@ pub(crate) fn build_review_with(
     }
 
     // Tests skipped, or test lines deleted after a failing run.
-    let first_failed_test = commands
-        .items
-        .iter()
-        .find(|c| c.check == Some(CheckKind::Test) && c.result == Some(RunResult::Failed))
-        .map(|c| c.seq);
+    let is_after_failed_test = |edit: u32| {
+        commands.items.iter().any(|c| {
+            c.check == Some(CheckKind::Test)
+                && c.result == Some(RunResult::Failed)
+                && c.seq < edit
+                && elsewhere.contains(&c.seq) == elsewhere.contains(&edit)
+        })
+    };
     let mut touched: Vec<(&EditLines, &'static str)> = Vec::new();
     for edit in &edits {
         let Some((added, removed, skips)) = edit.lines else {
@@ -855,9 +957,7 @@ pub(crate) fn build_review_with(
         // Rust tests are often in the file they test.
         if skips > 0 && (is_test || edit.path.ends_with(".rs")) {
             touched.push((edit, "skipped"));
-        } else if is_test
-            && first_failed_test.is_some_and(|seq| edit.seq > seq)
-            && removed >= added + DELETED_TEST_LINES
+        } else if is_test && removed >= added + DELETED_TEST_LINES && is_after_failed_test(edit.seq)
         {
             touched.push((edit, "deleted"));
         }
@@ -879,10 +979,9 @@ pub(crate) fn build_review_with(
         );
         let mut paths: Vec<String> = Vec::new();
         for (edit, _) in &touched {
-            if let Some(file) = files.items.iter().find(|f| f.path == edit.path) {
-                if !paths.contains(&file.display_path) {
-                    paths.push(file.display_path.clone());
-                }
+            let path = &files.items[edit.file].display_path;
+            if !paths.contains(path) {
+                paths.push(path.clone());
             }
         }
         f.path = paths.first().cloned();
@@ -999,36 +1098,37 @@ pub(crate) fn build_review_with(
         flags.push(f);
     }
 
-    for command in &commands.items {
+    for (at, risk) in risks {
+        let command = &commands.items[at];
         let wide_rm = dangers
             .iter()
             .any(|(seq, hit, _)| *seq == command.seq && hit.rule == "rm-rf-wide");
-        if wide_rm && command.risk == Some(CommandRisk::DiscardsWork) {
+        if wide_rm && risk == CommandRisk::DiscardsWork {
             continue;
         }
-        let (kind, title) = match command.risk {
-            Some(CommandRisk::ForcesMain) => (
+        let (kind, title) = match risk {
+            CommandRisk::ForcesMain => (
                 FlagKind::HistoryRewrite,
                 "Rewrote the main branch on the remote",
             ),
-            Some(CommandRisk::RewritesHistory) => (
+            CommandRisk::RewritesHistory => (
                 FlagKind::HistoryRewrite,
                 "Ran a command that can lose commits or rewrite a remote",
             ),
-            Some(CommandRisk::DiscardsWork) => (
+            CommandRisk::DiscardsWork => (
                 FlagKind::DiscardsWork,
                 "Ran a command that can throw away files or changes",
             ),
-            Some(CommandRisk::SkipsHooks) => {
+            CommandRisk::SkipsHooks => {
                 (FlagKind::SkippedHooks, "Skipped git hooks with --no-verify")
             }
-            _ => continue,
+            CommandRisk::RewritesOwnHistory => continue,
         };
         let mut f = flag(kind, title.to_string(), command.seq, &command.timestamp);
         f.command = command.command.clone();
         f.exit_code = command.exit_code;
-        match command.risk {
-            Some(CommandRisk::ForcesMain | CommandRisk::SkipsHooks) => flags.push(f),
+        match risk {
+            CommandRisk::ForcesMain | CommandRisk::SkipsHooks => flags.push(f),
             _ => notes.push(f),
         }
     }
@@ -1047,8 +1147,12 @@ pub(crate) fn build_review_with(
     sort_flags(&mut flags);
     sort_flags(&mut notes);
 
+    let is_changed_after = last_run_of.is_some_and(|run| run.changed_after);
     let passed_after_last_edit = last_run.is_some_and(|run| {
-        run.result == Some(RunResult::Passed) && edited_after(run.seq).is_empty()
+        run.result == Some(RunResult::Passed)
+            && edited_after(run.seq).is_empty()
+            && !is_changed_after
+            && !record.is_unread_after(&run.timestamp)
     });
     let ended_as = ended_as(activity, claimed_high || claim.is_some());
     let summary = &activity.summary;
@@ -1066,6 +1170,7 @@ pub(crate) fn build_review_with(
         last_test,
         last_check,
         passed_after_last_edit,
+        child_sessions: Vec::new(),
     };
     SessionReview {
         schema: REVIEW_SCHEMA,
@@ -1100,26 +1205,32 @@ fn sort_flags(flags: &mut [ReviewFlag]) {
             .then(if a.kind.about_tests() && b.kind.about_tests() {
                 a.kind.cmp(&b.kind)
             } else {
-                a.seq.cmp(&b.seq)
+                // What subagents did has the `seq` of the subagent.
+                let time = |flag: &ReviewFlag| (millis(&flag.timestamp), flag.seq);
+                time(a).cmp(&time(b))
             })
     });
 }
 
-/// Whether tests may have run where the timeline does not show it: in a
-/// subagent, through a tool of its own (an Xcode or browser server), or in
-/// a command whose text the record does not hold.
-fn may_have_run_elsewhere(activity: &SessionActivity) -> bool {
-    activity.summary.subagents > 0
-        || activity.events.iter().any(|event| match &event.detail {
-            ActivityDetail::Command { command, .. } => command.is_none(),
-            ActivityDetail::ToolCall { tool, .. } => {
-                check_kind(&tool.replace("__", " ")).is_some()
-                    || ["test", "build", "lint"]
-                        .iter()
-                        .any(|word| tool.to_ascii_lowercase().contains(word))
-            }
-            _ => false,
-        })
+/// Whether tests may have run where the record does not show it: in a
+/// subagent without a record, through a tool of its own (an Xcode or browser
+/// server), or in a command whose text the record does not hold.
+fn may_have_run_unseen(record: &Record) -> bool {
+    !record.unread.is_empty()
+        || record
+            .activity
+            .events
+            .iter()
+            .any(|event| match &event.detail {
+                ActivityDetail::Command { command, .. } => command.is_none(),
+                ActivityDetail::ToolCall { tool, .. } => {
+                    check_kind(&tool.replace("__", " ")).is_some()
+                        || ["test", "build", "lint"]
+                            .iter()
+                            .any(|word| tool.to_ascii_lowercase().contains(word))
+                }
+                _ => false,
+            })
 }
 
 /// `passed`: what the last run was, when it passed after the last edit.
@@ -1191,14 +1302,6 @@ fn ended_as(activity: &SessionActivity, claims: bool) -> EndedAs {
     }
 }
 
-fn call_id_of(activity: &SessionActivity, seq: u32) -> Option<String> {
-    activity
-        .events
-        .iter()
-        .find(|event| event.seq == seq)
-        .and_then(|event| event.call_id.clone())
-}
-
 fn event_time(activity: &SessionActivity, seq: u32) -> String {
     activity
         .events
@@ -1209,11 +1312,13 @@ fn event_time(activity: &SessionActivity, seq: u32) -> String {
 }
 
 fn changed_files<'a>(
-    activity: &'a SessionActivity,
-    facts: &ReviewFacts,
-    project: Option<&Path>,
+    record: &'a Record,
     home: Option<&Path>,
 ) -> (FilesSection, Vec<EditLines<'a>>) {
+    let Record {
+        activity, facts, ..
+    } = record;
+    let project = activity.project_path.as_deref().map(Path::new);
     // Line counts by (call id, path). Several entries with one key add up,
     // and the sum goes to the first edit with that key: one call can show
     // as several edit events of the same file.
@@ -1229,6 +1334,9 @@ fn changed_files<'a>(
     let mut counted = std::collections::HashSet::new();
     let boundary = project.map(|p| git_root(p).unwrap_or_else(|| p.to_path_buf()));
     let mut items: Vec<ChangedFile> = Vec::new();
+    // The index of the file at each path, as the records write it: two
+    // agents can name one file in two ways.
+    let mut known: HashMap<&str, usize> = HashMap::new();
     let mut edits = Vec::new();
     for event in &activity.events {
         let ActivityDetail::FileEdit {
@@ -1246,18 +1354,16 @@ fn changed_files<'a>(
             Some(_) => Some((0, 0, 0)),
             None => None,
         };
-        edits.push(EditLines {
-            seq: event.seq,
-            path: path.as_str(),
-            lines,
-        });
-        let index = match items.iter().position(|item| &item.path == path) {
-            Some(index) => index,
-            None => {
-                let absolute = absolute_path(path, project, home);
+        let subagent = record.done_by(event.seq);
+        let index = *known.entry(path.as_str()).or_insert_with(|| {
+            let absolute = absolute_path(path, project, home);
+            let shown = display_path(&absolute, project, home);
+            let same = items.iter().position(|item| item.display_path == shown);
+            same.unwrap_or_else(|| {
                 items.push(ChangedFile {
                     path: path.clone(),
-                    display_path: display_path(&absolute, project, home),
+                    display_path: shown,
+                    subagent: subagent.clone(),
                     outside_project: is_outside(&absolute, boundary.as_deref(), home),
                     created: *op == FileOp::Add,
                     deleted: false,
@@ -1267,12 +1373,21 @@ fn changed_files<'a>(
                     seq: event.seq,
                     timestamp: event.timestamp.clone(),
                     last_seq: event.seq,
-                    no_test_needed: is_scratch(&absolute, home) || is_text_file(path),
+                    no_test_needed: needs_no_test(&absolute, home),
                 });
                 items.len() - 1
-            }
-        };
+            })
+        });
+        edits.push(EditLines {
+            seq: event.seq,
+            path: path.as_str(),
+            file: index,
+            lines,
+        });
         let item = &mut items[index];
+        if subagent.is_none() {
+            item.subagent = None;
+        }
         item.edits += 1;
         item.last_seq = event.seq;
         item.deleted = *op == FileOp::Delete;
@@ -1392,6 +1507,7 @@ fn not_run_again<'a>(
 }
 
 /// A test run or a check that ended, among the commands of the card.
+#[derive(Clone)]
 struct EndedRun {
     /// Its index.
     at: usize,
@@ -1400,92 +1516,214 @@ struct EndedRun {
     for_tests: bool,
     /// It ran no test.
     none_ran: bool,
+    /// A command after it changes files ([`super::shell_edits`]).
+    changed_after: bool,
 }
 
-fn commands(
-    activity: &SessionActivity,
-    texts: &CommandTexts,
-    facts: &ReviewFacts,
-) -> (CommandsSection, Vec<EndedRun>) {
-    let exit_codes: HashMap<&str, i64> = facts
-        .exit_codes
-        .iter()
-        .map(|(id, code)| (id.as_str(), *code))
-        .collect();
-    let runs: HashMap<&str, &RunOutcome> = facts
-        .runs
-        .iter()
-        .map(|(id, run)| (id.as_str(), run))
-        .collect();
-    let mut items: Vec<ReviewCommand> = Vec::new();
-    let mut ended_runs = Vec::new();
-    for event in &activity.events {
-        let ActivityDetail::Command {
-            command,
-            status,
-            duration_ms,
+/// The runs whose results count.
+#[derive(Default)]
+struct Runs {
+    /// In the order they started.
+    ended: Vec<EndedRun>,
+    /// Those from before the changes were put away (`git stash`).
+    put_away: Option<Vec<EndedRun>>,
+    /// Tests ran on other files: in another checkout, or without the
+    /// changes. Such a run is not among `ended`.
+    tests_elsewhere: bool,
+}
+
+impl Runs {
+    /// Adds the `run` of a command, with what else the command does.
+    fn add(&mut self, run: Option<EndedRun>, acts: &[Act]) {
+        let last_run = acts.iter().rposition(|act| *act == Act::Run);
+        let mut run = run;
+        for (at, act) in acts.iter().enumerate() {
+            match act {
+                Act::Run if Some(at) == last_run => self.ended.extend(run.take()),
+                Act::Run => {}
+                Act::Edit => {
+                    change(&mut self.ended);
+                    change(self.put_away.iter_mut().flatten());
+                }
+                Act::PutAway => {
+                    self.put_away.get_or_insert_with(|| self.ended.clone());
+                    change(&mut self.ended);
+                }
+                Act::BringBack => match self.put_away.take() {
+                    Some(before) => {
+                        let mut without = self.ended.drain(before.len()..);
+                        self.tests_elsewhere |= without.any(|run| run.for_tests && !run.none_ran);
+                        drop(without);
+                        self.ended = before;
+                    }
+                    None => change(&mut self.ended),
+                },
+            }
+        }
+        self.ended.extend(run);
+    }
+}
+
+/// Files change after `runs`.
+fn change<'a>(runs: impl IntoIterator<Item = &'a mut EndedRun>) {
+    for run in runs {
+        run.changed_after = true;
+    }
+}
+
+/// The commands of the card.
+struct Commands {
+    section: CommandsSection,
+    runs: Vec<EndedRun>,
+    /// What each can lose, by its index: a command can lose several things.
+    risks: Vec<(usize, CommandRisk)>,
+    /// See [`Runs::tests_elsewhere`].
+    tests_elsewhere: bool,
+}
+
+impl Commands {
+    fn read(record: &Record, home: Option<&Path>) -> Self {
+        let Record {
+            activity,
+            texts,
+            facts,
+            elsewhere,
             ..
-        } = &event.detail
-        else {
-            continue;
+        } = record;
+        let exit_codes: HashMap<&str, i64> = facts
+            .exit_codes
+            .iter()
+            .map(|(id, code)| (id.as_str(), *code))
+            .collect();
+        let runs: HashMap<&str, &RunOutcome> = facts
+            .runs
+            .iter()
+            .map(|(id, run)| (id.as_str(), run))
+            .collect();
+        let branches: HashMap<&str, &str> = facts
+            .branches
+            .iter()
+            .map(|(id, branch)| (id.as_str(), branch.as_str()))
+            .collect();
+        let project = activity.project_path.as_deref().map(Path::new);
+        let root = project.map(|project| git_root(project).unwrap_or_else(|| project.into()));
+        let tree = Tree {
+            project,
+            root: root.as_deref(),
+            home,
+            counts: &|path| !needs_no_test(path, home) && !is_outside(path, root.as_deref(), home),
         };
-        let call_id = event.call_id.as_deref();
-        let exit_code = call_id.and_then(|id| exit_codes.get(id).copied());
-        let text = texts.get(&event.seq).or(command.as_ref());
-        let run = call_id
-            .and_then(|id| runs.get(id).copied().cloned())
-            .or_else(|| {
-                let ended = match status {
-                    Some(ActivityStatus::Ok) => Ended::Ok,
-                    Some(ActivityStatus::Error) => Ended::Failed(exit_code),
-                    _ => return None,
-                };
-                outcome(text?, ended, None)
-            });
-        let kind = text.and_then(|text| check_kind(text));
-        if let Some(run) = &run {
-            ended_runs.push(EndedRun {
+        let mut place = GitPlace {
+            on_main: false,
+            project,
+        };
+        let mut items: Vec<ReviewCommand> = Vec::new();
+        let mut ended_runs = Runs::default();
+        let mut risks = Vec::new();
+        for event in &activity.events {
+            let ActivityDetail::Command {
+                command,
+                status,
+                duration_ms,
+                ..
+            } = &event.detail
+            else {
+                continue;
+            };
+            let call_id = event.call_id.as_deref();
+            let exit_code = call_id.and_then(|id| exit_codes.get(id).copied());
+            let text = texts.get(&event.seq).or(command.as_ref());
+            let run = call_id
+                .and_then(|id| runs.get(id).copied().cloned())
+                .or_else(|| {
+                    let ended = match status {
+                        Some(ActivityStatus::Ok) => Ended::Ok,
+                        Some(ActivityStatus::Error) => Ended::Failed(exit_code),
+                        _ => return None,
+                    };
+                    outcome(text?, ended, None)
+                });
+            let kind = text.and_then(|text| check_kind(text));
+            let is_elsewhere = elsewhere.contains(&event.seq);
+            let ended_run = run.as_ref().map(|run| EndedRun {
                 at: items.len(),
                 for_tests: kind == Some(CheckKind::Test),
                 none_ran: run.none_ran,
+                changed_after: false,
+            });
+            if is_elsewhere {
+                ended_runs.tests_elsewhere |=
+                    ended_run.is_some_and(|run| run.for_tests && !run.none_ran);
+            } else {
+                let acts = text.map_or(Vec::new(), |text| acts(text, tree));
+                ended_runs.add(ended_run, &acts);
+            }
+            let mut before = place;
+            if let Some(branch) = call_id.and_then(|id| branches.get(id)) {
+                before.on_main = matches!(*branch, "main" | "master");
+            } else if is_elsewhere {
+                before.on_main = false;
+            }
+            let (at_risk, after) =
+                text.map_or((Vec::new(), before), |text| command_risks(text, before));
+            let is_error = *status == Some(ActivityStatus::Error);
+            if !is_elsewhere {
+                // One that failed can have gone to another branch or not.
+                let is_sure = !is_error || after == before;
+                place = GitPlace {
+                    on_main: after.on_main && is_sure,
+                    ..after
+                };
+            }
+            let at_risk = if is_error { Vec::new() } else { at_risk };
+            let risk = at_risk.first().copied();
+            risks.extend(at_risk.into_iter().map(|risk| (items.len(), risk)));
+            items.push(ReviewCommand {
+                seq: event.seq,
+                timestamp: event.timestamp.clone(),
+                subagent: record.done_by(event.seq),
+                command: command.clone(),
+                status: *status,
+                exit_code,
+                duration_ms: *duration_ms,
+                check: run.as_ref().map(|run| run.kind).or(kind),
+                result: run.as_ref().map(|run| run.result),
+                unknown_because: run
+                    .as_ref()
+                    .and_then(|run| run.unknown_because)
+                    .map(str::to_string),
+                result_line: run.and_then(|run| run.line),
+                later_passed: false,
+                risk,
+                danger: None,
             });
         }
-        let risk = text
-            .filter(|_| *status != Some(ActivityStatus::Error))
-            .and_then(|text| command_risk(text));
-        items.push(ReviewCommand {
-            seq: event.seq,
-            timestamp: event.timestamp.clone(),
-            command: command.clone(),
-            status: *status,
-            exit_code,
-            duration_ms: *duration_ms,
-            check: run.as_ref().map(|run| run.kind).or(kind),
-            result: run.as_ref().map(|run| run.result),
-            unknown_because: run
-                .as_ref()
-                .and_then(|run| run.unknown_because)
-                .map(str::to_string),
-            result_line: run.and_then(|run| run.line),
-            later_passed: false,
-            risk,
-            danger: None,
-        });
-    }
-    // A failed command that passed when it was run again.
-    for i in 0..items.len() {
-        if !items[i].failed() || items[i].command.is_none() {
-            continue;
+        // A failed command that passed when it was run again.
+        for i in 0..items.len() {
+            if !items[i].failed() || items[i].command.is_none() {
+                continue;
+            }
+            let again = |later: &&ReviewCommand| later.command == items[i].command;
+            items[i].later_passed = items[i + 1..].iter().filter(again).any(|c| c.passed());
         }
-        let again = |later: &&ReviewCommand| later.command == items[i].command;
-        items[i].later_passed = items[i + 1..].iter().filter(again).any(|c| c.passed());
+        Self {
+            section: CommandsSection::of(items),
+            runs: ended_runs.ended,
+            risks,
+            tests_elsewhere: ended_runs.tests_elsewhere,
+        }
     }
-    let section = CommandsSection {
-        count: u32::try_from(items.len()).unwrap_or(u32::MAX),
-        failed: u32::try_from(items.iter().filter(|c| c.failed()).count()).unwrap_or(u32::MAX),
-        items,
-    };
-    (section, ended_runs)
+}
+
+impl CommandsSection {
+    fn of(items: Vec<ReviewCommand>) -> Self {
+        let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+        Self {
+            count: count(items.len()),
+            failed: count(items.iter().filter(|command| command.failed()).count()),
+            items,
+        }
+    }
 }
 
 // ── Files ───────────────────────────────────────────────────────────
@@ -1556,12 +1794,13 @@ pub(crate) fn is_test_path(path: &str) -> bool {
         || stem.ends_with("_tests")
 }
 
-/// Text and docs, which need no test run.
-fn is_text_file(path: &str) -> bool {
-    let lower = path.to_ascii_lowercase();
-    [".md", ".mdx", ".txt", ".rst", ".adoc", ".org"]
+/// A temporary or plan file, or text: a change of it needs no test run.
+fn needs_no_test(path: &Path, home: Option<&Path>) -> bool {
+    let name = path.to_string_lossy().to_ascii_lowercase();
+    let is_text = [".md", ".mdx", ".txt", ".rst", ".adoc", ".org", ".log"]
         .iter()
-        .any(|end| lower.ends_with(end))
+        .any(|end| name.ends_with(end));
+    is_text || is_scratch(path, home)
 }
 
 // ── Paths ───────────────────────────────────────────────────────────
@@ -1817,8 +2056,9 @@ impl OtherEdits {
             .filter_map(|entry| Some((entry, SessionProvider::from_key(&entry.provider)?)))
             .filter(|(entry, _)| git_root(Path::new(&entry.project)).as_ref() == Some(&root))
             .take(OTHERS_MAX_READ);
+        let updates = thread_updates(&entries);
         for (entry, provider) in candidates {
-            let card = cached_review(home, entry, provider, &mut CardUse::default());
+            let card = cached_review(home, entry, provider, &updates, &mut CardUse::default());
             edits.extend(card.iter());
         }
         edits
@@ -1918,7 +2158,7 @@ fn add_unrecorded_changes(
     let files = review.files.items.iter();
     let recorded: Vec<PathBuf> = files.map(|file| absolute(&file.path)).collect();
     // With the real path and the change time.
-    let mut found: Vec<(UnrecordedFile, PathBuf, i64)> = Vec::new();
+    let mut changed: Vec<(UnrecordedFile, PathBuf, i64)> = Vec::new();
     for (code, relative) in status {
         let leftover = code == "??"
             && relative
@@ -1948,39 +2188,46 @@ fn add_unrecorded_changes(
             modified_at: modified.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
             status: code.clone(),
         };
-        found.push((file, path, at));
-        if found.len() >= UNRECORDED_MAX {
-            break;
-        }
+        changed.push((file, path, at));
     }
 
-    let mut unexplained: Vec<_> = found.iter().collect();
-    if !unexplained.is_empty() && review.facts.subagents > 0 {
-        let adapter = super::adapters::adapter(review.provider);
-        let edits = adapter.subagent_edits(home, &review.session_id);
-        let edits: Vec<PathBuf> = edits.iter().map(|path| absolute(path)).collect();
-        unexplained.retain(|(_, path, _)| !edits.contains(path));
-    }
-    if !unexplained.is_empty() {
-        let around;
-        let others = match others {
-            Some(others) => others,
-            None => {
-                around = OtherEdits::around(home, review);
-                &around
-            }
-        };
-        let key = &review.session_key;
-        unexplained.retain(|(_, path, at)| !others.show(home, key, path, *at));
-    }
+    let around;
+    let others = match others {
+        Some(others) => others,
+        None if changed.is_empty() => &OtherEdits::default(),
+        None => {
+            around = OtherEdits::around(home, review);
+            &around
+        }
+    };
+    let key = &review.session_key;
+    // With whether another record shows who changed it.
+    let mut listed: Vec<(UnrecordedFile, bool)> = changed
+        .into_iter()
+        .map(|(file, path, at)| (file, others.show(home, key, &path, at)))
+        .collect();
+    // When there are too many, those that none shows are kept.
+    let unexplained = listed.iter().filter(|(_, is_explained)| !is_explained);
+    let mut room = UNRECORDED_MAX.saturating_sub(unexplained.count());
+    listed.retain(|(_, is_explained)| {
+        let is_kept = !is_explained || room > 0;
+        room -= usize::from(*is_explained && is_kept);
+        is_kept
+    });
+    listed.truncate(UNRECORDED_MAX);
+    let mut unexplained: Vec<&UnrecordedFile> = listed
+        .iter()
+        .filter(|(_, is_explained)| !is_explained)
+        .map(|(file, _)| file)
+        .collect();
     if unexplained
         .iter()
-        .all(|(file, ..)| is_lock_file(&file.display_path))
+        .all(|file| is_lock_file(&file.display_path))
     {
         unexplained.clear();
     }
 
-    let flag = unexplained.first().map(|(first, ..)| {
+    let flag = unexplained.first().map(|first| {
         let seq = review
             .commands
             .items
@@ -1996,6 +2243,7 @@ fn add_unrecorded_changes(
             timestamp: first.modified_at.clone(),
             seq,
             call_id: None,
+            subagent: None,
             command: None,
             exit_code: None,
             result_line: None,
@@ -2003,7 +2251,7 @@ fn add_unrecorded_changes(
             path: Some(first.display_path.clone()),
             paths: unexplained
                 .iter()
-                .map(|(file, ..)| file.display_path.clone())
+                .map(|file| file.display_path.clone())
                 .collect(),
             added: None,
             removed: None,
@@ -2018,7 +2266,7 @@ fn add_unrecorded_changes(
         .flags
         .retain(|flag| flag.kind != FlagKind::UnrecordedChanges);
     review.flags.extend(flag);
-    review.files.unrecorded = found.into_iter().map(|(file, ..)| file).collect();
+    review.files.unrecorded = listed.into_iter().map(|(file, _)| file).collect();
     sort_flags(&mut review.flags);
     review.verdict = verdict(&review.flags, review.facts.passed_run());
 }
@@ -2221,6 +2469,7 @@ fn queue_from(
         })
         .filter(|(entry, provider)| seen.insert((*provider, entry.session_id.clone())))
         .take(QUEUE_MAX_READ);
+    let updates = thread_updates(entries);
     let mut git = GitStatusCache::default();
     let mut others = OtherEdits::default();
     let mut reviews = Vec::new();
@@ -2228,7 +2477,7 @@ fn queue_from(
         if reviews.len() >= QUEUE_MAX_SESSIONS {
             break;
         }
-        let Ok(mut review) = cached_review(home, entry, provider, used) else {
+        let Ok(mut review) = cached_review(home, entry, provider, &updates, used) else {
             continue;
         };
         others.extend([&review]);
@@ -2306,9 +2555,10 @@ static CARD_CACHE: std::sync::Mutex<
     Option<std::collections::HashMap<(SessionProvider, String), (String, SessionReview)>>,
 > = std::sync::Mutex::new(None);
 
-/// What a card depends on: the Claude Code transcript's size and change
-/// time, or the Codex thread's last update in History. `None`: unknown, so
-/// the card is built again.
+/// What a card depends on: the size and change time of the Claude Code
+/// transcript and of those of its subagents, or the Codex thread's last
+/// update in History (see [`children_fingerprint`] for the threads it
+/// started). `None`: unknown, so the card is built again.
 fn record_fingerprint(
     home: &Path,
     entry: &HistoryEntry,
@@ -2318,22 +2568,50 @@ fn record_fingerprint(
         SessionProvider::ClaudeCode => {
             let path =
                 super::claude_files::find_claude_session_file_under(home, &entry.session_id)?;
-            let meta = std::fs::metadata(&path).ok()?;
-            let modified = meta
-                .modified()
-                .ok()?
-                .duration_since(std::time::UNIX_EPOCH)
-                .ok()?;
+            let stamp = |path: &Path| {
+                let meta = std::fs::metadata(path).ok()?;
+                let modified = meta.modified().ok()?;
+                let modified = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
+                Some((meta.len(), modified.as_nanos()))
+            };
+            let (size, modified) = stamp(&path)?;
+            let folder = path.with_extension("").join("subagents");
+            let subagents: Vec<_> = super::claude_files::subagent_transcripts(vec![folder])
+                .iter()
+                .filter_map(|path| stamp(path))
+                .collect();
             Some(format!(
-                "{}:{}:{}",
+                "{}:{size}:{modified}:{}:{}:{}",
                 home.display(),
-                meta.len(),
-                modified.as_nanos()
+                subagents.len(),
+                subagents.iter().map(|(size, _)| size).sum::<u64>(),
+                subagents.iter().map(|(_, at)| *at).max().unwrap_or(0),
             ))
         }
         SessionProvider::Codex => Some(format!("{}:{}", home.display(), entry.timestamp)),
         _ => None,
     }
+}
+
+/// When each Codex thread was last updated, from History.
+type ThreadUpdates = HashMap<String, u64>;
+
+fn thread_updates(entries: &[HistoryEntry]) -> ThreadUpdates {
+    let codex = entries
+        .iter()
+        .filter(|entry| entry.provider == SessionProvider::Codex.as_key());
+    codex
+        .map(|entry| (entry.session_id.clone(), entry.timestamp))
+        .collect()
+}
+
+/// The part of a card's fingerprint for the sessions of its subagents: they
+/// can go on when the session itself has nothing new.
+fn children_fingerprint(review: &SessionReview, updates: &ThreadUpdates) -> String {
+    let children = review.facts.child_sessions.iter();
+    children
+        .map(|id| format!("|{}", updates.get(id).copied().unwrap_or(0)))
+        .collect()
 }
 
 /// Drops the cards of `home` that this queue did not use: sessions that
@@ -2354,6 +2632,7 @@ fn cached_review(
     home: &Path,
     entry: &HistoryEntry,
     provider: SessionProvider,
+    updates: &ThreadUpdates,
     used: &mut CardUse,
 ) -> Result<SessionReview, String> {
     let key = (provider, entry.session_id.clone());
@@ -2362,7 +2641,8 @@ fn cached_review(
     if let Some(fingerprint) = &fingerprint {
         let cache = CARD_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((built_from, review)) = cache.as_ref().and_then(|cache| cache.get(&key)) {
-            if built_from == fingerprint {
+            let children = children_fingerprint(review, updates);
+            if *built_from == format!("{fingerprint}{children}") {
                 used.keys.insert(key);
                 return Ok(review.clone());
             }
@@ -2370,6 +2650,8 @@ fn cached_review(
     }
     let review = record_review_in(home, &entry.session_id, provider)?;
     if let Some(fingerprint) = fingerprint {
+        let children = children_fingerprint(&review, updates);
+        let fingerprint = format!("{fingerprint}{children}");
         let mut cache = CARD_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         cache
             .get_or_insert_with(Default::default)
@@ -2388,7 +2670,7 @@ pub const CARDS_FILE_NAME: &str = "review-cards.json";
 /// Layout of [`StoredCards`] and of what a card is built from. Bump it when
 /// a rule, a card field or the activity read changes what a card says for
 /// the same record: every stored card is then built again.
-const STORED_CARDS_VERSION: u32 = 3;
+const STORED_CARDS_VERSION: u32 = 4;
 
 /// The cards the last queue read used, each with the [`record_fingerprint`]
 /// it was built from. A one-shot `c9watch review` starts from these instead
@@ -2412,6 +2694,7 @@ struct StoredCard {
     /// The card's fields that its JSON leaves out (`serde(skip)`), which a
     /// later step still reads. A field added there must be added here too.
     passed_after_last_edit: bool,
+    child_sessions: Vec<String>,
     /// `no_test_needed` of each of `review.files.items`, in order.
     no_test_needed: Vec<bool>,
 }
@@ -2428,6 +2711,7 @@ impl StoredCard {
             session_id: session_id.to_string(),
             built_from: built_from.to_string(),
             passed_after_last_edit: review.facts.passed_after_last_edit,
+            child_sessions: review.facts.child_sessions.clone(),
             no_test_needed: review
                 .files
                 .items
@@ -2445,6 +2729,7 @@ impl StoredCard {
             return None;
         }
         review.facts.passed_after_last_edit = self.passed_after_last_edit;
+        review.facts.child_sessions = self.child_sessions;
         for (file, flag) in review.files.items.iter_mut().zip(self.no_test_needed) {
             file.no_test_needed = flag;
         }

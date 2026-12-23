@@ -332,3 +332,99 @@ fn a_recorded_run_that_is_cut_is_never_read_as_its_opposite() {
     }
     assert!(known * 100 > all * 30, "{known} of {all} are known");
 }
+
+/// Two recorded runs after each other, in a script, a list or a loop: a
+/// failure of one is not hidden by the other.
+#[test]
+fn a_recorded_run_does_not_hide_the_one_before_or_after_it() {
+    type Both = fn(&[&str], &[&str]) -> Vec<String>;
+    fn joined(a: &[&str], b: &[&str]) -> Vec<String> {
+        owned(&[a, b].concat())
+    }
+    fn end<const N: usize>(a: &[&str], b: &[&str]) -> Vec<String> {
+        last::<N>(&[a, b].concat())
+    }
+    const OF_BOTH: &[(&str, Both)] = &[
+        ("./run-tests.sh 2>&1 | tail -5", end::<5>),
+        ("./run-tests.sh 2>&1 | tail -30", end::<30>),
+        ("./run-tests.sh 2>&1 | cat", joined),
+        ("./run-tests.sh 2>&1 | head -30", |a, b| {
+            first::<30>(&[a, b].concat())
+        }),
+        ("./run-tests.sh 2>&1 | grep -E 'pass|fail'", |a, b| {
+            matching(&[a, b].concat(), "pass|fail")
+        }),
+        ("make -k test 2>&1 | tail -8", end::<8>),
+        ("{a}; {b} | cat", joined),
+        ("({a}; {b}) 2>&1 | tail -5", end::<5>),
+        ("({a}; {b}) 2>&1 | tail -30", end::<30>),
+        ("{a} 2>&1 | tail -3; {b} 2>&1 | tail -3", |a, b| {
+            [last::<3>(a), last::<3>(b)].concat()
+        }),
+    ];
+    // The same tool twice.
+    const OF_ONE: &[(&str, Both)] = &[
+        ("for i in 1 2; do {a}; done | cat", joined),
+        ("for i in 1 2; do {a}; done 2>&1 | tail -8", end::<8>),
+        ("for i in 1 2; do {a} 2>&1 | tail -3; done", |a, b| {
+            [last::<3>(a), last::<3>(b)].concat()
+        }),
+        (
+            "ls | while read i; do {a} $i; done 2>&1 | tail -30",
+            end::<30>,
+        ),
+        ("ls | xargs -n1 {a} 2>&1 | tail -30", end::<30>),
+    ];
+    let runs = recorded();
+    let lines: Vec<Vec<&str>> = runs
+        .iter()
+        .map(|run| run.output.split('\n').collect())
+        .collect();
+    let tool = |command: &str| {
+        let segments = commands_in(command);
+        segments.iter().find_map(|segment| run_in(&segment.words))
+    };
+    let tools: Vec<_> = runs.iter().map(|run| tool(&run.command)).collect();
+    let (mut known, mut all, mut wrong) = (0, 0, Vec::new());
+    for at in 0..runs.len() {
+        let next = [1, 5, 23, 67].map(|step| ((at + step) % runs.len(), OF_BOTH));
+        let same = (0..runs.len())
+            .filter(|other| tools[*other] == tools[at] && other.abs_diff(at) < 4)
+            .map(|other| (other, OF_ONE));
+        for (other, shapes) in next.into_iter().chain(same) {
+            let (a, b) = (&runs[at], &runs[other]);
+            // Of tests and a check, the result is that of the tests.
+            let kind = kind_of([at, other].into_iter().filter_map(|run| tools[run]));
+            let failed = |of: Option<CheckKind>| {
+                [at, other].into_iter().any(|run| {
+                    let is_of = of.is_none() || tools[run].map(|tool| tool.kind) == of;
+                    is_of && runs[run].code != 0 && !(of.is_some() && runs[run].none_ran)
+                })
+            };
+            for (shape, leaves) in shapes {
+                let command = shape.replace("{a}", &a.command).replace("{b}", &b.command);
+                let text = leaves(&lines[at], &lines[other]).join("\n");
+                let read = outcome(&command, Ended::Ok, Some(printed(&text)));
+                let read = read.unwrap_or_else(|| panic!("not a run: {command}"));
+                let place = format!("{} {}\n{command}\n{text}\n{read:?}", a.name, b.name);
+                all += 1;
+                known += u32::from(read.result != RunResult::Unknown);
+                let is_wrong = match read.result {
+                    RunResult::Passed => failed(kind),
+                    RunResult::Failed => !failed(None),
+                    RunResult::Unknown => false,
+                };
+                if is_wrong {
+                    wrong.push(place);
+                }
+            }
+        }
+    }
+    let count = wrong.len();
+    assert!(
+        wrong.is_empty(),
+        "{count} of {all}:\n{}",
+        wrong.join("\n\n")
+    );
+    assert!(known * 100 > all * 40, "{known} of {all} are known");
+}
