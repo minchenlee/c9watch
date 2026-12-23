@@ -1177,6 +1177,18 @@ fn reports_of(runner: Runner, own: &[&Found], lines: &[String], views: &[&View])
         let failed = own.iter().find(|f| f.mark == Mark::OneFail);
         out.extend(failed.map(|f| report(f, false)));
     }
+    if matches!(runner, R::Vitest | R::Jest) {
+        // `Test Files  1 failed` and, below it, `Tests  2 failed` are one
+        // summary: the number of tests is shown.
+        out.dedup_by(|below, above| {
+            let is_one =
+                below.line == above.line + 1 && lines[below.line].trim_start().starts_with("Tests");
+            if is_one {
+                (above.line, above.end) = (below.line, below.end);
+            }
+            is_one
+        });
+    }
     let of = |mark: Mark| own.iter().filter(move |f| f.mark == mark);
     let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
     let stopped = |line: usize| of(Mark::Stopped).any(|f| f.line < line && line - f.line <= 3);

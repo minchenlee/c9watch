@@ -86,7 +86,18 @@ fn a_summary_gives_the_result() {
         (
             R::Vitest,
             " Test Files  1 failed (1)\n      Tests  1 failed | 5 passed (6)\n   Duration  271ms",
-            failed("Test Files 1 failed (1)"),
+            failed("Tests 1 failed | 5 passed (6)"),
+        ),
+        // A file that did not load has no test that failed.
+        (
+            R::Vitest,
+            " Test Files  1 failed | 1 passed (2)\n      Tests  5 passed (5)\n   Duration  271ms",
+            failed("Test Files 1 failed | 1 passed (2)"),
+        ),
+        (
+            R::Jest,
+            "Test Suites: 1 failed, 1 total\nTests:       1 failed, 5 passed, 6 total",
+            failed("Tests: 1 failed, 5 passed, 6 total"),
         ),
         (
             R::Pytest,
