@@ -4,7 +4,7 @@ import { createModuleLoader } from './typescript-fixture.mjs';
 
 const { load } = createModuleLoader();
 await load('./types', '../src/lib/types.ts');
-const { commandFailed, commandNote, commandTone, failedHow, lastRunText, noteGroups, passedWhat } = await load('./review-text', '../src/lib/review-text.ts');
+const { commandFailed, commandNote, commandTone, failedHow, lastRunText, noteGroups, passedWhat, withResults } = await load('./review-text', '../src/lib/review-text.ts');
 
 const command = (more) => ({ seq: 1, timestamp: '2026-01-01T00:00:00Z', command: 'npm test', status: 'ok', ...more });
 const run = (more) => command({ check: 'test', ...more });
@@ -38,6 +38,14 @@ test('an unknown result says why when asked, and no test is not an unknown resul
   for (const why of ['no test ran', 'did not start', 'did not run']) {
     assert.equal(commandNote(run({ status: 'error', result: 'unknown', unknownBecause: why })), why);
   }
+});
+
+test('the timeline does not call a run a success that the card does not', () => {
+  const event = (seq, status = 'success') => ({ id: `activity-${seq}`, status });
+  const commands = [run({ seq: 1, result: 'failed' }), run({ seq: 2, result: 'passed' }), run({ seq: 3, result: 'unknown' }), command({ seq: 4 }), run({ seq: 5, status: 'error', result: 'unknown' })];
+  const events = [event(1), event(2), event(3), event(4), event(5, 'error'), { id: 'turn-1', status: 'neutral' }];
+  assert.deepEqual(withResults(events, commands).map((e) => e.status), ['error', 'success', 'neutral', 'success', 'error', 'neutral']);
+  assert.equal(events[0].status, 'success');
 });
 
 test('only what the card flags is in color', () => {

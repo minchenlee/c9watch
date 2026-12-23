@@ -33,7 +33,7 @@
 	import ToolCallRow from './ToolCallRow.svelte';
 	import ChangesView from './ChangesView.svelte';
 	import { treeListRows, type TreeListRow } from '$lib/history-tree';
-	import { aboutOf, commandNote, commandTone, failedHow, lastRunText, noteGroups, passedWhat } from '$lib/review-text';
+	import { aboutOf, commandNote, commandTone, failedHow, lastRunText, noteGroups, passedWhat, withResults } from '$lib/review-text';
 	import { worktreeLabel } from '$lib/project-group';
 
 	/** Rows a card section shows before "more". */
@@ -161,7 +161,7 @@
 	let unsupportedFilter = $derived($providerFilter !== 'all' && !providerHas($providerFilter, 'review'));
 	let marked = $derived(new Map((selected?.flags ?? []).map((flag) => [`activity-${flag.seq}`, flag.title])));
 	let canJump = $derived(liveSession !== null && canSessionAction(liveSession, 'open'));
-	let timelineEvents = $derived(timelineFromActivity(activity).events);
+	let timelineEvents = $derived(withResults(timelineFromActivity(activity).events, selected?.commands.items ?? []));
 	let inspectorModel = $derived(inspected ? inspectTimelineEvent(inspected) : null);
 
 	function select(review: SessionReview) {

@@ -3,6 +3,7 @@
  * card's notes put together. The rules are the core's (`session::review`);
  * nothing here decides a result.
  */
+import type { TimelineEvent } from './timeline';
 import type { ReviewCommand, ReviewFlag, ReviewLastRun, SessionReview } from './types';
 
 /** `unknownBecause` of a run that ran no test: there is no result to know. */
@@ -42,6 +43,17 @@ export function commandTone(command: ReviewCommand): 'bad' | 'warn' | null {
 	if (command.danger?.level === 'critical') return 'bad';
 	const flagged = command.danger !== undefined || command.risk === 'forcesMain' || command.risk === 'skipsHooks';
 	return flagged || command.result === 'unknown' ? 'warn' : null;
+}
+
+/** The timeline of the card's session, with its runs as the card has them:
+ *  an activity knows only that the command (`npm test | tail`) ended well. */
+export function withResults(events: TimelineEvent[], commands: ReviewCommand[]): TimelineEvent[] {
+	const results = new Map(commands.map((command) => [`activity-${command.seq}`, command.result]));
+	return events.map((event) => {
+		const result = results.get(event.id);
+		if (event.status !== 'success' || result === undefined || result === 'passed') return event;
+		return { ...event, status: result === 'failed' ? 'error' : 'neutral' };
+	});
 }
 
 /** How the failed run of a flag ended. */
