@@ -832,6 +832,10 @@ fn name_kind(name: &str) -> Option<CheckKind> {
         "browsers",
         "image",
         "storybook",
+        // Says nothing about whether the code works (`cargo fmt --check`).
+        "format",
+        "fmt",
+        "prettier",
     ]) {
         None
     } else if has(&[

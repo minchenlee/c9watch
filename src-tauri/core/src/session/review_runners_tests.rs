@@ -110,6 +110,8 @@ fn commands_that_only_name_a_test() {
         "npm run test:update-snapshots",
         "npm run generate:test-data",
         "prettier --check .",
+        "npm run format:check",
+        "make fmt-check",
         "bash -n scripts/test.sh",
         "node --check src/test.js",
         "node -e 'require(\"./test\")'",
