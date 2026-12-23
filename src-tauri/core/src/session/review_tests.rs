@@ -597,8 +597,8 @@ fn with_run(
 ) -> ReviewFacts {
     let printed = crate::session::review_runs::Printed {
         text: output,
+        start: None,
         end_cut: false,
-        gap: false,
     };
     facts.set_run(id, outcome(command, ended, Some(printed)));
     facts

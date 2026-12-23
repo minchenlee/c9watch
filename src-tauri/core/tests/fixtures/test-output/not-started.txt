@@ -1,0 +1,50 @@
+######## exit 1, no test ran: npm test
+npm error Missing script: "test"
+npm error
+npm error To see a list of scripts, run:
+npm error   npm run
+npm error A complete log of this run can be found in: /home/dev/.npm/_logs/2026-12-23T19_25_35_221Z-debug-0.log
+######## exit 1, no test ran: pnpm run test
+ ERR_PNPM_NO_SCRIPT  Missing script: test
+
+Command "test" not found.
+######## exit 1, no test ran: yarn test
+yarn run v1.22.22
+warning package.json: No license field
+error Command "test" not found.
+info Visit https://yarnpkg.com/en/docs/cli/run for documentation about this command.
+######## exit 1, no test ran: bun run test
+error: "/usr/bin/test" exited with code 1
+note: a package.json script "test" was not found
+######## exit 127, no test ran: npm test
+
+> app@1.0.0 test
+> vitest run
+
+sh: 1: vitest: not found
+######## exit 1, no test ran: pnpm test
+
+> app@1.0.0 test /work/app
+> vitest run
+
+sh: 1: vitest: not found
+ ELIFECYCLE  Test failed. See above for more details.
+ WARN   Local package.json exists, but node_modules missing, did you mean to install?
+######## exit 127, no test ran: yarn test
+yarn run v1.22.22
+warning package.json: No license field
+$ vitest run
+/bin/sh: 1: vitest: not found
+error Command failed with exit code 127.
+info Visit https://yarnpkg.com/en/docs/cli/run for documentation about this command.
+######## exit 127, no test ran: bun run test
+$ vitest run
+/usr/bin/bash: line 1: vitest: command not found
+error: script "test" exited with code 127
+######## exit 1, no test ran: npx --no-install vitest run
+npm error npx canceled due to missing packages and no YES option: ["vitest@5.1.2"]
+npm error A complete log of this run can be found in: /home/dev/.npm/_logs/2026-12-23T19_25_36_258Z-debug-0.log
+######## exit 127, no test ran: pytest -q
+bash: line 1: pytest: command not found
+######## exit 1, no test ran: python3 -m pytest
+/work/app/.venv/bin/python3: No module named pytest

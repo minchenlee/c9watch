@@ -33,8 +33,8 @@ pub(super) struct ShellOutput {
     /// The session of a command that goes on.
     pub session: Option<i64>,
     text: String,
-    /// Some of the text is left out.
-    gap: bool,
+    /// Where the text goes on after what the record leaves out.
+    after_cut: Option<usize>,
 }
 
 impl ShellOutput {
@@ -82,12 +82,20 @@ impl ShellOutput {
             .expect("a valid pattern")
         });
         // The text on both sides of a cut is not one line of the output.
-        let kept = CUT.replace_all(text, "\n");
+        let mut kept = String::with_capacity(text.len());
+        let mut after_cut = None;
+        for (at, part) in CUT.split(text).enumerate() {
+            if at > 0 {
+                kept.push('\n');
+                after_cut = Some(kept.len());
+            }
+            kept.push_str(part);
+        }
         Self {
             ended,
             session: None,
-            gap: matches!(kept, Cow::Owned(_)),
-            text: kept.into_owned(),
+            text: kept,
+            after_cut,
         }
     }
 
@@ -162,10 +170,11 @@ impl ShellOutput {
             None if self.session.is_some() => Ended::Background,
             None => return None,
         };
+        let from = self.after_cut.unwrap_or(0);
         let printed = Printed {
-            text: &self.text,
+            text: &self.text[from..],
+            start: self.after_cut.map(|_| &self.text[..from]),
             end_cut: ended == Ended::Background,
-            gap: self.gap,
         };
         outcome(command, ended, Some(printed))
     }
@@ -174,11 +183,12 @@ impl ShellOutput {
     pub fn go_on(&mut self, later: Self) {
         self.ended = later.ended;
         self.session = later.session;
-        self.gap |= later.gap;
         if self.text.len() > KEEP_OUTPUT_BYTES {
-            self.gap = true;
             self.text.clear();
+            self.after_cut = Some(0);
         }
+        let after_cut = later.after_cut.map(|at| self.text.len() + at);
+        self.after_cut = after_cut.or(self.after_cut);
         self.text.push_str(&later.text);
     }
 }

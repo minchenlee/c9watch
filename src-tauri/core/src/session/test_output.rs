@@ -151,6 +151,8 @@ enum Mark {
     PartPass,
     /// The run failed.
     Fail,
+    /// One of its tests failed: that tells when the summary is not there.
+    OneFail,
     /// Something in a script failed. It counts unless a run passed after it.
     WeakFail,
     /// It ended without running a test.
@@ -182,7 +184,7 @@ const fn rule(runner: Runner, mark: Mark, pattern: &'static str) -> Rule {
     }
 }
 
-use Mark::{Empty, Fail, First, Part, PartPass, Pass, Second, Start, Stopped, WeakFail};
+use Mark::{Empty, Fail, First, OneFail, Part, PartPass, Pass, Second, Start, Stopped, WeakFail};
 use Runner as R;
 
 const RULES: &[Rule] = &[
@@ -194,6 +196,7 @@ const RULES: &[Rule] = &[
         r"^test result: ok\. ([0-9]+) passed; 0 failed;",
     ),
     rule(R::CargoTest, Fail, r"^test result: FAILED\."),
+    rule(R::CargoTest, OneFail, r"^test .+ \.\.\. FAILED$"),
     rule(
         R::CargoTest,
         Fail,
@@ -321,6 +324,7 @@ const RULES: &[Rule] = &[
         Fail,
         r"^(?:=+ )?(?:[0-9]+ [a-z]+, )*[0-9]+ (?:failed|errors?)(?:, [0-9]+ [a-z]+)* in [0-9.]+s(?: \([0-9:]+\))?(?: =+)?$",
     ),
+    rule(R::Pytest, OneFail, r"^FAILED \S+\.py::\S+"),
     rule(
         R::Pytest,
         Empty,
@@ -848,6 +852,17 @@ impl Run {
 pub(crate) fn read(lines: &[String], runs: &[Run]) -> Vec<Option<Said>> {
     let mut out: Vec<Option<Said>> = vec![None; runs.len()];
     let reports = reports(lines, runs);
+    let not_started = || {
+        let line = lines.iter().find(|line| NOT_STARTED.is_match(line))?;
+        Some(Said::NotStarted(shown(line)))
+    };
+    // `npm test` failed because its script or its tool is not there.
+    let is_script = |report: &Report| report.runner == R::Script && !report.passed;
+    if runs.len() == 1 && reports.iter().all(is_script) {
+        if let Some(said) = not_started() {
+            return vec![Some(said)];
+        }
+    }
 
     let said = |report: &Report, run: &Run| {
         let line = shown(&lines[report.line]);
@@ -868,12 +883,18 @@ pub(crate) fn read(lines: &[String], runs: &[Run]) -> Vec<Option<Said>> {
             Said::Passed(Some(line))
         }
     };
+    // A checker prints a line for each error, and those are its own.
+    let is_anothers = |run: &Run, report: &Report| {
+        report.runner.is_check()
+            && run.runner != report.runner
+            && runs.iter().any(|other| other.runner == report.runner)
+    };
     let one_each = runs.len() > 1
         && reports.len() == runs.len()
-        && runs
-            .iter()
-            .zip(&reports)
-            .all(|(run, report)| run.can_print(report) && run.times == 1);
+        && runs.iter().zip(&reports).all(|(run, report)| {
+            run.times == 1 && run.can_print(report) && !is_anothers(run, report)
+        })
+        && reports.iter().all(|report| report.runner != R::Coverage);
     if one_each {
         for ((out, run), report) in out.iter_mut().zip(runs).zip(&reports) {
             *out = Some(said(report, run));
@@ -885,7 +906,9 @@ pub(crate) fn read(lines: &[String], runs: &[Run]) -> Vec<Option<Said>> {
         // How many of the runs failed the lines do not tell: one can print
         // several of them.
         for report in failed {
-            let is_own = |run: &Run| run.runner == report.runner;
+            let is_own = |run: &Run| {
+                run.runner == report.runner || (run.coverage && report.runner == R::Coverage)
+            };
             let run = runs
                 .iter()
                 .position(is_own)
@@ -920,12 +943,16 @@ pub(crate) fn read(lines: &[String], runs: &[Run]) -> Vec<Option<Said>> {
                 given.push((run, report));
             }
         }
-        let has_script = own.iter().any(|run| runs[*run].runner.is_script());
-        if has_script && given.len() < own.len() {
-            // Whose summary it is cannot be told.
-            continue;
-        }
+        let without: Vec<usize> = own
+            .iter()
+            .copied()
+            .filter(|run| given.iter().all(|(given, _)| given != run))
+            .collect();
         for (run, report) in given {
+            if without.iter().any(|other| runs[*other].can_print(report)) {
+                // Whose summary it is cannot be told.
+                continue;
+            }
             // Of several summaries, the one with the most tests is shown.
             let best = reports
                 .iter()
@@ -944,11 +971,8 @@ pub(crate) fn read(lines: &[String], runs: &[Run]) -> Vec<Option<Said>> {
         }
     }
     if let ([out @ None], [run]) = (&mut out[..], runs) {
-        let not_started = lines.iter().find(|line| NOT_STARTED.is_match(line));
         let unclear = reports.iter().rev().find(|report| run.can_print(report));
-        *out = not_started
-            .map(|line| Said::NotStarted(shown(line)))
-            .or_else(|| unclear.map(|report| said(report, run)));
+        *out = not_started().or_else(|| unclear.map(|report| said(report, run)));
     }
     out
 }
@@ -1007,9 +1031,12 @@ fn reports(lines: &[String], runs: &[Run]) -> Vec<Report> {
         reports.extend(reports_of(runner, &own, lines, &views));
     }
     let is_own = |runner: Runner| runs.iter().any(|run| run.runner == runner);
-    // A line that fits the rules of two runners is that of the one that ran
-    // (`error: could not compile`).
-    reports.sort_by_key(|report| (report.line, !is_own(report.runner)));
+    // A line that fits the rules of two runners (`error: could not
+    // compile`) is that of the one that ran, or ran first.
+    reports.sort_by_key(|report| {
+        let first = runs.iter().position(|run| run.runner == report.runner);
+        (report.line, first.unwrap_or(runs.len()))
+    });
     reports.dedup_by_key(|report| (report.line, report.passed));
 
     // `make: *** Error 1` and a type error in a script do not count when
@@ -1059,7 +1086,9 @@ static NOT_STARTED: LazyLock<Regex> = LazyLock::new(|| {
         :\ command\ not\ found(?:$|:)                       # bash, zsh
         | ^(?:/bin/)?sh:\ (?:line\ )?[0-9]+:\ .*:\ not\ found$
         | \bcd:\ .*(?:[Nn]o\ such\ file|[Nn]ot\ a\ directory)
-        | ^npm\ (?:ERR!|error)\ (?:[Mm]issing\ script|could\ not\ determine\ executable|enoent\ Could\ not\ read\ package\.json)
+        | ^npm\ (?:ERR!|error)\ (?:[Mm]issing\ script|could\ not\ determine\ executable|enoent\ Could\ not\ read\ package\.json|npx\ canceled\ due\ to\ missing\ packages)
+        | ^Command\ "[^"]+"\ not\ found
+        | ^note:\ a\ package\.json\ script\ "[^"]+"\ was\ not\ found
         | \bERR_PNPM_(?:NO_SCRIPT|NO_IMPORTER_MANIFEST_FOUND|RECURSIVE_EXEC_FIRST_FAIL.*not\ found)
         | ^error:?\ (?:Command|Script\ not\ found)\ "[^"]+"(?:\ not\ found)?
         | ^Usage\ Error:\ Couldn't\ find\ a\ script
@@ -1144,6 +1173,10 @@ fn reports_of(runner: Runner, own: &[&Found], lines: &[String], views: &[&View])
         .filter(|f| matches!(f.mark, Mark::Fail | Mark::WeakFail))
         .map(|f| report(f, false))
         .collect();
+    if out.is_empty() {
+        let failed = own.iter().find(|f| f.mark == Mark::OneFail);
+        out.extend(failed.map(|f| report(f, false)));
+    }
     let of = |mark: Mark| own.iter().filter(move |f| f.mark == mark);
     let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
     let stopped = |line: usize| of(Mark::Stopped).any(|f| f.line < line && line - f.line <= 3);
@@ -1381,4 +1414,4 @@ fn playwright_block_starts(lines: &[String], at: usize, views: &[&View]) -> bool
 
 #[cfg(test)]
 #[path = "test_output_tests.rs"]
-mod tests;
+pub(crate) mod tests;

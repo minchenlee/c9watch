@@ -26,14 +26,17 @@ use crate::session::subagents::extract_tag;
 use regex::Regex;
 use serde_json::Value;
 use std::borrow::Cow;
+use std::ops::Range;
 use std::sync::LazyLock;
 
 /// How a command ended and what it printed.
 pub(super) struct BashResult<'a> {
     pub ended: Ended,
     output: Cow<'a, str>,
+    /// Where the record leaves out some of the output.
+    cut: Option<Range<usize>>,
+    /// It leaves out the end.
     end_cut: bool,
-    gap: bool,
     /// The task that goes on with it, and the file it prints to.
     background: Option<(String, String)>,
 }
@@ -83,7 +86,7 @@ impl<'a> BashResult<'a> {
             Ended::Ok
         };
         let mut ok = Self::new(ended, output);
-        ok.end_cut |= field("persistedOutputPath").is_some();
+        ok.end_cut = field("persistedOutputPath").is_some();
         ok
     }
 
@@ -92,15 +95,12 @@ impl<'a> BashResult<'a> {
             Regex::new(r"(?m)^\s*\.\.\. \[\d+ (?:characters|lines) truncated\] \.\.\.\s*$")
                 .expect("a valid pattern")
         });
-        let cut = output
-            .contains(" truncated] ...")
-            .then(|| CUT.find_iter(&output).last().map(|at| at.end()))
-            .flatten();
+        let cut = CUT.find_iter(&output).last().map(|found| found.range());
         Self {
             ended,
-            end_cut: cut.is_some_and(|end| output[end..].trim().is_empty()),
-            gap: cut.is_some_and(|end| !output[end..].trim().is_empty()),
             output,
+            cut,
+            end_cut: false,
             background: None,
         }
     }
@@ -120,10 +120,14 @@ impl<'a> BashResult<'a> {
     }
 
     fn printed(&self) -> Option<Printed<'_>> {
-        matches!(self.ended, Ended::Ok | Ended::Failed(_)).then(|| Printed {
-            text: &self.output,
+        let (start, text) = match &self.cut {
+            Some(cut) => (Some(&self.output[..cut.start]), &self.output[cut.end..]),
+            None => (None, &*self.output),
+        };
+        matches!(self.ended, Ended::Ok | Ended::Failed(_)).then_some(Printed {
+            text,
+            start,
             end_cut: self.end_cut,
-            gap: self.gap,
         })
     }
 
@@ -216,9 +220,9 @@ impl BackgroundRun {
         let end = start + number("numLines").unwrap_or(0);
         let printed = Printed {
             text,
+            start: (start > 1).then_some(""),
             end_cut: self.ended == Ended::Background
                 || number("totalLines").is_some_and(|total| end <= total),
-            gap: start > 1,
         };
         outcome(&self.command, self.ended, Some(printed))
     }

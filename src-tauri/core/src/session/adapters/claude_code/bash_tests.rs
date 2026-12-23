@@ -1,1 +1,252 @@
+//! The results are in the shapes that Claude Code 2.1.357 wrote when it
+//! ran against a stand-in for the API; the test output is made up.
+
 use super::*;
+use crate::session::review::RunResult;
+use serde_json::json;
+
+const PASSED: &str = "test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out";
+const FAILED: &str =
+    "test result: FAILED. 11 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out";
+const FILE: &str = "/tmp/claude-501/-Users-dev-sample-project/s1/tasks/bqpf629m1.output";
+
+fn ok(stdout: &str) -> (Value, Value) {
+    (
+        json!({"type": "tool_result", "content": stdout, "is_error": false}),
+        json!({"stdout": stdout, "stderr": "", "interrupted": false, "isImage": false}),
+    )
+}
+
+fn error(content: &str) -> (Value, Value) {
+    (
+        json!({"type": "tool_result", "content": content, "is_error": true}),
+        json!(format!("Error: {content}")),
+    )
+}
+
+/// The end, the exit code and the result of `command`.
+fn read(command: &str, (block, result): &(Value, Value)) -> (Ended, Option<i64>, RunOutcome) {
+    let status = if block["is_error"] == true {
+        ActivityStatus::Error
+    } else {
+        ActivityStatus::Ok
+    };
+    let read = BashResult::read(block, Some(result), status);
+    (
+        read.ended,
+        read.exit_code(),
+        read.outcome(command).expect("a test run"),
+    )
+}
+
+#[test]
+fn a_run_that_ended_has_its_exit_code_and_its_output() {
+    let (ended, code, run) = read("cargo test", &ok(PASSED));
+    assert_eq!((ended, code), (Ended::Ok, Some(0)));
+    assert_eq!(run.result, RunResult::Passed);
+    assert_eq!(run.line.as_deref(), Some(PASSED));
+
+    let failed = error(&format!("Exit code 101\n{FAILED}"));
+    let (ended, code, run) = read("cargo test", &failed);
+    assert_eq!((ended, code), (Ended::Failed(Some(101)), Some(101)));
+    assert_eq!(run.result, RunResult::Failed);
+    assert_eq!(run.line.as_deref(), Some(FAILED));
+
+    // The status is `tail`'s, and the output has the result.
+    let (_, _, run) = read("cargo test 2>&1 | tail -3", &ok(FAILED));
+    assert_eq!(run.result, RunResult::Failed);
+    let (_, _, run) = read("cargo test 2>&1 | tail -3", &ok("no such line"));
+    assert_eq!(run.result, RunResult::Unknown);
+    assert_eq!(run.unknown_because, Some("piped"));
+}
+
+#[test]
+fn an_older_record_has_standard_error_on_its_own() {
+    let result = json!({"stdout": "", "stderr": FAILED, "interrupted": false});
+    let block = json!({"type": "tool_result", "content": FAILED});
+    let (_, _, run) = read("cargo test || true", &(block, result));
+    assert_eq!(run.result, RunResult::Failed);
+}
+
+#[test]
+fn an_output_that_is_cut_is_not_read_as_all_of_it() {
+    let start = format!("     Running tests/a.rs\n{PASSED}\n     Running tests/b.rs\n{PASSED}\n");
+    let block = json!({
+        "type": "tool_result",
+        "content": format!("<persisted-output>\nOutput too large.\n{start}\n</persisted-output>"),
+        "is_error": false,
+    });
+    let mut result = json!({"stdout": start, "stderr": "", "interrupted": false});
+    let command = "cargo test --no-fail-fast; true";
+    let (_, _, run) = read(command, &(block.clone(), result.clone()));
+    assert_eq!(run.result, RunResult::Passed);
+    // The record holds only the start: a third program may have failed.
+    result["persistedOutputPath"] = json!("/Users/dev/.claude/projects/p/s1/tool-results/a.txt");
+    result["persistedOutputSize"] = json!(90_000);
+    let (_, _, run) = read(command, &(block, result));
+    assert_eq!(run.result, RunResult::Unknown);
+
+    // A failed one is cut in the middle: whose failure it was is not there.
+    let cut =
+        format!("Exit code 1\n{PASSED}\n\n... [20012 characters truncated] ...\n\nmake: done");
+    let (_, _, run) = read("cargo test; make report", &error(&cut));
+    assert_eq!(run.result, RunResult::Unknown);
+}
+
+#[test]
+fn a_run_that_was_refused_or_stopped_has_no_result() {
+    for text in [
+        "Claude requested permissions to use Bash, but you haven't granted it yet.",
+        "The user doesn't want to proceed with this tool use. The tool use was rejected.",
+        "<tool_use_error>InputValidationError: Bash failed due to the following issue</tool_use_error>",
+    ] {
+        let (ended, code, run) = read("npm test", &error(text));
+        assert_eq!((ended, code), (Ended::Refused, None), "{text}");
+        assert!(run.none_ran, "{text}");
+    }
+    let (ended, _, run) = read(
+        "npm test",
+        &error("[Request interrupted by user for tool use]"),
+    );
+    assert_eq!(ended, Ended::Stopped);
+    assert_eq!(run.unknown_because, Some("stopped before its end"));
+    assert!(!run.none_ran);
+    let (block, mut result) = ok("");
+    result["interrupted"] = json!(true);
+    assert_eq!(read("npm test", &(block, result)).0, Ended::Stopped);
+}
+
+/// `command`, put in the background.
+fn background(command: &str) -> BackgroundRun {
+    let block = json!({
+        "type": "tool_result",
+        "content": format!(
+            "Command running in background with ID: bqpf629m1. Output is being written to: \
+             {FILE}. You will be notified when it completes."
+        ),
+        "is_error": false,
+    });
+    let result = json!({
+        "stdout": "", "stderr": "", "interrupted": false,
+        "backgroundTaskId": "bqpf629m1", "backgroundOutputPath": FILE,
+    });
+    let read = BashResult::read(&block, Some(&result), ActivityStatus::Ok);
+    assert_eq!(read.exit_code(), None);
+    let run = read.outcome(command).unwrap();
+    assert_eq!(run.unknown_because, Some("in the background"));
+    read.background_run("toolu_1", command).unwrap()
+}
+
+fn notification(status: &str, end: &str) -> String {
+    format!(
+        "<task-notification>\n<task-id>bqpf629m1</task-id>\n<tool-use-id>toolu_1</tool-use-id>\n\
+         <output-file>{FILE}</output-file>\n<status>{status}</status>\n\
+         <summary>Background command \"Run the tests\" {end}</summary>\n</task-notification>"
+    )
+}
+
+#[test]
+fn a_run_in_the_background_ends_with_its_notification() {
+    let mut run = background("cargo test");
+    let text = notification("failed", "failed with exit code 101");
+    assert_eq!(run.notified(&text).unwrap().result, RunResult::Failed);
+    assert_eq!(run.exit_code(), Some(101));
+
+    let mut run = background("cargo test");
+    let text = notification("completed", "completed (exit code 0)");
+    assert_eq!(run.notified(&text).unwrap().result, RunResult::Passed);
+    assert_eq!(run.exit_code(), Some(0));
+
+    // The status is `tail`'s.
+    let mut run = background("cargo test 2>&1 | tail -5");
+    let ended = run.notified(&text).unwrap();
+    assert_eq!(ended.result, RunResult::Unknown);
+    assert_eq!(ended.unknown_because, Some("piped"));
+
+    let mut run = background("cargo test");
+    let killed = run.notified(&notification("killed", "was stopped"));
+    assert_eq!(
+        killed.unwrap().unknown_because,
+        Some("stopped before its end")
+    );
+
+    // Another task's.
+    let mut run = background("cargo test");
+    let other = text
+        .replace("bqpf629m1", "bzzzzzzz1")
+        .replace("toolu_1", "toolu_2");
+    assert_eq!(run.notified(&other), None);
+}
+
+#[test]
+fn a_run_in_the_background_is_read_from_its_file() {
+    let file = |content: &str, start: u64| {
+        let lines = content.split('\n').count() as u64;
+        json!({
+            "filePath": FILE, "content": content, "numLines": lines,
+            "startLine": start, "totalLines": start + lines - 1,
+        })
+    };
+    // Not at its end yet: a pass so far says nothing.
+    let mut run = background("cargo test");
+    let shown = run.read_back(FILE, &file(PASSED, 1)).unwrap();
+    assert_eq!(shown.result, RunResult::Unknown);
+    let shown = run.read_back(FILE, &file(FAILED, 1)).unwrap();
+    assert_eq!(shown.result, RunResult::Failed);
+    // At its end, with the line that Claude Code adds.
+    let mut run = background("cargo test 2>&1 | tail -5");
+    let content = format!("{PASSED}\n\n[exited with code 0]\n");
+    let shown = run.read_back(FILE, &file(&content, 1)).unwrap();
+    assert_eq!(shown.result, RunResult::Passed);
+    assert_eq!(shown.line.as_deref(), Some(PASSED));
+    assert_eq!(run.exit_code(), Some(0));
+    // Another file.
+    assert_eq!(run.read_back("/tmp/other.output", &file(&content, 1)), None);
+}
+
+#[test]
+fn a_run_in_the_background_is_read_with_another_command() {
+    let shown = |run: &mut BackgroundRun, command: &str, output: &str| {
+        let (block, result) = ok(output);
+        let shown = BashResult::read(&block, Some(&result), ActivityStatus::Ok);
+        run.shown_by(command, &shown)
+    };
+    let mut run = background("cargo test");
+    let output = format!("{FAILED}\n\n[exited with code 101]");
+    let read = shown(&mut run, &format!("tail -5 {FILE}"), &output).unwrap();
+    assert_eq!(read.result, RunResult::Failed);
+    assert_eq!(read.line.as_deref(), Some(FAILED));
+    assert_eq!(run.exit_code(), Some(101));
+
+    let mut run = background("cargo test");
+    let command = format!("sleep 60; grep 'test result' {FILE}");
+    let read = shown(&mut run, &command, FAILED).unwrap();
+    assert_eq!(read.result, RunResult::Failed);
+    // Only the lines with a failure were asked for, and there are none.
+    let read = shown(&mut run, &format!("grep -c FAILED {FILE}"), "0").unwrap();
+    assert_eq!(read.result, RunResult::Unknown);
+    // Another file, and another test run.
+    assert_eq!(shown(&mut run, "tail -5 /tmp/other.log", FAILED), None);
+    let command = format!("tail -5 {FILE}; npm test");
+    assert_eq!(shown(&mut run, &command, FAILED), None);
+}
+
+#[test]
+fn a_run_in_the_background_that_the_agent_stopped() {
+    let mut run = background("npm test");
+    assert_eq!(run.stopped("bzzzzzzz1"), None);
+    let stopped = run.stopped("bqpf629m1").unwrap();
+    assert_eq!(stopped.unknown_because, Some("stopped before its end"));
+    // It had ended before.
+    let mut run = background("npm test");
+    run.notified(&notification("completed", "completed (exit code 0)"));
+    assert_eq!(run.stopped("bqpf629m1"), None);
+}
+
+#[test]
+fn only_test_runs_and_checks_are_followed_in_the_background() {
+    let block = json!({"type": "tool_result", "content": "", "is_error": false});
+    let result = json!({"backgroundTaskId": "b1", "backgroundOutputPath": FILE});
+    let read = BashResult::read(&block, Some(&result), ActivityStatus::Ok);
+    assert!(read.background_run("toolu_1", "npm run dev").is_none());
+}

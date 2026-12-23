@@ -46,10 +46,11 @@ pub(crate) enum Ended {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Printed<'a> {
     pub text: &'a str,
+    /// When the record leaves out some of it before `text`: what it has of
+    /// the start.
+    pub start: Option<&'a str>,
     /// The record leaves out the end.
     pub end_cut: bool,
-    /// The record leaves out some of it before the end.
-    pub gap: bool,
 }
 
 /// The result of a test run or check.
@@ -122,6 +123,26 @@ pub fn status_unknown_because(command: &str) -> Option<&'static str> {
 /// The result of a command that is a test run or a check; `None` for any
 /// other command.
 pub(crate) fn outcome(command: &str, ended: Ended, printed: Option<Printed>) -> Option<RunOutcome> {
+    let run = outcome_of(command, ended, printed)?;
+    let failed = |run: &RunOutcome| run.result == RunResult::Failed && run.line.is_some();
+    let start = printed.and_then(|printed| printed.start);
+    match start.filter(|start| !start.is_empty() && !failed(&run)) {
+        // A pass has to show at the end; a failure can show here too.
+        Some(start) => {
+            let start = Printed {
+                text: start,
+                start: None,
+                end_cut: true,
+            };
+            let shown = outcome_of(command, ended, Some(start));
+            Some(shown.filter(failed).unwrap_or(run))
+        }
+        None => Some(run),
+    }
+}
+
+/// [`outcome`], with `text` as all that is known of the output.
+fn outcome_of(command: &str, ended: Ended, printed: Option<Printed>) -> Option<RunOutcome> {
     if !may_be_run(command) {
         return None;
     }
@@ -538,10 +559,9 @@ struct Record<'a> {
     segments: &'a [Segment],
     places: &'a [Option<Place<'a>>],
     lines: Vec<String>,
-    /// The record holds all that reached it.
-    whole: bool,
+    /// The record leaves out some before the lines, or after them.
+    start_cut: bool,
     end_cut: bool,
-    gap: bool,
     echoes: Vec<Echo>,
 }
 
@@ -676,9 +696,8 @@ impl<'a> Record<'a> {
             segments,
             places,
             lines,
-            whole: printed.is_some_and(|printed| !printed.end_cut && !printed.gap),
+            start_cut: printed.is_some_and(|printed| printed.start.is_some()),
             end_cut: printed.is_some_and(|printed| printed.end_cut),
-            gap: printed.is_some_and(|printed| printed.gap),
             echoes: Vec::new(),
         };
         if printed.is_none() {
@@ -745,7 +764,7 @@ impl<'a> Record<'a> {
     /// does not get there.
     fn view(&self, place: &Place, segment: &Segment) -> Option<View> {
         let mut view = View {
-            start_cut: self.gap,
+            start_cut: self.start_cut,
             end_cut: self.end_cut,
             ..View::default()
         };
@@ -774,8 +793,9 @@ impl<'a> Record<'a> {
     fn shown(&self, at: usize) -> Option<(usize, View)> {
         let segment = &self.segments[at];
         let place = self.places[at].as_ref()?;
-        if let Some(view) = self.view(place, segment) {
-            return Some((at, view));
+        let mut best = self.view(place, segment).map(|view| (at, view));
+        if best.as_ref().is_some_and(|(_, view)| view.loss() == 0) {
+            return best;
         }
         // In a file, which a later command prints.
         let mut files: Vec<String> = Vec::new();
@@ -793,7 +813,6 @@ impl<'a> Record<'a> {
                 }
             }
         }
-        let mut best: Option<(usize, View)> = None;
         for (later, segment) in self.segments.iter().enumerate().skip(at + 1) {
             let Some(place) = self.places[later]
                 .as_ref()
@@ -857,7 +876,9 @@ impl<'a> Record<'a> {
             };
             let lines = self.lines_of(shown_at);
             let count = lines.1 - lines.0;
-            view.end_cut |= view.head.is_some_and(|most| count >= most);
+            view.end_cut |= view
+                .head
+                .is_some_and(|most| count >= most || self.start_cut);
             view.start_cut |= view.tail.is_some_and(|most| count >= most);
             // It goes on after a failure, and says so on standard error.
             let words = &self.segments[*at].words;
@@ -1043,7 +1064,7 @@ impl<'a> Flow<'a> {
                 .count();
             if echo.times == same {
                 did_run.push(echo.at);
-            } else if echo.times == 0 && record.whole {
+            } else if echo.times == 0 && !record.start_cut && !record.end_cut {
                 // It may be the end of another line.
                 let text = echo.pattern.as_str().trim_matches(['^', '$']);
                 let glued = Regex::new(text)

@@ -31,7 +31,7 @@ pub(crate) fn kind_of(runs: impl Iterator<Item = Found>) -> Option<CheckKind> {
 pub(crate) fn may_be_run(command: &str) -> bool {
     static WORDS: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
-            r"(?i)test|spec|check|lint|build|compile|verify|valid|tsc|tsgo|jest|clippy|phpunit|mypy|ruff|pyright|flake8|biome|cucumber|playwright|cypress|\b(?:vet|tox|nox|ava|tap|tape|mocha|karma|bats|pest|prove|jasmine|e2e|ci|webpack|rollup|tsup|tsdown|parcel|ninja|prek|npm t|npm tst|cargo [cbt]|llvm-cov|tarpaulin|assemble|analyze|archive|pre-commit|lefthook|package|install|wdio|wtr|nightwatch|behave|credo|dialyzer|xcodebuild)\b",
+            r"(?i)test|spec|check|lint|build|compile|assemble|verify|valid|tsc|tsgo|jest|clippy|phpunit|mypy|ruff|pyright|flake8|biome|cucumber|playwright|cypress|\b(?:vet|tox|nox|ava|tap|tape|mocha|karma|bats|pest|prove|jasmine|e2e|ci|webpack|rollup|tsup|tsdown|parcel|ninja|prek|npm t|npm tst|cargo [cbt]|llvm-cov|tarpaulin|analyze|archive|pre-commit|lefthook|package|install|wdio|wtr|nightwatch|behave|credo|dialyzer|xcodebuild)\b",
         )
         .expect("a valid pattern")
     });
@@ -539,8 +539,10 @@ fn known_tool(name: &str, args: &[String]) -> Option<Option<Found>> {
                 if left_out || task.starts_with('-') {
                     continue;
                 }
+                // `:app:testDebugUnitTest`: which variant says nothing.
                 let task = task.rsplit(':').next().unwrap_or(task);
-                kind = match name_kind(task) {
+                let task = task.replace("Debug", "").replace("Release", "");
+                kind = match name_kind(&task) {
                     Some(CheckKind::Test) => Some(CheckKind::Test),
                     None if task.starts_with("assemble") => kind.or(Some(CheckKind::Check)),
                     found => kind.or(found),
@@ -695,14 +697,18 @@ fn file_kind(path: &str) -> Option<CheckKind> {
     {
         return None;
     }
-    let name = path.rsplit('/').next().unwrap_or(path);
+    let mut folders = path.rsplit('/');
+    let name = folders.next().unwrap_or(path);
     let stem = name.split('.').next().unwrap_or(name);
+    // `tests/run.sh`
+    let runs_its_folder = matches!(stem, "run" | "all" | "run-all" | "run_all" | "main")
+        && folders.next().and_then(name_kind) == Some(CheckKind::Test);
     let is_test_file = [".test.", ".spec.", "_test."]
         .iter()
         .any(|t| name.contains(t));
     match name_kind(stem) {
         Some(CheckKind::Test) => Some(CheckKind::Test),
-        _ if is_test_file => Some(CheckKind::Test),
+        _ if is_test_file || runs_its_folder => Some(CheckKind::Test),
         // `check_prices.py` is not a check of the code.
         Some(CheckKind::Check)
             if name_parts(stem).iter().all(|part| {
