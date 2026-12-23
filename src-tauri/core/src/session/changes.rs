@@ -19,6 +19,7 @@
 //! Nothing here writes to the repository: every git command reads.
 
 use super::review::{absolute_path, git_root, millis, real_path, SessionReview};
+use crate::state_file::{self, ReadError};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
@@ -317,19 +318,14 @@ impl BaselineStore {
             .unwrap_or_default()
     }
 
-    fn save(&self, path: &Path) -> Result<(), String> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    /// The bases to add to. A file with other content is started anew: the
+    /// bases of live sessions are taken again. One that cannot be read now
+    /// is left as it is.
+    fn read_for_update(path: &Path) -> Result<Self, String> {
+        match state_file::read_json(path) {
+            Err(ReadError::Io(e)) => Err(format!("Failed to read {}: {e}", path.display())),
+            store => Ok(store.unwrap_or_default()),
         }
-        let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        static SAVES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let n = SAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let tmp = path.with_extension(format!("json.{}.{n}.tmp", std::process::id()));
-        std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
-        std::fs::rename(&tmp, path).map_err(|e| {
-            let _ = std::fs::remove_file(&tmp);
-            e.to_string()
-        })
     }
 
     /// The base for `review`, when it was written down near its start and
@@ -381,9 +377,7 @@ pub fn take_baseline(project: &Path, now: &str) -> Option<Baseline> {
 /// `baselines.json`. Sessions already there are kept; old entries are
 /// dropped. Returns how many were written.
 pub fn record_baselines(path: &Path, sessions: &[(String, PathBuf)]) -> Result<usize, String> {
-    // Only the app writes this file; one writer at a time inside it, and
     // git runs before the lock is taken.
-    static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let now = chrono::Utc::now();
     let stamp = now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let known = BaselineStore::load(path);
@@ -392,24 +386,21 @@ pub fn record_baselines(path: &Path, sessions: &[(String, PathBuf)]) -> Result<u
         .filter(|(key, _)| !known.sessions.contains_key(key))
         .filter_map(|(key, project)| take_baseline(project, &stamp).map(|b| (key.clone(), b)))
         .collect();
-    let _guard = WRITE.lock().unwrap_or_else(|e| e.into_inner());
-    let mut store = BaselineStore::load(path);
-    let mut added = 0;
-    for (key, baseline) in taken {
-        if let std::collections::btree_map::Entry::Vacant(slot) = store.sessions.entry(key) {
-            slot.insert(baseline);
-            added += 1;
-        }
-    }
-    let before = store.sessions.len();
     let cutoff = now.timestamp_millis() - BASELINE_KEEP_MS;
-    store
-        .sessions
-        .retain(|_, b| millis(&b.at).is_some_and(|at| at >= cutoff));
-    if added > 0 || store.sessions.len() != before {
-        store.save(path)?;
-    }
-    Ok(added)
+    state_file::update_json(path, BaselineStore::read_for_update, |store| {
+        let mut added = 0;
+        for (key, baseline) in taken {
+            if let std::collections::btree_map::Entry::Vacant(slot) = store.sessions.entry(key) {
+                slot.insert(baseline);
+                added += 1;
+            }
+        }
+        let before = store.sessions.len();
+        store
+            .sessions
+            .retain(|_, b| millis(&b.at).is_some_and(|at| at >= cutoff));
+        (added, added > 0 || store.sessions.len() != before)
+    })
 }
 
 // ── Changes ─────────────────────────────────────────────────────────

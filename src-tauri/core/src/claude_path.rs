@@ -5,6 +5,7 @@
 //! places Claude Code installs to. Without this, the `claude agents --json`
 //! probe fails and c9watch silently falls back to the legacy process scanner.
 
+use crate::state_file::{self, Access};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -207,16 +208,7 @@ impl CheckedClaude {
         let Ok(bytes) = serde_json::to_vec(&self) else {
             return;
         };
-        if let Some(parent) = file.parent() {
-            if std::fs::create_dir_all(parent).is_err() {
-                return;
-            }
-        }
-        let temporary = file.with_extension(format!("json.{}.tmp", std::process::id()));
-        if std::fs::write(&temporary, bytes).is_err() || std::fs::rename(&temporary, file).is_err()
-        {
-            let _ = std::fs::remove_file(&temporary);
-        }
+        let _ = state_file::write_cache(file, &bytes, Access::Keep);
     }
 }
 

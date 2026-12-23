@@ -17,7 +17,7 @@
     "lint:data": "eslint src",
     "test:lint-data": "node scripts/test-data-boundary.mjs",
     "test:css-tokens": "node --test scripts/test-css-tokens.mjs",
-    "test:guards": "node --test scripts/test-css-tokens.mjs scripts/test-ci-lists-all-tests.mjs"
+    "test:guards": "node --test scripts/test-css-tokens.mjs scripts/test-ci-lists-all-tests.mjs scripts/test-state-files.mjs"
   },
   "license": "MIT",
   "dependencies": {

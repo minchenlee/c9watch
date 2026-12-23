@@ -930,6 +930,12 @@ fn cards_are_kept_for_the_next_process_and_built_again_when_the_record_changes()
     let built = cached_review(&home, &entry, provider, &mut first_use).unwrap();
     assert!(first_use.built);
     save_stored_cards(&cards_path, &first_use.keys);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&cards_path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "the cards hold conversation text");
+    }
 
     // The next process: nothing in memory, the file on disk.
     forget();

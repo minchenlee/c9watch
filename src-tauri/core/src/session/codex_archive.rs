@@ -1,11 +1,12 @@
 use super::cache::{hash_bytes, hash_sample, FileVersion, FNV_OFFSET_BASIS};
 use super::source::{AgentKind, SessionSurface};
+use crate::state_file::{self, Access};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
@@ -698,7 +699,7 @@ pub(crate) fn scan_rollout(path: &Path) -> Option<CodexRolloutSnapshot> {
 }
 
 fn write_cache(path: &Path, cache: &ArchiveCache) {
-    write_json_atomically(path, cache);
+    write_cache_json(path, cache);
 }
 
 fn read_cache_file(path: &Path) -> ArchiveCache {
@@ -863,36 +864,10 @@ fn listing_path(cache_path: &Path) -> PathBuf {
     cache_path.with_extension("listing.json")
 }
 
-fn write_json_atomically<T: Serialize>(path: &Path, value: &T) {
-    let Some(parent) = path.parent() else {
-        return;
-    };
-    if std::fs::create_dir_all(parent).is_err() {
-        return;
-    }
-    let temporary = path.with_extension("json.tmp");
-    let Ok(file) = File::create(&temporary) else {
-        return;
-    };
-    // The cache holds conversation text; only the user reads it.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if file
-            .set_permissions(std::fs::Permissions::from_mode(0o600))
-            .is_err()
-        {
-            let _ = std::fs::remove_file(&temporary);
-            return;
-        }
-    }
-    let mut writer = BufWriter::new(file);
-    let ok = serde_json::to_writer(&mut writer, value).is_ok() && writer.flush().is_ok();
-    drop(writer);
-    if ok {
-        let _ = std::fs::rename(temporary, path);
-    } else {
-        let _ = std::fs::remove_file(&temporary);
+/// The cache holds conversation text; only the user reads it.
+fn write_cache_json<T: Serialize>(path: &Path, value: &T) {
+    if let Ok(bytes) = serde_json::to_vec(value) {
+        let _ = state_file::write_cache(path, &bytes, Access::Private);
     }
 }
 
@@ -916,7 +891,7 @@ fn write_listing(cache_path: &Path, archive: &ProcessArchive) {
             .collect(),
         merged: archive.merged.clone(),
     };
-    write_json_atomically(&listing_path(cache_path), &listing);
+    write_cache_json(&listing_path(cache_path), &listing);
 }
 
 /// How many changed rollouts a listing is brought up to date for by reading
@@ -1287,9 +1262,23 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
 
     fn write_rollout(path: &Path, lines: &[&str]) {
         std::fs::write(path, lines.join("\n")).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_cache_is_private_whatever_the_old_file_was() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cache.json");
+        std::fs::write(&path, "old").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        write_cache(&path, &ArchiveCache::default());
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 
     #[test]

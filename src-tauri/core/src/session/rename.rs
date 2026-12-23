@@ -25,8 +25,5 @@ where
 /// plus c9watch's own custom titles file (fallback for the history view).
 pub fn write_session_title(session_id: &str, new_name: &str) -> Result<(), String> {
     crate::write_native_custom_title(session_id, new_name);
-
-    let mut custom_titles = CustomTitles::load();
-    custom_titles.set(session_id.to_string(), new_name.to_string());
-    custom_titles.save()
+    CustomTitles::save_title(session_id, new_name)
 }

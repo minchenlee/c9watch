@@ -8,6 +8,7 @@
 use crate::polling::Session;
 use crate::session::away::WaitingFor;
 use crate::session::SessionStatus;
+use c9watch_core::state_file;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
@@ -236,18 +237,6 @@ fn destinations(home: &Path) -> [PathBuf; 2] {
     ]
 }
 
-/// Write to a temporary file, then rename, so the widget never reads a
-/// half-written file.
-fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
-    let directory = path
-        .parent()
-        .ok_or_else(|| std::io::Error::other("snapshot path has no parent"))?;
-    std::fs::create_dir_all(directory)?;
-    let temporary = path.with_extension("json.tmp");
-    std::fs::write(&temporary, data)?;
-    std::fs::rename(&temporary, path)
-}
-
 /// Write the widget snapshot for the current sessions.
 pub fn publish(sessions: &[Session]) {
     let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
@@ -258,7 +247,9 @@ pub fn publish(sessions: &[Session]) {
         return;
     };
     for path in destinations(&home) {
-        if let Err(error) = write_atomic(&path, &data) {
+        if let Err(error) =
+            state_file::write_cache_no_follow(&path, &data, state_file::Access::Keep)
+        {
             crate::debug_log::log_warn(&format!(
                 "Failed to update desktop widget data at {}: {error}",
                 path.display()
@@ -398,16 +389,5 @@ mod tests {
         let fixture: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&fixture_path).unwrap()).unwrap();
         assert_eq!(actual, fixture, "update {}", fixture_path.display());
-    }
-
-    #[test]
-    fn atomic_write_replaces_file() {
-        let dir = std::env::temp_dir().join(format!("c9-widget-test-{}", std::process::id()));
-        let path = dir.join("nested/widget.json");
-        write_atomic(&path, b"{\"a\":1}").unwrap();
-        write_atomic(&path, b"{\"a\":2}").unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), b"{\"a\":2}");
-        assert!(!path.with_extension("json.tmp").exists());
-        std::fs::remove_dir_all(&dir).ok();
     }
 }

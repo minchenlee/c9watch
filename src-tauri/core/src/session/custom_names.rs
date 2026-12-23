@@ -1,8 +1,9 @@
+use crate::state_file::{self, ReadError};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Serialize, Deserialize, Default)]
 pub struct CustomNames {
@@ -28,24 +29,11 @@ fn load<T: DeserializeOwned + Default>(filename: &str) -> T {
         .unwrap_or_default()
 }
 
-fn save(filename: &str, value: &impl Serialize) -> Result<(), String> {
-    let path = path(filename);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    let content = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
-    fs::write(path, content).map_err(|e| e.to_string())
-}
-
 impl CustomNames {
     const FILE: &'static str = "session-monitor-names.json";
 
     pub fn load() -> Self {
         load(Self::FILE)
-    }
-
-    pub fn save(&self) -> Result<(), String> {
-        save(Self::FILE, self)
     }
 
     pub fn get(&self, session_id: &str) -> Option<&String> {
@@ -64,8 +52,40 @@ impl CustomTitles {
         load(Self::FILE)
     }
 
-    pub fn save(&self) -> Result<(), String> {
-        save(Self::FILE, self)
+    /// Writes down the title of one session. The titles that the app and
+    /// other `c9watch` commands save at the same moment stay.
+    pub fn save_title(session_id: &str, title: &str) -> Result<(), String> {
+        Self::save_title_at(&path(Self::FILE), session_id, title)
+    }
+
+    fn save_title_at(path: &Path, session_id: &str, title: &str) -> Result<(), String> {
+        state_file::update_json(path, Self::read_for_update, |titles: &mut Self| {
+            titles.set(session_id.to_string(), title.to_string());
+            ((), true)
+        })
+        .map_err(|e| format!("Failed to save the title in {}: {e}", path.display()))
+    }
+
+    /// The titles to add one to. Versions before the lock wrote this file in
+    /// place, so one may be half way through it: a file that is not JSON is
+    /// read again a moment later. One that stays broken is set aside, so
+    /// that it neither blocks every rename nor is lost.
+    fn read_for_update(path: &Path) -> Result<Self, String> {
+        for wait_ms in [50, 0] {
+            match state_file::read_json(path) {
+                Ok(titles) => return Ok(titles),
+                Err(ReadError::Io(e)) => return Err(e.to_string()),
+                Err(ReadError::Invalid(_)) => {
+                    std::thread::sleep(std::time::Duration::from_millis(wait_ms))
+                }
+            }
+        }
+        let aside = state_file::set_aside(path).map_err(|e| e.to_string())?;
+        crate::debug_log::log_warn(&format!(
+            "The session titles were not readable and are now in {}",
+            aside.display()
+        ));
+        Ok(Self::default())
     }
 
     pub fn get(&self, session_id: &str) -> Option<&String> {
@@ -141,5 +161,45 @@ mod tests {
         assert_eq!(titles.get("session-a"), Some(&"Fix the bug".to_string()));
         assert_eq!(titles.get("session-b"), Some(&"Add feature".to_string()));
         assert_eq!(titles.get("session-c"), None);
+    }
+
+    #[test]
+    fn titles_saved_at_the_same_moment_all_stay() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("titles.json");
+        CustomTitles::save_title_at(&path, "old", "Kept").unwrap();
+        std::thread::scope(|scope| {
+            for writer in 0..8 {
+                let path = &path;
+                scope.spawn(move || {
+                    for n in 0..5 {
+                        let id = format!("{writer}-{n}");
+                        CustomTitles::save_title_at(path, &id, "New").unwrap();
+                    }
+                });
+            }
+        });
+        let saved: CustomTitles = state_file::read_json(&path).unwrap();
+        assert_eq!(saved.titles.len(), 41);
+        assert_eq!(saved.get("old"), Some(&"Kept".to_string()));
+    }
+
+    #[test]
+    fn a_broken_titles_file_is_set_aside_not_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("titles.json");
+        let broken = r#"{"titles":{"a":"Fix the b"#;
+        fs::write(&path, broken).unwrap();
+        CustomTitles::save_title_at(&path, "b", "Add feature").unwrap();
+
+        let saved: CustomTitles = state_file::read_json(&path).unwrap();
+        assert_eq!(saved.get("b"), Some(&"Add feature".to_string()));
+        let aside: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|p| p.to_string_lossy().contains("titles.json.unreadable-"))
+            .collect();
+        assert_eq!(aside.len(), 1);
+        assert_eq!(fs::read_to_string(&aside[0]).unwrap(), broken);
     }
 }

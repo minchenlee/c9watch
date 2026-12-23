@@ -78,6 +78,7 @@ pub use super::review_rules::{
 };
 use super::sanitize::truncate_chars;
 use super::source::SessionProvider;
+use crate::state_file;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
@@ -1748,29 +1749,15 @@ impl ReviewStore {
         Self::read(path).unwrap_or_default()
     }
 
-    /// Writes the store to `path` in one step (a temp file of this process,
-    /// then a rename).
+    /// Writes the store to `path` in one step.
     pub fn save(&self, path: &Path) -> Result<(), String> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
-        std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
-        std::fs::rename(&tmp, path).map_err(|e| {
-            let _ = std::fs::remove_file(&tmp);
-            e.to_string()
-        })
+        state_file::write_json(path, self, state_file::Access::Keep)
     }
 
     /// Reads the store at `path`, lets `change` change it and saves it,
     /// while holding a lock that the app and the CLI share.
     pub fn update<T>(path: &Path, change: impl FnOnce(&mut Self) -> T) -> Result<T, String> {
-        let _lock = StoreLock::take(path)?;
-        let mut store = Self::read(path)?;
-        let out = change(&mut store);
-        store.save(path)?;
-        Ok(out)
+        state_file::update_json(path, Self::read, |store| (change(store), true))
     }
 
     /// When `review` was marked, if the session has no records since.
@@ -1806,33 +1793,6 @@ impl ReviewStore {
 
     pub fn unmark(&mut self, session_key: &str) -> bool {
         self.sessions.remove(session_key).is_some()
-    }
-}
-
-/// An exclusive lock on `reviewed.json.lock` while the store changes.
-struct StoreLock(#[allow(dead_code)] std::fs::File);
-
-impl StoreLock {
-    fn take(path: &Path) -> Result<Self, String> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(path.with_extension("json.lock"))
-            .map_err(|e| e.to_string())?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::io::AsRawFd;
-            // Blocks until the other writer is done: a save takes
-            // milliseconds.
-            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
-                return Err(std::io::Error::last_os_error().to_string());
-            }
-        }
-        Ok(Self(file))
     }
 }
 
@@ -2212,19 +2172,7 @@ fn save_stored_cards(path: &Path, keys: &std::collections::HashSet<(SessionProvi
     let Ok(text) = serde_json::to_vec(&stored) else {
         return;
     };
-    if let Some(parent) = path.parent() {
-        if std::fs::create_dir_all(parent).is_err() {
-            return;
-        }
-    }
-    let temporary = path.with_extension(format!("json.{}.tmp", std::process::id()));
-    if super::scan_store::write_private(&temporary, &text).is_ok() {
-        if std::fs::rename(&temporary, path).is_err() {
-            let _ = std::fs::remove_file(&temporary);
-        }
-    } else {
-        let _ = std::fs::remove_file(&temporary);
-    }
+    let _ = state_file::write_cache(path, &text, state_file::Access::Private);
 }
 
 /// [`review_queue`], with the cards it builds kept in `cards_path` for the

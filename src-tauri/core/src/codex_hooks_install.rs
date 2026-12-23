@@ -6,7 +6,8 @@
 //! writes atomically, is idempotent, refuses a symlinked or unparseable file
 //! (leaving it untouched) and only ever adds or removes its own entries.
 
-use crate::claude_usage::{atomic_write_as, shell_quote};
+use crate::claude_usage::shell_quote;
+use crate::state_file::{self, Access};
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -464,14 +465,16 @@ pub fn apply(plan: &Plan) -> Result<Option<PathBuf>, String> {
     let backup = match plan.original.as_ref() {
         Some(bytes) => {
             let backup = directory.join(BACKUP_FILE);
-            atomic_write_as(&backup, bytes, mode, "the Codex hooks backup")?;
+            state_file::write_no_follow(&backup, bytes, Access::Mode(mode))
+                .map_err(|e| format!("Cannot write the Codex hooks backup: {e}"))?;
             Some(backup)
         }
         None => None,
     };
     let mut bytes = serde_json::to_vec_pretty(next).map_err(|_| "Cannot encode hooks")?;
     bytes.push(b'\n');
-    atomic_write_as(&plan.path, &bytes, mode, "the Codex hooks file")?;
+    state_file::write_no_follow(&plan.path, &bytes, Access::Mode(mode))
+        .map_err(|e| format!("Cannot write the Codex hooks file: {e}"))?;
     Ok(backup)
 }
 
