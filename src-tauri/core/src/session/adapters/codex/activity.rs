@@ -7,9 +7,10 @@
 //! # What is read
 //!
 //! Every rollout file of the thread (`rollout-<time>-<thread id>.jsonl`
-//! anywhere under the sessions root), in path order, one line at a time. A
-//! line that is not JSON is skipped. A thread without a rollout file is an
-//! error, not an empty timeline.
+//! anywhere under the sessions root, plain or compressed:
+//! `session::rollout_file`), in path order, one line at a time. A line that
+//! is not JSON is skipped. A thread without a rollout file is an error, not
+//! an empty timeline.
 //!
 //! - **Prompt**: `event_msg` `user_message`, or `event_msg` `item_completed`
 //!   with a `UserMessage` item. A turn that has both for one prompt gives
@@ -48,8 +49,8 @@
 //!   files named for a day from the day before the thread's first record to
 //!   the day after its last are read.
 //!
-//! Every file is opened with `cache::open_regular`: a FIFO or a link is not
-//! read.
+//! Every file is opened with `rollout_file::open_regular`: a FIFO or a link
+//! is not read.
 //!
 //! # Execution records
 //!
@@ -117,6 +118,7 @@ use crate::session::activity::{
     RawActivity, RawEvent, RawKind, ReviewFacts,
 };
 use crate::session::codex_archive::CodexTokenUsage;
+use crate::session::rollout_file;
 use crate::session::skipped_tests::EditedLines;
 use crate::session::source::{SessionIdentity, SessionProvider};
 use serde_json::Value;
@@ -153,7 +155,9 @@ pub(crate) fn extract_under(sessions_root: &Path, thread_id: &str) -> Result<Raw
     // them in lower case, whatever the case of the file name.
     let suffix = format!("-{}.jsonl", thread_id.to_ascii_lowercase());
     let (own, others): (Vec<PathBuf>, Vec<PathBuf>) = all.into_iter().partition(|path| {
-        file_name(path).is_some_and(|name| name.to_ascii_lowercase().ends_with(&suffix))
+        file_name(path)
+            .and_then(rollout_file::plain_name)
+            .is_some_and(|name| name.to_ascii_lowercase().ends_with(&suffix))
     });
     if own.is_empty() {
         return Err(not_found());
@@ -357,7 +361,7 @@ struct Extractor {
 
 impl Extractor {
     fn read_rollout(&mut self, path: &Path) -> io::Result<()> {
-        let mut reader = BufReader::new(crate::session::cache::open_regular(path)?);
+        let mut reader = BufReader::new(rollout_file::open_regular(path)?);
         self.stream_total = CodexTokenUsage::default();
         self.file_script_commands.clear();
         self.file_has_executions = false;
@@ -1852,7 +1856,7 @@ fn child_thread_events(
 /// says that `parent_id` spawned it.
 fn child_header(path: &Path, parent_id: &str) -> Option<(String, String, Option<String>)> {
     let mut line = Vec::new();
-    BufReader::new(crate::session::cache::open_regular(path).ok()?)
+    BufReader::new(rollout_file::open_regular(path).ok()?)
         .take(CHILD_HEADER_MAX_BYTES)
         .read_until(b'\n', &mut line)
         .ok()?;
@@ -3743,6 +3747,52 @@ mod tests {
         );
     }
 
+    /// Codex compressed the first file of a resumed thread and its
+    /// subagent's: the timeline is the one it was.
+    #[test]
+    fn synthetic_compressed_files_give_the_same_timeline() {
+        let first = [
+            meta(0),
+            event(1, json!({"type": "task_started"})),
+            event(2, json!({"type": "user_message", "message": "go"})),
+            script_call(3, "s1", "await tools.exec_command({cmd: \"ls\"});"),
+            event(4, json!({"type": "task_complete"})),
+        ];
+        let resumed = [
+            meta(0),
+            event(60, json!({"type": "task_started"})),
+            event(61, json!({"type": "user_message", "message": "go on"})),
+            event(62, json!({"type": "task_complete"})),
+        ];
+        let child = [line(
+            3,
+            "session_meta",
+            json!({"id": CHILD, "source": {"subagent": {"thread_spawn": {
+                "parent_thread_id": THREAD, "agent_role": "explorer"}}}}),
+        )];
+        let first_name = rollout_name("2026-03-01", "10-00-00", THREAD);
+        let child_name = rollout_name("2026-03-01", "10-00-03", CHILD);
+        let root = synthetic_root(&[
+            (&first_name, &first),
+            (&rollout_name("2026-03-02", "10-00-00", THREAD), &resumed),
+            (&child_name, &child),
+        ]);
+        let plain = activity_under(root.path());
+        assert_eq!(plain.summary.subagents, 1);
+        assert_eq!(plain.summary.commands, 1);
+        assert_eq!(kinds(&plain).iter().filter(|k| **k == "prompt").count(), 2);
+
+        rollout_file::test_support::compress_for_test(&root.path().join(&first_name));
+        let compressed =
+            rollout_file::test_support::compress_for_test(&root.path().join(&child_name));
+        assert_eq!(activity_under(root.path()), plain);
+
+        // Back in its plain form, with the other one not removed yet.
+        std::fs::write(root.path().join(&child_name), child.concat() + "\n").unwrap();
+        assert!(compressed.exists());
+        assert_eq!(activity_under(root.path()), plain);
+    }
+
     /// A child file whose name has no day that can be read is read whatever
     /// the parent's days.
     #[test]
@@ -3783,6 +3833,11 @@ mod tests {
         }
         assert!(extract_under(&sessions, THREAD).is_ok());
         assert!(extract_under(&sessions, &upper).is_ok());
+
+        let name = rollout_name("2026-03-01", "10-00-00", &upper);
+        rollout_file::test_support::compress_for_test(&sessions.join(name));
+        assert_eq!(thread_ids_under(home.path(), &THREAD[..8]), [THREAD]);
+        assert!(extract_under(&sessions, THREAD).is_ok());
     }
 
     /// An error opening the only rollout file names the file.

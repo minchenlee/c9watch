@@ -537,9 +537,10 @@ c9watch activity 019a --compact                # Bare prefix, no command text
 ```
 
 **Providers.** Claude Code (the transcript under `~/.claude/projects/`) and
-Codex (every rollout file of the thread under `~/.codex/sessions/`): the
-providers with `activity` in [Provider coverage](#provider-coverage). For any
-other provider the command exits 1 with, for example,
+Codex (every rollout file of the thread under `~/.codex/sessions/`, also those
+Codex has compressed to `.jsonl.zst`): the providers with `activity` in
+[Provider coverage](#provider-coverage). For any other provider the command
+exits 1 with, for example,
 `activity is not supported for Cursor sessions (supported: Claude Code, Codex)`.
 An OpenCode key is not resolved at all, so no server is contacted.
 

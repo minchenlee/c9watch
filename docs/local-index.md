@@ -336,7 +336,10 @@ Paths are under `src-tauri/core/src/session/`.
 
 **Codex** (`~/.codex/sessions/`)
 
-- Its own retention: not looked into.
+- Its own retention: not looked into. Codex can replace a rollout it has not
+  written for seven days by a compressed copy (`.jsonl.zst`) and turn it back
+  when the thread is resumed. c9watch reads both, so the session is not gone
+  (`rollout_file.rs`).
 - History and Cost: both come from the archive cache
   `~/.codex/c9watch-archive-cache.json` (`codex_history_entries` in
   `history.rs`, `codex_cost_records` in `cost.rs`). The cache drops a

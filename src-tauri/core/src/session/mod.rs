@@ -65,6 +65,7 @@ pub mod review_danger;
 mod review_rules;
 mod review_runners;
 pub mod review_runs;
+mod rollout_file;
 pub mod scan_store;
 mod shell;
 mod skipped_tests;
