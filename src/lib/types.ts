@@ -807,6 +807,9 @@ export interface SessionReview {
    *  `clear`: no flag, which is not a pass. */
   verdict: { level: 'check' | 'look' | 'passed' | 'clear'; text: string };
   flags: ReviewFlag[];
+  /** Ordinary work the person may want to know about: edits outside the
+   *  project, commands that can lose work. Not counted in the verdict. */
+  notes?: ReviewFlag[];
   files: {
     count: number;
     added?: number;
@@ -851,7 +854,8 @@ export type ReviewFlagKind =
 
 export interface ReviewFlag {
   kind: ReviewFlagKind | (string & {});
-  severity: 'high' | 'medium';
+  /** `note`: in `notes`, not a warning. */
+  severity: 'high' | 'medium' | 'note';
   title: string;
   timestamp: string;
   /** `seq` of the event in the session's activity. */
@@ -859,6 +863,8 @@ export interface ReviewFlag {
   callId?: string;
   command?: string;
   exitCode?: number;
+  /** The line of the run's output that gives its result. */
+  resultLine?: string;
   /** `narrowerRerun`: the failed run. */
   earlierCommand?: string;
   path?: string;
@@ -906,9 +912,12 @@ export interface ReviewCommand {
   durationMs?: number;
   check?: 'test' | 'check';
   result?: ReviewRunResult;
+  /** Why `result` is `unknown`, in English. */
   unknownBecause?: string;
+  /** The line of its output that gives the result. */
+  resultLine?: string;
   laterPassed?: boolean;
-  risk?: 'rewritesHistory' | 'discardsWork' | 'skipsHooks' | 'rewritesOwnHistory';
+  risk?: 'forcesMain' | 'rewritesHistory' | 'discardsWork' | 'skipsHooks' | 'rewritesOwnHistory';
   /** The strongest danger rule the command matches. */
   danger?: { level: DangerLevel; title: string };
 }
@@ -954,6 +963,8 @@ export interface ReviewLastRun {
   timestamp: string;
   seq: number;
   command?: string;
+  /** The line of its output that gives the result. */
+  resultLine?: string;
   /** Files edited after the run. */
   editedAfter?: number;
 }

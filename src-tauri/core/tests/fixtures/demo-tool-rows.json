@@ -2257,6 +2257,66 @@
         "callId": "demo-review-rename-e0",
         "pairKey": "demo-review-rename-e0"
       }
+    },
+    {
+      "messageType": "ToolUse",
+      "content": "[Edit] demo-review-rename-e1 - {\"file_path\":\"/Users/demo/.config/web-app/config.json\",\"old_string\":\"export const retries = 4;\",\"new_string\":\"export const retries = 6;\\nexport const backoffMs = 500;\"}",
+      "toolUseId": "demo-review-rename-e1",
+      "toolCall": {
+        "name": "Edit",
+        "callId": "demo-review-rename-e1",
+        "input": {
+          "file_path": "/Users/demo/.config/web-app/config.json",
+          "old_string": "export const retries = 4;",
+          "new_string": "export const retries = 6;\nexport const backoffMs = 500;"
+        },
+        "kind": "edit",
+        "paths": [
+          "/Users/demo/.config/web-app/config.json"
+        ],
+        "pairKey": "demo-review-rename-e1",
+        "answered": true
+      }
+    },
+    {
+      "messageType": "ToolResult",
+      "content": "The file ~/.config/web-app/config.json has been updated.",
+      "toolUseId": "demo-review-rename-e1",
+      "isError": false,
+      "toolResult": {
+        "callId": "demo-review-rename-e1",
+        "pairKey": "demo-review-rename-e1"
+      }
+    },
+    {
+      "messageType": "ToolUse",
+      "content": "[Edit] demo-review-rename-e2 - {\"file_path\":\"/Users/demo/.config/web-app/staging.json\",\"old_string\":\"export const retries = 5;\",\"new_string\":\"export const retries = 7;\\nexport const backoffMs = 750;\"}",
+      "toolUseId": "demo-review-rename-e2",
+      "toolCall": {
+        "name": "Edit",
+        "callId": "demo-review-rename-e2",
+        "input": {
+          "file_path": "/Users/demo/.config/web-app/staging.json",
+          "old_string": "export const retries = 5;",
+          "new_string": "export const retries = 7;\nexport const backoffMs = 750;"
+        },
+        "kind": "edit",
+        "paths": [
+          "/Users/demo/.config/web-app/staging.json"
+        ],
+        "pairKey": "demo-review-rename-e2",
+        "answered": true
+      }
+    },
+    {
+      "messageType": "ToolResult",
+      "content": "The file ~/.config/web-app/staging.json has been updated.",
+      "toolUseId": "demo-review-rename-e2",
+      "isError": false,
+      "toolResult": {
+        "callId": "demo-review-rename-e2",
+        "pairKey": "demo-review-rename-e2"
+      }
     }
   ]
 }

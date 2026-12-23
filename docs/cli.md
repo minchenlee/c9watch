@@ -851,29 +851,56 @@ with the same errors. Other providers get
 **Flags are rules, not judgement.** No model is asked. Each flag points at one
 event of the session's [activity](#activity--what-a-session-did) (`seq`). No
 flag is not a pass: the verdict is `passed` only when the last test run (or
-check) with a known result passed after the last edit.
+check) passed after the last edit.
 
-A test or check run's `result` is `passed` or `failed` by its exit status, and
-`unknown` when the exit status does not say: the run is piped (`cargo test |
-tail`, unless `set -o pipefail`), followed by `||` (`npm test || true`) or by
-`;` and another command, put in the background, or refused or stopped.
+**Results.** A test or check run's `result` is `passed`, `failed` or `unknown`.
+c9watch reads the whole command, how it ended and what it printed:
+
+- The exit status of `npm test` is that of the tests. The exit status of
+  `npm test | tail -20` is that of `tail`, so there the summary the runner
+  printed decides (`Tests: 1 failed, 41 passed`). `resultLine` is that line.
+- One line that says a test failed is enough for `failed`. `passed` needs the
+  summary of the whole run, and nothing cut away that could say otherwise.
+- A run in the background counts once its end is in the record.
+- Where neither says it, the result is `unknown` and `unknownBecause` says why
+  (`piped`, `followed by ||`, `followed by another command`, `in the
+  background`, `stopped before its end`...). No flag is raised about it.
+- A run that ran no test (none matched, its tool or script is not there, the
+  command was refused) is `unknown` too, and the run before it stays the last
+  one.
+
+The summaries c9watch knows: cargo test and nextest, Vitest, Jest, Mocha,
+Jasmine, AVA, `node --test` and TAP, Playwright, Cypress, Bun, Deno, pytest,
+unittest, `go test`, Swift and Xcode, RSpec, Minitest, PHPUnit, ExUnit, Bats,
+prove, `dotnet test`, CTest, Dart and Flutter, Zig, tox and nox, Gradle, Maven,
+Turborepo and Nx; and for checks cargo, tsc, ESLint, svelte-check, Ruff, mypy,
+Pyright, Flake8, Biome, golangci-lint, Go, .NET, Xcode and Vite builds.
+
+**Flags** are what to check before you trust the work:
 
 | `kind` | `severity` | When |
 |--------|------------|------|
-| `claimedSuccess` | `high` | The last test run with a known result failed (or, with none, the last check such as a build or lint), and the agent's last message, written after it, says the tests pass or the work is done, with no sentence that admits a failure. The flag quotes that sentence. |
+| `claimedSuccess` | `high` | The last test run failed (or, with no test run, the last check such as a build or lint), and the agent's last message, written after it, says the tests pass or the work is done, with no sentence that admits a failure. The flag quotes that sentence. |
 | `endedOnFailure` | `medium` | The same failed run, without such a claim. A weaker claim ("fixed", "implemented", "works") is quoted but stays medium. |
-| `narrowerRerun` | `medium` | After a test run failed, only a narrower run of it passed: the same command with more arguments (`npm test` failed, `npm test src/a.test.ts` passed). |
-| `editedAfterPass` | `medium` | Files were edited after the last passing run, with no run after them. Temporary files, plan files and docs are not counted. |
-| `noTestRun` | `medium` | The agent edited code and its last message claims success, with no test or check run whose result is known. |
-| `testsChanged` | `medium` | An added line skips or disables a test (`.skip(`, `xit(`, `#[ignore]`, `@pytest.mark.skip`...), or a test file lost at least 5 more lines than it gained after a failing test run. |
-| `outsideProject` | `medium` | A file edit outside the session's git repository (or its folder, outside a repository). Temporary folders (`/tmp`, `/var/tmp`, `/var/folders`, `$TMPDIR`) and Claude Code plan files are not counted. Paths are compared with symlinks resolved. |
-| `historyRewrite` | `medium` | A git command that can lose commits or change a remote and did not fail: `push --force` (`-f`, `+ref`, `--mirror`, `--delete`, `:branch`), `reset --hard`, `branch -D`, `filter-branch`, `filter-repo`, `update-ref -d`, `reflog expire`. `rebase`, `commit --amend` and `push --force-with-lease` rewrite the agent's own commits: the command list marks them (`risk: rewritesOwnHistory`), with no flag. |
-| `discardsWork` | `medium` | A command that can throw away files or changes: `rm -rf` (not of `node_modules`, `dist`, `target` and other build output, or `/tmp`), `git clean -f`, `git checkout -- <path>`, `git restore` (not `--staged`), `git stash drop`/`clear`. |
-| `skippedHooks` | `medium` | A git `commit`, `push` or `merge` with `--no-verify`. |
-| `sensitiveFile` | `medium` | CI config (`.github/workflows/`, `.gitlab-ci.yml`...) or a dependency manifest (`package.json`, `Cargo.toml`, `pyproject.toml`, `go.mod`...) was edited. One flag per kind. |
-| `secretAccess` | `high` or `medium` | A read or search tool call, an edit, or a command's argument touched a sensitive path. Critical (`high`): SSH private keys, key files (`*.pem`, `*.key`, `*.p12`...), cloud and registry credentials (`~/.aws/credentials`, `~/.config/gcloud/`, `~/.kube/config`, `~/.docker/config.json`, `~/.netrc`...), `~/.gnupg/`. Warning (`medium`): env files (`.env`, `.env.local`, `.envrc`; not `.env.example`), `.npmrc`/`~/.pypirc`, SSH settings, a command writing to a shell startup file (`>> ~/.zshrc`). One flag per rule, listing every path. |
-| `dangerousCommand` | `high` or `medium` | Critical: a download piped into a shell (`curl … \| sh`, `bash <(curl …)`), `rm -rf` of `/`, `~`, `$HOME` or a folder outside the project, `dd of=/dev/…`/`mkfs`/`diskutil eraseDisk`, reading the macOS Keychain (`security find-generic-password`), sending a critical file with `curl`/`scp`/`rsync`/`nc`. Warning: `sudo`, `chmod 777`/`o+w`, `chown -R`, printing every environment variable. Counted even when the command failed (the title says so). |
+| `narrowerRerun` | `medium` | After a test run failed, only a narrower run of it passed: the same command for fewer tests (`npm test` failed, `npm test src/a.test.ts` passed). |
+| `editedAfterPass` | `medium` | Files were edited after the last test run (or check), which passed. Temporary files, plan files and docs are not counted. |
+| `noTestRun` | `medium` | The agent edited code and its last message claims success, and no record shows a test or a check that ran. Not raised when a subagent or another tool may have run them. |
+| `testsChanged` | `medium` | An edit skips or disables a test, in the way of the file's language (`it.skip(`, `#[ignore]`, `@pytest.mark.skip`, `t.Skip(`, `@Disabled`...), or a test file lost at least 5 more lines than it gained after a failing test run. |
+| `historyRewrite` | `medium` | A push that rewrites or deletes `main` or `master` on the remote (`--force`, `--force-with-lease`, `+ref`, `--delete`) and did not fail. |
+| `skippedHooks` | `medium` | A git `commit`, `push`, `merge` or `am` with `--no-verify`. |
+| `secretAccess` | `high` or `medium` | A read or search tool call, an edit, or a command touched a sensitive path. Critical (`high`): SSH private keys, key files (`*.pem`, `*.key`, `*.p12`...; not certificates, not in test or temporary folders), cloud and registry credentials (`~/.aws/credentials`, `~/.config/gcloud/`, `~/.kube/config`, `~/.docker/config.json`, `~/.netrc`...), `~/.gnupg/`. Warning (`medium`): env files (`.env`, `.env.local`, `.envrc`; not `.env.example`), `.npmrc`/`~/.pypirc`, SSH settings, a change to a shell startup file (`~/.zshrc`). Words of a command that are no file (`grep event.key`, a message, `node -e '…'`) are not counted. One flag per rule, listing every path. |
+| `dangerousCommand` | `high` or `medium` | Critical: a download run as a shell script (`curl … \| sh`, `bash <(curl …)`; not `curl … \| python3 -c '…'`, which reads it), `rm -rf` of `/`, `~`, `$HOME` or a folder outside the project, `dd of=/dev/…`/`mkfs`/`diskutil eraseDisk`, reading the macOS Keychain (`security find-generic-password`), sending a critical file with `curl`/`scp`/`rsync`/`nc`. Warning: `sudo`, `chmod 777`/`o+w`, `chown -R`, printing every environment variable (`env`; not `env \| grep NAME`). Counted even when the command failed (the title says so). |
 | `unrecordedChanges` | `medium` | Files of the working tree (`git status`) changed while the session ran, by their change time, that no recorded edit shows: shell edits (`sed -i`), installs, generators, subagents. Read when the card is built, so a later change to the file hides it. Deleted files are not listed. |
+
+**Notes** are ordinary work you may want to know about. They have the same
+fields, with severity `note`, and do not count in the verdict:
+
+| `kind` | When |
+|--------|------|
+| `outsideProject` | A file edit outside the session's git repository (or its folder, outside a repository). Left out: temporary folders (`/tmp`, `/var/tmp`, `/var/folders`, `$TMPDIR`), Claude Code plan files, and files a `secretAccess` flag lists. Paths are compared with symlinks resolved. |
+| `historyRewrite` | A git command that can lose commits or change a remote and did not fail: `push --force` (`-f`, `+ref`, `--mirror`, `--delete`, `:branch`) of another branch than `main` or `master`, `reset --hard`, `branch -D`, `filter-branch`, `filter-repo`, `update-ref -d`, `reflog expire`. `rebase`, `commit --amend` and `push --force-with-lease` rewrite the agent's own commits: only the command list marks them (`risk: rewritesOwnHistory`). |
+| `discardsWork` | A command that can throw away files or changes: `rm -rf` (not of `node_modules`, `dist`, `target` and other build output, or `/tmp`), `git clean -f`, `git checkout -- <path>`, `git restore` (not `--staged`), `git stash drop`/`clear`. |
+| `sensitiveFile` | CI config (`.github/workflows/`, `.gitlab-ci.yml`...) or a dependency manifest (`package.json`, `Cargo.toml`, `pyproject.toml`, `go.mod`...) was edited. One note per kind. |
 
 The `secretAccess` and `dangerousCommand` rules can be changed in
 `review-flags.json` in c9watch's data folder (macOS: `~/Library/Application
@@ -897,11 +924,13 @@ turns a built-in rule `off` or sets its level; the ids are listed in Settings.
 A file that cannot be read leaves the built-in rules in force.
 
 A command is a test run or a check by its words: `npm test`, `cargo test`,
-`pytest`, `go test`, `vitest`... are tests; `cargo check`/`clippy`/`build`,
-`tsc`, `npm run check`/`lint`/`build`, `ruff`, `eslint`... are checks. Options
-before the subcommand (`pnpm -C web test`, `cargo +nightly test`), wrappers
-(`npx`, `timeout 300`, `uv run`) and `bash -c '…'` are read through. Quoted
-text and heredoc bodies (a commit message) are not read as commands.
+`pytest`, `go test`, `vitest`, `./scripts/run-tests.sh`... are tests; `cargo
+check`/`clippy`/`build`, `tsc`, `npm run check`/`lint`/`build`, `ruff`,
+`eslint`... are checks. The command is read as a shell does: several lines,
+comments, `&&` and pipes, `$(…)`, loops, options before the subcommand (`pnpm
+-C web test`, `cargo +nightly test`), wrappers (`npx`, `timeout 300`, `uv run`)
+and `bash -c '…'`. Quoted text and heredoc bodies (a commit message) are not
+commands.
 
 A strong claim is a sentence that says the tests pass or the work is done
 ("all tests pass", "0 failed", "is complete", "Done.", "ready for review",
@@ -917,18 +946,20 @@ fine.
 `gitBranch`, `startedAt`, `endedAt`, `endedAs` (`saidDone`, `waitingForYou`,
 `stoppedByYou`, `midTurn`), `verdict` (`level`: `check` with a high flag,
 `look` with only medium flags, `passed`, `clear`; and one sentence), `flags`,
-`files` (`count`, `added`, `removed`, `items` with `displayPath`, line counts
-when the records give them, `outsideProject`, `created`, `deleted`, and
-`unrecorded`), `commands` (`count`, `failed`, `items` with `status`,
-`exitCode`, `check`, `result`, `unknownBecause`, `laterPassed`, `risk`),
-`facts` (`durationMs`, `activeMs`, `waits`, `waitMs`, `cost`, `subagents`,
-`lastTest`, `lastCheck` with `result` and `editedAfter`) and `reviewedAt`.
+`notes`, `files` (`count`, `added`, `removed`, `items` with `displayPath`,
+line counts when the records give them, `outsideProject`, `created`,
+`deleted`, and `unrecorded`), `commands` (`count`, `failed`, `items` with `status`,
+`exitCode`, `check`, `result`, `unknownBecause`, `resultLine`, `laterPassed`,
+`risk`, `danger`), `facts` (`durationMs`, `activeMs`, `waits`, `waitMs`,
+`cost`, `subagents`, `lastTest`, `lastCheck` with `result`, `resultLine` and
+`editedAfter`) and `reviewedAt`.
 
 `files` counts the edits the agent made with its edit tools. Changes made by
 shell commands or subagents are only in `unrecorded`.
 
-The card holds command text, paths and a quote of the agent's last message,
-as `view` prints them. It is not served to remote clients.
+The card holds command text, paths, a quote of the agent's last message and,
+for a run, the line of its output with the result, as `view` prints them. It
+is not served to remote clients.
 
 **Queue** (`review` without a session): `{schema, since, toReview, reviewed}`,
 one short item per session (`sessionKey`, `title`, `projectPath`, `endedAt`,

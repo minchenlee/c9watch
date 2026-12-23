@@ -95,7 +95,7 @@
                 "passed",
                 "clear"
               ],
-              "description": "`check`: a high flag; `look`: only medium flags; `passed`: no flag, and the last test run (or check) with a known result passed after the last edit; `clear`: no flag, which is not a pass."
+              "description": "`check`: a high flag; `look`: only medium flags; `passed`: no flag, and the last test run (or check) passed after the last edit; `clear`: no flag, which is not a pass."
             },
             "text": {
               "type": "string",
@@ -108,7 +108,14 @@
           "items": {
             "$ref": "#/$defs/flag"
           },
-          "description": "Flags about tests first (the failed run a claim is about leads), then the rest by time."
+          "description": "What to check before trusting the work. Flags about tests first (the failed run a claim is about leads), then the rest by time."
+        },
+        "notes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/flag"
+          },
+          "description": "Ordinary work that is good to know, by time: edits outside the project, commands that can lose work, changed CI config or dependency manifests. Severity `note`; not counted in the verdict. Left out when empty."
         },
         "files": {
           "type": "object",
@@ -240,7 +247,7 @@
             },
             "failed": {
               "type": "integer",
-              "description": "Commands with status `error`.",
+              "description": "Commands that ended with an error, and test runs and checks that failed.",
               "minimum": 0
             },
             "items": {
@@ -296,11 +303,15 @@
                       "failed",
                       "unknown"
                     ],
-                    "description": "A test or check run's result, once it ended. `unknown` when the exit status does not say: piped, followed by `||` or `;`, in the background, refused or stopped."
+                    "description": "A test or check run's result, once it ended, from its exit status and what it printed. `unknown` when neither says it, or when no test ran."
                   },
                   "unknownBecause": {
                     "type": "string",
-                    "description": "Why `result` is `unknown`, in English."
+                    "description": "Why `result` is `unknown`, in English: `piped`, `followed by ||`, `in the background`, `no test ran`, `did not start`..."
+                  },
+                  "resultLine": {
+                    "type": "string",
+                    "description": "The line of its output that gives the result, such as `Tests: 1 failed, 41 passed, 42 total` (conversation content)."
                   },
                   "laterPassed": {
                     "type": "boolean",
@@ -308,12 +319,13 @@
                   },
                   "risk": {
                     "enum": [
+                      "forcesMain",
                       "rewritesHistory",
                       "discardsWork",
                       "skipsHooks",
                       "rewritesOwnHistory"
                     ],
-                    "description": "What the command can lose, when it did not fail. The first three are flagged; `rewritesOwnHistory` (`rebase`, `commit --amend`, `push --force-with-lease`) is only marked."
+                    "description": "What the command can lose, when it did not fail. `forcesMain` and `skipsHooks` are flags, `rewritesHistory` and `discardsWork` notes; `rewritesOwnHistory` (`rebase`, `commit --amend`, `push --force-with-lease`) is only marked here."
                   },
                   "danger": {
                     "type": "object",
@@ -486,6 +498,7 @@
           "enum": [
             "check",
             "look",
+            "passed",
             "clear"
           ],
           "description": "The card's verdict level."
@@ -552,14 +565,15 @@
             "secretAccess",
             "dangerousCommand"
           ],
-          "description": "`claimedSuccess`: the last test run with a known result (or, with none, the last check) failed and the agent's last message, written after it, says the tests pass or the work is done. `endedOnFailure`: the same failed run without such a claim (a weaker claim such as \"fixed\" is quoted). `narrowerRerun`: after a test run failed, only a narrower run of it (same command, more arguments) passed. `editedAfterPass`: files edited after the last passing run, with no run after them. `noTestRun`: the agent edited code and says it is done, with no test or check run whose result is known. `testsChanged`: a test skipped or disabled, or test lines deleted after a failing test run. `outsideProject`: a file edit outside the project's git repository (temporary folders and Claude Code plan files are not counted). `historyRewrite`: a git command that can lose commits or change a remote. `discardsWork`: a command that can throw away files or changes. `skippedHooks`: a git command with `--no-verify`. `sensitiveFile`: CI config or a dependency manifest was edited. `unrecordedChanges`: working-tree files changed during the session that no recorded edit shows. `secretAccess`: a read, edit or command touched a sensitive path (SSH keys, key files, cloud credentials, env files...), one flag per rule. `dangerousCommand`: a command such as `curl … | sh`, `rm -rf ~`, `dd of=/dev/…` or `sudo`, failed or not. The person can change these two kinds' rules in `review-flags.json`. New kinds can be added; skip kinds you do not know."
+          "description": "In `flags`. `claimedSuccess`: the last test run (or, with none, the last check) failed and the agent's last message, written after it, says the tests pass or the work is done. `endedOnFailure`: the same failed run without such a claim (a weaker claim such as \"fixed\" is quoted). `narrowerRerun`: after a test run failed, only a narrower run of it (the same command for fewer tests) passed. `editedAfterPass`: files edited after the last run, which passed. `noTestRun`: the agent edited code and says it is done, and no record shows a test or check that ran. `testsChanged`: a test skipped or disabled, or test lines deleted after a failing test run. `historyRewrite`: the main branch rewritten or deleted on the remote. `skippedHooks`: a git command with `--no-verify`. `secretAccess`: a read, edit or command touched a sensitive path (SSH keys, key files, cloud credentials, env files...), one flag per rule. `dangerousCommand`: a command such as `curl … | sh`, `rm -rf ~`, `dd of=/dev/…` or `sudo`, failed or not. The person can change these two kinds' rules in `review-flags.json`. `unrecordedChanges`: working-tree files changed during the session that no recorded edit shows. In `notes`. `outsideProject`: a file edit outside the project's git repository (temporary folders, Claude Code plan files and files a `secretAccess` flag lists are left out). `historyRewrite`: another git command that can lose commits or change a remote. `discardsWork`: a command that can throw away files or changes. `sensitiveFile`: CI config or a dependency manifest was edited. New kinds can be added; skip kinds you do not know."
         },
         "severity": {
           "enum": [
             "high",
-            "medium"
+            "medium",
+            "note"
           ],
-          "description": "`high` for `claimedSuccess` and for `secretAccess` and `dangerousCommand` flags whose rule is critical."
+          "description": "`high` for `claimedSuccess` and for `secretAccess` and `dangerousCommand` flags whose rule is critical; `note` for all of `notes`."
         },
         "title": {
           "type": "string",
@@ -584,7 +598,11 @@
         },
         "exitCode": {
           "type": "integer",
-          "description": "Exit code of that command, when recorded."
+          "description": "Exit code of that command, when recorded. A run that failed can have 0: that of `tail` in `npm test | tail`."
+        },
+        "resultLine": {
+          "type": "string",
+          "description": "`claimedSuccess`, `endedOnFailure`, `narrowerRerun`, `editedAfterPass`: the line of the run's output that gives its result (conversation content)."
         },
         "path": {
           "type": "string",
@@ -674,6 +692,10 @@
             "unknown"
           ],
           "description": "See the command's `result`."
+        },
+        "resultLine": {
+          "type": "string",
+          "description": "The line of its output that gives the result (conversation content)."
         },
         "editedAfter": {
           "type": "integer",

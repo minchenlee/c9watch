@@ -120,7 +120,9 @@
 	function flagsOnEdit(edit: { seq: number; timestamp: string }, displayPath: string): string[] {
 		const out: string[] = [];
 		for (const flag of review.flags) {
-			if (flag.seq === edit.seq && ['testsChanged', 'outsideProject', 'sensitiveFile'].includes(flag.kind)) out.push(flag.title);
+			if (flag.seq === edit.seq && flag.kind === 'testsChanged') out.push(flag.title);
+			// One flag lists every sensitive file of its rule.
+			else if (flag.kind === 'secretAccess' && flag.paths?.includes(displayPath)) out.push(flag.title);
 			else if (
 				['editedAfterPass', 'claimedSuccess', 'endedOnFailure'].includes(flag.kind) &&
 				(flag.editedAfter ?? []).some((p) => p === displayPath || displayPath.endsWith(`/${p}`) || p.endsWith(`/${displayPath}`)) &&
@@ -140,7 +142,7 @@
 				.filter((e) => e.kind === 'fileEdit' && sameFile(e.path, absolute, relative))
 				.map((e) => ({ seq: e.seq, timestamp: e.timestamp, callId: e.callId, flags: flagsOnEdit(e, display) }));
 		const fileFlags = (display: string) =>
-			review.flags.filter((f) => ['sensitiveFile', 'unrecordedChanges', 'testsChanged'].includes(f.kind) && (f.paths ?? (f.path ? [f.path] : [])).includes(display));
+			review.flags.filter((f) => ['unrecordedChanges', 'testsChanged'].includes(f.kind) && (f.paths ?? (f.path ? [f.path] : [])).includes(display));
 		const seen = new Set<string>();
 		for (const change of changes?.files ?? []) {
 			const recordedFile = review.files.items.find((f) => sameFile(f.path, change.absolutePath, change.path));

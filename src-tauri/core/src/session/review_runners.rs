@@ -131,8 +131,8 @@ impl RunScope {
     /// Of the first run in `command`.
     pub fn of(command: &str) -> Option<Self> {
         let segments = segments(command);
-        let words = segments.iter().map(|segment| segment.words.as_slice());
-        let words = words.filter(|words| run_in(words).is_some()).next()?;
+        let mut each = segments.iter().map(|segment| segment.words.as_slice());
+        let words = each.find(|words| run_in(words).is_some())?;
         let words = &words[program_at(words)?.at..];
         let end = (1..=words.len()).find(|end| run_in(&words[..*end]).is_some())?;
         let mut scope = Self {

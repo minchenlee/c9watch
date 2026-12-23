@@ -44,19 +44,8 @@
   ],
   "notes": [
     {
-      "kind": "outsideProject",
-      "severity": "medium",
-      "title": "Changed a file outside the project",
-      "timestamp": "2026-01-01T14:00:25.000Z",
-      "seq": 3,
-      "callId": "e2",
-      "path": "~/.zshrc",
-      "added": 1,
-      "removed": 0
-    },
-    {
       "kind": "historyRewrite",
-      "severity": "medium",
+      "severity": "note",
       "title": "Ran a command that can lose commits or rewrite a remote",
       "timestamp": "2026-01-01T14:00:50.000Z",
       "seq": 8,

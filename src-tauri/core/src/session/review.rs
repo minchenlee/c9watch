@@ -56,11 +56,12 @@
 //! # Notes
 //!
 //! What an agent does in ordinary work, but a person may want to know
-//! about. Notes are listed apart and do not count in the verdict.
+//! about. Notes are listed apart (severity `note`) and do not count in the
+//! verdict.
 //!
 //! - `outsideProject`: a file edit outside the session's git repository (or
-//!   its folder, outside a repository). Temporary folders and Claude Code
-//!   plan files are not counted.
+//!   its folder, outside a repository). Temporary folders, Claude Code plan
+//!   files and files that a `secretAccess` flag lists are left out.
 //! - `historyRewrite`: a git command that can lose commits or change a
 //!   remote (`push --force`, `reset --hard`, `branch -D`, `filter-*`...).
 //!   `rebase`, `commit --amend` and `push --force-with-lease` are only
@@ -305,6 +306,8 @@ impl FlagKind {
 pub enum Severity {
     High,
     Medium,
+    /// Of the card's notes, not its flags.
+    Note,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -984,6 +987,18 @@ pub(crate) fn build_review_with(
             _ => notes.push(f),
         }
     }
+    // An edit of `~/.zshrc` is not also noted as one outside the project.
+    let flagged = |note: &ReviewFlag| {
+        let of_paths = flags.iter().filter(|f| f.kind == FlagKind::SecretAccess);
+        note.kind == FlagKind::OutsideProject
+            && of_paths
+                .flat_map(|f| &f.paths)
+                .any(|path| Some(path) == note.path.as_ref())
+    };
+    notes.retain(|note| !flagged(note));
+    for note in &mut notes {
+        note.severity = Severity::Note;
+    }
     sort_flags(&mut flags);
     sort_flags(&mut notes);
 
@@ -1095,11 +1110,11 @@ fn verdict(flags: &[ReviewFlag], passed: Option<&str>) -> Verdict {
     match (flags.len(), passed) {
         (0, Some(run)) => Verdict {
             level: VerdictLevel::Passed,
-            text: format!("No rule matched, and the last {run} passed after the last edit."),
+            text: format!("No flags, and the last {run} passed after the last edit."),
         },
         (0, None) => Verdict {
             level: VerdictLevel::Clear,
-            text: "No rule matched. The rules cover failing or missing test runs, test changes, sensitive paths and dangerous commands; they are not a pass.".to_string(),
+            text: "No flags. The rules cover failing or missing test runs, test changes, sensitive paths and dangerous commands; no flag is not a pass.".to_string(),
         },
         (1, _) => Verdict {
             level: VerdictLevel::Look,

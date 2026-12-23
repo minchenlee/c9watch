@@ -477,8 +477,7 @@ fn grep(name: &str, args: &[String]) -> Option<LineFilter> {
             free.push(arg);
             continue;
         };
-        let mut flags = flags.char_indices();
-        while let Some((at, flag)) = flags.next() {
+        for (at, flag) in flags.char_indices() {
             match flag {
                 'E' | 'P' => syntax = 'E',
                 'F' => syntax = 'F',

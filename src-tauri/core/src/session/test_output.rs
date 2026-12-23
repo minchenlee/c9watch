@@ -1268,7 +1268,7 @@ fn reports_of(runner: Runner, own: &[&Found], lines: &[String], views: &[&View])
         }
         R::Tox => {
             let sessions: Vec<&&Found> = of(Mark::PartPass).collect();
-            let list = of(Mark::Start).last();
+            let list = of(Mark::Start).next_back();
             let listed: Vec<&&Found> = of(Mark::Part).collect();
             if let Some(last) = listed.last().or(sessions.last()) {
                 let is_whole = match list {
@@ -1339,9 +1339,9 @@ fn reports_of(runner: Runner, own: &[&Found], lines: &[String], views: &[&View])
             }
         }
         R::Swift => {
-            let old = of(Mark::First).last();
-            let new = of(Mark::Second).last();
-            let started = of(Mark::Start).last();
+            let old = of(Mark::First).next_back();
+            let new = of(Mark::Second).next_back();
+            let started = of(Mark::Start).next_back();
             let whole = views
                 .iter()
                 .all(|view| !view.start_cut && !view.end_cut && view.filters.is_empty());

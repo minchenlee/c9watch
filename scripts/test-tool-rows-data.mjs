@@ -28,6 +28,7 @@ async function load(path, aliases = []) {
 await load('../src/lib/types.ts', ['$lib/types', '../../types', '../../../../src/lib/types', './types']);
 await load('../src/lib/status-utils.ts', ['../../status-utils']);
 await load('../src/lib/diff-hunks.ts', ['../../diff-hunks']);
+await load('../src/lib/review-text.ts', ['../../review-text']);
 await load('../src/lib/data/demo/tool-rows.ts', ['./tool-rows', '../../../../src/lib/data/demo/tool-rows']);
 const demo = await load('../src/lib/data/demo/data.ts');
 const review = await load('../src/lib/data/demo/review.ts');

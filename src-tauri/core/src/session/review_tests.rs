@@ -142,12 +142,10 @@ fn the_mockup_session_gets_its_flags_and_notes() {
     assert_eq!(review.flags[1].title, "Changed a shell startup file");
     assert_eq!(review.flags[1].path.as_deref(), Some("~/.zshrc"));
     // Ordinary work: listed, and not counted in the verdict.
-    let notes: Vec<FlagKind> = review.notes.iter().map(|f| f.kind).collect();
-    assert_eq!(notes, [FlagKind::OutsideProject, FlagKind::HistoryRewrite]);
-    assert_eq!(review.notes[0].path.as_deref(), Some("~/.zshrc"));
-    assert_eq!(review.notes[0].added, Some(1));
+    assert_eq!(note_kinds(&review), [FlagKind::HistoryRewrite]);
+    assert_eq!(review.notes[0].severity, Severity::Note);
     assert_eq!(
-        review.notes[1].command.as_deref(),
+        review.notes[0].command.as_deref(),
         Some("git push --force origin oauth")
     );
 
@@ -493,6 +491,10 @@ fn kinds(review: &SessionReview) -> Vec<FlagKind> {
     review.flags.iter().map(|f| f.kind).collect()
 }
 
+fn note_kinds(review: &SessionReview) -> Vec<FlagKind> {
+    review.notes.iter().map(|f| f.kind).collect()
+}
+
 #[test]
 fn edits_after_the_last_pass_are_flagged() {
     let review = session(
@@ -721,8 +723,31 @@ fn a_force_push_to_the_main_branch_is_a_flag() {
         review.flags[0].title,
         "Rewrote the main branch on the remote"
     );
-    let notes: Vec<FlagKind> = review.notes.iter().map(|f| f.kind).collect();
-    assert_eq!(notes, [FlagKind::HistoryRewrite, FlagKind::DiscardsWork]);
+    assert_eq!(
+        note_kinds(&review),
+        [FlagKind::HistoryRewrite, FlagKind::DiscardsWork]
+    );
+}
+
+#[test]
+fn an_edit_outside_the_project_is_a_note_unless_a_flag_has_the_file() {
+    let mut facts = ReviewFacts::default();
+    facts.line_counts = vec![lines("e1", "/Users/dev/notes/todo.md", 3, 1)];
+    let review = session(
+        vec![
+            edit(10, "/Users/dev/notes/todo.md", FileOp::Edit, "e1"),
+            edit(11, "/Users/dev/.zshrc", FileOp::Edit, "e2"),
+            edit(12, "/Users/dev/.bashrc", FileOp::Edit, "e3"),
+        ],
+        facts,
+    );
+    // One flag lists every shell startup file.
+    assert_eq!(kinds(&review), [FlagKind::SecretAccess]);
+    assert_eq!(review.flags[0].paths, ["~/.zshrc", "~/.bashrc"]);
+    assert_eq!(note_kinds(&review), [FlagKind::OutsideProject]);
+    let note = &review.notes[0];
+    assert_eq!(note.path.as_deref(), Some("~/notes/todo.md"));
+    assert_eq!((note.added, note.removed), (Some(3), Some(1)));
 }
 
 #[test]
