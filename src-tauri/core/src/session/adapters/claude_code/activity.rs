@@ -92,6 +92,7 @@ use crate::session::cache::{
     advance_incremental_entry, build_incremental_entry_parallel, open_regular, FileVersion,
     IncrementalEntry,
 };
+use crate::session::claude_files::{find_claude_session_file_under, subagent_transcripts};
 use crate::session::claude_usage::{billed_usage, BilledUsage};
 use crate::session::cost::{get_pricing, token_cost};
 use crate::session::parallel_lines::{all_threads, map_lines};
@@ -102,7 +103,7 @@ use crate::session::subagents::extract_tag;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -138,7 +139,7 @@ const INTERRUPT_MARKERS: [&str; 2] = [
 ///
 /// A session without a transcript is an error, not an empty timeline.
 pub(crate) fn extract(home: &Path, session_id: &str) -> Result<RawActivity, String> {
-    let path = crate::session::claude_files::find_claude_session_file_under(home, session_id)
+    let path = find_claude_session_file_under(home, session_id)
         .ok_or_else(|| format!("No Claude Code transcript found for session {session_id}"))?;
     let file =
         open_regular(&path).map_err(|e| format!("Failed to open {}: {e}", path.display()))?;
@@ -153,6 +154,39 @@ pub(crate) fn extract(home: &Path, session_id: &str) -> Result<RawActivity, Stri
         );
     }
     Ok(activity)
+}
+
+/// The files that the subagents of `session_id` changed, as their edit
+/// calls name them. A call that failed changed nothing.
+pub(crate) fn subagent_edits(home: &Path, session_id: &str) -> Vec<String> {
+    let Some(path) = find_claude_session_file_under(home, session_id) else {
+        return Vec::new();
+    };
+    let folder = path.with_extension("").join("subagents");
+    let mut edits = Vec::new();
+    for transcript in subagent_transcripts(vec![folder]) {
+        let Ok(file) = open_regular(&transcript) else {
+            continue;
+        };
+        let mut extractor = Extractor::default();
+        for line in BufReader::new(file).split(b'\n').map_while(Result::ok) {
+            let mut record = parse_line(&line);
+            // On every line of a subagent; the extractor of the main agent
+            // leaves such lines out.
+            if let Some(Value::Object(record)) = &mut record {
+                record.remove("isSidechain");
+            }
+            extractor.ingest(record);
+        }
+        let events = extractor.finish().events.into_iter();
+        edits.extend(events.filter_map(|event| match event.kind {
+            RawKind::FileEdit { path, status, .. } => {
+                (status != Some(ActivityStatus::Error)).then_some(path)
+            }
+            _ => None,
+        }));
+    }
+    edits
 }
 
 /// Transcripts from this size on are kept half-read while they are live.

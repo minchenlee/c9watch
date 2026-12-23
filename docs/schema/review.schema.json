@@ -206,7 +206,7 @@
             },
             "unrecorded": {
               "type": "array",
-              "description": "Files of the working tree (`git status`) changed during the session (by change time) that no recorded edit shows. Read when the card is built; left out when empty.",
+              "description": "Files of the working tree (`git status`) changed during the session (by change time) that none of its recorded edits shows. Read when the card is built; left out when empty.",
               "items": {
                 "type": "object",
                 "required": [

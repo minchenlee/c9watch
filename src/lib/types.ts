@@ -815,8 +815,8 @@ export interface SessionReview {
     added?: number;
     removed?: number;
     items: ReviewChangedFile[];
-    /** Working-tree files changed during the session that no recorded
-     *  edit shows (`git status`, by change time). */
+    /** Working-tree files changed during the session that none of its
+     *  recorded edits shows (`git status`, by change time). */
     unrecorded?: ReviewUnrecordedFile[];
   };
   commands: { count: number; failed: number; items: ReviewCommand[] };

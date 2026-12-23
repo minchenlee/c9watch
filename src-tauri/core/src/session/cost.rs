@@ -4,6 +4,7 @@ use super::cache::{
     advance_incremental_entry, build_incremental_entry_parallel, open_regular, FileVersion,
     IncrementalEntry, StoredEntry,
 };
+use super::claude_files::subagent_transcripts;
 use super::claude_usage::{billed_usage, BilledUsage, TokenCounts};
 use super::project_name_from_path;
 use crate::state_file::{self, Access};
@@ -965,8 +966,7 @@ struct Transcript {
 }
 
 /// The session transcripts `<project>/<id>.jsonl` and the subagent
-/// transcripts anywhere below `<project>/<id>/subagents/`. Subagent links
-/// are skipped: they point at a transcript that is listed by itself.
+/// transcripts below `<project>/<id>/subagents/`.
 fn claude_transcripts(projects_dir: &Path) -> Vec<Transcript> {
     fn entries(dir: &Path) -> impl Iterator<Item = std::fs::DirEntry> {
         std::fs::read_dir(dir).into_iter().flatten().flatten()
@@ -1000,19 +1000,7 @@ fn claude_transcripts(projects_dir: &Path) -> Vec<Transcript> {
                 found.push(path);
             }
         }
-        while let Some(folder) = folders.pop() {
-            for entry in entries(&folder) {
-                let path = entry.path();
-                if is_dir(&entry) {
-                    folders.push(path);
-                } else if is_jsonl(&path)
-                    && is_agent(&path)
-                    && entry.file_type().is_ok_and(|kind| kind.is_file())
-                {
-                    found.push(path);
-                }
-            }
-        }
+        found.extend(subagent_transcripts(folders));
         paths.extend(found.into_iter().map(|path| Transcript {
             name: path.strip_prefix(&project).unwrap_or(&path).to_path_buf(),
             path,

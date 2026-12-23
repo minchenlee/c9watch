@@ -944,58 +944,172 @@ fn the_store_forgets_a_mark_once_the_session_moves_on() {
     assert_eq!(store.reviewed_at(&later), None);
 }
 
+/// A repository in `folder`, or `None` when this machine has no git.
+fn git_repo(folder: &Path) -> Option<PathBuf> {
+    let repo = folder.join("repo");
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    let init = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["init", "-q"])
+        .output()
+        .unwrap();
+    init.status.success().then_some(repo)
+}
+
+/// A session in `repo` that edited `paths` and ran until now.
+fn session_in(repo: &Path, paths: &[&str]) -> SessionReview {
+    let edits = paths.iter().enumerate().map(|(n, path)| {
+        let path = repo.join(path).to_string_lossy().into_owned();
+        edit(10, &path, FileOp::Edit, &format!("e{n}"))
+    });
+    let mut review = session(edits.collect(), ReviewFacts::default());
+    review.project_path = Some(repo.to_string_lossy().into_owned());
+    let now = chrono::Utc::now();
+    review.started_at = Some((now - chrono::Duration::minutes(5)).to_rfc3339());
+    review.ended_at = Some(now.to_rfc3339());
+    review
+}
+
+fn unrecorded(review: &SessionReview) -> Vec<&str> {
+    let files = review.files.unrecorded.iter();
+    files.map(|file| file.display_path.as_str()).collect()
+}
+
 #[test]
 fn working_tree_changes_the_record_does_not_show_are_flagged() {
     let tmp = tempfile::tempdir().unwrap();
-    let repo = tmp.path().join("repo");
-    std::fs::create_dir_all(repo.join("src")).unwrap();
-    let git = |args: &[&str]| {
-        std::process::Command::new("git")
-            .arg("-C")
-            .arg(&repo)
-            .args(args)
-            .output()
-            .unwrap()
+    let Some(repo) = git_repo(tmp.path()) else {
+        return;
     };
-    if !git(&["init", "-q"]).status.success() {
-        return; // No git here.
+    let changed = |review: &mut SessionReview| {
+        let others = OtherEdits::default();
+        add_unrecorded_changes(
+            tmp.path(),
+            review,
+            &mut GitStatusCache::default(),
+            Some(&others),
+        );
+    };
+    for name in ["src/edited.rs", "src/generated.rs", "Cargo.lock"] {
+        std::fs::write(repo.join(name), "a").unwrap();
     }
-    std::fs::write(repo.join("src/edited.rs"), "a").unwrap();
-    std::fs::write(repo.join("Cargo.lock"), "b").unwrap();
     // What a test run leaves behind, in a repository that does not ignore it.
     for leftover in ["src/__pycache__/calc.pyc", "node_modules/left-pad/index.js"] {
         let leftover = repo.join(leftover);
         std::fs::create_dir_all(leftover.parent().unwrap()).unwrap();
         std::fs::write(leftover, "c").unwrap();
     }
-    let mut review = session(
-        vec![edit(
-            10,
-            &repo.join("src/edited.rs").to_string_lossy(),
-            FileOp::Edit,
-            "e1",
-        )],
-        ReviewFacts::default(),
-    );
-    review.project_path = Some(repo.to_string_lossy().into_owned());
-    let now = chrono::Utc::now();
-    review.started_at = Some((now - chrono::Duration::minutes(5)).to_rfc3339());
-    review.ended_at = Some(now.to_rfc3339());
-    add_unrecorded_changes(&mut review, &mut GitStatusCache::default());
-    let paths: Vec<&str> = review
-        .files
-        .unrecorded
-        .iter()
-        .map(|f| f.display_path.as_str())
-        .collect();
-    assert_eq!(paths, ["Cargo.lock"]);
+    let mut review = session_in(&repo, &["src/edited.rs"]);
+    changed(&mut review);
+    assert_eq!(unrecorded(&review), ["Cargo.lock", "src/generated.rs"]);
     assert_eq!(kinds(&review), [FlagKind::UnrecordedChanges]);
+    assert_eq!(review.flags[0].paths, ["Cargo.lock", "src/generated.rs"]);
+
+    // A lock file alone is what an install or a build does.
+    let mut review = session_in(&repo, &["src/edited.rs", "src/generated.rs"]);
+    changed(&mut review);
+    assert_eq!(unrecorded(&review), ["Cargo.lock"]);
+    assert_eq!(kinds(&review), []);
 
     // Changed before the session: not its change.
+    let now = chrono::Utc::now();
     review.started_at = Some((now + chrono::Duration::minutes(5)).to_rfc3339());
     review.ended_at = Some((now + chrono::Duration::minutes(9)).to_rfc3339());
-    add_unrecorded_changes(&mut review, &mut GitStatusCache::default());
+    changed(&mut review);
     assert!(review.files.unrecorded.is_empty());
+}
+
+/// Another session worked in the same folder: its record shows the change.
+#[test]
+fn changes_that_another_session_shows_are_listed_and_not_flagged() {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(repo) = git_repo(tmp.path()) else {
+        return;
+    };
+    for name in ["src/mine.rs", "src/other.rs"] {
+        std::fs::write(repo.join(name), "a").unwrap();
+    }
+    let mut other = session_in(&repo, &["src/other.rs"]);
+    other.session_key = "codex:other".to_string();
+    let flags = |other: &SessionReview| {
+        let mut review = session_in(&repo, &["src/mine.rs"]);
+        let mut others = OtherEdits::default();
+        others.extend([&review, other]);
+        add_unrecorded_changes(
+            tmp.path(),
+            &mut review,
+            &mut GitStatusCache::default(),
+            Some(&others),
+        );
+        assert_eq!(unrecorded(&review), ["src/other.rs"]);
+        kinds(&review)
+    };
+    assert_eq!(flags(&other), []);
+    // Its path as a patch names it.
+    other.files.items[0].path = "src/other.rs".to_string();
+    assert_eq!(flags(&other), []);
+    // It ended before the file changed.
+    let ended = chrono::Utc::now() - chrono::Duration::minutes(4);
+    other.ended_at = Some(ended.to_rfc3339());
+    assert_eq!(flags(&other), [FlagKind::UnrecordedChanges]);
+}
+
+/// A subagent's edits are in a record of its own.
+#[test]
+fn changes_that_a_subagent_shows_are_listed_and_not_flagged() {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(repo) = git_repo(tmp.path()) else {
+        return;
+    };
+    std::fs::write(repo.join("src/by_agent.rs"), "a").unwrap();
+    let mut review = session_in(&repo, &[]);
+    review.session_id = "s-1".to_string();
+    review.facts.subagents = 1;
+    let record = |tool_error: bool| {
+        let path = repo.join("src/by_agent.rs");
+        let project = tmp.path().join(".claude/projects/-p");
+        std::fs::create_dir_all(project.join("s-1/subagents")).unwrap();
+        std::fs::write(project.join("s-1.jsonl"), "{}\n").unwrap();
+        let line = |kind: &str, content: serde_json::Value| {
+            serde_json::json!({"type": kind, "isSidechain": true, "timestamp": "2026-01-01T00:00:00.000Z",
+                "message": {"id": "m1", "role": kind, "content": [content]}})
+            .to_string()
+        };
+        let lines = [
+            line(
+                "assistant",
+                serde_json::json!({"type": "tool_use", "id": "t1", "name": "Write",
+                    "input": {"file_path": path, "content": "a"}}),
+            ),
+            line(
+                "user",
+                serde_json::json!({"type": "tool_result", "tool_use_id": "t1",
+                    "is_error": tool_error, "content": "done"}),
+            ),
+        ];
+        std::fs::write(
+            project.join("s-1/subagents/agent-a1.jsonl"),
+            lines.join("\n") + "\n",
+        )
+        .unwrap();
+    };
+    let mut flags = || {
+        let others = OtherEdits::default();
+        add_unrecorded_changes(
+            tmp.path(),
+            &mut review,
+            &mut GitStatusCache::default(),
+            Some(&others),
+        );
+        assert_eq!(unrecorded(&review), ["src/by_agent.rs"]);
+        kinds(&review)
+    };
+    record(false);
+    assert_eq!(flags(), []);
+    // The edit failed: something else changed the file.
+    record(true);
+    assert_eq!(flags(), [FlagKind::UnrecordedChanges]);
 }
 
 // ── Goldens ─────────────────────────────────────────────────────────

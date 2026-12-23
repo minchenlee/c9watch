@@ -52,9 +52,12 @@
 //! The person can turn the last two kinds' rules off, change their level
 //! and add their own in `review-flags.json` (`custom` on the flag).
 //! - `unrecordedChanges` (medium): files in the working tree changed during
-//!   the session that no recorded edit shows (shell edits, generators,
-//!   installs, subagents). Not what programs leave behind when they run
-//!   (`__pycache__`, `node_modules`, ...).
+//!   the session and no record shows who edited them (shell edits,
+//!   generators, installs, the person). A file that a subagent edited, or
+//!   another session that ran in the folder at that time, is listed with
+//!   them on the card and not flagged. Neither are lock files alone. What
+//!   programs leave behind when they run (`__pycache__`, `node_modules`,
+//!   ...) is left out.
 //!
 //! # Notes
 //!
@@ -345,7 +348,7 @@ pub struct FilesSection {
     /// Ordered by first change.
     pub items: Vec<ChangedFile>,
     /// Files of the working tree (`git status`) changed during the session
-    /// that no recorded edit shows. Read when the card is shown.
+    /// that none of its recorded edits shows. Read when the card is shown.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unrecorded: Vec<UnrecordedFile>,
 }
@@ -572,7 +575,7 @@ pub fn session_review_in(
     provider: SessionProvider,
 ) -> Result<SessionReview, String> {
     let mut review = record_review_in(home, session_id, provider)?;
-    add_unrecorded_changes(&mut review, &mut GitStatusCache::default());
+    add_unrecorded_changes(home, &mut review, &mut GitStatusCache::default(), None);
     Ok(review)
 }
 
@@ -1772,10 +1775,132 @@ fn unrecorded_root(review: &SessionReview) -> Option<PathBuf> {
     git_root(Path::new(review.project_path.as_deref()?))
 }
 
+/// What one session edited, and when it ran.
+struct SessionEdits {
+    session_key: String,
+    project: Option<PathBuf>,
+    start: i64,
+    end: i64,
+    paths: Vec<String>,
+}
+
+/// At most this many sessions are read to learn who else edited a file.
+const OTHERS_MAX_READ: usize = 10;
+
+/// The edits of other sessions. Two sessions can work in one folder at the
+/// same time: what the record of one shows is then not a change without a
+/// record in the other.
+#[derive(Default)]
+struct OtherEdits(Vec<SessionEdits>);
+
+impl OtherEdits {
+    /// Those of the sessions that ran in the repository of `review` when it
+    /// did, as far as History tells.
+    fn around(home: &Path, review: &SessionReview) -> Self {
+        let mut edits = Self::default();
+        let start = review.started_at.as_deref().and_then(millis);
+        let (Some(start), Some(root), Ok(mut entries)) =
+            (start, unrecorded_root(review), queue_entries(home))
+        else {
+            return edits;
+        };
+        // A History row has the time of the last record. Of the sessions
+        // that did not end before, the first to end come first.
+        entries.reverse();
+        let candidates = entries
+            .iter()
+            .filter(|entry| !entry.source_gone && entry.session_id != review.session_id)
+            .filter(|entry| {
+                i64::try_from(entry.timestamp)
+                    .is_ok_and(|end| end + END_SLACK_MS >= start - START_SLACK_MS)
+            })
+            .filter_map(|entry| Some((entry, SessionProvider::from_key(&entry.provider)?)))
+            .filter(|(entry, _)| git_root(Path::new(&entry.project)).as_ref() == Some(&root))
+            .take(OTHERS_MAX_READ);
+        for (entry, provider) in candidates {
+            let card = cached_review(home, entry, provider, &mut CardUse::default());
+            edits.extend(card.iter());
+        }
+        edits
+    }
+
+    fn extend<'a>(&mut self, reviews: impl IntoIterator<Item = &'a SessionReview>) {
+        for review in reviews {
+            let (Some(start), Some(end), false) = (
+                review.started_at.as_deref().and_then(millis),
+                review.ended_at.as_deref().and_then(millis),
+                review.files.items.is_empty(),
+            ) else {
+                continue;
+            };
+            let paths = review.files.items.iter().map(|file| file.path.clone());
+            self.0.push(SessionEdits {
+                session_key: review.session_key.clone(),
+                project: review.project_path.as_deref().map(PathBuf::from),
+                start,
+                end,
+                paths: paths.collect(),
+            });
+        }
+    }
+
+    /// Whether a session other than `session_key` edited `path` and ran
+    /// `at` the time of its last change.
+    fn show(&self, home: &Path, session_key: &str, path: &Path, at: i64) -> bool {
+        self.0.iter().any(|other| {
+            let is_path = |edited: &String| {
+                Path::new(edited).file_name() == path.file_name()
+                    && absolute_path(edited, other.project.as_deref(), Some(home)) == path
+            };
+            other.session_key != session_key
+                && ran(other.start, other.end, at)
+                && other.paths.iter().any(is_path)
+        })
+    }
+}
+
+/// Slack at the start of a session, and at its end: the last record can be
+/// written before the command's files are.
+const START_SLACK_MS: i64 = 1000;
+const END_SLACK_MS: i64 = 60_000;
+
+/// Whether a file last changed `at` can be the work of a session with
+/// records from `start` to `end`.
+fn ran(start: i64, end: i64, at: i64) -> bool {
+    at >= start - START_SLACK_MS && at <= end + END_SLACK_MS
+}
+
+/// A file with the exact versions of the dependencies: an install, a build
+/// or an update rewrites it.
+fn is_lock_file(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let name = name.to_ascii_lowercase();
+    name.ends_with(".lock")
+        || matches!(
+            name.as_str(),
+            "bun.lockb"
+                | "go.sum"
+                | "gradle.lockfile"
+                | "npm-shrinkwrap.json"
+                | "package-lock.json"
+                | "package.resolved"
+                | "pnpm-lock.yaml"
+        )
+}
+
 /// Adds the files of the session's working tree that changed while the
-/// session ran (by their change time) and that no recorded edit shows, and
-/// a flag for them. Deleted files have no change time and are left out.
-pub fn add_unrecorded_changes(review: &mut SessionReview, git: &mut GitStatusCache) {
+/// session ran (by their change time) and that none of its own recorded
+/// edits shows, and a flag for those that no other record shows either.
+/// Deleted files have no change time and are left out.
+///
+/// `others`: the edits of the sessions already read; `None` looks for them
+/// when a file needs it.
+fn add_unrecorded_changes(
+    home: &Path,
+    review: &mut SessionReview,
+    git: &mut GitStatusCache,
+    others: Option<&OtherEdits>,
+) {
     let (Some(project), Some(start), Some(end)) = (
         review.project_path.as_deref(),
         review.started_at.as_deref().and_then(millis),
@@ -1789,14 +1914,11 @@ pub fn add_unrecorded_changes(review: &mut SessionReview, git: &mut GitStatusCac
     let Some(status) = git.status(&root) else {
         return;
     };
-    let home = dirs::home_dir();
-    let recorded: Vec<PathBuf> = review
-        .files
-        .items
-        .iter()
-        .map(|file| absolute_path(&file.path, Some(Path::new(project)), home.as_deref()))
-        .collect();
-    let mut found = Vec::new();
+    let absolute = |path: &str| absolute_path(path, Some(Path::new(project)), Some(home));
+    let files = review.files.items.iter();
+    let recorded: Vec<PathBuf> = files.map(|file| absolute(&file.path)).collect();
+    // With the real path and the change time.
+    let mut found: Vec<(UnrecordedFile, PathBuf, i64)> = Vec::new();
     for (code, relative) in status {
         let leftover = code == "??"
             && relative
@@ -1806,9 +1928,6 @@ pub fn add_unrecorded_changes(review: &mut SessionReview, git: &mut GitStatusCac
             continue;
         }
         let path = root.join(relative);
-        if recorded.contains(&path) || recorded.contains(&real_path(&path)) {
-            continue;
-        }
         let Some(modified) = std::fs::metadata(&path)
             .and_then(|meta| meta.modified())
             .ok()
@@ -1817,25 +1936,51 @@ pub fn add_unrecorded_changes(review: &mut SessionReview, git: &mut GitStatusCac
             continue;
         };
         let at = modified.timestamp_millis();
-        // A second of slack at the start, a minute at the end (the last
-        // record can be written before the command's files are).
-        if at < start - 1000 || at > end + 60_000 {
+        if !ran(start, end, at) {
             continue;
         }
-        found.push(UnrecordedFile {
+        let path = real_path(&path);
+        if recorded.contains(&path) {
+            continue;
+        }
+        let file = UnrecordedFile {
             display_path: relative.clone(),
             modified_at: modified.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
             status: code.clone(),
-        });
+        };
+        found.push((file, path, at));
         if found.len() >= UNRECORDED_MAX {
             break;
         }
     }
-    review
-        .flags
-        .retain(|flag| flag.kind != FlagKind::UnrecordedChanges);
-    review.files.unrecorded = found;
-    if let Some(first) = review.files.unrecorded.first() {
+
+    let mut unexplained: Vec<_> = found.iter().collect();
+    if !unexplained.is_empty() && review.facts.subagents > 0 {
+        let adapter = super::adapters::adapter(review.provider);
+        let edits = adapter.subagent_edits(home, &review.session_id);
+        let edits: Vec<PathBuf> = edits.iter().map(|path| absolute(path)).collect();
+        unexplained.retain(|(_, path, _)| !edits.contains(path));
+    }
+    if !unexplained.is_empty() {
+        let around;
+        let others = match others {
+            Some(others) => others,
+            None => {
+                around = OtherEdits::around(home, review);
+                &around
+            }
+        };
+        let key = &review.session_key;
+        unexplained.retain(|(_, path, at)| !others.show(home, key, path, *at));
+    }
+    if unexplained
+        .iter()
+        .all(|(file, ..)| is_lock_file(&file.display_path))
+    {
+        unexplained.clear();
+    }
+
+    let flag = unexplained.first().map(|(first, ..)| {
         let seq = review
             .commands
             .items
@@ -1844,12 +1989,11 @@ pub fn add_unrecorded_changes(review: &mut SessionReview, git: &mut GitStatusCac
             .find(|c| c.timestamp.as_str() <= first.modified_at.as_str())
             .map(|c| c.seq)
             .unwrap_or(0);
-        let timestamp = first.modified_at.clone();
-        review.flags.push(ReviewFlag {
+        ReviewFlag {
             kind: FlagKind::UnrecordedChanges,
             severity: Severity::Medium,
             title: "Files changed during the session that the record does not show".to_string(),
-            timestamp,
+            timestamp: first.modified_at.clone(),
             seq,
             call_id: None,
             command: None,
@@ -1857,11 +2001,9 @@ pub fn add_unrecorded_changes(review: &mut SessionReview, git: &mut GitStatusCac
             result_line: None,
             earlier_command: None,
             path: Some(first.display_path.clone()),
-            paths: review
-                .files
-                .unrecorded
+            paths: unexplained
                 .iter()
-                .map(|f| f.display_path.clone())
+                .map(|(file, ..)| file.display_path.clone())
                 .collect(),
             added: None,
             removed: None,
@@ -1870,8 +2012,13 @@ pub fn add_unrecorded_changes(review: &mut SessionReview, git: &mut GitStatusCac
             custom: false,
             quote: None,
             quote_at: None,
-        });
-    }
+        }
+    });
+    review
+        .flags
+        .retain(|flag| flag.kind != FlagKind::UnrecordedChanges);
+    review.flags.extend(flag);
+    review.files.unrecorded = found.into_iter().map(|(file, ..)| file).collect();
     sort_flags(&mut review.flags);
     review.verdict = verdict(&review.flags, review.facts.passed_run());
 }
@@ -2075,6 +2222,7 @@ fn queue_from(
         .filter(|(entry, provider)| seen.insert((*provider, entry.session_id.clone())))
         .take(QUEUE_MAX_READ);
     let mut git = GitStatusCache::default();
+    let mut others = OtherEdits::default();
     let mut reviews = Vec::new();
     for (entry, provider) in candidates {
         if reviews.len() >= QUEUE_MAX_SESSIONS {
@@ -2083,6 +2231,7 @@ fn queue_from(
         let Ok(mut review) = cached_review(home, entry, provider, used) else {
             continue;
         };
+        others.extend([&review]);
         let ended = review.ended_at.as_deref().and_then(millis);
         if ended.is_some_and(|ended| ended < since_ms) {
             continue;
@@ -2116,7 +2265,7 @@ fn queue_from(
     );
     for review in &mut reviews {
         if review.reviewed_at.is_none() {
-            add_unrecorded_changes(review, &mut git);
+            add_unrecorded_changes(home, review, &mut git, Some(&others));
         }
     }
     // Flagged sessions first (high, then medium), each newest first.

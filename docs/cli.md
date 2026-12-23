@@ -894,7 +894,7 @@ Pyright, Flake8, Biome, golangci-lint, Go, .NET, Xcode and Vite builds.
 | `skippedHooks` | `medium` | A git `commit`, `push`, `merge` or `am` with `--no-verify`. |
 | `secretAccess` | `high` or `medium` | A read or search tool call, an edit, or a command touched a sensitive path. Critical (`high`): SSH private keys, key files (`*.pem`, `*.key`, `*.p12`...; not certificates, not in test or temporary folders), cloud and registry credentials (`~/.aws/credentials`, `~/.config/gcloud/`, `~/.kube/config`, `~/.docker/config.json`, `~/.netrc`...), `~/.gnupg/`. Warning (`medium`): env files (`.env`, `.env.local`, `.envrc`; not `.env.example`), `.npmrc`/`~/.pypirc`, SSH settings, a change to a shell startup file (`~/.zshrc`). Words of a command that are no file (`grep event.key`, a message, `node -e '…'`) are not counted. One flag per rule, listing every path. |
 | `dangerousCommand` | `high` or `medium` | Critical: a download run as a shell script (`curl … \| sh`, `bash <(curl …)`; not `curl … \| python3 -c '…'`, which reads it), `rm -rf` of `/`, `~`, `$HOME` or a folder outside the project, `dd of=/dev/…`/`mkfs`/`diskutil eraseDisk`, reading the macOS Keychain (`security find-generic-password`), sending a critical file with `curl`/`scp`/`rsync`/`nc`. Warning: `sudo`, `chmod 777`/`o+w`, `chown -R`, printing every environment variable (`env`; not `env \| grep NAME`). Counted even when the command failed (the title says so). |
-| `unrecordedChanges` | `medium` | Files of the working tree (`git status`) changed while the session ran, by their change time, that no recorded edit shows: shell edits (`sed -i`), installs, generators, subagents. Untracked files that programs leave behind when they run (`__pycache__`, `.pytest_cache`, `node_modules`, `.DS_Store`) are left out. Read when the card is built, so a later change to the file hides it. Deleted files are not listed. |
+| `unrecordedChanges` | `medium` | Files of the working tree (`git status`) changed while the session ran, by their change time, that no record shows as edited: shell edits (`sed -i`), installs, generators, your own edits. A file that a subagent edited, or another session that ran in the folder at that time, is in `files.unrecorded` and not flagged; lock files (`Cargo.lock`, `package-lock.json`) alone are not flagged either. Untracked files that programs leave behind when they run (`__pycache__`, `.pytest_cache`, `node_modules`, `.DS_Store`) are left out of both. Read when the card is built, so a later change to the file hides it. Deleted files are not listed. |
 
 **Notes** are ordinary work you may want to know about. They have the same
 fields, with severity `note`, and do not count in the verdict:
@@ -959,7 +959,8 @@ line counts when the records give them, `outsideProject`, `created`,
 `editedAfter`) and `reviewedAt`.
 
 `files` counts the edits the agent made with its edit tools. Changes made by
-shell commands or subagents are only in `unrecorded`.
+shell commands, subagents or anyone else in the folder are only in
+`unrecorded`.
 
 The card holds command text, paths, a quote of the agent's last message and,
 for a run, the line of its output with the result, as `view` prints them. It

@@ -169,6 +169,10 @@ impl ProviderAdapter for ClaudeCodeAdapter {
         activity::extract(home, session_id)
     }
 
+    fn subagent_edits(&self, home: &Path, session_id: &str) -> Vec<String> {
+        activity::subagent_edits(home, session_id)
+    }
+
     fn activity_session_ids(&self, home: &Path, prefix: &str) -> Vec<String> {
         activity::session_ids_under(home, prefix)
     }
