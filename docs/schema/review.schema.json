@@ -126,7 +126,7 @@
           "properties": {
             "count": {
               "type": "integer",
-              "description": "Distinct files the agent edited with its edit tools (edits that did not fail). Shell commands and subagents are not counted: see `unrecorded`.",
+              "description": "Distinct files that the agent and its Claude Code subagents edited with their edit tools (edits that did not fail). What shell commands and Codex subagents change is not counted: see `unrecorded`.",
               "minimum": 0
             },
             "added": {
@@ -160,6 +160,10 @@
                     "type": "string",
                     "description": "Relative to the project when inside it, `~/…` under the home folder."
                   },
+                  "subagent": {
+                    "type": "string",
+                    "description": "Only a subagent edited it. What it was asked to do, else its type (conversation content). Left out for the main agent."
+                  },
                   "outsideProject": {
                     "type": "boolean",
                     "description": "Outside the project's git repository (or folder, outside a repository). Only when true."
@@ -189,7 +193,7 @@
                   },
                   "seq": {
                     "type": "integer",
-                    "description": "`seq` of the first edit.",
+                    "description": "`seq` of the first edit; of one that a subagent made, that of the event that shows the subagent.",
                     "minimum": 0
                   },
                   "timestamp": {
@@ -198,7 +202,7 @@
                   },
                   "lastSeq": {
                     "type": "integer",
-                    "description": "`seq` of the last edit.",
+                    "description": "`seq` of the last edit, likewise.",
                     "minimum": 0
                   }
                 }
@@ -262,12 +266,16 @@
                 "properties": {
                   "seq": {
                     "type": "integer",
-                    "description": "Event `seq`.",
+                    "description": "Event `seq`. Not unique: all that a subagent ran has that of the event that shows the subagent.",
                     "minimum": 0
                   },
                   "timestamp": {
                     "type": "string",
                     "description": "Time of the call. RFC 3339, as recorded."
+                  },
+                  "subagent": {
+                    "type": "string",
+                    "description": "A subagent ran it. What it was asked to do, else its type (conversation content). Left out for the main agent."
                   },
                   "command": {
                     "type": "string",
@@ -307,7 +315,7 @@
                   },
                   "unknownBecause": {
                     "type": "string",
-                    "description": "Why `result` is `unknown`, in English: `piped`, `followed by ||`, `in the background`, `no test ran`, `did not start`..."
+                    "description": "Why `result` is `unknown`, in English: `piped`, `followed by ||`, `in the background`, `a part of it failed`, `no test ran`, `did not start`..."
                   },
                   "resultLine": {
                     "type": "string",
@@ -585,12 +593,16 @@
         },
         "seq": {
           "type": "integer",
-          "description": "`seq` of that event in `c9watch activity`.",
+          "description": "`seq` of that event in `c9watch activity`; of what a subagent did, that of the event that shows the subagent.",
           "minimum": 0
         },
         "callId": {
           "type": "string",
           "description": "Tool call id of that event."
+        },
+        "subagent": {
+          "type": "string",
+          "description": "A subagent did it. What it was asked to do, else its type (conversation content). Left out for the main agent."
         },
         "command": {
           "type": "string",
@@ -678,8 +690,12 @@
         },
         "seq": {
           "type": "integer",
-          "description": "Event `seq`.",
+          "description": "Event `seq`; of a run of a subagent, that of the event that shows the subagent.",
           "minimum": 0
+        },
+        "subagent": {
+          "type": "string",
+          "description": "A subagent ran it. What it was asked to do, else its type (conversation content). Left out for the main agent."
         },
         "command": {
           "type": "string",

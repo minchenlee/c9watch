@@ -4,7 +4,7 @@ import { createModuleLoader } from './typescript-fixture.mjs';
 
 const { load } = createModuleLoader();
 await load('./types', '../src/lib/types.ts');
-const { commandFailed, commandNote, commandTone, failedHow, lastRunText, missingAfter, noteGroups, passedWhat, withResults } = await load('./review-text', '../src/lib/review-text.ts');
+const { bySubagent, commandFailed, commandNote, commandTone, failedHow, lastRunText, missingAfter, noteGroups, passedWhat, withResults } = await load('./review-text', '../src/lib/review-text.ts');
 
 const command = (more) => ({ seq: 1, timestamp: '2026-01-01T00:00:00Z', command: 'npm test', status: 'ok', ...more });
 const run = (more) => command({ check: 'test', ...more });
@@ -49,6 +49,17 @@ test('the timeline does not call a run a success that the card does not', () => 
   const events = [event(1), event(2), event(3), event(4), event(5, 'error'), { id: 'turn-1', status: 'neutral' }];
   assert.deepEqual(withResults(events, commands).map((e) => e.status), ['error', 'success', 'neutral', 'success', 'error', 'neutral']);
   assert.equal(events[0].status, 'success');
+});
+
+test('what a subagent ran does not decide how the timeline shows the subagent', () => {
+  const subagent = 'Fix the parser';
+  // They have the `seq` of the event that shows the subagent.
+  const commands = [run({ seq: 1, result: 'failed', subagent }), run({ seq: 2, result: 'failed' })];
+  const events = [{ id: 'activity-1', status: 'success' }, { id: 'activity-2', status: 'success' }];
+  assert.deepEqual(withResults(events, commands).map((e) => e.status), ['success', 'error']);
+  assert.equal(bySubagent(commands[0]), 'By a subagent: Fix the parser');
+  assert.equal(bySubagent(commands[1]), '');
+  assert.equal(bySubagent(null), '');
 });
 
 test('only what the card flags is in color', () => {

@@ -45,10 +45,17 @@ export function commandTone(command: ReviewCommand): 'bad' | 'warn' | null {
 	return flagged || command.result === 'unknown' ? 'warn' : null;
 }
 
+/** Whose work it is, when it is not the main agent's. */
+export function bySubagent(item: { subagent?: string } | null | undefined): string {
+	return item?.subagent ? `By a subagent: ${item.subagent}` : '';
+}
+
 /** The timeline of the card's session, with its runs as the card has them:
- *  an activity knows only that the command (`npm test | tail`) ended well. */
+ *  an activity knows only that the command (`npm test | tail`) ended well.
+ *  It has the subagents, but not what they ran. */
 export function withResults(events: TimelineEvent[], commands: ReviewCommand[]): TimelineEvent[] {
-	const results = new Map(commands.map((command) => [`activity-${command.seq}`, command.result]));
+	const own = commands.filter((command) => !command.subagent);
+	const results = new Map(own.map((command) => [`activity-${command.seq}`, command.result]));
 	return events.map((event) => {
 		const result = results.get(event.id);
 		if (event.status !== 'success' || result === undefined || result === 'passed') return event;

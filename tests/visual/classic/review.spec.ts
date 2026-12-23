@@ -60,6 +60,59 @@ test.describe('review tab', () => {
 		await expectNoUnhandledCommands(page);
 	});
 
+	test('what a subagent did is marked, and opens the timeline at the subagent', async ({ page }) => {
+		await page.setViewportSize({ width: 1280, height: 800 });
+		await openClassic(page, { review: true });
+		await openTab(page, 'REVIEW');
+		await page.locator('.item', { hasText: 'Refactor error handling' }).click();
+		const card = page.getByRole('region', { name: 'Review card' });
+		const command = card.locator('.row', { hasText: 'grep -rn' });
+		await expect(command).toContainText('subagent');
+		await expect(command).toHaveAttribute('title', /By a subagent: Convert the sync command/);
+		await expect(card.locator('.row', { hasText: 'npm test' })).not.toContainText('subagent');
+		const file = card.locator('.row', { hasText: 'src/commands/sync.ts' });
+		await expect(file).toContainText('subagent');
+
+		await command.click();
+		await settle(page);
+		await expect(page.locator('.row.selected')).toContainText('Convert the sync command');
+		await expect(page.locator('.banner')).toContainText('By a subagent: Convert the sync command');
+		await page.keyboard.press('Escape');
+
+		// Its edit is not in this timeline, so Changes has no "Each edit" of it.
+		await file.click();
+		await settle(page);
+		const changes = page.getByRole('region', { name: 'Changes' });
+		await expect(changes.locator('.file.sel')).toContainText('▲ src/commands/sync.ts');
+		await expect(changes.locator('.bar .chip')).toHaveText('subagent');
+		await expect(changes.locator('.note.top')).toContainText('Edited after the last passing test run');
+		await expect(changes.getByRole('button', { name: 'Each edit' })).toBeDisabled();
+		await expectNoUnhandledCommands(page);
+	});
+
+	test('each flag about one command has its own banner', async ({ page }) => {
+		await page.setViewportSize({ width: 1280, height: 800 });
+		await openClassic(page, { review: true });
+		await openTab(page, 'REVIEW');
+		await page.locator('.item', { hasText: 'Set up the deploy script' }).click();
+		const banner = page.locator('.banner');
+		await page.locator('.flag', { hasText: 'Ran a command with sudo' }).click();
+		await settle(page);
+		await expect(banner).toContainText('Ran a command with sudo flag 4 of 4');
+		await page.getByRole('button', { name: '‹ prev' }).click();
+		await page.getByRole('button', { name: '‹ prev' }).click();
+		await settle(page);
+		await expect(banner).toContainText('Ran a script downloaded from the internet flag 2 of 4');
+		await expect(page.locator('.row.selected')).toContainText('install.sh | sudo sh');
+		// Another call: the banner goes.
+		await page.keyboard.press('ArrowDown');
+		await settle(page);
+		await expect(banner).toHaveCount(0);
+		await page.keyboard.press('ArrowUp');
+		await settle(page);
+		await expect(banner).toContainText('Ran a script downloaded from the internet');
+	});
+
 	test('a file row opens its diff in Changes', async ({ page }) => {
 		await page.setViewportSize({ width: 1280, height: 800 });
 		await openClassic(page, { review: true });

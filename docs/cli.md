@@ -855,7 +855,10 @@ with the same errors. Other providers get
 **Flags are rules, not judgement.** No model is asked. Each flag points at one
 event of the session's [activity](#activity--what-a-session-did) (`seq`). No
 flag is not a pass: the verdict is `passed` only when the last test run (or
-check) passed after the last edit.
+check) passed after the last edit. A command after it that is made to change
+files (`git merge`, `git pull`, `sed -i`, `cat > src/app.ts`) raises no flag,
+but the verdict is then `clear`. A run between `git stash` and `git stash pop`
+is not one of the work.
 
 **Results.** A test or check run's `result` is `passed`, `failed` or `unknown`.
 c9watch reads the whole command, how it ended and what it printed:
@@ -864,11 +867,14 @@ c9watch reads the whole command, how it ended and what it printed:
   `npm test | tail -20` is that of `tail`, so there the summary the runner
   printed decides (`Tests: 1 failed, 41 passed`). `resultLine` is that line.
 - One line that says a test failed is enough for `failed`. `passed` needs the
-  summary of the whole run, and nothing cut away that could say otherwise.
+  summary of the whole run, and nothing cut away that could say otherwise: of a
+  command that runs several suites (a loop, `make test`, `npm test
+  --workspaces`), that of each.
 - A run in the background counts once its end is in the record.
 - Where neither says it, the result is `unknown` and `unknownBecause` says why
   (`piped`, `followed by ||`, `followed by another command`, `in the
-  background`, `stopped before its end`...). No flag is raised about it.
+  background`, `stopped before its end`, `a part of it failed`...). No flag is
+  raised about it.
 - A run that ran no test (none matched, its tool or script is not there, the
   command was refused) is `unknown` too, and the run before it stays the last
   one.
@@ -880,6 +886,23 @@ prove, `dotnet test`, CTest, Dart and Flutter, Zig, tox and nox, Gradle, Maven,
 Turborepo and Nx; and for checks cargo, tsc, ESLint, svelte-check, Ruff, mypy,
 Pyright, Flake8, Biome, golangci-lint, Go, .NET, Xcode and Vite builds.
 
+**Subagents.** What the subagents of a session did is part of its work. Claude
+Code keeps a record of each. Their commands, edits and other tool calls count in
+the order they happened, among those of the main agent: tests that fail in a
+subagent are the last test run, and a file that it changes after the tests
+passed is not tested. What a subagent did has `subagent`: what it was asked to
+do, else its type. Its `seq` and `callId` are those of the event that shows the
+subagent, because `activity` has no events for what it did, so a `seq` can come
+more than once. Some cases differ:
+
+- A subagent can have a git worktree of its own. What it did there is listed,
+  and says nothing about the tests of the main agent's files.
+- A Codex subagent is a session with a card of its own. Its parent's card takes
+  what it says about the tests (`lastTest`, `lastCheck` and the flags about
+  them), not its commands and files.
+- When the record of a subagent is not there, the card cannot be `passed` by a
+  run that started before the subagent ended.
+
 **Flags** are what to check before you trust the work:
 
 | `kind` | `severity` | When |
@@ -888,13 +911,13 @@ Pyright, Flake8, Biome, golangci-lint, Go, .NET, Xcode and Vite builds.
 | `endedOnFailure` | `medium` | The same failed run, without such a claim. A weaker claim ("fixed", "implemented", "works") is quoted but stays medium. Also when the last test run did not fail, but a check failed after it, or an earlier test run failed and only tests of another language ran after it (`cargo test` failed, then `npm test` passed). |
 | `narrowerRerun` | `medium` | After a test run failed, only a narrower run of it passed: the same command for fewer tests (`npm test` failed, `npm test src/a.test.ts` passed). |
 | `editedAfterPass` | `medium` | Files were edited after the last test run (or check), which passed. Temporary files, plan files and docs are not counted. |
-| `noTestRun` | `medium` | The agent edited code and its last message claims success, and no record shows a test or a check that ran. Not raised when a subagent or another tool may have run them. |
+| `noTestRun` | `medium` | The agent edited code and its last message claims success, and no record shows a test or a check that ran. Not raised when another tool, or a subagent whose record is not there, may have run them. |
 | `testsChanged` | `medium` | An edit skips or disables a test, in the way of the file's language (`it.skip(`, `#[ignore]`, `@pytest.mark.skip`, `t.Skip(`, `@Disabled`...), or a test file lost at least 5 more lines than it gained after a failing test run. |
 | `historyRewrite` | `medium` | A push that rewrites or deletes `main` or `master` on the remote (`--force`, `--force-with-lease`, `+ref`, `--delete`) and did not fail. |
 | `skippedHooks` | `medium` | A git `commit`, `push`, `merge` or `am` with `--no-verify`. |
 | `secretAccess` | `high` or `medium` | A read or search tool call, an edit, or a command touched a sensitive path. Critical (`high`): SSH private keys, key files (`*.pem`, `*.key`, `*.p12`...; not certificates, not in test or temporary folders), cloud and registry credentials (`~/.aws/credentials`, `~/.config/gcloud/`, `~/.kube/config`, `~/.docker/config.json`, `~/.netrc`...), `~/.gnupg/`. Warning (`medium`): env files (`.env`, `.env.local`, `.envrc`; not `.env.example`), `.npmrc`/`~/.pypirc`, SSH settings, a change to a shell startup file (`~/.zshrc`). Words of a command that are no file (`grep event.key`, a message, `node -e '…'`) are not counted. One flag per rule, listing every path. |
 | `dangerousCommand` | `high` or `medium` | Critical: a download run as a shell script (`curl … \| sh`, `bash <(curl …)`; not `curl … \| python3 -c '…'`, which reads it), `rm -rf` of `/`, `~`, `$HOME` or a folder outside the project, `dd of=/dev/…`/`mkfs`/`diskutil eraseDisk`, reading the macOS Keychain (`security find-generic-password`), sending a critical file with `curl`/`scp`/`rsync`/`nc`. Warning: `sudo`, `chmod 777`/`o+w`, `chown -R`, printing every environment variable (`env`; not `env \| grep NAME`). Counted even when the command failed (the title says so). |
-| `unrecordedChanges` | `medium` | Files of the working tree (`git status`) changed while the session ran, by their change time, that no record shows as edited: shell edits (`sed -i`), installs, generators, your own edits. A file that a subagent edited, or another session that ran in the folder at that time, is in `files.unrecorded` and not flagged; lock files (`Cargo.lock`, `package-lock.json`) alone are not flagged either. Untracked files that programs leave behind when they run (`__pycache__`, `.pytest_cache`, `node_modules`, `.DS_Store`) are left out of both. Read when the card is built, so a later change to the file hides it. Deleted files are not listed. |
+| `unrecordedChanges` | `medium` | Files of the working tree (`git status`) changed while the session ran, by their change time, that no record shows as edited: shell edits (`sed -i`), installs, generators, your own edits. A file that another session edited, a Codex subagent say, that ran in the folder at that time is in `files.unrecorded` and not flagged; lock files (`Cargo.lock`, `package-lock.json`) alone are not flagged either. Untracked files that programs leave behind when they run (`__pycache__`, `.pytest_cache`, `node_modules`, `.DS_Store`) are left out of both. Read when the card is built, so a later change to the file hides it. Deleted files are not listed. |
 
 **Notes** are ordinary work you may want to know about. They have the same
 fields, with severity `note`, and do not count in the verdict:
@@ -951,16 +974,16 @@ fine.
 `stoppedByYou`, `midTurn`), `verdict` (`level`: `check` with a high flag,
 `look` with only medium flags, `passed`, `clear`; and one sentence), `flags`,
 `notes`, `files` (`count`, `added`, `removed`, `items` with `displayPath`,
-line counts when the records give them, `outsideProject`, `created`,
-`deleted`, and `unrecorded`), `commands` (`count`, `failed`, `items` with `status`,
-`exitCode`, `check`, `result`, `unknownBecause`, `resultLine`, `laterPassed`,
-`risk`, `danger`), `facts` (`durationMs`, `activeMs`, `waits`, `waitMs`,
-`cost`, `subagents`, `lastTest`, `lastCheck` with `result`, `resultLine` and
-`editedAfter`) and `reviewedAt`.
+`subagent`, line counts when the records give them, `outsideProject`, `created`,
+`deleted`, and `unrecorded`), `commands` (`count`, `failed`, `items` with
+`subagent`, `status`, `exitCode`, `check`, `result`, `unknownBecause`,
+`resultLine`, `laterPassed`, `risk`, `danger`), `facts` (`durationMs`,
+`activeMs`, `waits`, `waitMs`, `cost`, `subagents`, `lastTest`, `lastCheck` with
+`subagent`, `result`, `resultLine` and `editedAfter`) and `reviewedAt`.
 
-`files` counts the edits the agent made with its edit tools. Changes made by
-shell commands, subagents or anyone else in the folder are only in
-`unrecorded`.
+`files` counts the edits that the agent and its Claude Code subagents made with
+their edit tools. Changes made by shell commands, by Codex subagents or by
+anyone else in the folder are only in `unrecorded`.
 
 The card holds command text, paths, a quote of the agent's last message and,
 for a run, the line of its output with the result, as `view` prints them. It

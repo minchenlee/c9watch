@@ -858,9 +858,12 @@ export interface ReviewFlag {
   severity: 'high' | 'medium' | 'note';
   title: string;
   timestamp: string;
-  /** `seq` of the event in the session's activity. */
+  /** `seq` of the event in the session's activity; of what a subagent did,
+   *  that of the event that shows the subagent. Not unique. */
   seq: number;
   callId?: string;
+  /** A subagent did it: what it was asked to do, else its type. */
+  subagent?: string;
   command?: string;
   exitCode?: number;
   /** The line of the run's output that gives its result. */
@@ -884,6 +887,8 @@ export interface ReviewFlag {
 export interface ReviewChangedFile {
   path: string;
   displayPath: string;
+  /** Only a subagent edited it: what that one was asked to do, else its type. */
+  subagent?: string;
   outsideProject?: boolean;
   created?: boolean;
   deleted?: boolean;
@@ -904,8 +909,11 @@ export interface ReviewUnrecordedFile {
 export type ReviewRunResult = 'passed' | 'failed' | 'unknown';
 
 export interface ReviewCommand {
+  /** Not unique: see `ReviewFlag`. */
   seq: number;
   timestamp: string;
+  /** A subagent ran it: what it was asked to do, else its type. */
+  subagent?: string;
   command?: string;
   status?: ActivityStatus;
   exitCode?: number;
@@ -962,6 +970,8 @@ export interface ReviewLastRun {
   result?: ReviewRunResult;
   timestamp: string;
   seq: number;
+  /** A subagent ran it: what it was asked to do, else its type. */
+  subagent?: string;
   command?: string;
   /** The line of its output that gives the result. */
   resultLine?: string;
