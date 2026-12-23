@@ -997,9 +997,8 @@ fn rm_is_wide(args: &[String], cx: PathContext) -> bool {
         if matches!(trimmed, "" | "~" | "$HOME" | "${HOME}") {
             return true;
         }
-        if trimmed == "*" {
-            return false;
-        }
+        // All that is in the folder.
+        let trimmed = if trimmed == "*" { "." } else { trimmed };
         let Some(forms) = PathForms::of(trimmed, cx) else {
             return false;
         };
