@@ -962,6 +962,12 @@ fn working_tree_changes_the_record_does_not_show_are_flagged() {
     }
     std::fs::write(repo.join("src/edited.rs"), "a").unwrap();
     std::fs::write(repo.join("Cargo.lock"), "b").unwrap();
+    // What a test run leaves behind, in a repository that does not ignore it.
+    for leftover in ["src/__pycache__/calc.pyc", "node_modules/left-pad/index.js"] {
+        let leftover = repo.join(leftover);
+        std::fs::create_dir_all(leftover.parent().unwrap()).unwrap();
+        std::fs::write(leftover, "c").unwrap();
+    }
     let mut review = session(
         vec![edit(
             10,

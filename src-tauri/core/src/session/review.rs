@@ -53,7 +53,8 @@
 //! and add their own in `review-flags.json` (`custom` on the flag).
 //! - `unrecordedChanges` (medium): files in the working tree changed during
 //!   the session that no recorded edit shows (shell edits, generators,
-//!   installs, subagents).
+//!   installs, subagents). Not what programs leave behind when they run
+//!   (`__pycache__`, `node_modules`, ...).
 //!
 //! # Notes
 //!
@@ -131,6 +132,23 @@ const QUEUE_MAX_READ: usize = 120;
 
 /// At most this many unrecorded working-tree changes are listed.
 const UNRECORDED_MAX: usize = 50;
+
+/// Files and folders that a program leaves behind when it runs: bytecode,
+/// caches, installed packages. Where git does not ignore them they are
+/// untracked, and there is nothing in them to look at.
+const RUN_LEFTOVERS: [&str; 11] = [
+    ".DS_Store",
+    ".coverage",
+    ".gradle",
+    ".hypothesis",
+    ".mypy_cache",
+    ".nyc_output",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".venv",
+    "__pycache__",
+    "node_modules",
+];
 
 /// Test lines deleted after a failing run count when the edit removes at
 /// least this many more lines than it adds.
@@ -335,7 +353,7 @@ pub struct FilesSection {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChangedFile {
-    /// As recorded (absolute for Claude Code, as in the patch for Codex).
+    /// As in the `fileEdit` event.
     pub path: String,
     /// Relative to the project when inside it, `~/…` under the home folder.
     pub display_path: String,
@@ -1780,7 +1798,11 @@ pub fn add_unrecorded_changes(review: &mut SessionReview, git: &mut GitStatusCac
         .collect();
     let mut found = Vec::new();
     for (code, relative) in status {
-        if code.contains('D') {
+        let leftover = code == "??"
+            && relative
+                .split('/')
+                .any(|part| RUN_LEFTOVERS.contains(&part));
+        if leftover || code.contains('D') {
             continue;
         }
         let path = root.join(relative);

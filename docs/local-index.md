@@ -61,7 +61,7 @@ most 500 paths per session; the full count is kept). It does not hold the
 events, so no command text and no subagent description. An open wait
 (`waitingSince`) is never stored.
 
-`activity_schema` is the version of the stored summary (3 today). It is not
+`activity_schema` is the version of the stored summary (4 today). It is not
 the `schema` that `c9watch activity` prints, which stays 1. A summary stored
 with an older version is read again from its transcript at the next import.
 Once the transcript is gone that cannot happen, so an older summary is shown
@@ -70,8 +70,9 @@ with only what it is known to hold. A version-1 summary has no cost `model`
 `cacheWriteTokens: 0` with `cacheWriteTokensUnknown: true`: that build did
 not record cache writes, and its `cost` includes them. A version-2 Claude
 Code `cost` has the older prices: one-hour cache writes as five-minute ones,
-and no advisor runs. A stored summary
-that cannot be read is logged and shown as unreadable, not as missing.
+and no advisor runs. A Codex summary up to version 3 can lack files that a
+script changed, and counts a patch that did not apply as an edit. A stored
+summary that cannot be read is logged and shown as unreadable, not as missing.
 
 **`cost_days`**, one row per session, day and model, the same rows `cost`
 shows: `date`, `model`, `timestamp` (the earliest usage of the day), `cost`

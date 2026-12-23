@@ -723,7 +723,7 @@ they were read.
 | `kind` | Fields |
 |--------|--------|
 | `prompt` | none. The prompt text is never included. |
-| `fileEdit` | `tool`, `op` (`add`, `edit`, `write`, `delete`, `move`), `path` (absolute for Claude Code, as written in the patch for Codex; for a move, the new path), `fromPath` (move only), `status` (`ok`, `error`, `pending`; only when known). A patch that touches three files is three events with one `callId`. |
+| `fileEdit` | `tool`, `op` (`add`, `edit`, `write`, `delete`, `move`), `path` (absolute for Claude Code; for Codex, relative to the session's folder when the file is in it; for a move, the new path), `fromPath` (move only), `status` (`ok`, `error`, `pending`; only when known). A patch that touches three files is three events with one `callId`. |
 | `command` | `tool`, `command`, `truncated`, `durationMs`, `status`, `recordedAs` (below) |
 | `subagent` | `agentType`, `description`, `endedAt`, `durationMs`, `status`, `childSessionKey` (Codex: the child thread's key). Each only when known. |
 | `wait` | `reason` (`input`: from a turn end to the next prompt; `question`: from a question tool call to its answer), `durationMs`, `endedAt`. Only closed waits; an open wait is `summary.waitingSince`. |
@@ -798,8 +798,11 @@ Without `--compact`, command text and subagent descriptions are printed, as
   find the same calls, only the commands that every reading finds at the same
   place are kept, without text, and questions and patches of that script are
   dropped: a call is missed rather than guessed.
-- Codex file edits come from `apply_patch` patches. Text that looks like a
-  patch is never printed as a command.
+- Codex file edits come from the record Codex keeps of each patch it applied,
+  also from a script. In a rollout file without such records they are read
+  from the text of the `apply_patch` call, so an edit whose patch a script
+  puts together is missing. Text that looks like a patch is never printed as
+  a command.
 - `cost` is `null` when a model has no price in c9watch. The tokens are still
   reported.
 - `waitingSince` says what the record shows. A session that was closed while
@@ -891,7 +894,7 @@ Pyright, Flake8, Biome, golangci-lint, Go, .NET, Xcode and Vite builds.
 | `skippedHooks` | `medium` | A git `commit`, `push`, `merge` or `am` with `--no-verify`. |
 | `secretAccess` | `high` or `medium` | A read or search tool call, an edit, or a command touched a sensitive path. Critical (`high`): SSH private keys, key files (`*.pem`, `*.key`, `*.p12`...; not certificates, not in test or temporary folders), cloud and registry credentials (`~/.aws/credentials`, `~/.config/gcloud/`, `~/.kube/config`, `~/.docker/config.json`, `~/.netrc`...), `~/.gnupg/`. Warning (`medium`): env files (`.env`, `.env.local`, `.envrc`; not `.env.example`), `.npmrc`/`~/.pypirc`, SSH settings, a change to a shell startup file (`~/.zshrc`). Words of a command that are no file (`grep event.key`, a message, `node -e '…'`) are not counted. One flag per rule, listing every path. |
 | `dangerousCommand` | `high` or `medium` | Critical: a download run as a shell script (`curl … \| sh`, `bash <(curl …)`; not `curl … \| python3 -c '…'`, which reads it), `rm -rf` of `/`, `~`, `$HOME` or a folder outside the project, `dd of=/dev/…`/`mkfs`/`diskutil eraseDisk`, reading the macOS Keychain (`security find-generic-password`), sending a critical file with `curl`/`scp`/`rsync`/`nc`. Warning: `sudo`, `chmod 777`/`o+w`, `chown -R`, printing every environment variable (`env`; not `env \| grep NAME`). Counted even when the command failed (the title says so). |
-| `unrecordedChanges` | `medium` | Files of the working tree (`git status`) changed while the session ran, by their change time, that no recorded edit shows: shell edits (`sed -i`), installs, generators, subagents. Read when the card is built, so a later change to the file hides it. Deleted files are not listed. |
+| `unrecordedChanges` | `medium` | Files of the working tree (`git status`) changed while the session ran, by their change time, that no recorded edit shows: shell edits (`sed -i`), installs, generators, subagents. Untracked files that programs leave behind when they run (`__pycache__`, `.pytest_cache`, `node_modules`, `.DS_Store`) are left out. Read when the card is built, so a later change to the file hides it. Deleted files are not listed. |
 
 **Notes** are ordinary work you may want to know about. They have the same
 fields, with severity `note`, and do not count in the verdict:

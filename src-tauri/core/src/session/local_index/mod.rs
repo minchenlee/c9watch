@@ -57,8 +57,10 @@ pub const DEFAULT_RETENTION_DAYS: u32 = 365;
 ///   the cost's `model` was chosen by an earlier rule.
 /// - 2: Claude Code cost at the prices and rules before version 3: one-hour
 ///   cache writes at the five-minute price, no advisor runs.
-/// - 3: the current summary.
-pub const STORED_SUMMARY_VERSION: u32 = 3;
+/// - 3: files that Codex changed from a script were missing, and a patch
+///   that did not apply counted as an edit.
+/// - 4: the current summary.
+pub const STORED_SUMMARY_VERSION: u32 = 4;
 
 /// At most this many paths of `files_changed` are stored per session; the
 /// full count is kept in [`IndexedActivity::files_changed_total`].

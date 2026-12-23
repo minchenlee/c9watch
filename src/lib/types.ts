@@ -709,7 +709,7 @@ export interface ActivityFileEditEvent extends ActivityEventBase {
   kind: 'fileEdit';
   tool: string;
   op: ActivityFileOp;
-  /** As recorded: absolute for Claude Code, as written in the patch for Codex. */
+  /** Absolute for Claude Code; for Codex, relative to the session's folder when the file is in it. */
   path: string;
   /** For a move, the old path. */
   fromPath?: string;

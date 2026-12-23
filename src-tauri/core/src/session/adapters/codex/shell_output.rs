@@ -11,7 +11,9 @@
 //! - `exec_command` and `write_stdin`: lines such as `Wall time: 1.2
 //!   seconds`, then `Output:` and the output. One of the lines is `Process
 //!   exited with code 1`, or `Process running with session ID 7` for a
-//!   command that goes on: `write_stdin` with that id gives the rest.
+//!   command that goes on: `write_stdin` with that id gives the rest. A
+//!   command that was not started has one line instead, such as
+//!   `exec_command failed: CreateProcess { message: "Rejected(…)" }`.
 //! - `shell`: the same with `Exit code: 1`, or a JSON object with `output`
 //!   and `metadata.exit_code`.
 //! - An execution record: `status`, `exit_code` and `aggregated_output`.
@@ -119,7 +121,7 @@ impl ShellOutput {
                 // Not a header: what is known without one.
                 if line.starts_with("aborted by user") {
                     ended = Some(Ended::Stopped);
-                } else if line.contains("rejected by user") {
+                } else if not_started(line) {
                     ended = Some(Ended::Refused);
                 }
                 return Self::new(ended, "");
@@ -191,6 +193,14 @@ impl ShellOutput {
         self.after_cut = after_cut.or(self.after_cut);
         self.text.push_str(&later.text);
     }
+}
+
+/// Whether the output of a call says that Codex did not start the command,
+/// or did not apply the patch.
+fn not_started(line: &str) -> bool {
+    line.contains("rejected by user")
+        || line.starts_with("apply_patch verification failed: ")
+        || (line.starts_with("exec_command failed") && line.contains("CreateProcess"))
 }
 
 /// Of a command that goes on, about this much output is kept.

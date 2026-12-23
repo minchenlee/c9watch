@@ -1246,12 +1246,15 @@ fn summaries_of_an_older_stored_version_are_read_again() {
             row.activity_fingerprint.as_deref(),
             Some(activity_fingerprint(&stored).as_str())
         );
-        assert!(activity_fingerprint(&stored).starts_with("a3:"));
+        let version = format!("a{STORED_SUMMARY_VERSION}:");
+        assert!(activity_fingerprint(&stored).starts_with(&version));
     }
     let raw = rusqlite::Connection::open(&fx.index_path).unwrap();
     let versions: i64 = raw
         .query_row(
-            "SELECT COUNT(*) FROM sessions WHERE activity_schema = 3",
+            &format!(
+                "SELECT COUNT(*) FROM sessions WHERE activity_schema = {STORED_SUMMARY_VERSION}"
+            ),
             [],
             |row| row.get(0),
         )

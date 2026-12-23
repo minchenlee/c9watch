@@ -186,7 +186,7 @@
               },
               "path": {
                 "type": "string",
-                "description": "Absolute for Claude Code, as in the patch for Codex; for a move, the new path."
+                "description": "Absolute for Claude Code; for Codex, relative to the session's folder when the file is in it. For a move, the new path."
               },
               "fromPath": {
                 "type": "string",

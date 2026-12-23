@@ -154,7 +154,7 @@
                 "properties": {
                   "path": {
                     "type": "string",
-                    "description": "As recorded: absolute for Claude Code, as in the patch for Codex."
+                    "description": "Absolute for Claude Code; for Codex, relative to the session's folder when the file is in it."
                   },
                   "displayPath": {
                     "type": "string",

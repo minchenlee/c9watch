@@ -54,6 +54,14 @@ fn how_a_command_ended() {
             Some(Ended::Stopped),
         ),
         (shell("exec command rejected by user"), Some(Ended::Refused)),
+        (
+            shell("exec_command failed: CreateProcess { message: \"Rejected(…)\" }"),
+            Some(Ended::Refused),
+        ),
+        (
+            shell("apply_patch verification failed: Failed to find expected lines"),
+            Some(Ended::Refused),
+        ),
         (shell("Success. Updated the following files:"), None),
         (ShellOutput::read(None), None),
     ] {

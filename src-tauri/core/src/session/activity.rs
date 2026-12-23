@@ -280,8 +280,8 @@ pub enum ActivityDetail {
     FileEdit {
         tool: String,
         op: FileOp,
-        /// As recorded: absolute for Claude Code, as written in the patch
-        /// for Codex. For a move, the new path.
+        /// Absolute for Claude Code; for Codex, relative to the session's
+        /// folder when the file is in it. For a move, the new path.
         path: String,
         /// For a move, the old path.
         #[serde(default, skip_serializing_if = "Option::is_none")]

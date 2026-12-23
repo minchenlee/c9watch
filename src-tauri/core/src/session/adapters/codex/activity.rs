@@ -32,13 +32,15 @@
 //!   `write_stdin` is not a command. A command that goes on after its call
 //!   came back (`exec_command` with a session) ends with the `write_stdin`
 //!   call that says so.
-//! - **File edit**: `apply_patch` (a tool call of its own, the argument
-//!   vector `["apply_patch", "<patch>"]`, a shell heredoc
+//! - **File edit**: a patch record, one event per file it changed; see
+//!   "Patch records" below. A patch without a record is read from the text
+//!   of its call: `apply_patch` (a tool call of its own, the argument vector
+//!   `["apply_patch", "<patch>"]`, a shell heredoc
 //!   `apply_patch <<'EOF' ... EOF` given to a shell tool or to
 //!   `exec_command`, or `tools.apply_patch("...")` in a script), one event
-//!   per file header of the patch. A command that looks like an
-//!   `apply_patch` call but is not one of these forms is a command without
-//!   text: patch content is never printed as a command.
+//!   per file header. A command that looks like an `apply_patch` call but is
+//!   not one of these forms is a command without text: patch content is
+//!   never printed as a command.
 //! - **Question**: `request_user_input`, closed by the output of its call.
 //! - **Turn end**: `task_complete` / `turn_aborted` (marked `aborted`),
 //!   with the recorded `duration_ms`, or else the time since the turn's
@@ -79,18 +81,40 @@
 //! record yet) is not shown. A record without an `id` pairs with nothing.
 //!
 //! An `apply_patch` heredoc given to `exec_command` is applied by Codex
-//! without starting a process (`intercept_apply_patch`), so it has a
-//! `FileChange` item and no execution record; here it is file edits. An
-//! execution record whose command looks like `apply_patch` (a process did
-//! run) is a command without text.
+//! without starting a process (`intercept_apply_patch`), so it has a patch
+//! record and no execution record. An execution record whose command looks
+//! like `apply_patch` (a process did run) is a command without text.
 //!
 //! Such a command event has `recordedAs: "execution"`, the tool name
 //! `CommandExecution`, and the time of the record, which is when the command
 //! ended. A `user_shell` command (typed by the user) and a
 //! `unified_exec_interaction` record (input sent to a running command) are
-//! not commands of the agent and are left out. A `FileChange` item is not
-//! read: its paths are absolute while patch paths are relative, and the
-//! corpus record keeps none of its fields; edits come from the patches.
+//! not commands of the agent and are left out.
+//!
+//! # Patch records
+//!
+//! For each patch it applied, Codex writes `item_completed` with a
+//! `FileChange` item (paginated history mode) or `patch_apply_end` (legacy):
+//! the id of the call, `status` (`completed` / `failed` / `declined`) and
+//! `changes`, an object from absolute path to `{"type": "add" | "delete",
+//! "content"}` or `{"type": "update", "unified_diff", "move_path"}`. A
+//! patch that does not fit its file has no record, only an output that says
+//! so. (Checked with Codex 0.180.)
+//!
+//! The record stands for what the text of the call says. The text can be
+//! missing (a script passes a variable, or a template in a loop), name
+//! files under another folder (`cd docs && apply_patch <<'EOF'`), or be a
+//! patch that was never applied. A file that keeps these records shows the
+//! patches in its scripts from them only. Paths are printed relative to the
+//! session's folder, as patches name them; a file elsewhere keeps its
+//! absolute path.
+//!
+//! In a script a patch has a new id, as a command has. While one script
+//! runs, its records are its own, so the edit gets the id of the script's
+//! call; else it keeps the id of the record.
+//!
+//! An item without `changes` (the corpus record keeps only the item's
+//! `type`) says nothing: the texts are used.
 //!
 //! # Scripts
 //!
@@ -101,8 +125,9 @@
 //! One script has one output record, so its commands have no result, no
 //! duration and no status. Script commands are used only for a rollout
 //! without execution records, and are marked `recordedAs:
-//! "scriptCallSite"`: a call site is not a run. Where a `/` can be read two
-//! ways, see [`exec_script_calls`].
+//! "scriptCallSite"`: a call site is not a run. The same goes for its
+//! patches and the patch records. Where a `/` can be read two ways, see
+//! [`exec_script_calls`].
 //!
 //! # Several rollout files
 //!
@@ -321,6 +346,25 @@ struct Turn {
     fallback_prompts: Vec<String>,
 }
 
+/// See "Patch records" in the module documentation.
+#[derive(Default)]
+struct FilePatches {
+    /// Edits read from the text of scripts: indices in `events`.
+    from_scripts: Vec<usize>,
+    /// The header says that a record is kept of each patch.
+    paginated: bool,
+    /// A record was read, with and without what it changed.
+    recorded: bool,
+    recorded_bare: bool,
+}
+
+impl FilePatches {
+    /// Whether a patch without a record was not applied.
+    fn all_recorded(&self) -> bool {
+        self.recorded || (self.paginated && !self.recorded_bare)
+    }
+}
+
 #[derive(Default)]
 struct Extractor {
     /// `None`: an event that was taken back.
@@ -344,6 +388,17 @@ struct Extractor {
     /// Command events from tool calls of their own, with the call id. Taken
     /// back at the end if an execution record has the same id.
     call_commands: Vec<(usize, String)>,
+    /// What the file being read says of its patches.
+    patches: FilePatches,
+    /// The events of each tool call that is, or may be, a patch. Taken back
+    /// when a patch record has its id.
+    patch_calls: HashMap<String, Vec<usize>>,
+    /// Ids of the patch records that were read.
+    seen_patches: HashSet<String>,
+    /// Lines that the edits at these indices of `events` add and remove.
+    line_counts: Vec<(usize, LineCount)>,
+    /// Call ids of the scripts that have no output yet.
+    open_scripts: Vec<String>,
     /// Commands that went on, by session.
     running: HashMap<i64, Running>,
     /// The file being read has execution records.
@@ -365,6 +420,8 @@ impl Extractor {
         self.stream_total = CodexTokenUsage::default();
         self.file_script_commands.clear();
         self.file_has_executions = false;
+        self.patches = FilePatches::default();
+        self.open_scripts.clear();
         let mut line = Vec::new();
         loop {
             line.clear();
@@ -395,6 +452,12 @@ impl Extractor {
         // the scripts' commands.
         if self.file_has_executions {
             for index in std::mem::take(&mut self.file_script_commands) {
+                self.events[index] = None;
+            }
+        }
+        // The same for the scripts' patches (see "Patch records").
+        if self.patches.all_recorded() {
+            for index in std::mem::take(&mut self.patches.from_scripts) {
                 self.events[index] = None;
             }
         }
@@ -429,6 +492,8 @@ impl Extractor {
                 if let Some(branch) = non_empty_str(payload.pointer("/git/branch")) {
                     self.review.git_branch = Some(branch.to_string());
                 }
+                let history_mode = payload.get("history_mode").and_then(Value::as_str);
+                self.patches.paginated = history_mode == Some("paginated");
             }
             Some("turn_context") => {
                 if let Some(model) = payload.get("model").and_then(Value::as_str) {
@@ -452,11 +517,23 @@ impl Extractor {
                     self.execution(timestamp, &payload["item"]);
                 }
             }
+            Some("event_msg")
+                if payload_type == Some("item_completed")
+                    && payload.pointer("/item/type").and_then(Value::as_str)
+                        == Some("FileChange") =>
+            {
+                let item = &payload["item"];
+                self.patch_record(timestamp, item.get("id"), item, repeated);
+            }
+            Some("event_msg") if payload_type == Some("patch_apply_end") => {
+                self.patch_record(timestamp, payload.get("call_id"), payload, repeated);
+            }
             // An event needs the time it happened at.
             _ if repeated || timestamp.is_empty() => {}
             Some("event_msg") => match payload_type {
                 Some("task_started" | "turn_started") => {
                     self.flush_fallback_prompts();
+                    self.open_scripts.clear();
                     self.turn = Turn {
                         started_at: Some(timestamp.to_string()),
                         ..Turn::default()
@@ -626,6 +703,80 @@ impl Extractor {
         });
     }
 
+    /// One record of a patch that Codex applied. See "Patch records" in the
+    /// module documentation.
+    fn patch_record(
+        &mut self,
+        timestamp: &str,
+        id: Option<&Value>,
+        record: &Value,
+        repeated: bool,
+    ) {
+        let Some(changes) = record.get("changes").and_then(Value::as_object) else {
+            self.patches.recorded_bare = true;
+            return;
+        };
+        self.patches.recorded = true;
+        let id = non_empty_str(id);
+        if repeated
+            || timestamp.is_empty()
+            || id.is_some_and(|id| !self.seen_patches.insert(id.to_string()))
+        {
+            return;
+        }
+        let call = id.and_then(|id| self.patch_calls.remove(id));
+        let call_id = match (&call, self.open_scripts.as_slice()) {
+            (None, [script]) => Some(script.clone()),
+            _ => id.map(str::to_string),
+        };
+        for index in call.unwrap_or_default() {
+            self.events[index] = None;
+        }
+        let status = match record.get("status").and_then(Value::as_str) {
+            Some("completed") => Some(ActivityStatus::Ok),
+            Some("failed" | "declined") => Some(ActivityStatus::Error),
+            _ => None,
+        };
+        let folder = self.session_cwd.clone().or_else(|| self.turn_cwd.clone());
+        for (path, change) in changes {
+            if let Some((edit, lines)) = recorded_change(folder.as_deref(), path, change, status) {
+                self.push_edit(timestamp, call_id.as_deref(), edit, Some(&lines));
+            }
+        }
+    }
+
+    /// Adds an edit of one file, with the lines it adds and removes for the
+    /// review card.
+    fn push_edit(
+        &mut self,
+        timestamp: &str,
+        call_id: Option<&str>,
+        edit: RawKind,
+        lines: Option<&EditedLines>,
+    ) -> usize {
+        let count = match (&edit, lines) {
+            (RawKind::FileEdit { path, .. }, Some(lines)) => {
+                Some(LineCount::new(call_id, path, lines))
+            }
+            _ => None,
+        };
+        let event = RawEvent::new(timestamp, edit);
+        let index = self.push(match call_id {
+            Some(id) => event.with_call_id(id),
+            None => event,
+        });
+        self.line_counts.extend(count.map(|count| (index, count)));
+        index
+    }
+
+    /// Adds the edits that the text of a patch gives.
+    fn patch_text(&mut self, timestamp: &str, call_id: Option<&str>, patch: &str) -> Vec<usize> {
+        patch_files(patch)
+            .into_iter()
+            .map(|(edit, lines)| self.push_edit(timestamp, call_id, edit, lines.as_ref()))
+            .collect()
+    }
+
     /// Token totals are cumulative per file. The difference to the file's
     /// previous total is counted, and an identical record (same time, model
     /// and totals) is counted once across the thread's files.
@@ -688,6 +839,7 @@ impl Extractor {
         };
         let open = match name {
             "exec" => {
+                self.open_scripts.extend(call_id.clone());
                 let calls = exec_script_calls(body.and_then(Value::as_str).unwrap_or_default());
                 let alone = calls.len() == 1;
                 let mut question = None;
@@ -695,10 +847,8 @@ impl Extractor {
                     match call {
                         ScriptCall::Command(text) => match ShellText::of(text) {
                             ShellText::Patch(patch) => {
-                                self.note_patch_lines(call_id.as_deref(), &patch);
-                                for edit in patch_files(&patch) {
-                                    self.push(event(edit));
-                                }
+                                let edits = self.patch_text(timestamp, call_id.as_deref(), &patch);
+                                self.patches.from_scripts.extend(edits);
                             }
                             ShellText::Command(text) => {
                                 let mut kind = command("exec_command", text);
@@ -711,13 +861,9 @@ impl Extractor {
                         },
                         ScriptCall::Patch(patch) => {
                             // A patch that is not a literal names no file.
-                            self.note_patch_lines(
-                                call_id.as_deref(),
-                                patch.as_deref().unwrap_or_default(),
-                            );
-                            for edit in patch_files(patch.as_deref().unwrap_or_default()) {
-                                self.push(event(edit));
-                            }
+                            let patch = patch.as_deref().unwrap_or_default();
+                            let edits = self.patch_text(timestamp, call_id.as_deref(), patch);
+                            self.patches.from_scripts.extend(edits);
                         }
                         ScriptCall::Question => {
                             let index = self.push(event(RawKind::Question { ended_at: None }));
@@ -736,12 +882,11 @@ impl Extractor {
                     })
                     .or_else(|| body.and_then(Value::as_str))
                     .unwrap_or_default();
-                self.note_patch_lines(call_id.as_deref(), patch);
-                let indices = patch_files(patch)
-                    .into_iter()
-                    .map(|edit| self.push(event(edit)))
-                    .collect();
-                Some(OpenCall::Patch(indices))
+                let edits = self.patch_text(timestamp, call_id.as_deref(), patch);
+                if let Some(id) = &call_id {
+                    self.patch_calls.insert(id.clone(), edits.clone());
+                }
+                Some(OpenCall::Patch(edits))
             }
             "exec_command" | "shell" | "shell_command" | "container.exec" => {
                 let arguments = json_arguments(body).unwrap_or(Value::Null);
@@ -763,17 +908,20 @@ impl Extractor {
                 };
                 match text {
                     ShellText::Patch(patch) => {
-                        self.note_patch_lines(call_id.as_deref(), &patch);
-                        let indices = patch_files(&patch)
-                            .into_iter()
-                            .map(|edit| self.push(event(edit)))
-                            .collect();
-                        Some(OpenCall::Patch(indices))
+                        let edits = self.patch_text(timestamp, call_id.as_deref(), &patch);
+                        if let Some(id) = &call_id {
+                            self.patch_calls.insert(id.clone(), edits.clone());
+                        }
+                        Some(OpenCall::Patch(edits))
                     }
                     ShellText::Command(text) => {
+                        let may_be_patch = text.is_none();
                         let index = self.push(event(command(name, text)));
                         if let Some(id) = &call_id {
                             self.call_commands.push((index, id.clone()));
+                            if may_be_patch {
+                                self.patch_calls.insert(id.clone(), vec![index]);
+                            }
                         }
                         Some(OpenCall::Command(index))
                     }
@@ -808,9 +956,9 @@ impl Extractor {
     }
 
     fn tool_output(&mut self, timestamp: &str, payload: &Value) {
-        let Some(open) = non_empty_str(payload.get("call_id"))
-            .and_then(|call_id| self.open_calls.remove(call_id))
-        else {
+        let call_id = non_empty_str(payload.get("call_id"));
+        self.open_scripts.retain(|id| Some(id.as_str()) != call_id);
+        let Some(open) = call_id.and_then(|call_id| self.open_calls.remove(call_id)) else {
             return;
         };
         let output = ShellOutput::read(payload.get("output"));
@@ -843,10 +991,12 @@ impl Extractor {
                     self.running.insert(session, running);
                 }
             }
+            // With a record, these events were taken back.
             OpenCall::Patch(indices) => {
+                let not_applied = self.patches.all_recorded().then_some(ActivityStatus::Error);
                 for index in indices {
                     if let Some(RawKind::FileEdit { status, .. }) = self.kind_mut(index) {
-                        *status = result;
+                        *status = result.or(not_applied);
                     }
                 }
             }
@@ -898,15 +1048,6 @@ impl Extractor {
         }
     }
 
-    /// Keeps the lines each file of `patch` adds and removes, for the
-    /// review card.
-    fn note_patch_lines(&mut self, call_id: Option<&str>, patch: &str) {
-        for (path, lines) in patch_lines(patch) {
-            let count = LineCount::new(call_id, &path, &lines);
-            self.review.line_counts.push(count);
-        }
-    }
-
     fn kind_mut(&mut self, index: usize) -> Option<&mut RawKind> {
         self.events
             .get_mut(index)?
@@ -924,6 +1065,20 @@ impl Extractor {
                 self.events[index] = None;
             }
         }
+        // Of the edits that were made: the script of a patch that failed can
+        // hold another patch of the same file.
+        self.review.line_counts = std::mem::take(&mut self.line_counts)
+            .into_iter()
+            .filter(
+                |(index, _)| match self.events[*index].as_ref().map(|e| &e.kind) {
+                    Some(RawKind::FileEdit { status, .. }) => {
+                        *status != Some(ActivityStatus::Error)
+                    }
+                    _ => false,
+                },
+            )
+            .map(|(_, count)| count)
+            .collect();
         RawActivity {
             project_path: self.session_cwd.or(self.turn_cwd),
             started_at: self.first.map(|(_, timestamp)| timestamp),
@@ -1072,93 +1227,118 @@ fn argv_text(argv: &[&str]) -> String {
 
 // ── Patches ─────────────────────────────────────────────────────────
 
-/// One `FileEdit` for each file header of an `apply_patch` patch. Content
-/// lines of a patch start with `+`, `-`, a space or `@@`, so a line that
-/// starts with `*** Add File: ` is always a header.
-fn patch_files(patch: &str) -> Vec<RawKind> {
-    let mut edits: Vec<RawKind> = Vec::new();
+/// One `FileEdit` for each file header of an `apply_patch` patch, with the
+/// lines it adds and removes. Content lines of a patch start with `+`, `-`,
+/// a space or `@@`, so a line that starts with `*** Add File: ` is always a
+/// header. The patch of a deleted file holds no lines: they are unknown.
+fn patch_files(patch: &str) -> Vec<(RawKind, Option<EditedLines>)> {
+    let mut edits: Vec<(RawKind, Option<EditedLines>)> = Vec::new();
     // Whether the last header was `Update File` and may still be moved.
     let mut can_move = false;
     for line in patch.lines() {
-        let line = line.trim_end();
+        let trimmed = line.trim_end();
         let header = [
             ("*** Add File: ", FileOp::Add),
             ("*** Update File: ", FileOp::Edit),
             ("*** Delete File: ", FileOp::Delete),
         ]
         .into_iter()
-        .find_map(|(prefix, op)| Some((op, line.strip_prefix(prefix)?.trim())));
+        .find_map(|(prefix, op)| Some((op, trimmed.strip_prefix(prefix)?.trim())));
         if let Some((op, path)) = header {
             can_move = op == FileOp::Edit && !path.is_empty();
             if !path.is_empty() {
-                edits.push(RawKind::FileEdit {
-                    tool: "apply_patch".to_string(),
-                    op,
-                    path: path.to_string(),
-                    from_path: None,
-                    status: None,
-                });
+                let lines = (op != FileOp::Delete).then(|| EditedLines::of(path));
+                edits.push((file_edit(op, path.to_string(), None), lines));
             }
-        } else if let Some(target) = line.strip_prefix("*** Move to: ").map(str::trim) {
+        } else if let Some(target) = trimmed.strip_prefix("*** Move to: ").map(str::trim) {
             if let (
                 true,
                 false,
-                Some(RawKind::FileEdit {
-                    op,
-                    path,
-                    from_path,
-                    ..
-                }),
+                Some((
+                    RawKind::FileEdit {
+                        op,
+                        path,
+                        from_path,
+                        ..
+                    },
+                    _,
+                )),
             ) = (can_move, target.is_empty(), edits.last_mut())
             {
                 *op = FileOp::Move;
                 *from_path = Some(std::mem::replace(path, target.to_string()));
             }
             can_move = false;
+        } else if let Some((_, Some(lines))) = edits.last_mut() {
+            if !trimmed.starts_with("***") {
+                count_line(lines, line);
+            }
         }
     }
     edits
 }
 
-/// The lines added and removed per file of an `apply_patch` patch, under
-/// the path [`patch_files`] gives the file (the new path of a move).
-/// Content lines start with `+` or `-`; headers start with `***`. A deleted
-/// file's patch holds no lines: its counts are unknown and it is left out.
-fn patch_lines(patch: &str) -> Vec<(String, EditedLines)> {
-    // `None`: a deleted file.
-    let mut files: Vec<(String, Option<EditedLines>)> = Vec::new();
-    let mut updating = false;
-    for line in patch.lines() {
-        let trimmed = line.trim_end();
-        let header = |prefix: &str| trimmed.strip_prefix(prefix).map(str::trim);
-        if let Some(path) = header("*** Update File: ").or(header("*** Add File: ")) {
-            updating = trimmed.starts_with("*** Update");
-            if !path.is_empty() {
-                files.push((path.to_string(), Some(EditedLines::of(path))));
+/// What a patch record says of the file at `path`, for a session in
+/// `folder`.
+fn recorded_change(
+    folder: Option<&str>,
+    path: &str,
+    change: &Value,
+    applied: Option<ActivityStatus>,
+) -> Option<(RawKind, EditedLines)> {
+    let text = |key: &str| change.get(key).and_then(Value::as_str).unwrap_or_default();
+    let in_folder = |path: &str| {
+        folder
+            .and_then(|folder| path.strip_prefix(folder.trim_end_matches('/')))
+            .and_then(|path| path.strip_prefix('/'))
+            .unwrap_or(path)
+            .to_string()
+    };
+    let mut lines = EditedLines::of(path);
+    let mut edit = match change.get("type").and_then(Value::as_str)? {
+        "add" => {
+            text("content").lines().for_each(|line| lines.add(line));
+            file_edit(FileOp::Add, in_folder(path), None)
+        }
+        "delete" => {
+            text("content").lines().for_each(|line| lines.remove(line));
+            file_edit(FileOp::Delete, in_folder(path), None)
+        }
+        "update" => {
+            // Only hunks, without the two lines that name the files.
+            for line in text("unified_diff").lines() {
+                count_line(&mut lines, line);
             }
-        } else if let Some(path) = header("*** Delete File: ") {
-            updating = false;
-            if !path.is_empty() {
-                files.push((path.to_string(), None));
-            }
-        } else if let Some(target) = header("*** Move to: ") {
-            if let Some(last) = files.last_mut().filter(|_| updating && !target.is_empty()) {
-                last.0 = target.to_string();
-            }
-        } else if let Some((_, Some(lines))) =
-            files.last_mut().filter(|_| !trimmed.starts_with("***"))
-        {
-            if let Some(added) = line.strip_prefix('+') {
-                lines.add(added);
-            } else if let Some(removed) = line.strip_prefix('-') {
-                lines.remove(removed);
+            match non_empty_str(change.get("move_path")) {
+                Some(target) => file_edit(FileOp::Move, in_folder(target), Some(in_folder(path))),
+                None => file_edit(FileOp::Edit, in_folder(path), None),
             }
         }
+        _ => return None,
+    };
+    if let RawKind::FileEdit { status, .. } = &mut edit {
+        *status = applied;
     }
-    files
-        .into_iter()
-        .filter_map(|(path, lines)| Some((path, lines?)))
-        .collect()
+    Some((edit, lines))
+}
+
+fn file_edit(op: FileOp, path: String, from_path: Option<String>) -> RawKind {
+    RawKind::FileEdit {
+        tool: "apply_patch".to_string(),
+        op,
+        path,
+        from_path,
+        status: None,
+    }
+}
+
+/// Counts a line of a diff when it adds or removes one.
+fn count_line(lines: &mut EditedLines, line: &str) {
+    if let Some(added) = line.strip_prefix('+') {
+        lines.add(added);
+    } else if let Some(removed) = line.strip_prefix('-') {
+        lines.remove(removed);
+    }
 }
 
 // ── Code-mode scripts ───────────────────────────────────────────────
@@ -2448,7 +2628,7 @@ mod tests {
             patch_files("*** Add File: a\n*** Move to: b\n*** Update File: c\r\n*** Move to: \n");
         let paths: Vec<_> = edits
             .iter()
-            .map(|edit| match edit {
+            .map(|(edit, _)| match edit {
                 RawKind::FileEdit {
                     op,
                     path,
@@ -3391,6 +3571,283 @@ mod tests {
                     "op": "edit", "path": "q.rs", "callId": "c2"}),
                 json!({"timestamp": at(12), "kind": "turnEnd"}),
             ]
+        );
+    }
+
+    // ── Patch records ───────────────────────────────────────────────
+
+    /// A header of a rollout that keeps a record of each patch.
+    fn paginated_meta() -> String {
+        line(
+            0,
+            "session_meta",
+            json!({"id": THREAD, "cwd": "/synthetic/project", "source": "cli",
+                "history_mode": "paginated"}),
+        )
+    }
+
+    fn patch_record(seconds: u32, id: &str, status: &str, changes: Value) -> String {
+        event(
+            seconds,
+            json!({"type": "item_completed", "turn_id": "t1", "item": {"type": "FileChange",
+                "id": id, "changes": changes, "status": status, "stdout": "", "stderr": ""}}),
+        )
+    }
+
+    fn output(seconds: u32, call_id: &str, output: &str) -> String {
+        item(
+            seconds,
+            json!({"type": "function_call_output", "call_id": call_id, "output": output}),
+        )
+    }
+
+    /// `(time, op, path, from, status, call id)` of each edit.
+    fn edits(activity: &SessionActivity) -> Vec<Value> {
+        activity
+            .events
+            .iter()
+            .filter(|event| kind_name(event) == "fileEdit")
+            .map(|event| {
+                let event = serde_json::to_value(event).unwrap();
+                json!([
+                    event["timestamp"],
+                    event["op"],
+                    event["path"],
+                    event["fromPath"],
+                    event["status"],
+                    event["callId"]
+                ])
+            })
+            .collect()
+    }
+
+    fn counts(raw: &RawActivity) -> Vec<(&str, u32, u32)> {
+        let counts = raw.review.line_counts.iter();
+        counts
+            .map(|count| (count.path.as_str(), count.added, count.removed))
+            .collect()
+    }
+
+    #[test]
+    fn synthetic_patch_records_show_what_a_script_changed() {
+        let script = "for (const f of [\"one\", \"two\"]) {\n  \
+            await tools.apply_patch(`*** Begin Patch\n*** Add File: notes/${f}.md\n+# ${f}\n*** End Patch`);\n}\n\
+            await tools.apply_patch(\"*** Begin Patch\\n*** Update File: a.py\\n@@\\n-1\\n+2\\n*** End Patch\");";
+        let lines = [
+            paginated_meta(),
+            script_call(1, "s1", script),
+            patch_record(
+                2,
+                "exec-1",
+                "completed",
+                json!({"/synthetic/project/notes/one.md": {"type": "add", "content": "# one\ntext\n"}}),
+            ),
+            patch_record(
+                3,
+                "exec-2",
+                "completed",
+                json!({"/synthetic/project/notes/two.md": {"type": "add", "content": "# two\n"}}),
+            ),
+            patch_record(
+                4,
+                "exec-3",
+                "completed",
+                json!({"/synthetic/project/a.py": {"type": "update", "move_path": null,
+                    "unified_diff": "@@ -1,3 +1,3 @@\n def a():\n-    1\n+    2\n+    3\n"}}),
+            ),
+            output(5, "s1", "Script completed"),
+        ];
+        assert_eq!(
+            edits(&synthetic_activity(&lines)),
+            [
+                json!([at(2), "add", "notes/one.md", null, "ok", "s1"]),
+                json!([at(3), "add", "notes/two.md", null, "ok", "s1"]),
+                json!([at(4), "edit", "a.py", null, "ok", "s1"]),
+            ]
+        );
+        assert_eq!(
+            counts(&synthetic_raw(&lines)),
+            [
+                ("notes/one.md", 2, 0),
+                ("notes/two.md", 1, 0),
+                ("a.py", 2, 1)
+            ]
+        );
+    }
+
+    #[test]
+    fn synthetic_a_patch_record_stands_for_its_call() {
+        let patch = "*** Begin Patch\n*** Update File: a.md\n@@\n-a\n+b\n*** End Patch";
+        let update = |path: &str, to: Value| json!({path: {"type": "update", "unified_diff": "@@ -1 +1 @@\n-a\n+b\n", "move_path": to}});
+        let mut two_files = update(
+            "/synthetic/project/one.md",
+            json!("/synthetic/project/first.md"),
+        );
+        two_files["/synthetic/project/two.md"] = json!({"type": "delete", "content": "x\ny\n"});
+        let lines = [
+            paginated_meta(),
+            item(
+                1,
+                json!({"type": "custom_tool_call", "name": "apply_patch", "call_id": "p1", "input": patch}),
+            ),
+            patch_record(
+                2,
+                "p1",
+                "completed",
+                update("/synthetic/project/a.md", json!(null)),
+            ),
+            output(
+                3,
+                "p1",
+                "Exit code: 0\nWall time: 0 seconds\nOutput:\nSuccess.",
+            ),
+            // From another folder: the patch names the file from there.
+            function_call(
+                4,
+                "exec_command",
+                "p2",
+                json!({"cmd": format!("cd docs && apply_patch <<'EOF'\n{patch}\nEOF")}),
+            ),
+            patch_record(
+                5,
+                "p2",
+                "completed",
+                update("/synthetic/project/docs/a.md", json!(null)),
+            ),
+            output(6, "p2", "Wall time: 0.0000 seconds\nOutput:\nExit code: 0"),
+            function_call(
+                7,
+                "exec_command",
+                "p3",
+                json!({"cmd": format!("apply_patch <<'EOF'\n{patch}\nEOF"), "workdir": "/elsewhere"}),
+            ),
+            patch_record(8, "p3", "completed", update("/elsewhere/a.md", json!(null))),
+            // The person said no.
+            function_call(9, "apply_patch", "p4", json!({"input": patch})),
+            patch_record(
+                10,
+                "p4",
+                "declined",
+                update("/synthetic/project/a.md", json!(null)),
+            ),
+            script_call(11, "s1", "await tools.apply_patch(p);"),
+            patch_record(12, "exec-1", "completed", two_files),
+        ];
+        assert_eq!(
+            edits(&synthetic_activity(&lines)),
+            [
+                json!([at(2), "edit", "a.md", null, "ok", "p1"]),
+                json!([at(5), "edit", "docs/a.md", null, "ok", "p2"]),
+                json!([at(8), "edit", "/elsewhere/a.md", null, "ok", "p3"]),
+                json!([at(10), "edit", "a.md", null, "error", "p4"]),
+                json!([at(12), "move", "first.md", "one.md", "ok", "s1"]),
+                json!([at(12), "delete", "two.md", null, "ok", "s1"]),
+            ]
+        );
+        assert_eq!(kinds(&synthetic_activity(&lines)), ["fileEdit"; 6]);
+        assert_eq!(
+            counts(&synthetic_raw(&lines)),
+            [
+                ("a.md", 1, 1),
+                ("docs/a.md", 1, 1),
+                ("/elsewhere/a.md", 1, 1),
+                ("first.md", 1, 1),
+                ("two.md", 0, 2)
+            ]
+        );
+    }
+
+    #[test]
+    fn synthetic_a_patch_without_a_record_was_not_applied() {
+        let patch = "*** Begin Patch\n*** Update File: a.md\n@@\n-a\n+b\n*** End Patch";
+        let literal = format!("await tools.apply_patch({patch:?});");
+        let direct = |seconds, call: &str| {
+            item(
+                seconds,
+                json!({"type": "custom_tool_call", "name": "apply_patch", "call_id": call, "input": patch}),
+            )
+        };
+        let failed = "apply_patch verification failed: Failed to find expected lines in /a.md:\na";
+        let mut lines = vec![
+            paginated_meta(),
+            script_call(1, "s1", &literal),
+            output(2, "s1", "Script completed"),
+            direct(3, "p1"),
+            output(4, "p1", failed),
+            direct(5, "p2"),
+            output(6, "p2", "Command blocked by a hook"),
+        ];
+        let activity = synthetic_activity(&lines);
+        assert_eq!(
+            edits(&activity),
+            [
+                json!([at(3), "edit", "a.md", null, "error", "p1"]),
+                json!([at(5), "edit", "a.md", null, "error", "p2"]),
+            ]
+        );
+        assert!(activity.summary.files_changed.is_empty());
+
+        // A rollout that may not have such records: only what the output
+        // says is known.
+        lines[0] = meta(0);
+        assert_eq!(
+            edits(&synthetic_activity(&lines)),
+            [
+                json!([at(1), "edit", "a.md", null, null, "s1"]),
+                json!([at(3), "edit", "a.md", null, "error", "p1"]),
+                json!([at(5), "edit", "a.md", null, null, "p2"]),
+            ]
+        );
+        // The same when its records do not say what changed.
+        lines[0] = paginated_meta();
+        lines.push(event(
+            7,
+            json!({"type": "item_completed", "item": {"type": "FileChange"}}),
+        ));
+        assert_eq!(edits(&synthetic_activity(&lines)).len(), 3);
+    }
+
+    /// Legacy rollouts keep the older event, with the same facts.
+    #[test]
+    fn synthetic_legacy_patch_records() {
+        let lines = [
+            meta(0),
+            script_call(1, "s1", "await tools.apply_patch(p);"),
+            script_call(2, "s2", "await tools.exec_command({cmd: \"ls\"});"),
+            event(
+                3,
+                json!({"type": "patch_apply_end", "call_id": "exec-1", "success": true,
+                    "status": "completed", "stdout": "", "stderr": "",
+                    "changes": {"/synthetic/project/a.md": {"type": "add", "content": "x"}}}),
+            ),
+        ];
+        // Two scripts run: which of them changed the file is not known.
+        assert_eq!(
+            edits(&synthetic_activity(&lines)),
+            [json!([at(3), "add", "a.md", null, "ok", "exec-1"])]
+        );
+    }
+
+    /// A resumed thread's second file repeats the start of the first.
+    #[test]
+    fn synthetic_a_repeated_patch_record_counts_once() {
+        let change = json!({"/synthetic/project/a.md": {"type": "add", "content": "x"}});
+        let first = [
+            paginated_meta(),
+            script_call(1, "s1", "await tools.apply_patch(p);"),
+            patch_record(2, "exec-1", "completed", change),
+            output(3, "s1", "Script completed"),
+        ];
+        let mut second = first.to_vec();
+        second.push(event(70, json!({"type": "task_started"})));
+        let root = synthetic_root(&[
+            (&rollout_name("2026-03-01", "10-00-00", THREAD), &first),
+            (&rollout_name("2026-03-02", "10-00-00", THREAD), &second),
+        ]);
+        let activity = activity_under(root.path());
+        assert_eq!(
+            edits(&activity),
+            [json!([at(2), "add", "a.md", null, "ok", "s1"])]
         );
     }
 
