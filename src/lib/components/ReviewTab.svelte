@@ -1476,7 +1476,8 @@
 		border-top: 1px solid var(--border-muted);
 		background: var(--bg-base);
 	}
-	.keys { margin-left: auto; font-family: var(--font-mono); font-size: 11px; color: var(--text-muted); white-space: nowrap; }
+	/* Gives way first when the row is too narrow for the buttons. */
+	.keys { margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-family: var(--font-mono); font-size: 11px; color: var(--text-muted); white-space: nowrap; }
 	.btn {
 		font-family: var(--font-mono);
 		font-size: 11px;

@@ -16,6 +16,7 @@ pub(crate) fn recorded() -> Vec<Recorded> {
     let mut files: Vec<_> = std::fs::read_dir(folder)
         .unwrap()
         .map(|file| file.unwrap().path())
+        .filter(|file| file.extension().is_some_and(|extension| extension == "txt"))
         .collect();
     files.sort();
     let mut out = Vec::new();
