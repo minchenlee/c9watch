@@ -163,6 +163,7 @@ pub mod enrichment;
 pub use enrichment::{detect_and_enrich_sessions, Session};
 
 pub mod sanitize;
+mod shell;
 pub use sanitize::strip_system_tags;
 
 pub mod conversation;
