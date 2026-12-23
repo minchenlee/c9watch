@@ -116,6 +116,135 @@ pub(crate) fn run_in(words: &[String]) -> Option<Found> {
     None
 }
 
+/// Which tests a test run asks for.
+#[derive(Debug, PartialEq)]
+pub(crate) struct RunScope {
+    /// `cargo test`, `npm run test:unit`
+    program: Vec<String>,
+    /// Files, folders and names after it; none for all tests.
+    names: Vec<String>,
+    /// Options that choose among them (`-k login`).
+    filters: Vec<String>,
+}
+
+impl RunScope {
+    /// Of the first run in `command`.
+    pub fn of(command: &str) -> Option<Self> {
+        let segments = segments(command);
+        let words = segments.iter().map(|segment| segment.words.as_slice());
+        let words = words.filter(|words| run_in(words).is_some()).next()?;
+        let words = &words[program_at(words)?.at..];
+        let end = (1..=words.len()).find(|end| run_in(&words[..*end]).is_some())?;
+        let mut scope = Self {
+            program: words[..end].to_vec(),
+            names: Vec::new(),
+            filters: Vec::new(),
+        };
+        // `npm test` is `npm run test`.
+        scope.program.retain(|word| word != "run");
+        let mut rest = words[end..].iter();
+        while let Some(word) = rest.next() {
+            let option = word.split(['=', ':']).next().unwrap_or(word);
+            if CHOOSING_OPTIONS.contains(&option) {
+                let value = if option.len() < word.len() {
+                    None
+                } else {
+                    rest.next()
+                };
+                scope
+                    .filters
+                    .push(format!("{word} {}", value.map_or("", |value| value)));
+            } else if VALUE_OPTIONS.contains(&word.as_str()) {
+                rest.next();
+            } else if !word.starts_with('-') && word != "run" {
+                let name = word.trim_end_matches("...").trim_end_matches('/');
+                let name = name.trim_start_matches("./");
+                if !matches!(name, "" | ".") {
+                    scope.names.push(name.to_string());
+                }
+            }
+        }
+        Some(scope)
+    }
+
+    /// Whether all that `other` runs is in this run too.
+    pub fn covers(&self, other: &Self) -> bool {
+        let holds = |name: &str, inner: &str| {
+            inner
+                .strip_prefix(name)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', ':']))
+        };
+        self.program == other.program
+            && self
+                .filters
+                .iter()
+                .all(|filter| other.filters.contains(filter))
+            && (self.names.is_empty()
+                || !other.names.is_empty()
+                    && other
+                        .names
+                        .iter()
+                        .all(|inner| self.names.iter().any(|name| holds(name, inner))))
+    }
+}
+
+/// Options that choose which tests run, with their value.
+const CHOOSING_OPTIONS: &[&str] = &[
+    "-k",
+    "-m",
+    "-t",
+    "-g",
+    "-p",
+    "-run",
+    "--run",
+    "--grep",
+    "--filter",
+    "--test",
+    "--tests",
+    "--testNamePattern",
+    "--testPathPattern",
+    "--testPathPatterns",
+    "--package",
+    "--spec",
+    "--project",
+    "--testsuite",
+    "-only-testing",
+    "-Dtest",
+    "--example",
+    "--bin",
+];
+
+/// Options whose value is no test.
+const VALUE_OPTIONS: &[&str] = &[
+    "-j",
+    "-n",
+    "-c",
+    "-o",
+    "--jobs",
+    "--reporter",
+    "--reporters",
+    "--format",
+    "--color",
+    "--workers",
+    "--maxWorkers",
+    "--threads",
+    "--test-threads",
+    "--timeout",
+    "--testTimeout",
+    "--retries",
+    "--seed",
+    "--tb",
+    "--config",
+    "--output",
+    "--outputFile",
+    "--log-level",
+    "--features",
+    "--profile",
+    "--target",
+    "--count",
+    "-count",
+];
+
 /// `vitest@latest`, `/usr/bin/pytest`, `phpunit.phar`: the tool's name.
 fn tool_name(program: &str) -> String {
     let name = program_name(program);
@@ -186,9 +315,12 @@ fn launched(words: &[String]) -> Option<&[String]> {
             }
             "bundle" => is(1, &["exec"]).then_some(2),
             "direnv" => is(1, &["exec"]).then_some(3),
-            "cross-env" => {
-                Some(1 + words[1..].iter().take_while(|word| is_assignment(word)).count())
-            }
+            "cross-env" => Some(
+                1 + words[1..]
+                    .iter()
+                    .take_while(|word| is_assignment(word))
+                    .count(),
+            ),
             "mise" | "dotenvx" | "dotenv" | "op" | "doppler" | "infisical" => past_dashes(),
             "nix" => words
                 .iter()
@@ -359,7 +491,10 @@ fn known_tool(name: &str, args: &[String]) -> Option<Option<Found>> {
         "deno" => match sub {
             "test" => test(Runner::Deno),
             "check" | "lint" => check(Runner::Script),
-            "task" => words().nth(1).and_then(|task| name_kind(task)).and_then(script),
+            "task" => words()
+                .nth(1)
+                .and_then(|task| name_kind(task))
+                .and_then(script),
             _ => None,
         },
         "swift" => match sub_with(&["--package-path", "-c", "--configuration"]).0 {
@@ -454,9 +589,7 @@ fn known_tool(name: &str, args: &[String]) -> Option<Option<Found>> {
             Some(CheckKind::Check) => check(Runner::Script),
             None => None,
         },
-        "webpack" | "rollup" | "tsup" | "tsdown" | "esbuild" | "parcel" => {
-            check(Runner::Build)
-        }
+        "webpack" | "rollup" | "tsup" | "tsdown" | "esbuild" | "parcel" => check(Runner::Build),
         "mvn" | "mvnw" | "cmake" | "golangci-lint" | "biome" | "pre-commit" | "prek"
         | "lefthook" => None,
         _ => return None,
@@ -550,15 +683,23 @@ fn script_run(interpreter: &str, args: &[String]) -> Option<Found> {
 /// The kind of a script file of the project, by its name. A scratch file
 /// (`/tmp/test.py`) tries something out: it is no test run.
 fn file_kind(path: &str) -> Option<CheckKind> {
-    if ["/tmp/", "/private/tmp/", "/var/folders/", "$TMPDIR", "${TMPDIR"]
-        .iter()
-        .any(|temp| path.starts_with(temp))
+    if [
+        "/tmp/",
+        "/private/tmp/",
+        "/var/folders/",
+        "$TMPDIR",
+        "${TMPDIR",
+    ]
+    .iter()
+    .any(|temp| path.starts_with(temp))
     {
         return None;
     }
     let name = path.rsplit('/').next().unwrap_or(path);
     let stem = name.split('.').next().unwrap_or(name);
-    let is_test_file = [".test.", ".spec.", "_test."].iter().any(|t| name.contains(t));
+    let is_test_file = [".test.", ".spec.", "_test."]
+        .iter()
+        .any(|t| name.contains(t));
     match name_kind(stem) {
         Some(CheckKind::Test) => Some(CheckKind::Test),
         _ if is_test_file => Some(CheckKind::Test),
@@ -567,8 +708,16 @@ fn file_kind(path: &str) -> Option<CheckKind> {
             if name_parts(stem).iter().all(|part| {
                 matches!(
                     part.as_str(),
-                    "lint" | "build" | "check" | "checks" | "typecheck" | "types" | "verify" | "ci"
-                        | "all" | "run"
+                    "lint"
+                        | "build"
+                        | "check"
+                        | "checks"
+                        | "typecheck"
+                        | "types"
+                        | "verify"
+                        | "ci"
+                        | "all"
+                        | "run"
                 )
             }) =>
         {
@@ -602,15 +751,67 @@ fn name_kind(name: &str) -> Option<CheckKind> {
     let parts = name_parts(name);
     let has = |words: &[&str]| parts.iter().any(|part| words.contains(&part.as_str()));
     if has(&[
-        "watch", "setup", "install", "prepare", "clean", "gen", "generate", "codegen", "update",
-        "create", "new", "add", "serve", "server", "start", "stop", "dev", "ui", "open", "debug",
-        "data", "seed", "report", "docs", "deploy", "publish", "release", "env", "config", "up",
-        "down", "reset", "fixture", "fixtures", "download", "browsers", "image", "storybook",
+        "watch",
+        "setup",
+        "install",
+        "prepare",
+        "clean",
+        "gen",
+        "generate",
+        "codegen",
+        "update",
+        "create",
+        "new",
+        "add",
+        "serve",
+        "server",
+        "start",
+        "stop",
+        "dev",
+        "ui",
+        "open",
+        "debug",
+        "data",
+        "seed",
+        "report",
+        "docs",
+        "deploy",
+        "publish",
+        "release",
+        "env",
+        "config",
+        "up",
+        "down",
+        "reset",
+        "fixture",
+        "fixtures",
+        "download",
+        "browsers",
+        "image",
+        "storybook",
     ]) {
         None
-    } else if has(&["lint", "types", "typecheck", "tsc", "build", "compile", "eslint", "clippy"]) {
+    } else if has(&[
+        "lint",
+        "types",
+        "typecheck",
+        "tsc",
+        "build",
+        "compile",
+        "eslint",
+        "clippy",
+    ]) {
         Some(CheckKind::Check)
-    } else if has(&["test", "tests", "e2e", "spec", "specs", "unittest", "unittests", "runtests"]) {
+    } else if has(&[
+        "test",
+        "tests",
+        "e2e",
+        "spec",
+        "specs",
+        "unittest",
+        "unittests",
+        "runtests",
+    ]) {
         Some(CheckKind::Test)
     } else if has(&["check", "checks", "verify", "validate", "ci"]) {
         Some(CheckKind::Check)

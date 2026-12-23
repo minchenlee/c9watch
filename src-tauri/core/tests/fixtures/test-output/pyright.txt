@@ -1,0 +1,6 @@
+######## exit 1: pyright a.py
+/work/py-check-bad/a.py
+  /work/py-check-bad/a.py:3:12 - error: Operator "+" not supported for types "int" and "Literal['a']" (reportOperatorIssue)
+1 error, 0 warnings, 0 informations
+######## exit 0: pyright a.py
+0 errors, 0 warnings, 0 informations

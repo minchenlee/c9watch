@@ -34,8 +34,12 @@ pub(crate) enum Ended {
     Ok,
     /// With another one, which may not be recorded.
     Failed(Option<i64>),
-    /// It runs in the background, or was refused or stopped.
-    Unknown,
+    /// It runs in the background, and how it ended is not recorded (yet).
+    Background,
+    /// Someone stopped it.
+    Stopped,
+    /// It was refused: nothing ran.
+    Refused,
 }
 
 /// What a command printed, as its record holds it.
@@ -64,6 +68,38 @@ pub struct RunOutcome {
     pub none_ran: bool,
 }
 
+impl RunOutcome {
+    fn is_known(&self) -> bool {
+        self.result != RunResult::Unknown || self.none_ran
+    }
+
+    /// This, from how the run ended, with what a look at its output says.
+    pub(crate) fn with_output(self, shown: Self) -> Self {
+        if shown.none_ran || (!self.is_known() && shown.is_known()) {
+            return shown;
+        }
+        Self {
+            line: shown.line.filter(|_| self.result == shown.result),
+            ..self
+        }
+    }
+
+    /// This, after an earlier look at the same run: `later` can be from
+    /// less of its output, or from its exit status alone.
+    pub(crate) fn updated(self, later: Self) -> Self {
+        let by_status = later.result == RunResult::Passed && later.line.is_none();
+        if (self.is_known() && !later.is_known()) || (self.none_ran && by_status) {
+            return self;
+        }
+        Self {
+            line: later
+                .line
+                .or(self.line.filter(|_| self.result == later.result)),
+            ..later
+        }
+    }
+}
+
 const PIPED: &str = "piped";
 const OR_AFTER: &str = "followed by ||";
 const BACKGROUND: &str = "in the background";
@@ -74,6 +110,7 @@ const ELSEWHERE: &str = "its exit status is not known";
 const NONE_RAN: &str = "no test ran";
 const NOT_STARTED: &str = "did not start";
 const STOPPED: &str = "stopped before its end";
+const REFUSED: &str = "did not run";
 
 /// Why the exit status of a test or check command does not tell whether
 /// the tests passed, if it does not: the run is piped into another
@@ -84,11 +121,7 @@ pub fn status_unknown_because(command: &str) -> Option<&'static str> {
 
 /// The result of a command that is a test run or a check; `None` for any
 /// other command.
-pub(crate) fn outcome(
-    command: &str,
-    ended: Ended,
-    printed: Option<Printed>,
-) -> Option<RunOutcome> {
+pub(crate) fn outcome(command: &str, ended: Ended, printed: Option<Printed>) -> Option<RunOutcome> {
     if !may_be_run(command) {
         return None;
     }
@@ -99,6 +132,15 @@ pub(crate) fn outcome(
         .filter_map(|(at, segment)| Some((at, run_in(&segment.words)?)))
         .collect();
     let kind = kind_of(runs.iter().map(|(_, run)| *run))?;
+    if ended == Ended::Refused {
+        return Some(RunOutcome {
+            kind,
+            result: RunResult::Unknown,
+            unknown_because: Some(REFUSED),
+            line: None,
+            none_ran: true,
+        });
+    }
     let tree = steps(&segments, 0);
     let mut places = vec![None; segments.len()];
     place(&tree, &Place::default(), &mut places);
@@ -149,6 +191,8 @@ pub(crate) fn outcome(
                 (None, Some(Said::Failed(line))) => One::Failed(Some(line.clone())),
                 (None, said) => {
                     let because = match place {
+                        _ if ended == Ended::Background => BACKGROUND,
+                        _ if ended == Ended::Stopped => STOPPED,
                         None => CAPTURED,
                         Some(place) if place.background => BACKGROUND,
                         Some(place) if place.branch => BRANCH,
@@ -260,8 +304,10 @@ fn place<'a>(steps: &'a [Step], outer: &Place<'a>, out: &mut [Option<Place<'a>>]
         let pipe = steps[at..].iter().take_while(|s| s.op == "|").count();
         let pipe_end = (at + pipe).min(last);
         let mut here = outer.clone();
-        here.readers
-            .splice(0..0, steps[at + 1..=pipe_end.max(at)].iter().map(|s| &s.part));
+        here.readers.splice(
+            0..0,
+            steps[at + 1..=pipe_end.max(at)].iter().map(|s| &s.part),
+        );
         here.reads_pipe |= at > 0 && steps[at - 1].op == "|";
         for later in &steps[pipe_end..] {
             match later.op {
@@ -343,10 +389,18 @@ fn filter(words: &[String]) -> Filter {
         // Colors and carriage returns are dropped before the lines are
         // read, so a line that something else was done to does not match.
         "tr" => Filter::Whole,
-        "sed" if args.iter().all(|arg| arg.starts_with("s/") || matches!(arg.as_str(), "-E" | "-r" | "-e")) => {
+        "sed"
+            if args
+                .iter()
+                .all(|arg| arg.starts_with("s/") || matches!(arg.as_str(), "-E" | "-r" | "-e")) =>
+        {
             Filter::Whole
         }
-        "cut" if args.iter().any(|arg| arg.starts_with("-c1-") || arg.starts_with("1-")) => {
+        "cut"
+            if args
+                .iter()
+                .any(|arg| arg.starts_with("-c1-") || arg.starts_with("1-")) =>
+        {
             Filter::Whole
         }
         "grep" | "egrep" | "fgrep" | "zgrep" | "rg" => {
@@ -741,7 +795,10 @@ impl<'a> Record<'a> {
         }
         let mut best: Option<(usize, View)> = None;
         for (later, segment) in self.segments.iter().enumerate().skip(at + 1) {
-            let Some(place) = self.places[later].as_ref().filter(|place| !place.reads_pipe) else {
+            let Some(place) = self.places[later]
+                .as_ref()
+                .filter(|place| !place.reads_pipe)
+            else {
                 continue;
             };
             let Some(file) = files.iter().find(|file| segment.words[1..].contains(file)) else {
@@ -817,7 +874,10 @@ impl<'a> Record<'a> {
                 view,
                 times,
                 coverage: words.iter().any(|word| {
-                    word.contains("coverage") || word.contains("--cov") || word == "c8" || word == "nyc"
+                    word.contains("coverage")
+                        || word.contains("--cov")
+                        || word == "c8"
+                        || word == "nyc"
                 }),
             };
             match parts.iter_mut().find(|(part, _)| *part == lines) {
@@ -827,7 +887,10 @@ impl<'a> Record<'a> {
         }
         for ((start, end), runs) in parts {
             let (indexes, runs): (Vec<usize>, Vec<Run>) = runs.into_iter().unzip();
-            for (index, said) in indexes.into_iter().zip(read(&self.lines[start..end], &runs)) {
+            for (index, said) in indexes
+                .into_iter()
+                .zip(read(&self.lines[start..end], &runs))
+            {
                 out[index] = said;
             }
         }
@@ -983,9 +1046,8 @@ impl<'a> Flow<'a> {
             } else if echo.times == 0 && record.whole {
                 // It may be the end of another line.
                 let text = echo.pattern.as_str().trim_matches(['^', '$']);
-                let glued = Regex::new(text).is_ok_and(|text| {
-                    record.lines.iter().any(|line| text.is_match(line))
-                });
+                let glued = Regex::new(text)
+                    .is_ok_and(|text| record.lines.iter().any(|line| text.is_match(line)));
                 let is_plain = places[echo.at]
                     .as_ref()
                     .is_some_and(|place| place.readers.is_empty());
@@ -1056,7 +1118,7 @@ impl<'a> Flow<'a> {
                 Ended::Ok => self.status == Code::Ok,
                 Ended::Failed(None) => self.status != Code::Ok,
                 Ended::Failed(Some(code)) => code != 0 && self.status.can_be(code),
-                Ended::Unknown => true,
+                Ended::Background | Ended::Stopped | Ended::Refused => true,
             };
             let seen = self
                 .did_run
@@ -1170,9 +1232,7 @@ impl<'a> Flow<'a> {
                         Code::Ok => Code::Fail(Some(1)),
                         Code::Fail(_) => Code::Ok,
                     };
-                } else if first.errexit
-                    && self.status != Code::Ok
-                    && !matches!(after, "&&" | "||")
+                } else if first.errexit && self.status != Code::Ok && !matches!(after, "&&" | "||")
                 {
                     return true;
                 }

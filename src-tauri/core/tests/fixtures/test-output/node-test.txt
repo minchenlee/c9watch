@@ -1,0 +1,309 @@
+######## exit 1: node --test --test-reporter=tap
+TAP version 13
+# Subtest: math
+    # Subtest: adds 0
+    ok 1 - adds 0
+      ---
+      duration_ms: 0.81409
+      type: 'test'
+      ...
+    # Subtest: adds 1
+    ok 2 - adds 1
+      ---
+      duration_ms: 0.122789
+[...]
+      duration_ms: 0.10913
+      type: 'test'
+      ...
+    # Subtest: last
+    not ok 5 - last
+      ---
+      duration_ms: 0.530846
+      type: 'test'
+      location: '/work/js-nodetest/test/a.test.js:5:3'
+      failureType: 'testCodeFailure'
+      error: '1 == 2'
+      code: 'ERR_ASSERTION'
+      name: 'AssertionError'
+      expected: 2
+      actual: 1
+      operator: '=='
+      stack: |-
+        TestContext.<anonymous> (/work/js-nodetest/test/a.test.js:5:31)
+        Test.runInAsyncScope (node:async_hooks:214:14)
+        Test.run (node:internal/test_runner/test:1047:25)
+        Suite.processPendingSubtests (node:internal/test_runner/test:744:18)
+        Test.postRun (node:internal/test_runner/test:1173:19)
+        Test.run (node:internal/test_runner/test:1101:12)
+        async Suite.processPendingSubtests (node:internal/test_runner/test:744:7)
+      ...
+    1..5
+not ok 1 - math
+  ---
+  duration_ms: 2.593594
+  type: 'suite'
+  location: '/work/js-nodetest/test/a.test.js:3:1'
+  failureType: 'subtestsFailed'
+  error: '1 subtest failed'
+  code: 'ERR_TEST_FAILURE'
+  ...
+1..1
+# tests 5
+# suites 1
+# pass 4
+# fail 1
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 83.584152
+######## exit 0: node --test --test-reporter=tap
+TAP version 13
+# Subtest: math
+    # Subtest: adds 0
+    ok 1 - adds 0
+      ---
+      duration_ms: 0.824675
+      type: 'test'
+      ...
+    # Subtest: adds 1
+    ok 2 - adds 1
+      ---
+      duration_ms: 0.12768
+      type: 'test'
+      ...
+    # Subtest: adds 2
+    ok 3 - adds 2
+      ---
+      duration_ms: 0.114842
+      type: 'test'
+      ...
+    # Subtest: adds 3
+    ok 4 - adds 3
+      ---
+      duration_ms: 0.075591
+      type: 'test'
+      ...
+    # Subtest: last
+    ok 5 - last
+      ---
+      duration_ms: 0.085566
+      type: 'test'
+      ...
+    1..5
+ok 1 - math
+  ---
+  duration_ms: 2.265577
+  type: 'suite'
+  ...
+1..1
+# tests 5
+# suites 1
+# pass 5
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 86.73608
+######## exit 1: node --test
+TAP version 13
+# node:internal/modules/cjs/loader:1433
+#   throw err;
+#   ^
+# Error: Cannot find module './nope.js'
+# Require stack:
+# - /work/js-nodetest/test/a.test.js
+#     at Function._resolveFilename (node:internal/modules/cjs/loader:1430:15)
+#     at defaultResolveImpl (node:internal/modules/cjs/loader:1040:19)
+#     at resolveForCJSWithHooks (node:internal/modules/cjs/loader:1045:22)
+#     at Function._load (node:internal/modules/cjs/loader:1216:25)
+#     at wrapModuleLoad (node:internal/modules/cjs/loader:254:19)
+#     at Module.require (node:internal/modules/cjs/loader:1527:12)
+#     at require (node:internal/modules/helpers:147:16)
+#     at Object.<anonymous> (/work/js-nodetest/test/a.test.js:2:21)
+#     at Module._compile (node:internal/modules/cjs/loader:1781:14)
+#     at Object..js (node:internal/modules/cjs/loader:1913:10) {
+#   code: 'MODULE_NOT_FOUND',
+#   requireStack: [ '/work/js-nodetest/test/a.test.js' ]
+# }
+# Node.js v22.24.0
+# Subtest: test/a.test.js
+not ok 1 - test/a.test.js
+  ---
+  duration_ms: 42.558756
+  type: 'test'
+  location: '/work/js-nodetest/test/a.test.js:1:1'
+  failureType: 'testCodeFailure'
+  exitCode: 1
+  signal: ~
+  error: 'test failed'
+  code: 'ERR_TEST_FAILURE'
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 0
+# fail 1
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 54.137768
+######## exit 1: node --test
+TAP version 13
+# Subtest: math
+    # Subtest: adds 0
+    ok 1 - adds 0
+      ---
+      duration_ms: 0.947461
+      type: 'test'
+      ...
+    # Subtest: adds 1
+    ok 2 - adds 1
+      ---
+      duration_ms: 0.111004
+[...]
+      duration_ms: 0.053055
+      type: 'test'
+      ...
+    # Subtest: last
+    not ok 5 - last
+      ---
+      duration_ms: 0.487284
+      type: 'test'
+      location: '/work/js-nodetest/test/a.test.js:5:3'
+      failureType: 'testCodeFailure'
+      error: '1 == 2'
+      code: 'ERR_ASSERTION'
+      name: 'AssertionError'
+      expected: 2
+      actual: 1
+      operator: '=='
+      stack: |-
+        TestContext.<anonymous> (/work/js-nodetest/test/a.test.js:5:31)
+        Test.runInAsyncScope (node:async_hooks:214:14)
+        Test.run (node:internal/test_runner/test:1047:25)
+        Suite.processPendingSubtests (node:internal/test_runner/test:744:18)
+        Test.postRun (node:internal/test_runner/test:1173:19)
+        Test.run (node:internal/test_runner/test:1101:12)
+        async Suite.processPendingSubtests (node:internal/test_runner/test:744:7)
+      ...
+    1..5
+not ok 1 - math
+  ---
+  duration_ms: 2.686802
+  type: 'suite'
+  location: '/work/js-nodetest/test/a.test.js:3:1'
+  failureType: 'subtestsFailed'
+  error: '1 subtest failed'
+  code: 'ERR_TEST_FAILURE'
+  ...
+1..1
+# tests 5
+# suites 1
+# pass 4
+# fail 1
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 82.252549
+######## exit 0: node --test
+TAP version 13
+# Subtest: math
+    # Subtest: adds 0
+    ok 1 - adds 0
+      ---
+      duration_ms: 0.632779
+      type: 'test'
+      ...
+    # Subtest: adds 1
+    ok 2 - adds 1
+      ---
+      duration_ms: 0.077824
+      type: 'test'
+      ...
+    # Subtest: adds 2
+    ok 3 - adds 2
+      ---
+      duration_ms: 0.13719
+      type: 'test'
+      ...
+    # Subtest: adds 3
+    ok 4 - adds 3
+      ---
+      duration_ms: 0.053581
+      type: 'test'
+      ...
+    # Subtest: last
+    ok 5 - last
+      ---
+      duration_ms: 0.058987
+      type: 'test'
+      ...
+    1..5
+ok 1 - math
+  ---
+  duration_ms: 1.611129
+  type: 'suite'
+  ...
+1..1
+# tests 5
+# suites 1
+# pass 5
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 71.863269
+######## exit 0: node --test
+TAP version 13
+# Subtest: math
+    # Subtest: adds 0
+    ok 1 - adds 0
+      ---
+      duration_ms: 0.97803
+      type: 'test'
+      ...
+    # Subtest: adds 1
+    ok 2 - adds 1
+      ---
+      duration_ms: 0.134762
+      type: 'test'
+      ...
+    # Subtest: adds 2
+    ok 3 - adds 2
+      ---
+      duration_ms: 0.127472
+      type: 'test'
+      ...
+    # Subtest: adds 3
+    ok 4 - adds 3
+      ---
+      duration_ms: 0.070193
+      type: 'test'
+      ...
+    # Subtest: last
+    ok 5 - last
+      ---
+      duration_ms: 0.160265
+      type: 'test'
+      ...
+    # Subtest: later
+    ok 6 - later # SKIP
+      ---
+      duration_ms: 0.123603
+      type: 'test'
+      ...
+    1..6
+ok 1 - math
+  ---
+  duration_ms: 2.57284
+  type: 'suite'
+  ...
+1..1
+# tests 6
+# suites 1
+# pass 5
+# fail 0
+# cancelled 0
+# skipped 1
+# todo 0
+# duration_ms 68.110865

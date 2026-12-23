@@ -94,7 +94,10 @@ impl Runner {
 
     /// Prints nothing when all is well.
     fn is_silent(self) -> bool {
-        matches!(self, Self::Tsc | Self::Eslint | Self::Flake8 | Self::GoBuild)
+        matches!(
+            self,
+            Self::Tsc | Self::Eslint | Self::Flake8 | Self::GoBuild
+        )
     }
 
     /// Runs no tests: its summary says nothing about them.
@@ -185,28 +188,80 @@ use Runner as R;
 const RULES: &[Rule] = &[
     // cargo test: a summary per test binary; it stops at the first that
     // fails, and says so again on the last lines.
-    rule(R::CargoTest, PartPass, r"^test result: ok\. ([0-9]+) passed; 0 failed;"),
+    rule(
+        R::CargoTest,
+        PartPass,
+        r"^test result: ok\. ([0-9]+) passed; 0 failed;",
+    ),
     rule(R::CargoTest, Fail, r"^test result: FAILED\."),
-    rule(R::CargoTest, Fail, r"^error: (?:test failed, to rerun pass|[0-9]+ targets? failed:|could not compile )"),
-    rule(R::CargoTest, Start, r"^(?:running [0-9]+ tests?$| +Running (?:unittests |[a-z]+/)| +Doc-tests )"),
-    rule(R::Nextest, Pass, r"^ +Summary \[ *[0-9.]+s\] +([0-9]+) tests? run: [0-9]+ passed(?: \([^)]*\))?, [0-9]+ skipped$"),
-    rule(R::Nextest, Fail, r"^ +Summary \[ *[0-9.]+s\] .*(?:failed|timed out)"),
-    rule(R::Nextest, Fail, r"^error: (?:test run failed|could not compile )"),
+    rule(
+        R::CargoTest,
+        Fail,
+        r"^error: (?:test failed, to rerun pass|[0-9]+ targets? failed:|could not compile )",
+    ),
+    rule(
+        R::CargoTest,
+        Start,
+        r"^(?:running [0-9]+ tests?$| +Running (?:unittests |[a-z]+/)| +Doc-tests )",
+    ),
+    rule(
+        R::Nextest,
+        Pass,
+        r"^ +Summary \[ *[0-9.]+s\] +([0-9]+) tests? run: [0-9]+ passed(?: \([^)]*\))?, [0-9]+ skipped$",
+    ),
+    rule(
+        R::Nextest,
+        Fail,
+        r"^ +Summary \[ *[0-9.]+s\] .*(?:failed|timed out)",
+    ),
+    rule(
+        R::Nextest,
+        Fail,
+        r"^error: (?:test run failed|could not compile )",
+    ),
     // Vitest: a file that cannot be loaded fails without a failing test, so
     // both lines count; errors outside a test come after them.
-    rule(R::Vitest, First, r"^\s*Test Files  [0-9]+ passed(?: \| [0-9]+ (?:skipped|todo))* \([0-9]+\)$"),
+    rule(
+        R::Vitest,
+        First,
+        r"^\s*Test Files  [0-9]+ passed(?: \| [0-9]+ (?:skipped|todo))* \([0-9]+\)$",
+    ),
     rule(R::Vitest, Fail, r"^\s*Test Files  (?:.* )?[0-9]+ failed"),
-    rule(R::Vitest, Second, r"^\s*Tests  ([0-9]+) passed(?: \| [0-9]+ (?:expected fail|skipped|todo))* \([0-9]+\)$"),
+    rule(
+        R::Vitest,
+        Second,
+        r"^\s*Tests  ([0-9]+) passed(?: \| [0-9]+ (?:expected fail|skipped|todo))* \([0-9]+\)$",
+    ),
     rule(R::Vitest, Fail, r"^\s*Tests  (?:.* )?[0-9]+ failed"),
     rule(R::Vitest, Fail, r"^\s*(?:Type )?Errors  [0-9]+ errors?$"),
-    rule(R::Vitest, Empty, r"^\s*Tests  [0-9]+ (?:skipped|todo)(?: \| [0-9]+ (?:skipped|todo))* \([0-9]+\)$"),
-    rule(R::Vitest, Empty, r"^No test files found, exiting with code [01]"),
+    rule(
+        R::Vitest,
+        Empty,
+        r"^\s*Tests  [0-9]+ (?:skipped|todo)(?: \| [0-9]+ (?:skipped|todo))* \([0-9]+\)$",
+    ),
+    rule(
+        R::Vitest,
+        Empty,
+        r"^No test files found, exiting with code [01]",
+    ),
     // Jest: the same two lines.
-    rule(R::Jest, First, r"^Test Suites: (?:[0-9]+ skipped, )?[0-9]+ passed, [0-9]+ (?:of [0-9]+ )?total$"),
+    rule(
+        R::Jest,
+        First,
+        r"^Test Suites: (?:[0-9]+ skipped, )?[0-9]+ passed, [0-9]+ (?:of [0-9]+ )?total$",
+    ),
     rule(R::Jest, Fail, r"^Test Suites: .*[0-9]+ failed"),
-    rule(R::Jest, Second, r"^Tests: +(?:[0-9]+ (?:skipped|todo|pending), )*([0-9]+) passed, [0-9]+ total$"),
+    rule(
+        R::Jest,
+        Second,
+        r"^Tests: +(?:[0-9]+ (?:skipped|todo|pending), )*([0-9]+) passed, [0-9]+ total$",
+    ),
     rule(R::Jest, Fail, r"^Tests: +[0-9]+ failed"),
-    rule(R::Jest, Empty, r"^Tests: +(?:[0-9]+ (?:skipped|todo|pending), )*[0-9]+ total$"),
+    rule(
+        R::Jest,
+        Empty,
+        r"^Tests: +(?:[0-9]+ (?:skipped|todo|pending), )*[0-9]+ total$",
+    ),
     rule(R::Jest, Empty, r"^No tests found, exiting with code [01]"),
     rule(R::Mocha, PartPass, r"^ +([0-9]+) passing(?: \(.*\))?$"),
     rule(R::Mocha, Fail, r"^ +[0-9]+ failing$"),
@@ -217,15 +272,35 @@ const RULES: &[Rule] = &[
     rule(R::Tap, Fail, r"^(?:#|ℹ) (?:fail|cancelled) +[1-9][0-9]*$"),
     rule(R::Tap, Fail, NOT_OK),
     rule(R::Tap, Pass, r"^# ok$"),
-    rule(R::Tap, Pass, r"^# \{ total: [0-9]+, pass: ([0-9]+)(?:, (?:todo|skip): [0-9]+)* \}$"),
+    rule(
+        R::Tap,
+        Pass,
+        r"^# \{ total: [0-9]+, pass: ([0-9]+)(?:, (?:todo|skip): [0-9]+)* \}$",
+    ),
     rule(R::Tap, Fail, r"^# \{ total: [0-9]+,.* fail: [1-9]"),
     rule(R::Ava, PartPass, r"^ +([0-9]+) tests? passed$"),
-    rule(R::Ava, Fail, r"^ +[0-9]+ (?:(?:tests?|hooks?) failed|uncaught exceptions?|unhandled rejections?|tests? (?:timed out|remained pending))"),
+    rule(
+        R::Ava,
+        Fail,
+        r"^ +[0-9]+ (?:(?:tests?|hooks?) failed|uncaught exceptions?|unhandled rejections?|tests? (?:timed out|remained pending))",
+    ),
     // Playwright: what failed is listed above the line that counts what
     // passed.
-    rule(R::Playwright, PartPass, r"^ +([0-9]+) passed \([0-9.]+(?:ms|s|m|h)\)$"),
-    rule(R::Playwright, Fail, r"^ +[0-9]+ (?:failed|interrupted|did not run)$"),
-    rule(R::Playwright, Fail, r"^ +[0-9]+ errors? (?:was|were) not a part of any test"),
+    rule(
+        R::Playwright,
+        PartPass,
+        r"^ +([0-9]+) passed \([0-9.]+(?:ms|s|m|h)\)$",
+    ),
+    rule(
+        R::Playwright,
+        Fail,
+        r"^ +[0-9]+ (?:failed|interrupted|did not run)$",
+    ),
+    rule(
+        R::Playwright,
+        Fail,
+        r"^ +[0-9]+ errors? (?:was|were) not a part of any test",
+    ),
     rule(R::Playwright, Empty, r"^Error: No tests found"),
     rule(R::Playwright, Part, r"^ +[0-9]+ (?:skipped|flaky)$"),
     rule(R::Cypress, Pass, r"^ +[✔√] +All specs passed!"),
@@ -236,92 +311,280 @@ const RULES: &[Rule] = &[
     rule(R::Bun, Fail, r"^ *(?:[1-9][0-9]* fail|[0-9]+ errors?)$"),
     rule(R::Deno, Pass, r"^ok \| ([0-9]+) passed.*\| 0 failed"),
     rule(R::Deno, Fail, r"^FAILED \| [0-9]+ passed"),
-    rule(R::Pytest, Pass, r"^(?:=+ )?(?:[0-9]+ [a-z]+, )*([0-9]+) passed(?:, [0-9]+ [a-z]+)* in [0-9.]+s(?: \([0-9:]+\))?(?: =+)?$"),
-    rule(R::Pytest, Fail, r"^(?:=+ )?(?:[0-9]+ [a-z]+, )*[0-9]+ (?:failed|errors?)(?:, [0-9]+ [a-z]+)* in [0-9.]+s(?: \([0-9:]+\))?(?: =+)?$"),
-    rule(R::Pytest, Empty, r"^(?:=+ )?(?:no tests ran|[0-9]+ (?:skipped|deselected|warnings?)(?:, [0-9]+ (?:skipped|deselected|warnings?))*) in [0-9.]+s"),
-    rule(R::Pytest, Stopped, r"^!+ .*(?:KeyboardInterrupt|Interrupted|Exit).* !+$"),
+    rule(
+        R::Pytest,
+        Pass,
+        r"^(?:=+ )?(?:[0-9]+ [a-z]+, )*([0-9]+) passed(?:, [0-9]+ [a-z]+)* in [0-9.]+s(?: \([0-9:]+\))?(?: =+)?$",
+    ),
+    rule(
+        R::Pytest,
+        Fail,
+        r"^(?:=+ )?(?:[0-9]+ [a-z]+, )*[0-9]+ (?:failed|errors?)(?:, [0-9]+ [a-z]+)* in [0-9.]+s(?: \([0-9:]+\))?(?: =+)?$",
+    ),
+    rule(
+        R::Pytest,
+        Empty,
+        r"^(?:=+ )?(?:no tests ran|[0-9]+ (?:skipped|deselected|warnings?)(?:, [0-9]+ (?:skipped|deselected|warnings?))*) in [0-9.]+s",
+    ),
+    rule(
+        R::Pytest,
+        Stopped,
+        r"^!+ .*(?:KeyboardInterrupt|Interrupted|Exit).* !+$",
+    ),
     rule(R::Unittest, First, r"^Ran ([0-9]+) tests? in [0-9.]+s$"),
-    rule(R::Unittest, Second, r"^OK(?: \((?:skipped|expected failures)=.*\))?$"),
-    rule(R::Unittest, Fail, r"^FAILED \((?:failures|errors|unexpected successes)="),
+    rule(
+        R::Unittest,
+        Second,
+        r"^OK(?: \((?:skipped|expected failures)=.*\))?$",
+    ),
+    rule(
+        R::Unittest,
+        Fail,
+        r"^FAILED \((?:failures|errors|unexpected successes)=",
+    ),
     rule(R::Unittest, Empty, r"^NO TESTS RAN"),
     // go test: a line per package, and a bare FAIL at the end.
-    rule(R::Go, PartPass, r"^ok\s+\S+\s+(?:\(cached\)|[0-9.]+s)(?:\s+coverage: .*)?$"),
-    rule(R::Go, Empty, r"^ok\s+\S+\s+(?:\(cached\)|[0-9.]+s).*\[no tests to run\]$"),
+    rule(
+        R::Go,
+        PartPass,
+        r"^ok\s+\S+\s+(?:\(cached\)|[0-9.]+s)(?:\s+coverage: .*)?$",
+    ),
+    rule(
+        R::Go,
+        Empty,
+        r"^ok\s+\S+\s+(?:\(cached\)|[0-9.]+s).*\[no tests to run\]$",
+    ),
     rule(R::Go, Empty, r"^\?\s+\S+\s+\[no test files\]$"),
     rule(R::Go, Fail, r"^(?:FAIL|FAIL\t.*|--- FAIL: .*)$"),
     // swift test runs XCTest, then Swift Testing.
-    rule(R::Swift, First, r"^\s*Executed ([0-9]+) tests?, with (?:[0-9]+ tests? skipped and )?0 failures"),
-    rule(R::Swift, Fail, r"^\s*Executed [0-9]+ tests?, with (?:[0-9]+ tests? skipped and )?[1-9][0-9]* failures?"),
-    rule(R::Swift, Second, r"^.{1,3} Test run with ([0-9]+) tests?(?: in [0-9]+ suites?)? passed after"),
+    rule(
+        R::Swift,
+        First,
+        r"^\s*Executed ([0-9]+) tests?, with (?:[0-9]+ tests? skipped and )?0 failures",
+    ),
+    rule(
+        R::Swift,
+        Fail,
+        r"^\s*Executed [0-9]+ tests?, with (?:[0-9]+ tests? skipped and )?[1-9][0-9]* failures?",
+    ),
+    rule(
+        R::Swift,
+        Second,
+        r"^.{1,3} Test run with ([0-9]+) tests?(?: in [0-9]+ suites?)? passed after",
+    ),
     rule(R::Swift, Fail, r"^.{1,3} Test run with .* failed after"),
     rule(R::Swift, Start, r"^.{1,3} Test run started\."),
-    rule(R::Swift, Fail, r"^error: (?:Exited with|fatalError|terminated|build had)|\.swift:[0-9]+(?::[0-9]+)?: error: "),
+    rule(
+        R::Swift,
+        Fail,
+        r"^error: (?:Exited with|fatalError|terminated|build had)|\.swift:[0-9]+(?::[0-9]+)?: error: ",
+    ),
     rule(R::Xcode, Pass, r"^\*\* TEST (?:EXECUTE )?SUCCEEDED \*\*"),
-    rule(R::Xcode, Fail, r"^(?:\*\* (?:TEST |BUILD |EXECUTE )+FAILED \*\*|Testing failed:)"),
-    rule(R::Rspec, Pass, r"^([0-9]+) examples?, 0 failures(?:, [0-9]+ pending)?$"),
-    rule(R::Rspec, Fail, r"^[0-9]+ examples?, (?:[1-9][0-9]* failures?|.*errors? occurred outside of examples)"),
+    rule(
+        R::Xcode,
+        Fail,
+        r"^(?:\*\* (?:TEST |BUILD |EXECUTE )+FAILED \*\*|Testing failed:)",
+    ),
+    rule(
+        R::Rspec,
+        Pass,
+        r"^([0-9]+) examples?, 0 failures(?:, [0-9]+ pending)?$",
+    ),
+    rule(
+        R::Rspec,
+        Fail,
+        r"^[0-9]+ examples?, (?:[1-9][0-9]* failures?|.*errors? occurred outside of examples)",
+    ),
     rule(R::Rspec, Fail, r"^rspec \S+(?::[0-9]+|\[[0-9:]+\]) # "),
-    rule(R::Minitest, Pass, r"^([0-9]+) (?:runs|tests), [0-9]+ assertions, 0 failures, 0 errors"),
-    rule(R::Minitest, Fail, r"^[0-9]+ (?:runs|tests), [0-9]+ assertions, (?:[1-9][0-9]* failures|0 failures, [1-9][0-9]* errors)"),
-    rule(R::Phpunit, Pass, r"^OK \(([0-9]+) tests?, [0-9]+ assertions?\)$"),
+    rule(
+        R::Minitest,
+        Pass,
+        r"^([0-9]+) (?:runs|tests), [0-9]+ assertions, 0 failures, 0 errors",
+    ),
+    rule(
+        R::Minitest,
+        Fail,
+        r"^[0-9]+ (?:runs|tests), [0-9]+ assertions, (?:[1-9][0-9]* failures|0 failures, [1-9][0-9]* errors)",
+    ),
+    rule(
+        R::Phpunit,
+        Pass,
+        r"^OK \(([0-9]+) tests?, [0-9]+ assertions?\)$",
+    ),
     rule(R::Phpunit, Pass, r"^OK, but "),
-    rule(R::Phpunit, Fail, r"^(?:(?:FAILURES|ERRORS)!$|Tests: [0-9]+, Assertions: [0-9]+,.*(?:Failures|Errors): [1-9])"),
+    rule(
+        R::Phpunit,
+        Fail,
+        r"^(?:(?:FAILURES|ERRORS)!$|Tests: [0-9]+, Assertions: [0-9]+,.*(?:Failures|Errors): [1-9])",
+    ),
     rule(R::Phpunit, Empty, r"^No tests executed!$"),
-    rule(R::Phpunit, Pass, r"^ +Tests: +(?:[0-9]+ [a-z]+, )*([0-9]+) passed \([0-9]+ assertions?\)$"),
+    rule(
+        R::Phpunit,
+        Pass,
+        r"^ +Tests: +(?:[0-9]+ [a-z]+, )*([0-9]+) passed \([0-9]+ assertions?\)$",
+    ),
     rule(R::Phpunit, Fail, r"^ +Tests: +(?:.* )?[0-9]+ failed"),
-    rule(R::Counted, Pass, r"^(?:[0-9]+ (?:doctests?|propert(?:y|ies)), )*([0-9]+) (?:test|spec)s?, 0 failures(?:, .*)?$"),
-    rule(R::Counted, Fail, r"^(?:[0-9]+ (?:doctests?|propert(?:y|ies)), )*[0-9]+ (?:test|spec)s?, [1-9][0-9]* failures?(?:, .*)?$"),
-    rule(R::Bats, Pass, r"^([0-9]+) tests?, 0 failures(?:, .*| in .*)?$"),
-    rule(R::Bats, Fail, r"^[0-9]+ tests?, [1-9][0-9]* failures?(?:, .*| in .*)?$"),
+    rule(
+        R::Counted,
+        Pass,
+        r"^(?:[0-9]+ (?:doctests?|propert(?:y|ies)), )*([0-9]+) (?:test|spec)s?, 0 failures(?:, .*)?$",
+    ),
+    rule(
+        R::Counted,
+        Fail,
+        r"^(?:[0-9]+ (?:doctests?|propert(?:y|ies)), )*[0-9]+ (?:test|spec)s?, [1-9][0-9]* failures?(?:, .*)?$",
+    ),
+    rule(
+        R::Bats,
+        Pass,
+        r"^([0-9]+) tests?, 0 failures(?:, .*| in .*)?$",
+    ),
+    rule(
+        R::Bats,
+        Fail,
+        r"^[0-9]+ tests?, [1-9][0-9]* failures?(?:, .*| in .*)?$",
+    ),
     rule(R::Bats, Fail, NOT_OK),
     rule(R::Bats, First, r"^1\.\.([0-9]+)$"),
     rule(R::Bats, Part, r"^ok [0-9]+"),
     rule(R::Prove, Pass, r"^Result: PASS$"),
     rule(R::Prove, Fail, r"^Result: FAIL$"),
     rule(R::Prove, Empty, r"^Result: NOTESTS$"),
-    rule(R::Dotnet, PartPass, r"^Passed! +- Failed: +0, Passed: +([0-9]+),"),
+    rule(
+        R::Dotnet,
+        PartPass,
+        r"^Passed! +- Failed: +0, Passed: +([0-9]+),",
+    ),
     rule(R::Dotnet, Fail, r"^Failed! +- Failed: "),
-    rule(R::Dotnet, Pass, r"^(?:Test summary: total: ([0-9]+), failed: 0,|Test Run Successful\.)"),
-    rule(R::Dotnet, Fail, r"^(?:Test summary: total: [0-9]+, failed: [1-9]|Test Run Failed\.|Build FAILED|Build failed)"),
-    rule(R::Ctest, Pass, r"^100% tests passed(?:, 0 tests failed)? out of ([0-9]+)"),
-    rule(R::Ctest, Fail, r"^(?:[0-9]+% tests passed, [1-9][0-9]* tests failed out of|Errors while running CTest)"),
+    rule(
+        R::Dotnet,
+        Pass,
+        r"^(?:Test summary: total: ([0-9]+), failed: 0,|Test Run Successful\.)",
+    ),
+    rule(
+        R::Dotnet,
+        Fail,
+        r"^(?:Test summary: total: [0-9]+, failed: [1-9]|Test Run Failed\.|Build FAILED|Build failed)",
+    ),
+    rule(
+        R::Ctest,
+        Pass,
+        r"^100% tests passed(?:, 0 tests failed)? out of ([0-9]+)",
+    ),
+    rule(
+        R::Ctest,
+        Fail,
+        r"^(?:[0-9]+% tests passed, [1-9][0-9]* tests failed out of|Errors while running CTest)",
+    ),
     rule(R::Ctest, Empty, r"^No tests were found!!!"),
-    rule(R::Dart, Pass, r"^[0-9:]+ \+([0-9]+)(?: ~[0-9]+)?: All tests passed!"),
-    rule(R::Dart, Empty, r"^(?:No tests ran\.|[0-9:]+ .*: (?:No tests ran\.|All tests skipped\.))$"),
-    rule(R::Dart, Fail, r"^(?:[0-9:]+ .*: Some tests failed\.|Failing tests:$|Consider enabling the flag chain-stack-traces )"),
+    rule(
+        R::Dart,
+        Pass,
+        r"^[0-9:]+ \+([0-9]+)(?: ~[0-9]+)?: All tests passed!",
+    ),
+    rule(
+        R::Dart,
+        Empty,
+        r"^(?:No tests ran\.|[0-9:]+ .*: (?:No tests ran\.|All tests skipped\.))$",
+    ),
+    rule(
+        R::Dart,
+        Fail,
+        r"^(?:[0-9:]+ .*: Some tests failed\.|Failing tests:$|Consider enabling the flag chain-stack-traces )",
+    ),
     rule(R::Zig, Pass, r"^All ([0-9]+) tests passed\."),
-    rule(R::Zig, Fail, r"^[0-9]+ passed; (?:[0-9]+ skipped; )?[1-9][0-9]* failed\."),
+    rule(
+        R::Zig,
+        Fail,
+        r"^[0-9]+ passed; (?:[0-9]+ skipped; )?[1-9][0-9]* failed\.",
+    ),
     rule(R::Zig, Fail, r"^\S+\.zig:[0-9]+:[0-9]+: error: "),
     // The tests passed, and too little of the code ran in them. pytest-cov
     // and Jest say so above their summary, the others after it.
-    rule(R::Coverage, Fail, r"^(?:FAIL Required test coverage of [0-9.]+% not reached|(?:ERROR: )?Coverage failure: total of )"),
-    rule(R::Coverage, Fail, r"^Jest: .*coverage threshold for .* not met: "),
-    rule(R::Coverage, Fail, r"^ERROR: Coverage for [a-z]+ \([0-9.]+%\) does not meet "),
-    rule(R::Coverage, Fail, r"^(?:#|ℹ) Error: [0-9.]+% [a-z]+ coverage does not meet threshold of "),
-    rule(R::Coverage, Fail, r"^(?:Line|Branch) coverage .*is below the expected minimum coverage"),
+    rule(
+        R::Coverage,
+        Fail,
+        r"^(?:FAIL Required test coverage of [0-9.]+% not reached|(?:ERROR: )?Coverage failure: total of )",
+    ),
+    rule(
+        R::Coverage,
+        Fail,
+        r"^Jest: .*coverage threshold for .* not met: ",
+    ),
+    rule(
+        R::Coverage,
+        Fail,
+        r"^ERROR: Coverage for [a-z]+ \([0-9.]+%\) does not meet ",
+    ),
+    rule(
+        R::Coverage,
+        Fail,
+        r"^(?:#|ℹ) Error: [0-9.]+% [a-z]+ coverage does not meet threshold of ",
+    ),
+    rule(
+        R::Coverage,
+        Fail,
+        r"^(?:Line|Branch) coverage .*is below the expected minimum coverage",
+    ),
     rule(R::Tox, Pass, r"^ +congratulations :\)"),
-    rule(R::Tox, Fail, r"^(?: +evaluation failed :\(|nox > (?:Session .* failed|\* .*: failed))"),
+    rule(
+        R::Tox,
+        Fail,
+        r"^(?: +evaluation failed :\(|nox > (?:Session .* failed|\* .*: failed))",
+    ),
     // nox: a line per session, and all of them again when there are more.
     rule(R::Tox, PartPass, r"^nox > Session .* was successful"),
     rule(R::Tox, Start, r"^nox > Ran ([0-9]+) sessions:$"),
     rule(R::Tox, Part, r"^nox > \* .*: (?:success|skipped)$"),
     rule(R::Gradle, Pass, r"^BUILD SUCCESSFUL in "),
-    rule(R::Gradle, Fail, r"^(?:BUILD FAILED in |FAILURE: Build failed)"),
+    rule(
+        R::Gradle,
+        Fail,
+        r"^(?:BUILD FAILED in |FAILURE: Build failed)",
+    ),
     rule(R::Maven, Pass, r"^(?:\[INFO\] )?BUILD SUCCESS$"),
-    rule(R::Maven, Fail, r"^(?:(?:\[INFO\] )?BUILD FAILURE$|\[ERROR\] (?:Failed to execute goal |\[Help 1\] ))"),
-    rule(R::Maven, Fail, r"^\[[A-Z]+\] Tests run: [0-9]+, (?:Failures: [1-9]|Failures: 0, Errors: [1-9])"),
-    rule(R::Turbo, Part, r"^ *Tasks: +[0-9]+ successful, [0-9]+ total$"),
-    rule(R::Turbo, Fail, r"^(?: *Failed: +\S+#\S+| *ERROR +run failed: )"),
+    rule(
+        R::Maven,
+        Fail,
+        r"^(?:(?:\[INFO\] )?BUILD FAILURE$|\[ERROR\] (?:Failed to execute goal |\[Help 1\] ))",
+    ),
+    rule(
+        R::Maven,
+        Fail,
+        r"^\[[A-Z]+\] Tests run: [0-9]+, (?:Failures: [1-9]|Failures: 0, Errors: [1-9])",
+    ),
+    rule(
+        R::Turbo,
+        Part,
+        r"^ *Tasks: +[0-9]+ successful, [0-9]+ total$",
+    ),
+    rule(
+        R::Turbo,
+        Fail,
+        r"^(?: *Failed: +\S+#\S+| *ERROR +run failed: )",
+    ),
     rule(R::Nx, Pass, r"^ *NX +Successfully ran targets? "),
-    rule(R::Nx, Fail, r"^(?: *NX +(?:Running|Ran) targets? .* failed|Failed tasks:$)"),
+    rule(
+        R::Nx,
+        Fail,
+        r"^(?: *NX +(?:Running|Ran) targets? .* failed|Failed tasks:$)",
+    ),
     // Checks
     rule(R::CargoBuild, Pass, r"^ +Finished .*target\(s\) in "),
     rule(R::CargoBuild, Fail, r"^error: could not compile "),
     rule(R::Tsc, Fail, r"(?:^|: |- )error TS[0-9]+: "),
     rule(R::Eslint, Pass, r"^[✖×] [0-9]+ problems? \(0 errors"),
-    rule(R::Eslint, Fail, r"^[✖×] [0-9]+ problems? \([1-9][0-9]* errors?"),
+    rule(
+        R::Eslint,
+        Fail,
+        r"^[✖×] [0-9]+ problems? \([1-9][0-9]* errors?",
+    ),
     rule(R::SvelteCheck, Pass, r"^svelte-check found 0 errors"),
-    rule(R::SvelteCheck, Fail, r"^svelte-check found [1-9][0-9]* errors?"),
+    rule(
+        R::SvelteCheck,
+        Fail,
+        r"^svelte-check found [1-9][0-9]* errors?",
+    ),
     rule(R::Ruff, Pass, r"^All checks passed!$"),
     rule(R::Ruff, Fail, r"^Found [1-9][0-9]* errors?\."),
     rule(R::Mypy, Pass, r"^Success: no issues found in "),
@@ -329,31 +592,91 @@ const RULES: &[Rule] = &[
     rule(R::Pyright, Pass, r"^0 errors, [0-9]+ warnings?"),
     rule(R::Pyright, Fail, r"^[1-9][0-9]* errors?, [0-9]+ warnings?"),
     rule(R::Flake8, Fail, r"^\S+\.py:[0-9]+:[0-9]+: [A-Z]+[0-9]+ "),
-    rule(R::Biome, PartPass, r"^Checked [0-9]+ files? in .*\. (?:No fixes applied|Fixed [0-9]+ files?)\.$"),
+    rule(
+        R::Biome,
+        PartPass,
+        r"^Checked [0-9]+ files? in .*\. (?:No fixes applied|Fixed [0-9]+ files?)\.$",
+    ),
     rule(R::Biome, Fail, r"^Found [1-9][0-9]* errors?\."),
     rule(R::Golangci, Pass, r"^0 issues\.$"),
     rule(R::Golangci, Fail, r"^[1-9][0-9]* issues:$"),
-    rule(R::GoBuild, Fail, r"^(?:vet: )?(?:\./|/)?\S+\.go:[0-9]+:[0-9]+: "),
-    rule(R::DotnetBuild, Pass, r"^(?:Build succeeded| +0 Error\(s\)$)"),
-    rule(R::DotnetBuild, Fail, r"^(?:Build FAILED|Build failed| +[1-9][0-9]* Error\(s\)$)"),
-    rule(R::XcodeBuild, Pass, r"^\*\* (?:TEST |BUILD |ANALYZE |ARCHIVE |CLEAN )+SUCCEEDED \*\*"),
-    rule(R::XcodeBuild, Fail, r"^\*\* (?:TEST |BUILD |ANALYZE |ARCHIVE |CLEAN )+FAILED \*\*"),
+    rule(
+        R::GoBuild,
+        Fail,
+        r"^(?:vet: )?(?:\./|/)?\S+\.go:[0-9]+:[0-9]+: ",
+    ),
+    rule(
+        R::DotnetBuild,
+        Pass,
+        r"^(?:Build succeeded| +0 Error\(s\)$)",
+    ),
+    rule(
+        R::DotnetBuild,
+        Fail,
+        r"^(?:Build FAILED|Build failed| +[1-9][0-9]* Error\(s\)$)",
+    ),
+    rule(
+        R::XcodeBuild,
+        Pass,
+        r"^\*\* (?:TEST |BUILD |ANALYZE |ARCHIVE |CLEAN )+SUCCEEDED \*\*",
+    ),
+    rule(
+        R::XcodeBuild,
+        Fail,
+        r"^\*\* (?:TEST |BUILD |ANALYZE |ARCHIVE |CLEAN )+FAILED \*\*",
+    ),
     rule(R::Build, Pass, r"(?:^|[^\S\n])✓ built in [0-9.]+m?s$"),
-    rule(R::Build, Fail, r"^(?:error during build:|[✗x] Build failed in |✘ \[ERROR\] )"),
+    rule(
+        R::Build,
+        Fail,
+        r"^(?:error during build:|[✗x] Build failed in |✘ \[ERROR\] )",
+    ),
     rule(R::Build, PartPass, r"^ *✓ Compiled successfully"),
     rule(R::Build, Fail, r"^ *Failed to compile\.?$"),
-    rule(R::Build, Pass, r"^webpack [0-9.]+ compiled (?:successfully|with [0-9]+ warnings?) in "),
-    rule(R::Build, Fail, r"^webpack [0-9.]+ compiled with [0-9]+ errors?"),
+    rule(
+        R::Build,
+        Pass,
+        r"^webpack [0-9.]+ compiled (?:successfully|with [0-9]+ warnings?) in ",
+    ),
+    rule(
+        R::Build,
+        Fail,
+        r"^webpack [0-9.]+ compiled with [0-9]+ errors?",
+    ),
     rule(R::Build, Pass, r"^Build complete! \("),
     rule(R::Build, Fail, r"\.swift:[0-9]+:[0-9]+: error: "),
     // What starts a script says when it failed.
     rule(R::Script, WeakFail, r"^g?make(?:\[[0-9]+\])?: \*\*\* "),
-    rule(R::Script, WeakFail, r"^npm (?:ERR!|error) (?:Test failed|code E|Lifecycle script|Missing script)"),
-    rule(R::Script, WeakFail, r"^\s*(?:ELIFECYCLE|ERR_PNPM_[A-Z_]+)\s"),
-    rule(R::Script, WeakFail, r"^error Command failed with exit code [1-9]"),
-    rule(R::Script, WeakFail, r#"^error: script "[^"]+" exited with code [1-9]"#),
-    rule(R::Script, WeakFail, r"^error: [Rr]ecipe .* failed (?:on|with) "),
-    rule(R::Script, WeakFail, r"^\[(?:warn|error)\] Code style issues found"),
+    rule(
+        R::Script,
+        WeakFail,
+        r"^npm (?:ERR!|error) (?:Test failed|code E|Lifecycle script|Missing script)",
+    ),
+    rule(
+        R::Script,
+        WeakFail,
+        r"^\s*(?:ELIFECYCLE|ERR_PNPM_[A-Z_]+)\s",
+    ),
+    rule(
+        R::Script,
+        WeakFail,
+        r"^error Command failed with exit code [1-9]",
+    ),
+    rule(
+        R::Script,
+        WeakFail,
+        r#"^error: script "[^"]+" exited with code [1-9]"#,
+    ),
+    rule(
+        R::Script,
+        WeakFail,
+        r"^error: [Rr]ecipe .* failed (?:on|with) ",
+    ),
+    rule(
+        R::Script,
+        WeakFail,
+        r"^\[(?:warn|error)\] Code style issues found",
+    ),
     // The last line when an error ends the process.
     rule(R::Script, WeakFail, r"^Node\.js v[0-9]+\.[0-9]+\.[0-9]+$"),
     rule(R::Yarn, Pass, r"^(?:✨ +)?Done in [0-9.]+s\.$"),
@@ -499,9 +822,10 @@ impl Run {
         // That `npm test` checked the types says nothing of its tests. That
         // it failed to is a failure.
         let is_crash = report.runner == R::Script && self.runner.is_node();
-        is_crash || self.runner.is_script()
-            && report.runner != R::Yarn
-            && (self.kind == CheckKind::Check || !report.passed || !report.runner.is_check())
+        is_crash
+            || self.runner.is_script()
+                && report.runner != R::Yarn
+                && (self.kind == CheckKind::Check || !report.passed || !report.runner.is_check())
     }
 
     /// Whether the view may leave out that too little of the code ran in
@@ -511,8 +835,11 @@ impl Run {
         self.coverage
             && (view.end_cut
                 || (view.start_cut && report.line == 0)
-                || !view.shows("FAIL Required test coverage of 90% not reached. Total coverage: 80.00%")
-                || !view.shows("ERROR: Coverage for lines (80%) does not meet global threshold (90%)"))
+                || !view.shows(
+                    "FAIL Required test coverage of 90% not reached. Total coverage: 80.00%",
+                )
+                || !view
+                    .shows("ERROR: Coverage for lines (80%) does not meet global threshold (90%)"))
     }
 }
 
@@ -572,7 +899,9 @@ pub(crate) fn read(lines: &[String], runs: &[Run]) -> Vec<Option<Said>> {
 
     // A pass: a summary for each run of the kind.
     for kind in [CheckKind::Test, CheckKind::Check] {
-        let own: Vec<usize> = (0..runs.len()).filter(|run| runs[*run].kind == kind).collect();
+        let own: Vec<usize> = (0..runs.len())
+            .filter(|run| runs[*run].kind == kind)
+            .collect();
         let mut left: Vec<(&Report, u32)> = reports
             .iter()
             .filter(|report| !report.doubtful)
@@ -777,7 +1106,10 @@ fn is_silent_pass(lines: &[String], run: &Run) -> bool {
         })
         .collect();
     let (mut silent, mut nested) = (0, 0);
-    for segment in scripts.iter().flat_map(|script| super::shell::segments(script)) {
+    for segment in scripts
+        .iter()
+        .flat_map(|script| super::shell::segments(script))
+    {
         match super::review_runners::run_in(&segment.words).map(|found| found.runner) {
             Some(runner) if runner.is_silent() => silent += 1,
             // `npm run lint` in a script prints its own.
@@ -804,9 +1136,7 @@ fn reports_of(runner: Runner, own: &[&Found], lines: &[String], views: &[&View])
     // out, may be missing.
     let hides = |after: bool, failures: &[&str]| {
         views.iter().any(|view| {
-            view.opaque
-                || (after && view.end_cut)
-                || failures.iter().any(|line| !view.shows(line))
+            view.opaque || (after && view.end_cut) || failures.iter().any(|line| !view.shows(line))
         })
     };
     let mut out: Vec<Report> = own
@@ -816,9 +1146,7 @@ fn reports_of(runner: Runner, own: &[&Found], lines: &[String], views: &[&View])
         .collect();
     let of = |mark: Mark| own.iter().filter(move |f| f.mark == mark);
     let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
-    let stopped = |line: usize| {
-        of(Mark::Stopped).any(|f| f.line < line && line - f.line <= 3)
-    };
+    let stopped = |line: usize| of(Mark::Stopped).any(|f| f.line < line && line - f.line <= 3);
     for f in own {
         match f.mark {
             Mark::Pass if !stopped(f.line) => out.push(report(f, true)),
@@ -924,8 +1252,10 @@ fn reports_of(runner: Runner, own: &[&Found], lines: &[String], views: &[&View])
         R::Playwright => {
             for f in of(Mark::PartPass) {
                 out.push(Report {
-                    doubtful: hides(true, &["  1 failed", "  1 error was not a part of any test"])
-                        || !playwright_block_starts(lines, f.line, views),
+                    doubtful: hides(
+                        true,
+                        &["  1 failed", "  1 error was not a part of any test"],
+                    ) || !playwright_block_starts(lines, f.line, views),
                     ..report(f, true)
                 });
             }
@@ -933,8 +1263,8 @@ fn reports_of(runner: Runner, own: &[&Found], lines: &[String], views: &[&View])
         // Two lines, the second within a few lines of the first.
         R::Vitest | R::Jest | R::Bun | R::Unittest | R::Tap => {
             for first in of(Mark::First) {
-                let second = of(Mark::Second)
-                    .find(|f| f.line > first.line && f.line - first.line <= 6);
+                let second =
+                    of(Mark::Second).find(|f| f.line > first.line && f.line - first.line <= 6);
                 let Some(second) = second else {
                     continue;
                 };
@@ -983,8 +1313,7 @@ fn reports_of(runner: Runner, own: &[&Found], lines: &[String], views: &[&View])
                 .iter()
                 .all(|view| !view.start_cut && !view.end_cut && view.filters.is_empty());
             if let Some(last) = new.or(old) {
-                let unfinished =
-                    started.is_some_and(|s| new.is_none_or(|new| new.line < s.line));
+                let unfinished = started.is_some_and(|s| new.is_none_or(|new| new.line < s.line));
                 let ran = [old, new].iter().flatten().filter_map(|f| f.ran).sum();
                 let best = [old, new]
                     .into_iter()

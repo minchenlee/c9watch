@@ -1,0 +1,23 @@
+######## exit 2: mix test
+
+
+  1) test two (MTest)
+     test/m_test.exs:4
+     Expected truthy, got false
+     code: assert System.get_env("LABM") not in ["fail", "all"]
+     stacktrace:
+       test/m_test.exs:4: (test)
+
+.
+Finished in 0.03 seconds (0.00s async, 0.03s sync)
+2 tests, 1 failure
+
+Randomized with seed 296756
+######## exit 0: mix test
+Compiling 1 file (.ex)
+Generated m app
+..
+Finished in 0.04 seconds (0.00s async, 0.04s sync)
+2 tests, 0 failures
+
+Randomized with seed 789853

@@ -1,0 +1,90 @@
+######## exit 1: npm test
+
+> lab-tape@1.0.0 test
+> tape test/*.js
+
+node:internal/modules/cjs/loader:1433
+  throw err;
+  ^
+
+Error: Cannot find module './nope.js'
+Require stack:
+- /work/js-tape/test/a.js
+- /work/js-tape/node_modules/tape/bin/import-or-require.js
+- /work/js-tape/node_modules/tape/bin/tape
+    at Function._resolveFilename (node:internal/modules/cjs/loader:1430:15)
+    at defaultResolveImpl (node:internal/modules/cjs/loader:1040:19)
+    at resolveForCJSWithHooks (node:internal/modules/cjs/loader:1045:22)
+    at Function._load (node:internal/modules/cjs/loader:1216:25)
+    at wrapModuleLoad (node:internal/modules/cjs/loader:254:19)
+    at Module.require (node:internal/modules/cjs/loader:1527:12)
+    at require (node:internal/modules/helpers:147:16)
+    at Object.<anonymous> (/work/js-tape/test/a.js:2:21)
+    at Module._compile (node:internal/modules/cjs/loader:1781:14)
+    at Object..js (node:internal/modules/cjs/loader:1913:10) {
+  code: 'MODULE_NOT_FOUND',
+  requireStack: [
+    '/work/js-tape/test/a.js',
+    '/work/js-tape/node_modules/tape/bin/import-or-require.js',
+    '/work/js-tape/node_modules/tape/bin/tape'
+  ]
+}
+
+Node.js v22.24.0
+######## exit 1: npm test
+
+> lab-tape@1.0.0 test
+> tape test/*.js
+
+TAP version 13
+# adds 0
+ok 1 should be strictly equal
+# adds 1
+ok 2 should be strictly equal
+# adds 2
+ok 3 should be strictly equal
+# adds 3
+ok 4 should be strictly equal
+# last
+not ok 5 should be strictly equal
+  ---
+    operator: equal
+    expected: 2
+    actual:   1
+    at: Test.<anonymous> (/work/js-tape/test/a.js:4:23)
+    stack: |-
+      Error: should be strictly equal
+          at Test.assert [as _assert] (/work/js-tape/node_modules/tape/lib/test.js:586:48)
+          at Test.strictEqual (/work/js-tape/node_modules/tape/lib/test.js:772:7)
+          at Test.<anonymous> (/work/js-tape/test/a.js:4:23)
+          at Test.run (/work/js-tape/node_modules/tape/lib/test.js:158:28)
+          at Immediate.next [as _onImmediate] (/work/js-tape/node_modules/tape/lib/results.js:190:7)
+          at process.processImmediate (node:internal/timers:484:21)
+  ...
+
+1..5
+# tests 5
+# pass  4
+# fail  1
+######## exit 0: npm test
+
+> lab-tape@1.0.0 test
+> tape test/*.js
+
+TAP version 13
+# adds 0
+ok 1 should be strictly equal
+# adds 1
+ok 2 should be strictly equal
+# adds 2
+ok 3 should be strictly equal
+# adds 3
+ok 4 should be strictly equal
+# last
+ok 5 should be strictly equal
+
+1..5
+# tests 5
+# pass  5
+
+# ok

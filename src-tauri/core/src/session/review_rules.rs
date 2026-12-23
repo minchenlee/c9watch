@@ -1,376 +1,13 @@
 //! Rules over command text and the agent's last message, for
 //! [`super::review`]. No model is asked: each rule is a list of words.
 
-use super::review::{CheckKind, CommandRisk};
+use super::review::CommandRisk;
 use super::sanitize::truncate_chars;
+use super::shell::{program_at, program_name, segments, skip_options};
 use serde::{Deserialize, Serialize};
 
 /// A quote of the agent's message is cut to this many characters.
 const QUOTE_MAX_CHARS: usize = 200;
-
-// ── Shell text ──────────────────────────────────────────────────────
-
-/// One simple command of a shell line, and the operator after it.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Segment {
-    /// Words without their quotes. A quoted word stays one word, so the
-    /// text of `git commit -m "…"` is not read as commands.
-    pub words: Vec<String>,
-    /// `&&`, `||`, `|`, `;`, `&` or `` (the end).
-    pub op: &'static str,
-}
-
-/// The simple commands of `command`, in order. Heredoc bodies are dropped
-/// (`cat <<EOF … EOF`), and `bash -c '<script>'` is read as its script.
-pub(crate) fn segments(command: &str) -> Vec<Segment> {
-    let mut out = Vec::new();
-    split_segments(&strip_heredocs(command), &mut out, 0);
-    out
-}
-
-fn split_segments(text: &str, out: &mut Vec<Segment>, depth: u32) {
-    let chars: Vec<char> = text.chars().collect();
-    let mut words: Vec<String> = Vec::new();
-    let mut word = String::new();
-    let mut in_word = false;
-    let mut i = 0;
-    let push_word = |word: &mut String, in_word: &mut bool, words: &mut Vec<String>| {
-        if *in_word {
-            words.push(std::mem::take(word));
-            *in_word = false;
-        }
-    };
-    let finish = |words: &mut Vec<String>, op: &'static str, out: &mut Vec<Segment>| {
-        let taken = std::mem::take(words);
-        // `bash -c '<script>'`: the script's commands, in its place.
-        let shell = taken
-            .iter()
-            .position(|w| matches!(w.rsplit('/').next(), Some("bash" | "sh" | "zsh")));
-        if let Some(at) = shell.filter(|_| depth < 3) {
-            if taken.get(at + 1).map(String::as_str) == Some("-c")
-                || taken.get(at + 1).map(String::as_str) == Some("-lc")
-            {
-                if let Some(script) = taken.get(at + 2) {
-                    let before = out.len();
-                    split_segments(script, out, depth + 1);
-                    if out.len() > before && !op.is_empty() {
-                        if let Some(last) = out.last_mut() {
-                            last.op = op;
-                        }
-                    }
-                    return;
-                }
-            }
-        }
-        if !taken.is_empty() {
-            out.push(Segment { words: taken, op });
-        } else if !op.is_empty() {
-            // `cmd &` then a newline: the `&` stays.
-            if let Some(last) = out.last_mut().filter(|last| last.op.is_empty()) {
-                last.op = op;
-            }
-        }
-    };
-    while i < chars.len() {
-        let c = chars[i];
-        match c {
-            '\'' => {
-                in_word = true;
-                i += 1;
-                while i < chars.len() && chars[i] != '\'' {
-                    word.push(chars[i]);
-                    i += 1;
-                }
-            }
-            '"' => {
-                in_word = true;
-                i += 1;
-                while i < chars.len() && chars[i] != '"' {
-                    if chars[i] == '\\' && i + 1 < chars.len() {
-                        i += 1;
-                    }
-                    word.push(chars[i]);
-                    i += 1;
-                }
-            }
-            '\\' if i + 1 < chars.len() => {
-                if chars[i + 1] != '\n' {
-                    word.push(chars[i + 1]);
-                    in_word = true;
-                }
-                i += 1;
-            }
-            ' ' | '\t' => push_word(&mut word, &mut in_word, &mut words),
-            '&' if (i > 0 && matches!(chars[i - 1], '>' | '<'))
-                || chars.get(i + 1) == Some(&'>') =>
-            {
-                // A redirection (`2>&1`, `&>file`), not an operator.
-                word.push(c);
-                in_word = true;
-            }
-            '&' | '|' | ';' | '\n' => {
-                push_word(&mut word, &mut in_word, &mut words);
-                let next = chars.get(i + 1).copied();
-                let op = match (c, next) {
-                    ('&', Some('&')) => {
-                        i += 1;
-                        "&&"
-                    }
-                    ('|', Some('|')) => {
-                        i += 1;
-                        "||"
-                    }
-                    ('|', Some('&')) => {
-                        i += 1;
-                        "|"
-                    }
-                    ('&', _) => "&",
-                    ('|', _) => "|",
-                    _ => ";",
-                };
-                finish(&mut words, op, out);
-            }
-            _ => {
-                word.push(c);
-                in_word = true;
-            }
-        }
-        i += 1;
-    }
-    push_word(&mut word, &mut in_word, &mut words);
-    finish(&mut words, "", out);
-}
-
-/// `command` without heredoc bodies: from a line holding `<<TAG` (or
-/// `<<-TAG`, `<<'TAG'`, `<<"TAG"`) up to the line that is `TAG`.
-fn strip_heredocs(command: &str) -> String {
-    let mut out = String::new();
-    let mut until: Option<String> = None;
-    for line in command.lines() {
-        if let Some(tag) = &until {
-            if line.trim() == tag {
-                until = None;
-            }
-            continue;
-        }
-        out.push_str(line);
-        out.push('\n');
-        if let Some(at) = line.find("<<") {
-            let rest = line[at + 2..].trim_start_matches('-').trim_start();
-            if rest.starts_with('<') {
-                continue; // `<<<` is a here-string.
-            }
-            let tag: String = rest
-                .trim_start_matches(['\'', '"'])
-                .chars()
-                .take_while(|c| c.is_alphanumeric() || *c == '_')
-                .collect();
-            if !tag.is_empty() {
-                until = Some(tag);
-            }
-        }
-    }
-    out
-}
-
-/// The words of a simple command, lowercased, after `VAR=value`
-/// assignments and wrappers that run the real command (`npx`, `time`,
-/// `timeout 300`, `uv run --with x`...).
-fn program_words(words: &[String]) -> Vec<String> {
-    let lower: Vec<String> = words
-        .iter()
-        .skip_while(|word| word.contains('=') && !word.starts_with('-'))
-        .map(|word| word.to_ascii_lowercase())
-        .collect();
-    let mut at = 0;
-    while let Some(first) = lower.get(at).map(String::as_str) {
-        let first = first.rsplit('/').next().unwrap_or(first);
-        let next = lower.get(at + 1).map(String::as_str);
-        at += match first {
-            "npx" | "pnpx" | "bunx" | "time" | "sudo" | "exec" | "nice" | "command" => 1,
-            "env" => {
-                1 + lower[at + 1..]
-                    .iter()
-                    .take_while(|w| w.contains('=') || w.starts_with('-'))
-                    .count()
-            }
-            "timeout" | "gtimeout" => {
-                1 + lower[at + 1..]
-                    .iter()
-                    .take_while(|w| w.starts_with('-'))
-                    .count()
-                    + 1
-            }
-            "uv" | "poetry" | "pipenv" | "pdm" | "hatch" if next == Some("run") => {
-                // `uv run --with x pytest`: skip the run's own options.
-                let mut skip = 2;
-                while let Some(word) = lower.get(at + skip) {
-                    if matches!(word.as_str(), "--with" | "--python" | "-p" | "--env-file") {
-                        skip += 2;
-                    } else if word.starts_with('-') {
-                        skip += 1;
-                    } else {
-                        break;
-                    }
-                }
-                skip
-            }
-            "bundle" if next == Some("exec") => 2,
-            "python" | "python3" if next == Some("-m") => 2,
-            _ => break,
-        };
-    }
-    lower.into_iter().skip(at).collect()
-}
-
-// ── Tests and checks ────────────────────────────────────────────────
-
-/// Whether a command runs tests (`test`) or a build, lint or type check
-/// (`check`). A test in any of its commands makes it a test run.
-pub fn check_kind(command: &str) -> Option<CheckKind> {
-    let mut found = None;
-    for segment in segments(command) {
-        match segment_check_kind(&segment.words) {
-            Some(CheckKind::Test) => return Some(CheckKind::Test),
-            Some(CheckKind::Check) => found = Some(CheckKind::Check),
-            None => {}
-        }
-    }
-    found
-}
-
-/// Why the exit status of a test or check command does not tell whether
-/// the tests passed, if it does not: the run is piped into another
-/// command, followed by `||`, `;` or `&`, or put in the background.
-pub fn status_unknown_because(command: &str) -> Option<&'static str> {
-    let segments = segments(command);
-    let pipefail = segments.iter().any(|s| {
-        s.words.first().is_some_and(|w| w == "set")
-            && s.words
-                .iter()
-                .any(|w| w == "pipefail" || w.contains("o pipefail"))
-    });
-    // From the first test or check on: `npm test; npm run lint` exits with
-    // the lint's status, so a failing test would read as passed.
-    let first_check = segments
-        .iter()
-        .position(|s| segment_check_kind(&s.words).is_some())?;
-    let after = &segments[first_check..];
-    for (index, segment) in after.iter().enumerate() {
-        let is_last = index + 1 == after.len();
-        match segment.op {
-            "|" if !pipefail => return Some("piped"),
-            "||" => return Some("followed by ||"),
-            "&" => return Some("in the background"),
-            ";" if !is_last => return Some("followed by another command"),
-            _ => {}
-        }
-    }
-    None
-}
-
-fn segment_check_kind(words: &[String]) -> Option<CheckKind> {
-    let words = program_words(words);
-    let words: Vec<&str> = words.iter().map(String::as_str).collect();
-    let (program, rest) = words.split_first()?;
-    let program = program.rsplit('/').next().unwrap_or(program);
-    let is_test_word = |word: &str| word == "test" || word.starts_with("test:") || word == "tests";
-    // The first word that is not an option (`cargo +nightly -q test`,
-    // `pnpm -C web test`, `npm --prefix web test`).
-    let sub_at = |rest: &[&str]| {
-        let mut i = 0;
-        while let Some(word) = rest.get(i) {
-            if word.starts_with('+') {
-                i += 1;
-            } else if matches!(
-                *word,
-                "-c" | "-C"
-                    | "--prefix"
-                    | "--dir"
-                    | "--cwd"
-                    | "-w"
-                    | "--workspace"
-                    | "--filter"
-                    | "-F"
-                    | "--manifest-path"
-                    | "-p"
-                    | "--package"
-            ) {
-                i += 2;
-            } else if word.starts_with('-') {
-                i += 1;
-            } else {
-                break;
-            }
-        }
-        i
-    };
-    let at = sub_at(rest);
-    let sub = rest.get(at).copied().unwrap_or("");
-    let after_sub = rest.get(at + 1..).unwrap_or(&[]);
-    match program {
-        "pytest" | "py.test" | "jest" | "vitest" | "mocha" | "rspec" | "phpunit" | "ctest"
-        | "tox" | "nox" | "unittest" | "ava" | "karma" | "bats" => Some(CheckKind::Test),
-        "playwright" | "cypress" if sub == "test" || sub == "run" => Some(CheckKind::Test),
-        "npm" | "pnpm" | "yarn" | "bun" => {
-            // `yarn workspace web test`, `npm run test`, `pnpm test`.
-            let (sub, after_sub) = if sub == "workspace" {
-                let next = after_sub.get(1).copied().unwrap_or("");
-                (next, after_sub.get(2..).unwrap_or(&[]))
-            } else {
-                (sub, after_sub)
-            };
-            let script = if sub == "run" || sub == "run-script" {
-                after_sub.first().copied().unwrap_or("")
-            } else {
-                sub
-            };
-            if is_test_word(script) || script == "t" {
-                Some(CheckKind::Test)
-            } else if [
-                "check",
-                "lint",
-                "build",
-                "typecheck",
-                "type-check",
-                "tsc",
-                "verify",
-            ]
-            .iter()
-            .any(|name| script == *name || script.starts_with(&format!("{name}:")))
-            {
-                Some(CheckKind::Check)
-            } else {
-                None
-            }
-        }
-        "cargo" => match sub {
-            "test" | "nextest" => Some(CheckKind::Test),
-            "check" | "clippy" | "build" => Some(CheckKind::Check),
-            _ => None,
-        },
-        "go" | "deno" | "swift" | "dotnet" | "mix" | "flutter" | "dart" | "zig" => match sub {
-            "test" => Some(CheckKind::Test),
-            "build" | "vet" | "check" | "analyze" | "lint" => Some(CheckKind::Check),
-            _ => None,
-        },
-        "mvn" | "gradle" | "gradlew" | "make" | "just" | "rake" => {
-            if rest.iter().any(|word| is_test_word(word)) {
-                Some(CheckKind::Test)
-            } else if rest
-                .iter()
-                .any(|word| matches!(*word, "check" | "build" | "lint" | "compile"))
-            {
-                Some(CheckKind::Check)
-            } else {
-                None
-            }
-        }
-        "tsc" | "svelte-check" | "vue-tsc" | "eslint" | "ruff" | "mypy" | "pyright" | "flake8"
-        | "pylint" | "golangci-lint" | "biome" | "clippy-driver" => Some(CheckKind::Check),
-        _ => None,
-    }
-}
 
 // ── Risky commands ──────────────────────────────────────────────────
 
@@ -388,37 +25,41 @@ pub fn command_risk(command: &str) -> Option<CommandRisk> {
 /// `filter-*`...). `rebase` and `commit --amend` are not counted: see
 /// [`command_risk`].
 pub fn rewrites_history(command: &str) -> bool {
-    command_risk(command) == Some(CommandRisk::RewritesHistory)
+    matches!(
+        command_risk(command),
+        Some(CommandRisk::RewritesHistory | CommandRisk::ForcesMain)
+    )
+}
+
+/// Whether the arguments of a `git push` name the main branch as where it
+/// goes (`origin main`, `HEAD:master`, `+main`).
+fn pushes_main(args: &[&str]) -> bool {
+    args.iter()
+        .filter(|arg| !arg.starts_with('-'))
+        .skip(1)
+        .any(|refspec| {
+            let to = refspec.rsplit(':').next().unwrap_or(refspec);
+            let to = to.trim_start_matches('+').trim_start_matches("refs/heads/");
+            matches!(to, "main" | "master")
+        })
 }
 
 fn segment_risk(words: &[String]) -> Option<CommandRisk> {
-    let words: Vec<&str> = words.iter().map(String::as_str).collect();
-    // The program: the first word after `VAR=value` and wrappers.
-    let program = words.iter().position(|w| {
-        let name = w.rsplit('/').next().unwrap_or(w);
-        (w.starts_with('-') || !w.contains('='))
-            && !matches!(name, "sudo" | "env" | "time" | "command" | "exec" | "nice")
-    })?;
-    let first = words[program].rsplit('/').next().unwrap_or(words[program]);
-    if first != "git" && first != "rm" {
-        return None;
-    }
-    if first == "rm" {
-        return rm_risk(&words[program + 1..]);
-    }
-    // Skip git's own options (`-C <dir>`, `-c <k=v>`, `--no-pager`...).
-    let mut i = program + 1;
-    while let Some(word) = words.get(i) {
-        if matches!(*word, "-C" | "-c" | "--git-dir" | "--work-tree") {
-            i += 2;
-        } else if word.starts_with('-') {
-            i += 1;
-        } else {
-            break;
+    let program = program_at(words)?.at;
+    let args = |from: usize| -> Vec<&str> { words[from..].iter().map(String::as_str).collect() };
+    match program_name(&words[program]).as_str() {
+        "rm" => rm_risk(&args(program + 1)),
+        "git" => {
+            // After git's own options (`-C <dir>`, `--no-pager`...).
+            let own = ["-C", "-c", "--git-dir", "--work-tree"];
+            let at = skip_options(words, program + 1, &own);
+            git_risk(words.get(at)?, &args(at + 1))
         }
+        _ => None,
     }
-    let sub = *words.get(i)?;
-    let args = &words[i + 1..];
+}
+
+fn git_risk(sub: &str, args: &[&str]) -> Option<CommandRisk> {
     let has = |flag: &str| {
         args.iter()
             .any(|a| *a == flag || a.starts_with(&format!("{flag}=")))
@@ -432,19 +73,20 @@ fn segment_risk(words: &[String]) -> Option<CommandRisk> {
     }
     let risk = match sub {
         "push" => {
-            if has("--force") || short('f') || has("--mirror") || has("--delete") || short('d') {
-                if has("--force-with-lease") && !(has("--force") || short('f')) {
-                    Some(CommandRisk::RewritesOwnHistory)
-                } else {
-                    Some(CommandRisk::RewritesHistory)
-                }
-            } else if has("--force-with-lease") || has("--force-if-includes") {
-                Some(CommandRisk::RewritesOwnHistory)
-            } else if args
-                .iter()
-                .any(|a| a.starts_with('+') || (a.starts_with(':') && a.len() > 1))
-            {
+            let forced = has("--force")
+                || short('f')
+                || has("--mirror")
+                || args.iter().any(|a| a.starts_with('+'));
+            let deletes = has("--delete")
+                || short('d')
+                || args.iter().any(|a| a.starts_with(':') && a.len() > 1);
+            let checked = has("--force-with-lease") || has("--force-if-includes");
+            if (forced || deletes || checked) && pushes_main(args) {
+                Some(CommandRisk::ForcesMain)
+            } else if forced || deletes {
                 Some(CommandRisk::RewritesHistory)
+            } else if checked {
+                Some(CommandRisk::RewritesOwnHistory)
             } else {
                 None
             }

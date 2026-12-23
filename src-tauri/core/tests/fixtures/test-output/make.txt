@@ -1,0 +1,7 @@
+######## exit 2, no test ran: make tests
+make: *** No rule to make target 'tests'.  Stop.
+######## exit 2: make test
+testing
+make: *** [Makefile:2: test] Error 1
+######## exit 0: make test
+testing

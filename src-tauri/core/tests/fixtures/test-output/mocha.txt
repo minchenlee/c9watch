@@ -1,0 +1,139 @@
+######## exit 5: npx mocha
+
+
+  math
+    1) adds 0
+    2) adds 1
+    3) adds 2
+    4) adds 3
+    5) last
+
+
+  0 passing (7ms)
+  5 failing
+[...]
+      AssertionError [ERR_ASSERTION]: 2 == 0
+      + expected - actual
+
+      -2
+      +0
+
+      at Context.<anonymous> (test/a.test.js:4:62)
+      at process.processImmediate (node:internal/timers:484:21)
+
+  3) math
+       adds 2:
+
+      AssertionError [ERR_ASSERTION]: 3 == 0
+      + expected - actual
+
+      -3
+      +0
+
+      at Context.<anonymous> (test/a.test.js:4:62)
+      at process.processImmediate (node:internal/timers:484:21)
+
+  4) math
+       adds 3:
+
+      AssertionError [ERR_ASSERTION]: 4 == 0
+      + expected - actual
+
+      -4
+      +0
+
+      at Context.<anonymous> (test/a.test.js:4:62)
+      at process.processImmediate (node:internal/timers:484:21)
+
+  5) math
+       last:
+
+      AssertionError [ERR_ASSERTION]: 1 == 2
+      + expected - actual
+
+      -1
+      +2
+
+      at Context.<anonymous> (test/a.test.js:5:29)
+      at process.processImmediate (node:internal/timers:484:21)
+######## exit 1: npx mocha
+
+ Exception during run: Error: Cannot find module './nope.js'
+Require stack:
+- /work/js-mocha/test/a.test.js
+    at Function._resolveFilename (node:internal/modules/cjs/loader:1430:15)
+    at defaultResolveImpl (node:internal/modules/cjs/loader:1040:19)
+    at resolveForCJSWithHooks (node:internal/modules/cjs/loader:1045:22)
+    at Function._load (node:internal/modules/cjs/loader:1216:25)
+    at wrapModuleLoad (node:internal/modules/cjs/loader:254:19)
+    at Module.require (node:internal/modules/cjs/loader:1527:12)
+    at require (node:internal/modules/helpers:147:16)
+    at Object.<anonymous> (/work/js-mocha/test/a.test.js:2:21)
+    at Module._compile (node:internal/modules/cjs/loader:1781:14)
+    at Object..js (node:internal/modules/cjs/loader:1913:10)
+    at Module.load (node:internal/modules/cjs/loader:1505:32)
+    at Function._load (node:internal/modules/cjs/loader:1309:12)
+    at wrapModuleLoad (node:internal/modules/cjs/loader:254:19)
+    at loadCJSModuleWithModuleLoad (node:internal/modules/esm/translators:335:3)
+    at ModuleWrap.<anonymous> (node:internal/modules/esm/translators:235:7)
+    at ModuleJob.run (node:internal/modules/esm/module_job:343:25)
+    at async onImport.tracePromise.__proto__ (node:internal/modules/esm/loader:681:26)
+    at async formattedImport (/work/js-mocha/node_modules/mocha/lib/nodejs/esm-utils.cjs:11:14)
+    at async Object.requireModule [as requireOrImport] (/work/js-mocha/node_modules/mocha/lib/nodejs/esm-utils.cjs:106:30)
+    at async exports.loadFilesAsync (/work/js-mocha/node_modules/mocha/lib/nodejs/esm-utils.cjs:182:20)
+    at async singleRun (/work/js-mocha/node_modules/mocha/lib/cli/run-helpers.cjs:174:3)
+    at async exports.handler (/work/js-mocha/node_modules/mocha/lib/cli/run.cjs:143:5) {
+  code: 'MODULE_NOT_FOUND',
+  requireStack: [ '/work/js-mocha/test/a.test.js' ]
+}
+######## exit 1: npx mocha
+
+
+  math
+    ✔ adds 0
+    ✔ adds 1
+    ✔ adds 2
+    ✔ adds 3
+    1) last
+
+
+  4 passing (3ms)
+  1 failing
+
+  1) math
+       last:
+
+      AssertionError [ERR_ASSERTION]: 1 == 2
+      + expected - actual
+
+      -1
+      +2
+
+      at Context.<anonymous> (test/a.test.js:5:29)
+      at process.processImmediate (node:internal/timers:484:21)
+######## exit 0: npx mocha
+
+
+  math
+    ✔ adds 0
+    ✔ adds 1
+    ✔ adds 2
+    ✔ adds 3
+    ✔ last
+
+
+  5 passing (3ms)
+######## exit 0: npx mocha
+
+
+  math
+    ✔ adds 0
+    ✔ adds 1
+    ✔ adds 2
+    ✔ adds 3
+    ✔ last
+    - later
+
+
+  5 passing (3ms)
+  1 pending

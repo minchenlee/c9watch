@@ -1,0 +1,140 @@
+######## exit 1: turbo run test --continue
+ WARNING  No locally installed `turbo` found in your repository. Using globally installed version (2.11.17). Using a specified version in your repository will result in more predictable behavior.
+
+   • turbo 2.11.17
+   • Packages in scope: a, b
+   • Running test in 2 packages
+   • Remote caching disabled
+
+b:test: cache bypass, force executing 2a9362ef4dcc1515
+a:test: cache bypass, force executing 99742d6849fb9b34
+a:test:
+a:test: > a@1.0.0 test
+a:test: > node --test
+a:test:
+b:test:
+b:test: > b@1.0.0 test
+b:test: > node t.js
+b:test:
+b:test: broken
+a:test: TAP version 13
+b:test: npm error Lifecycle script `test` failed with error:
+b:test: npm error code 1
+b:test: npm error path /work/turbo-t/packages/b
+b:test: npm error workspace b@1.0.0
+b:test: npm error location /work/turbo-t/packages/b
+b:test: npm error command failed
+b:test: npm error command sh -c node t.js
+b#test:  WARNING  command finished with error, but continuing...
+a:test: # Subtest: one
+a:test: ok 1 - one
+a:test:   ---
+a:test:   duration_ms: 0.635557
+a:test:   type: 'test'
+a:test:   ...
+a:test: 1..1
+a:test: # tests 1
+a:test: # suites 0
+a:test: # pass 1
+a:test: # fail 0
+a:test: # cancelled 0
+a:test: # skipped 0
+a:test: # todo 0
+a:test: # duration_ms 179.703876
+b#test:  ERROR  command (/work/turbo-t/packages/b) /usr/bin/npm run test exited (1)
+
+ Tasks:    1 successful, 2 total
+Cached:    0 cached, 2 total
+  Time:    573ms
+Failed:    b#test
+
+ ERROR  run failed: command  exited (1)
+######## exit 1: turbo run test
+ WARNING  No locally installed `turbo` found in your repository. Using globally installed version (2.11.17). Using a specified version in your repository will result in more predictable behavior.
+
+   • turbo 2.11.17
+   • Packages in scope: a, b
+   • Running test in 2 packages
+   • Remote caching disabled
+
+a:test: cache bypass, force executing 99742d6849fb9b34
+b:test: cache bypass, force executing 2a9362ef4dcc1515
+a:test:
+a:test: > a@1.0.0 test
+a:test: > node --test
+a:test:
+a:test: TAP version 13
+b:test:
+b:test: > b@1.0.0 test
+b:test: > node t.js
+b:test:
+b:test: broken
+b:test: npm error Lifecycle script `test` failed with error:
+b:test: npm error code 1
+b:test: npm error path /work/turbo-t/packages/b
+b:test: npm error workspace b@1.0.0
+b:test: npm error location /work/turbo-t/packages/b
+b:test: npm error command failed
+b:test: npm error command sh -c node t.js
+a:test: # Subtest: one
+a:test: ok 1 - one
+a:test:   ---
+a:test:   duration_ms: 0.716813
+a:test:   type: 'test'
+a:test:   ...
+a:test: 1..1
+a:test: # tests 1
+a:test: # suites 0
+a:test: # pass 1
+a:test: # fail 0
+a:test: # cancelled 0
+a:test: # skipped 0
+a:test: # todo 0
+a:test: # duration_ms 140.874081
+b#test:  ERROR  command (/work/turbo-t/packages/b) /usr/bin/npm run test exited (1)
+
+ Tasks:    0 successful, 2 total
+Cached:    0 cached, 2 total
+  Time:    539ms
+Failed:    b#test
+
+ ERROR  run failed: command  exited (1)
+######## exit 0: turbo run test
+ WARNING  No locally installed `turbo` found in your repository. Using globally installed version (2.11.17). Using a specified version in your repository will result in more predictable behavior.
+
+   • turbo 2.11.17
+   • Packages in scope: a, b
+   • Running test in 2 packages
+   • Remote caching disabled
+
+a:test: cache bypass, force executing 8af67a09c114e4e3
+b:test: cache bypass, force executing 209d66e4977f09f8
+a:test:
+a:test: > a@1.0.0 test
+a:test: > node --test
+a:test:
+b:test:
+b:test: > b@1.0.0 test
+b:test: > node t.js
+b:test:
+a:test: TAP version 13
+b:test: fine
+a:test: # Subtest: one
+a:test: ok 1 - one
+a:test:   ---
+a:test:   duration_ms: 0.716726
+a:test:   type: 'test'
+a:test:   ...
+a:test: 1..1
+a:test: # tests 1
+a:test: # suites 0
+a:test: # pass 1
+a:test: # fail 0
+a:test: # cancelled 0
+a:test: # skipped 0
+a:test: # todo 0
+a:test: # duration_ms 141.149586
+
+ Tasks:    2 successful, 2 total
+Cached:    0 cached, 2 total
+  Time:    459ms

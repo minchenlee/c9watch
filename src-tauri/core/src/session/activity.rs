@@ -97,7 +97,9 @@
 //! cleaned and cut like the other texts, and [`compact`] keeps it. The
 //! timeline is not served to remote clients.
 
+use super::review_runs::RunOutcome;
 use super::sanitize::{strip_system_tags, truncate_chars};
+use super::skipped_tests::EditedLines;
 use super::source::{SessionIdentity, SessionProvider};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -453,10 +455,33 @@ pub struct ReviewFacts {
     /// Exit code of a command, by the command's call id, when the records
     /// give one.
     pub exit_codes: Vec<(String, i64)>,
-    /// Call ids of commands that did not run to their end where the record
-    /// can see it: started in the background, or refused, blocked or
-    /// interrupted. Their exit status says nothing about the command.
-    pub unfinished: Vec<String>,
+    /// The result of a test run or a check, by the command's call id: read
+    /// from how the command ended and from what it printed. The output
+    /// itself is not kept.
+    pub runs: Vec<(String, RunOutcome)>,
+}
+
+impl ReviewFacts {
+    /// Keeps the result of the command `call_id`, with what is known of it
+    /// already: a run in the background has a result when it starts, one
+    /// when it ends, and one each time the agent looks at its output.
+    pub(crate) fn set_run(&mut self, call_id: &str, outcome: Option<RunOutcome>) {
+        let Some(outcome) = outcome else {
+            return;
+        };
+        match self.runs.iter_mut().find(|(id, _)| id == call_id) {
+            Some((_, kept)) => *kept = kept.clone().updated(outcome),
+            None => self.runs.push((call_id.to_string(), outcome)),
+        }
+    }
+
+    /// Keeps the exit code of the command `call_id`.
+    pub(crate) fn set_exit_code(&mut self, call_id: &str, code: i64) {
+        match self.exit_codes.iter_mut().find(|(id, _)| id == call_id) {
+            Some((_, kept)) => *kept = code,
+            None => self.exit_codes.push((call_id.to_string(), code)),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -473,36 +498,20 @@ pub struct LineCount {
     pub path: String,
     pub added: u32,
     pub removed: u32,
-    /// Added lines that skip or disable a test ([`skips_a_test`]).
+    /// Lines that now skip or disable a test ([`super::skipped_tests`]).
     pub skips: u32,
 }
 
-/// Whether an added source line skips or disables a test: `.skip(`,
-/// `xit(`, `#[ignore]`, `@pytest.mark.skip`, `t.Skip(`, `@Disabled`...
-pub fn skips_a_test(line: &str) -> bool {
-    let line = line.trim();
-    if line.starts_with("//") && !line.contains("skip") {
-        return false;
+impl LineCount {
+    pub(crate) fn new(call_id: Option<&str>, path: &str, lines: &EditedLines) -> Self {
+        Self {
+            call_id: call_id.map(str::to_string),
+            path: path.to_string(),
+            added: lines.added,
+            removed: lines.removed,
+            skips: lines.skips(),
+        }
     }
-    [
-        ".skip(",
-        ".skip`",
-        ".todo(",
-        "xit(",
-        "xdescribe(",
-        "xtest(",
-        "#[ignore",
-        "@pytest.mark.skip",
-        "@pytest.mark.xfail",
-        "@unittest.skip",
-        "pytest.skip(",
-        "t.skip(",
-        "@disabled",
-        "@ignore",
-        "skip: true",
-    ]
-    .iter()
-    .any(|marker| line.to_ascii_lowercase().contains(marker))
 }
 
 /// One fact from the records.
@@ -782,6 +791,20 @@ pub(crate) fn assemble(
     session_id: &str,
     raw: RawActivity,
 ) -> SessionActivity {
+    assemble_with_commands(provider, session_id, raw).0
+}
+
+/// The commands of a session as recorded, by the `seq` of their event.
+pub(crate) type CommandTexts = std::collections::HashMap<u32, String>;
+
+/// [`assemble`], and the commands as they were recorded. An event holds one
+/// line of a command and at most [`COMMAND_MAX_CHARS`] characters: enough to
+/// show, not to tell what the command does.
+pub(crate) fn assemble_with_commands(
+    provider: SessionProvider,
+    session_id: &str,
+    raw: RawActivity,
+) -> (SessionActivity, CommandTexts) {
     // Stable order: time, then the order the extractor read them in. An
     // unreadable time takes the time of the event before it.
     let mut last_millis = i64::MIN;
@@ -799,6 +822,8 @@ pub(crate) fn assemble(
     ordered.sort_by_key(|(millis, index, _)| (*millis, *index));
 
     let mut events: Vec<ActivityEvent> = Vec::with_capacity(ordered.len());
+    // The recorded command of each event, at the same index.
+    let mut texts: Vec<Option<String>> = Vec::with_capacity(ordered.len());
     let mut waiting = Waiting::No;
     fn push(
         events: &mut Vec<ActivityEvent>,
@@ -836,6 +861,7 @@ pub(crate) fn assemble(
                             call_id: None,
                         };
                         events.insert(*slot, wait);
+                        texts.insert(*slot, None);
                     }
                 }
                 waiting = Waiting::No;
@@ -867,7 +893,7 @@ pub(crate) fn assemble(
                 recorded_as,
             } => {
                 waiting = Waiting::No;
-                let (command, truncated) = match text.map(|text| command_line(&text)) {
+                let (command, truncated) = match text.as_deref().map(command_line) {
                     Some((line, truncated)) if !line.is_empty() => (Some(line), truncated),
                     _ => (None, false),
                 };
@@ -882,6 +908,7 @@ pub(crate) fn assemble(
                     recorded_as,
                 };
                 push(&mut events, timestamp, call_id, detail);
+                texts.push(text);
             }
             RawKind::Subagent {
                 agent_type,
@@ -958,11 +985,17 @@ pub(crate) fn assemble(
                 push(&mut events, timestamp, call_id, detail);
             }
         }
+        texts.resize(events.len(), None);
     }
 
     for (seq, event) in events.iter_mut().enumerate() {
         event.seq = seq as u32;
     }
+    let commands: CommandTexts = events
+        .iter()
+        .zip(texts)
+        .filter_map(|(event, text)| Some((event.seq, text?)))
+        .collect();
 
     let mut summary = ActivitySummary {
         started_at: raw
@@ -1002,7 +1035,7 @@ pub(crate) fn assemble(
     }
     summary.files_changed = files.into_iter().collect();
 
-    SessionActivity {
+    let activity = SessionActivity {
         schema: ACTIVITY_SCHEMA,
         session_key: SessionIdentity::new(provider, session_id).key(),
         session_id: session_id.to_string(),
@@ -1011,7 +1044,8 @@ pub(crate) fn assemble(
         summary,
         events,
         source_gone: false,
-    }
+    };
+    (activity, commands)
 }
 
 // ── Test support ────────────────────────────────────────────────────

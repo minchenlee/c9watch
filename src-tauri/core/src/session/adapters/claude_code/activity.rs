@@ -82,9 +82,10 @@
 //! with the most `totalTokens` (input + output), the first one read on a
 //! tie; advisor runs do not count for it. Cache writes are counted in `cacheWriteTokens`.
 
+use super::bash::{BackgroundRun, BashResult};
 use crate::session::activity::{
-    primary_model, skips_a_test, ActivityCost, ActivityStatus, AgentMessage, FileOp, LineCount,
-    RawActivity, RawEvent, RawKind, ReviewFacts,
+    primary_model, ActivityCost, ActivityStatus, AgentMessage, FileOp, LineCount, RawActivity,
+    RawEvent, RawKind, ReviewFacts,
 };
 use crate::session::away::{COMMAND_TOOLS, EDIT_TOOLS, SUBAGENT_TOOLS};
 use crate::session::cache::{
@@ -96,6 +97,7 @@ use crate::session::cost::{get_pricing, token_cost};
 use crate::session::parallel_lines::{all_threads, map_lines};
 use crate::session::parser::is_system_content;
 use crate::session::sanitize::strip_system_tags;
+use crate::session::skipped_tests::EditedLines;
 use crate::session::subagents::extract_tag;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -436,6 +438,8 @@ struct Extractor {
     /// A turn end was added and no prompt or assistant line came after it.
     turn_closed: bool,
     review: ReviewFacts,
+    /// Test runs and checks that went to the background.
+    background: Vec<BackgroundRun>,
 }
 
 fn parse_millis(timestamp: &str) -> Option<i64> {
@@ -444,11 +448,11 @@ fn parse_millis(timestamp: &str) -> Option<i64> {
         .map(|time| time.timestamp_millis())
 }
 
-fn str_field<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+pub(super) fn str_field<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get(key).and_then(Value::as_str)
 }
 
-fn is_true(value: &Value, key: &str) -> bool {
+pub(super) fn is_true(value: &Value, key: &str) -> bool {
     value.get(key).and_then(Value::as_bool) == Some(true)
 }
 
@@ -461,7 +465,7 @@ fn block_type(block: &Value) -> Option<&str> {
 }
 
 /// The text of a user message: the string, or its text blocks.
-fn message_text(content: Option<&Value>) -> String {
+pub(super) fn message_text(content: Option<&Value>) -> String {
     match content {
         Some(Value::String(text)) => text.clone(),
         Some(Value::Array(items)) => items
@@ -523,66 +527,34 @@ pub(crate) fn is_turn_boundary(value: &Value) -> bool {
     }
 }
 
-/// Lines added and removed by an `Edit`, `MultiEdit` or `Write` result
-/// (`toolUseResult`): counted from its `structuredPatch` hunks, or, for a
-/// new file written whole (`type: create`), the lines of its `content`.
-fn edit_line_counts(result: &Value) -> Option<(u32, u32, u32)> {
-    if let Some(hunks) = result.get("structuredPatch").and_then(Value::as_array) {
-        if !hunks.is_empty() || str_field(result, "type") != Some("create") {
-            let (mut added, mut removed, mut skips) = (0u32, 0u32, 0u32);
+/// The lines added and removed by an `Edit`, `MultiEdit` or `Write` result
+/// (`toolUseResult`) for the file at `path`: read from its
+/// `structuredPatch` hunks, or, for a new file written whole
+/// (`type: create`), from its `content`.
+fn edited_lines(path: &str, result: &Value) -> Option<EditedLines> {
+    let mut lines = EditedLines::of(path);
+    let created = str_field(result, "type") == Some("create");
+    match result.get("structuredPatch").and_then(Value::as_array) {
+        Some(hunks) if !hunks.is_empty() || !created => {
             for line in hunks
                 .iter()
                 .filter_map(|hunk| hunk.get("lines").and_then(Value::as_array))
                 .flatten()
                 .filter_map(Value::as_str)
             {
-                if let Some(rest) = line.strip_prefix('+') {
-                    added += 1;
-                    if skips_a_test(rest) {
-                        skips += 1;
-                    }
-                } else if line.starts_with('-') {
-                    removed += 1;
+                if let Some(added) = line.strip_prefix('+') {
+                    lines.add(added);
+                } else if let Some(removed) = line.strip_prefix('-') {
+                    lines.remove(removed);
                 }
             }
-            return Some((added, removed, skips));
         }
+        _ if created => str_field(result, "content")?
+            .lines()
+            .for_each(|line| lines.add(line)),
+        _ => return None,
     }
-    if str_field(result, "type") == Some("create") {
-        let content = str_field(result, "content")?;
-        let skips = content.lines().filter(|line| skips_a_test(line)).count();
-        return Some((
-            u32::try_from(content.lines().count()).unwrap_or(u32::MAX),
-            0,
-            u32::try_from(skips).unwrap_or(u32::MAX),
-        ));
-    }
-    None
-}
-
-/// The exit code of a `Bash` result: Claude Code starts the text of a
-/// failed one with `Exit code <n>`, and one that did not fail exited 0.
-/// `None` when the command did not run to its end here: started in the
-/// background, or refused, blocked or interrupted (an error without an
-/// exit code).
-fn exit_code(block: &Value, result: Option<&Value>, status: ActivityStatus) -> Option<i64> {
-    let text = match block.get("content") {
-        Some(Value::String(text)) => text.clone(),
-        content => message_text(content),
-    };
-    if status == ActivityStatus::Ok {
-        let background = result.is_some_and(|r| {
-            r.get("backgroundTaskId").is_some_and(|id| !id.is_null())
-                || is_true(r, "backgroundedByUser")
-        }) || text.contains("running in background");
-        return (!background).then_some(0);
-    }
-    let rest = text.trim_start().strip_prefix("Exit code ")?;
-    let digits: String = rest
-        .chars()
-        .take_while(|c| c.is_ascii_digit() || *c == '-')
-        .collect();
-    digits.parse().ok()
+    Some(lines)
 }
 
 fn edit_op(tool: &str) -> FileOp {
@@ -858,28 +830,31 @@ impl Extractor {
                 } => {
                     *slot = Some(status);
                     if status == ActivityStatus::Ok {
-                        if let Some((added, removed, skips)) = launch.and_then(edit_line_counts) {
-                            self.review.line_counts.push(LineCount {
-                                call_id: Some(id.to_string()),
-                                path: path.clone(),
-                                added,
-                                removed,
-                                skips,
-                            });
+                        if let Some(lines) = launch.and_then(|r| edited_lines(path, r)) {
+                            let count = LineCount::new(Some(id), path, &lines);
+                            self.review.line_counts.push(count);
                         }
                     }
                 }
                 RawKind::Command {
+                    text,
                     ended_at,
                     status: slot,
                     ..
                 } => {
                     *ended_at = Some(timestamp.to_string());
                     *slot = Some(status);
-                    match exit_code(block, launch, status) {
-                        Some(code) => self.review.exit_codes.push((id.to_string(), code)),
-                        None => self.review.unfinished.push(id.to_string()),
+                    let command = text.as_deref().unwrap_or_default();
+                    let result = BashResult::read(block, launch, status);
+                    if let Some(code) = result.exit_code() {
+                        self.review.exit_codes.push((id.to_string(), code));
                     }
+                    self.review.set_run(id, result.outcome(command));
+                    for run in &mut self.background {
+                        let shown = run.shown_by(command, &result);
+                        self.review.set_run(&run.call_id, shown);
+                    }
+                    self.background.extend(result.background_run(id, command));
                 }
                 RawKind::Subagent {
                     ended_at,
@@ -904,12 +879,22 @@ impl Extractor {
                     }
                 }
                 RawKind::ToolCall {
+                    target,
                     ended_at,
                     status: slot,
                     ..
                 } => {
                     *ended_at = Some(timestamp.to_string());
                     *slot = Some(status);
+                    let field = |key: &str| launch.and_then(|result| result.get(key));
+                    for run in &mut self.background {
+                        let shown = match (target.as_deref(), field("file"), field("task_id")) {
+                            (Some(path), Some(file), _) => run.read_back(path, file),
+                            (_, _, Some(task)) => run.stopped(task.as_str().unwrap_or_default()),
+                            _ => None,
+                        };
+                        self.review.set_run(&run.call_id, shown);
+                    }
                 }
                 RawKind::Question { ended_at } => *ended_at = Some(timestamp.to_string()),
                 RawKind::Prompt | RawKind::TurnEnd { .. } => {}
@@ -954,10 +939,20 @@ impl Extractor {
     }
 
     /// Ends the async subagent a `<task-notification>` names, as
-    /// `away::ActivityIndex::complete_from_notification` does.
+    /// `away::ActivityIndex::complete_from_notification` does, or the run
+    /// in the background.
     fn notification(&mut self, text: &str, timestamp: &str) {
         if !text.contains("<task-notification>") {
             return;
+        }
+        for run in &mut self.background {
+            if let Some(outcome) = run.notified(text) {
+                self.review.set_run(&run.call_id, Some(outcome));
+                if let Some(code) = run.exit_code() {
+                    self.review.set_exit_code(&run.call_id, code);
+                }
+                return;
+            }
         }
         let tool_use_id = extract_tag(text, "tool-use-id")
             .filter(|id| self.open_calls.contains_key(id))

@@ -954,9 +954,7 @@ impl Reader {
                     }
                 } else {
                     let literal = word.quoted && !word.text.contains('$')
-                        || !word
-                            .text
-                            .contains(['$', '*', '?', '[', '{', '`', '(', '~']);
+                        || !word.text.contains(['$', '*', '?', '[', '{', '`', '(', '~']);
                     Header::For {
                         items: items.filter(|_| literal).map(|n| n + 1),
                         listing,
@@ -1061,7 +1059,11 @@ impl Reader {
         mark_group(
             &mut self.out[group.start..],
             state.list,
-            if is_plain { Group::Brace } else { Group::Branch },
+            if is_plain {
+                Group::Brace
+            } else {
+                Group::Branch
+            },
         );
         state.context = group.outer;
         state.header = None;
@@ -1367,16 +1369,28 @@ pub(crate) fn program_at(words: &[String]) -> Option<ProgramAt> {
             "stdbuf" => skip_options(words, at + 1, &["-i", "-o", "-e"]),
             "xvfb-run" => skip_options(words, at + 1, &["-n", "-s", "-e", "-f", "-p", "-w"]),
             // `command -v x` and `exec` with nothing after are themselves.
-            "command" if words.get(at + 1).is_some_and(|w| w.starts_with("-v") || w == "-V") => {
+            "command"
+                if words
+                    .get(at + 1)
+                    .is_some_and(|w| w.starts_with("-v") || w == "-V") =>
+            {
                 break
             }
-            "xcrun" => skip_options(words, at + 1, &["--sdk", "-sdk", "--toolchain", "-toolchain"]),
+            "xcrun" => skip_options(
+                words,
+                at + 1,
+                &["--sdk", "-sdk", "--toolchain", "-toolchain"],
+            ),
             "time" | "nohup" | "exec" | "command" | "caffeinate" | "setsid" | "unbuffer"
             | "arch" | "builtin" => skip_options(words, at + 1, &["-t", "-w", "-a"]),
             _ => break,
         };
         // `time CI=1 npm test`
-        let next = next + words[next.min(words.len())..].iter().take_while(|w| is_assignment(w)).count();
+        let next = next
+            + words[next.min(words.len())..]
+                .iter()
+                .take_while(|w| is_assignment(w))
+                .count();
         if next >= words.len() {
             // Nothing is run through it (`env`, `sudo -v`): when it is
             // `sudo` the word itself is the program.

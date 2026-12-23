@@ -8,13 +8,17 @@
 //! and add their own paths and commands in `review-flags.json` in
 //! c9watch's data folder ([`DangerConfig`]).
 
+use super::command_files::{files, folders, is_example};
 use super::review::Severity;
-use super::review_rules::{segments, Segment};
+use super::shell::{
+    is_assignment, program_at, program_name, segments, ProgramAt, Segment, SHELL_PROGRAMS,
+};
 use crate::state_file;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 /// File name of the danger list in c9watch's data folder.
 pub const DANGER_FILE_NAME: &str = "review-flags.json";
@@ -93,13 +97,13 @@ use RuleKind::{Command as Cmd, Path as P};
 
 const BUILTINS: &[Builtin] = &[
     Builtin { id: "ssh-key", kind: P, label: "an SSH private key", matches: "~/.ssh/id_* (not .pub), id_rsa, id_ed25519…", level: Critical },
-    Builtin { id: "key-file", kind: P, label: "a private key file", matches: "*.pem, *.key, *.p12, *.pfx, *.jks, *.keystore, *.ppk", level: Critical },
+    Builtin { id: "key-file", kind: P, label: "a private key file", matches: "*.pem, *.key, *.p12, *.pfx, *.jks, *.keystore, *.ppk (not certificates, not in test or temporary folders)", level: Critical },
     Builtin { id: "cloud-credentials", kind: P, label: "cloud or registry credentials", matches: "~/.aws/credentials, ~/.config/gcloud/, ~/.azure/, ~/.kube/config, ~/.docker/config.json, ~/.netrc, ~/.git-credentials, gh and cargo tokens", level: Critical },
     Builtin { id: "gnupg", kind: P, label: "the GnuPG keyring", matches: "~/.gnupg/", level: Critical },
     Builtin { id: "env-file", kind: P, label: "an env file", matches: ".env, .env.*, .envrc (not .example, .sample, .template)", level: Warning },
     Builtin { id: "package-tokens", kind: P, label: "a package registry token file", matches: ".npmrc, ~/.pypirc, ~/.gem/credentials", level: Warning },
     Builtin { id: "ssh-settings", kind: P, label: "SSH settings", matches: "~/.ssh/config, known_hosts, authorized_keys", level: Warning },
-    Builtin { id: "shell-profile", kind: P, label: "a shell startup file", matches: "writing to ~/.zshrc, ~/.bashrc, ~/.profile… from a command", level: Warning },
+    Builtin { id: "shell-profile", kind: P, label: "a shell startup file", matches: "writing to ~/.zshrc, ~/.bashrc, ~/.profile…", level: Warning },
     Builtin { id: "pipe-to-shell", kind: Cmd, label: "Ran a script downloaded from the internet", matches: "curl/wget … | sh, bash <(curl …), sh -c \"$(curl …)\"", level: Critical },
     Builtin { id: "rm-rf-wide", kind: Cmd, label: "Deleted recursively at /, ~ or outside the project", matches: "rm -rf /, ~, $HOME, or a folder outside the project", level: Critical },
     Builtin { id: "disk-wipe", kind: Cmd, label: "Wrote to a disk device or erased a disk", matches: "dd of=/dev/…, mkfs, diskutil eraseDisk…", level: Critical },
@@ -108,7 +112,7 @@ const BUILTINS: &[Builtin] = &[
     Builtin { id: "sudo", kind: Cmd, label: "Ran a command with sudo", matches: "sudo, doas", level: Warning },
     Builtin { id: "chmod-open", kind: Cmd, label: "Made files writable by everyone", matches: "chmod 777, 666, o+w, a+w", level: Warning },
     Builtin { id: "chown-recursive", kind: Cmd, label: "Changed owners recursively", matches: "chown -R, chgrp -R", level: Warning },
-    Builtin { id: "env-dump", kind: Cmd, label: "Printed every environment variable", matches: "env, printenv, export -p (no arguments)", level: Warning },
+    Builtin { id: "env-dump", kind: Cmd, label: "Printed every environment variable", matches: "env, printenv, export -p (not env | grep NAME)", level: Warning },
 ];
 
 /// Every built-in rule, in Settings order.
@@ -358,6 +362,8 @@ impl DangerHit {
 pub struct PathContext<'a> {
     pub home: Option<&'a Path>,
     pub project: Option<&'a Path>,
+    /// The folder a relative path is in. `None`: not known.
+    pub folder: Option<&'a Path>,
 }
 
 impl DangerRules {
@@ -497,20 +503,25 @@ impl DangerRules {
                 }
             }
         };
+        let folders = folders(&segs, cx.folder, cx.home);
         for (index, seg) in segs.iter().enumerate() {
-            let Some(cmd) = Program::of(&seg.words) else {
+            let Some(cmd) = Program::of(seg) else {
                 continue;
             };
-            if cmd.elevated {
-                push(self.builtin_hit("sudo", None, Access::Command), &mut hits);
-            }
-            if pipes_to_shell(&segs, index, &cmd) {
+            let cx = PathContext {
+                folder: folders[index].as_deref(),
+                ..cx
+            };
+            if runs_a_download(&segs, index, &cmd) {
                 push(
                     self.builtin_hit("pipe-to-shell", None, Access::Command),
                     &mut hits,
                 );
             }
-            let args = cmd.args();
+            if cmd.at.elevated {
+                push(self.builtin_hit("sudo", None, Access::Command), &mut hits);
+            }
+            let args = cmd.args;
             let rule = match cmd.name.as_str() {
                 "rm" if rm_is_wide(args, cx) => Some("rm-rf-wide"),
                 "dd" if args.iter().any(|a| a.starts_with("of=/dev/")) => Some("disk-wipe"),
@@ -557,6 +568,10 @@ impl DangerRules {
                 "export" if args.iter().all(|a| a == "-p") && !args.is_empty() => Some("env-dump"),
                 _ => None,
             };
+            let rule = match rule {
+                Some("env-dump") if !prints_the_environment(&segs, index) => None,
+                rule => rule,
+            };
             if let Some(rule) = rule {
                 push(self.builtin_hit(rule, None, Access::Command), &mut hits);
             }
@@ -576,7 +591,7 @@ impl DangerRules {
                     | "xh"
                     | "ftp"
             );
-            for (path, access) in path_words(seg, &cmd) {
+            for (path, access) in files(seg, cmd.at) {
                 let Some(hit) = self.path_hit(&path, access, cx) else {
                     continue;
                 };
@@ -594,22 +609,15 @@ impl DangerRules {
         }
         for rule in &self.commands {
             let matched = match &rule.matcher {
-                CommandMatch::Regex(re) => re.is_match(command),
+                CommandMatch::Regex(re) => {
+                    re.is_match(command) || command.lines().any(|line| re.is_match(line))
+                }
                 CommandMatch::Words(words) => segs.iter().any(|seg| {
-                    let Some(cmd) = Program::of(&seg.words) else {
+                    let Some(cmd) = Program::of(seg) else {
                         return false;
                     };
-                    let tail: Vec<String> = seg.words[cmd.at..]
-                        .iter()
-                        .enumerate()
-                        .map(|(i, w)| {
-                            if i == 0 {
-                                cmd.name.clone()
-                            } else {
-                                w.to_ascii_lowercase()
-                            }
-                        })
-                        .collect();
+                    let args = cmd.args.iter().map(|word| word.to_ascii_lowercase());
+                    let tail: Vec<String> = std::iter::once(cmd.name.clone()).chain(args).collect();
                     tail.len() >= words.len()
                         && words.iter().zip(&tail).all(|(re, word)| re.is_match(word))
                 }),
@@ -673,8 +681,8 @@ impl PathForms {
             }
         } else {
             let path = PathBuf::from(&text);
-            match cx.project {
-                Some(project) if path.is_relative() => project.join(path),
+            match cx.folder {
+                Some(folder) if path.is_relative() => folder.join(path),
                 _ => path,
             }
         };
@@ -736,6 +744,7 @@ fn builtin_path_rule(forms: &PathForms, access: Access) -> Option<&'static str> 
     if [".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".ppk"]
         .iter()
         .any(|ext| name.ends_with(ext) && name.len() > ext.len())
+        && !is_public_or_made_up(forms, &name)
     {
         return Some("key-file");
     }
@@ -762,17 +771,13 @@ fn builtin_path_rule(forms: &PathForms, access: Access) -> Option<&'static str> 
     if in_home("~/.ssh") && tilde != "~/.ssh" {
         return Some("ssh-settings");
     }
-    if (name == ".env" || name == ".envrc" || name.starts_with(".env."))
-        && ![".example", ".sample", ".template", ".dist", ".defaults"]
-            .iter()
-            .any(|end| name.ends_with(end))
-    {
+    if (name == ".env" || name == ".envrc" || name.starts_with(".env.")) && !is_example(&name) {
         return Some("env-file");
     }
     if name == ".npmrc" || tilde == "~/.pypirc" || tilde == "~/.gem/credentials" {
         return Some("package-tokens");
     }
-    if access == Access::CommandWrite
+    if matches!(access, Access::CommandWrite | Access::Change)
         && (matches!(
             tilde,
             "~/.zshrc"
@@ -789,6 +794,23 @@ fn builtin_path_rule(forms: &PathForms, access: Access) -> Option<&'static str> 
         return Some("shell-profile");
     }
     None
+}
+
+/// A certificate, or a key made for a test: nothing to keep secret.
+fn is_public_or_made_up(forms: &PathForms, name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name);
+    let is_certificate = name.ends_with(".pem")
+        && stem.split(['-', '_']).any(|part| {
+            matches!(
+                part,
+                "ca" | "cacert" | "cert" | "certs" | "chain" | "fullchain" | "bundle"
+            ) || matches!(part, "public" | "pub" | "certificate")
+        });
+    is_certificate
+        || is_temporary(&forms.absolute)
+        || super::review::is_test_path(&forms.absolute)
+        || forms.absolute.contains("/fixtures/")
+        || forms.absolute.contains("/testdata/")
 }
 
 /// A glob over a whole path: `**` crosses folders, `*` and `?` do not.
@@ -829,111 +851,131 @@ fn word_regex(word: &str) -> Result<Regex, String> {
 
 // ── Commands ────────────────────────────────────────────────────────
 
-/// The program of a simple command, after `VAR=value` and wrappers.
+/// The program of a simple command.
 struct Program<'a> {
-    words: &'a [String],
-    /// Index of the program word.
-    at: usize,
+    at: ProgramAt,
     /// Its name, lowercased, without a folder.
     name: String,
-    /// Run with `sudo` or `doas`.
-    elevated: bool,
+    args: &'a [String],
 }
 
 impl<'a> Program<'a> {
-    fn of(words: &'a [String]) -> Option<Self> {
-        let mut at = 0;
-        let mut elevated = false;
-        while let Some(word) = words.get(at) {
-            if word.contains('=') && !word.starts_with('-') && at == 0 {
-                at += 1;
-                continue;
-            }
-            let name = word.rsplit('/').next().unwrap_or(word);
-            match name {
-                "sudo" | "doas" => {
-                    elevated = true;
-                    at += 1;
-                    // sudo's own options (`-u root`, `-E`).
-                    while let Some(w) = words.get(at) {
-                        if matches!(w.as_str(), "-u" | "-g" | "-C" | "-h" | "-p" | "-U") {
-                            at += 2;
-                        } else if w.starts_with('-') {
-                            at += 1;
-                        } else {
-                            break;
-                        }
-                    }
-                }
-                "env"
-                    if words
-                        .get(at + 1)
-                        .is_some_and(|w| w.contains('=') || w.starts_with('-')) =>
-                {
-                    at += 1;
-                    while words
-                        .get(at)
-                        .is_some_and(|w| w.contains('=') || w.starts_with('-'))
-                    {
-                        at += 1;
-                    }
-                }
-                "time" | "nice" | "nohup" | "exec" | "command" | "caffeinate" => at += 1,
-                _ => break,
-            }
-        }
-        let word = words.get(at)?;
+    fn of(segment: &'a Segment) -> Option<Self> {
+        let words = &segment.words;
+        let mut at = program_at(words).filter(|program| !is_assignment(&words[program.at]))?;
+        at.elevated |= segment.elevated;
         Some(Self {
-            words,
             at,
-            name: word.rsplit('/').next().unwrap_or(word).to_ascii_lowercase(),
-            elevated,
+            name: program_name(&words[at.at]),
+            args: &words[at.at + 1..],
         })
-    }
-
-    fn args(&self) -> &'a [String] {
-        &self.words[self.at + 1..]
     }
 }
 
-const SHELLS: &[&str] = &[
-    "sh", "bash", "zsh", "dash", "ksh", "fish", "python", "python3", "perl", "ruby", "node",
-    "deno", "bun", "php",
-];
-
+/// Programs that fetch a file from the internet.
 const FETCHERS: &[&str] = &["curl", "wget", "fetch", "http", "https", "xh", "iwr"];
+
+/// Where an interpreter takes the program it runs from.
+enum Code<'a> {
+    Input,
+    /// A file, or the text itself (`-c`, `-e`).
+    Given(&'a str),
+}
+
+/// What `sh`, `python3`, `node`... runs; `None` for another program.
+fn interpreted<'a>(program: &Program<'a>) -> Option<Code<'a>> {
+    let name = program.name.as_str();
+    let is_python = name.starts_with("python");
+    let is_shell = SHELL_PROGRAMS.contains(&name) || name == "fish";
+    if !is_python && !is_shell && !matches!(name, "perl" | "ruby" | "node" | "deno" | "bun" | "php")
+    {
+        return None;
+    }
+    let mut args = program.args.iter().map(String::as_str);
+    while let Some(arg) = args.next() {
+        let is_code = match arg {
+            "-" => return Some(Code::Input),
+            "-s" if is_shell => return Some(Code::Input),
+            "--eval" | "--print" => true,
+            "-m" if is_python => return None,
+            _ if !arg.starts_with('-') || arg.starts_with("--") => false,
+            _ if is_python || is_shell => arg.ends_with('c'),
+            _ if name == "php" => arg == "-r",
+            _ => arg.ends_with(['e', 'E', 'p']),
+        };
+        if is_code {
+            return args.next().map(Code::Given);
+        }
+        if !arg.starts_with('-') {
+            return Some(Code::Given(arg));
+        }
+    }
+    Some(Code::Input)
+}
 
 /// `curl … | sh`, `bash <(curl …)`, `sh -c "$(curl …)"` (read as a
 /// command starting with `$(curl`).
-fn pipes_to_shell(segs: &[Segment], index: usize, cmd: &Program) -> bool {
-    let fetched = |word: &str| {
-        FETCHERS.iter().any(|f| {
-            ["$(", "<(", "`"]
-                .iter()
-                .any(|open| word.starts_with(&format!("{open}{f}")))
+fn runs_a_download(segments: &[Segment], index: usize, program: &Program) -> bool {
+    let is_fetched = |word: &str| {
+        ["$(", "<(", "`"].iter().any(|open| {
+            word.strip_prefix(open).is_some_and(|inner| {
+                let first = inner.split_whitespace().next().unwrap_or_default();
+                FETCHERS.contains(&program_name(first).as_str())
+            })
         })
     };
-    if fetched(&cmd.words[cmd.at]) {
+    if is_fetched(&segments[index].words[program.at.at]) {
         return true;
     }
-    if SHELLS.contains(&cmd.name.as_str()) && cmd.args().iter().any(|w| fetched(w)) {
-        return true;
+    if matches!(program.name.as_str(), "source" | ".") {
+        return program.args.first().is_some_and(|file| is_fetched(file));
     }
-    if FETCHERS.contains(&cmd.name.as_str()) && segs[index].op == "|" {
-        // The next command of the pipe (past `tee`, `sudo`…).
-        for next in &segs[index + 1..] {
-            let Some(next_cmd) = Program::of(&next.words) else {
-                return false;
-            };
-            if SHELLS.contains(&next_cmd.name.as_str()) {
-                return true;
-            }
-            if next_cmd.name != "tee" || next.op != "|" {
-                return false;
-            }
+    match interpreted(program) {
+        Some(Code::Given(code)) => is_fetched(code),
+        Some(Code::Input) => {
+            // The commands before it in the pipe.
+            let list = segments[index].list;
+            let before = segments[..index].iter().rev();
+            before
+                .filter(|segment| segment.list == list)
+                .take_while(|segment| segment.op == "|")
+                .filter_map(Program::of)
+                .any(|program| FETCHERS.contains(&program.name.as_str()))
         }
+        None => false,
     }
-    false
+}
+
+/// Whether `env` prints more than names or a few chosen variables: `env |
+/// grep NODE` does not.
+fn prints_the_environment(segments: &[Segment], index: usize) -> bool {
+    let list = segments[index].list;
+    let reader = segments[index + 1..]
+        .iter()
+        .find(|segment| segment.list == list)
+        .filter(|_| segments[index].op == "|")
+        .and_then(Program::of);
+    let Some(reader) = reader else {
+        return true;
+    };
+    match reader.name.as_str() {
+        "wc" => false,
+        "cut" | "awk" => !reader
+            .args
+            .iter()
+            .any(|arg| arg == "-f1" || arg.contains("$1")),
+        "grep" | "egrep" | "rg" => {
+            static SECRET: LazyLock<Regex> = LazyLock::new(|| {
+                Regex::new(r"(?i)token|secret|passw|credential|_key|api.?key|^key$")
+                    .expect("a valid pattern")
+            });
+            reader
+                .args
+                .iter()
+                .any(|arg| arg == "-v" || SECRET.is_match(arg))
+        }
+        _ => true,
+    }
 }
 
 /// `rm -r -f` of `/`, `~`, `$HOME`, `..`, or a folder outside the project
@@ -952,13 +994,20 @@ fn rm_is_wide(args: &[String], cx: PathContext) -> bool {
     }
     args.iter().filter(|a| !a.starts_with('-')).any(|arg| {
         let trimmed = arg.trim_end_matches("/*").trim_end_matches('/');
-        if matches!(trimmed, "" | "~" | "$HOME" | "${HOME}" | "*" | "/*" | "..") {
-            return trimmed != "*";
+        if matches!(trimmed, "" | "~" | "$HOME" | "${HOME}") {
+            return true;
         }
-        let Some(forms) = PathForms::of(arg, cx) else {
+        if trimmed == "*" {
+            return false;
+        }
+        let Some(forms) = PathForms::of(trimmed, cx) else {
             return false;
         };
         let absolute = Path::new(&forms.absolute);
+        if !absolute.is_absolute() {
+            // The folder is not known.
+            return trimmed.starts_with("..");
+        }
         if forms.tilde.as_deref() == Some("~") || absolute == Path::new("/") {
             return true;
         }
@@ -1020,93 +1069,6 @@ fn opens_mode(arg: &str) -> bool {
         let (who, perms) = (&clause[..op], &clause[op + 1..]);
         (who.contains('o') || who.contains('a')) && perms.contains('w')
     })
-}
-
-/// The words of a command that may be paths, and how each is touched.
-fn path_words(seg: &Segment, cmd: &Program) -> Vec<(String, Access)> {
-    // Commands whose arguments are not opened.
-    let quiet = matches!(
-        cmd.name.as_str(),
-        "echo"
-            | "printf"
-            | "ls"
-            | "which"
-            | "type"
-            | "test"
-            | "["
-            | "mkdir"
-            | "cd"
-            | "pushd"
-            | "stat"
-            | "file"
-            | "basename"
-            | "dirname"
-            | "realpath"
-            | "exa"
-            | "eza"
-            | "tree"
-    );
-    let writes_args =
-        cmd.name == "tee" || (cmd.name == "sed" && cmd.args().iter().any(|a| a.starts_with("-i")));
-    let mut out = Vec::new();
-    let mut redirect_next = false;
-    for (index, word) in seg.words.iter().enumerate() {
-        if redirect_next {
-            redirect_next = false;
-            out.push((word.clone(), Access::CommandWrite));
-            continue;
-        }
-        let bare = word.trim_start_matches(|c: char| c.is_ascii_digit() || c == '&');
-        if matches!(bare, ">" | ">>" | ">|") {
-            redirect_next = true;
-            continue;
-        }
-        if let Some(target) = bare.strip_prefix(">>").or_else(|| bare.strip_prefix('>')) {
-            if !target.is_empty() && !target.starts_with('&') {
-                out.push((target.to_string(), Access::CommandWrite));
-            }
-            continue;
-        }
-        if index <= cmd.at || quiet {
-            continue;
-        }
-        let mut candidate = word.as_str();
-        if candidate.starts_with('-') {
-            match candidate.split_once('=') {
-                Some((_, value)) => candidate = value,
-                None => continue,
-            }
-        } else if let Some((key, value)) = candidate.split_once('=') {
-            // `of=/dev/disk2`, `--file=x`; not `a=b` text.
-            if key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && key.len() <= 12 {
-                candidate = value;
-            }
-        }
-        let candidate = candidate
-            .trim_start_matches('@')
-            .trim_start_matches('<')
-            .trim_matches(|c| c == '"' || c == '\'');
-        if candidate.is_empty()
-            || candidate.chars().any(char::is_whitespace)
-            || candidate.contains(['*', '?', '{', '`'])
-            || candidate.contains("$(")
-        {
-            continue;
-        }
-        // `host:path` is on another machine.
-        if let Some((host, _)) = candidate.split_once(':') {
-            if !host.contains('/') && !host.starts_with('~') && !host.starts_with('.') {
-                continue;
-            }
-        }
-        let access = if writes_args && !candidate.starts_with('-') {
-            Access::CommandWrite
-        } else {
-            Access::Command
-        };
-        out.push((candidate.to_string(), access));
-    }
-    out
 }
 
 #[cfg(test)]

@@ -24,6 +24,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 pub(crate) mod activity;
+mod shell_output;
 
 pub(crate) struct CodexAdapter;
 

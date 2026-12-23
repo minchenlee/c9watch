@@ -1,0 +1,50 @@
+######## exit 1: rspec a_spec.rb
+
+An error occurred while loading ./a_spec.rb.
+Failure/Error: require './nope' if ENV['LABM'] == 'broken'
+
+LoadError:
+  cannot load such file -- ./nope
+# ./a_spec.rb:2:in `block in <top (required)>'
+# ./a_spec.rb:1:in `<top (required)>'
+No examples found.
+
+
+Finished in 0.00003 seconds (files took 0.06735 seconds to load)
+0 examples, 0 failures, 1 error occurred outside of examples
+######## exit 1: rspec a_spec.rb
+.F.
+
+Failures:
+
+  1) math last
+     Failure/Error: it('last') { expect(%w[fail all].include?(ENV['LABM']) ? 1 : 2).to eq 2 }
+
+       expected: 2
+            got: 1
+
+       (compared using ==)
+     # ./a_spec.rb:4:in `block (2 levels) in <top (required)>'
+
+Finished in 0.0145 seconds (files took 0.072 seconds to load)
+3 examples, 1 failure
+
+Failed examples:
+
+rspec ./a_spec.rb:4 # math last
+######## exit 0: rspec a_spec.rb
+...
+
+Finished in 0.00167 seconds (files took 0.06662 seconds to load)
+3 examples, 0 failures
+######## exit 0: rspec a_spec.rb
+..*
+
+Pending: (Failures listed here are expected and do not affect your suite's status)
+
+  1) math later
+     # x
+     # ./a_spec.rb:5
+
+Finished in 0.00161 seconds (files took 0.05548 seconds to load)
+3 examples, 0 failures, 1 pending

@@ -54,6 +54,7 @@ pub use hidden_sessions::HiddenClaudeSession;
 pub mod detector_cli;
 pub use detector_cli::CliSessionSource;
 pub mod changes;
+mod command_files;
 pub mod notification;
 pub mod orchestrator;
 pub mod rename;
@@ -62,9 +63,14 @@ pub mod report;
 pub mod review;
 pub mod review_danger;
 mod review_rules;
+mod review_runners;
+pub mod review_runs;
 pub mod scan_store;
+mod shell;
+mod skipped_tests;
 pub mod state;
 pub mod tasks;
+mod test_output;
 pub mod transitions;
 
 // Readers that the GUI and the engine both call; both need tokio.
@@ -163,7 +169,6 @@ pub mod enrichment;
 pub use enrichment::{detect_and_enrich_sessions, Session};
 
 pub mod sanitize;
-mod shell;
 pub use sanitize::strip_system_tags;
 
 pub mod conversation;

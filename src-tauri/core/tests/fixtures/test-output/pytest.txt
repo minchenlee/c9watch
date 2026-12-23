@@ -1,0 +1,169 @@
+######## exit 1: pytest --cov=tests --cov-fail-under=100
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.2.0, pluggy-1.7.0
+rootdir: /work/py-pytest
+plugins: platformdirs-4.16.0, xdist-3.9.0, cov-7.1.0
+collected 6 items
+
+tests/test_a.py .....s
+ERROR: Coverage failure: total of 82 is less than fail-under=100
+                                                                         [100%]
+
+================================ tests coverage ================================
+_______________ coverage: platform linux, python 3.13.18-final-0 _______________
+
+Name              Stmts   Miss  Cover
+-------------------------------------
+tests/test_a.py      11      2    82%
+-------------------------------------
+TOTAL                11      2    82%
+FAIL Required test coverage of 100% not reached. Total coverage: 81.82%
+========================= 5 passed, 1 skipped in 0.04s =========================
+######## exit 1: pytest -n 2
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.2.0, pluggy-1.7.0
+rootdir: /work/py-pytest
+plugins: platformdirs-4.16.0, xdist-3.9.0, cov-7.1.0
+created: 2/2 workers
+2 workers [6 items]
+
+....sF                                                                   [100%]
+=================================== FAILURES ===================================
+__________________________________ test_last ___________________________________
+[gw1] linux -- Python 3.13.18 /work/venv/bin/python3
+
+>   def test_last(): assert (1 if M in ("fail", "all") else 2) == 2
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   assert 1 == 2
+
+tests/test_a.py:6: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_a.py::test_last - assert 1 == 2
+==================== 1 failed, 4 passed, 1 skipped in 0.36s ====================
+######## exit 0: pytest -n 2
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.2.0, pluggy-1.7.0
+rootdir: /work/py-pytest
+plugins: platformdirs-4.16.0, xdist-3.9.0, cov-7.1.0
+created: 2/2 workers
+2 workers [6 items]
+
+....s.                                                                   [100%]
+========================= 5 passed, 1 skipped in 0.40s =========================
+######## exit 4, no test ran: pytest tests/nope.py
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.2.0, pluggy-1.7.0
+rootdir: /work/py-pytest
+plugins: platformdirs-4.16.0, xdist-3.9.0, cov-7.1.0
+collected 0 items
+
+============================ no tests ran in 0.01s =============================
+ERROR: file or directory not found: tests/nope.py
+######## exit 5, no test ran: pytest -k nothing
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.2.0, pluggy-1.7.0
+rootdir: /work/py-pytest
+plugins: platformdirs-4.16.0, xdist-3.9.0, cov-7.1.0
+collected 6 items / 6 deselected / 0 selected
+
+============================ 6 deselected in 0.01s =============================
+######## exit 2: python -m pytest -q
+
+==================================== ERRORS ====================================
+_______________________ ERROR collecting tests/test_a.py _______________________
+ImportError while importing test module '/work/py-pytest/tests/test_a.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/usr/local/lib/python3.13/importlib/__init__.py:88: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/test_a.py:3: in <module>
+    if M == "broken": import nope_nope
+                      ^^^^^^^^^^^^^^^^
+E   ModuleNotFoundError: No module named 'nope_nope'
+=========================== short test summary info ============================
+ERROR tests/test_a.py
+!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!
+1 error in 0.05s
+######## exit 1: python -m pytest -q
+....Fs                                                                   [100%]
+=================================== FAILURES ===================================
+__________________________________ test_last ___________________________________
+
+>   def test_last(): assert (1 if M in ("fail", "all") else 2) == 2
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   assert 1 == 2
+
+tests/test_a.py:6: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_a.py::test_last - assert 1 == 2
+1 failed, 4 passed, 1 skipped in 0.02s
+######## exit 0: python -m pytest -q
+.....s                                                                   [100%]
+5 passed, 1 skipped in 0.01s
+######## exit 0: python -m pytest -q
+......s                                                                  [100%]
+6 passed, 1 skipped in 0.01s
+######## exit 2: pytest
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.2.0, pluggy-1.7.0
+rootdir: /work/py-pytest
+plugins: platformdirs-4.16.0, xdist-3.9.0, cov-7.1.0
+collected 0 items / 1 error
+
+==================================== ERRORS ====================================
+_______________________ ERROR collecting tests/test_a.py _______________________
+ImportError while importing test module '/work/py-pytest/tests/test_a.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/usr/local/lib/python3.13/importlib/__init__.py:88: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/test_a.py:3: in <module>
+    if M == "broken": import nope_nope
+                      ^^^^^^^^^^^^^^^^
+E   ModuleNotFoundError: No module named 'nope_nope'
+=========================== short test summary info ============================
+ERROR tests/test_a.py
+!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!
+=============================== 1 error in 0.09s ===============================
+######## exit 1: pytest
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.2.0, pluggy-1.7.0
+rootdir: /work/py-pytest
+plugins: platformdirs-4.16.0, xdist-3.9.0, cov-7.1.0
+collected 6 items
+
+tests/test_a.py ....Fs                                                   [100%]
+
+=================================== FAILURES ===================================
+__________________________________ test_last ___________________________________
+
+>   def test_last(): assert (1 if M in ("fail", "all") else 2) == 2
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   assert 1 == 2
+
+tests/test_a.py:6: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_a.py::test_last - assert 1 == 2
+==================== 1 failed, 4 passed, 1 skipped in 0.03s ====================
+######## exit 0: pytest
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.2.0, pluggy-1.7.0
+rootdir: /work/py-pytest
+plugins: platformdirs-4.16.0, xdist-3.9.0, cov-7.1.0
+collected 6 items
+
+tests/test_a.py .....s                                                   [100%]
+
+========================= 5 passed, 1 skipped in 0.04s =========================
+######## exit 0: pytest
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.2.0, pluggy-1.7.0
+rootdir: /work/py-pytest
+plugins: platformdirs-4.16.0, xdist-3.9.0, cov-7.1.0
+collected 7 items
+
+tests/test_a.py ......s                                                  [100%]
+
+========================= 6 passed, 1 skipped in 0.02s =========================

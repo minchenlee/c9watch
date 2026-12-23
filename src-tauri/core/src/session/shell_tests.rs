@@ -93,10 +93,7 @@ fn heredoc_bodies_are_text() {
         read("python3 - <<'PY' | tail -3\nprint(1 << 2)\nPY\necho done"),
         ["python3 - |", "tail -3 ;", "echo done"]
     );
-    assert_eq!(
-        read("cat <<-EOF\n\tx; y\n\tEOF\nls"),
-        ["cat ;", "ls"]
-    );
+    assert_eq!(read("cat <<-EOF\n\tx; y\n\tEOF\nls"), ["cat ;", "ls"]);
     // The way an agent writes a commit message.
     assert_eq!(
         read("git add -A && git commit -m \"$(cat <<'EOF'\nFix the test (don't skip)\n\n- npm test\nEOF\n)\" && git push"),
@@ -144,7 +141,10 @@ fn substitutions_are_lists_of_their_own() {
         read("diff <(sort a) <(sort b)"),
         ["$sort a", "$sort b", "diff <(sort a) <(sort b)"]
     );
-    assert_eq!(read("echo ${x:-$(y)} $((1+2))"), ["echo ${x:-$(y)} $((1+2))"]);
+    assert_eq!(
+        read("echo ${x:-$(y)} $((1+2))"),
+        ["echo ${x:-$(y)} $((1+2))"]
+    );
 }
 
 #[test]

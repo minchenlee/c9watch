@@ -1,0 +1,35 @@
+######## exit 1: ruff check .
+I001 [*] Import block is un-sorted or un-formatted
+ --> a.py:1:1
+  |
+1 | import os
+  | ^^^^^^^^^
+2 | def f(x: int) -> int:
+3 |     return x + "a"
+  |
+help: Organize imports
+  |
+1 | import os
+2 +
+3 +
+4 | def f(x: int) -> int:
+  |
+
+F401 [*] `os` imported but unused
+ --> a.py:1:8
+  |
+1 | import os
+  |        ^^
+2 | def f(x: int) -> int:
+3 |     return x + "a"
+  |
+help: Remove unused import: `os`
+  |
+  - import os
+1 | def f(x: int) -> int:
+  |
+
+Found 2 errors.
+[*] 2 fixable with `--fix`.
+######## exit 0: ruff check .
+All checks passed!

@@ -1,0 +1,85 @@
+######## exit 0, no test ran: go test ./... -run Nothing
+ok  	lab/a	0.002s [no tests to run]
+ok  	lab/b	0.002s [no tests to run]
+?   	lab/c	[no test files]
+######## exit 1: go test -v ./...
+=== RUN   TestA
+    a_test.go:3: bad
+--- FAIL: TestA (0.00s)
+=== RUN   TestB
+--- PASS: TestB (0.00s)
+=== RUN   TestS
+--- PASS: TestS (0.00s)
+FAIL
+FAIL	lab/a	0.006s
+=== RUN   TestB
+--- PASS: TestB (0.00s)
+PASS
+ok  	lab/b	0.003s
+?   	lab/c	[no test files]
+FAIL
+######## exit 0: go test -v ./...
+=== RUN   TestA
+--- PASS: TestA (0.00s)
+=== RUN   TestB
+--- PASS: TestB (0.00s)
+=== RUN   TestS
+--- PASS: TestS (0.00s)
+PASS
+ok  	lab/a	0.005s
+=== RUN   TestB
+--- PASS: TestB (0.00s)
+PASS
+ok  	lab/b	0.006s
+?   	lab/c	[no test files]
+######## exit 1: go test ./...
+--- FAIL: TestA (0.00s)
+    a_test.go:3: bad
+FAIL
+FAIL	lab/a	0.005s
+ok  	lab/b	0.004s
+?   	lab/c	[no test files]
+FAIL
+######## exit 1: go test ./...
+--- FAIL: TestB (0.00s)
+panic: boom [recovered, repanicked]
+
+goroutine 19 [running]:
+testing.tRunner.func1.2({0x6b67d0, 0x564600})
+	/usr/local/go1.27.5/src/testing/testing.go:2125 +0x232
+testing.tRunner.func1()
+	/usr/local/go1.27.5/src/testing/testing.go:2128 +0x329
+panic({0x6b67d0?, 0x564600?})
+	/usr/local/go1.27.5/src/runtime/panic.go:859 +0x125
+lab/a.TestB(0x4ce46cdc488)
+	/work/go-t/a/a_test.go:4 +0xad
+testing.tRunner(0x4ce46cdc488, 0x6d70f8)
+	/usr/local/go1.27.5/src/testing/testing.go:2195 +0xea
+created by testing.(*T).Run in goroutine 1
+	/usr/local/go1.27.5/src/testing/testing.go:2260 +0x4d4
+FAIL	lab/a	0.004s
+ok  	lab/b	0.005s
+?   	lab/c	[no test files]
+FAIL
+######## exit 0: go test ./...
+ok  	lab/a	0.008s
+ok  	lab/b	0.006s
+?   	lab/c	[no test files]
+######## exit 0: go test ./...
+ok  	lab/a	0.007s
+ok  	lab/b	0.002s
+?   	lab/c	[no test files]
+######## exit 1: go build ./...
+# labbad
+./a.go:3:23: cannot use "x" (untyped string constant) as int value in return statement
+######## exit 1: go test ./...
+# labbad [labbad.test]
+./a.go:3:23: cannot use "x" (untyped string constant) as int value in return statement
+FAIL	labbad [build failed]
+FAIL
+######## exit 1: go vet ./...
+# labbad
+# [labbad]
+vet: ./a.go:3:23: cannot use "x" (untyped string constant) as int value in return statement
+######## exit 0: go vet ./...
+

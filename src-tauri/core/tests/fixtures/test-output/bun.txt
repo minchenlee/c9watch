@@ -1,0 +1,70 @@
+######## exit 1: bun test
+bun test v1.4.5 (a7733435c)
+
+a.test.ts:
+
+# Unhandled error between tests
+-------------------------------
+error: Cannot find module './nope' from '/work/bun-t/a.test.ts'
+-------------------------------
+
+
+ 0 pass
+ 1 fail
+ 1 error
+Ran 1 test across 1 file. [14.00ms]
+######## exit 1: bun test
+bun test v1.4.5 (a7733435c)
+
+a.test.ts:
+(pass) adds 0 [0.35ms]
+(pass) adds 1
+(pass) adds 2
+(pass) adds 3
+1 | import { test, expect } from "bun:test"; const m = process.env.MODE;
+2 | if (m === "broken") require("./nope");
+3 | for (let i = 0; i < 4; i++) test(`adds ${i}`, () => { expect(i + 1).toBe(m === "all" ? 0 : i + 1); });
+4 | test("last", () => { expect(m === "fail" || m === "all" ? 1 : 2).toBe(2); });
+                                                                     ^
+error: expect(received).toBe(expected)
+
+Expected: 2
+Received: 1
+
+      at <anonymous> (/work/bun-t/a.test.ts:4:66)
+(fail) last [2.25ms]
+
+ 4 pass
+ 1 fail
+ 5 expect() calls
+Ran 5 tests across 1 file. [72.00ms]
+######## exit 0: bun test
+bun test v1.4.5 (a7733435c)
+
+a.test.ts:
+(pass) adds 0 [0.08ms]
+(pass) adds 1
+(pass) adds 2
+(pass) adds 3
+(pass) last [0.02ms]
+
+ 5 pass
+ 0 fail
+ 5 expect() calls
+Ran 5 tests across 1 file. [75.00ms]
+######## exit 0: bun test
+bun test v1.4.5 (a7733435c)
+
+a.test.ts:
+(pass) adds 0 [0.07ms]
+(pass) adds 1
+(pass) adds 2
+(pass) adds 3
+(pass) last [0.02ms]
+(skip) later
+
+ 5 pass
+ 1 skip
+ 0 fail
+ 5 expect() calls
+Ran 6 tests across 1 file. [4.00ms]

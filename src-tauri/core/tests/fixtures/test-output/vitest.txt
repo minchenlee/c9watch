@@ -1,0 +1,380 @@
+######## exit 1, no test ran: npx vitest run nothing-here
+
+ RUN  v5.1.2 /work/js-vitest
+
+No test files found, exiting with code 1
+
+filter: nothing-here
+include: **/*.{test,spec}.?(c|m)[jt]s?(x)
+exclude:  **/node_modules/**, **/.git/**
+######## exit 1: npm test
+
+> lab-vitest@1.0.0 test
+> vitest run
+
+
+ RUN  v5.1.2 /work/js-vitest
+
+ ❯ test/b.test.js (0 test)
+ ✓ test/a.test.js (5 tests) 3ms
+
+⎯⎯⎯⎯⎯⎯ Failed Suites 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  test/b.test.js [ test/b.test.js ]
+Error: Cannot find module '/test/nope.js' imported from /work/js-vitest/test/b.test.js
+ ❯ test/b.test.js:2:36
+      1| import { test, expect } from 'vitest';
+      2| if (process.env.LABM === 'broken') await import('./nope.js');
+       |                                    ^
+      3| test('b', () => { expect(process.env.LABM === 'all' ? 1 : 2).toBe(2); …
+      4| if (process.env.LABM === 'late') test('late', async () => { setTimeout…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed | 1 passed (2)
+      Tests  5 passed (5)
+   Start at  18:16:38
+   Duration  157ms (transform 39%, import 27%, worker 21%, tests 11%, environment 1%)
+######## exit 1: npm test
+
+> lab-vitest@1.0.0 test
+> vitest run
+
+
+ RUN  v5.1.2 /work/js-vitest
+
+ ✓ test/b.test.js (1 test) 3ms
+ ❯ test/a.test.js (5 tests | 1 failed) 16ms
+   ❯ math (5)
+     ✓ adds 0 2ms
+     ✓ adds 1 2ms
+     ✓ adds 2 0ms
+     ✓ adds 3 0ms
+     × last 8ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  test/a.test.js > math > last
+AssertionError: expected 1 to be 2 // Object.is equality
+
+- Expected
++ Received
+
+- 2
++ 1
+
+ ❯ test/a.test.js:5:68
+      3| describe('math', () => {
+      4|   for (let i = 0; i < 4; i++) test(`adds ${i}`, () => { expect(i + 1).…
+      5|   test('last', () => { expect(m === 'fail' || m === 'all' ? 1 : 2).toB…
+       |                                                                    ^
+      6| });
+      7| if (m === 'skip') test.skip('later', () => {});
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed | 1 passed (2)
+      Tests  1 failed | 5 passed (6)
+   Start at  18:16:37
+   Duration  217ms (import 43%, tests 29%, worker 19%, transform 10%)
+######## exit 0: npm test
+
+> lab-vitest@1.0.0 test
+> vitest run
+
+
+ RUN  v5.1.2 /work/js-vitest
+
+ ✓ test/a.test.js (5 tests) 4ms
+ ✓ test/b.test.js (1 test) 5ms
+
+ Test Files  2 passed (2)
+      Tests  6 passed (6)
+   Start at  18:16:37
+   Duration  271ms (import 40%, worker 27%, transform 22%, tests 10%)
+######## exit 1: pnpm test
+
+> lab-vitest@1.0.0 test /work/js-vitest
+> vitest run
+
+
+ RUN  v5.1.2 /work/js-vitest
+
+ ❯ test/a.test.js (5 tests | 1 failed) 7ms
+   ❯ math (5)
+     ✓ adds 0 1ms
+     ✓ adds 1 0ms
+     ✓ adds 2 0ms
+     ✓ adds 3 0ms
+     × last 4ms
+ ✓ test/b.test.js (1 test) 2ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  test/a.test.js > math > last
+AssertionError: expected 1 to be 2 // Object.is equality
+
+- Expected
++ Received
+
+- 2
++ 1
+
+ ❯ test/a.test.js:5:68
+      3| describe('math', () => {
+      4|   for (let i = 0; i < 4; i++) test(`adds ${i}`, () => { expect(i + 1).…
+      5|   test('last', () => { expect(m === 'fail' || m === 'all' ? 1 : 2).toB…
+       |                                                                    ^
+      6| });
+      7| if (m === 'skip') test.skip('later', () => {});
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed | 1 passed (2)
+      Tests  1 failed | 5 passed (6)
+   Start at  18:16:38
+   Duration  229ms (import 38%, transform 23%, tests 21%, worker 18%, environment 1%)
+
+ ELIFECYCLE  Test failed. See above for more details.
+######## exit 1: yarn test
+yarn run v1.22.22
+warning package.json: No license field
+$ vitest run
+
+ RUN  v5.1.2 /work/js-vitest
+
+ ✓ test/b.test.js (1 test) 5ms
+ ❯ test/a.test.js (5 tests | 1 failed) 7ms
+   ❯ math (5)
+     ✓ adds 0 1ms
+     ✓ adds 1 0ms
+     ✓ adds 2 0ms
+     ✓ adds 3 0ms
+     × last 4ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  test/a.test.js > math > last
+AssertionError: expected 1 to be 2 // Object.is equality
+
+- Expected
++ Received
+
+- 2
++ 1
+
+ ❯ test/a.test.js:5:68
+      3| describe('math', () => {
+      4|   for (let i = 0; i < 4; i++) test(`adds ${i}`, () => { expect(i + 1).…
+      5|   test('last', () => { expect(m === 'fail' || m === 'all' ? 1 : 2).toB…
+       |                                                                    ^
+      6| });
+      7| if (m === 'skip') test.skip('later', () => {});
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed | 1 passed (2)
+      Tests  1 failed | 5 passed (6)
+   Start at  18:16:39
+   Duration  155ms (import 37%, tests 28%, transform 20%, worker 14%, environment 1%)
+
+error Command failed with exit code 1.
+info Visit https://yarnpkg.com/en/docs/cli/run for documentation about this command.
+######## exit 0: yarn test
+yarn run v1.22.22
+warning package.json: No license field
+$ vitest run
+
+ RUN  v5.1.2 /work/js-vitest
+
+ ✓ test/b.test.js (1 test) 9ms
+ ✓ test/a.test.js (5 tests) 3ms
+
+ Test Files  2 passed (2)
+      Tests  6 passed (6)
+   Start at  18:16:38
+   Duration  186ms (import 44%, worker 21%, tests 21%, transform 14%, environment 1%)
+
+Done in 0.46s.
+######## exit 1: npx vitest run
+
+ RUN  v5.1.2 /work/js-vitest
+
+ ❯ test/b.test.js (1 test | 1 failed) 13ms
+   × b 12ms
+ ❯ test/a.test.js (5 tests | 5 failed) 14ms
+   ❯ math (5)
+     × adds 0 11ms
+     × adds 1 1ms
+     × adds 2 0ms
+     × adds 3 0ms
+     × last 1ms
+[...]
+
+ FAIL  test/a.test.js > math > last
+AssertionError: expected 1 to be 2 // Object.is equality
+
+- Expected
++ Received
+
+- 2
++ 1
+
+ ❯ test/a.test.js:5:68
+      3| describe('math', () => {
+      4|   for (let i = 0; i < 4; i++) test(`adds ${i}`, () => { expect(i + 1).…
+      5|   test('last', () => { expect(m === 'fail' || m === 'all' ? 1 : 2).toB…
+       |                                                                    ^
+      6| });
+      7| if (m === 'skip') test.skip('later', () => {});
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[5/6]⎯
+
+ FAIL  test/b.test.js > b
+AssertionError: expected 1 to be 2 // Object.is equality
+
+- Expected
++ Received
+
+- 2
++ 1
+
+ ❯ test/b.test.js:3:62
+      1| import { test, expect } from 'vitest';
+      2| if (process.env.LABM === 'broken') await import('./nope.js');
+      3| test('b', () => { expect(process.env.LABM === 'all' ? 1 : 2).toBe(2); …
+       |                                                              ^
+      4| if (process.env.LABM === 'late') test('late', async () => { setTimeout…
+      5|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[6/6]⎯
+
+
+ Test Files  2 failed (2)
+      Tests  6 failed (6)
+   Start at  18:16:36
+   Duration  295ms (transform 41%, import 34%, tests 15%, worker 10%)
+######## exit 1: npx vitest run
+
+ RUN  v5.1.2 /work/js-vitest
+
+ ✓ test/a.test.js (5 tests) 4ms
+ ❯ test/b.test.js (0 test)
+
+⎯⎯⎯⎯⎯⎯ Failed Suites 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  test/b.test.js [ test/b.test.js ]
+Error: Cannot find module '/test/nope.js' imported from /work/js-vitest/test/b.test.js
+ ❯ test/b.test.js:2:36
+      1| import { test, expect } from 'vitest';
+      2| if (process.env.LABM === 'broken') await import('./nope.js');
+       |                                    ^
+      3| test('b', () => { expect(process.env.LABM === 'all' ? 1 : 2).toBe(2); …
+      4| if (process.env.LABM === 'late') test('late', async () => { setTimeout…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed | 1 passed (2)
+      Tests  5 passed (5)
+   Start at  18:16:36
+   Duration  314ms (import 57%, worker 25%, transform 10%, tests 7%, environment 1%)
+######## exit 1: npx vitest run
+
+ RUN  v5.1.2 /work/js-vitest
+
+ ✓ test/b.test.js (1 test) 8ms
+ ❯ test/a.test.js (5 tests | 1 failed) 15ms
+   ❯ math (5)
+     ✓ adds 0 2ms
+     ✓ adds 1 0ms
+     ✓ adds 2 0ms
+     ✓ adds 3 0ms
+     × last 12ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  test/a.test.js > math > last
+AssertionError: expected 1 to be 2 // Object.is equality
+
+- Expected
++ Received
+
+- 2
++ 1
+
+ ❯ test/a.test.js:5:68
+      3| describe('math', () => {
+      4|   for (let i = 0; i < 4; i++) test(`adds ${i}`, () => { expect(i + 1).…
+      5|   test('last', () => { expect(m === 'fail' || m === 'all' ? 1 : 2).toB…
+       |                                                                    ^
+      6| });
+      7| if (m === 'skip') test.skip('later', () => {});
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed | 1 passed (2)
+      Tests  1 failed | 5 passed (6)
+   Start at  18:16:36
+   Duration  308ms (import 43%, tests 33%, transform 16%, worker 7%)
+######## exit 1: npx vitest run
+
+ RUN  v5.1.2 /work/js-vitest
+
+ ✓ test/a.test.js (5 tests) 3ms
+ ✓ test/b.test.js (2 tests) 36ms
+⎯⎯⎯⎯⎯⎯ Unhandled Errors ⎯⎯⎯⎯⎯⎯
+
+Vitest caught 1 unhandled error during the test run.
+This might cause false positive tests. Resolve unhandled errors to make sure your tests are not affected.
+
+⎯⎯⎯⎯⎯ Uncaught Exception ⎯⎯⎯⎯⎯
+Error: late error
+ ❯ Timeout._onTimeout test/b.test.js:4:86
+      2| if (process.env.LABM === 'broken') await import('./nope.js');
+      3| test('b', () => { expect(process.env.LABM === 'all' ? 1 : 2).toBe(2); …
+      4| if (process.env.LABM === 'late') test('late', async () => { setTimeout…
+       |                                                                                      ^
+      5|
+ ❯ listOnTimeout node:internal/timers:585:17
+ ❯ process.processTimers node:internal/timers:521:7
+
+This error originated in "test/b.test.js" test file. It doesn't mean the error was thrown inside the file itself, but while it was running.
+The last test to run before this error was "late". This means either:
+- the error was thrown while Vitest was running this test, or
+- the error was thrown after the test completed, and this was the most recent test at that point.
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯
+
+
+ Test Files  2 passed (2)
+      Tests  7 passed (7)
+     Errors  1 error
+   Start at  18:16:37
+   Duration  188ms (tests 54%, import 29%, worker 9%, transform 8%)
+######## exit 0: npx vitest run
+
+ RUN  v5.1.2 /work/js-vitest
+
+ ✓ test/a.test.js (5 tests) 4ms
+ ✓ test/b.test.js (1 test) 2ms
+
+ Test Files  2 passed (2)
+      Tests  6 passed (6)
+   Start at  18:16:36
+   Duration  324ms (transform 60%, import 30%, worker 6%, tests 4%)
+######## exit 0: npx vitest run
+
+ RUN  v5.1.2 /work/js-vitest
+
+ ✓ test/a.test.js (6 tests | 1 skipped) 3ms
+ ✓ test/b.test.js (1 test) 3ms
+
+ Test Files  2 passed (2)
+      Tests  6 passed | 1 skipped (7)
+   Start at  18:16:37
+   Duration  211ms (import 50%, worker 25%, tests 17%, transform 8%, environment 1%)

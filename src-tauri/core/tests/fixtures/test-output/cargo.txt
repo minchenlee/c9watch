@@ -1,0 +1,271 @@
+######## exit 101: cargo test --workspace --no-fail-fast
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.01s
+     Running unittests src/lib.rs (/work/target-rs-t/debug/deps/rs_t-951624c9008afa9c)
+
+running 3 tests
+test tests::later ... ignored
+test tests::a ... ok
+test tests::last ... FAILED
+
+failures:
+
+---- tests::last stdout ----
+
+thread 'tests::last' (26017) panicked at src/lib.rs:9:25:
+assertion failed: !mode("fail") && !mode("all")
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    tests::last
+
+test result: FAILED. 1 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p rs-t --lib`
+     Running tests/it.rs (/work/target-rs-t/debug/deps/it-c151d53ad9a28f6f)
+
+running 1 test
+test it_works ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (/work/target-rs-t/debug/deps/two-6c1386363b3159b7)
+
+running 1 test
+test tests::t ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests rs_t
+
+running 1 test
+test src/lib.rs - one (line 1) ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+
+   Doc-tests two
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: 1 target failed:
+    `-p rs-t --lib`
+######## exit 0, no test ran: cargo test nothing_here
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running unittests src/lib.rs (/work/target-rs-t/debug/deps/rs_t-951624c9008afa9c)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
+
+     Running tests/it.rs (/work/target-rs-t/debug/deps/it-c151d53ad9a28f6f)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+######## exit 0: cargo test -q
+
+running 3 tests
+i..
+test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 1 test
+.
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 1 test
+.
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+######## exit 0: cargo test --workspace
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on build directory
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.01s
+     Running unittests src/lib.rs (/work/target-rs-t/debug/deps/rs_t-951624c9008afa9c)
+
+running 3 tests
+test tests::later ... ignored
+test tests::last ... ok
+test tests::a ... ok
+
+test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/it.rs (/work/target-rs-t/debug/deps/it-c151d53ad9a28f6f)
+
+running 1 test
+test it_works ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (/work/target-rs-t/debug/deps/two-6c1386363b3159b7)
+
+running 1 test
+test tests::t ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests rs_t
+
+running 1 test
+test src/lib.rs - one (line 1) ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+
+   Doc-tests two
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+######## exit 101: cargo test
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running unittests src/lib.rs (/work/target-rs-t/debug/deps/rs_t-951624c9008afa9c)
+
+running 3 tests
+test tests::later ... ignored
+test tests::a ... ok
+test tests::last ... ok
+
+test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/it.rs (/work/target-rs-t/debug/deps/it-c151d53ad9a28f6f)
+
+running 1 test
+error: test failed, to rerun pass `--test it`
+
+Caused by:
+  process didn't exit successfully: `/work/target-rs-t/debug/deps/it-c151d53ad9a28f6f` (signal: 6, SIGABRT: process abort signal)
+######## exit 101: cargo test
+    Blocking waiting for file lock on build directory
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.32s
+     Running unittests src/lib.rs (/work/target-rs-t/debug/deps/rs_t-951624c9008afa9c)
+
+running 3 tests
+test tests::later ... ignored
+test tests::a ... ok
+test tests::last ... FAILED
+
+failures:
+
+---- tests::last stdout ----
+
+thread 'tests::last' (25911) panicked at src/lib.rs:9:25:
+assertion failed: !mode("fail") && !mode("all")
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    tests::last
+
+test result: FAILED. 1 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--lib`
+######## exit 0: cargo test
+   Compiling rs-t v0.1.0 (/work/rs-t)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.48s
+     Running unittests src/lib.rs (/work/target-rs-t/debug/deps/rs_t-951624c9008afa9c)
+
+running 3 tests
+test tests::later ... ignored
+test tests::a ... ok
+test tests::last ... ok
+
+test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/it.rs (/work/target-rs-t/debug/deps/it-c151d53ad9a28f6f)
+
+running 1 test
+test it_works ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests rs_t
+
+running 1 test
+test src/lib.rs - one (line 1) ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+######## exit 101: cargo test
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on shared package cache
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.01s
+     Running unittests src/lib.rs (/work/target-rs-t/debug/deps/rs_t-951624c9008afa9c)
+
+running 3 tests
+test tests::later ... ignored
+test tests::a ... ok
+test tests::last ... ok
+
+test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/it.rs (/work/target-rs-t/debug/deps/it-c151d53ad9a28f6f)
+
+running 1 test
+test it_works ... FAILED
+
+failures:
+
+---- it_works stdout ----
+
+thread 'it_works' (25959) panicked at tests/it.rs:1:118:
+assertion failed: m != "all" && m != "second"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    it_works
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--test it`
+######## exit 101: cargo build
+   Compiling rs-bad v0.1.0 (/work/rs-bad)
+error[E0308]: mismatched types
+ --> src/lib.rs:1:21
+  |
+1 | pub fn a() -> i32 { "x" }
+  |               ---   ^^^ expected `i32`, found `&str`
+  |               |
+  |               expected `i32` because of return type
+
+For more information about this error, try `rustc --explain E0308`.
+error: could not compile `rs-bad` (lib) due to 1 previous error
+######## exit 0: cargo build
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.04s
+######## exit 101: cargo test
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+   Compiling rs-bad v0.1.0 (/work/rs-bad)
+error[E0308]: mismatched types
+ --> src/lib.rs:1:21
+  |
+1 | pub fn a() -> i32 { "x" }
+  |               ---   ^^^ expected `i32`, found `&str`
+  |               |
+  |               expected `i32` because of return type
+
+For more information about this error, try `rustc --explain E0308`.
+error: could not compile `rs-bad` (lib) due to 1 previous error
+warning: build failed, waiting for other jobs to finish...
+error: could not compile `rs-bad` (lib test) due to 1 previous error
+######## exit 101: cargo clippy -- -D warnings
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on build directory
+    Checking rs-bad v0.1.0 (/work/rs-bad)
+error[E0308]: mismatched types
+ --> src/lib.rs:1:21
+  |
+1 | pub fn a() -> i32 { "x" }
+  |               ---   ^^^ expected `i32`, found `&str`
+  |               |
+  |               expected `i32` because of return type
+
+For more information about this error, try `rustc --explain E0308`.
+error: could not compile `rs-bad` (lib) due to 1 previous error
+######## exit 0: cargo clippy
+    Checking rs-t v0.1.0 (/work/rs-t)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.13s

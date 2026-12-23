@@ -7,6 +7,7 @@ fn cx() -> PathContext<'static> {
     PathContext {
         home: Some(Path::new(HOME)),
         project: Some(Path::new(PROJECT)),
+        folder: Some(Path::new(PROJECT)),
     }
 }
 

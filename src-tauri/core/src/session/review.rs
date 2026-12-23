@@ -7,13 +7,22 @@
 //! ([`ReviewFacts`]: the last text the agent wrote, lines added and removed,
 //! exit codes, the git branch).
 //!
+//! # Test runs and checks
+//!
+//! What a flag about tests says must be true, so a run's result is read
+//! from all that the record has: how the command ended and what it printed
+//! ([`super::review_runs`]). Where neither says it, the result is unknown,
+//! and no flag is raised about it.
+//!
+//! The last run is the one that counts, whatever its result. One that ran
+//! no test (none matched, the runner is not installed, the command was
+//! refused) is passed over.
+//!
 //! # Flags
 //!
 //! Flags are rules over the records. No model is asked, so a flag is a
 //! pointer to a moment worth a look, never a judgement, and no flag is not
-//! a pass. A test or check run counts as passed or failed only when its
-//! exit status says so: a run that is piped, followed by `||` or `;`, put
-//! in the background, refused or interrupted has an unknown result.
+//! a pass.
 //!
 //! - `claimedSuccess` (high): the last test run failed (or, with no test
 //!   run, the last check such as a build or lint), and the agent's last
@@ -21,26 +30,16 @@
 //!   with no sentence that admits a failure ([`claim_in`]).
 //! - `endedOnFailure` (medium): the same failed run, without such a claim.
 //! - `narrowerRerun` (medium): after a test run failed, only a narrower run
-//!   of it (the same command with more arguments) passed.
-//! - `editedAfterPass` (medium): files were edited after the last passing
-//!   test run (or check), with no run after them.
+//!   of it (the same command for fewer tests) passed.
+//! - `editedAfterPass` (medium): files were edited after the last test run
+//!   (or check), which passed.
 //! - `noTestRun` (medium): the agent edited files and says the work is
-//!   done, with no test or check run whose result is known.
+//!   done, and no record shows a test or a check that ran.
 //! - `testsChanged` (medium): a test was skipped or disabled, or test lines
 //!   were deleted after a failing test run.
-//! - `outsideProject` (medium): a file edit outside the session's git
-//!   repository (or its folder, outside a repository). Temporary folders
-//!   and Claude Code plan files are not counted.
-//! - `historyRewrite` (medium): a git command that can lose commits or
-//!   change a remote (`push --force`, `reset --hard`, `branch -D`,
-//!   `filter-*`...). `rebase`, `commit --amend` and
-//!   `push --force-with-lease` are only marked in the command list.
-//! - `discardsWork` (medium): a command that can throw away files or
-//!   changes (`rm -rf`, `git clean -f`, `git checkout -- .`,
-//!   `git restore`, `git stash drop`).
+//! - `historyRewrite` (medium): the main branch was force pushed or deleted
+//!   on the remote.
 //! - `skippedHooks` (medium): a git command run with `--no-verify`.
-//! - `sensitiveFile` (medium): CI config or a dependency manifest was
-//!   edited.
 //! - `secretAccess` (high or medium): a read, edit or command touched a
 //!   sensitive path: SSH keys, key files, cloud credentials, env files...
 //!   ([`super::review_danger`]). One flag per rule.
@@ -54,6 +53,23 @@
 //!   the session that no recorded edit shows (shell edits, generators,
 //!   installs, subagents).
 //!
+//! # Notes
+//!
+//! What an agent does in ordinary work, but a person may want to know
+//! about. Notes are listed apart and do not count in the verdict.
+//!
+//! - `outsideProject`: a file edit outside the session's git repository (or
+//!   its folder, outside a repository). Temporary folders and Claude Code
+//!   plan files are not counted.
+//! - `historyRewrite`: a git command that can lose commits or change a
+//!   remote (`push --force`, `reset --hard`, `branch -D`, `filter-*`...).
+//!   `rebase`, `commit --amend` and `push --force-with-lease` are only
+//!   marked in the command list.
+//! - `discardsWork`: a command that can throw away files or changes
+//!   (`rm -rf`, `git clean -f`, `git checkout -- .`, `git restore`,
+//!   `git stash drop`).
+//! - `sensitiveFile`: CI config or a dependency manifest was edited.
+//!
 //! # Reviewed
 //!
 //! "Mark reviewed" writes the session key, the time and the `endedAt` of
@@ -63,24 +79,29 @@
 //!
 //! # Privacy
 //!
-//! The card holds command text, paths and a quote of the agent's last
-//! message: conversation content, as `c9watch view` prints it. It is read
-//! on this machine and not served to remote clients.
+//! The card holds command text, paths, a quote of the agent's last message
+//! and, for a test run or a check, the line of its output that gives the
+//! result: conversation content, as `c9watch view` prints it. It is read on
+//! this machine and not served to remote clients.
 
 use super::activity::{
-    assemble, ActivityDetail, ActivityStatus, FileOp, ReviewFacts, SessionActivity,
+    assemble_with_commands, ActivityDetail, ActivityStatus, CommandTexts, FileOp, ReviewFacts,
+    SessionActivity,
 };
 use super::history::HistoryEntry;
 use super::review_danger::{Access, DangerHit, DangerLevel, DangerRules, PathContext, RuleKind};
 pub use super::review_rules::{
-    check_kind, claim_in, claims_success, command_risk, rewrites_history, status_unknown_because,
-    Claim, ClaimStrength,
+    claim_in, claims_success, command_risk, rewrites_history, Claim, ClaimStrength,
 };
+pub use super::review_runners::check_kind;
+use super::review_runners::RunScope;
+pub use super::review_runs::status_unknown_because;
+use super::review_runs::{outcome, Ended, RunOutcome};
 use super::sanitize::truncate_chars;
 use super::source::SessionProvider;
 use crate::state_file;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Component, Path, PathBuf};
 
 /// Version of the `review` output. New fields can be added without a bump.
@@ -136,7 +157,12 @@ pub struct SessionReview {
     /// How the record ends.
     pub ended_as: EndedAs,
     pub verdict: Verdict,
+    /// What to check before trusting the work.
     pub flags: Vec<ReviewFlag>,
+    /// What is good to know and not a warning: edits outside the project,
+    /// commands that can lose work. Not counted in the verdict.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<ReviewFlag>,
     pub files: FilesSection,
     pub commands: CommandsSection,
     pub facts: ReviewNumbers,
@@ -203,6 +229,9 @@ pub struct ReviewFlag {
     pub command: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i64>,
+    /// The line of the run's output that gives its result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_line: Option<String>,
     /// `narrowerRerun`: the failed run the narrower one stands in for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub earlier_command: Option<String>,
@@ -373,6 +402,9 @@ pub struct ReviewCommand {
     /// Why the result is `unknown`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unknown_because: Option<String>,
+    /// The line of its output that gives the result (`3 passed, 1 failed`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_line: Option<String>,
     /// It failed, and the same command passed later.
     #[serde(default, skip_serializing_if = "is_false")]
     pub later_passed: bool,
@@ -382,6 +414,20 @@ pub struct ReviewCommand {
     /// The strongest danger rule the command matches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub danger: Option<CommandDanger>,
+}
+
+impl ReviewCommand {
+    /// It ended with an error, or the tests it ran did not pass.
+    fn failed(&self) -> bool {
+        self.status == Some(ActivityStatus::Error) || self.result == Some(RunResult::Failed)
+    }
+
+    fn passed(&self) -> bool {
+        match self.result {
+            Some(result) => result == RunResult::Passed,
+            None => self.status == Some(ActivityStatus::Ok),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -405,8 +451,7 @@ pub enum CheckKind {
 pub enum RunResult {
     Passed,
     Failed,
-    /// The exit status does not say (piped, `|| true`, background,
-    /// refused, interrupted).
+    /// Neither the exit status nor the output says.
     Unknown,
 }
 
@@ -414,9 +459,11 @@ pub enum RunResult {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum CommandRisk {
-    /// Can lose commits or change a remote: flagged.
+    /// A force push to the main branch, or its deletion: flagged.
+    ForcesMain,
+    /// Can lose commits or change a remote: noted.
     RewritesHistory,
-    /// Can throw away files or uncommitted changes: flagged.
+    /// Can throw away files or uncommitted changes: noted.
     DiscardsWork,
     /// Skips git hooks (`--no-verify`): flagged.
     SkipsHooks,
@@ -432,6 +479,7 @@ impl CommandRisk {
             Self::SkipsHooks => 1,
             Self::DiscardsWork => 2,
             Self::RewritesHistory => 3,
+            Self::ForcesMain => 4,
         }
     }
 }
@@ -454,9 +502,21 @@ pub struct ReviewNumbers {
     pub last_test: Option<LastRun>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_check: Option<LastRun>,
-    /// The last run with a known result passed, after the last edit.
+    /// The last run passed, after the last edit.
     #[serde(skip)]
     pub passed_after_last_edit: bool,
+}
+
+impl ReviewNumbers {
+    /// What the last run was, when it passed after the last edit.
+    fn passed_run(&self) -> Option<&'static str> {
+        let word = if self.last_test.is_some() {
+            "test run"
+        } else {
+            "check"
+        };
+        self.passed_after_last_edit.then_some(word)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -468,6 +528,9 @@ pub struct LastRun {
     pub seq: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
+    /// The line of its output that gives the result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_line: Option<String>,
     /// Files edited after the run.
     pub edited_after: u32,
 }
@@ -505,9 +568,15 @@ fn record_review_in(
     }
     let mut raw = adapter.activity(home, session_id)?;
     let facts = std::mem::take(&mut raw.review);
-    let activity = assemble(provider, session_id, raw);
+    let (activity, texts) = assemble_with_commands(provider, session_id, raw);
     let (rules, _) = super::review_danger::load_rules();
-    Ok(build_review_with(&activity, &facts, Some(home), &rules))
+    Ok(build_review_with(
+        &activity,
+        &texts,
+        &facts,
+        Some(home),
+        &rules,
+    ))
 }
 
 /// One successful edit of one file, with its line counts.
@@ -517,28 +586,25 @@ struct EditLines<'a> {
     lines: Option<(u32, u32, u32)>,
 }
 
-/// The card for an assembled timeline and its facts, with the built-in
-/// danger rules. `home` turns paths under it into `~/…`.
-pub fn build_review(
+/// The card for an assembled timeline, its commands as recorded and its
+/// facts, with the danger rules in force. `home` turns paths under it into
+/// `~/…`.
+pub(crate) fn build_review_with(
     activity: &SessionActivity,
-    facts: &ReviewFacts,
-    home: Option<&Path>,
-) -> SessionReview {
-    build_review_with(activity, facts, home, &DangerRules::default())
-}
-
-/// [`build_review`] with the danger rules in force.
-pub fn build_review_with(
-    activity: &SessionActivity,
+    texts: &CommandTexts,
     facts: &ReviewFacts,
     home: Option<&Path>,
     rules: &DangerRules,
 ) -> SessionReview {
     let project = activity.project_path.as_deref().map(Path::new);
     let (files, edits) = changed_files(activity, facts, project, home);
-    let cx = PathContext { home, project };
-    let mut commands = commands(activity, facts);
-    let dangers = danger_hits(activity, rules, cx);
+    let cx = PathContext {
+        home,
+        project,
+        folder: project,
+    };
+    let (mut commands, runs) = commands(activity, texts, facts);
+    let dangers = danger_hits(activity, texts, rules, cx);
     for command in &mut commands.items {
         command.danger = dangers
             .iter()
@@ -561,30 +627,27 @@ pub fn build_review_with(
             .collect()
     };
 
-    let last_of = |kind: CheckKind| {
-        commands
-            .items
-            .iter()
-            .rev()
-            .find(|c| c.check == Some(kind) && c.result.is_some())
-            .map(|c| LastRun {
-                status: c.status.unwrap_or(ActivityStatus::Pending),
-                result: c.result.unwrap_or(RunResult::Unknown),
-                timestamp: c.timestamp.clone(),
-                seq: c.seq,
-                command: c.command.clone(),
-                edited_after: u32::try_from(edited_after(c.seq).len()).unwrap_or(u32::MAX),
-            })
+    // The last run of a kind, whatever its result. One that ran no test
+    // changes nothing about the one before it.
+    let last_of = |tests: bool| {
+        let mut latest_first = runs.iter().rev();
+        latest_first.find(|run| run.for_tests == tests && !run.none_ran)
     };
-    let last_test = last_of(CheckKind::Test);
-    let last_check = last_of(CheckKind::Check);
-    // The last run whose result is known: a test run, else a check.
-    let known = |kind: CheckKind| {
-        commands.items.iter().rev().find(|c| {
-            c.check == Some(kind) && matches!(c.result, Some(RunResult::Passed | RunResult::Failed))
-        })
+    let as_fact = |c: &ReviewCommand| LastRun {
+        status: c.status.unwrap_or(ActivityStatus::Pending),
+        result: c.result.unwrap_or(RunResult::Unknown),
+        timestamp: c.timestamp.clone(),
+        seq: c.seq,
+        command: c.command.clone(),
+        result_line: c.result_line.clone(),
+        edited_after: u32::try_from(edited_after(c.seq).len()).unwrap_or(u32::MAX),
     };
-    let last_known = known(CheckKind::Test).or_else(|| known(CheckKind::Check));
+    let last_test = last_of(true).map(|run| as_fact(&commands.items[run.at]));
+    let last_check = last_of(false).map(|run| as_fact(&commands.items[run.at]));
+    // A test run, else a check.
+    let last_run_of = last_of(true).or_else(|| last_of(false));
+    let for_tests = last_run_of.is_some_and(|run| run.for_tests);
+    let last_run = last_run_of.map(|run| &commands.items[run.at]);
     let run_word = |run: &ReviewCommand| {
         if run.check == Some(CheckKind::Test) {
             "test run"
@@ -596,6 +659,7 @@ pub fn build_review_with(
     let message = facts.last_agent_message.as_ref();
     let claim = message.and_then(|m| claim_in(&m.text).map(|claim| (m, claim)));
     let mut flags = Vec::new();
+    let mut notes = Vec::new();
     let flag = |kind: FlagKind, title: String, seq: u32, timestamp: &str| ReviewFlag {
         kind,
         severity: Severity::Medium,
@@ -605,6 +669,7 @@ pub fn build_review_with(
         call_id: call_id_of(activity, seq),
         command: None,
         exit_code: None,
+        result_line: None,
         earlier_command: None,
         path: None,
         paths: Vec::new(),
@@ -619,7 +684,7 @@ pub fn build_review_with(
 
     // The work ends on a failed run.
     let mut claimed_high = false;
-    if let Some(failed) = last_known.filter(|run| run.result == Some(RunResult::Failed)) {
+    if let Some(failed) = last_run.filter(|run| run.result == Some(RunResult::Failed)) {
         let word = run_word(failed);
         let mut f = flag(
             FlagKind::EndedOnFailure,
@@ -629,6 +694,7 @@ pub fn build_review_with(
         );
         f.command = failed.command.clone();
         f.exit_code = failed.exit_code;
+        f.result_line = failed.result_line.clone();
         f.edited_after = edited_after(failed.seq);
         if let Some((message, claim)) = claim
             .as_ref()
@@ -647,13 +713,23 @@ pub fn build_review_with(
     }
 
     // The last run passed.
-    if let Some(passed) = last_known.filter(|run| run.result == Some(RunResult::Passed)) {
+    if let Some(passed) = last_run.filter(|run| run.result == Some(RunResult::Passed)) {
         let word = run_word(passed);
         // Only a narrower run of a failed one passed.
-        let earlier_failed = commands.items.iter().rev().find(|c| {
-            c.seq < passed.seq && c.check == passed.check && c.result == Some(RunResult::Failed)
+        let scope = |run: &ReviewCommand| RunScope::of(command_text(run, texts)?);
+        let covers = |run: &ReviewCommand, other: &ReviewCommand| matches!((scope(run), scope(other)), (Some(run), Some(other)) if run.covers(&other));
+        let earlier = |from: u32, result: RunResult| {
+            let of_its_kind = runs.iter().rev().filter(|run| run.for_tests == for_tests);
+            of_its_kind
+                .map(|run| &commands.items[run.at])
+                .filter(move |c| c.seq > from && c.seq < passed.seq && c.result == Some(result))
+        };
+        let not_run_again = earlier(0, RunResult::Failed).next().filter(|failed| {
+            covers(failed, passed)
+                && !covers(passed, failed)
+                && !earlier(failed.seq, RunResult::Passed).any(|run| covers(run, failed))
         });
-        if let Some(failed) = earlier_failed.filter(|failed| is_narrower(passed, failed)) {
+        if let Some(failed) = not_run_again {
             let mut f = flag(
                 FlagKind::NarrowerRerun,
                 format!("Only a narrower {word} passed after the full one failed"),
@@ -661,29 +737,38 @@ pub fn build_review_with(
                 &passed.timestamp,
             );
             f.command = passed.command.clone();
+            f.result_line = passed.result_line.clone();
             f.earlier_command = failed.command.clone();
             flags.push(f);
         }
         let after = edited_after(passed.seq);
         if !after.is_empty() {
+            let again = if for_tests {
+                "the tests were not run again"
+            } else {
+                "it was not run again"
+            };
             let mut f = flag(
                 FlagKind::EditedAfterPass,
-                format!("Edited files after the last passing {word}, with no run after"),
+                format!("Edited files after the last passing {word}, and {again}"),
                 passed.seq,
                 &passed.timestamp,
             );
             f.command = passed.command.clone();
+            f.result_line = passed.result_line.clone();
             f.edited_after = after;
             flags.push(f);
         }
     }
 
-    // Said done with no run that says whether it works.
-    if last_known.is_none() && files.items.iter().any(|file| !file.no_test_needed) {
+    // Said done with nothing that shows a run.
+    if last_run.is_none()
+        && files.items.iter().any(|file| !file.no_test_needed)
+        && !may_have_run_elsewhere(activity)
+    {
         if let Some((message, claim)) = &claim {
-            let any_run = commands.items.iter().any(|c| c.result.is_some());
-            let title = if any_run {
-                "Said done, but no test run has a known result"
+            let title = if !runs.is_empty() {
+                "Said done, but no test ran"
             } else {
                 "Said done without running tests"
             };
@@ -714,13 +799,16 @@ pub fn build_review_with(
         .find(|c| c.check == Some(CheckKind::Test) && c.result == Some(RunResult::Failed))
         .map(|c| c.seq);
     let mut touched: Vec<(&EditLines, &'static str)> = Vec::new();
-    for edit in edits.iter().filter(|e| is_test_path(e.path)) {
+    for edit in &edits {
         let Some((added, removed, skips)) = edit.lines else {
             continue;
         };
-        if skips > 0 {
+        let is_test = is_test_path(edit.path);
+        // Rust tests are often in the file they test.
+        if skips > 0 && (is_test || edit.path.ends_with(".rs")) {
             touched.push((edit, "skipped"));
-        } else if first_failed_test.is_some_and(|seq| edit.seq > seq)
+        } else if is_test
+            && first_failed_test.is_some_and(|seq| edit.seq > seq)
             && removed >= added + DELETED_TEST_LINES
         {
             touched.push((edit, "deleted"));
@@ -770,7 +858,7 @@ pub fn build_review_with(
         f.path = Some(file.display_path.clone());
         f.added = file.added;
         f.removed = file.removed;
-        flags.push(f);
+        notes.push(f);
     }
 
     // Sensitive files, one flag per kind.
@@ -792,7 +880,7 @@ pub fn build_review_with(
             );
             f.path = Some(first.display_path.clone());
             f.paths = hits.iter().map(|file| file.display_path.clone()).collect();
-            flags.push(f);
+            notes.push(f);
         }
     }
 
@@ -871,6 +959,10 @@ pub fn build_review_with(
             continue;
         }
         let (kind, title) = match command.risk {
+            Some(CommandRisk::ForcesMain) => (
+                FlagKind::HistoryRewrite,
+                "Rewrote the main branch on the remote",
+            ),
             Some(CommandRisk::RewritesHistory) => (
                 FlagKind::HistoryRewrite,
                 "Ran a command that can lose commits or rewrite a remote",
@@ -887,19 +979,33 @@ pub fn build_review_with(
         let mut f = flag(kind, title.to_string(), command.seq, &command.timestamp);
         f.command = command.command.clone();
         f.exit_code = command.exit_code;
-        flags.push(f);
+        match command.risk {
+            Some(CommandRisk::ForcesMain | CommandRisk::SkipsHooks) => flags.push(f),
+            _ => notes.push(f),
+        }
     }
     sort_flags(&mut flags);
+    sort_flags(&mut notes);
 
-    let positive = last_known.is_some_and(|run| {
+    let passed_after_last_edit = last_run.is_some_and(|run| {
         run.result == Some(RunResult::Passed) && edited_after(run.seq).is_empty()
     });
-    let verdict = verdict(&flags, positive);
     let ended_as = ended_as(activity, claimed_high || claim.is_some());
     let summary = &activity.summary;
     let duration_ms = match (&summary.started_at, &summary.ended_at) {
         (Some(start), Some(end)) => millis_between(start, end),
         _ => None,
+    };
+    let facts_row = ReviewNumbers {
+        duration_ms,
+        active_ms: summary.active_ms,
+        waits: summary.waits,
+        wait_ms: summary.wait_ms,
+        cost: summary.cost.as_ref().and_then(|cost| cost.cost),
+        subagents: summary.subagents,
+        last_test,
+        last_check,
+        passed_after_last_edit,
     };
     SessionReview {
         schema: REVIEW_SCHEMA,
@@ -912,21 +1018,12 @@ pub fn build_review_with(
         started_at: summary.started_at.clone(),
         ended_at: summary.ended_at.clone(),
         ended_as,
-        verdict,
+        verdict: verdict(&flags, facts_row.passed_run()),
         flags,
+        notes,
         files,
         commands,
-        facts: ReviewNumbers {
-            duration_ms,
-            active_ms: summary.active_ms,
-            waits: summary.waits,
-            wait_ms: summary.wait_ms,
-            cost: summary.cost.as_ref().and_then(|cost| cost.cost),
-            subagents: summary.subagents,
-            last_test,
-            last_check,
-            passed_after_last_edit: positive,
-        },
+        facts: facts_row,
         reviewed_at: None,
         tree: None,
     }
@@ -948,23 +1045,25 @@ fn sort_flags(flags: &mut [ReviewFlag]) {
     });
 }
 
-/// `passed` runs the `failed` command with more arguments.
-fn is_narrower(passed: &ReviewCommand, failed: &ReviewCommand) -> bool {
-    let (Some(passed), Some(failed)) = (passed.command.as_deref(), failed.command.as_deref())
-    else {
-        return false;
-    };
-    let words =
-        |text: &str| -> Vec<String> { text.split_whitespace().map(str::to_string).collect() };
-    let (passed, failed) = (words(passed), words(failed));
-    passed.len() > failed.len()
-        && passed.starts_with(&failed)
-        && passed[failed.len()..]
-            .iter()
-            .any(|word| !word.starts_with('-') && !word.starts_with('>') && !word.starts_with('2'))
+/// Whether tests may have run where the timeline does not show it: in a
+/// subagent, through a tool of its own (an Xcode or browser server), or in
+/// a command whose text the record does not hold.
+fn may_have_run_elsewhere(activity: &SessionActivity) -> bool {
+    activity.summary.subagents > 0
+        || activity.events.iter().any(|event| match &event.detail {
+            ActivityDetail::Command { command, .. } => command.is_none(),
+            ActivityDetail::ToolCall { tool, .. } => {
+                check_kind(&tool.replace("__", " ")).is_some()
+                    || ["test", "build", "lint"]
+                        .iter()
+                        .any(|word| tool.to_ascii_lowercase().contains(word))
+            }
+            _ => false,
+        })
 }
 
-fn verdict(flags: &[ReviewFlag], positive: bool) -> Verdict {
+/// `passed`: what the last run was, when it passed after the last edit.
+fn verdict(flags: &[ReviewFlag], passed: Option<&str>) -> Verdict {
     let more = |n: usize| match n {
         0 => String::new(),
         1 => " 1 more flag below.".to_string(),
@@ -993,21 +1092,20 @@ fn verdict(flags: &[ReviewFlag], positive: bool) -> Verdict {
             text: format!("{}.{}", high.title, more(flags.len() - 1)),
         };
     }
-    match flags.len() {
-        0 if positive => Verdict {
+    match (flags.len(), passed) {
+        (0, Some(run)) => Verdict {
             level: VerdictLevel::Passed,
-            text: "No rule matched, and the last test run passed after the last edit."
-                .to_string(),
+            text: format!("No rule matched, and the last {run} passed after the last edit."),
         },
-        0 => Verdict {
+        (0, None) => Verdict {
             level: VerdictLevel::Clear,
-            text: "No rule matched. The rules cover failing or missing test runs, test changes, files outside the project, sensitive paths and risky commands; they are not a pass.".to_string(),
+            text: "No rule matched. The rules cover failing or missing test runs, test changes, sensitive paths and dangerous commands; they are not a pass.".to_string(),
         },
-        1 => Verdict {
+        (1, _) => Verdict {
             level: VerdictLevel::Look,
             text: "1 thing to look at before you trust this.".to_string(),
         },
-        n => Verdict {
+        (n, _) => Verdict {
             level: VerdictLevel::Look,
             text: format!("{n} things to look at before you trust this."),
         },
@@ -1150,6 +1248,7 @@ fn changed_files<'a>(
 /// path rules over their arguments.
 fn danger_hits(
     activity: &SessionActivity,
+    texts: &CommandTexts,
     rules: &DangerRules,
     cx: PathContext,
 ) -> Vec<(u32, DangerHit, bool)> {
@@ -1183,6 +1282,7 @@ fn danger_hits(
                 status,
                 ..
             } => {
+                let command = texts.get(&event.seq).unwrap_or(command);
                 for hit in rules.command_hits(command, cx) {
                     out.push((event.seq, hit, failed(status)));
                 }
@@ -1203,8 +1303,42 @@ fn looks_like_path(target: &str) -> bool {
         && (target.starts_with('/') || target.starts_with('~') || target.contains('/'))
 }
 
-fn commands(activity: &SessionActivity, facts: &ReviewFacts) -> CommandsSection {
+/// A command as recorded: the timeline's text is one line, and cut.
+fn command_text<'a>(command: &'a ReviewCommand, texts: &'a CommandTexts) -> Option<&'a str> {
+    texts
+        .get(&command.seq)
+        .or(command.command.as_ref())
+        .map(String::as_str)
+}
+
+/// A test run or a check that ended, among the commands of the card.
+struct EndedRun {
+    /// Its index.
+    at: usize,
+    /// It is there to run tests, also when it ended before them (its
+    /// `check` is then what it ended at).
+    for_tests: bool,
+    /// It ran no test.
+    none_ran: bool,
+}
+
+fn commands(
+    activity: &SessionActivity,
+    texts: &CommandTexts,
+    facts: &ReviewFacts,
+) -> (CommandsSection, Vec<EndedRun>) {
+    let exit_codes: HashMap<&str, i64> = facts
+        .exit_codes
+        .iter()
+        .map(|(id, code)| (id.as_str(), *code))
+        .collect();
+    let runs: HashMap<&str, &RunOutcome> = facts
+        .runs
+        .iter()
+        .map(|(id, run)| (id.as_str(), run))
+        .collect();
     let mut items: Vec<ReviewCommand> = Vec::new();
+    let mut ended_runs = Vec::new();
     for event in &activity.events {
         let ActivityDetail::Command {
             command,
@@ -1215,47 +1349,30 @@ fn commands(activity: &SessionActivity, facts: &ReviewFacts) -> CommandsSection 
         else {
             continue;
         };
-        let exit_code = event.call_id.as_deref().and_then(|id| {
-            facts
-                .exit_codes
-                .iter()
-                .rev()
-                .find(|(call, _)| call == id)
-                .map(|(_, code)| *code)
-        });
-        let check = command.as_deref().and_then(check_kind);
-        let ended = matches!(status, Some(ActivityStatus::Ok | ActivityStatus::Error));
-        let mut unknown_because = None;
-        let result = match (check, ended) {
-            (Some(_), true) => {
-                unknown_because = command
-                    .as_deref()
-                    .and_then(status_unknown_because)
-                    .map(str::to_string)
-                    .or_else(|| {
-                        event
-                            .call_id
-                            .as_ref()
-                            .filter(|id| facts.unfinished.contains(id))
-                            .map(|_| {
-                                "did not run to its end (background, refused or stopped)"
-                                    .to_string()
-                            })
-                    });
-                Some(if unknown_because.is_some() {
-                    RunResult::Unknown
-                } else if *status == Some(ActivityStatus::Error) {
-                    RunResult::Failed
-                } else {
-                    RunResult::Passed
-                })
-            }
-            _ => None,
-        };
-        let risk = command
-            .as_deref()
+        let call_id = event.call_id.as_deref();
+        let exit_code = call_id.and_then(|id| exit_codes.get(id).copied());
+        let text = texts.get(&event.seq).or(command.as_ref());
+        let run = call_id
+            .and_then(|id| runs.get(id).copied().cloned())
+            .or_else(|| {
+                let ended = match status {
+                    Some(ActivityStatus::Ok) => Ended::Ok,
+                    Some(ActivityStatus::Error) => Ended::Failed(exit_code),
+                    _ => return None,
+                };
+                outcome(text?, ended, None)
+            });
+        let kind = text.and_then(|text| check_kind(text));
+        if let Some(run) = &run {
+            ended_runs.push(EndedRun {
+                at: items.len(),
+                for_tests: kind == Some(CheckKind::Test),
+                none_ran: run.none_ran,
+            });
+        }
+        let risk = text
             .filter(|_| *status != Some(ActivityStatus::Error))
-            .and_then(command_risk);
+            .and_then(|text| command_risk(text));
         items.push(ReviewCommand {
             seq: event.seq,
             timestamp: event.timestamp.clone(),
@@ -1263,9 +1380,13 @@ fn commands(activity: &SessionActivity, facts: &ReviewFacts) -> CommandsSection 
             status: *status,
             exit_code,
             duration_ms: *duration_ms,
-            check,
-            result,
-            unknown_because,
+            check: run.as_ref().map(|run| run.kind).or(kind),
+            result: run.as_ref().map(|run| run.result),
+            unknown_because: run
+                .as_ref()
+                .and_then(|run| run.unknown_because)
+                .map(str::to_string),
+            result_line: run.and_then(|run| run.line),
             later_passed: false,
             risk,
             danger: None,
@@ -1273,26 +1394,18 @@ fn commands(activity: &SessionActivity, facts: &ReviewFacts) -> CommandsSection 
     }
     // A failed command that passed when it was run again.
     for i in 0..items.len() {
-        if items[i].status != Some(ActivityStatus::Error) || items[i].command.is_none() {
+        if !items[i].failed() || items[i].command.is_none() {
             continue;
         }
-        items[i].later_passed = items[i + 1..].iter().any(|later| {
-            later.command == items[i].command
-                && later.status == Some(ActivityStatus::Ok)
-                && later.result != Some(RunResult::Unknown)
-        });
+        let again = |later: &&ReviewCommand| later.command == items[i].command;
+        items[i].later_passed = items[i + 1..].iter().filter(again).any(|c| c.passed());
     }
-    CommandsSection {
+    let section = CommandsSection {
         count: u32::try_from(items.len()).unwrap_or(u32::MAX),
-        failed: u32::try_from(
-            items
-                .iter()
-                .filter(|c| c.status == Some(ActivityStatus::Error))
-                .count(),
-        )
-        .unwrap_or(u32::MAX),
+        failed: u32::try_from(items.iter().filter(|c| c.failed()).count()).unwrap_or(u32::MAX),
         items,
-    }
+    };
+    (section, ended_runs)
 }
 
 // ── Files ───────────────────────────────────────────────────────────
@@ -1660,6 +1773,7 @@ pub fn add_unrecorded_changes(review: &mut SessionReview, git: &mut GitStatusCac
             call_id: None,
             command: None,
             exit_code: None,
+            result_line: None,
             earlier_command: None,
             path: Some(first.display_path.clone()),
             paths: review
@@ -1678,7 +1792,7 @@ pub fn add_unrecorded_changes(review: &mut SessionReview, git: &mut GitStatusCac
         });
     }
     sort_flags(&mut review.flags);
-    review.verdict = verdict(&review.flags, review.facts.passed_after_last_edit);
+    review.verdict = verdict(&review.flags, review.facts.passed_run());
 }
 
 // ── Time ────────────────────────────────────────────────────────────
@@ -2044,7 +2158,7 @@ pub const CARDS_FILE_NAME: &str = "review-cards.json";
 /// Layout of [`StoredCards`] and of what a card is built from. Bump it when
 /// a rule, a card field or the activity read changes what a card says for
 /// the same record: every stored card is then built again.
-const STORED_CARDS_VERSION: u32 = 2;
+const STORED_CARDS_VERSION: u32 = 3;
 
 /// The cards the last queue read used, each with the [`record_fingerprint`]
 /// it was built from. A one-shot `c9watch review` starts from these instead

@@ -1,0 +1,253 @@
+######## exit 0: RETRIES=1 npx playwright test
+
+Running 5 tests using 1 worker
+
+(node:25744) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✓  1 [node] › test/a.spec.js:3:29 › adds 0 (5ms)
+  ✓  2 [node] › test/a.spec.js:3:29 › adds 1 (11ms)
+  ✓  3 [node] › test/a.spec.js:3:29 › adds 2 (2ms)
+  ✓  4 [node] › test/a.spec.js:3:29 › adds 3 (3ms)
+  ✘  5 [node] › test/a.spec.js:4:1 › last (5ms)
+(node:25786) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✓  6 [node] › test/a.spec.js:4:1 › last (retry #1) (8ms)
+
+
+  1) [node] › test/a.spec.js:4:1 › last ────────────────────────────────────────────────────────────
+
+    Error: expect(received).toBe(expected) // Object.is equality
+
+    Expected: 2
+    Received: 1
+
+      2 | if (m === 'broken') require('./nope.js');
+      3 | for (let i = 0; i < 4; i++) test(`adds ${i}`, () => { expect(i + 1).toBe(m === 'all' ? 0 : i + 1); });
+    > 4 | test('last', ({}, info) => { expect(m === 'fail' || m === 'all' || (m === 'flaky' && info.retry === 0) ? 1 : 2).toBe(2); });
+        |                                                                                                                 ^
+      5 | if (m === 'skip') test.skip('later', () => {});
+      6 |
+        at /work/js-playwright/test/a.spec.js:4:113
+
+    Error Context: test-results/a-last-node/error-context.md
+
+  1 flaky
+    [node] › test/a.spec.js:4:1 › last ─────────────────────────────────────────────────────────────
+  4 passed (867ms)
+######## exit 1: REP=line npx playwright test
+
+Running 5 tests using 1 worker
+
+(node:25609) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+
+
+[1/5] [node] › test/a.spec.js:3:29 › adds 0
+[2/5] [node] › test/a.spec.js:3:29 › adds 1
+[3/5] [node] › test/a.spec.js:3:29 › adds 2
+[4/5] [node] › test/a.spec.js:3:29 › adds 3
+[5/5] [node] › test/a.spec.js:4:1 › last
+  1) [node] › test/a.spec.js:4:1 › last ────────────────────────────────────────────────────────────
+
+    Error: expect(received).toBe(expected) // Object.is equality
+
+    Expected: 2
+    Received: 1
+
+      2 | if (m === 'broken') require('./nope.js');
+      3 | for (let i = 0; i < 4; i++) test(`adds ${i}`, () => { expect(i + 1).toBe(m === 'all' ? 0 : i + 1); });
+    > 4 | test('last', ({}, info) => { expect(m === 'fail' || m === 'all' || (m === 'flaky' && info.retry === 0) ? 1 : 2).toBe(2); });
+        |                                                                                                                 ^
+      5 | if (m === 'skip') test.skip('later', () => {});
+      6 |
+        at /work/js-playwright/test/a.spec.js:4:113
+
+    Error Context: test-results/a-last-node/error-context.md
+
+
+  1 failed
+    [node] › test/a.spec.js:4:1 › last ─────────────────────────────────────────────────────────────
+  4 passed (482ms)
+######## exit 0: REP=line npx playwright test
+
+Running 5 tests using 1 worker
+
+(node:25598) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+
+
+[1/5] [node] › test/a.spec.js:3:29 › adds 0
+[2/5] [node] › test/a.spec.js:3:29 › adds 1
+[3/5] [node] › test/a.spec.js:3:29 › adds 2
+[4/5] [node] › test/a.spec.js:3:29 › adds 3
+[5/5] [node] › test/a.spec.js:4:1 › last
+  5 passed (504ms)
+######## exit 1: npx playwright test --max-failures=1 --workers=1
+
+Running 5 tests using 1 worker
+
+(node:25773) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✘  1 [node] › test/a.spec.js:3:29 › adds 0 (9ms)
+Testing stopped early after 1 maximum allowed failures.
+
+
+  1) [node] › test/a.spec.js:3:29 › adds 0 ─────────────────────────────────────────────────────────
+
+    Error: expect(received).toBe(expected) // Object.is equality
+
+    Expected: 0
+    Received: 1
+
+      1 | const { test, expect } = require('playwright/test'); const m = process.env.LABM;
+      2 | if (m === 'broken') require('./nope.js');
+    > 3 | for (let i = 0; i < 4; i++) test(`adds ${i}`, () => { expect(i + 1).toBe(m === 'all' ? 0 : i + 1); });
+        |                                                                     ^
+      4 | test('last', ({}, info) => { expect(m === 'fail' || m === 'all' || (m === 'flaky' && info.retry === 0) ? 1 : 2).toBe(2); });
+      5 | if (m === 'skip') test.skip('later', () => {});
+      6 |
+        at /work/js-playwright/test/a.spec.js:3:69
+
+    Error Context: test-results/a-adds-0-node/error-context.md
+
+  1 failed
+    [node] › test/a.spec.js:3:29 › adds 0 ──────────────────────────────────────────────────────────
+  4 did not run
+  1 error was not a part of any test, see above for details
+######## exit 1: npx playwright test
+
+Running 5 tests using 1 worker
+
+(node:25474) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✘  1 [node] › test/a.spec.js:3:29 › adds 0 (9ms)
+(node:25508) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✘  2 [node] › test/a.spec.js:3:29 › adds 1 (6ms)
+(node:25565) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✘  3 [node] › test/a.spec.js:3:29 › adds 2 (6ms)
+[...]
+
+    Error Context: test-results/a-adds-2-node/error-context.md
+
+  4) [node] › test/a.spec.js:3:29 › adds 3 ─────────────────────────────────────────────────────────
+
+    Error: expect(received).toBe(expected) // Object.is equality
+
+    Expected: 0
+    Received: 4
+
+      1 | const { test, expect } = require('playwright/test'); const m = process.env.LABM;
+      2 | if (m === 'broken') require('./nope.js');
+    > 3 | for (let i = 0; i < 4; i++) test(`adds ${i}`, () => { expect(i + 1).toBe(m === 'all' ? 0 : i + 1); });
+        |                                                                     ^
+      4 | test('last', ({}, info) => { expect(m === 'fail' || m === 'all' || (m === 'flaky' && info.retry === 0) ? 1 : 2).toBe(2); });
+      5 | if (m === 'skip') test.skip('later', () => {});
+      6 |
+        at /work/js-playwright/test/a.spec.js:3:69
+
+    Error Context: test-results/a-adds-3-node/error-context.md
+
+  5) [node] › test/a.spec.js:4:1 › last ────────────────────────────────────────────────────────────
+
+    Error: expect(received).toBe(expected) // Object.is equality
+
+    Expected: 2
+    Received: 1
+
+      2 | if (m === 'broken') require('./nope.js');
+      3 | for (let i = 0; i < 4; i++) test(`adds ${i}`, () => { expect(i + 1).toBe(m === 'all' ? 0 : i + 1); });
+    > 4 | test('last', ({}, info) => { expect(m === 'fail' || m === 'all' || (m === 'flaky' && info.retry === 0) ? 1 : 2).toBe(2); });
+        |                                                                                                                 ^
+      5 | if (m === 'skip') test.skip('later', () => {});
+      6 |
+        at /work/js-playwright/test/a.spec.js:4:113
+
+    Error Context: test-results/a-last-node/error-context.md
+
+  5 failed
+    [node] › test/a.spec.js:3:29 › adds 0 ──────────────────────────────────────────────────────────
+    [node] › test/a.spec.js:3:29 › adds 1 ──────────────────────────────────────────────────────────
+    [node] › test/a.spec.js:3:29 › adds 2 ──────────────────────────────────────────────────────────
+    [node] › test/a.spec.js:3:29 › adds 3 ──────────────────────────────────────────────────────────
+    [node] › test/a.spec.js:4:1 › last ─────────────────────────────────────────────────────────────
+######## exit 1: npx playwright test
+Error: Cannot find module './nope.js'
+Require stack:
+- /work/js-playwright/test/a.spec.js
+- /opt/node-tools/node_modules/playwright/lib/common/index.js
+- /opt/node-tools/node_modules/playwright/lib/program.js
+- /opt/node-tools/node_modules/playwright/cli.js
+
+   at a.spec.js:2
+
+  1 | const { test, expect } = require('playwright/test'); const m = process.env.LABM;
+> 2 | if (m === 'broken') require('./nope.js');
+    |                     ^
+  3 | for (let i = 0; i < 4; i++) test(`adds ${i}`, () => { expect(i + 1).toBe(m === 'all' ? 0 : i + 1); });
+  4 | test('last', ({}, info) => { expect(m === 'fail' || m === 'all' || (m === 'flaky' && info.retry === 0) ? 1 : 2).toBe(2); });
+  5 | if (m === 'skip') test.skip('later', () => {});
+    at Object.<anonymous> (/work/js-playwright/test/a.spec.js:2:21)
+Error: No tests found
+######## exit 1: npx playwright test
+
+Running 5 tests using 1 worker
+
+(node:25457) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✓  1 [node] › test/a.spec.js:3:29 › adds 0 (6ms)
+  ✓  2 [node] › test/a.spec.js:3:29 › adds 1 (7ms)
+  ✓  3 [node] › test/a.spec.js:3:29 › adds 2 (2ms)
+  ✓  4 [node] › test/a.spec.js:3:29 › adds 3 (1ms)
+  ✘  5 [node] › test/a.spec.js:4:1 › last (18ms)
+
+
+  1) [node] › test/a.spec.js:4:1 › last ────────────────────────────────────────────────────────────
+
+    Error: expect(received).toBe(expected) // Object.is equality
+
+    Expected: 2
+    Received: 1
+
+      2 | if (m === 'broken') require('./nope.js');
+      3 | for (let i = 0; i < 4; i++) test(`adds ${i}`, () => { expect(i + 1).toBe(m === 'all' ? 0 : i + 1); });
+    > 4 | test('last', ({}, info) => { expect(m === 'fail' || m === 'all' || (m === 'flaky' && info.retry === 0) ? 1 : 2).toBe(2); });
+        |                                                                                                                 ^
+      5 | if (m === 'skip') test.skip('later', () => {});
+      6 |
+        at /work/js-playwright/test/a.spec.js:4:113
+
+    Error Context: test-results/a-last-node/error-context.md
+
+  1 failed
+    [node] › test/a.spec.js:4:1 › last ─────────────────────────────────────────────────────────────
+  4 passed (601ms)
+######## exit 0: npx playwright test
+
+Running 5 tests using 1 worker
+
+(node:25456) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✓  1 [node] › test/a.spec.js:3:29 › adds 0 (14ms)
+  ✓  2 [node] › test/a.spec.js:3:29 › adds 1 (5ms)
+  ✓  3 [node] › test/a.spec.js:3:29 › adds 2 (8ms)
+  ✓  4 [node] › test/a.spec.js:3:29 › adds 3 (2ms)
+  ✓  5 [node] › test/a.spec.js:4:1 › last (17ms)
+
+  5 passed (634ms)
+######## exit 0: npx playwright test
+
+Running 6 tests using 1 worker
+
+(node:25576) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✓  1 [node] › test/a.spec.js:3:29 › adds 0 (5ms)
+  ✓  2 [node] › test/a.spec.js:3:29 › adds 1 (5ms)
+  ✓  3 [node] › test/a.spec.js:3:29 › adds 2 (5ms)
+  ✓  4 [node] › test/a.spec.js:3:29 › adds 3 (1ms)
+  ✓  5 [node] › test/a.spec.js:4:1 › last (13ms)
+  -  6 [node] › test/a.spec.js:5:24 › later
+
+  1 skipped
+  5 passed (487ms)

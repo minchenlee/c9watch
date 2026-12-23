@@ -1,0 +1,138 @@
+######## exit 1, no test ran: npx jest nothing-here
+No tests found, exiting with code 1
+Run with `--passWithNoTests` to exit with code 0
+In /work/js-jest
+  4 files checked.
+  testMatch: **/__tests__/**/*.?([mc])[jt]s?(x), **/?(*.)+(spec|test).?([mc])[jt]s?(x) - 2 matches
+  testPathIgnorePatterns: /node_modules/ - 4 matches
+  testRegex:  - 0 matches
+Pattern: nothing-here - 0 matches
+######## exit 0, no test ran: npx jest -t nothing
+
+Test Suites: 2 skipped, 0 of 2 total
+Tests:       6 skipped, 6 total
+Snapshots:   0 total
+Time:        0.165 s, estimated 1 s
+Ran all test suites with tests matching "nothing".
+######## exit 1: npx jest
+FAIL test/a.test.js
+  ● math › adds 0
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: 0
+    Received: 1
+
+      1 | const m = process.env.LABM;
+      2 | describe('math', () => {
+    > 3 |   for (let i = 0; i < 4; i++) test(`adds ${i}`, () => { expect(i + 1).toBe(m === 'all' ? 0 : i + 1); });
+        |                                                                       ^
+[...]
+        |                                                                       ^
+      4 |   test('last', () => { expect(m === 'fail' || m === 'all' ? 1 : 2).toBe(2); });
+      5 | });
+      6 | if (m === 'skip') test.skip('later', () => {});
+
+      at Object.toBe (test/a.test.js:3:71)
+
+  ● math › last
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: 2
+    Received: 1
+
+      2 | describe('math', () => {
+      3 |   for (let i = 0; i < 4; i++) test(`adds ${i}`, () => { expect(i + 1).toBe(m === 'all' ? 0 : i + 1); });
+    > 4 |   test('last', () => { expect(m === 'fail' || m === 'all' ? 1 : 2).toBe(2); });
+        |                                                                    ^
+      5 | });
+      6 | if (m === 'skip') test.skip('later', () => {});
+      7 |
+
+      at Object.toBe (test/a.test.js:4:68)
+
+FAIL test/b.test.js
+  ● b
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: 2
+    Received: 1
+
+      1 | if (process.env.LABM === 'broken') require('./nope.js');
+    > 2 | test('b', () => { expect(process.env.LABM === 'all' ? 1 : 2).toBe(2); });
+        |                                                              ^
+      3 |
+
+      at Object.toBe (test/b.test.js:2:62)
+
+Test Suites: 2 failed, 2 total
+Tests:       6 failed, 6 total
+Snapshots:   0 total
+Time:        0.36 s, estimated 1 s
+Ran all test suites.
+######## exit 1: npx jest
+PASS test/a.test.js
+FAIL test/b.test.js
+  ● Test suite failed to run
+
+    Cannot find module './nope.js' from 'test/b.test.js'
+
+    > 1 | if (process.env.LABM === 'broken') require('./nope.js');
+        |                                    ^
+      2 | test('b', () => { expect(process.env.LABM === 'all' ? 1 : 2).toBe(2); });
+      3 |
+
+      at Resolver._throwModNotFoundError (node_modules/jest-resolve/build/index.js:1031:11)
+      at Object.require (test/b.test.js:1:36)
+
+Test Suites: 1 failed, 1 passed, 2 total
+Tests:       5 passed, 5 total
+Snapshots:   0 total
+Time:        0.258 s, estimated 1 s
+Ran all test suites.
+######## exit 1: npx jest
+FAIL test/a.test.js
+  ● math › last
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: 2
+    Received: 1
+
+      2 | describe('math', () => {
+      3 |   for (let i = 0; i < 4; i++) test(`adds ${i}`, () => { expect(i + 1).toBe(m === 'all' ? 0 : i + 1); });
+    > 4 |   test('last', () => { expect(m === 'fail' || m === 'all' ? 1 : 2).toBe(2); });
+        |                                                                    ^
+      5 | });
+      6 | if (m === 'skip') test.skip('later', () => {});
+      7 |
+
+      at Object.toBe (test/a.test.js:4:68)
+
+PASS test/b.test.js
+
+Test Suites: 1 failed, 1 passed, 2 total
+Tests:       1 failed, 5 passed, 6 total
+Snapshots:   0 total
+Time:        0.321 s, estimated 1 s
+Ran all test suites.
+######## exit 0: npx jest
+PASS test/a.test.js
+PASS test/b.test.js
+
+Test Suites: 2 passed, 2 total
+Tests:       6 passed, 6 total
+Snapshots:   0 total
+Time:        0.376 s, estimated 1 s
+Ran all test suites.
+######## exit 0: npx jest
+PASS test/b.test.js
+PASS test/a.test.js
+
+Test Suites: 2 passed, 2 total
+Tests:       1 skipped, 6 passed, 7 total
+Snapshots:   0 total
+Time:        0.205 s, estimated 1 s
+Ran all test suites.

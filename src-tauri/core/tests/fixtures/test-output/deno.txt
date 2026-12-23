@@ -1,0 +1,70 @@
+######## exit 0, no test ran: deno test -A --filter nothing
+
+ok | 0 passed | 0 failed | 3 filtered out (10ms)
+######## exit 1: deno task test
+Task test deno test -A
+running 3 tests from ./a_test.ts
+one ... ok (529µs)
+two ... FAILED (1ms)
+three ... ok (99µs)
+
+ ERRORS
+
+two => ./a_test.ts:3:6
+error: Error: x
+Deno.test("two", () => { if (m === "fail" || m === "all") throw new Error("x"); });
+                                                                ^
+    at file:///work/deno-t/a_test.ts:3:65
+
+ FAILURES
+
+two => ./a_test.ts:3:6
+
+FAILED | 2 passed | 1 failed (12ms)
+
+error: Test failed
+######## exit 0: deno task test
+Task test deno test -A
+running 3 tests from ./a_test.ts
+one ... ok (869µs)
+two ... ok (150µs)
+three ... ok (55µs)
+
+ok | 3 passed | 0 failed (10ms)
+######## exit 1: deno test -A
+Check a_test.ts
+running 3 tests from ./a_test.ts
+one ... ok (650µs)
+two ... FAILED (660µs)
+three ... ok (71µs)
+
+ ERRORS
+
+two => ./a_test.ts:3:6
+error: Error: x
+Deno.test("two", () => { if (m === "fail" || m === "all") throw new Error("x"); });
+                                                                ^
+    at file:///work/deno-t/a_test.ts:3:65
+
+ FAILURES
+
+two => ./a_test.ts:3:6
+
+FAILED | 2 passed | 1 failed (5ms)
+
+error: Test failed
+######## exit 0: deno test -A
+Check a_test.ts
+running 3 tests from ./a_test.ts
+one ... ok (777µs)
+two ... ok (116µs)
+three ... ok (46µs)
+
+ok | 3 passed | 0 failed (5ms)
+######## exit 0: deno test -A
+running 3 tests from ./a_test.ts
+one ... ok (515µs)
+two ... ok (64µs)
+three ... ignored (0ms)
+
+ok | 2 passed | 0 failed | 1 ignored (4ms)

@@ -28,7 +28,9 @@
 //!     script, in script order, only in a rollout file without execution
 //!     records.
 //!
-//!   `write_stdin` is not a command.
+//!   `write_stdin` is not a command. A command that goes on after its call
+//!   came back (`exec_command` with a session) ends with the `write_stdin`
+//!   call that says so.
 //! - **File edit**: `apply_patch` (a tool call of its own, the argument
 //!   vector `["apply_patch", "<patch>"]`, a shell heredoc
 //!   `apply_patch <<'EOF' ... EOF` given to a shell tool or to
@@ -58,9 +60,13 @@
 //! rollouts do not (`rollout/src/policy.rs`). The item has `id`, `command`
 //! (an argument vector), `source`, `status` (`completed` / `failed` /
 //! `declined`), `exit_code`, `duration` (a serde `std::time::Duration`:
-//! `{"secs", "nanos"}`) and the command's output, which is never read.
+//! `{"secs", "nanos"}`) and the command's output (`aggregated_output`).
 //! Fields that are missing are left out of the event: the corpus record
 //! keeps only the item's `type`.
+//!
+//! What a command printed is read for one thing: whether a test run or a
+//! check passed (`review_runs`, for the review card). Of the output, that
+//! keeps one line at most.
 //!
 //! The `id` is the id of the tool call that ran the command
 //! (`ToolEventCtx::call_id`). For a `function_call` that is its `call_id`,
@@ -105,11 +111,13 @@
 //! totals are cumulative per file; they are turned into differences per
 //! file, as `codex_archive` does.
 
+use super::shell_output::ShellOutput;
 use crate::session::activity::{
-    primary_model, skips_a_test, ActivityCost, ActivityStatus, AgentMessage, CommandRecord, FileOp,
-    LineCount, RawActivity, RawEvent, RawKind, ReviewFacts,
+    primary_model, ActivityCost, ActivityStatus, AgentMessage, CommandRecord, FileOp, LineCount,
+    RawActivity, RawEvent, RawKind, ReviewFacts,
 };
 use crate::session::codex_archive::CodexTokenUsage;
+use crate::session::skipped_tests::EditedLines;
 use crate::session::source::{SessionIdentity, SessionProvider};
 use serde_json::Value;
 use std::collections::hash_map::DefaultHasher;
@@ -210,6 +218,17 @@ enum OpenCall {
     Question { index: usize, alone: bool },
     /// Any other tool call (`toolCall`): index in `events`.
     Tool(usize),
+    /// `write_stdin`: input to a command that goes on, or a look at it. Its
+    /// session.
+    Stdin(i64),
+}
+
+/// A command that went on after its call came back.
+struct Running {
+    /// Index in `events`.
+    index: usize,
+    call_id: String,
+    output: ShellOutput,
 }
 
 /// Tools that manage subagents. A subagent is one `subagent` event, read
@@ -223,10 +242,6 @@ const AGENT_TOOLS: &[&str] = &[
     "close_agent",
     "resume_agent",
 ];
-
-/// Tools that feed or poll a command that is already an event
-/// (`exec_command` sessions): not calls of their own.
-const COMMAND_PLUMBING: &[&str] = &["write_stdin"];
 
 /// Arguments that name what a tool call is about, first match wins.
 const TARGET_KEYS: &[&str] = &["path", "file_path", "url", "query", "pattern"];
@@ -325,6 +340,8 @@ struct Extractor {
     /// Command events from tool calls of their own, with the call id. Taken
     /// back at the end if an execution record has the same id.
     call_commands: Vec<(usize, String)>,
+    /// Commands that went on, by session.
+    running: HashMap<i64, Running>,
     /// The file being read has execution records.
     file_has_executions: bool,
     /// The thread has several files: remember lines to drop repeated ones.
@@ -574,20 +591,14 @@ impl Extractor {
             _ => None,
         }
         .filter(|text| !looks_like_apply_patch(text));
-        let status = match item.get("status").and_then(Value::as_str) {
-            Some("completed") => Some(ActivityStatus::Ok),
-            Some("failed" | "declined") => Some(ActivityStatus::Error),
-            Some(_) => None,
-            None => item.get("exit_code").and_then(Value::as_i64).map(|code| {
-                if code == 0 {
-                    ActivityStatus::Ok
-                } else {
-                    ActivityStatus::Error
-                }
-            }),
-        };
-        if let (Some(id), Some(code)) = (id, item.get("exit_code").and_then(Value::as_i64)) {
-            self.review.exit_codes.push((id.to_string(), code));
+        let output = ShellOutput::of_execution(item);
+        let status = output.status();
+        if let Some(id) = id {
+            if let Some(code) = item.get("exit_code").and_then(Value::as_i64) {
+                self.review.set_exit_code(id, code);
+            }
+            let outcome = text.as_deref().and_then(|text| output.outcome(text));
+            self.review.set_run(id, outcome);
         }
         let duration_ms = item.get("duration").and_then(|duration| {
             let secs = duration.get("secs")?.as_u64()?;
@@ -768,12 +779,10 @@ impl Extractor {
                 let index = self.push(event(RawKind::Question { ended_at: None }));
                 Some(OpenCall::Question { index, alone: true })
             }
-            _ if name.is_empty()
-                || AGENT_TOOLS.contains(&name)
-                || COMMAND_PLUMBING.contains(&name) =>
-            {
-                None
-            }
+            "write_stdin" => json_arguments(body)
+                .and_then(|arguments| arguments.get("session_id")?.as_i64())
+                .map(OpenCall::Stdin),
+            _ if name.is_empty() || AGENT_TOOLS.contains(&name) => None,
             _ => {
                 let arguments = json_arguments(body).unwrap_or(Value::Null);
                 let target = TARGET_KEYS
@@ -800,21 +809,34 @@ impl Extractor {
         else {
             return;
         };
-        let result = exit_status(payload.get("output"));
+        let output = ShellOutput::read(payload.get("output"));
+        let result = output.status();
         match open {
             OpenCall::Command(index) => {
-                if let (Some(call_id), Some(code)) = (
-                    non_empty_str(payload.get("call_id")),
-                    exit_code(payload.get("output")),
-                ) {
-                    self.review.exit_codes.push((call_id.to_string(), code));
+                let call_id = non_empty_str(payload.get("call_id")).unwrap_or_default();
+                self.command_output(index, call_id, &output, timestamp);
+                if let Some(session) = output.session {
+                    let running = Running {
+                        index,
+                        call_id: call_id.to_string(),
+                        output,
+                    };
+                    self.running.insert(session, running);
                 }
-                if let Some(RawKind::Command {
-                    ended_at, status, ..
-                }) = self.kind_mut(index)
-                {
-                    *ended_at = Some(timestamp.to_string());
-                    *status = result;
+            }
+            OpenCall::Stdin(session) => {
+                let Some(mut running) = self.running.remove(&session) else {
+                    return;
+                };
+                running.output.go_on(output);
+                let Running {
+                    index,
+                    call_id,
+                    output,
+                } = &running;
+                self.command_output(*index, call_id, output, timestamp);
+                if running.output.session.is_some() {
+                    self.running.insert(session, running);
                 }
             }
             OpenCall::Patch(indices) => {
@@ -849,17 +871,35 @@ impl Extractor {
         }
     }
 
+    /// What is known of the command at `index`, now that `output` was read.
+    fn command_output(&mut self, index: usize, call_id: &str, output: &ShellOutput, at: &str) {
+        let Some(RawKind::Command {
+            text,
+            ended_at,
+            status,
+            ..
+        }) = self.kind_mut(index)
+        else {
+            return;
+        };
+        // A command that goes on came back at its first output.
+        if output.ended.is_some() || ended_at.is_none() {
+            *ended_at = Some(at.to_string());
+        }
+        *status = output.status();
+        let outcome = text.as_deref().and_then(|text| output.outcome(text));
+        self.review.set_run(call_id, outcome);
+        if let Some(code) = output.exit_code() {
+            self.review.set_exit_code(call_id, code);
+        }
+    }
+
     /// Keeps the lines each file of `patch` adds and removes, for the
     /// review card.
     fn note_patch_lines(&mut self, call_id: Option<&str>, patch: &str) {
-        for (path, added, removed, skips) in patch_line_counts(patch) {
-            self.review.line_counts.push(LineCount {
-                call_id: call_id.map(str::to_string),
-                path,
-                added,
-                removed,
-                skips,
-            });
+        for (path, lines) in patch_lines(patch) {
+            let count = LineCount::new(call_id, &path, &lines);
+            self.review.line_counts.push(count);
         }
     }
 
@@ -1026,30 +1066,6 @@ fn argv_text(argv: &[&str]) -> String {
     }
 }
 
-/// The result of a call whose output is `{"output": ..., "metadata":
-/// {"exit_code": N}}` (an object, or that object as a string). Any other
-/// output says nothing about the result.
-fn exit_code(output: Option<&Value>) -> Option<i64> {
-    let parsed;
-    let object = match output? {
-        Value::String(text) => {
-            parsed = serde_json::from_str::<Value>(text).ok()?;
-            &parsed
-        }
-        other => other,
-    };
-    object.pointer("/metadata/exit_code")?.as_i64()
-}
-
-fn exit_status(output: Option<&Value>) -> Option<ActivityStatus> {
-    let code = exit_code(output)?;
-    Some(if code == 0 {
-        ActivityStatus::Ok
-    } else {
-        ActivityStatus::Error
-    })
-}
-
 // ── Patches ─────────────────────────────────────────────────────────
 
 /// One `FileEdit` for each file header of an `apply_patch` patch. Content
@@ -1100,59 +1116,44 @@ fn patch_files(patch: &str) -> Vec<RawKind> {
     edits
 }
 
-/// Lines added and removed per file of an `apply_patch` patch, under the
-/// path [`patch_files`] gives the file (the new path of a move). Content
-/// lines start with `+` or `-`; headers start with `***`.
-fn patch_line_counts(patch: &str) -> Vec<(String, u32, u32, u32)> {
-    // (path, added, removed, skips, counted): a deleted file's patch holds
-    // no lines, so its counts are unknown and it is left out.
-    let mut counts: Vec<(String, u32, u32, u32, bool)> = Vec::new();
+/// The lines added and removed per file of an `apply_patch` patch, under
+/// the path [`patch_files`] gives the file (the new path of a move).
+/// Content lines start with `+` or `-`; headers start with `***`. A deleted
+/// file's patch holds no lines: its counts are unknown and it is left out.
+fn patch_lines(patch: &str) -> Vec<(String, EditedLines)> {
+    // `None`: a deleted file.
+    let mut files: Vec<(String, Option<EditedLines>)> = Vec::new();
     let mut updating = false;
     for line in patch.lines() {
         let trimmed = line.trim_end();
-        let header = [
-            ("*** Add File: ", true),
-            ("*** Update File: ", true),
-            ("*** Delete File: ", false),
-        ]
-        .into_iter()
-        .find_map(|(prefix, counted)| {
-            trimmed
-                .strip_prefix(prefix)
-                .map(|path| (path.trim(), counted, prefix.contains("Update")))
-        });
-        if let Some((path, counted, update)) = header {
-            updating = update;
+        let header = |prefix: &str| trimmed.strip_prefix(prefix).map(str::trim);
+        if let Some(path) = header("*** Update File: ").or(header("*** Add File: ")) {
+            updating = trimmed.starts_with("*** Update");
             if !path.is_empty() {
-                counts.push((path.to_string(), 0, 0, 0, counted));
+                files.push((path.to_string(), Some(EditedLines::of(path))));
             }
-            continue;
-        }
-        if let Some(target) = trimmed.strip_prefix("*** Move to: ").map(str::trim) {
-            if let Some(last) = counts.last_mut().filter(|_| updating && !target.is_empty()) {
+        } else if let Some(path) = header("*** Delete File: ") {
+            updating = false;
+            if !path.is_empty() {
+                files.push((path.to_string(), None));
+            }
+        } else if let Some(target) = header("*** Move to: ") {
+            if let Some(last) = files.last_mut().filter(|_| updating && !target.is_empty()) {
                 last.0 = target.to_string();
             }
-            continue;
-        }
-        if trimmed.starts_with("***") {
-            continue;
-        }
-        let Some(last) = counts.last_mut() else {
-            continue;
-        };
-        if let Some(rest) = line.strip_prefix('+') {
-            last.1 += 1;
-            if skips_a_test(rest) {
-                last.3 += 1;
+        } else if let Some((_, Some(lines))) =
+            files.last_mut().filter(|_| !trimmed.starts_with("***"))
+        {
+            if let Some(added) = line.strip_prefix('+') {
+                lines.add(added);
+            } else if let Some(removed) = line.strip_prefix('-') {
+                lines.remove(removed);
             }
-        } else if line.starts_with('-') {
-            last.2 += 1;
         }
     }
-    counts
+    files
         .into_iter()
-        .filter(|entry| entry.4)
-        .map(|(path, added, removed, skips, _)| (path, added, removed, skips))
+        .filter_map(|(path, lines)| Some((path, lines?)))
         .collect()
 }
 

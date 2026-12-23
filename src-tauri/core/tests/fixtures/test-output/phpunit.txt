@@ -1,0 +1,56 @@
+######## exit 1: vendor/bin/pest
+
+   FAIL  Tests\ATest
+  ✓ one                                                                  0.01s
+  ⨯ two                                                                  0.01s
+  ────────────────────────────────────────────────────────────────────────────
+   FAILED  Tests\ATest > two
+  Expecting 'fail' not to be 'fail'.
+
+  at tests/ATest.php:3
+      1▕ <?php
+      2▕ test('one', fn () => expect(true)->toBeTrue());
+  ➜   3▕ test('two', fn () => expect(getenv('LABM'))->not->toBe('fail'));
+      4▕
+
+  1   tests/ATest.php:3
+
+
+  Tests:    1 failed, 1 passed (2 assertions)
+  Duration: 0.09s
+######## exit 0: vendor/bin/pest
+
+   PASS  Tests\ATest
+  ✓ one                                                                  0.01s
+  ✓ two
+
+  Tests:    2 passed (2 assertions)
+  Duration: 0.15s
+######## exit 1: vendor/bin/phpunit ATest.php
+PHPUnit 12.5.50 by Sebastian Bergmann and contributors.
+
+Runtime:       PHP 8.3.6
+
+.F                                                                  2 / 2 (100%)
+
+Time: 00:00.001, Memory: 14.00 MB
+
+There was 1 failure:
+
+1) ATest::testLast
+Failed asserting that two strings are not identical.
+
+/work/ph-t/ATest.php:4
+
+FAILURES!
+Tests: 2, Assertions: 2, Failures: 1.
+######## exit 0: vendor/bin/phpunit ATest.php
+PHPUnit 12.5.50 by Sebastian Bergmann and contributors.
+
+Runtime:       PHP 8.3.6
+
+..                                                                  2 / 2 (100%)
+
+Time: 00:00, Memory: 14.00 MB
+
+OK (2 tests, 2 assertions)

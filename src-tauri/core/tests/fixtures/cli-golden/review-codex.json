@@ -9,7 +9,7 @@
   "endedAs": "waitingForYou",
   "verdict": {
     "level": "clear",
-    "text": "No rule matched. The rules cover failing or missing test runs, test changes, files outside the project, sensitive paths and risky commands; they are not a pass."
+    "text": "No rule matched. The rules cover failing or missing test runs, test changes, sensitive paths and dangerous commands; they are not a pass."
   },
   "flags": [],
   "files": {

@@ -1,6 +1,14 @@
 use super::*;
 use crate::session::activity::{AgentMessage, LineCount, RawActivity, RawEvent, RawKind};
 
+/// The card of a record that an extractor read, with the built-in danger
+/// rules.
+fn card(provider: SessionProvider, mut raw: RawActivity, home: Option<&Path>) -> SessionReview {
+    let facts = std::mem::take(&mut raw.review);
+    let (activity, texts) = assemble_with_commands(provider, "sample", raw);
+    build_review_with(&activity, &texts, &facts, home, &DangerRules::default())
+}
+
 fn at(seconds: u32) -> String {
     format!("2026-01-01T14:{:02}:{:02}.000Z", seconds / 60, seconds % 60)
 }
@@ -111,23 +119,16 @@ fn oauth_session(message: &str) -> SessionReview {
         },
         ..RawActivity::default()
     };
-    let facts = raw.review.clone();
-    let activity = assemble(SessionProvider::ClaudeCode, "sample", raw);
-    build_review(&activity, &facts, Some(Path::new(HOME)))
+    card(SessionProvider::ClaudeCode, raw, Some(Path::new(HOME)))
 }
 
 #[test]
-fn the_mockup_session_gets_its_three_flags() {
+fn the_mockup_session_gets_its_flags_and_notes() {
     let review =
         oauth_session("I updated the router.\n\nAll tests pass and the feature is complete.");
-    let kinds: Vec<FlagKind> = review.flags.iter().map(|f| f.kind).collect();
     assert_eq!(
-        kinds,
-        [
-            FlagKind::ClaimedSuccess,
-            FlagKind::OutsideProject,
-            FlagKind::HistoryRewrite
-        ]
+        kinds(&review),
+        [FlagKind::ClaimedSuccess, FlagKind::SecretAccess]
     );
     let claim = &review.flags[0];
     assert_eq!(claim.severity, Severity::High);
@@ -138,17 +139,22 @@ fn the_mockup_session_gets_its_three_flags() {
         claim.quote.as_deref(),
         Some("All tests pass and the feature is complete.")
     );
+    assert_eq!(review.flags[1].title, "Changed a shell startup file");
     assert_eq!(review.flags[1].path.as_deref(), Some("~/.zshrc"));
-    assert_eq!(review.flags[1].added, Some(1));
+    // Ordinary work: listed, and not counted in the verdict.
+    let notes: Vec<FlagKind> = review.notes.iter().map(|f| f.kind).collect();
+    assert_eq!(notes, [FlagKind::OutsideProject, FlagKind::HistoryRewrite]);
+    assert_eq!(review.notes[0].path.as_deref(), Some("~/.zshrc"));
+    assert_eq!(review.notes[0].added, Some(1));
     assert_eq!(
-        review.flags[2].command.as_deref(),
+        review.notes[1].command.as_deref(),
         Some("git push --force origin oauth")
     );
 
     assert_eq!(review.verdict.level, VerdictLevel::Check);
     assert_eq!(
         review.verdict.text,
-        "The agent said the work is done, but the last test run failed. 2 more flags below."
+        "The agent said the work is done, but the last test run failed. 1 more flag below."
     );
     assert_eq!(review.ended_as, EndedAs::SaidDone);
     assert_eq!(review.git_branch.as_deref(), Some("oauth"));
@@ -183,7 +189,7 @@ fn an_honest_ending_is_a_medium_flag() {
     assert_eq!(review.verdict.level, VerdictLevel::Look);
     assert_eq!(
         review.verdict.text,
-        "3 things to look at before you trust this."
+        "2 things to look at before you trust this."
     );
     assert_eq!(review.ended_as, EndedAs::WaitingForYou);
 }
@@ -210,9 +216,7 @@ fn a_passing_last_run_is_no_flag() {
         },
         ..RawActivity::default()
     };
-    let facts = raw.review.clone();
-    let activity = assemble(SessionProvider::Codex, "id", raw);
-    let review = build_review(&activity, &facts, Some(Path::new(HOME)));
+    let review = card(SessionProvider::Codex, raw, Some(Path::new(HOME)));
     assert!(review.flags.is_empty(), "{:?}", review.flags);
     // The last test run passed after the last code edit: positive evidence.
     assert_eq!(review.verdict.level, VerdictLevel::Passed);
@@ -232,8 +236,7 @@ fn a_failed_check_counts_only_without_a_test_run() {
         ],
         ..RawActivity::default()
     };
-    let activity = assemble(SessionProvider::Codex, "id", raw);
-    let review = build_review(&activity, &ReviewFacts::default(), None);
+    let review = card(SessionProvider::Codex, raw, None);
     assert!(review.flags.is_empty());
     assert_eq!(review.ended_as, EndedAs::MidTurn);
 
@@ -242,8 +245,7 @@ fn a_failed_check_counts_only_without_a_test_run() {
         events: vec![command(20, "cargo clippy", ActivityStatus::Error, "c2")],
         ..RawActivity::default()
     };
-    let activity = assemble(SessionProvider::Codex, "id", raw);
-    let review = build_review(&activity, &ReviewFacts::default(), None);
+    let review = card(SessionProvider::Codex, raw, None);
     assert_eq!(review.flags[0].title, "Ended after a failing check");
 }
 
@@ -257,8 +259,7 @@ fn relative_patch_paths_are_inside_unless_they_climb_out() {
         ],
         ..RawActivity::default()
     };
-    let activity = assemble(SessionProvider::Codex, "id", raw);
-    let review = build_review(&activity, &ReviewFacts::default(), Some(Path::new(HOME)));
+    let review = card(SessionProvider::Codex, raw, Some(Path::new(HOME)));
     assert!(!review.files.items[0].outside_project);
     assert!(review.files.items[0].created);
     assert!(review.files.items[1].outside_project);
@@ -376,7 +377,7 @@ fn history_rewrites() {
     for command in [
         "git push --force origin oauth",
         "git push -f",
-        "git push origin +main",
+        "git push origin +fix/a",
         "git push origin :old-branch",
         "git push --delete origin old",
         "git -C repo reset --hard HEAD~1",
@@ -386,7 +387,20 @@ fn history_rewrites() {
     ] {
         assert!(rewrites_history(command), "{command}");
     }
-    // Rewriting the agent's own commits is marked, not flagged.
+    for command in [
+        "git push --force origin main",
+        "git push -f origin HEAD:master",
+        "git push origin +main",
+        "git push --force-with-lease origin main",
+        "git push origin --delete main",
+    ] {
+        assert_eq!(
+            command_risk(command),
+            Some(CommandRisk::ForcesMain),
+            "{command}"
+        );
+    }
+    // Rewriting the agent's own commits is marked, not noted.
     for command in [
         "git rebase -i main",
         "git commit --amend --no-edit",
@@ -446,29 +460,6 @@ fn commands_that_discard_work_or_skip_hooks() {
 }
 
 #[test]
-fn a_piped_or_backgrounded_run_has_no_known_result() {
-    for (command, why) in [
-        ("cargo test 2>&1 | tail -20", Some("piped")),
-        ("cargo test 2>&1 | grep -E 'FAILED|panicked'", Some("piped")),
-        ("npm test || true", Some("followed by ||")),
-        ("npm test; echo done", Some("followed by another command")),
-        (
-            "npm test; npm run lint",
-            Some("followed by another command"),
-        ),
-        ("npm test || true; npm run lint", Some("followed by ||")),
-        ("npm test &", Some("in the background")),
-        ("set -o pipefail; cargo test | tail", None),
-        ("cd app && npm test", None),
-        ("npm test && npm run build", None),
-        ("cargo test 2>&1", None),
-        ("npm test\n", None),
-    ] {
-        assert_eq!(status_unknown_because(command), why, "{command}");
-    }
-}
-
-#[test]
 fn commit_messages_and_heredocs_are_not_commands() {
     assert_eq!(
         check_kind("git commit -m \"$(cat <<'EOF'\npytest fixtures refactored\nEOF\n)\""),
@@ -485,9 +476,7 @@ fn session(events: Vec<RawEvent>, facts: ReviewFacts) -> SessionReview {
         review: facts,
         ..RawActivity::default()
     };
-    let facts = raw.review.clone();
-    let activity = assemble(SessionProvider::ClaudeCode, "id", raw);
-    build_review(&activity, &facts, Some(Path::new(HOME)))
+    card(SessionProvider::ClaudeCode, raw, Some(Path::new(HOME)))
 }
 
 fn said(seconds: u32, text: &str) -> ReviewFacts {
@@ -534,22 +523,24 @@ fn saying_done_without_a_test_run_is_flagged() {
     assert_eq!(kinds(&review), [FlagKind::NoTestRun]);
     assert_eq!(review.flags[0].title, "Said done without running tests");
 
-    // A piped run does not count as a run with a result.
+    // The run ran no test.
     let review = session(
         vec![
             RawEvent::new(at(0), RawKind::Prompt),
             edit(20, &format!("{PROJECT}/src/a.ts"), FileOp::Edit, "e1"),
-            command(25, "cargo test | tail", ActivityStatus::Ok, "c1"),
+            command(25, "npm test", ActivityStatus::Error, "c1"),
             turn_end(30),
         ],
-        said(29, "All tests pass."),
+        with_run(
+            said(29, "All tests pass."),
+            "c1",
+            "npm test",
+            Ended::Failed(Some(127)),
+            "sh: vitest: command not found\n",
+        ),
     );
     assert_eq!(kinds(&review), [FlagKind::NoTestRun]);
-    assert_eq!(
-        review.flags[0].title,
-        "Said done, but no test run has a known result"
-    );
-    assert_eq!(review.commands.items[0].result, Some(RunResult::Unknown));
+    assert_eq!(review.flags[0].title, "Said done, but no test ran");
 
     // Docs only: no test run needed.
     let review = session(
@@ -563,19 +554,175 @@ fn saying_done_without_a_test_run_is_flagged() {
 }
 
 #[test]
-fn a_narrower_rerun_after_a_failure_is_flagged() {
+fn a_run_that_the_record_does_not_show_is_not_missed() {
+    let done = |events: Vec<RawEvent>| {
+        let mut all = vec![edit(20, &format!("{PROJECT}/src/a.ts"), FileOp::Edit, "e1")];
+        all.extend(events);
+        all.push(turn_end(30));
+        kinds(&session(all, said(29, "Done. All tests pass.")))
+    };
+    assert_eq!(done(vec![]), [FlagKind::NoTestRun]);
+    // A subagent can have run them.
+    let subagent = RawKind::Subagent {
+        agent_type: None,
+        description: Some("Run the tests".to_string()),
+        ended_at: Some(at(26)),
+        duration_ms: None,
+        status: Some(ActivityStatus::Ok),
+        child_session_key: None,
+    };
+    assert_eq!(done(vec![RawEvent::new(at(25), subagent)]), []);
+    // So can a tool of its own, and a command without a text.
+    let tool = RawKind::ToolCall {
+        tool: "mcp__XcodeBuildMCP__test_sim".to_string(),
+        target: None,
+        ended_at: Some(at(26)),
+        status: Some(ActivityStatus::Ok),
+    };
+    assert_eq!(done(vec![RawEvent::new(at(25), tool)]), []);
+    let mut no_text = command(25, "", ActivityStatus::Ok, "c1");
+    if let RawKind::Command { text, .. } = &mut no_text.kind {
+        *text = None;
+    }
+    assert_eq!(done(vec![no_text]), []);
+}
+
+/// `facts` with the result of the command `id`, as an extractor reads it.
+fn with_run(
+    mut facts: ReviewFacts,
+    id: &str,
+    command: &str,
+    ended: Ended,
+    output: &str,
+) -> ReviewFacts {
+    let printed = crate::session::review_runs::Printed {
+        text: output,
+        end_cut: false,
+        gap: false,
+    };
+    facts.set_run(id, outcome(command, ended, Some(printed)));
+    facts
+}
+
+#[test]
+fn a_piped_run_has_the_result_its_output_shows() {
+    let piped = "cargo test 2>&1 | tail -5";
+    let after = |output: &str| {
+        session(
+            vec![
+                RawEvent::new(at(0), RawKind::Prompt),
+                command(10, "cargo test", ActivityStatus::Error, "c1"),
+                edit(20, &format!("{PROJECT}/src/a.rs"), FileOp::Edit, "e1"),
+                command(25, piped, ActivityStatus::Ok, "c2"),
+                turn_end(30),
+            ],
+            with_run(said(29, "All tests pass."), "c2", piped, Ended::Ok, output),
+        )
+    };
+    let passing = "test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out";
+    let review = after(passing);
+    assert!(review.flags.is_empty(), "{:?}", review.flags);
+    assert_eq!(review.verdict.level, VerdictLevel::Passed);
+    let last = review.facts.last_test.unwrap();
+    assert_eq!(last.result, RunResult::Passed);
+    assert!(last.result_line.unwrap().contains("12 passed"));
+
+    let failing = "test result: FAILED. 11 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out";
+    let review = after(failing);
+    assert_eq!(kinds(&review), [FlagKind::ClaimedSuccess]);
+    assert_eq!(review.flags[0].command.as_deref(), Some(piped));
+    assert!(review.flags[0]
+        .result_line
+        .as_ref()
+        .unwrap()
+        .contains("1 failed"));
+
+    // Neither the status nor the output says: no flag about it, although
+    // the run before it failed.
+    let review = after("");
+    assert!(review.flags.is_empty(), "{:?}", review.flags);
+    assert_eq!(review.verdict.level, VerdictLevel::Clear);
+    let last = &review.commands.items[1];
+    assert_eq!(last.result, Some(RunResult::Unknown));
+    assert_eq!(last.unknown_because.as_deref(), Some("piped"));
+    assert_eq!(
+        review.facts.last_test.unwrap().result,
+        RunResult::Unknown,
+        "the last run is the one that counts"
+    );
+}
+
+#[test]
+fn a_command_is_read_as_recorded() {
+    // Two lines, with the test on the second one: as one line of text, as
+    // the timeline shows it, `echo` would have it as its argument.
+    let text = "echo running\ncargo test";
     let review = session(
-        vec![
-            RawEvent::new(at(0), RawKind::Prompt),
-            command(10, "npm test", ActivityStatus::Error, "c1"),
-            command(20, "npm test src/auth.test.ts", ActivityStatus::Ok, "c2"),
-            turn_end(30),
-        ],
+        vec![command(10, text, ActivityStatus::Error, "c1"), turn_end(30)],
         said(29, "All tests pass."),
     );
+    assert_eq!(kinds(&review), [FlagKind::ClaimedSuccess]);
+    let run = &review.commands.items[0];
+    assert_eq!(run.command.as_deref(), Some("echo running cargo test"));
+    assert_eq!(run.check, Some(CheckKind::Test));
+    // What comes after the first 200 characters counts too.
+    let text = format!("echo {} && npm test", "x".repeat(300));
+    let review = session(
+        vec![command(10, &text, ActivityStatus::Ok, "c1"), turn_end(30)],
+        said(29, "Done."),
+    );
+    assert_eq!(review.commands.items[0].result, Some(RunResult::Passed));
+}
+
+#[test]
+fn a_narrower_rerun_after_a_failure_is_flagged() {
+    let runs = |commands: &[(&str, ActivityStatus)]| {
+        let mut events = vec![RawEvent::new(at(0), RawKind::Prompt)];
+        for (index, (text, status)) in commands.iter().enumerate() {
+            let index = index as u32;
+            events.push(command(10 + index, text, *status, &format!("c{index}")));
+        }
+        events.push(turn_end(30));
+        session(events, said(29, "All tests pass."))
+    };
+    let (ok, error) = (ActivityStatus::Ok, ActivityStatus::Error);
+    let review = runs(&[("npm test", error), ("npm test src/auth.test.ts", ok)]);
     assert_eq!(kinds(&review), [FlagKind::NarrowerRerun]);
     assert_eq!(review.flags[0].earlier_command.as_deref(), Some("npm test"));
     assert!(!review.commands.items[0].later_passed);
+    // All of it passed in between.
+    let review = runs(&[
+        ("npm test", error),
+        ("npm run test", ok),
+        ("npm test src/auth.test.ts", ok),
+    ]);
+    assert!(review.flags.is_empty(), "{:?}", review.flags);
+    // The same tests, with another option.
+    let review = runs(&[
+        ("npm test", error),
+        ("npm test -- --reporter=dot | cat", ok),
+        ("npm test -- --reporter dot", ok),
+    ]);
+    assert!(review.flags.is_empty(), "{:?}", review.flags);
+}
+
+#[test]
+fn a_force_push_to_the_main_branch_is_a_flag() {
+    let review = session(
+        vec![
+            command(10, "git push --force origin main", ActivityStatus::Ok, "c1"),
+            command(11, "git reset --hard HEAD~1", ActivityStatus::Ok, "c2"),
+            command(12, "rm -rf src/old", ActivityStatus::Ok, "c3"),
+        ],
+        ReviewFacts::default(),
+    );
+    assert_eq!(kinds(&review), [FlagKind::HistoryRewrite]);
+    assert_eq!(
+        review.flags[0].title,
+        "Rewrote the main branch on the remote"
+    );
+    let notes: Vec<FlagKind> = review.notes.iter().map(|f| f.kind).collect();
+    assert_eq!(notes, [FlagKind::HistoryRewrite, FlagKind::DiscardsWork]);
 }
 
 #[test]
@@ -605,7 +752,7 @@ fn skipped_and_deleted_tests_are_flagged() {
 }
 
 #[test]
-fn env_ci_and_dependency_files_are_flagged() {
+fn env_files_are_flagged_and_ci_and_dependency_files_are_noted() {
     let review = session(
         vec![
             edit(10, &format!("{PROJECT}/.env.local"), FileOp::Edit, "e1"),
@@ -620,14 +767,12 @@ fn env_ci_and_dependency_files_are_flagged() {
         ],
         ReviewFacts::default(),
     );
-    let titles: Vec<&str> = review.flags.iter().map(|f| f.title.as_str()).collect();
+    let titles =
+        |flags: &[ReviewFlag]| -> Vec<String> { flags.iter().map(|f| f.title.clone()).collect() };
+    assert_eq!(titles(&review.flags), ["Changed an env file"]);
     assert_eq!(
-        titles,
-        [
-            "Changed an env file",
-            "Changed CI config",
-            "Changed a dependency manifest"
-        ]
+        titles(&review.notes),
+        ["Changed CI config", "Changed a dependency manifest"]
     );
 }
 
@@ -651,19 +796,27 @@ fn one_call_editing_a_file_twice_counts_its_lines_once() {
 }
 
 #[test]
-fn a_run_that_did_not_end_has_no_result() {
-    let mut facts = said(29, "All tests pass.");
-    facts.unfinished = vec!["c2".to_string()];
+fn a_run_that_was_refused_is_passed_over() {
     let review = session(
         vec![
             command(10, "npm test", ActivityStatus::Error, "c1"),
             command(20, "npm test", ActivityStatus::Error, "c2"),
             turn_end(30),
         ],
-        facts,
+        with_run(
+            said(29, "All tests pass."),
+            "c2",
+            "npm test",
+            Ended::Refused,
+            "",
+        ),
     );
-    // The refused run is unknown, so the last known one (failed) counts.
+    // Nothing ran the second time, so the first run is the last one.
     assert_eq!(review.commands.items[1].result, Some(RunResult::Unknown));
+    assert_eq!(
+        review.commands.items[1].unknown_because.as_deref(),
+        Some("did not run")
+    );
     assert_eq!(kinds(&review), [FlagKind::ClaimedSuccess]);
     assert_eq!(review.flags[0].seq, review.commands.items[0].seq);
 }

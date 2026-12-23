@@ -1,0 +1,37 @@
+######## exit 1: ruby test_a.rb
+Run options: --seed 55727
+
+# Running:
+
+F..
+
+Finished in 0.000563s, 5328.8524 runs/s, 5328.8524 assertions/s.
+
+  1) Failure:
+T#test_last [test_a.rb:4]:
+Expected: 1
+  Actual: 2
+
+3 runs, 3 assertions, 1 failures, 0 errors, 0 skips
+######## exit 0: ruby test_a.rb
+Run options: --seed 51748
+
+# Running:
+
+...
+
+Finished in 0.001039s, 2886.6666 runs/s, 2886.6666 assertions/s.
+
+3 runs, 3 assertions, 0 failures, 0 errors, 0 skips
+######## exit 0: ruby test_a.rb
+Run options: --seed 34339
+
+# Running:
+
+.S.
+
+Finished in 0.002098s, 1429.8113 runs/s, 953.2075 assertions/s.
+
+3 runs, 2 assertions, 0 failures, 0 errors, 1 skips
+
+You have skipped tests. Run with --verbose for details.

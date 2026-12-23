@@ -19,6 +19,7 @@ use serde_json::Value;
 use std::path::Path;
 
 pub(crate) mod activity;
+mod bash;
 pub(crate) mod enrich;
 mod index;
 
