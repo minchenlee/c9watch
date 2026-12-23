@@ -1,7 +1,7 @@
 //! Repeatable timing of the GUI background poll, without the GUI.
 //!
-//! One iteration runs the same steps as `start_polling` in
-//! `src-tauri/src/polling.rs`, minus the Tauri emit and notifications:
+//! One iteration runs the same steps as `Poller::poll` in
+//! `src-tauri/core/src/engine/poll.rs`, minus the Tauri emit and notifications:
 //! detect, enrich, workers overlay, away index, serialize. The detector
 //! state lives across iterations, as it does in the app, so iteration 1 is
 //! the cold poll and the rest are steady state.

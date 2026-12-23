@@ -285,7 +285,7 @@ test('both questions take focus, give it back, close on Escape and when hidden',
 
 test('an unreadable index file gets a plain sentence and no actions', () => {
   assert.match(group, /\{#if status\?\.unreadable\}\s*<div class="setting-row"><span>\{UNREADABLE_TEXT\}<small class="path">\{status\.path\}<\/small><\/span><\/div>\s*\{:else if status\}/);
-  const rust = read('../src-tauri/src/local_index_commands.rs');
+  const rust = read('../src-tauri/core/src/engine/index.rs');
   assert.match(rust, /pub const UNREADABLE_MESSAGE: &str =\s*"The index file could not be read\. c9watch left it untouched\.";/);
 });
 

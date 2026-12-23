@@ -447,6 +447,10 @@ pub fn retain_sessions(live_keys: &HashSet<&str>) {
     }
 }
 
+/// Held by the tests that fill or prune the process-wide index.
+#[cfg(test)]
+pub(crate) static TEST_INDEX: Mutex<()> = Mutex::new(());
+
 /// Counts since each request's `since_ms`. Sessions without an index (not
 /// Claude Code, or not seen yet) are absent from the result.
 pub fn away_activity(requests: &[AwayRequest]) -> HashMap<String, AwayActivity> {
@@ -659,6 +663,7 @@ mod tests {
 
     #[test]
     fn refresh_extends_index_on_append_and_drops_on_delete_or_prune() {
+        let _index = TEST_INDEX.lock().unwrap_or_else(|e| e.into_inner());
         use std::io::Write;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("s.jsonl");

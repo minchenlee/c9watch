@@ -14,10 +14,9 @@ None of them sends anything anywhere. `soak.py` and `mac-watch.sh` only read
 ## soak.py
 
 `examples/soak_host.rs` is the app's background work without the window:
-the poll loop of `src-tauri/src/polling.rs` (detect, enrich, away index,
-review bases, live relations in the local index, notification
-transitions), the local index import worker, the review queue the window
-reads on a timer, and the socket that answers `c9watch list`. `soak.py`
+the engine the app itself runs (`src-tauri/core/src/engine`: the poll with
+its kept cards, stale marks, alerts and notifications, and the local index
+worker), the review queue the window reads on a timer, and the socket that answers `c9watch list`. `soak.py`
 starts it in a fake home and, about once a second, changes something the
 way agents do:
 

@@ -154,7 +154,7 @@ test('alert notification fields are not conversation fields', () => {
   assert.equal(props.alert?.['x-sensitivity'], 'public');
   assert.deepEqual(props.alert?.enum, ['stalled', 'waiting', 'cost', 'error']);
   assert.equal(props.alertText?.['x-sensitivity'], 'metadata');
-  const polling = readFileSync(join(root, 'src-tauri/src/polling.rs'), 'utf8');
+  const polling = readFileSync(join(root, 'src-tauri/core/src/engine/poll.rs'), 'utf8');
   assert.match(polling, /json\["alertText"\] = serde_json::json!\(alert\.label\(\)\)/);
 });
 
