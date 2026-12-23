@@ -47,6 +47,7 @@ impl ProviderAdapter for ClaudeCodeAdapter {
             detection: true,
             conversation: true,
             activity: true,
+            review: true,
             cost: true,
             history: true,
             open: true,

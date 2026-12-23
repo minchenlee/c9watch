@@ -38,6 +38,7 @@ impl ProviderAdapter for CodexAdapter {
             detection: true,
             conversation: true,
             activity: true,
+            review: true,
             cost: true,
             history: true,
             subagents: true,

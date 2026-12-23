@@ -16,6 +16,8 @@
       "binaries": ["claude"],
       "versionProbe": true,
       "recordVersion": "version",
+      "features": ["activity", "review"],
+      "resumeCommand": "claude --resume {id}",
       "dataRoot": ".claude/projects",
       "recordFiles": "*/*.jsonl",
       "knownRecordTypes": [
@@ -59,6 +61,8 @@
       "binaries": ["codex"],
       "versionProbe": true,
       "recordVersion": "payload.cli_version",
+      "features": ["activity", "review"],
+      "resumeCommand": "codex resume {id}",
       "dataRoot": ".codex/sessions",
       "recordFiles": "*/*/*/rollout-*.jsonl",
       "knownRecordTypes": [

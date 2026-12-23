@@ -497,7 +497,7 @@ fn record_review_in(
     provider: SessionProvider,
 ) -> Result<SessionReview, String> {
     let adapter = super::adapters::adapter(provider);
-    if !adapter.capabilities().activity {
+    if !adapter.capabilities().review {
         return Err(format!(
             "review is not supported for {} sessions (supported: Claude Code, Codex)",
             provider.label()
@@ -1873,11 +1873,9 @@ fn queue_from(
         })
         .filter_map(|entry| {
             let provider = SessionProvider::from_key(&entry.provider)?;
-            matches!(
-                provider,
-                SessionProvider::ClaudeCode | SessionProvider::Codex
-            )
-            .then_some((entry, provider))
+            super::adapters::capabilities(provider)
+                .review
+                .then_some((entry, provider))
         })
         .filter(|(entry, provider)| seen.insert((*provider, entry.session_id.clone())))
         .take(QUEUE_MAX_READ);

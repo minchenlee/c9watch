@@ -57,7 +57,7 @@ adapter, in `src-tauri/core/src/session/adapters/`:
 | `harness` (the registry entry) | not a reports-only provider (`Capabilities::reports_only`) | the provider's `registry.json` entry |
 
 These capabilities are read by code: `detection`, `conversation`,
-`activity`, `cost`, `history`, `tasks`, `subagent_calls`, `error_marker`
+`activity`, `review`, `cost`, `history`, `tasks`, `subagent_calls`, `error_marker`
 and `record_times` (the alert rules), `wait_start` (the `waiting` alert
 rule), `stop`, `rename`, `c9watch_titles`
 and `primary`. These are only declared for now: `open`, `subagents`,
@@ -137,7 +137,9 @@ are for `<p>`, the provider's key (for example `copilot`).
    `shortLabel`, optional `helpLabel`, `treeLinks` (what `tree` links,
    "no links" without subagents), binaries, version probe,
    `dataRoot`, `recordFiles`, `knownRecordTypes`, `verifiedVersion`,
-   `corpusDir`, `monitorHint`). The frontend's provider lists, the badge
+   `corpusDir`, `monitorHint`, `features` (as the `activity` and `review`
+   capabilities say), `resumeCommand` (only one you have run: without it
+   the app offers the session ID)). The frontend's provider lists, the badge
    texts, the `c9watch --help` line and the `--provider` flag help are
    read from it.
 3. `src-tauri/core/src/session/adapters/<p>.rs`: the adapter. It holds

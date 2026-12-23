@@ -6,6 +6,7 @@ const { load } = createModuleLoader();
 const { matchesQuery, markParts } = await load('./text-search', '../src/lib/text-search.ts');
 const { nextBox } = await load('./spatial-nav', '../src/lib/spatial-nav.ts');
 const { nextWaiting } = await load('./waiting-order', '../src/lib/waiting-order.ts');
+await load('./provider', '../src/lib/provider.ts');
 const { resumeCommand } = await load('./resume-command', '../src/lib/resume-command.ts');
 const { keepUnchangedMessages } = await load('./conversation-merge', '../src/lib/conversation-merge.ts');
 const { periodStart } = await load('./history-period', '../src/lib/history-period.ts');
@@ -52,8 +53,9 @@ test('next waiting takes approvals first, goes on from the open one and wraps', 
 test('a resume command only where it is known, with the path quoted', () => {
   assert.equal(resumeCommand(undefined, 'id', '/a b'), 'cd "/a b" && claude --resume id');
   assert.equal(resumeCommand('codex', 'id', ''), 'codex resume id');
+  assert.equal(resumeCommand('codex', 'a$&b', ''), 'codex resume a$&b');
   assert.equal(resumeCommand('claudeCode', 'id', '/a"$(x)`'), 'cd "/a\\"\\$(x)\\`" && claude --resume id');
-  for (const provider of ['opencode', 'pi', 'cursor', 'ohMyPi', 'copilot']) assert.equal(resumeCommand(provider, 'id', '/a'), null);
+  for (const provider of ['opencode', 'pi', 'cursor', 'omp', 'copilot']) assert.equal(resumeCommand(provider, 'id', '/a'), null);
 });
 
 test('a refresh keeps the objects of unchanged messages', () => {

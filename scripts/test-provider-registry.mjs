@@ -180,3 +180,16 @@ test('the app badge is in the registry colour, and muted for a source without on
   assert.match(source, /class:colored=\{color !== null\} style:--provider-color=\{color\}/);
   assert.match(source, /\.provider-badge\.colored \{ color: var\(--provider-color\);/);
 });
+
+// `features` and `resumeCommand` are the registry's; the Rust side pins the
+// features to the adapters (`features_are_the_adapters_capabilities`).
+test('provider.ts features and resume commands are the registry\'s', async () => {
+  const provider = await import(moduleUrl('../src/lib/provider.ts'));
+  for (const entry of registry.providers) {
+    for (const feature of ['activity', 'review']) {
+      assert.equal(provider.providerHas(entry.provider, feature), (entry.features ?? []).includes(feature), `${entry.provider} ${feature}`);
+    }
+    assert.equal(provider.PROVIDERS.find((p) => p.id === entry.provider).resumeCommand, entry.resumeCommand ?? null);
+  }
+  assert.equal(provider.providerHas('reported', 'review'), false);
+});

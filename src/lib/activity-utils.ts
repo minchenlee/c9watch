@@ -8,14 +8,13 @@
  */
 
 import type { ActivityCost, ActivitySummary, Message, SessionProvider } from './types';
+import { providerHas } from './provider';
 import { formatCost } from './cost-utils';
 import { formatDurationMs, formatMessageTime } from './time-utils';
 
-/** Providers the backend can extract an activity timeline for. */
-export const ACTIVITY_PROVIDERS: readonly SessionProvider[] = ['claudeCode', 'codex'];
-
+/** Whether the backend can extract an activity timeline for the provider. */
 export function supportsActivity(provider: SessionProvider | null | undefined): boolean {
-	return provider != null && ACTIVITY_PROVIDERS.includes(provider);
+	return provider != null && providerHas(provider, 'activity');
 }
 
 /** `1h 5m` from an hour up; below that the app's usual duration text. */
