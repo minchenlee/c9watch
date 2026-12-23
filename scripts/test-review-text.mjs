@@ -4,7 +4,7 @@ import { createModuleLoader } from './typescript-fixture.mjs';
 
 const { load } = createModuleLoader();
 await load('./types', '../src/lib/types.ts');
-const { commandFailed, commandNote, commandTone, failedHow, lastRunText, noteGroups, passedWhat, withResults } = await load('./review-text', '../src/lib/review-text.ts');
+const { commandFailed, commandNote, commandTone, failedHow, lastRunText, missingAfter, noteGroups, passedWhat, withResults } = await load('./review-text', '../src/lib/review-text.ts');
 
 const command = (more) => ({ seq: 1, timestamp: '2026-01-01T00:00:00Z', command: 'npm test', status: 'ok', ...more });
 const run = (more) => command({ check: 'test', ...more });
@@ -20,6 +20,9 @@ test('a run whose own exit status is 0 can have failed', () => {
   assert.equal(failedHow({ exitCode: 0 }), 'failed');
   assert.equal(failedHow({}), 'failed');
   assert.equal(failedHow({ exitCode: 101 }), 'exited 101');
+  assert.equal(missingAfter({ title: 'Claimed success after a failing test run' }), 'no passing test run after');
+  assert.equal(missingAfter({ title: 'Ended after a failing check' }), 'no passing check after');
+  assert.equal(missingAfter({ title: 'A failing test run was not run again' }), 'not run again');
 });
 
 test('passed is for runs, ok for other commands', () => {

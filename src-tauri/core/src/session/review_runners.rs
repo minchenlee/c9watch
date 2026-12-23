@@ -116,6 +116,43 @@ pub(crate) fn run_in(words: &[String]) -> Option<Found> {
     None
 }
 
+/// The languages of the code that the runs in `command` test or check;
+/// `None` when that can be any: `make test`, `./ci.sh`.
+pub(crate) fn languages(command: &str) -> Option<Vec<&'static str>> {
+    let segments = segments(command);
+    let runs = segments.iter().filter(|s| run_in(&s.words).is_some());
+    let mut found = runs
+        .map(|segment| language(launched(&segment.words)?))
+        .collect::<Option<Vec<_>>>()?;
+    found.sort_unstable();
+    found.dedup();
+    (!found.is_empty()).then_some(found)
+}
+
+fn language(words: &[String]) -> Option<&'static str> {
+    use Runner as R;
+    let runner = run_in(words)?.runner;
+    Some(match runner {
+        R::CargoTest | R::Nextest | R::CargoBuild => "Rust",
+        R::Vitest | R::Jest | R::Mocha | R::Tap | R::Ava | R::Playwright | R::Cypress => "Node",
+        R::Bun | R::Deno | R::Yarn | R::Tsc | R::Eslint | R::SvelteCheck | R::Biome => "Node",
+        R::Pytest | R::Unittest | R::Ruff | R::Mypy | R::Pyright | R::Flake8 => "Python",
+        R::Go | R::GoBuild | R::Golangci => "Go",
+        R::Swift | R::Xcode | R::XcodeBuild => "Swift",
+        R::Rspec | R::Minitest => "Ruby",
+        R::Phpunit => "PHP",
+        R::Dotnet | R::DotnetBuild => ".NET",
+        R::Dart => "Dart",
+        R::Zig => "Zig",
+        // The scripts of a `package.json`.
+        R::Script | R::Build => match tool_name(&words[0]).as_str() {
+            "npm" | "pnpm" | "bun" => "Node",
+            _ => return None,
+        },
+        _ => return None,
+    })
+}
+
 /// Which tests a test run asks for.
 #[derive(Debug, PartialEq)]
 pub(crate) struct RunScope {

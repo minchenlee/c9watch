@@ -33,7 +33,7 @@
 	import ToolCallRow from './ToolCallRow.svelte';
 	import ChangesView from './ChangesView.svelte';
 	import { treeListRows, type TreeListRow } from '$lib/history-tree';
-	import { aboutOf, commandNote, commandTone, failedHow, lastRunText, noteGroups, passedWhat, withResults } from '$lib/review-text';
+	import { aboutOf, commandNote, commandTone, failedHow, lastRunText, missingAfter, noteGroups, passedWhat, withResults } from '$lib/review-text';
 	import { worktreeLabel } from '$lib/project-group';
 
 	/** Rows a card section shows before "more". */
@@ -683,7 +683,7 @@
 	{#if flag.kind === 'claimedSuccess' || flag.kind === 'endedOnFailure'}
 		{clock(flag.timestamp)} <b class="bad">{flag.command ?? 'command'}</b> {failedHow(flag)}{@render printed(flag)}
 		{#if flag.editedAfter && flag.editedAfter.length > 0}→ edited {listMore(flag.editedAfter.map(baseName))}{/if}
-		→ no passing {flag.title.endsWith('test run') ? 'test run' : 'check'} after
+		→ {missingAfter(flag)}
 		{#if flag.quote}→ <q>{flag.quote}</q>{/if}
 	{:else if flag.kind === 'narrowerRerun'}
 		<b class="bad">{flag.earlierCommand}</b> failed → only <b>{flag.command}</b> passed at {clock(flag.timestamp)}{@render printed(flag)}

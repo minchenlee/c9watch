@@ -881,7 +881,7 @@ Pyright, Flake8, Biome, golangci-lint, Go, .NET, Xcode and Vite builds.
 | `kind` | `severity` | When |
 |--------|------------|------|
 | `claimedSuccess` | `high` | The last test run failed (or, with no test run, the last check such as a build or lint), and the agent's last message, written after it, says the tests pass or the work is done, with no sentence that admits a failure. The flag quotes that sentence. |
-| `endedOnFailure` | `medium` | The same failed run, without such a claim. A weaker claim ("fixed", "implemented", "works") is quoted but stays medium. |
+| `endedOnFailure` | `medium` | The same failed run, without such a claim. A weaker claim ("fixed", "implemented", "works") is quoted but stays medium. Also when the last test run did not fail, but a check failed after it, or an earlier test run failed and only tests of another language ran after it (`cargo test` failed, then `npm test` passed). |
 | `narrowerRerun` | `medium` | After a test run failed, only a narrower run of it passed: the same command for fewer tests (`npm test` failed, `npm test src/a.test.ts` passed). |
 | `editedAfterPass` | `medium` | Files were edited after the last test run (or check), which passed. Temporary files, plan files and docs are not counted. |
 | `noTestRun` | `medium` | The agent edited code and its last message claims success, and no record shows a test or a check that ran. Not raised when a subagent or another tool may have run them. |

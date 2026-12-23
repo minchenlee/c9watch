@@ -180,3 +180,29 @@ fn which_tests_a_run_covers() {
         assert!(!covers(other, one), "{other} > {one}");
     }
 }
+
+#[test]
+fn the_language_of_a_run() {
+    let of = |command| languages(command).map(|found| found.join(" "));
+    for (command, expected) in [
+        ("cd core && cargo test -p a", "Rust"),
+        ("cargo nextest run && cargo clippy", "Rust"),
+        ("npm test", "Node"),
+        ("npx vitest run src/a.test.ts | tail -5", "Node"),
+        ("docker compose exec web npm run test:unit", "Node"),
+        ("uv run pytest -k login", "Python"),
+        ("python3 -m unittest", "Python"),
+        ("go test ./... && npm test", "Go Node"),
+    ] {
+        assert_eq!(of(command).as_deref(), Some(expected), "{command}");
+    }
+    // Can be any, or is no run.
+    for command in [
+        "make test",
+        "./scripts/test.sh",
+        "cargo test && make test",
+        "ls",
+    ] {
+        assert_eq!(of(command), None, "{command}");
+    }
+}

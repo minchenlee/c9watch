@@ -61,6 +61,12 @@ export function failedHow(flag: ReviewFlag): string {
 	return flag.exitCode ? `exited ${flag.exitCode}` : 'failed';
 }
 
+/** What the record does not show after the failed run of a flag. */
+export function missingAfter(flag: ReviewFlag): string {
+	if (flag.title.endsWith('not run again')) return 'not run again';
+	return `no passing ${flag.title.endsWith('test run') ? 'test run' : 'check'} after`;
+}
+
 /** What passed last on a `passed` card: its tests, or only a check. */
 export function passedWhat(review: SessionReview): 'tests' | 'check' {
 	return review.facts.lastTest ? 'tests' : 'check';

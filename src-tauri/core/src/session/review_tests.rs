@@ -224,27 +224,42 @@ fn a_passing_last_run_is_no_flag() {
 }
 
 #[test]
-fn a_failed_check_counts_only_without_a_test_run() {
-    let raw = RawActivity {
-        project_path: Some(PROJECT.to_string()),
-        events: vec![
-            RawEvent::new(at(0), RawKind::Prompt),
-            command(10, "cargo test", ActivityStatus::Ok, "c1"),
-            command(20, "cargo clippy", ActivityStatus::Error, "c2"),
-        ],
-        ..RawActivity::default()
-    };
-    let review = card(SessionProvider::Codex, raw, None);
-    assert!(review.flags.is_empty());
-    assert_eq!(review.ended_as, EndedAs::MidTurn);
-
-    let raw = RawActivity {
-        project_path: Some(PROJECT.to_string()),
-        events: vec![command(20, "cargo clippy", ActivityStatus::Error, "c2")],
-        ..RawActivity::default()
-    };
-    let review = card(SessionProvider::Codex, raw, None);
-    assert_eq!(review.flags[0].title, "Ended after a failing check");
+fn a_failed_check_counts_when_nothing_was_run_after_it() {
+    let (ok, error) = (ActivityStatus::Ok, ActivityStatus::Error);
+    let ended = "Ended after a failing check";
+    for (commands, title) in [
+        (vec![("cargo clippy", error)], Some(ended)),
+        (
+            vec![("cargo test", ok), ("cargo clippy", error)],
+            Some(ended),
+        ),
+        (
+            vec![
+                ("cargo test", ok),
+                ("cargo clippy", error),
+                ("cargo clippy", ok),
+            ],
+            None,
+        ),
+        // The tests ran after what it found was fixed.
+        (vec![("cargo clippy", error), ("cargo test", ok)], None),
+    ] {
+        let events = commands
+            .iter()
+            .zip(10..)
+            .map(|((text, status), second)| command(second, text, *status, &format!("c{second}")));
+        let raw = RawActivity {
+            project_path: Some(PROJECT.to_string()),
+            events: std::iter::once(RawEvent::new(at(0), RawKind::Prompt))
+                .chain(events)
+                .collect(),
+            ..RawActivity::default()
+        };
+        let review = card(SessionProvider::Codex, raw, None);
+        let titles: Vec<&str> = review.flags.iter().map(|f| f.title.as_str()).collect();
+        assert_eq!(titles, Vec::from_iter(title), "{commands:?}");
+        assert_eq!(review.ended_as, EndedAs::MidTurn);
+    }
 }
 
 #[test]
@@ -706,6 +721,48 @@ fn a_narrower_rerun_after_a_failure_is_flagged() {
         ("npm test -- --reporter dot", ok),
     ]);
     assert!(review.flags.is_empty(), "{:?}", review.flags);
+}
+
+#[test]
+fn a_failed_run_is_flagged_when_only_other_tests_ran_after_it() {
+    let (ok, error) = (ActivityStatus::Ok, ActivityStatus::Error);
+    let runs = |commands: &[(&str, ActivityStatus)]| {
+        let mut events = vec![RawEvent::new(at(0), RawKind::Prompt)];
+        for (index, (text, status)) in commands.iter().enumerate() {
+            let index = index as u32;
+            events.push(command(10 + index, text, *status, &format!("c{index}")));
+        }
+        events.push(turn_end(30));
+        session(events, said(29, "All tests pass."))
+    };
+    let review = runs(&[("cargo test", error), ("npm test", ok), ("pytest", ok)]);
+    assert_eq!(kinds(&review), [FlagKind::EndedOnFailure]);
+    let flag = &review.flags[0];
+    assert_eq!(flag.title, "A failing test run was not run again");
+    assert_eq!(flag.severity, Severity::Medium);
+    assert_eq!(flag.command.as_deref(), Some("cargo test"));
+    assert_eq!(flag.quote.as_deref(), Some("All tests pass."));
+    assert_eq!(review.facts.last_test.unwrap().command.unwrap(), "pytest");
+    for passed_since in [
+        // It was run again, or can have been.
+        &[("cargo test", error), ("npm test", ok), ("cargo test", ok)][..],
+        &[("cargo test", error), ("make test", ok), ("npm test", ok)],
+        &[("cargo test", error), ("npm test && cargo test", ok)],
+        &[
+            ("cargo test", error),
+            ("cargo test | cat", ok),
+            ("npm test", ok),
+        ],
+        // Which of the two failed is not known.
+        &[("cargo test && npm test", error), ("npm test", ok)],
+    ] {
+        let review = runs(passed_since);
+        assert!(
+            review.flags.is_empty(),
+            "{passed_since:?}: {:?}",
+            review.flags
+        );
+    }
 }
 
 #[test]

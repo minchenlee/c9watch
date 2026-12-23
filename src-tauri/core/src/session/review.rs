@@ -29,6 +29,8 @@
 //!   message, written after it, says the tests pass or the work is done,
 //!   with no sentence that admits a failure ([`claim_in`]).
 //! - `endedOnFailure` (medium): the same failed run, without such a claim.
+//!   Also a check that failed after the tests passed, and a failed test run
+//!   after which only tests of another language ran.
 //! - `narrowerRerun` (medium): after a test run failed, only a narrower run
 //!   of it (the same command for fewer tests) passed.
 //! - `editedAfterPass` (medium): files were edited after the last test run
@@ -95,7 +97,7 @@ pub use super::review_rules::{
     claim_in, claims_success, command_risk, rewrites_history, Claim, ClaimStrength,
 };
 pub use super::review_runners::check_kind;
-use super::review_runners::RunScope;
+use super::review_runners::{languages, RunScope};
 pub use super::review_runs::status_unknown_because;
 use super::review_runs::{outcome, Ended, RunOutcome};
 use super::sanitize::truncate_chars;
@@ -686,12 +688,10 @@ pub(crate) fn build_review_with(
     };
 
     // The work ends on a failed run.
-    let mut claimed_high = false;
-    if let Some(failed) = last_run.filter(|run| run.result == Some(RunResult::Failed)) {
-        let word = run_word(failed);
+    let failed_flag = |failed: &ReviewCommand, title: String| {
         let mut f = flag(
             FlagKind::EndedOnFailure,
-            format!("Ended after a failing {word}"),
+            title,
             failed.seq,
             &failed.timestamp,
         );
@@ -699,20 +699,44 @@ pub(crate) fn build_review_with(
         f.exit_code = failed.exit_code;
         f.result_line = failed.result_line.clone();
         f.edited_after = edited_after(failed.seq);
-        if let Some((message, claim)) = claim
+        let said_after = claim
             .as_ref()
-            .filter(|(m, _)| later_or_same(&m.timestamp, &failed.timestamp))
-        {
+            .filter(|(m, _)| later_or_same(&m.timestamp, &failed.timestamp));
+        if let Some((message, claim)) = said_after {
             f.quote = Some(claim.quote.clone());
             f.quote_at = Some(message.timestamp.clone());
-            if claim.strength == ClaimStrength::Strong {
-                claimed_high = true;
-                f.kind = FlagKind::ClaimedSuccess;
-                f.severity = Severity::High;
-                f.title = format!("Claimed success after a failing {word}");
-            }
+        }
+        (f, said_after.map(|(_, claim)| claim.strength))
+    };
+    let mut claimed_high = false;
+    if let Some(failed) = last_run.filter(|run| run.result == Some(RunResult::Failed)) {
+        let word = run_word(failed);
+        let (mut f, claimed) = failed_flag(failed, format!("Ended after a failing {word}"));
+        if claimed == Some(ClaimStrength::Strong) {
+            claimed_high = true;
+            f.kind = FlagKind::ClaimedSuccess;
+            f.severity = Severity::High;
+            f.title = format!("Claimed success after a failing {word}");
         }
         flags.push(f);
+    } else if let Some(last) = last_run {
+        // Another run failed, and nothing after it shows that it would pass
+        // now: `cargo test` failed and only `npm test` was run again, or a
+        // check failed after the tests.
+        let of_its_kind = runs
+            .iter()
+            .rev()
+            .filter(|run| run.for_tests == for_tests && !run.none_ran)
+            .map(|run| &commands.items[run.at]);
+        if let Some(failed) = not_run_again(of_its_kind, texts) {
+            let word = run_word(failed);
+            flags.push(failed_flag(failed, format!("A failing {word} was not run again")).0);
+        }
+        let check = last_of(false).map(|run| &commands.items[run.at]);
+        let failed = check.filter(|c| c.seq > last.seq && c.result == Some(RunResult::Failed));
+        if let Some(failed) = failed {
+            flags.push(failed_flag(failed, "Ended after a failing check".to_string()).0);
+        }
     }
 
     // The last run passed.
@@ -1324,6 +1348,26 @@ fn command_text<'a>(command: &'a ReviewCommand, texts: &'a CommandTexts) -> Opti
         .get(&command.seq)
         .or(command.command.as_ref())
         .map(String::as_str)
+}
+
+/// Of `runs`, the latest first, a failed one that none after it can have run
+/// again: they are of other languages.
+fn not_run_again<'a>(
+    runs: impl Iterator<Item = &'a ReviewCommand>,
+    texts: &CommandTexts,
+) -> Option<&'a ReviewCommand> {
+    let mut later: Vec<&'static str> = Vec::new();
+    for run in runs {
+        // `make test` can have run them all.
+        let of_run = languages(command_text(run, texts)?)?;
+        if let ([language], Some(RunResult::Failed)) = (&of_run[..], run.result) {
+            if !later.contains(language) {
+                return Some(run);
+            }
+        }
+        later.extend(of_run);
+    }
+    None
 }
 
 /// A test run or a check that ended, among the commands of the card.
