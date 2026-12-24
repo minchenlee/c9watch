@@ -19,6 +19,14 @@ use std::sync::LazyLock;
 
 /// The files that `segment` names, and how each is touched.
 pub(crate) fn files(segment: &Segment, program: ProgramAt) -> Vec<(String, Access)> {
+    let mut files = files_and_patterns(segment, program);
+    files.retain(|(path, _)| !path.contains(['*', '?']));
+    files
+}
+
+/// [`files`], and the patterns for those of a folder: `~/.ssh/id_*`. When a
+/// program takes all of `~/.ssh`, that is `~/.ssh/*`.
+pub(super) fn files_and_patterns(segment: &Segment, program: ProgramAt) -> Vec<(String, Access)> {
     let mut out = Vec::new();
     for redirect in &segment.redirects {
         let access = match redirect.kind {
@@ -38,6 +46,7 @@ pub(crate) fn files(segment: &Segment, program: ProgramAt) -> Vec<(String, Acces
     } else {
         Access::Command
     };
+    let (is_copy, takes_folders) = takes_folders(&name, args);
     let args = file_args(&name, args);
     // `cp .env.example .env`: the copy holds what the example does.
     if matches!(name.as_str(), "cp" | "mv" | "ln" | "install")
@@ -45,21 +54,53 @@ pub(crate) fn files(segment: &Segment, program: ProgramAt) -> Vec<(String, Acces
     {
         return out;
     }
-    for arg in args {
+    let sources = args.len() - usize::from(is_copy && !args.is_empty());
+    for (at, arg) in args.into_iter().enumerate() {
         let path = arg
             .trim_start_matches('@')
             .trim_matches(|c| c == '"' || c == '\'');
+        let folder = path.rsplit_once('/').map_or("", |(folder, _)| folder);
         if path.is_empty()
             || path.chars().any(char::is_whitespace)
-            || path.contains(['*', '?', '{', '`'])
+            || path.contains(['{', '`'])
             || path.contains("$(")
+            || folder.contains(['*', '?'])
             || is_elsewhere(path)
         {
             continue;
         }
-        out.push((path.to_string(), access));
+        let whole = path.trim_end_matches('/');
+        let is_whole = takes_folders && at < sources && whole.ends_with(".ssh");
+        let path = match is_whole {
+            true => format!("{whole}/*"),
+            false => path.to_string(),
+        };
+        out.push((path, access));
     }
     out
+}
+
+/// Whether the last argument of a program is where it copies the others to,
+/// and whether it takes all that is in a folder.
+fn takes_folders(program: &str, args: &[String]) -> (bool, bool) {
+    let has = |letters: &[char], words: &[&str]| {
+        args.iter().any(|arg| {
+            let is_short = arg.starts_with('-') && !arg.starts_with("--");
+            words.contains(&arg.as_str()) || (is_short && arg.contains(letters))
+        })
+    };
+    let is_deep = || has(&['r', 'R', 'a'], &["--recursive", "--archive"]);
+    match program {
+        "cp" | "scp" | "rsync" => (true, is_deep()),
+        "ditto" => (true, true),
+        "zip" => (false, is_deep()),
+        // `tar czf all.tgz ~/.ssh`
+        "tar" => {
+            let creates = args.first().is_some_and(|flags| flags.contains('c'));
+            (false, creates || has(&['c'], &["--create"]))
+        }
+        _ => (false, false),
+    }
 }
 
 /// `sed -i`, `sed -Ei.bak`, `perl -pi`: it changes the files it reads.
@@ -96,10 +137,9 @@ fn only_names(program: &str, args: &[String]) -> bool {
         | "pushd" | "stat" | "file" | "basename" | "dirname" | "realpath" | "readlink" | "exa"
         | "eza" | "tree" | "export" | "unset" | "declare" | "typeset" | "local" | "readonly"
         | "alias" | "chmod" | "chown" | "du" | "touch" | "wc" => true,
-        "find" | "fd" => {
-            let runs = |arg: &String| arg.starts_with("-exec") || arg == "-delete" || arg == "-x";
-            !args.iter().any(runs)
-        }
+        // What it starts is a command of its own: see [`super::found_files`].
+        "find" => true,
+        "fd" => !args.iter().any(|arg| arg == "-x" || arg == "-X"),
         "git" => args
             .iter()
             .find(|arg| !arg.starts_with('-'))
@@ -660,7 +700,7 @@ mod tests {
             ("dd if=x.img of=/dev/disk4", vec!["x.img", "/dev/disk4"]),
             ("chmod 600 ~/.ssh/id_rsa; wc -l .env", vec![]),
             ("find ~/.aws -name credentials", vec![]),
-            ("find ~/.aws -exec cat {} +", vec!["~/.aws", "cat", "+"]),
+            ("find ~/.aws -exec cat {} +", vec![]),
         ] {
             assert_eq!(named(command), expected, "{command}");
         }

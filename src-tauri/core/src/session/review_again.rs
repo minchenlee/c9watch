@@ -1,0 +1,335 @@
+//! What else can have run the tests of the work, for [`super::review_work`].
+//!
+//! That tests were not run again after a failure or an edit is a flag only
+//! when it is sure. What is no known run, and can have been one all the same
+//! ([`super::super::review_unseen`]), is kept here, with when it ran and how
+//! it ended. So is a known run when the record does not show on which of the
+//! changes it ran, and a subagent whose own record is not there.
+
+use super::super::activity::{ActivityDetail, ActivityEvent, ActivityStatus};
+use super::super::review_launchers::launched;
+use super::super::review_runners::tool_name;
+use super::super::review_runs::Went;
+use super::super::review_unseen::{can, starts_others, tool_can, Can};
+use super::super::shell::Segment;
+use super::super::shell_edits::{shown_words, Act};
+use super::undone::{has_worked, is_skipped, works};
+use super::{result, Change, Command, Place, Ran, Reader, RunResult, Unit, When, Work};
+use std::collections::{BTreeMap, HashMap};
+
+/// Something that can have run tests or a check, and that the card does not
+/// know as such a run.
+pub(super) struct UnseenRun {
+    when: When,
+    can: Can,
+    /// Its name in a sentence: "`./verify.sh`".
+    shown: String,
+    /// The program with its arguments, by which the same one is known again.
+    words: String,
+    /// `None`: that is not known.
+    has_worked: Option<bool>,
+    /// The command ended with an error, and no known run in it failed.
+    can_have_failed: bool,
+}
+
+/// A file that was edited after a run.
+pub(in super::super) struct EditedFile<'a> {
+    /// Its index on the card.
+    pub file: usize,
+    /// What can have tested it since, as a sentence names it.
+    pub tested_by: Option<&'a str>,
+}
+
+/// The agent of what a subagent without a record did.
+const UNREAD: Option<usize> = Some(usize::MAX);
+
+impl Reader<'_> {
+    /// Notes which of the parts `segments` of a command, which do `acts`, are
+    /// no known test run and can have been one.
+    pub(super) fn look_for_unseen(
+        &mut self,
+        command: &Command,
+        segments: &[Segment],
+        acts: &[Act],
+    ) {
+        let ActivityDetail::Command { status, .. } = &command.event.detail else {
+            return;
+        };
+        let facts = command.event.call_id.as_ref();
+        let facts = facts.and_then(|id| self.record.facts.commands.get(id));
+        if facts.is_some_and(|facts| facts.refused) {
+            return;
+        }
+        let in_background = facts.is_some_and(|facts| facts.background);
+        let of_command = self.when(command.event);
+        let when = |at: usize| When {
+            part: acts.partition_point(|act| act.at < at),
+            end: if in_background {
+                i64::MAX
+            } else {
+                of_command.end
+            },
+            ..of_command
+        };
+        if command.text.is_none() {
+            self.unseen.push(UnseenRun {
+                when: when(0),
+                can: Can::Test,
+                shown: "a command that the record does not show".to_string(),
+                words: String::new(),
+                has_worked: None,
+                can_have_failed: false,
+            });
+        }
+        let runs = command.outcome.as_ref().map(|outcome| &outcome.runs);
+        let runs = runs.map_or(&[][..], Vec::as_slice);
+        let parts = (0..segments.len()).filter(|at| !is_skipped(segments, runs, *at));
+        let mut found: BTreeMap<usize, Can> = parts
+            .filter_map(|at| Some((at, can(&segments[at])?)))
+            .collect();
+        // Its output shows the result of tests. Of the parts that can have
+        // printed that, it is the last one.
+        let shown = facts.and_then(|facts| facts.shows_tests);
+        let is_test = |(_, can): &(&usize, &Can)| **can == Can::Test;
+        let shown = shown.and_then(|result| {
+            let named = found.iter().rfind(is_test).map(|(at, _)| *at);
+            let at = named.or_else(|| segments.iter().rposition(starts_others))?;
+            Some((at, result))
+        });
+        found.extend(shown.map(|(at, _)| (at, Can::Test)));
+
+        let is_ok = match status {
+            Some(ActivityStatus::Ok) => Some(true),
+            Some(ActivityStatus::Error) => Some(false),
+            _ => None,
+        };
+        let is_ok = is_ok.filter(|_| !in_background);
+        let failed = |run: &Went| matches!(run, Went::Failed(_) | Went::NotRun { failed: true });
+        let is_explained = runs.iter().any(|run| failed(&run.went));
+        for (at, can) in found {
+            // The shell found no such program.
+            if at + 1 == segments.len() && matches!(command.exit_code, Some(126 | 127)) {
+                continue;
+            }
+            let run = runs.iter().find(|run| run.at == at);
+            let result = match shown {
+                Some((of, result)) if of == at => Some(result),
+                _ => run.and_then(result),
+            };
+            let after = &segments[at + 1..];
+            // `./verify.sh && echo done`
+            let is_last = segments[at..segments.len() - 1]
+                .iter()
+                .all(|part| part.op == "&&")
+                && after.iter().all(works);
+            let is_error = is_ok == Some(false) && !is_explained;
+            let has_worked = match result {
+                Some(RunResult::Passed) => Some(true),
+                Some(RunResult::Failed) => Some(false),
+                Some(RunResult::Unknown) => None,
+                None if is_error && is_last => Some(false),
+                None => has_worked(segments, at, is_ok).filter(|has_worked| *has_worked),
+            };
+            let words = &segments[at].words;
+            let program = launched(words).and_then(|words| words.split_first());
+            let same = program.map(|(program, args)| [&[tool_name(program)], args].concat());
+            self.unseen.push(UnseenRun {
+                when: when(at),
+                can,
+                shown: format!("`{}`", shown_words(words)),
+                words: same.unwrap_or_default().join(" "),
+                has_worked,
+                can_have_failed: run.is_none() && (is_error || has_worked == Some(false)),
+            });
+        }
+    }
+
+    /// A tool of a server: `mcp__XcodeBuildMCP__test_sim`.
+    pub(super) fn look_at_tool(
+        &mut self,
+        event: &ActivityEvent,
+        tool: &str,
+        status: Option<ActivityStatus>,
+    ) {
+        let Some(can) = tool_can(tool) else {
+            return;
+        };
+        let has_failed = status == Some(ActivityStatus::Error);
+        self.unseen.push(UnseenRun {
+            when: self.when(event),
+            can,
+            shown: format!("`{tool}`"),
+            words: tool.to_string(),
+            // That it answered says nothing about the tests.
+            has_worked: has_failed.then_some(false),
+            can_have_failed: has_failed,
+        });
+    }
+
+    /// The subagents whose own record is not there.
+    pub(super) fn look_at_unread(&mut self) {
+        for end in &self.record.unread {
+            let at = end.unwrap_or(i64::MAX);
+            self.unseen.push(UnseenRun {
+                when: When {
+                    agent: UNREAD,
+                    seq: u32::MAX,
+                    part: 0,
+                    start: at,
+                    end: at,
+                },
+                can: Can::Test,
+                shown: "a subagent whose record is not there".to_string(),
+                words: String::new(),
+                has_worked: None,
+                can_have_failed: false,
+            });
+        }
+    }
+}
+
+impl UnseenRun {
+    /// Whether it can have done what `run` did, or, for a check, some of it.
+    fn can_be(&self, is_test: bool) -> bool {
+        !is_test || self.can == Can::Test
+    }
+}
+
+impl Work {
+    /// Adds the test runs of which the record does not show on which of the
+    /// changes they ran.
+    pub(super) fn with_doubtful_runs(mut self) -> Self {
+        let is_doubtful = |run: &&Ran| {
+            run.is_test() && run.result.is_some() && run.is_on_part && !run.is_on_undone
+        };
+        let doubtful = self.runs.iter().filter(is_doubtful).map(|run| UnseenRun {
+            when: run.when,
+            can: Can::Test,
+            shown: format!("`{}`", run.shown),
+            words: String::new(),
+            has_worked: match run.result {
+                Some(RunResult::Passed) => Some(true),
+                Some(RunResult::Failed) => Some(false),
+                _ => None,
+            },
+            can_have_failed: false,
+        });
+        self.unseen.extend(doubtful);
+        self.unseen.sort_by_key(|unseen| unseen.when.order());
+        self
+    }
+
+    /// The last thing after `run`, in another command, that can have run the
+    /// same again, and is not known to have failed.
+    pub(super) fn again(&self, run: &Ran) -> Option<&str> {
+        let mut latest_first = self.unseen.iter().rev();
+        let again = latest_first.find(|unseen| {
+            unseen.can_be(run.is_test())
+                && unseen.has_worked != Some(false)
+                && unseen.when.order().0 != run.when.order().0
+                && unseen.when.follows(run.when) != Some(false)
+        });
+        again.map(|unseen| unseen.shown.as_str())
+    }
+
+    /// [`Self::again`], of the last run of a command.
+    pub fn can_have_run_again(&self, unit: &Unit) -> Option<&str> {
+        self.again(&self.runs[unit.last])
+    }
+
+    /// The last thing that can have tested, or checked, what was done `when`.
+    pub(super) fn can_have_tested(&self, when: When, is_test: bool) -> Option<&str> {
+        let mut latest_first = self.unseen.iter().rev();
+        let tested = latest_first
+            .find(|unseen| unseen.can_be(is_test) && unseen.when.follows(when) != Some(false));
+        tested.map(|unseen| unseen.shown.as_str())
+    }
+
+    /// The last thing that can have run tests, for a session without a known
+    /// run.
+    pub fn unseen(&self) -> Option<&str> {
+        let mut latest_first = self.unseen.iter().rev();
+        let unseen = latest_first.find(|unseen| unseen.can >= Can::Check);
+        unseen.map(|unseen| unseen.shown.as_str())
+    }
+
+    /// The last command that can have run tests, failed, and did not work
+    /// after that.
+    pub fn unseen_failure(&self) -> Option<&str> {
+        let tests = self.unseen.iter().enumerate();
+        let tests = tests.filter(|(_, unseen)| unseen.can == Can::Test);
+        let last: HashMap<&str, usize> = tests
+            .map(|(at, unseen)| (unseen.words.as_str(), at))
+            .collect();
+        let failed = last.into_values();
+        let failed = failed.filter(|at| self.unseen[*at].can_have_failed).max()?;
+        Some(&self.unseen[failed].shown)
+    }
+
+    /// Whether one of the changes `undoing`, or a `git stash`, can have undone
+    /// what was done to the file of `change` at `when`.
+    fn can_be_undone(&self, change: &Change, when: When, undoing: &[&Change]) -> bool {
+        let is_there = |place: &Option<Place>| place.as_ref().is_none_or(|at| change.is_in(at));
+        let is_later = |other: When| other.order() > when.order();
+        let mut later = undoing.iter().filter(|other| is_later(other.when));
+        let is_undone = later.any(|other| {
+            let restored = other.restored.as_ref().filter(|_| is_there(&other.place));
+            let path = change.path.as_ref();
+            other
+                .undoes
+                .is_some_and(|undone| undone.order() == when.order())
+                || path.is_some_and(|path| restored.is_some_and(|all| path.starts_with(all)))
+        });
+        let mut away = self.put_away.iter();
+        is_undone
+            || away.any(|away| {
+                let is_since = away.since.is_none_or(|since| !is_later(since));
+                is_there(&away.place) && is_later(away.when) && is_since
+            })
+    }
+
+    /// The files on the card that were edited after the runs of the command
+    /// with this index, or while they ran.
+    pub fn edited_after(&self, command: usize) -> Vec<EditedFile<'_>> {
+        let Some(run) = self.runs.iter().rfind(|run| run.command == command) else {
+            return Vec::new();
+        };
+        // `git checkout -- a.ts` when it is not known what git has of the file.
+        let can_undo = |change: &&Change| change.undoes.is_some() || change.restored.is_some();
+        let undoing: Vec<&Change> = self.changes.iter().filter(can_undo).collect();
+        let after = self.changes.iter();
+        let after = after.filter(|change| {
+            // It can have undone something that was done since then.
+            let is_undoing = change
+                .undoes
+                .is_some_and(|undone| undone.is_after(run.when));
+            let is_after = change.when.is_after(run.when);
+            is_after && !is_undoing && !self.can_be_undone(change, change.when, &undoing)
+        });
+        let after = after.map(|change| (change, change.when));
+        // An edit after it took one back that was there then.
+        let back = self.turned.iter().filter(|change| {
+            change.is_turned_by_edit
+                && change.differs_from_the_end(run.when) == Some(true)
+                && !self.can_be_undone(change, change.turned(), &undoing)
+        });
+        let back = back.map(|change| (change, change.turned()));
+        let mut last: BTreeMap<usize, When> = BTreeMap::new();
+        for (change, when) in after.chain(back) {
+            let Some(file) = change.file else {
+                continue;
+            };
+            let of_file = last.entry(file).or_insert(when);
+            if when.order() > of_file.order() {
+                *of_file = when;
+            }
+        }
+        let is_test = run.is_test();
+        last.into_iter()
+            .map(|(file, when)| EditedFile {
+                file,
+                tested_by: self.can_have_tested(when, is_test),
+            })
+            .collect()
+    }
+}

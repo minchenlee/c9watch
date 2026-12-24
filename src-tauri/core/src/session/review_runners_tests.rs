@@ -236,6 +236,11 @@ fn what_the_options_of_a_run_change() {
         ("mvn -fn verify", false),
         // npm 7 and 8 end with 0 when the tests of a package fail.
         ("npm test --workspaces", false),
+        // And all of them when there is no such script.
+        ("npm test", true),
+        ("npm test --if-present", false),
+        ("npm run --if-present test:unit", false),
+        ("pnpm run --if-present lint", false),
         // `find` does not care either, but for `-exec … +`.
         ("find . -name '*.test.js' -exec npx mocha {} ';'", false),
         ("find . -name '*.test.js' -exec npx mocha {} +", true),

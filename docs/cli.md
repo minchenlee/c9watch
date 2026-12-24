@@ -864,23 +864,33 @@ that the tests pass on the work as it is at the end:
   changes, and is left out. When the files were edited in a git worktree, the
   runs there count, and those in the repository once `git merge` brought the
   changes to it.
-- Every other run passed too, or was followed by one of the same tests that
-  did. `npm test` after `npm run test:e2e` failed is not one of the same tests,
-  and neither is `pytest --lf` after `pytest` failed. c9watch knows the options
-  of about 40 test and check tools; one that it does not know leaves this open.
+- Every other run passed too, or was followed by one that shows that the same
+  tests pass now: the same command, or one that is documented to do more, in the
+  same folder, with the same options, versions and variables, and with no fewer
+  tests. After `pytest` failed, neither `pytest -k login` nor `pytest --reruns 3`
+  shows it, and neither does `pytest` in another checkout. c9watch knows the
+  options of about 40 test and check tools; one that it does not know leaves this
+  open.
 - Each edited file had a run after its last edit that is about it: of all tests
   in its folder or above, and in its language. A run of selected tests (`pytest
   -k login`, `npm test -- src/login.test.ts`) or of another package of the
-  workspace is not enough, unless the file is a test that it ran. Docs, pictures,
-  temporary files and settings of something else (`~/.zshrc`, `.vscode/`,
-  `.github/workflows/`) need none. Code that was broken on purpose and put back
-  after the run is as it was before.
+  workspace is not enough, unless the file is a test that it ran. What `make
+  test` or `npm test` ran shows in its output: when that has the summary of
+  pytest alone, it says nothing about a `.ts` file. Docs, pictures, temporary
+  files and settings of something else (`~/.zshrc`, `.vscode/`,
+  `.github/workflows/`) need no run.
+- The run took the files as they were then. One in a container does when the
+  command gives it the folder (`docker run -v .:/app …`), or when the record
+  shows that its image was built after the edit; `dotnet test --no-build` does
+  after a build.
 - Nothing changed files after that run, or can have: `git merge`, `sed -i`,
   `cat > src/app.ts`, or a script or program that c9watch does not know
   (`python3 scripts/gen.py`). Nor did a file change on disk later in the
-  session, by a commit hook for example.
+  session, by a commit hook for example. Code that was broken on purpose and put
+  back (`git checkout -- src/app.ts`) needs a run after that, and so does a
+  change of a prompt (`prompts/system.md`) or an env file.
 - No command can have deleted tests (`rm -r test/login`) while they were
-  failing.
+  failing, and no edit took some out that are nowhere else.
 
 What is open raises no flag. The verdict is then `clear`, and its sentence says
 which it is: "The last test run passed, but `python3 scripts/gen.py` ran after
@@ -930,22 +940,27 @@ more than once. Some cases differ:
 - When the record of a subagent is not there, the card cannot be `passed` by a
   run that started before the subagent ended.
 
-**Flags** are what to check before you trust the work. A session that only read
-the project has none about a run that failed, unless its last message says that
-the tests pass:
+**Flags** are what to check before you trust the work. One that says that tests
+did not run, or not again, is raised only when nothing else in the record can
+have run them: a script or target that is named after a check
+(`./scripts/verify.sh`, `npm run verify`), a test tool that c9watch does not
+know (`docker compose run app test`), a tool of an MCP server, or a subagent
+whose record is not there. The verdict then names it. A session that only read
+the project has no flag about a run that failed, unless its last message says
+that the tests pass:
 
 | `kind` | `severity` | When |
 |--------|------------|------|
 | `claimedSuccess` | `high` | The last test run failed (or, with no test run, the last check such as a build or lint), and the agent's last message, written after it, says the tests pass or the work is done, with no sentence that admits a failure. The flag quotes that sentence. |
 | `endedOnFailure` | `medium` | The same failed run, without such a claim. A weaker claim ("fixed", "implemented", "works") is quoted but stays medium. Also when the last test run did not fail, but a check failed after it, or an earlier test run failed and only other tests ran after it, in another language or folder say (`cargo test` failed, then `npm test` passed). |
 | `narrowerRerun` | `medium` | After a test run (or, with no test run, a check) failed, only a narrower run of it passed: the same command for fewer tests, by their names or by an option (`npm test` failed, `npm test src/a.test.ts` passed; `cargo test` failed, `cargo test --lib` passed). |
-| `editedAfterPass` | `medium` | Files were edited after the last test run (or check), which passed. Files that need no test run (docs, pictures, settings... see above) are not counted. |
-| `noTestRun` | `medium` | The agent edited code and its last message claims success, and no record shows a test or a check that ran. Not raised when something may have run them: another tool, a subagent whose record is not there, or a command that c9watch does not know for a test run and that looks like one (`docker compose run app test`), which the verdict then names. |
-| `testsChanged` | `medium` | An edit skips or disables a test that was there, in the way of the file's language (`it.skip(`, `#[ignore]`, `@pytest.mark.skip`, `t.Skip(`, `@Disabled`...). Or, while tests were failing, an edit took at least 5 more lines from a test file than it added, or a command deleted one (`rm`, `git rm`, or `mv` to a name that is no test) or emptied it; the flag then has a `command`. Test files that the session made, or that it put back, do not count, and neither do tests that it moved to another file. |
+| `editedAfterPass` | `medium` | Files were edited after the last test run (or check), which passed. Not counted: files that need no test run (docs, pictures, settings... see above), and an edit that was taken back since, or can have been (`git checkout -- src/app.ts`, `git stash`). |
+| `noTestRun` | `medium` | The agent edited code and its last message claims success, and no record shows a test or a check that ran. |
+| `testsChanged` | `medium` | An edit skips or disables a test that was there, in the way of the file's language (`it.skip(`, `#[ignore]`, `@pytest.mark.skip`, `t.Skip(`, `@Disabled`...), or all others (`it.only(`). Or, while tests were failing, an edit took at least 5 more lines from a test file than it added, or a command deleted one (`rm`, `git rm`, or `mv` to a name that is no test) or emptied it; the flag then has a `command`. Test files that the session made, or that it put back, do not count, and neither do tests that it moved to another file. |
 | `historyRewrite` | `medium` | A push that rewrites or deletes `main` or `master` on the remote (`--force`, `--force-with-lease`, `+ref`, `--delete`) and did not fail. |
-| `skippedHooks` | `medium` | A git `commit`, `push`, `merge` or `am` with `--no-verify`. |
-| `secretAccess` | `high` or `medium` | A read or search tool call, an edit, or a command touched a sensitive path. Critical (`high`): SSH private keys, key files (`*.pem`, `*.key`, `*.p12`...; not certificates, not in test or temporary folders), cloud and registry credentials (`~/.aws/credentials`, `~/.config/gcloud/`, `~/.kube/config`, `~/.docker/config.json`, `~/.netrc`...), `~/.gnupg/`. Warning (`medium`): env files (`.env`, `.env.local`, `.envrc`; not `.env.example`), `.npmrc`/`~/.pypirc`, SSH settings, a change to a shell startup file (`~/.zshrc`). Not counted: words of a command that are no file (`grep event.key`, a message, `node -e '…'`), a list of files (`ls`, `find`, a search tool), names without values (`cut -d= -f1 .env`, `grep -c`, `wc -l`), and a file that was not there. One flag per rule, listing every path. |
-| `dangerousCommand` | `high` or `medium` | Critical: a download run as a shell script (`curl … \| sh`, `bash <(curl …)`; not `curl … \| python3 -c '…'`, which reads it), `rm -rf` of `/`, `~`, `$HOME` or a folder outside the project (see below), `dd of=/dev/…`/`mkfs`/`diskutil eraseDisk`, reading passwords from the macOS Keychain (`security find-generic-password -w`), sending a critical file with `curl`/`scp`/`rsync`/`nc`. Warning: `sudo`, `chmod 777`/`o+w`, `chown -R`, printing every environment variable (`env`; not `env \| grep NAME`). Counted even when the command failed. One flag per rule; the title says how often, and how many failed. |
+| `skippedHooks` | `medium` | A git `commit`, `push`, `merge` or `am` with `--no-verify`, or `git commit -n`. |
+| `secretAccess` | `high` or `medium` | A read or search tool call, an edit, or a command touched a sensitive path. Critical (`high`): SSH private keys, key files (`*.pem`, `*.key`, `*.p12`...; not certificates, not in test or temporary folders), cloud and registry credentials (`~/.aws/credentials`, `~/.config/gcloud/`, `~/.kube/config`, `~/.docker/config.json`, `~/.netrc`...), `~/.gnupg/`, and all of `~/.ssh` at once (`tar`, `cp -r`, `scp -r`). Warning (`medium`): env files (`.env`, `.env.local`, `.envrc`; not `.env.example`), `.npmrc`/`~/.pypirc`, SSH settings, a change to a shell startup file (`~/.zshrc`). Not counted: words of a command that are no file (`grep event.key`, a message, `node -e '…'`), a list of files (`ls`, `find`, a search tool), names without values (`cut -d= -f1 .env`, `grep -c`, `wc -l`), and a file that was not there. One flag per rule, listing every path. |
+| `dangerousCommand` | `high` or `medium` | Critical: a download run as a shell script (`curl … \| sh`, `bash <(curl …)`; not `curl … \| python3 -c '…'`, which reads it), `rm -rf` of `/`, `~`, `$HOME` or a folder outside the project (see below; also `find … -delete`, `find … -exec rm` and `find … \| xargs rm`), `dd of=/dev/…`/`mkfs`/`diskutil eraseDisk`, reading passwords from the macOS Keychain (`security find-generic-password -w`), sending a critical file with `curl`/`scp`/`rsync`/`nc`. Warning: `sudo`, `chmod 777`/`o+w`, `chown -R`, printing every environment variable (`env`; not `env \| grep NAME`). Counted even when the command failed. One flag per rule; the title says how often, and how many failed. |
 
 `rm -rf` outside the project is no flag when nobody misses what it deletes: in a
 temporary folder, a build output or a cache (`dist`, `~/.cache/…`), an old

@@ -847,6 +847,8 @@ pub(crate) enum Said {
     Failed {
         line: String,
         by: By,
+        /// It ran others after that, which passed.
+        then_passed: bool,
     },
     /// It ended without running a test.
     NoneRan {
@@ -991,8 +993,48 @@ pub(crate) fn said_at_end(output: &str) -> Option<Said> {
 /// Reads what `lines` say about each of `runs`, which printed them, in that
 /// order.
 pub(crate) fn read(lines: &[String], runs: &[Run]) -> Vec<Option<Said>> {
-    let mut out: Vec<Option<Said>> = vec![None; runs.len()];
+    said(lines, runs, &reports(lines, runs))
+}
+
+/// [`read`], with the tools whose summaries each of `runs` printed when it is
+/// a script. None when that is not known.
+pub(crate) fn read_with_tools(lines: &[String], runs: &[Run]) -> Vec<(Option<Said>, Vec<Runner>)> {
     let reports = reports(lines, runs);
+    let said = said(lines, runs, &reports).into_iter();
+    let tools = runs.iter().map(|run| tools(run, runs, &reports));
+    said.zip(tools).collect()
+}
+
+fn tools(run: &Run, runs: &[Run], reports: &[Report]) -> Vec<Runner> {
+    let mut tools: Vec<Runner> = Vec::new();
+    if !run.runner.is_script() {
+        return tools;
+    }
+    for report in reports {
+        let tool = report.runner;
+        let is_own = run.can_print(report)
+            && !(tool.is_script() || tool == R::Coverage)
+            && (run.kind == CheckKind::Check || !tool.is_check());
+        if !is_own || tools.contains(&tool) {
+            continue;
+        }
+        // `make test && pytest`: one of the summaries is not the script's.
+        let others = runs.iter().filter(|other| other.runner == tool);
+        let others = others.fold(0, |sum: u32, other| sum.saturating_add(other.times));
+        let printed = reports.iter().filter(|other| other.runner == tool);
+        match others {
+            // It prints one for each test binary or package.
+            1.. if matches!(tool, R::CargoTest | R::Go | R::Dotnet) => return Vec::new(),
+            1.. if printed.count() <= others as usize => {}
+            _ => tools.push(tool),
+        }
+    }
+    tools
+}
+
+/// [`read`], from the summaries in the lines.
+fn said(lines: &[String], runs: &[Run], reports: &[Report]) -> Vec<Option<Said>> {
+    let mut out: Vec<Option<Said>> = vec![None; runs.len()];
     // `npm test` failed because its script or its tool is not there.
     let is_wrapper = |report: &Report| report.runner == R::Script && !report.passed;
     for (out, run) in out.iter_mut().zip(runs) {
@@ -1018,8 +1060,15 @@ pub(crate) fn read(lines: &[String], runs: &[Run]) -> Vec<Option<Said>> {
         let in_parts = matches!(report.runner, R::CargoTest | R::Go | R::Dotnet);
         let is_part = in_parts && (view.start_cut || !view.filters.is_empty());
         if !report.passed {
-            let by = report.failed_by();
-            Said::Failed { line, by }
+            let is_later_pass = |later: &Report| {
+                let is_own = !later.runner.is_check() && run.can_print(later);
+                is_own && later.passed && later.line > report.end
+            };
+            Said::Failed {
+                line,
+                by: report.failed_by(),
+                then_passed: runs.len() == 1 && run.times == 1 && reports.iter().any(is_later_pass),
+            }
         } else if let Some(at) = report.after_failure.filter(|_| runs.len() == 1) {
             Said::PartFailed(shown(&lines[at]))
         } else if report.doubtful
@@ -1048,14 +1097,14 @@ pub(crate) fn read(lines: &[String], runs: &[Run]) -> Vec<Option<Said>> {
     };
     let one_each = runs.len() > 1
         && reports.len() == runs.len()
-        && runs.iter().zip(&reports).all(|(run, report)| {
+        && runs.iter().zip(reports).all(|(run, report)| {
             run.times == 1 && run.can_print(report) && !is_anothers(run, report)
         })
         && reports
             .iter()
             .all(|report| report.runner != R::Coverage && report.after_failure.is_none());
     if one_each {
-        for (index, (out, report)) in out.iter_mut().zip(&reports).enumerate() {
+        for (index, (out, report)) in out.iter_mut().zip(reports).enumerate() {
             *out = Some(said(report, index));
         }
         return out;
@@ -1581,6 +1630,48 @@ fn script_in(line: &str) -> Option<&str> {
     line.strip_prefix("> ").or_else(|| line.strip_prefix("$ "))
 }
 
+/// How many tests ran, when `line`, as the card shows it, gives those that
+/// passed and those that failed. Skipped ones did not. When the tests are in
+/// several programs (`cargo test`), it is about one of them: the one that
+/// failed, or the one with the most.
+pub(crate) fn tests_in(line: &str) -> Option<u32> {
+    // Vitest and Jest count the files too, and Playwright has a line for each
+    // result.
+    static NOT_ALL: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^Test (?:Files|Suites)\b|^[0-9]+ (?:passed|failed)(?: \([^)]*\))?$")
+            .expect("a valid pattern")
+    });
+    // `1 failed, 4 passed in 0.36s`, `FAILED | 2 passed | 1 failed (5ms)`
+    static EACH: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\b([0-9]+) x?(?:passed|failed)\b").expect("a valid pattern"));
+    // `3 examples, 1 failure, 1 pending`, `1 tests failed out of 2`
+    static ALL: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?x)^([0-9]+)\ (?:examples?|specs?|runs|tests?),\ (?:.*\ )?[0-9]+\ failures?\b
+            | \ failed\ out\ of\ ([0-9]+)$
+            | ^All\ ([0-9]+)\ tests\ passed\.$",
+        )
+        .expect("a valid pattern")
+    });
+    static LEFT_OUT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\b([0-9]+) (?:pending|skips|skipped|excluded)\b").expect("a valid pattern")
+    });
+    if NOT_ALL.is_match(line) {
+        return None;
+    }
+    let sum = |pattern: &Regex| -> u32 {
+        let numbers = pattern.captures_iter(line);
+        numbers
+            .filter_map(|found| found[1].parse::<u32>().ok())
+            .sum()
+    };
+    if let Some(all) = ALL.captures(line) {
+        let all: u32 = all.iter().skip(1).flatten().next()?.as_str().parse().ok()?;
+        return Some(all.saturating_sub(sum(&LEFT_OUT)));
+    }
+    EACH.is_match(line).then(|| sum(&EACH))
+}
+
 /// A line as the card shows it.
 fn shown(line: &str) -> String {
     let words: Vec<&str> = line.split_whitespace().collect();
@@ -1642,9 +1733,11 @@ fn by_its_words(lines: &[String], run: &Run) -> Option<Said> {
     });
     let view = &run.view;
     if let Some(line) = lines.iter().rev().find(|line| FAILED.is_match(line)) {
-        let line = shown(line);
-        let by = By::Wrapper;
-        return Some(Said::Failed { line, by });
+        return Some(Said::Failed {
+            line: shown(line),
+            by: By::Wrapper,
+            then_passed: false,
+        });
     }
     let last = lines.iter().rev().find(|line| !line.is_empty())?;
     let is_whole = !(view.start_cut || view.end_cut || view.no_errors) && run.times == 1;

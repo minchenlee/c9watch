@@ -173,6 +173,39 @@ fn the_output_settles_what_the_status_does_not() {
     }
 }
 
+/// The first can be a run of what was there before the fix.
+#[test]
+fn tests_that_have_to_fail_before_those_that_have_to_pass() {
+    let red = "Ran 1 test in 0.002s\n\nFAILED (failures=1)";
+    let green = "Ran 8 tests in 0.003s\n\nOK";
+    let code = "python3 -c 'red = unittest.TextTestRunner().run(old)\nassert red.failures\ngreen = unittest.TextTestRunner().run(new)\nassert green.wasSuccessful()'";
+    let script = "./scripts/test-fix.sh";
+    let fixed = [red, green].join("\n");
+    let broken = [green, red].join("\n");
+    let piped = |command: &str| format!("{command} 2>&1 | tail -40");
+    for (command, status, text, expected) in [
+        (code, 0, &fixed, RunResult::Unknown),
+        (code, 1, &fixed, RunResult::Failed),
+        (code, 0, &broken, RunResult::Failed),
+        (&piped(code), 0, &fixed, RunResult::Unknown),
+        (script, 0, &fixed, RunResult::Unknown),
+        (script, 1, &fixed, RunResult::Failed),
+        (script, 0, &broken, RunResult::Failed),
+        // How it ended is not known: `npm test` goes on after a failure too.
+        (&piped(script), 0, &fixed, RunResult::Failed),
+        ("npm test 2>&1 | tail -40", 0, &fixed, RunResult::Failed),
+        // One run of a tool.
+        ("python3 -m unittest", 0, &fixed, RunResult::Passed),
+        ("python3 -m unittest | tail", 0, &fixed, RunResult::Failed),
+    ] {
+        assert_eq!(
+            result(command, status, text),
+            expected,
+            "{command} {status}\n{text}"
+        );
+    }
+}
+
 /// `--no-fail-fast` runs the test binaries after one that failed, and says
 /// that one did on standard error.
 #[test]

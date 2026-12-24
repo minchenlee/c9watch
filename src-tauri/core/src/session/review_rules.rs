@@ -9,6 +9,7 @@ use super::shell::{program_at, program_name, segments, skip_options};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+use std::sync::LazyLock;
 
 /// A quote of the agent's message is cut to this many characters.
 const QUOTE_MAX_CHARS: usize = 200;
@@ -190,8 +191,11 @@ fn segment_risks(words: &[String], place: GitPlace) -> Vec<CommandRisk> {
             };
             let args = args(at + 1);
             let on_main = place.on_main && place.git(words).is_some();
-            let skips = args.contains(&"--no-verify")
-                && matches!(sub.as_str(), "commit" | "push" | "merge" | "am");
+            let skips = match sub.as_str() {
+                "commit" => commits_without_hooks(&args),
+                "push" | "merge" | "am" => args.contains(&"--no-verify"),
+                _ => false,
+            };
             let risk = git_risk(sub, &args, on_main);
             risk.into_iter()
                 .chain(skips.then_some(CommandRisk::SkipsHooks))
@@ -199,6 +203,30 @@ fn segment_risks(words: &[String], place: GitPlace) -> Vec<CommandRisk> {
         }
         _ => Vec::new(),
     }
+}
+
+/// `git commit --no-verify`, which is also `-n`: `git commit -nm text`.
+fn commits_without_hooks(args: &[&str]) -> bool {
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        if *arg == "--no-verify" {
+            return true;
+        }
+        let flags = arg.strip_prefix('-').unwrap_or_default();
+        if flags.starts_with('-') {
+            continue;
+        }
+        // The rest is the value of one that takes it.
+        let end = flags.find(['C', 'c', 'F', 'm', 't', 'u', 'S']);
+        if flags[..end.unwrap_or(flags.len())].contains('n') {
+            return true;
+        }
+        let has_value = end.is_some_and(|end| end + 1 < flags.len());
+        if !has_value && flags.ends_with(['C', 'c', 'F', 'm', 't']) {
+            args.next();
+        }
+    }
+    false
 }
 
 fn git_risk(sub: &str, args: &[&str], on_main: bool) -> Option<CommandRisk> {
@@ -353,11 +381,80 @@ const NO_FAILURE: &[&str] = &[
     "no failing",
     "no warnings or errors",
     "error-free",
+    "沒有失敗",
+    "沒有錯誤",
+    "沒有任何失敗",
+    "沒有任何錯誤",
+    "無失敗",
+    "無錯誤",
+    "零失敗",
+    "零錯誤",
+    "0 失敗",
+    "0 項失敗",
+    "0 個失敗",
+    "0 錯誤",
+    "0 個錯誤",
+    "失敗 0",
+    "錯誤 0",
 ];
 
 /// Words that admit a failure when the sentence is about tests or a
 /// build (a sentence about "error messages" admits nothing).
-const FAILURE_WORDS: &[&str] = &["fail", "error", "broken", "crash", "panic", "失敗", "錯誤"];
+const FAILURE_WORDS: &[&str] = &[
+    "fail",
+    "error",
+    "broken",
+    "crash",
+    "panic",
+    "timed out",
+    "失敗",
+    "錯誤",
+    "逾時",
+    "超時",
+];
+
+/// Words that say of a failure in the same clause that it is gone: "fixed the
+/// failing test".
+const REPAIRS: &[&str] = &[
+    "fix",
+    "repair",
+    "resolv",
+    "correct",
+    "handl",
+    "no longer",
+    "修",
+    "解決",
+    "處理",
+    "排除",
+];
+
+/// Phrases that say of tests or a build that they did not run.
+const NOT_RUN: &[&str] = &[
+    "not run",
+    "n't run",
+    "not been run",
+    "n't been run",
+    "without running",
+    "not executed",
+    "not tested",
+    "untested",
+    "not verified",
+    "unverified",
+    "無法執行",
+    "無法跑",
+    "無法驗證",
+    "不能執行",
+    "未執行",
+    "未跑",
+    "未重跑",
+    "未驗證",
+    "未測試",
+    "沒有執行",
+    "沒有跑",
+    "沒有重跑",
+    "沒跑",
+    "尚未",
+];
 
 /// Phrases that admit a failure on their own.
 const ADMISSIONS: &[&str] = &[
@@ -442,9 +539,9 @@ const NOT_CLAIMED: &[&str] = &[
 ];
 
 /// The sentence of `message` that claims success most, first of all about
-/// the tests, when the message claims it and no sentence admits a failure. A
-/// sentence with both claims nothing (so "fixed the failing test" alone is no
-/// claim).
+/// the tests, when the message claims it and nothing in it admits a failure:
+/// "312 passed, 1 timed out". "Fixed the failing test" neither claims nor
+/// admits one.
 pub fn claims_success(message: &str) -> Option<String> {
     claim_in(message).map(|claim| claim.quote)
 }
@@ -459,10 +556,12 @@ pub fn claim_in(message: &str) -> Option<Claim> {
         for phrase in NO_FAILURE {
             cleared = cleared.replace(phrase, " ");
         }
+        if admits_failure(&cleared) {
+            return None;
+        }
         let strength = claim_strength(&lower);
-        let admits = ADMISSIONS.iter().any(|w| has_word(&cleared, w, false))
-            || (FAILURE_WORDS.iter().any(|w| has_word(&cleared, w, false))
-                && TOPIC_WORDS.iter().any(|w| has_word(&cleared, w, false)))
+        let admits = has_one_of(&cleared, ADMISSIONS)
+            || (has_one_of(&cleared, FAILURE_WORDS) && has_one_of(&cleared, TOPIC_WORDS))
             || negated_claim(&lower);
         match (strength, admits) {
             (None, true) => return None,
@@ -481,6 +580,50 @@ pub fn claim_in(message: &str) -> Option<Claim> {
         strength,
         about_tests,
     })
+}
+
+fn has_one_of(text: &str, words: &[&str]) -> bool {
+    words.iter().any(|word| has_word(text, word, false))
+}
+
+/// Whether a lowercased sentence says that something failed or did not run,
+/// whatever else it says.
+fn admits_failure(sentence: &str) -> bool {
+    // "1 failed", "2 個測試逾時"
+    static COUNTED: LazyLock<Regex> = LazyLock::new(|| {
+        pattern(
+            r"(?x) (?:^|[^\d.]) 0*[1-9]\d* \s*
+              (?:項|個|筆|支|條)? \s* (?:測試|tests?|specs?|checks?|cases?)? \s*
+              (?:仍|還是|還|still|are|is)? \s*
+              (?:失敗|錯誤|逾時|超時|沒過|未過|沒通過|未通過
+                |(?:fail(?:ed|ing|ures?|s)?|errors?|errored|timed\ out|broken)\b)",
+        )
+    });
+    // "13/14 tests pass", "14 項中 13 項通過"
+    static RATIO: LazyLock<Regex> = LazyLock::new(|| {
+        pattern(
+            r"(?x) \b (?<some>\d+) \s* (?:/|of|out\ of) \s* (?<all>\d+) \b
+              | (?<of>\d+) \s* (?:項|個|筆|支|條) \S{0,4}? 中 \D{0,3}? (?<few>\d+)",
+        )
+    });
+    let is_about_tests = has_one_of(sentence, TOPIC_WORDS);
+    let is_left_out = |found: regex::Captures| {
+        let number = |name: &str| found.name(name)?.as_str().parse::<u32>().ok();
+        let some = number("some").or_else(|| number("few"));
+        let all = number("all").or_else(|| number("of"));
+        matches!((some, all), (Some(some), Some(all)) if some < all)
+    };
+    let is_partial = has_one_of(sentence, &["pass", "green", "通過"])
+        && is_about_tests
+        && RATIO.captures_iter(sentence).any(is_left_out);
+    let clauses = sentence.split([',', ';', ':', '，', '；', '：']);
+    let is_admission = |clause: &str| {
+        !has_one_of(clause, REPAIRS)
+            && (COUNTED.is_match(clause) || (is_about_tests && has_one_of(clause, FAILURE_WORDS)))
+    };
+    is_partial
+        || (is_about_tests && has_one_of(sentence, NOT_RUN))
+        || clauses.into_iter().any(is_admission)
 }
 
 /// The strongest claim in a lowercased sentence that is not negated.

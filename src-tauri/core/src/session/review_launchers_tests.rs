@@ -124,7 +124,8 @@ fn what_starts_a_run_says() {
             "c8 --check-coverage npm test",
             &["More --check-coverage", "More c8"],
         ),
-        ("retry 3 npm test", &["Less retry"]),
+        ("retry 3 npm test", &["Setting 3", "Less retry"]),
+        ("python3 -Im pytest", &["Setting -I"]),
         (
             "sops exec-env secrets.yaml 'npm test'",
             &["environment sops exec-env secrets.yaml"],
@@ -150,6 +151,10 @@ fn what_a_command_leaves_set() {
         ("conda activate py39", &["environment py39"]),
         ("sdk use java 17", &["Needs java@17"]),
         ("rustup default nightly", &["rust nightly"]),
+        ("uv sync --python 3.9", &["python 3.9"]),
+        ("uv venv -p 3.12 .venv", &["python 3.12"]),
+        ("uv sync --frozen", &[]),
+        (". ./env.sh", &["Setting source ./env.sh"]),
         ("echo done", &[]),
     ] {
         let set = leaves_set(&segments(command)[0].words);
@@ -166,14 +171,6 @@ fn what_a_command_leaves_set() {
 
 #[test]
 fn versions() {
-    for (a, b, same) in [
-        ("18", "v18.20.1", true),
-        ("3.9", "3.9", true),
-        ("3.9", "3.91", false),
-        ("18", "20", false),
-    ] {
-        assert_eq!(is_same_version(a, b), same, "{a} {b}");
-    }
     for (package, name, version) in [
         ("node@18", "node", Some("18")),
         ("django==5.0", "django", Some("5.0")),

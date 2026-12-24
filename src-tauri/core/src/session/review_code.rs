@@ -6,11 +6,12 @@
 //! that was set to one, the words of a loop, or what the calls of a function
 //! pass to it. When none of these tells, the act names no file.
 
-use super::review_programs::Context;
+use super::review_programs::{changes, Context};
 use super::review_rules::pattern;
+use super::review_runners::is_test_file;
 use super::shell_edits::{does, Does};
 use regex::Regex;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::LazyLock;
 
@@ -145,6 +146,11 @@ struct Code<'a> {
     quoted: Vec<Range<usize>>,
     /// In the order of the text.
     bindings: Vec<Binding<'a>>,
+    /// The names of the functions that it defines.
+    functions: HashSet<&'a str>,
+    /// The functions that it takes out of a module with those for files, by
+    /// the name that they have here: `import { writeFile as w } from 'fs'`.
+    taken: HashMap<&'a str, &'a str>,
     /// It changes the folder that it is in.
     changes_folder: bool,
 }
@@ -158,10 +164,113 @@ impl<'a> Code<'a> {
             text,
             quoted: quoted(text),
             bindings: Vec::new(),
+            functions: HashSet::new(),
+            taken: HashMap::new(),
             changes_folder: text.contains("chdir("),
         };
         code.bindings = code.bindings();
+        code.functions = code.functions();
+        code.taken = code.taken();
         code
+    }
+
+    /// See [`Self::taken`].
+    fn taken(&self) -> HashMap<&'a str, &'a str> {
+        static IMPORTS: LazyLock<Regex> = LazyLock::new(|| {
+            pattern(
+                r#"(?x)
+                \bfrom\s+(?:shutil|os|subprocess)\s+import\s+ (?: \((?<a>[^)]*)\) | (?<b>[^\n;\#]+) )
+                | \bimport\s*\{(?<c>[^}]*)\}\s*from\s*
+                    ['"](?:node:)?(?:fs|fs/promises|fs-extra|child_process)['"]
+                | \{(?<d>[^{}]*)\}\s*=\s* (?:
+                    (?:await\s+)?(?:require|import)\s*\(\s*
+                        ['"](?:node:)?(?:fs|fs/promises|fs-extra|child_process)['"]
+                    | (?:fs|fsp)\b )"#,
+            )
+        });
+        /// `rm = shutil.rmtree`
+        static SETS: LazyLock<Regex> = LazyLock::new(|| {
+            pattern(
+                r"(?xm) \b(?<name>[A-Za-z_$][\w$]*) \s*=\s*
+                (?:(?:fs|fsp|promises|shutil|os|subprocess)\.)+ (?<of>\w+) \s* (?: $ | [;,] )",
+            )
+        });
+        let is_code = |at: usize| !self.is_quoted(at);
+        let mut taken = HashMap::new();
+        for found in IMPORTS.captures_iter(self.text) {
+            let list = found.iter().skip(1).flatten().next();
+            for one in list.filter(|list| is_code(list.start())).into_iter() {
+                for name in one.as_str().split(',') {
+                    let mut words = name.split([' ', ':', '\n', '\t']);
+                    let mut words = words.by_ref().filter(|word| !matches!(*word, "" | "as"));
+                    if let Some(of) = words.next() {
+                        taken.insert(words.next().unwrap_or(of), of);
+                    }
+                }
+            }
+        }
+        for found in SETS.captures_iter(self.text) {
+            if let (Some(name), Some(of)) = (found.name("name"), found.name("of")) {
+                if is_code(name.start()) {
+                    taken.insert(name.as_str(), of.as_str());
+                }
+            }
+        }
+        taken
+    }
+
+    fn is_taken(&self, function: &str) -> bool {
+        self.taken.values().any(|of| *of == function)
+    }
+
+    /// Where the code calls a function that has the name `name` only here,
+    /// and where its arguments begin.
+    fn calls_of(&self, name: &'a str) -> impl Iterator<Item = (usize, usize)> + '_ {
+        let is_part = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$' | '.');
+        self.text.match_indices(name).filter_map(move |(at, _)| {
+            let after = self.text[at + name.len()..].trim_start_matches([' ', '\t']);
+            let args = after.strip_prefix('(')?;
+            let is_call = !self.text[..at].ends_with(is_part) && !self.is_quoted(at);
+            is_call.then_some((at, self.text.len() - args.len()))
+        })
+    }
+
+    /// The names of the functions that it defines: `def unlink(path):`,
+    /// `const copy = (from, to) => …`. A call of one of these is no call of
+    /// the library's, which is found in the body of the function.
+    fn functions(&self) -> HashSet<&'a str> {
+        static DEFINES: LazyLock<Regex> = LazyLock::new(|| {
+            pattern(
+                r"(?x)
+                \b(?:def|function|sub|fn)\s+ (?<named>[A-Za-z_$][\w$]*)
+                | \b(?<set>[A-Za-z_$][\w$]*) \s*=\s* (?:
+                    lambda\b
+                    | (?:async\s+)? (?: function\b | (?:\([^()]*\)|[A-Za-z_$][\w$]*) \s*=> ) )",
+            )
+        });
+        let found = DEFINES.captures_iter(self.text);
+        let found = found.filter_map(|found| found.name("named").or(found.name("set")));
+        found
+            .filter(|name| !self.is_quoted(name.start()))
+            .map(|name| name.as_str())
+            .collect()
+    }
+
+    /// Whether the code calls a function of its own by `name`: `unlink(path)`,
+    /// `self.unlink(path)`.
+    fn is_own(&self, name: &str, of: Option<&Range<usize>>) -> bool {
+        let of = of.map(|of| self.text[of.clone()].trim());
+        self.functions.contains(name) && matches!(of, None | Some("self" | "this" | "cls"))
+    }
+
+    /// Whether the code does something with what the call at `call` gives:
+    /// `check = run_path('a.py')['check']`.
+    fn is_used(&self, call: Range<usize>) -> bool {
+        let before = &self.text[..call.start];
+        let line = before.rsplit(['\n', ';']).next().unwrap_or(before);
+        let of = line.trim_end_matches(|c: char| c.is_alphanumeric() || matches!(c, '_' | '.'));
+        let is_kept = !matches!(of.trim(), "" | "_ =") && !of.trim_end().ends_with(':');
+        is_kept || self.text[call.end..].starts_with(['[', '.'])
     }
 
     /// The part in quotes or the comment that this place is in.
@@ -302,25 +411,54 @@ impl<'a> Code<'a> {
                 | (?: ^ | [;{}] ) \s* (?:
                     (?: system | exec | rename | unlink ) \s+ ["'$@]
                     | (?: (?:await\s+)? (?:import|require) \s* \( | import\s ) \s*
-                      ["'] \.{0,2}/ [^"']* ["'] \s* \)? \s* (?: ; | $ )
+                      ["'] (?<file> \.{0,2}/ [^"']* ) ["'] \s* \)? \s* (?: ; | $ )
                 )"#,
             )
         });
         let is_code = |found: &regex::Match| !self.is_quoted(found.start());
         let calls = CALLS.find_iter(self.text).filter(is_code);
-        let calls = calls.filter_map(|call| {
+        let calls = calls.map(|call| {
             let name = call.as_str().trim_end_matches('(').trim_end();
-            let (args, end) = self.split(call.end()).unwrap_or_default();
-            let before = self.text[..call.start()].trim_end().strip_suffix('.');
+            (name, call.range())
+        });
+        let renamed = self.taken.iter().filter(|(name, of)| name != of);
+        let renamed = renamed.flat_map(|(name, of)| {
+            let calls = self.calls_of(name);
+            calls.map(|(from, to)| (*of, from..to))
+        });
+        let calls = calls.chain(renamed).filter_map(|(name, call)| {
+            let (args, end) = self.split(call.end).unwrap_or_default();
+            let before = self.text[..call.start].trim_end().strip_suffix('.');
             let of = before.map(receiver);
-            let mut call = self.call(name, of, &args, call.start())?;
+            if self.is_own(name, of.as_ref()) {
+                return None;
+            }
+            // Only what it defines is used, as after an `import` of it.
+            let is_loaded = || {
+                let file = args
+                    .first()
+                    .and_then(|arg| Literal::read(&self.text[arg.clone()]));
+                let is_script = file.is_none_or(|file| changes(stem(&file.text)));
+                let is_main = self.text[call.end..end].contains("run_name");
+                !is_script && !is_main && self.is_used(call.start..end)
+            };
+            if name == "run_path" && is_loaded() {
+                return None;
+            }
+            let mut call = self.call(name, of, &args, call.start)?;
             // `open('a.py', 'w').close()`
             if call.does == What::Write && self.text[end..].starts_with(".close()") {
                 call.does = What::Empty;
             }
             Some(call)
         });
-        let shell = SHELL.find_iter(self.text).find(is_code).map(|_| Call {
+        let mut shell = SHELL.captures_iter(self.text).filter(|found| {
+            let is_part = found
+                .name("file")
+                .is_some_and(|file| is_part_of_program(file.as_str()));
+            !is_part && found.get(0).is_some_and(|found| is_code(&found))
+        });
+        let shell = shell.next().map(|_| Call {
             does: What::Start,
             files: None,
             to: None,
@@ -367,7 +505,8 @@ impl<'a> Code<'a> {
         let last = of.clone().map(|of| name_of_module(&self.text[of]));
         // Of a module, which is given the file: `os.remove(p)`. Without one it
         // can be a function that the code has from it.
-        let is_module = last.is_some_and(|of| MODULES.contains(&of));
+        let is_taken = last.is_none() && self.is_taken(name);
+        let is_module = is_taken || last.is_some_and(|of| MODULES.contains(&of));
         let is_given = is_module || (last.is_none() && self.text.contains("fs"));
         let mode = |mode: Option<Range<usize>>| {
             let mode = value(mode).and_then(|mode| mode.into_iter().next())?;
@@ -451,7 +590,7 @@ impl<'a> Code<'a> {
             "rename" | "renames" | "renameSync" | "move" | "moveSync" | "mv" if is_given => {
                 move_to(arg(0), arg(1))
             }
-            "replace" if last == Some("os") => move_to(arg(0), arg(1)),
+            "replace" if last == Some("os") || is_taken => move_to(arg(0), arg(1)),
             // `p.replace(q)` of a path. That of a text changes no file.
             "rename" | "replace" if args.len() == 1 && self.is_path(of.clone()?, at) => {
                 move_to(of, arg(0))
@@ -497,7 +636,7 @@ impl<'a> Code<'a> {
                 modules.contains(&of)
             }
             None => match name {
-                "run" | "call" | "Command" => false,
+                "run" | "call" | "Command" => self.is_taken(name),
                 // That of Python runs code.
                 "exec" => self.text.contains("child_process"),
                 _ => true,
@@ -826,6 +965,47 @@ const MODULES: &[&str] = &[
     "tarfile",
 ];
 
+/// `gen` for `scripts/gen.mjs`.
+fn stem(path: &str) -> &str {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    name.split('.').next().unwrap_or(name)
+}
+
+/// Whether a file that code loads is a part of what the project makes, or a
+/// test, by its folder and name: `./static/page.js`, `./test/page.test.mjs`.
+/// Any other is a script, which can change files: `./gen.mjs`.
+fn is_part_of_program(path: &str) -> bool {
+    const PARTS: &[&str] = &[
+        "__mocks__",
+        "__tests__",
+        "app",
+        "apps",
+        "client",
+        "components",
+        "fixtures",
+        "lib",
+        "mocks",
+        "node_modules",
+        "pages",
+        "public",
+        "server",
+        "spec",
+        "src",
+        "static",
+        "stub",
+        "stubs",
+        "test",
+        "tests",
+        "vendor",
+        "web",
+    ];
+    const SCRIPTS: &[&str] = &["bin", "script", "scripts", "tools"];
+    let mut folders = path.split('/').rev().skip(1);
+    let is_part = folders.clone().any(|folder| PARTS.contains(&folder));
+    let is_script = folders.any(|folder| SCRIPTS.contains(&folder)) || changes(stem(path));
+    (is_part || is_test_file(path)) && !is_script
+}
+
 /// A name with its parts at the start of an expression, and whether it is a
 /// call.
 static NAME: LazyLock<Regex> = LazyLock::new(|| {
@@ -1038,6 +1218,14 @@ mod tests {
             ),
             ("shutil.copy(name, 'b.py')", Write(paths(&["b.py"]))),
             ("open(my $file, '>', 'a.txt');", Write(paths(&["a.txt"]))),
+            // Under a name that the code gives it.
+            ("import {writeFile as w} from 'fs/promises'; await w('a.ts', 'x')", Write(paths(&["a.ts"]))),
+            ("const { readFileSync, writeFileSync: put } = require(\"node:fs\");\nput('a.ts', x);", Write(paths(&["a.ts"]))),
+            ("const save = fs.writeFileSync;\nsave('a.ts', x);", Write(paths(&["a.ts"]))),
+            (
+                "from shutil import (\n    copyfile as cf,\n    rmtree,\n)\ncf('a.py', 'b.py')",
+                Copy { paths: paths(&["a.py"]), to: paths(&["b.py"]).remove(0) },
+            ),
             // Changed: it reads them first, or adds to them.
             ("s = open('a.py').read()\nopen('a.py', 'w').write(s.replace('a', 'b'))", Edit(paths(&["a.py"]))),
             ("p = 'a.py'\ns = open(p).read()\nopen(p, 'w').write(s + 'x')", Edit(paths(&["a.py"]))),
@@ -1105,6 +1293,16 @@ mod tests {
             ),
             ("shutil.rmtree('test')", &["test"], true),
             (
+                "from shutil import rmtree as gone; gone('test')",
+                &["test"],
+                true,
+            ),
+            (
+                "from os import remove, path\nremove('a.py')",
+                &["a.py"],
+                false,
+            ),
+            (
                 "require('fs').rmSync('test/a.test.ts')",
                 &["test/a.test.ts"],
                 false,
@@ -1150,6 +1348,11 @@ mod tests {
         for (code, from, to) in [
             ("os.rename('a.py', 'b.py')", "a.py", "b.py"),
             ("os.replace('a.py', 'b.py')", "a.py", "b.py"),
+            (
+                "from os import replace as put; put('a.py', 'b.py')",
+                "a.py",
+                "b.py",
+            ),
             ("Path('a.py').rename('b.py')", "a.py", "b.py"),
             ("p = Path('a.py')\np.replace(Path('b.py'))", "a.py", "b.py"),
             ("fs.renameSync('a.ts', 'b.ts')", "a.ts", "b.ts"),
@@ -1165,6 +1368,9 @@ mod tests {
             "",
             "print(open('a.py').read())",
             "import json\nprint(json.load(open('a.json'))['x'])",
+            "from os import path, remove\nprint(path.exists('a.py'))",
+            "from subprocess import run\nrun(['git', 'status'])",
+            "import { writeFile as w } from 'fs'; console.log('w(1)'); a.w('b.ts'); draw('b.ts')",
             "console.log(require('./package.json').version)",
             "const { a } = require('./src/a'); import b from './b.mjs'; import 'dotenv/config';",
             "fd = os.open('a.py', os.O_RDONLY)",
@@ -1183,6 +1389,20 @@ mod tests {
             "import subprocess\nprint(subprocess.run(['git', 'status', '--short'], capture_output=True))",
             "require('child_process').execSync('git log --oneline | head')",
             "os.system('ls -la')",
+            // Functions of its own, with the names of those of the library.
+            "def unlink(path, **kw): paths.pop(path, None)\ndef replace(src, dst):\n    paths[dst] = paths.pop(src)\nwith patch.object(Path, 'unlink', unlink), patch.object(P.os, 'replace', replace):\n    P.save(Path('/fake/a.json'))",
+            "class Store:\n    def remove(self, key): self.rows.pop(key)\n    def rename(self, key): self.unlink(key)\n    def unlink(self, key): pass",
+            "const rm = (key) => rows.delete(key);\nconst fs = new Map();\nrm('a')",
+            "copy = lambda a, b: b\ncopy('a.py', 'b.py')",
+            // The functions of another file.
+            "import runpy\ncheck = runpy.run_path('gate.py')['check']\nprint(check('rm -rf /'))",
+            "import runpy; print(runpy.run_path('gate.py')['LIMIT'])",
+            "ns = runpy.run_path('tools/gate.py')\nprint(ns['check']('x'))",
+            // Parts of the program, and tests.
+            "const lib = require('./static/lib.min.js');\nrequire('./static/page.js');\nconsole.log(globalThis.page.rows(1));",
+            "await import('./test/page.test.mjs');",
+            "import './a.spec.ts';",
+            "require('../src/polyfill')",
         ] {
             assert_eq!(done(code), [], "{code}");
         }
@@ -1202,6 +1422,40 @@ mod tests {
             // Another file with code.
             ("exec(open('gen.py').read())", Does::MayEdit),
             ("import runpy; runpy.run_path('gen.py')", Does::MayEdit),
+            (
+                "import runpy\nif True:\n    runpy.run_path('one.py')",
+                Does::MayEdit,
+            ),
+            ("import runpy; _ = runpy.run_path('one.py')", Does::MayEdit),
+            (
+                "import runpy\nns = runpy.run_path('one.py', run_name='__main__')",
+                Does::MayEdit,
+            ),
+            (
+                "import runpy\nrunpy.run_path('scripts/migrate.py')['main']()",
+                Does::MayEdit,
+            ),
+            (
+                "import runpy, sys\nns = runpy.run_path(sys.argv[1])",
+                Does::MayEdit,
+            ),
+            // The function of its own calls the library's.
+            (
+                "def rm(p): os.remove(p)\nrm('a.py')",
+                Does::Remove {
+                    paths: paths(&["a.py"]),
+                    is_deep: false,
+                },
+            ),
+            (
+                "const rm = (p) => fs.rmSync(p);\nrm('a.py')",
+                Does::Remove {
+                    paths: paths(&["a.py"]),
+                    is_deep: false,
+                },
+            ),
+            ("require('./src/scripts/seed')", Does::MayEdit),
+            ("require('./src/generate')", Does::MayEdit),
             ("require('./scripts/gen')", Does::MayEdit),
             ("await import('./gen.mjs')", Does::MayEdit),
             ("import './gen.mjs'", Does::MayEdit),

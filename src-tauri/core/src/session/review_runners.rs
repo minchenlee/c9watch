@@ -159,6 +159,8 @@ impl Found {
                     || starts("--failure-exit-code")
             }
         };
+        // Also when there is no such script.
+        let hides_status = hides_status || has(&["--if-present"]);
         Self {
             by_status: self.by_status && !hides_status,
             goes_on: self.goes_on
@@ -694,20 +696,8 @@ fn script_run(interpreter: &str, args: &[String]) -> Option<Found> {
     if matches!(interpreter, "node" | "tsx") && args.iter().any(|arg| arg == "--test") {
         return test(Runner::Tap);
     }
-    let at = skip_options(
-        args,
-        0,
-        &["-r", "--require", "--import", "--loader", "-W", "-X", "-I"],
-    );
-    // `node -e '…'`, `python -c '…'`, `bash -n file`.
-    if args[..at.min(args.len())]
-        .iter()
-        .any(|arg| matches!(arg.as_str(), "-e" | "-c" | "-p" | "-n" | "--check" | "-"))
-    {
-        return None;
-    }
-    let file = args.get(at)?;
-    let rest = &args[at + 1..];
+    let at = script_at(interpreter, args)?;
+    let (file, rest) = (&args[at], &args[at + 1..]);
     match (tool_name(file).as_str(), rest.first().map(String::as_str)) {
         ("manage" | "setup", Some("test")) => return test(Runner::Unittest),
         ("manage" | "setup", Some("check")) => return check(Runner::Script),
@@ -716,6 +706,44 @@ fn script_run(interpreter: &str, args: &[String]) -> Option<Found> {
         _ => {}
     }
     file_run(file)
+}
+
+/// Where the script is among the arguments of an interpreter or a shell.
+/// `None`: it is given code (`node -e '…'`, `python -c '…'`), or only looks at
+/// the script (`bash -n file`).
+pub(super) fn script_at(interpreter: &str, args: &[String]) -> Option<usize> {
+    let at = skip_options(args, 0, options_with_value(interpreter));
+    let options = args.get(..at)?;
+    let is_code =
+        |arg: &String| matches!(arg.as_str(), "-e" | "-c" | "-p" | "-n" | "--check" | "-");
+    // `python3 -Bc 'import app; …'`, `python3 - <<EOF`
+    let is_script = |file: &String| file != "-" && !file.contains(['\n', ';', '(']);
+    (!options.iter().any(is_code) && args.get(at).is_some_and(is_script)).then_some(at)
+}
+
+/// The options of an interpreter or a shell that take the word after them.
+pub(super) fn options_with_value(interpreter: &str) -> &'static [&'static str] {
+    match interpreter {
+        name if is_python(name) => &["-W", "-X"],
+        "node" | "tsx" | "ts-node" => &[
+            "-C",
+            "--conditions",
+            "--experimental-loader",
+            "--import",
+            "--loader",
+            "-P",
+            "--project",
+            "-r",
+            "--require",
+            "--tsconfig",
+        ],
+        "ruby" => &["-C", "-E", "-I", "-r"],
+        "perl" => &["-I"],
+        "php" => &["-d"],
+        "lua" => &["-l"],
+        "pwsh" => &["-ExecutionPolicy"],
+        _ => &["-o", "+o", "-O", "+O", "--init-file", "--rcfile"],
+    }
 }
 
 /// `login.test.ts`, `login_test.rb`, `test_login.py`.

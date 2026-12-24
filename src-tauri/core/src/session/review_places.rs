@@ -109,14 +109,35 @@ impl Places {
 
     /// For a folder that is in no repository, or in one that is gone: the
     /// first folder on the way to it from the user's home, or the second
-    /// from the root.
+    /// from the root. When that is still there, the first that is gone.
     fn top(&self, folder: &Path) -> PathBuf {
         let home = self.home.as_deref();
         let depth = match home.filter(|home| folder.starts_with(home)) {
             Some(home) => home.components().count() + 1,
             None => 3,
         };
-        folder.components().take(depth).collect()
+        let mut ways: Vec<&Path> = folder.ancestors().collect();
+        ways.truncate((ways.len() + 1).saturating_sub(depth));
+        let gone = ways.iter().rev().find(|way| !way.exists());
+        let top = gone.or(ways.last()).copied();
+        top.unwrap_or(folder).to_path_buf()
+    }
+
+    /// Whether `checkout` is a repository or a worktree, as far as the disk
+    /// and its name tell.
+    pub fn is_repository(&self, checkout: &Path) -> bool {
+        checkout.join(".git").exists() || worktree_by_name(checkout).as_deref() == Some(checkout)
+    }
+
+    /// Whether nothing tells what was in `checkout`: it is gone, and was not
+    /// in a temporary folder.
+    pub fn is_unknown(&self, checkout: &Path) -> bool {
+        !checkout.exists() && !self.is_repository(checkout) && temporary(checkout).is_none()
+    }
+
+    /// Whether the session made `checkout`: a worktree or a clone.
+    pub fn is_made(&self, checkout: &Path) -> bool {
+        self.made.iter().any(|made| made == checkout)
     }
 
     /// Whether what runs at `place` can be about `checkout` too: a folder
@@ -126,20 +147,18 @@ impl Places {
             return false;
         };
         let known = self.made.iter().chain([&self.here]);
+        let mut names = inner.iter().filter_map(|name| name.to_str());
         let is_checkout = known.into_iter().any(|known| *known == place.checkout)
             || place.checkout.join(".git").exists()
             // `.claude/worktrees/fix` is in the checkout that it is made from.
-            || [".claude", ".worktrees", "worktrees"]
-                .iter()
-                .any(|name| inner.starts_with(name));
+            || names.next().is_some_and(holds_worktrees);
         !is_checkout
     }
 
     /// Whether `checkout` is there to try something in: the session made it,
     /// or it is in a temporary folder.
     pub fn is_for_trying(&self, checkout: &Path) -> bool {
-        self.here != checkout
-            && (self.made.iter().any(|made| made == checkout) || temporary(checkout).is_some())
+        self.here != checkout && (self.is_made(checkout) || temporary(checkout).is_some())
     }
 }
 
@@ -161,28 +180,41 @@ fn repository(folder: &Path) -> Option<PathBuf> {
 
 /// The worktree that `folder` is in, by the names that tools give them:
 /// `.claude/worktrees/<name>`, `.worktrees/<name>`. Any other
-/// `worktrees/<name>` is one when it is gone: what is there shows itself.
+/// `worktrees/<name>` is one when it is gone, and so is `.wt/<name>` in a
+/// repository: what is there shows itself.
 fn worktree_by_name(folder: &Path) -> Option<PathBuf> {
     let parts: Vec<_> = folder.components().collect();
     let up_to = |end: usize| parts[..end].iter().collect::<PathBuf>();
-    let at = (0..parts.len().checked_sub(1)?).rev().find(|at| {
-        let is = |at: usize, name: &str| parts[at].as_os_str() == name;
-        is(*at, ".worktrees")
-            || (is(*at, "worktrees")
-                && ((*at > 0 && is(at - 1, ".claude")) || !up_to(at + 2).exists()))
-    })?;
+    let mut all = 0..parts.len().checked_sub(1)?;
+    let is = |at: usize, name: &str| parts[at].as_os_str() == name;
+    let is_gone = |at: usize| !up_to(at + 2).exists();
+    let by_name = |at: &usize| {
+        let is_of_claude = *at > 0 && is(at - 1, ".claude");
+        is(*at, ".worktrees") || (is(*at, "worktrees") && (is_of_claude || is_gone(*at)))
+    };
+    let in_hidden = |at: &usize| {
+        let name = parts[*at].as_os_str().to_string_lossy();
+        name.starts_with('.') && up_to(*at).join(".git").exists() && is_gone(*at)
+    };
+    let named = all.clone().rev().find(by_name);
+    let at = named.or_else(|| all.find(in_hidden))?;
     Some(up_to(at + 2))
+}
+
+/// Whether a folder with this name in a checkout is a place for worktrees.
+fn holds_worktrees(name: &str) -> bool {
+    name.starts_with('.') || name == "worktrees"
 }
 
 /// The folder that `folder`, in `.claude/worktrees/fix`, is a copy of.
 fn in_checkout_around(folder: &Path) -> Option<PathBuf> {
     let worktree = worktree_by_name(folder)?;
     let mut around = worktree.ancestors().skip(1);
-    let is_for_tools = |folder: &&Path| {
+    let is_for_them = |folder: &&Path| {
         let name = folder.file_name().and_then(|name| name.to_str());
-        matches!(name, Some("worktrees" | ".worktrees" | ".claude"))
+        name.is_some_and(holds_worktrees)
     };
-    let checkout = around.find(|folder| !is_for_tools(folder))?;
+    let checkout = around.find(|folder| !is_for_them(folder))?;
     Some(checkout.join(folder.strip_prefix(&worktree).ok()?))
 }
 
@@ -300,6 +332,12 @@ mod tests {
         let found = places.look_up(Path::new("/tmp/app/web")).checkout;
         assert_eq!(found, real_path(Path::new("/tmp/app")));
         assert!(!places.is_for_trying(&found));
+        // The first folder that is gone, below one that is there.
+        let places = Places::new(Some(Path::new("/work/app")), None, Vec::new());
+        let gone = Path::new("/usr/share/c9watch-gone");
+        assert_eq!(places.look_up(&gone.join("web/src")).checkout, gone);
+        assert!(places.is_unknown(gone) && !places.is_unknown(Path::new("/usr/share")));
+        assert!(!places.is_unknown(Path::new("/tmp/c9watch-gone")));
         // One in a worktree that is gone by now.
         let gone = Path::new("/work/app/.claude/worktrees/fix");
         assert_eq!(Places::new(Some(gone), None, Vec::new()).here(), gone);

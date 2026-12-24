@@ -256,7 +256,10 @@ fn a_run_in_another_checkout_says_nothing_about_the_work() {
         vec![edited(30, "src/calc.ts", "s1"), ran(40, FAILED, "s2")],
     );
     assert_eq!(kinds(&fails_there), []);
-    assert_eq!(fails_there.verdict.level, VerdictLevel::Passed);
+    assert_eq!(
+        fails_there.verdict.text,
+        "No flags. The last test run passed, but a later one failed in another folder (`npm test`)."
+    );
     // It goes to the main agent's files for the tests.
     let tests_here = |status: ActivityStatus| {
         let from_worktree = command(30, "cd /repo/app && npm test", status, "s1");
@@ -336,9 +339,21 @@ fn a_subagent_without_a_record_may_have_done_anything() {
     assert_eq!(review(Some(30), OK).level, VerdictLevel::Passed);
     assert_eq!(review(Some(60), FAILED).level, VerdictLevel::Passed);
 
-    // It may have run the tests.
+    // It may have run the tests, also again.
     let main = main_agent(vec![edited(5, CODE, "e1"), started(20, Some(30), "a1")]);
     assert_eq!(kinds(&card_of(main, &[])), []);
+    let after_failure = |end: u32| {
+        let helper = started(5, Some(end), "a1");
+        let main = vec![edited(5, CODE, "e1"), helper, ran(10, FAILED, "c1")];
+        card_of(main_agent(main), &[])
+    };
+    assert_eq!(kinds(&after_failure(8)), [FlagKind::ClaimedSuccess]);
+    let review = after_failure(60);
+    assert_eq!(kinds(&review), []);
+    assert_eq!(
+        review.verdict.text,
+        "No flags. The last test run failed, but a subagent whose record is not there ran after it and may have run the tests again."
+    );
 }
 
 /// The record of a fork begins with what the agent before it did.

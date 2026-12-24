@@ -42,15 +42,16 @@ fn the_same_tests_by_their_names() {
     check(&[
         ("npm test", "npm test", Covers),
         ("npm test", "npm run test", Covers),
-        ("npm run test:unit", "npm test", Covers),
         ("npm test -- a.test.ts", "npm test", Covers),
         ("npm test", "npm test -- a.test.ts", Narrower),
         ("npm test -- a.test.ts", "npm test -- b.test.ts", Other),
         ("npm run test:e2e", "npm run test:unit", Other),
+        // What another script runs is not known.
+        ("npm run test:unit", "npm test", Maybe),
         ("npm run test:e2e", "npm test", Maybe),
         ("npm test", "npm run test:unit", Maybe),
         ("npx vitest run src/a.test.ts", "npx vitest run", Covers),
-        ("npx vitest run src/a.test.ts", "npm test", Covers),
+        ("npx vitest run src/a.test.ts", "npm test", Maybe),
         ("npm test", "npx vitest run src/a.test.ts", Narrower),
         ("npm test", "npx vitest run", Maybe),
         ("npx playwright test", "npm test", Maybe),
@@ -66,7 +67,7 @@ fn the_same_tests_by_their_names() {
             Covers,
         ),
         ("npm test -- src/login.test.ts", "npm test -- login", Maybe),
-        ("cargo test", "make test", Covers),
+        ("cargo test", "make test", Maybe),
         ("cargo test", "npm test", Other),
         ("make test", "npm test", Maybe),
         ("make test", "make lint test", Covers),
@@ -84,7 +85,7 @@ fn the_same_tests_by_their_names() {
         ("python tests/test_a.py", "pytest", Maybe),
         ("pytest tests/a.py::test_x", "pytest tests/a.py", Covers),
         ("pytest tests/a.py", "python3 -m pytest -q", Covers),
-        ("pytest tests/", "pytest ./tests -n 4", Covers),
+        ("pytest tests/", "pytest ./tests -v", Covers),
         ("pytest", "pytest -q .", Covers),
         ("pytest tests/a", "pytest tests/ab", Other),
         ("pytest", "pytest tests/unit", Narrower),
@@ -92,7 +93,15 @@ fn the_same_tests_by_their_names() {
         ("pytest", "pytest tests", Maybe),
         ("npx vitest run", "npx vitest run src", Maybe),
         ("node --test", "node --test 'test/**/*.test.js'", Maybe),
-        ("npx mocha 'test/**/*.js'", "npx mocha test/", Covers),
+        // Not what is in the folders there.
+        ("npx mocha 'test/**/*.js'", "npx mocha test/", Maybe),
+        ("npx mocha test/a/b.js", "npx mocha test", Maybe),
+        ("npx mocha test/a.js", "npx mocha test", Covers),
+        (
+            "npx mocha test/a/b.js",
+            "npx mocha --recursive test",
+            Covers,
+        ),
         (
             "npx mocha 'test/**/*.js'",
             "npx mocha 'test/**/*login*.js'",
@@ -141,16 +150,33 @@ fn the_same_tests_by_their_options() {
         ("npm test -- --reporter dot | tail -3", "npm test", Covers),
         ("npm test", "npm test -- --run", Covers),
         ("npx vitest --run src/a.test.ts", "npx vitest --run", Covers),
-        ("npx mocha", "npx mocha -t 10000", Covers),
         ("npx jest", "npx jest --color always --bail 1", Covers),
         ("cargo test -- --nocapture", "cargo test", Covers),
         ("cargo test", "RUST_BACKTRACE=1 cargo test -q", Covers),
-        ("pytest -x", "pytest -q --tb=short -n auto", Covers),
+        ("pytest -x", "pytest -q --tb=short", Covers),
         ("pytest", "pytest -p no:cacheprovider -xvs", Covers),
         ("go test ./...", "go test -count=1 ./... -v", Covers),
-        ("go test ./...", "go test -p 1 ./...", Maybe),
-        ("dotnet test", "dotnet test --no-build -v q", Covers),
+        ("dotnet test", "dotnet test -v q", Covers),
         ("uv run pytest -x -q", "uv run pytest", Covers),
+        // These too, but what comes of the tests can depend on them.
+        ("npx mocha", "npx mocha -t 10000", Maybe),
+        ("npx mocha -t 10000", "npx mocha -t 10000", Covers),
+        ("npx jest", "npx jest --runInBand", Maybe),
+        (
+            "npx playwright test",
+            "npx playwright test --workers=1",
+            Maybe,
+        ),
+        ("pytest", "pytest -n auto", Maybe),
+        ("pytest -n auto", "pytest -n auto -q", Covers),
+        ("pytest -n auto", "pytest", Maybe),
+        ("pytest", "python3 -Im pytest", Maybe),
+        ("go test ./...", "go test -p 1 ./...", Maybe),
+        ("dotnet test", "dotnet test --no-build -v q", Maybe),
+        ("cargo test", "RUST_LOG=debug cargo test", Maybe),
+        ("npm test", "TMPDIR=/tmp/x npm test", Maybe),
+        ("pytest", "PYTHONPATH=src pytest", Covers),
+        ("pytest", "PYTHONPATH=/opt/lib pytest", Maybe),
         // Fewer run.
         ("npm test", "npm run test -- -t login", Narrower),
         ("cargo test", "cargo test --lib", Narrower),
@@ -321,7 +347,8 @@ fn the_same_tests_by_their_packages() {
         // There is only one.
         ("one: cargo test --workspace", "one: cargo test", Covers),
         ("one: cargo test", "one: cargo test -p one", Covers),
-        ("cargo nextest run", "cargo test", Covers),
+        // The one starts a program for each test.
+        ("cargo nextest run", "cargo test", Maybe),
         ("cargo test", "cargo nextest run", Maybe),
     ]);
 }
@@ -332,10 +359,10 @@ fn the_same_tests_in_another_folder() {
         ("web: npm test", "api: npm test", Other),
         ("web: npm test", "npm test", Maybe),
         ("npm test", "web: npm test", Maybe),
-        ("web: pytest tests", "pytest web/tests", Covers),
+        ("web: pytest tests", "pytest web/tests", Maybe),
         ("web: pytest tests", "pytest web/tests -k login", Maybe),
-        ("web: go test", "go test ./...", Covers),
-        ("web: go test ./a", "go test ./web/a", Covers),
+        ("web: go test", "go test ./...", Maybe),
+        ("web: go test ./a", "go test ./web/a", Maybe),
         ("web: npm test", "api: make test", Maybe),
     ]);
     // The folder is not known.
@@ -365,7 +392,7 @@ fn the_same_checks() {
         ("cargo build", "cargo test", Covers),
         ("cargo build", "cargo test login", Covers),
         ("cargo build", "cargo test --lib", Other),
-        ("cargo build --release", "cargo test", Other),
+        ("cargo build --release", "cargo test", Maybe),
         ("root: cargo build -p core", "root: cargo test", Other),
         ("root: cargo build", "root: cargo test --workspace", Covers),
         ("cargo clippy", "cargo test", Other),
@@ -387,9 +414,30 @@ fn the_values_of_what_a_command_names() {
         (&each("a b"), &each("b a"), Covers),
         (&each("a b"), &each("a"), Narrower),
         (&each("a b"), &each("c"), Other),
-        // Not known.
-        ("pytest $FILES", "pytest $FILES", Covers),
-        ("pytest $FILES", "pytest", Covers),
+        (
+            "pytest tests/x.py",
+            &each("a b c d e f g h i j k l m n o p q r"),
+            Maybe,
+        ),
+        (
+            "python -m unittest tests.test_b",
+            "for t in a b; do python -m unittest tests.test_$t; done",
+            Covers,
+        ),
+        (
+            "go test ./web",
+            "for p in web api; do go test ./$p; done",
+            Covers,
+        ),
+        ("pytest -k b", "for t in a b; do pytest -k $t; done", Covers),
+        (
+            "cargo test --test b",
+            "for t in a b; do cargo test --test $t; done",
+            Covers,
+        ),
+        // Not known, and it can be something else each time.
+        ("pytest $FILES", "pytest $FILES", Maybe),
+        ("pytest $FILES", "pytest", Maybe),
         ("pytest $FILES", "pytest tests/a.py", Maybe),
         ("pytest tests/a.py", "pytest $FILES", Maybe),
         ("pytest", "pytest $FILES", Maybe),
@@ -433,7 +481,7 @@ fn a_run_of_several_is_the_sum_of_its_parts() {
 fn the_files_that_a_run_is_about() {
     let is_about = |command: &str, path: &str| {
         let (scope, path) = (of(command), Path::new(path));
-        scope.knows(path) && scope.is_around(path)
+        scope.knows(path, &[]) && scope.is_around(path)
     };
     for (command, path) in [
         ("npm test", "/app/src/a.ts"),
@@ -495,6 +543,15 @@ fn the_part_of_the_tests_that_ran() {
         // Which package it is in is not known.
         ("cargo test", "/app/core/a.rs"),
         ("cargo test -p core", "/app/core/a.rs"),
+        // The file of tests that was edited.
+        ("cargo test --test login", "/app/tests/login.rs"),
+        ("cargo test --test login --test cart", "/app/tests/cart.rs"),
+        ("cargo test --tests", "/app/tests/login.rs"),
+        ("cargo nextest run --test login", "/app/tests/login/main.rs"),
+        (
+            "root: cargo test -p core --test login",
+            "core:/app/root/core/tests/login.rs",
+        ),
         // In one environment.
         ("tox -e py312", "/app/src/a.py"),
         // A linter with fewer rules checks all files.
@@ -514,6 +571,17 @@ fn the_part_of_the_tests_that_ran() {
         ("pytest web/tests", "/app/api/a.py"),
         ("cargo test login", "/app/login/src/a.rs"),
         ("cargo test --lib", "/app/src/a.rs"),
+        ("cargo test --lib", "/app/tests/login.rs"),
+        ("cargo test --test login", "/app/src/login.rs"),
+        ("cargo test --test login", "/app/src/main.rs"),
+        ("cargo test --test login", "/app/tests/cart.rs"),
+        ("cargo test --test login", "/app/tests/common/mod.rs"),
+        ("cargo test --test login fails", "/app/tests/login.rs"),
+        (
+            "cargo test --test login -- --skip fails",
+            "/app/tests/login.rs",
+        ),
+        ("cargo test --test login", ""),
         ("go test ./web", "/app/web/api/a.go"),
         ("go test", "/app/web/a.go"),
         ("go test", ""),
@@ -533,6 +601,11 @@ fn the_part_of_the_tests_that_ran() {
         ("root: cargo test", "core:/app/root/core/a.rs", "app"),
         ("root: cargo test -p core", "app:/app/root/src/a.rs", "core"),
         ("root/core: cargo clippy", "app:/app/root/src/a.rs", "core"),
+        (
+            "root: cargo test -p core --test login",
+            "app:/app/root/tests/login.rs",
+            "core",
+        ),
     ] {
         let expected = Some(Part::Package(package.to_string()));
         assert_eq!(part(command, path), expected, "{command}: {path}");

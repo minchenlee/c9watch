@@ -44,6 +44,8 @@ pub(crate) struct Act {
     pub around: Vec<Meaning>,
     /// The texts that it puts in the place of others, when it tells.
     pub replaced: Vec<(String, String)>,
+    /// It takes lines out of a file, or makes them comments.
+    pub cuts: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -96,6 +98,8 @@ pub(crate) enum Does {
     /// `git worktree add`, `git clone`: the folder is that of a new
     /// checkout.
     NewCheckout,
+    /// `git worktree remove`: takes the checkout in this folder away.
+    DropCheckout(PathBuf),
 }
 
 /// Which version of a file git puts back.
@@ -124,8 +128,6 @@ pub(crate) fn acts(command: &str, start: Option<&Path>, home: Option<&Path>) -> 
         let folder = works_in(&segment.words, command_at.folder.as_deref(), home);
         let folder = folder.filter(|_| is_here);
         let mut add = |does: Does, folder: Option<PathBuf>| {
-            let text = as_written.words.join(" ");
-            let line = text.lines().next().unwrap_or_default();
             let around = match does {
                 Does::Run => said_around(as_written, &command_at.set),
                 _ => Vec::new(),
@@ -134,14 +136,19 @@ pub(crate) fn acts(command: &str, start: Option<&Path>, home: Option<&Path>) -> 
                 Does::Edit(_) | Does::Write(_) => replaced(segment),
                 _ => Vec::new(),
             };
+            let cuts = matches!(does, Does::Edit(_)) && cuts(segment, &replaced);
             out.push(Act {
                 at,
                 folder,
-                text: truncate_chars(line, SHOWN_MAX_CHARS),
+                text: match does {
+                    Does::Run => shown_words(&as_written.words),
+                    _ => shown(as_written),
+                },
                 run: (does == Does::Run).then(|| segment.clone()),
                 does,
                 around,
                 replaced,
+                cuts,
             });
         };
         if run_in(&as_written.words).is_some() {
@@ -167,6 +174,25 @@ pub(crate) fn acts(command: &str, start: Option<&Path>, home: Option<&Path>) -> 
         in_run &= segment.op == "|";
     }
     out
+}
+
+/// A part of a command as the card shows it in a sentence, with the files
+/// that its output goes to: `cat > src/a.ts`.
+fn shown(segment: &Segment) -> String {
+    let files = segment.redirects.iter().filter(|to| to.fd != 2);
+    let files = files.filter_map(|to| match to.kind {
+        RedirectKind::Write => Some(format!("> {}", to.target)),
+        RedirectKind::Append => Some(format!(">> {}", to.target)),
+        _ => None,
+    });
+    let words: Vec<String> = segment.words.iter().cloned().chain(files).collect();
+    shown_words(&words)
+}
+
+/// The words of a command as the card shows them in a sentence.
+pub(super) fn shown_words(words: &[String]) -> String {
+    let text = words.join(" ");
+    truncate_chars(text.lines().next().unwrap_or_default(), SHOWN_MAX_CHARS)
 }
 
 /// What `command`, which the code of another one starts, does besides its
@@ -219,6 +245,8 @@ fn replaced_by_sed(script: &str) -> Option<(String, String)> {
         match c {
             '\\' => match chars.next()? {
                 'n' => parts[part].push('\n'),
+                // Perl: `\Qa * b\E`
+                'Q' | 'E' => {}
                 other => parts[part].push(other),
             },
             c if c == mark && part == 1 => break,
@@ -228,6 +256,30 @@ fn replaced_by_sed(script: &str) -> Option<(String, String)> {
     }
     let [old, new] = parts;
     Some((old, new))
+}
+
+/// Whether `sed -i` takes lines out of a file: `/it('a'/,/^});/d`. Or whether
+/// a command that has the texts `replaced` makes comments of them, or puts
+/// nothing in the place of a pattern.
+fn cuts(segment: &Segment, replaced: &[(String, String)]) -> bool {
+    static DELETES: LazyLock<Regex> = LazyLock::new(|| {
+        let address = r"(?:[0-9]+|\$|\+[0-9]+|/(?:[^/\\\n]|\\.)*/I?)";
+        let command = format!(r"(?:{address}\s*(?:,\s*{address}\s*)?)?!?\s*[dDcq]");
+        let pattern = format!(r"(?:^|[;{{\n])\s*{command}\s*(?:[;}}\n\\]|$)");
+        Regex::new(&pattern).expect("a valid pattern")
+    });
+    let is_comment = |text: &str| {
+        let marks = ["//", "/*", "#", "--", "\"\"\"", "<!--"];
+        marks.iter().any(|mark| text.trim_start().starts_with(mark))
+    };
+    let is_sed = program_at(&segment.words)
+        .and_then(|program| launched(&segment.words[program.at..]))
+        .is_some_and(|words| tool_name(&words[0]) == "sed");
+    (is_sed && segment.words.iter().any(|word| DELETES.is_match(word)))
+        || replaced.iter().any(|(old, new)| {
+            let is_blank = new.trim().is_empty() && old.contains(".*");
+            is_blank || (is_comment(new) && !is_comment(old))
+        })
 }
 
 /// Whether a run also rewrites the code that it checks: `eslint --fix`,
@@ -385,8 +437,14 @@ fn git(args: &[String], cx: &Context) -> Option<Does> {
         "merge" => Does::Merge,
         "pull" | "rebase" => Does::Update,
         "clone" => Does::NewCheckout,
-        "worktree" if names().next().is_some_and(|name| name == "add") => Does::NewCheckout,
-        "worktree" => return None,
+        "worktree" => {
+            let mut words = names().map(String::as_str);
+            match words.next() {
+                Some("add") => Does::NewCheckout,
+                Some("remove") => Does::DropCheckout(cx.files(words)?.pop()?),
+                _ => return None,
+            }
+        }
         "am" | "cherry-pick" | "revert" => edit(),
         "apply" if has(&["--check", "--stat", "--numstat", "--summary", "--cached"]) => {
             return None
@@ -446,13 +504,11 @@ fn git(args: &[String], cx: &Context) -> Option<Does> {
             };
             return restored(args, from, cx);
         }
-        "reset" if has(&["--hard"]) && names().all(|name| version(name) == From::Head) => {
-            Does::Restore {
-                paths: Vec::new(),
-                from: From::Head,
-            }
-        }
-        "reset" if has(&["--hard", "--keep", "--merge"]) => Does::FromGit,
+        "reset" if has(&["--hard"]) => Does::Restore {
+            paths: Vec::new(),
+            from: names().next().map_or(From::Head, |name| version(name)),
+        },
+        "reset" if has(&["--keep", "--merge"]) => Does::FromGit,
         "reset" => Does::Unstage,
         "clean" => (!has(&["--dry-run", "-n"])).then_some(Does::FromGit)?,
         "submodule" => has(&["update", "add", "sync"]).then_some(Does::FromGit)?,
@@ -720,7 +776,7 @@ mod tests {
                     "git checkout -- 'src/*.ts'",
                     "git switch main",
                     "git restore \"$file\"",
-                    "git reset --hard HEAD~1",
+                    "git reset --keep HEAD~1",
                     "git clean -fd",
                     "git submodule update --init",
                     // Not the last one.
@@ -790,6 +846,13 @@ mod tests {
                 ],
             ),
             (
+                Some(Restore {
+                    paths: Vec::new(),
+                    from: From::Other,
+                }),
+                &["git reset --hard HEAD~1", "git reset --hard origin/main"],
+            ),
+            (
                 Some(Commit { all: false }),
                 &[
                     "git commit -m 'git merge x'",
@@ -849,6 +912,10 @@ mod tests {
                 &["git stash pop", "git stash apply --index stash@{0}"],
             ),
             (Some(ThrowAway), &["git stash drop"]),
+            (
+                Some(DropCheckout(PathBuf::from("/work/base"))),
+                &["git worktree remove --force ../base"],
+            ),
             // An alias of the person.
             (Some(MayEdit), &["git sync"]),
             (
@@ -865,7 +932,7 @@ mod tests {
                     "git stash list",
                     "git stash show -p",
                     "git apply --check fix.patch",
-                    "git worktree remove ../base",
+                    "git worktree prune",
                     "gh pr merge 12 --squash",
                     "gh pr view 12",
                 ],

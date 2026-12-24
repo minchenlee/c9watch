@@ -23,7 +23,12 @@ test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 212 filtered out
 exit=0
 test result: ok. 213 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.21s
 test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.40s"#;
-    check(&[(&["edit crates/ledger/src/moves.rs", step], PASSED)]);
+    // The tool can have run them on another machine.
+    check(&[(
+        &["edit crates/ledger/src/moves.rs", step],
+        "an earlier one failed (`S=/tmp/scratch/s1 && cp crates/ledger/src/moves.rs $S/moves.`) \
+         on code that was changed back since, and it was not run again in the same way",
+    )]);
 }
 
 /// Red, the fix, and green in one command, through a function.
@@ -120,7 +125,7 @@ python3 -B -m unittest test_notice.PinTests 2>&1 | grep -A10 "^FAIL\|^OK\|Error"
         &["edit src/a.ts", failed, again],
         // It ran them three times, which is more than the first run did.
         "an earlier one failed (`queuectl run --who ui-lane --pool default -- node node_modul`), \
-         and no later run shows that it passes now",
+         and it was not run again in the same way",
     )]);
     assert_eq!(
         says(&["edit src/a.ts", all]),

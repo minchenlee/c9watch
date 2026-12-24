@@ -32,6 +32,9 @@ pub(super) struct Launch<'a> {
     pub is_guess: bool,
     /// What starts it again and again: `find`, `xargs`, `retry`.
     pub rounds: Option<&'static str>,
+    /// It runs in a container, and the words do not say that this has the
+    /// files of the folder: no `-v .:/app`, no `--build`.
+    pub is_apart: bool,
 }
 
 /// The words of the program that does the work: see [`Launch::program`].
@@ -83,6 +86,8 @@ struct Launcher {
     options: Table,
     /// It runs scripts of the project too: what is no known tool is one.
     is_manager: bool,
+    /// What it starts runs in a container.
+    is_container: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -114,6 +119,7 @@ const PLAIN: Launcher = Launcher {
     own: Own::Nothing,
     options: &[],
     is_manager: false,
+    is_container: false,
 };
 
 const IN_ENVIRONMENT: Launcher = Launcher {
@@ -156,8 +162,8 @@ const LAUNCHERS: &[Launcher] = &[
     Launcher { names: "nix-shell", own: Own::All(Means::Nothing), options: NIX, ..IN_ENVIRONMENT },
     Launcher { names: "devbox devenv flox", commands: "run shell activate", own: Own::All(Means::Nothing), ..IN_ENVIRONMENT },
     // In a container
-    Launcher { names: "docker podman nerdctl docker-compose", commands: "exec run compose/exec compose/run", own: Own::One(Means::Other), options: DOCKER, ..PLAIN },
-    Launcher { names: "kubectl", commands: "exec", own: Own::All(Means::Other), options: KUBECTL, ..PLAIN },
+    Launcher { names: "docker podman nerdctl docker-compose", commands: "exec run compose/exec compose/run", own: Own::One(Means::Other), options: DOCKER, is_container: true, ..PLAIN },
+    Launcher { names: "kubectl", commands: "exec", own: Own::All(Means::Other), options: KUBECTL, is_container: true, ..PLAIN },
     Launcher { names: "sail", itself: Means::Other, is_manager: true, ..PLAIN },
     // Others
     Launcher { names: "valgrind strace leaks", itself: Means::More, options: TRACERS, ..PLAIN },
@@ -165,7 +171,7 @@ const LAUNCHERS: &[Launcher] = &[
     Launcher { names: "retry", itself: Means::Less, own: Own::Number, options: RETRY, ..PLAIN },
     Launcher { names: "xargs", options: XARGS, ..PLAIN },
     Launcher { names: "flock lockf", own: Own::One(Means::Nothing), options: FLOCK, ..PLAIN },
-    Launcher { names: "firebase", commands: "emulators:exec", own: Own::Text(0), options: FIREBASE, ..PLAIN },
+    Launcher { names: "firebase", commands: "emulators:exec", itself: Means::Setting, own: Own::Text(0), options: FIREBASE, ..PLAIN },
     Launcher { names: "rtk", commands: "test err proxy", ..PLAIN },
     Launcher { names: "rtk", ..PLAIN },
 ];
@@ -180,11 +186,14 @@ const NPX: Table = &[
     // The program is the one of that folder, but it runs here.
     (Means::With(ENVIRONMENT), "--prefix="),
     (
-        Means::Nothing,
-        "-y --yes -n --no --no-install --offline --prefer-offline --prefer-online \
-         --ignore-existing --include-workspace-root --ignore-scripts --trust -s --cache= \
-         --registry= --userconfig= --allow-build= --reporter= --loglevel= \
+        Means::Setting,
+        "-n --ignore-existing --include-workspace-root --ignore-scripts \
          --minimum-release-age=",
+    ),
+    (
+        Means::Nothing,
+        "-y --yes --no --no-install --offline --prefer-offline --prefer-online --trust -s \
+         --cache= --registry= --userconfig= --allow-build= --reporter= --loglevel=",
     ),
     (
         Means::Other,
@@ -197,13 +206,14 @@ const NODE: Table = &[
     (
         Means::Nothing,
         "--no-warnings --enable-source-maps --trace-warnings --trace-deprecation \
-         --no-deprecation --inspect --inspect-brk --max-old-space-size=",
+         --no-deprecation --inspect --inspect-brk",
     ),
     (
         Means::Other,
         "-r= --require= --import= --loader= --experimental-loader= -C= --conditions= \
          --env-file= --experimental-vm-modules --experimental-strip-types",
     ),
+    (Means::Less, "--max-old-space-size="),
 ];
 
 const C8: Table = &[
@@ -212,10 +222,14 @@ const C8: Table = &[
         "--check-coverage --100 --per-file --lines= --branches= --functions= --statements=",
     ),
     (
+        Means::Setting,
+        "--all --instrument --include= -n= --exclude= -x= --src= -e= --extension= -c= \
+         --config= --cwd= --nycrc-path=",
+    ),
+    (
         Means::Nothing,
-        "--all --clean --no-clean --cache --produce-source-map --instrument -r= --reporter= \
-         --include= -n= --exclude= -x= --src= --temp-directory= --temp-dir= -t= \
-         --reports-dir= --report-dir= -o= -e= --extension= -c= --config= --cwd= --nycrc-path=",
+        "--clean --no-clean --cache --produce-source-map -r= --reporter= --temp-directory= \
+         --temp-dir= -t= --reports-dir= --report-dir= -o=",
     ),
 ];
 
@@ -224,7 +238,8 @@ const FNM: Table = &[(Means::With("node"), "--using= --node=")];
 const PYTHON: Table = &[
     (Means::Program, "-m"),
     (Means::More, "-W= -X= -b -bb"),
-    (Means::Nothing, "-B -d -E -I -P -s -S -u -x"),
+    (Means::Setting, "-E -I -P -s -S"),
+    (Means::Nothing, "-B -d -u -x"),
     (Means::Other, "-O -OO"),
 ];
 
@@ -243,23 +258,26 @@ const UV: Table = &[
          --with-requirements=",
     ),
     (
+        Means::Setting,
+        "--active --exact --frozen --locked --no-sync --no-editable --no-env-file \
+         --managed-python --no-managed-python --no-python-downloads --no-config \
+         --no-index --reinstall --refresh -s --script --gui-script --index= \
+         --default-index= -i= --index-url= --extra-index-url= -f= --find-links= \
+         --refresh-package= --reinstall-package= --index-strategy= --pip-args=",
+    ),
+    (
         Means::Nothing,
-        "--group=dev --dev --active --exact --frozen --locked --no-sync --no-editable \
-         --no-env-file -n --no-cache --offline --no-progress --managed-python \
-         --no-managed-python --no-python-downloads --system-certs --compile-bytecode \
-         --no-config --no-index --reinstall --refresh -s --script --gui-script \
-         --cache-dir= --directory= --index= --default-index= -i= --index-url= \
-         --extra-index-url= -f= --find-links= --link-mode= --refresh-package= \
-         --reinstall-package= --keyring-provider= --index-strategy= --allow-insecure-host= \
-         --pip-args=",
+        "--group=dev --dev -n --no-cache --offline --no-progress --system-certs \
+         --compile-bytecode --cache-dir= --directory= --link-mode= --keyring-provider= \
+         --allow-insecure-host=",
     ),
     (
         Means::Other,
         "--no-dev --only-dev --no-group= --only-group= --no-default-groups --no-extra= \
-         --python-platform= --resolution= --prerelease= -U --upgrade -P= --upgrade-package= \
-         --upgrade-group= --exclude-newer= --exclude-newer-package= --no-sources \
-         --no-sources-package= --config-file= -C= --config-setting= --fork-strategy= \
-         --system-site-packages",
+         --python-platform= --resolution= --prerelease= -U --upgrade -P= \
+         --upgrade-package= --upgrade-group= --exclude-newer= --exclude-newer-package= \
+         --no-sources --no-sources-package= --config-file= -C= --config-setting= \
+         --fork-strategy= --system-site-packages",
     ),
 ];
 
@@ -273,19 +291,21 @@ const POETRY: Table = &[
 
 const CONDA: Table = &[
     (Means::With(ENVIRONMENT), "-n= --name= -p= --prefix="),
+    (Means::Setting, "--dev"),
     (
         Means::Nothing,
-        "--no-capture-output --live-stream --dev --cwd= -a= --attach= --debug-wrapper-scripts",
+        "--no-capture-output --live-stream --cwd= -a= --attach= --debug-wrapper-scripts",
     ),
 ];
 
 /// `coverage run`
 const COVERAGE: Table = &[
     (Means::Program, "-m --module"),
+    (Means::Setting, "--rcfile= --concurrency="),
     (
         Means::Nothing,
         "-a --append --branch -L --pylib -p --parallel-mode --timid --source= --include= \
-         --omit= --rcfile= --data-file= --context= --concurrency= --save-signal=",
+         --omit= --data-file= --context= --save-signal=",
     ),
 ];
 
@@ -331,29 +351,37 @@ const DOCKER: Table = &[
         "--platform= --entrypoint= --profile= -w= --workdir= -f= --file= --env-file=",
     ),
     (
+        Means::Setting,
+        "--privileged --no-deps --build --use-aliases --service-ports --read-only -u= \
+         --user= -v= --volume= --mount= --network= --net= -p= --publish= --project-name= \
+         --project-directory= --index= --cap-add= --shm-size= --memory= -m= --cpus= \
+         --ulimit= --add-host= -h= --hostname= --gpus= --ipc= --pull= --tmpfs= \
+         --security-opt= --context= -H= --host=",
+    ),
+    (
         Means::Nothing,
-        "-i -t -d -T --interactive --tty --detach --rm --init --privileged --no-deps --build \
-         --no-TTY --use-aliases --service-ports --read-only --quiet-pull --remove-orphans -u= \
-         --user= -v= --volume= --mount= --name= --network= --net= -p= --publish= \
-         --project-name= --project-directory= --index= --cap-add= \
-         --shm-size= --memory= -m= --cpus= --ulimit= --add-host= -h= --hostname= --gpus= --ipc= \
-         --pull= -l= --label= --tmpfs= --security-opt= --context= -H= --host= --restart= \
-         --cidfile= --ansi= --log-level=",
+        "-i -t -d -T --interactive --tty --detach --rm --init --no-TTY --quiet-pull \
+         --remove-orphans --name= -l= --label= --restart= --cidfile= --ansi= --log-level=",
     ),
 ];
 
-const KUBECTL: Table = &[(
-    Means::Nothing,
-    "-i -t --stdin --tty -n= --namespace= -c= --container= --context= --kubeconfig= \
-     --pod-running-timeout= -f= --filename=",
-)];
+const KUBECTL: Table = &[
+    (
+        Means::Setting,
+        "-n= --namespace= -c= --container= --context= --kubeconfig= -f= --filename=",
+    ),
+    (Means::Nothing, "-i -t --stdin --tty --pod-running-timeout="),
+];
 
-const XARGS: Table = &[(
-    Means::Nothing,
-    "-0 --null -r --no-run-if-empty -t --verbose -x --exit -o --open-tty -n= --max-args= -L= \
-     --max-lines= -I= --replace= -J= -R= -S= -P= --max-procs= -s= --max-chars= -d= \
-     --delimiter= -a= --arg-file= -E=",
-)];
+const XARGS: Table = &[
+    (Means::Setting, "-P= --max-procs="),
+    (
+        Means::Nothing,
+        "-0 --null -r --no-run-if-empty -t --verbose -x --exit -o --open-tty -n= \
+         --max-args= -L= --max-lines= -I= --replace= -J= -R= -S= -s= --max-chars= -d= \
+         --delimiter= -a= --arg-file= -E=",
+    ),
+];
 
 const TRACERS: Table = &[
     (Means::Other, "--tool= --suppressions= --error-exitcode="),
@@ -368,11 +396,13 @@ const SCRIPT: Table = &[
     ),
 ];
 
-const RETRY: Table = &[(
-    Means::Nothing,
-    "-n= -t= --times= --tries= --attempts= --max= --up-to= -d= -s= -w= -m= --delay= --sleep= \
-     --wait= --until= --while=",
-)];
+const RETRY: Table = &[
+    (
+        Means::Setting,
+        "-n= -t= --times= --tries= --attempts= --max= --up-to= --until= --while= -m=",
+    ),
+    (Means::Nothing, "-d= -s= -w= --delay= --sleep= --wait="),
+];
 
 const FLOCK: Table = &[
     (Means::Text, "-c= --command="),
@@ -383,11 +413,16 @@ const FLOCK: Table = &[
     ),
 ];
 
-const FIREBASE: Table = &[(
-    Means::Nothing,
-    "--only= --import= --export-on-exit= --inspect-functions= --log-verbosity= -P= \
-     --project= -c= --config= --ui --non-interactive",
-)];
+const FIREBASE: Table = &[
+    (
+        Means::Setting,
+        "--only= --import= -P= --project= -c= --config=",
+    ),
+    (
+        Means::Nothing,
+        "--export-on-exit= --inspect-functions= --log-verbosity= --ui --non-interactive",
+    ),
+];
 
 /// The [`LAUNCHERS`] by their names.
 static BY_NAME: LazyLock<HashMap<&str, Vec<&Launcher>>> = LazyLock::new(|| {
@@ -491,7 +526,10 @@ impl<'a> Launch<'a> {
                     self.says.push(Meaning::with(kind, &words[at]));
                     break at + 1;
                 }
-                (End::Word(at), Own::Number) if words[at].parse::<u32>().is_ok() => break at + 1,
+                (End::Word(at), Own::Number) if words[at].parse::<u32>().is_ok() => {
+                    self.says.push(Meaning::new(&words[at], Means::Setting));
+                    break at + 1;
+                }
                 (End::Word(at), Own::Version(_) | Own::Number) => break at,
                 (End::Word(at), Own::All(means)) => {
                     self.says.push(own_word(&words[at], means));
@@ -512,6 +550,7 @@ impl<'a> Launch<'a> {
         if launcher.is_manager && !words.get(at..).is_some_and(is_tool) {
             return None;
         }
+        self.is_apart |= launcher.is_container && !brings_files(&words[..at]);
         match launcher.itself {
             Means::Nothing => {}
             Means::With(kind) => {
@@ -544,7 +583,14 @@ impl<'a> Launch<'a> {
                 Means::Unknown if !word.starts_with('-') || word == "-" => {
                     return Some(End::Word(at));
                 }
-                Means::Program => return Some(End::Program(at + 1)),
+                Means::Program => {
+                    // `python3 -Im pytest`
+                    let after = option
+                        .after
+                        .map(|after| Meaning::new(after, Means::Setting));
+                    self.says.extend(after);
+                    return Some(End::Program(at + 1));
+                }
                 // It is not known whether the next word is its value.
                 Means::Unknown => option.has_next = false,
                 _ => {}
@@ -607,6 +653,32 @@ fn own_word(word: &str, means: Means) -> Meaning {
         },
         _ => Meaning::new(word, means),
     }
+}
+
+/// Whether the words before the program of a container bring the files as
+/// they are now into it: `-v "$PWD":/app`, `--mount type=bind,src=.`,
+/// `--build`.
+fn brings_files(words: &[String]) -> bool {
+    let is_folder = |source: &str| {
+        source.starts_with(['.', '/', '~', '$', '`']) && !source.starts_with("/var/run/")
+    };
+    let mut before = "";
+    words.iter().any(|word| {
+        let value = match word.split_once('=') {
+            Some((option @ ("-v" | "--volume" | "--mount"), value)) => Some((option, value)),
+            _ => Some((before, word.as_str())),
+        };
+        before = word;
+        word == "--build"
+            || value.is_some_and(|(option, value)| match option {
+                "-v" | "--volume" => is_folder(value),
+                "--mount" => {
+                    let mut parts = value.split(',').filter_map(|part| part.split_once('='));
+                    parts.any(|(name, value)| matches!(name, "src" | "source") && is_folder(value))
+                }
+                _ => false,
+            })
+    })
 }
 
 /// Whether the file at `path` is that of a program that a package manager put
@@ -820,17 +892,6 @@ fn is_own_environment(folder: &str) -> bool {
     )
 }
 
-/// Whether both name the same version: `18` is `v18.20.1`.
-pub(super) fn is_same_version(a: &str, b: &str) -> bool {
-    let start = ['v', '^', '~', '=', '>'];
-    let (a, b) = (a.trim_start_matches(start), b.trim_start_matches(start));
-    let begins = |long: &str, short: &str| {
-        long.strip_prefix(short)
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
-    };
-    begins(a, b) || begins(b, a)
-}
-
 fn is_version(word: &str) -> bool {
     let word = word.trim_start_matches('v');
     word.starts_with(|c: char| c.is_ascii_digit()) || word.starts_with("lts") || word == "node"
@@ -850,7 +911,7 @@ pub(super) fn folders_on_path(value: &str) -> String {
 }
 
 /// What a command leaves set for those after it in the same shell: `export
-/// CI=1`, `nvm use 18`, `source .venv/bin/activate`.
+/// CI=1`, `nvm use 18`, `source .venv/bin/activate`, `uv sync --python 3.9`.
 pub(super) fn leaves_set(words: &[String]) -> Vec<Meaning> {
     let Some((program, args)) = words.split_first() else {
         return Vec::new();
@@ -878,8 +939,21 @@ pub(super) fn leaves_set(words: &[String]) -> Vec<Meaning> {
             Some((folder, _)) if is_own_environment(folder) => Vec::new(),
             Some((folder, _)) => version(ENVIRONMENT, folder),
             None if starts_a_shell(file) => Vec::new(),
-            None => version(ENVIRONMENT, file),
+            // It can set anything.
+            None => vec![Meaning::new(format!("source {file}"), Means::Setting)],
         },
+        ("uv", ["sync" | "venv", ..]) => {
+            let mut options = args.clone().map(|word| read(word, (&[UV], true)));
+            let python = options.position(|option| option.means == Means::With("python"));
+            let value = python.and_then(|at| {
+                let word = args.clone().nth(at)?;
+                let option = read(word, (&[UV], true));
+                option
+                    .value
+                    .or_else(|| args.clone().nth(at + 1).map(str::to_string))
+            });
+            value.map_or(Vec::new(), |value| version("python", &value))
+        }
         ("conda" | "mamba" | "micromamba", ["activate", name]) => version(ENVIRONMENT, name),
         ("nvm" | "fnm" | "nvs", ["use", value, ..]) | ("n", [value]) => version("node", value),
         ("nodenv", ["shell" | "local" | "global", value]) => version("node", value),

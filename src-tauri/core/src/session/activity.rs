@@ -98,6 +98,7 @@
 //! timeline is not served to remote clients.
 
 use super::git_output::GitSaid;
+use super::review::RunResult;
 use super::review_runs::RunOutcome;
 use super::sanitize::{strip_system_tags, truncate_chars};
 use super::skipped_tests::EditedLines;
@@ -493,7 +494,7 @@ pub struct CommandFacts {
     /// them.
     pub missing: Vec<String>,
     /// It is no known test run, and its output shows the result of one.
-    pub shows_tests: bool,
+    pub shows_tests: Option<RunResult>,
 }
 
 impl CommandFacts {
@@ -571,6 +572,8 @@ pub struct LineCount {
     /// The text that was changed and what became of it, each as one number:
     /// see `EditedLines::sides`.
     pub sides: Option<(u64, u64)>,
+    /// The same without what is around it: see `EditedLines::parts`.
+    pub parts: Option<(u64, u64)>,
     /// The names of the tests that it took away, and of those that it wrote,
     /// each as one number: see `EditedLines::moved`.
     pub moved: (Vec<u64>, Vec<u64>),
@@ -585,6 +588,7 @@ impl LineCount {
             removed: lines.removed,
             skips: lines.skips(),
             sides: lines.sides(),
+            parts: lines.parts(),
             moved: lines.moved(),
         }
     }
@@ -596,6 +600,7 @@ impl LineCount {
         self.skips += other.skips;
         // Neither is all that it did.
         self.sides = None;
+        self.parts = None;
         self.moved.0.extend(&other.moved.0);
         self.moved.1.extend(&other.moved.1);
     }

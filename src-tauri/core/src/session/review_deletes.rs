@@ -27,16 +27,17 @@ pub(super) fn deleted_by(args: &[String]) -> Option<Vec<&str>> {
     };
     let is_forced = has(['r', 'R'], "--recursive") && has(['f', 'f'], "--force");
     let names = args.iter().filter(|arg| !arg.starts_with('-'));
-    // `dist/` and `dist/*`: what is in the folder.
-    let names = names.map(|name| {
-        let folder = name.strip_suffix("/*").unwrap_or(name);
-        match folder.trim_end_matches('/') {
-            "" => "/",
-            "*" => ".",
-            name => name,
-        }
-    });
-    is_forced.then(|| names.collect())
+    is_forced.then(|| names.map(|name| folder_of(name)).collect())
+}
+
+/// The folder at `dist/`, or of which `dist/*` is all.
+pub(super) fn folder_of(name: &str) -> &str {
+    let folder = name.strip_suffix("/*").unwrap_or(name);
+    match folder.trim_end_matches('/') {
+        "" => "/",
+        "*" => ".",
+        name => name,
+    }
 }
 
 /// Whether nobody misses what is at `path`: it is temporary, or a tool makes

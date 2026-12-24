@@ -2,8 +2,10 @@
 //!
 //! Agents break the code to see a test fail, and put it back. They look how
 //! the tests do without a fix, and do the fix again. What ran in between did
-//! not run on the work as it is at the end: a failure there is no failure of
-//! the work, and a pass is no pass of it.
+//! not run on the work as it is at the end, so a pass there is no pass of it.
+//! A failure there is one, unless its tests passed on the work: it can have
+//! come from what the session changed before. And what passed before the code
+//! was changed back did not run after the last change ([`Work::settle_undone`]).
 //!
 //! That a file is again as it was is known in three ways:
 //!
@@ -11,16 +13,18 @@
 //! - git put it back, and got it from the session: `git add`, …, `git
 //!   checkout -- a.ts`. What it had before the session is not known: there
 //!   can have been changes that it did not have yet.
-//! - An edit turned another one around.
+//! - An edit turned another one around, both by an edit tool, which shows the
+//!   whole text that it changed.
 //!
 //! When something of that sort can have happened, but the record does not
-//! show it (`sed -i s/b/a/` after `sed -i s/a/b/`), what ran in between is
-//! taken to be about some of the changes only ([`super::Ran::is_on_part`]).
+//! show it (`sed -i s/b/a/` after `sed -i s/a/b/`, or after an edit tool made
+//! `b` of `a`), what ran in between says nothing about the work
+//! ([`super::Ran::is_on_part`]).
 
 use super::super::review_runs::{EachRun, Went};
 use super::super::shell::{is_assignment, program_name, Redirect, RedirectKind, Segment, BOTH};
 use super::super::shell_edits::From;
-use super::{Change, Kind, Place, Ran, Reader, RunResult, When, Work};
+use super::{Change, Place, Ran, Reader, Relation, When, Work};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -102,6 +106,10 @@ impl Versions {
         }
     }
 
+    pub fn last_commit(&self, checkout: &Path) -> Option<When> {
+        self.commits.get(checkout).copied()
+    }
+
     /// Without `when` it is not known whether there was a commit.
     pub fn commit(&mut self, checkout: &Path, when: Option<When>) {
         match when {
@@ -131,12 +139,31 @@ impl Versions {
 pub(super) struct Doubt {
     /// `None`: not known.
     checkout: Option<PathBuf>,
+    /// The file or folder that can have been changed back. `None`: not known.
+    path: Option<PathBuf>,
     from: When,
     to: When,
     /// What ran in between did not run on it if something changed the file
     /// then. If not, it is not known whether the file is as it was, and that
     /// is a change of its own: this is only about runs that did not pass.
     is_sure: bool,
+}
+
+impl Doubt {
+    /// Whether it is about the run `run` in `place`.
+    fn holds_for(&self, run: &Ran, place: &Place) -> bool {
+        let checkout = self.checkout.as_ref();
+        checkout.is_none_or(|checkout| *checkout == place.checkout)
+            && (self.is_sure || !run.has_passed())
+            && run.when.follows(self.from) != Some(false)
+            && run.when.follows(self.to) != Some(true)
+    }
+
+    /// Whether `change` can have been changed back.
+    fn is_about(&self, change: &Change) -> bool {
+        let is_it = |path: &Path| change.is_about().is_none_or(|own| own.starts_with(path));
+        self.path.as_deref().is_none_or(is_it) && change.when.order() >= self.from.order()
+    }
 }
 
 impl Change {
@@ -156,18 +183,27 @@ impl Change {
         self.gone.last().is_some_and(|(_, to)| to.is_none())
     }
 
+    /// When it was last undone, or done again.
+    pub(super) fn turned(&self) -> When {
+        let last = self.gone.last();
+        last.map_or(self.when, |(from, to)| to.unwrap_or(*from))
+    }
+
     /// From `when` on it holds, or not.
-    fn turn(&mut self, holds: bool, when: When) {
+    fn turn(&mut self, holds: bool, when: When, by_edit: bool) {
+        if holds != self.is_gone() {
+            return;
+        }
         match self.gone.last_mut() {
-            Some((_, to @ None)) => *to = holds.then_some(when),
-            _ if holds => {}
+            Some((_, to @ None)) => *to = Some(when),
             _ => self.gone.push((when, None)),
         }
+        self.is_turned_by_edit = by_edit;
     }
 
     /// Whether it held while `run` ran and does not at the end, or the other
     /// way round. `None`: that is not known.
-    fn differs_from_the_end(&self, run: When) -> Option<bool> {
+    pub(super) fn differs_from_the_end(&self, run: When) -> Option<bool> {
         if !run.follows(self.when)? {
             return Some(false);
         }
@@ -255,6 +291,10 @@ impl Reader<'_> {
             self.doubt(when, &path, since);
             self.change_from_git(when, path.clone(), shown.to_string());
         }
+        // `git reset --hard main`: that is the last commit now.
+        if from == From::Other && path == checkout {
+            self.versions.commit(&checkout, None);
+        }
         // git puts the version of a commit in the index too.
         if from != From::Index {
             let is_known = is_known && from == From::Head;
@@ -285,7 +325,7 @@ impl Reader<'_> {
             if own.is_some_and(|own| own.starts_with(path)) {
                 if !own.is_some_and(is_left) {
                     let held = is_before(change) && change.held_at(since(change));
-                    change.turn(held, when);
+                    change.turn(held, when, false);
                 }
             } else if !is_before(change)
                 && own.is_none_or(|own| path.starts_with(own))
@@ -298,6 +338,7 @@ impl Reader<'_> {
         if let Some(from) = unnamed {
             self.doubts.push(Doubt {
                 checkout: Some(place.checkout),
+                path: Some(path.to_path_buf()),
                 from,
                 to: when,
                 is_sure: true,
@@ -320,6 +361,7 @@ impl Reader<'_> {
         if let Some(from) = first {
             self.doubts.push(Doubt {
                 checkout: Some(place.checkout),
+                path: Some(path.to_path_buf()),
                 from,
                 to: when,
                 is_sure: false,
@@ -342,28 +384,37 @@ impl Reader<'_> {
         let Some((change, holds)) = found.next() else {
             return false;
         };
-        change.turn(holds, when);
+        change.turn(holds, when, true);
         self.restored = self.restored.max(when.end);
         true
     }
 
-    /// A command put the second of the texts `replaced` in the place of the
-    /// first in the file at `path`. When another did the opposite, the file
-    /// can be again as it was.
-    pub(super) fn may_turn_around(&mut self, when: When, path: &Path, replaced: (u64, u64)) {
-        let (old, new) = replaced;
+    /// Something put the second of `parts` ([`EditedLines::parts`]) in the
+    /// place of the first in the file at `path`. When another thing did the
+    /// opposite before it, the file can be again as it was: when that was done.
+    ///
+    /// [`EditedLines::parts`]: super::EditedLines::parts
+    pub(super) fn may_turn_around(
+        &mut self,
+        when: When,
+        path: &Path,
+        parts: Option<(u64, u64)>,
+    ) -> Option<When> {
+        let (old, new) = parts?;
         let mut of_file = self.changes.iter().rev();
         let is_it = |change: &&Change| {
-            change.path.as_deref() == Some(path) && change.replaced == Some((new, old))
+            change.path.as_deref() == Some(path) && change.parts == Some((new, old))
         };
-        if let Some(change) = of_file.find(is_it) {
-            self.doubts.push(Doubt {
-                checkout: change.place.as_ref().map(|place| place.checkout.clone()),
-                from: change.when,
-                to: when,
-                is_sure: false,
-            });
-        }
+        let change = of_file.find(is_it)?;
+        let from = change.when;
+        self.doubts.push(Doubt {
+            checkout: change.place.as_ref().map(|place| place.checkout.clone()),
+            path: Some(path.to_path_buf()),
+            from,
+            to: when,
+            is_sure: false,
+        });
+        Some(from)
     }
 
     /// The patch at `path` was put in or taken out. When that is not the
@@ -373,6 +424,7 @@ impl Reader<'_> {
         if let Some(from) = self.versions.patches.insert(path, when) {
             self.doubts.push(Doubt {
                 checkout: place.map(|place| place.checkout.clone()),
+                path: None,
                 from,
                 to: when,
                 is_sure: false,
@@ -388,65 +440,88 @@ impl Reader<'_> {
         }
     }
 
-    /// Marks the runs that did not run on what is there at the end, and drops
-    /// the changes that are gone.
+    /// Marks the runs that did not run on what is there at the end, and takes
+    /// the changes that are gone from the others.
     pub(super) fn leave_out_what_is_undone(&mut self) {
-        let moved: Vec<&Change> = {
-            let changes = self.changes.iter();
-            changes.filter(|change| !change.gone.is_empty()).collect()
-        };
+        let turned = self.changes.iter();
+        self.turned = turned
+            .filter(|change| !change.gone.is_empty())
+            .cloned()
+            .collect();
+        let new_tests = self.changes.iter().filter(|change| change.adds_tests);
+        let new_tests: Vec<&Change> = new_tests.collect();
         for run in &mut self.runs {
-            let Some(place) = &run.place else {
+            let Some(place) = run.place.clone() else {
                 continue;
             };
-            for change in moved.iter().filter(|change| change.is_in(place)) {
+            for change in self.turned.iter().filter(|change| change.is_in(&place)) {
                 match change.differs_from_the_end(run.when) {
-                    Some(differs) => run.is_on_undone |= differs,
+                    Some(differs) => {
+                        run.is_on_undone |= differs;
+                        if differs && change.is_gone() && change.adds_tests {
+                            run.lost_tests = Some(true);
+                        }
+                    }
                     None => run.is_on_part = true,
                 }
             }
-            run.is_on_part |= self.doubts.iter().any(|doubt| {
-                let is_there = doubt
-                    .checkout
-                    .as_ref()
-                    .is_none_or(|at| *at == place.checkout);
-                is_there
-                    && (doubt.is_sure || run.result != Some(RunResult::Passed))
-                    && run.when.follows(doubt.from) != Some(false)
-                    && run.when.follows(doubt.to) != Some(true)
-            });
+            for doubt in &self.doubts {
+                if !doubt.holds_for(run, &place) {
+                    continue;
+                }
+                run.is_on_part = true;
+                let can_be_lost = |change: &&Change| {
+                    change.is_in(&place)
+                        && doubt.is_about(change)
+                        && run.when.follows(change.when) != Some(false)
+                };
+                if run.lost_tests.is_none() && new_tests.iter().any(can_be_lost) {
+                    run.lost_tests = Some(false);
+                }
+            }
         }
         self.changes.retain(|change| !change.is_gone());
+        self.turned.sort_by_key(|change| change.turned().order());
     }
 }
 
 impl Work {
-    /// Puts back those of the runs `undone`, which did not run on what is
-    /// there at the end, that still say something: when no later one tested
-    /// what the session had changed before them, one that failed can have
-    /// failed for that.
-    pub(super) fn with_undone(mut self, undone: Vec<Ran>) -> Self {
-        self.tests_elsewhere |= undone.iter().any(Ran::has_tested);
-        let is_tested = |run: &Ran| {
-            let is_before = |change: &&Change| {
-                matches!(change.kind, Kind::Own | Kind::Merged { .. })
-                    && !change.when.is_after(run.when)
-                    && run.place.as_ref().is_none_or(|place| change.is_in(place))
-            };
-            let mut before = self.changes.iter().filter(is_before);
-            before.all(|change| self.is_tested(change))
-        };
-        let (out, kept): (Vec<_>, Vec<_>) = undone.into_iter().partition(is_tested);
-        self.in_part.extend(out.iter().map(|run| run.command));
-        if kept.is_empty() {
-            return self;
+    /// Decides which of the runs on code that was changed back since say
+    /// something about the work: a failure of tests that never passed on it,
+    /// and a pass that no other one stands for.
+    pub(super) fn settle_undone(mut self) -> Self {
+        let undone = (0..self.runs.len()).filter(|at| self.runs[*at].is_on_undone);
+        let (left_out, kept): (Vec<_>, Vec<_>) =
+            undone.partition(|at| self.has_passed_on_work(*at));
+        for at in left_out {
+            let run = &mut self.runs[at];
+            run.is_on_part = true;
+            self.tests_elsewhere |= run.has_tested();
+            self.in_part.insert(run.command);
         }
-        self.runs.extend(kept.into_iter().map(|mut run| {
-            run.is_on_part |= run.result != Some(RunResult::Failed);
-            run
-        }));
-        self.runs.sort_by_key(|run| run.when.order());
-        self.compare()
+        for run in kept {
+            let run = &mut self.runs[run];
+            run.is_on_undone &= run.is_on_part || run.has_passed();
+        }
+        self
+    }
+
+    /// Whether the tests of the run `at`, on code that was changed back since,
+    /// passed on the work too, or can have, and the session had changed
+    /// nothing else in between.
+    pub(super) fn has_passed_on_work(&self, at: usize) -> bool {
+        let run = &self.runs[at];
+        let is_one = |other: usize| {
+            let pass = &self.runs[other];
+            let (first, second) = if other < at { (pass, run) } else { (run, pass) };
+            pass.has_passed()
+                && pass.is_on_work()
+                && !self.has_changed_between(first, second)
+                && self.relation(at, &run.scope, other) >= Relation::Maybe
+        };
+        // The nearest ones first.
+        let mut others = (0..at).rev().chain(at + 1..self.runs.len());
+        run.result.is_none() || (run.lost_tests.is_none() && others.any(is_one))
     }
 }
 
@@ -529,7 +604,7 @@ pub(super) fn is_sure(
 }
 
 /// Whether a command that `&&` follows can be taken to work.
-fn works(part: &Segment) -> bool {
+pub(super) fn works(part: &Segment) -> bool {
     let program = part.words.iter().find(|word| !is_assignment(word));
     program.is_none_or(|program| {
         let programs = "cd pushd popd mkdir echo printf export set true : cp source . chmod";

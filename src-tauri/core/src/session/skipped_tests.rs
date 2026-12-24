@@ -18,6 +18,11 @@ pub(crate) struct EditedLines {
     /// Of all lines, those that were there and those that are there now.
     old: DefaultHasher,
     new: DefaultHasher,
+    /// The lines that were there, and those that are there now, since the last
+    /// one that stayed as it was.
+    changed: (String, String),
+    /// Of all of these, only what differs in them.
+    parts: (DefaultHasher, DefaultHasher),
 }
 
 /// A line that names a test, or skips one.
@@ -75,6 +80,7 @@ impl EditedLines {
         // No text has a line like it.
         "\n".hash(&mut self.old);
         "\n".hash(&mut self.new);
+        self.end_part();
         if self.tests.last().is_some_and(|line| line.side != Side::Gap) {
             self.tests.push(TestLine {
                 side: Side::Gap,
@@ -120,6 +126,25 @@ impl EditedLines {
     pub fn sides(&self) -> Option<(u64, u64)> {
         let has_both = self.added > 0 || self.removed > 0;
         has_both.then(|| (self.old.finish(), self.new.finish()))
+    }
+
+    /// [`Self::sides`] without what is around them, also in the same line: `+`
+    /// and `-` for `return a + b;` that became `return a - b;`. So it can be
+    /// compared with a command that names only a part of a line.
+    pub fn parts(&self) -> Option<(u64, u64)> {
+        let mut all = self.clone();
+        all.end_part();
+        let has_both = self.added > 0 || self.removed > 0;
+        has_both.then(|| (all.parts.0.finish(), all.parts.1.finish()))
+    }
+
+    fn end_part(&mut self) {
+        let (old, new) = std::mem::take(&mut self.changed);
+        if old != new {
+            let (old, new) = without_same_ends(&old, &new);
+            old.hash(&mut self.parts.0);
+            new.hash(&mut self.parts.1);
+        }
     }
 
     /// The names of the tests that are only in the text that was there, and of
@@ -205,6 +230,16 @@ impl EditedLines {
         if side != Side::Old {
             line.hash(&mut self.new);
         }
+        let text = match side {
+            Side::Old => &mut self.changed.0,
+            Side::New => &mut self.changed.1,
+            Side::Both | Side::Gap => {
+                self.end_part();
+                &mut String::new()
+            }
+        };
+        text.push_str(line);
+        text.push('\n');
         let Some(markers) = self.markers else {
             return;
         };
@@ -224,6 +259,18 @@ impl EditedLines {
             self.tests.push(TestLine { side, name, skip });
         }
     }
+}
+
+/// What differs in two texts, from the first character that does to the last.
+fn without_same_ends<'a>(old: &'a str, new: &'a str) -> (&'a str, &'a str) {
+    fn same(one: impl Iterator<Item = char>, other: impl Iterator<Item = char>) -> usize {
+        let pairs = one.zip(other).take_while(|(one, other)| one == other);
+        pairs.map(|(one, _)| one.len_utf8()).sum()
+    }
+    let start = same(old.chars(), new.chars());
+    let (old, new) = (&old[start..], &new[start..]);
+    let end = same(old.chars().rev(), new.chars().rev());
+    (&old[..old.len() - end], &new[..new.len() - end])
 }
 
 fn number_of(name: &str) -> u64 {
@@ -307,11 +354,14 @@ fn markers(path: &str) -> Option<&'static LazyLock<Regex>> {
     match extension.to_ascii_lowercase().as_str() {
         "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts" | "svelte" | "vue" => markers!(
             r"(?x)
-            # it.skip('…'), test.describe.fixme('…'), describe.skip.each`…`
+            # it.skip('…'), test.describe.fixme('…'), describe.skip.each`…`; it.only('…')
+            # turns off all others
             (?:^|[^\w.$]) (?:it|test|describe|context|suite|specify|bench)
-                (?:\.\w+)* \.(?:skip|skipIf|todo|fixme|failing) (?:\.\w+)* \s* [(`]
+                (?:\.\w+)* \.(?:skip|skipIf|todo|fixme|failing|only) (?:\.\w+)* \s* [(`]
             # xit('…')
             | (?:^|[^\w.$]) x(?:it|test|describe|context|specify) (?:\.\w+)* \s* [(`]
+            # fit('…')
+            | (?:^|[^\w.$]) f(?:it|describe|context) \s* \( \s* ['\x22`]
             # test('…', { skip: true }, …)
             | (?:^|[^\w.$]) (?:it|test|describe|suite) \s* \( .* \b(?:skip|todo): \s* (?:true|['\x22`])
             | \b(?:this|t|ctx|context) \.skip\("
@@ -329,7 +379,7 @@ fn markers(path: &str) -> Option<&'static LazyLock<Regex>> {
             markers!(r"\[(?:Fact|Theory|Test|TestCase)\(.*\b(?:Skip|Ignore)\s*=|\[Ignore\b")
         }
         "rb" => markers!(
-            r"(?:^|[^\w.])x(?:it|describe|context|specify|example)\b\s*[('\x22]|^\s*(?:skip|pending)\b\s*(?:[('\x22]|$)"
+            r"(?:^|[^\w.])[xf](?:it|describe|context|specify|example)\b\s*[('\x22]|^\s*(?:skip|pending)\b\s*(?:[('\x22]|$)"
         ),
         "ex" | "exs" => markers!(r"@(?:module|describe)?tag\s+:?skip\b"),
         "php" => markers!(r"->markTest(?:Skipped|Incomplete)\("),
@@ -387,6 +437,8 @@ mod tests {
                 "  test.skip(browserName === 'firefox', 'not yet')",
             ),
             ("a.test.js", "xit('logs in', () => {"),
+            ("a.test.js", "  it.only('logs in', () => {"),
+            ("a.test.js", "fdescribe('cart', () => {"),
             ("a.test.js", "    xdescribe(\"cart\", () => {"),
             ("a.test.js", "test('cart', { skip: true }, () => {"),
             ("a.test.js", "    this.skip();"),
@@ -404,6 +456,7 @@ mod tests {
             ("ATests.swift", "@Test(.disabled(\"later\")) func a() {"),
             ("ATests.cs", "[Fact(Skip = \"later\")]"),
             ("a_spec.rb", "  xit 'logs in' do"),
+            ("a_spec.rb", "  fit 'logs in' do"),
             ("a_spec.rb", "    skip \"later\""),
             ("a_test.exs", "  @tag :skip"),
             ("a.bats", "  skip \"later\""),
@@ -423,6 +476,8 @@ mod tests {
             ("a.test.ts", "  useQuery(QUERY, { skip: true })"),
             ("a.test.ts", "  const xitem = xitems(1)"),
             ("a.test.ts", "  submit.skip(1)"),
+            ("a.test.ts", "  model.fit('x'); picker.only('a')"),
+            ("a.test.ts", "  fit(column)"),
             ("test_a.py", "# @pytest.mark.skip"),
             ("test_a.py", "    sys.exit(1)"),
             ("a.rs", "    let rest = t.skip(3);"),

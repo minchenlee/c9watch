@@ -55,6 +55,7 @@ pub mod detector_cli;
 pub use detector_cli::CliSessionSource;
 pub mod changes;
 mod command_files;
+mod found_files;
 mod git_output;
 pub mod notification;
 pub mod orchestrator;

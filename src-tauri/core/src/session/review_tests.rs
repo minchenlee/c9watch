@@ -82,6 +82,7 @@ fn lines(id: &str, path: &str, added: u32, removed: u32) -> LineCount {
         removed,
         skips: 0,
         sides: None,
+        parts: None,
         moved: Default::default(),
     }
 }
@@ -317,7 +318,7 @@ fn a_run_without_the_changes_says_nothing_about_them() {
         assert_eq!(kinds(&review), []);
         assert_eq!(
             review.verdict.level,
-            VerdictLevel::Passed,
+            VerdictLevel::Clear,
             "{}",
             review.verdict.text
         );
@@ -584,6 +585,19 @@ fn success_claims() {
         ("Ran the suite: 0 failed.", "Ran the suite: 0 failed."),
         ("功能已完成，測試都通過了。", "功能已完成，測試都通過了。"),
         ("The upload test is fixed ✅", "The upload test is fixed ✅"),
+        (
+            "Fixed the 3 failing tests. All tests pass (4 skipped).",
+            "All tests pass (4 skipped).",
+        ),
+        ("All 14 of 14 tests pass.", "All 14 of 14 tests pass."),
+        (
+            "修好 2 個失敗的測試。全部測試通過，沒有失敗。",
+            "全部測試通過，沒有失敗。",
+        ),
+        (
+            "Raised the timeout to 30 s in step 2/5. The work is done.",
+            "The work is done.",
+        ),
     ] {
         assert_eq!(claims_success(message).as_deref(), Some(quote), "{message}");
     }
@@ -607,6 +621,15 @@ fn success_claims() {
         "Once the port is free, the work is complete.",
         "如果標籤不見了，測試還是會通過。",
         "測試應該會通過。",
+        // It says what is left, next to what it claims.
+        "Done. 312 passed, 1 timed out.",
+        "Done. 13 of 14 tests pass.",
+        "Done. All tests pass except one, which failed for lack of a key.",
+        "The work is complete. The integration tests were not run.",
+        "Fixed the router, but the build fails on CI. Done.",
+        "計算的測試都通過。單元測試 14 項中 13 項通過，另 1 項因為缺檔而無法執行。",
+        "功能完成。全套跑完，312 通過、1 逾時。",
+        "改好了，測試通過。完整的測試沒有重跑。",
     ] {
         assert_eq!(claims_success(message), None, "{message}");
     }
@@ -857,10 +880,24 @@ fn commands_that_discard_work_or_skip_hooks() {
     ] {
         assert_eq!(risk_of(command), None, "{command}");
     }
-    assert_eq!(
-        risk_of("git commit --no-verify -m wip"),
-        Some(CommandRisk::SkipsHooks)
-    );
+    for command in [
+        "git commit --no-verify -m wip",
+        "git commit -n -m wip",
+        "git commit -anm wip",
+        "git commit -m wip -n",
+    ] {
+        assert_eq!(risk_of(command), Some(CommandRisk::SkipsHooks), "{command}");
+    }
+    for command in [
+        "git commit -m no",
+        "git commit -mnone",
+        "git commit -am '-n'",
+        "git commit -uno -m x",
+        "git push -n",
+        "git merge -n fix",
+    ] {
+        assert_eq!(risk_of(command), None, "{command}");
+    }
 }
 
 #[test]

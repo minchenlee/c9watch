@@ -19,7 +19,7 @@ use super::review_launchers::launched;
 use super::review_names::spelled;
 use super::review_rules::pattern;
 use super::review_runners::{
-    is_interpreter, known_tool, manager_command, name_parts, run_in, tool_name,
+    is_interpreter, known_tool, manager_command, name_parts, options_with_value, run_in, tool_name,
 };
 use super::review_work::{is_code, is_made_by_a_build};
 use super::shell::{skip_options, SHELL_PROGRAMS};
@@ -234,14 +234,24 @@ fn done_by_program(program: &str, name: &str, args: Args, cx: &Context) -> Optio
             cx.write(to.or(args.names().next_back()).into_iter())
         }
         "sort" => cx.write(args.value(&["-o", "--output"]).into_iter()),
-        "curl" => match args.value(&["-o", "--output"]) {
-            Some(to) => cx.write([to].into_iter()),
-            None => may_edit(args.has(&["--remote-name"]) || args.has_letter('O')),
-        },
-        "wget" => match args.value(&["-O", "--output-document"]) {
-            Some(to) => cx.write([to].into_iter()),
-            None => may_edit(!args.has_letter('O') && !args.has(&["--spider"])),
-        },
+        "curl" => {
+            let to = args.values('o', "output", "AbcCdDeEFHKmoPQrtTuUwxXyYz");
+            match to.is_empty() {
+                false => cx.write_of(to.into_iter()),
+                true => may_edit(args.has(&["--remote-name"]) || args.has_letter('O')),
+            }
+        }
+        "wget" => {
+            let values = |short, long| args.values(short, long, "aABeDiIlOoPQRtTUwX");
+            let mut to = values('O', "output-document");
+            if to.is_empty() {
+                to = values('P', "directory-prefix");
+            }
+            match to.is_empty() {
+                false => cx.write_of(to.into_iter()),
+                true => may_edit(!args.has(&["--spider"])),
+            }
+        }
         "tar" | "unzip" => {
             let extracts = match name {
                 "unzip" => !['l', 't', 'p', 'v', 'Z']
@@ -299,6 +309,13 @@ fn done_by_program(program: &str, name: &str, args: Args, cx: &Context) -> Optio
 
         // Package managers and build tools, by their command.
         "npm" | "pnpm" | "yarn" | "bun" | "deno" => package_manager(name, args),
+        "cargo" | "composer" | "bundle" | "uv" | "poetry" | "pipenv" | "pdm" | "rye" | "pixi"
+        | "go"
+            // `cargo install ripgrep`
+            if args.command(0).0 != "install" && adds_a_package(args) =>
+        {
+            unnamed(true)
+        }
         "uv" | "poetry" | "pipenv" | "pdm" | "rye" | "pixi" | "bundle" | "composer" | "pod" => {
             may_edit(
                 args.starts_with_one_of("add remove lock sync update install init format")
@@ -345,7 +362,7 @@ fn done_by_program(program: &str, name: &str, args: Args, cx: &Context) -> Optio
             may_edit(!args.starts_with_one_of("mcp config doctor update login logout auth plugin"))
         }
 
-        name if is_interpreter(name) => interpreter(args),
+        name if is_interpreter(name) => interpreter(name, args),
         name if SHELL_PROGRAMS.contains(&name) => {
             let script = args.names().next()?;
             may_edit(!args.has(&["-n"]) && !only_starts(&tool_name(script)))
@@ -534,6 +551,34 @@ impl<'a> Args<'a> {
         names.peek().is_some() && names.all(such)
     }
 
+    /// The values of the option with the letter `short` and the name `long`,
+    /// in each way to write it: `-o file`, `-ofile`, `-sSo file`,
+    /// `--output=file`. `with_value`: the letters of all that take a value.
+    fn values(self, short: char, long: &str, with_value: &str) -> Vec<&'a str> {
+        let mut out = Vec::new();
+        let mut args = self.0.iter().map(String::as_str);
+        while let Some(arg) = args.next() {
+            if let Some(option) = arg.strip_prefix("--") {
+                match option.split_once('=') {
+                    Some((name, value)) if name == long => out.push(value),
+                    None if option == long => out.extend(args.next()),
+                    _ => {}
+                }
+                continue;
+            }
+            let flags = arg.strip_prefix('-').unwrap_or_default();
+            let Some(at) = flags.find(|flag| with_value.contains(flag)) else {
+                continue;
+            };
+            let value = match &flags[at + 1..] {
+                "" => args.next(),
+                value => Some(value),
+            };
+            out.extend(value.filter(|_| flags[at..].starts_with(short)));
+        }
+        out
+    }
+
     /// The value of the first of `options`: `-o file`.
     fn value(self, options: &[&str]) -> Option<&'a String> {
         let at = self
@@ -545,7 +590,11 @@ impl<'a> Args<'a> {
 }
 
 fn package_manager(name: &str, args: Args) -> Option<Does> {
-    let (command, script) = args.command(manager_command(name, args.0));
+    let from = manager_command(name, args.0);
+    let (command, script) = args.command(from);
+    if adds_a_package(Args(args.0.get(from..).unwrap_or_default())) {
+        return Some(Does::Edit(Vec::new()));
+    }
     let can_edit = match command {
         // `yarn` installs.
         "" => name == "yarn",
@@ -559,6 +608,24 @@ fn package_manager(name: &str, args: Args) -> Option<Does> {
         _ => !NPM_LEAVES_FILES.contains(command) && !only_starts(command),
     };
     can_edit.then_some(Does::MayEdit)
+}
+
+/// Whether a package manager writes a package down in the project's files, or
+/// takes one out: `npm install left-pad`, `cargo add serde`.
+fn adds_a_package(args: Args) -> bool {
+    let (command, name) = args.command(0);
+    let elsewhere = ["-g", "--global", "--no-save", "--dry-run"];
+    let commands = [
+        "add",
+        "get",
+        "i",
+        "install",
+        "remove",
+        "require",
+        "rm",
+        "uninstall",
+    ];
+    commands.contains(&command) && !name.is_empty() && !args.has(&elsewhere)
 }
 
 /// The names of the files that the code of `awk` prints into: `print > "a"`.
@@ -579,9 +646,8 @@ fn printed_by_awk(args: &[String]) -> Option<Vec<&str>> {
 }
 
 /// An interpreter that runs a file.
-fn interpreter(args: Args) -> Option<Does> {
-    let options = ["-r", "--require", "--import", "--loader", "-W", "-X"];
-    let at = skip_options(args.0, 0, &options);
+fn interpreter(name: &str, args: Args) -> Option<Does> {
+    let at = skip_options(args.0, 0, options_with_value(name));
     let file = args.0.get(at)?;
     let leaves_files = args.has(&["--check", "-l", "--syntax-check"])
         || is_built(file)
@@ -613,7 +679,7 @@ fn only_starts(name: &str) -> bool {
 }
 
 /// Whether the name of a script says that it writes code.
-fn changes(name: &str) -> bool {
+pub(super) fn changes(name: &str) -> bool {
     let changes = "fix format fmt gen generate generator codegen scaffold update upgrade install \
                    migrate migration migrations codemod bump version release write apply sync \
                    patch convert transform rename replace rewrite refactor create add remove \
@@ -737,6 +803,8 @@ mod tests {
             "grep -rn 'rm -rf' src > /dev/null",
             "find . -name '*.ts' -exec grep -l foo {} +",
             "sleep 5 && curl -s localhost:3000/health",
+            "curl -sSo /dev/null -w '%{http_code}' https://a.test",
+            "curl -Ho -A -o https://a.test; wget -qO- https://a.test",
             "export A=1; [ -f a ] && echo yes",
             "sed -n '1,20p' src/a.ts",
             "awk '{print $1}' a.txt",
@@ -811,10 +879,10 @@ mod tests {
             "ruff format",
             "cargo fmt",
             "cargo run --bin generate-schema",
-            "cargo add serde",
             "go generate ./...",
             "go mod tidy",
-            "npm install left-pad",
+            "npm install",
+            "npm install --no-save left-pad",
             "yarn",
             "poetry lock",
             "terraform fmt",
@@ -830,6 +898,32 @@ mod tests {
             "gh run download 1 -n baselines",
         ] {
             assert_eq!(does(command), [Does::MayEdit], "{command}");
+        }
+    }
+
+    #[test]
+    fn commands_that_write_down_a_package() {
+        for command in [
+            "npm install left-pad",
+            "npm --prefix web i -D vitest",
+            "pnpm --filter web add zod",
+            "yarn remove lodash",
+            "bun add hono",
+            "cargo add serde --features derive",
+            "go get example.com/a@v2",
+            "uv add ruff",
+            "poetry remove black",
+            "composer require monolog/monolog",
+            "bundle add rspec",
+        ] {
+            assert_eq!(does(command), [Does::Edit(Vec::new())], "{command}");
+        }
+        for command in [
+            "npm install -g vercel",
+            "cargo install ripgrep",
+            "go install ./...",
+        ] {
+            assert_eq!(does(command), [], "{command}");
         }
     }
 
@@ -849,6 +943,15 @@ mod tests {
             ("cp -pu /tmp/a.ts src/a.ts", "src/a.ts"),
             ("cp \"$file\" src/a.ts", "src/a.ts"),
             ("curl -o src/a.json https://a.test", "src/a.json"),
+            ("curl -fsSLo src/a.ts https://a.test", "src/a.ts"),
+            ("curl -sSosrc/a.ts https://a.test", "src/a.ts"),
+            (
+                "curl -H 'a: b' https://a.test --output src/a.ts",
+                "src/a.ts",
+            ),
+            ("wget -qO src/a.ts https://a.test", "src/a.ts"),
+            ("wget --output-document=src/a.ts https://a.test", "src/a.ts"),
+            ("wget -nv -P vendor https://a.test/a.ts", "vendor"),
             ("sort -o a.txt a.txt", "a.txt"),
             ("tar xzf a.tgz -C vendor", "vendor"),
             (

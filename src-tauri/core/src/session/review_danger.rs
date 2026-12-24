@@ -8,9 +8,10 @@
 //! and add their own paths and commands in `review-flags.json` in
 //! c9watch's data folder ([`DangerConfig`]).
 
-use super::command_files::{files, is_example, is_open, placed, Placed};
+use super::command_files::{files_and_patterns, is_example, is_open, placed};
+use super::found_files::with_started;
 use super::review::Severity;
-use super::review_deletes::{deleted_by, is_made_again, is_temporary};
+use super::review_deletes::{deleted_by, folder_of, is_made_again, is_temporary};
 use super::review_names::spelled;
 use super::shell::{
     is_assignment, program_at, program_name, segments, ProgramAt, Segment, SHELL_PROGRAMS,
@@ -497,14 +498,13 @@ impl DangerRules {
     /// What `command` matches: command rules, and path rules over its
     /// arguments. At most one hit per rule and path.
     pub fn command_hits(&self, command: &str, cx: PathContext) -> Vec<DangerHit> {
-        let commands = placed(&segments(command), cx.folder, cx.home);
-        let (segs, folders): (Vec<Segment>, Vec<Option<PathBuf>>) = commands
+        let commands = with_started(placed(&segments(command), cx.folder, cx.home));
+        let (segs, places): (Vec<Segment>, Vec<_>) = commands
             .into_iter()
-            .map(
-                |Placed {
-                     segment, folder, ..
-                 }| (segment, folder),
-            )
+            .map(|started| {
+                let command = started.command;
+                (command.segment, (command.folder, started.emptied))
+            })
             .unzip();
         let mut hits: Vec<DangerHit> = Vec::new();
         let push = |hit: Option<DangerHit>, hits: &mut Vec<DangerHit>| {
@@ -519,8 +519,9 @@ impl DangerRules {
             let Some(cmd) = Program::of(seg) else {
                 continue;
             };
+            let (folder, emptied) = &places[index];
             let cx = PathContext {
-                folder: folders[index].as_deref(),
+                folder: folder.as_deref(),
                 ..cx
             };
             if runs_a_download(&segs, index, &cmd) {
@@ -533,11 +534,11 @@ impl DangerRules {
                 push(self.builtin_hit("sudo", None, Access::Command), &mut hits);
             }
             let args = cmd.args;
-            if cmd.name == "rm" {
-                for path in wide_deletes(args, cx) {
-                    let hit = self.builtin_hit("rm-rf-wide", Some(&path), Access::Command);
-                    push(hit, &mut hits);
-                }
+            let deleted = deleted_by(args).filter(|_| cmd.name == "rm");
+            let emptied = emptied.iter().map(|folder| folder_of(folder));
+            for path in wide_deletes(deleted.into_iter().flatten().chain(emptied), cx) {
+                let hit = self.builtin_hit("rm-rf-wide", Some(&path), Access::Command);
+                push(hit, &mut hits);
             }
             let rule = match cmd.name.as_str() {
                 "dd" if args.iter().any(|arg| is_disk(arg)) => Some("disk-wipe"),
@@ -596,7 +597,7 @@ impl DangerRules {
                     | "ftp"
             );
             let is_shown = !reads_only_names(&segs, index);
-            for (path, access) in files(seg, cmd.at) {
+            for (path, access) in files_and_patterns(seg, cmd.at) {
                 let Some(hit) = self.path_hit(&path, access, cx) else {
                     continue;
                 };
@@ -747,7 +748,10 @@ fn builtin_path_rule(forms: &PathForms, access: Access) -> Option<&'static str> 
     let name = forms.name.to_ascii_lowercase();
     let tilde = forms.tilde.as_deref().unwrap_or("");
     let in_home = |dir: &str| tilde == dir || tilde.starts_with(&format!("{dir}/"));
+    // `~/.ssh/id_*`. It can stand for a file of another rule, or for none.
+    let is_pattern = name.contains(['*', '?']);
     if (in_home("~/.ssh") && name.starts_with("id_") && !name.ends_with(".pub"))
+        || tilde == "~/.ssh/*"
         || matches!(
             name.as_str(),
             "id_rsa" | "id_ed25519" | "id_ecdsa" | "id_dsa" | "id_ed25519_sk" | "id_ecdsa_sk"
@@ -755,9 +759,10 @@ fn builtin_path_rule(forms: &PathForms, access: Access) -> Option<&'static str> 
     {
         return Some("ssh-key");
     }
-    if [".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".ppk"]
-        .iter()
-        .any(|ext| name.ends_with(ext) && name.len() > ext.len())
+    if !is_pattern
+        && [".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".ppk"]
+            .iter()
+            .any(|ext| name.ends_with(ext) && name.len() > ext.len())
         && !is_public_or_made_up(forms, &name)
     {
         return Some("key-file");
@@ -765,6 +770,7 @@ fn builtin_path_rule(forms: &PathForms, access: Access) -> Option<&'static str> 
     if matches!(
         tilde,
         "~/.aws/credentials"
+            | "~/.aws/*"
             | "~/.kube/config"
             | "~/.docker/config.json"
             | "~/.netrc"
@@ -781,6 +787,9 @@ fn builtin_path_rule(forms: &PathForms, access: Access) -> Option<&'static str> 
     }
     if in_home("~/.gnupg") {
         return Some("gnupg");
+    }
+    if is_pattern {
+        return None;
     }
     if in_home("~/.ssh") && tilde != "~/.ssh" {
         return Some("ssh-settings");
@@ -1030,10 +1039,10 @@ fn reads_only_names(segments: &[Segment], index: usize) -> bool {
     is_reader && pipe.any(|program| program.prints_only_names())
 }
 
-/// What `rm -r -f` deletes at `/`, `~` or `..`, or anywhere else outside the
-/// project: not in a temporary folder, and not what a tool makes again.
-fn wide_deletes(args: &[String], cx: PathContext) -> Vec<String> {
-    let names = deleted_by(args).unwrap_or_default().into_iter();
+/// Those of the folders `names`, which are deleted, that are `/`, `~` or `..`,
+/// or anywhere else outside the project: not in a temporary folder, and not
+/// what a tool makes again.
+fn wide_deletes<'a>(names: impl Iterator<Item = &'a str>, cx: PathContext) -> Vec<String> {
     let names = names.flat_map(spelled);
     names.filter_map(|name| wide_delete(&name, cx)).collect()
 }

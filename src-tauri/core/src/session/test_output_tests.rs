@@ -72,12 +72,24 @@ fn unclear(line: &str) -> Option<Said> {
 }
 
 fn failed_by(by: By, line: &str) -> Option<Said> {
-    let line = line.to_string();
-    Some(Said::Failed { line, by })
+    Some(Said::Failed {
+        line: line.to_string(),
+        by,
+        then_passed: false,
+    })
 }
 
 fn failed(line: &str) -> Option<Said> {
     failed_by(By::Tests, line)
+}
+
+/// A failure, and a pass of other tests after it.
+fn failed_before_a_pass(by: By, line: &str) -> Option<Said> {
+    Some(Said::Failed {
+        line: line.to_string(),
+        by,
+        then_passed: true,
+    })
 }
 
 #[test]
@@ -239,6 +251,52 @@ fn each_of_several_runs_gets_its_own_summary() {
     );
 }
 
+#[test]
+fn the_tools_that_a_script_started() {
+    let vitest = "      Tests  6 passed (6)";
+    let pytest = "==== 5 passed in 0.04s ====";
+    let cargo = "test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s";
+    let types = "Found 0 errors.";
+    let all = |lines: &[&str]| lines.join("\n");
+    for (runs, text, expected) in [
+        (
+            &[R::Script][..],
+            all(&[vitest, pytest]),
+            &[R::Vitest, R::Pytest][..],
+        ),
+        (&[R::Script], all(&[vitest, vitest]), &[R::Vitest]),
+        (&[R::Script], all(&[types, vitest]), &[R::Vitest]),
+        (&[R::Script], String::new(), &[]),
+        // The command names it, and `Scope` has its language.
+        (&[R::Pytest], all(&[pytest]), &[]),
+        // One of the two is that of the other run.
+        (
+            &[R::Script, R::Pytest],
+            all(&[vitest, pytest]),
+            &[R::Vitest],
+        ),
+        (
+            &[R::Script, R::Pytest],
+            all(&[pytest, pytest]),
+            &[R::Pytest],
+        ),
+        (&[R::Script, R::Pytest], all(&[pytest]), &[]),
+        // Cargo prints one for each program with tests.
+        (
+            &[R::Script, R::CargoTest],
+            all(&[pytest, cargo, cargo]),
+            &[],
+        ),
+    ] {
+        let runs: Vec<Run> = runs
+            .iter()
+            .map(|tool| run(*tool, View::default()))
+            .collect();
+        let read = read_with_tools(&clean_lines(&text), &runs);
+        assert_eq!(read[0].1, expected, "{text}");
+    }
+}
+
 /// A script file, `npm test --workspaces`: after a suite that failed comes
 /// the next.
 #[test]
@@ -272,9 +330,14 @@ fn a_run_of_several_suites_is_not_the_last_one() {
     assert_eq!(read(false, no_errors, &jest), unclear(&shown));
     // Whichever comes last.
     let line = "1 failed, 4 passed in 0.04s";
-    for text in [format!("{pytest}\n{jest}"), format!("{jest}\n{pytest}")] {
-        assert_eq!(read(true, View::default(), &text), failed(line), "{text}");
-    }
+    assert_eq!(
+        read(true, View::default(), &format!("{jest}\n{pytest}")),
+        failed(line)
+    );
+    assert_eq!(
+        read(true, View::default(), &format!("{pytest}\n{jest}")),
+        failed_before_a_pass(By::Tests, line)
+    );
     // `make: *** Error 1`, and it went on.
     let made = "make: *** [Makefile:3: unit] Error 1";
     assert_eq!(
@@ -294,7 +357,7 @@ fn a_run_of_several_suites_is_not_the_last_one() {
     let package = "npm error Lifecycle script `test` failed with error:\nnpm error code 1";
     assert_eq!(
         read(true, View::default(), &format!("{package}\n{jest}")),
-        failed_by(
+        failed_before_a_pass(
             By::Wrapper,
             "npm error Lifecycle script `test` failed with error:"
         )
@@ -540,4 +603,46 @@ fn recorded_outputs_give_the_result_of_the_run() {
         }
     }
     assert!(silent <= 12, "{silent} outputs say nothing");
+}
+
+#[test]
+fn the_line_with_the_result_tells_how_many_tests_ran() {
+    for (line, tests) in [
+        ("Tests 1 failed | 5 passed (6)", 6),
+        ("Tests 6 passed | 1 skipped (7)", 6),
+        ("Tests: 1 skipped, 1 failed, 6 passed, 8 total", 7),
+        ("1 failed, 4 passed, 1 skipped in 0.36s", 5),
+        ("5 passed, 1 xfailed, 2 warnings in 0.10s", 6),
+        ("FAILED | 2 passed | 1 failed (12ms)", 3),
+        ("ok | 3 passed (4 steps) | 0 failed (10ms)", 3),
+        ("Summary [ 0.014s] 3 tests run: 2 passed, 1 failed, 1 skipped", 3),
+        ("test result: FAILED. 1 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s", 2),
+        ("1 passed; 0 skipped; 1 failed.", 2),
+        ("All 2 tests passed.", 2),
+        ("3 examples, 1 failure", 3),
+        ("3 examples, 0 failures, 1 pending", 2),
+        ("3 specs, 0 failures", 3),
+        ("3 runs, 3 assertions, 1 failures, 0 errors, 1 skips", 2),
+        ("2 tests, 0 failures", 2),
+        ("50% tests passed, 1 tests failed out of 2", 2),
+        ("Tests: 1 failed, 1 passed (2 assertions)", 2),
+    ] {
+        assert_eq!(tests_in(line), Some(tests), "{line}");
+    }
+    for line in [
+        // They count the files, or only those of one result.
+        "Test Files 1 failed | 1 passed (2)",
+        "Test Suites: 1 failed, 1 passed, 2 total",
+        "1 failed",
+        "5 passed (504ms)",
+        "1 failing",
+        "5 pass",
+        "Ran 9 tests in 2.318s",
+        "FAILED (failures=1)",
+        "ok lab/b 0.006s",
+        "BUILD SUCCESSFUL in 5s",
+        "0 errors, 0 warnings, 0 informations",
+    ] {
+        assert_eq!(tests_in(line), None, "{line}");
+    }
 }
