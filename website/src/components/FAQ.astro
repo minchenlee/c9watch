@@ -2,11 +2,23 @@
 const faqs = [
   {
     question: "How does c9watch detect sessions?",
-    answer: "c9watch scans your running processes to find Claude Code instances, then matches them to session data files in ~/.claude/projects/. Codex sessions are read from ~/.codex/sessions/. Cursor Agent and Pi are detected automatically too. OpenCode (preview) connects to one server you start yourself. No plugins or configuration are needed for the others. They work with any terminal or IDE."
+    answer: "Each coding agent leaves session files and running processes on your machine, and c9watch reads those. For Claude Code it uses Claude Code's own session registry and the transcripts in ~/.claude/projects/; for Codex, the files in ~/.codex/sessions/; for OpenCode, its local database. No plugin and no configuration."
+  },
+  {
+    question: "Which agents does it support?",
+    answer: "Claude Code and Codex get everything. Cursor Agent, OpenCode and Pi are read-only. GitHub Copilot CLI, Grok Build CLI, oh-my-pi and Antigravity CLI are previews. The Compatibility page lists what works for each one."
   },
   {
     question: "Does c9watch work with VS Code, Cursor, and terminal apps?",
-    answer: "Yes. c9watch detects sessions from any environment: VS Code, Cursor, Zed, Warp, iTerm2, Ghostty, Terminal.app, tmux, and 13 JetBrains IDEs including IntelliJ IDEA, WebStorm, and PyCharm."
+    answer: "Yes. It does not matter where a session was started: VS Code, Cursor, Zed, JetBrains IDEs, Terminal.app, iTerm2, Ghostty, WezTerm, kitty, Warp or tmux. For Claude Code sessions, Open takes you back to the exact tab or pane where the terminal allows it."
+  },
+  {
+    question: "Does my code or my conversations leave my machine?",
+    answer: "No. c9watch has no telemetry and no account, and needs no API key. It reads files on your machine. The app uses the network for the update check and the plan-limit meters. Watching from a phone is off until you turn it on."
+  },
+  {
+    question: "Does the review card use AI?",
+    answer: "No. Its flags are rules over the session's own records, such as a test run that failed before the agent said it was done. No flag does not mean the work is right: the card says \"passed\" only when the last test run passed after the last edit."
   },
   {
     question: "Is c9watch free?",
@@ -36,7 +48,7 @@ const faqSchema = {
   <script type="application/ld+json" set:html={JSON.stringify(faqSchema)} />
   <div class="faq-intro">
     <h2 class="faq-title">Frequently Asked Questions</h2>
-    <p class="faq-lede">Short answers about detection, supported tools, price and install.</p>
+    <p class="faq-lede">Short answers about detection, agents, privacy, review, price and install.</p>
   </div>
   <div class="faq-list">
     {faqs.map((faq) => (

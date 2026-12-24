@@ -12,15 +12,15 @@
 
 **c9watch** (short for **c**laude cod**e** watch, like k8s for Kubernetes) is a free, open-source Mac app for monitoring multiple Claude Code sessions at once, along with Codex, Cursor Agent, OpenCode, Pi, GitHub Copilot CLI and Grok Build CLI. It gives you a real-time view of every session running on your machine: a **desktop dashboard** and a **menu bar popover** for you, and a **JSON CLI** for your agents (macOS and Linux) — all watching the same sessions at the same time.
 
-You see which agent needs permission, which one is working, and which one is idle. Your agents can do the same — querying session status, searching past work, and coordinating with each other — all through the same tool.
+You see which agent needs permission, which one is working, and which one is idle. When an agent says it is done, the review card shows what it changed and whether its tests passed. Your agents can do the same — query session status, search past work, and check each other — all through the same tool.
 
-Claude Code and Codex are fully monitored. Cursor Agent is monitor-only. Pi is read-only. OpenCode is read-only, read from its own database with no setup. GitHub Copilot CLI and Grok Build CLI are read-only previews. See [Compatibility](https://c9watch.mclee.dev/compatibility/) for what each one supports.
+Claude Code and Codex get everything. Cursor Agent, Pi and OpenCode are read-only. GitHub Copilot CLI, Grok Build CLI, oh-my-pi and Antigravity CLI are read-only previews. See [Compatibility](https://c9watch.mclee.dev/compatibility/) for what each one supports.
 
 From the same author: [rmdv](https://rmdv.mclee.dev)
 
 ## Demo
 
-![c9watch demo: one dashboard for several running Claude Code sessions](docs/screenshots/demo.gif)
+![c9watch demo: an agent asks for permission, its review card, a search through past sessions, and the cost of one day](docs/screenshots/demo.gif)
 
 ## Works with everything. Tied to nothing.
 
@@ -85,45 +85,65 @@ cargo build --release --no-default-features --features cli
 
 ## Screenshots
 
+The data in these pictures is made up.
+
 ### Monitor -- see what needs your attention first
 
-Sessions grouped by status. Permission requests surface to the top so you never leave an agent stuck waiting.
+Sessions that wait for you come first, with the command, file or question they are stopped on.
 
-![Monitor tab](docs/screenshots/monitor-tab.png)
+![Monitor tab: sessions grouped by status, the ones that need you on top](docs/screenshots/monitor-tab.png)
 
-### History -- browse and search past sessions
+### Review -- check a session before you trust it
 
-Search all past sessions with instant metadata filter and deep content search. Click a result to view the full conversation.
+A card for each recent Claude Code and Codex session: whether the last test run passed, what the agent changed, and what deserves a look. The flags are rules over the session's records; no model is asked.
 
-![History tab](docs/screenshots/history-tab.png)
+![Review tab: the agent said the work was done, but the last test run failed](docs/screenshots/review-tab.png)
 
-### Cost -- track your spending
+### Changes -- read the diff of a session
 
-Daily, per-project, and per-model spending breakdowns across all your Claude Code sessions.
+Everything a session changed in git, as a whole or edit by edit. Open a file in your editor or your diff tool.
 
-![Cost tab](docs/screenshots/cost-tab.png)
+![Changes view: the diff of one file, with the edit made after the failing test run marked](docs/screenshots/review-changes.png)
 
 ### Conversation viewer -- inspect any session
 
-Expand any session to see the full conversation with formatted markdown, code blocks, inline images, and a navigation sidebar.
+The full conversation with formatted markdown, code blocks and inline images, the request the agent waits on, its todos, and a timeline of what it did.
 
-![Conversation viewer](docs/screenshots/conversation-viewer.png)
+![Conversation viewer with a pending approval at the bottom](docs/screenshots/conversation-viewer.png)
+
+### History -- browse and search past sessions
+
+Search titles, prompts and projects as you type, and the text of every past conversation.
+
+![History tab: results for "retry" across agents and projects](docs/screenshots/history-tab.png)
+
+### Cost -- track your spending
+
+Spending per day, week or month, by model and by project. Click a bar to see that day.
+
+![Cost tab](docs/screenshots/cost-tab.png)
+
+### Dense view -- every session on one screen
+
+One tile per project, one row per session.
+
+![Monitor in Dense view with 17 sessions in six projects](docs/screenshots/monitor-dense.png)
 
 ### Tray popover -- monitor without opening the dashboard
 
-A quick-glance overlay showing all active sessions and their status directly from the menu bar.
+Every active session and its status, from the menu bar.
 
-![Tray popover](docs/screenshots/tray-popover.jpeg)
+<img src="docs/screenshots/tray-popover.png" width="360" alt="Tray popover">
 
-### Memory -- browse Claude Code memory files
+### Memory -- browse memory files
 
-View and inspect all Claude Code memory files in a two-panel layout with quick access to Claude commands.
+The memory files of Claude Code and Codex, by project.
 
 ![Memory tab](docs/screenshots/memory-tab.png)
 
 ### Token distance -- visualize your usage
 
-See your total token usage as a rice stack towering past real-world landmarks. Share the result as an Instagram-ready PNG.
+Your total tokens as a stack of rice next to real-world landmarks. Share it as a PNG.
 
 ![Token distance visualizer](docs/screenshots/token-distance-visualizer.png)
 
@@ -150,11 +170,19 @@ c9watch view codex:<session-id> --last 5
 c9watch history -n 20
 c9watch search "fix the auth bug" --project myapp
 
+# Check a session before you trust it: verdict, flags, files, commands (Claude Code and Codex)
+c9watch review claudeCode:<session-id> --pretty
+# ...and what it changed in git
+c9watch review claudeCode:<session-id> --changes
+
+# Who started whom: subagents, teammates and child threads as one tree
+c9watch tree --compact
+
 # Identify the calling agent's own session
 c9watch self
 
-# Stop a session
-c9watch stop 12345
+# Stop a Claude Code session
+c9watch stop claudeCode:<session-id>
 
 # Watch for status changes (NDJSON stream, see docs/cli-events.md)
 c9watch watch --interval 2 --compact --changes-only
@@ -183,9 +211,12 @@ c9watch cost --daily
 c9watch cost --session abc12345 --pretty
 c9watch cost --session codex:<session-id> --pretty
 c9watch cost --session-prefix abc
+
+# Is each agent's version one c9watch was checked with, and are its records readable?
+c9watch doctor
 ```
 
-Use `--pretty` on any command for human-readable JSON. The `watch` command streams newline-delimited JSON events (`started`, `status_changed`, `stopped`) for real-time monitoring.
+Use `--pretty` on any command for human-readable JSON. The output format is [a versioned contract](docs/cli-contract.md): every object has `"schema": 1`, and `c9watch schema <command>` prints its JSON Schema. While the desktop app runs, `list`, `status` and `tree` get their answer from it in about 10 ms. The `watch` command streams newline-delimited JSON events (`started`, `status_changed`, `stopped`) for real-time monitoring.
 
 c9watch ships with a [Claude Code skill](skills/c9watch-cli/SKILL.md) that teaches Claude how to use the CLI. Install it to let Claude Code monitor sibling sessions, search past work, and coordinate with other agents:
 
@@ -197,33 +228,38 @@ See [SKILLS.md](SKILLS.md) for more install options.
 
 ## Features
 
-- **Zero-integration setup** -- Works with any terminal or IDE, no plugins or extensions required
-- **Auto-discovery** -- Detects running Claude Code, Codex, Cursor Agent, Pi and OpenCode sessions automatically. OpenCode is read from its own database, read-only
-- **Provider filter** -- Switch between All and each agent in Monitor, History, Cost, and Memory
-- **Attention inbox** -- One list of the sessions that wait for you, with a health badge so a stale session does not look live
-- **While you were away** -- Each waiting card shows what it waits for (approval of a named tool, a question, or your next prompt), the last thing the agent said, and what it did since you last looked (files edited, commands run, subagents done). Counted from the transcript on your machine, no AI summary. Activity counts are Claude Code only; other agents show "—"
-- **Real-time status** -- See at a glance which sessions are Working, Need Attention (permission requests or user questions), or Idle
+**See what is going on**
+
+- **Auto-discovery** -- Finds sessions started from any terminal or IDE, with no plugin, extension or setup
+- **What it waits for** -- A waiting card shows the command, file or question the agent is stopped on; open it for the whole request and a button that takes you to the terminal to answer
+- **While you were away** -- A waiting Claude Code card counts the files edited, commands run and subagents finished since you last looked, from the transcript on your machine
+- **Views** -- Cards by project or status, a Dense view with one row per session, or a tree of who started whom. Sort by attention, project or last activity, and choose what the cards show
+- **Projects are git repositories** -- Sessions in linked worktrees group under their repository, with the worktree's name beside the branch
+- **Subagents and teammates** -- Subagents with click-to-read transcripts; Claude Code agent-team teammates as sessions of their own, linked to their lead
+- **Find and keys** -- `/` finds a session, `N` opens the next one that waits for you, `O` goes to its terminal, `?` lists every key
+- **Tray popover and notifications** -- The same sessions from the menu bar, and a native notification when one needs you
+- **Subscription usage** -- Quota meters for Claude Code, Codex and Cursor in the toolbar and tray, with an elapsed-time marker for each window
+- **Phone or another browser** -- Off by default. Turn on LAN access in Settings → Remote access and pair the device with a one-time code. Conversations and opening a terminal from the device are separate opt-ins. LAN traffic is plain `ws://`, so use it only on a network you trust. See [docs/mobile-migration-c0h.md](docs/mobile-migration-c0h.md)
+
+**Check the work**
+
+- **Review card** -- For each recent Claude Code and Codex session: the last test run, the files changed, the commands run, and flags such as success claimed after a failing test, a test that was skipped, or files edited after the last passing run. No flag is not a pass: the card says "passed" only when the last test run passed after the last edit. You can [edit the lists](docs/cli.md#review--check-a-session-before-you-trust-it) of sensitive paths and dangerous commands
+- **Changes** -- The git diff of a whole session or of each edit, with your editor and diff tool one click away
+- **Timeline and activity** -- Every prompt, edit, command, subagent and wait in time order, with durations, failures and cost (Claude Code and Codex)
+
+**Look back**
+
+- **History** -- Browse and search past sessions, down to the matching message. Resume one with a copied command
+- **Kept after cleanup** -- Agents delete old transcripts. A [local index](docs/local-index.md) keeps each session's metadata, cost and activity summary (never what was said), so History and Cost still show it
+- **Cost** -- Claude Code, Codex, Pi and oh-my-pi, by day, project and model version, subagents included
+- **Memory viewer** -- The memory files of Claude Code and Codex
+- **Token distance** -- Your token usage as a rice stack towering past 22 real-world landmarks
+
+**Know how far to trust it**
+
 - **Status accuracy matrix** -- Every agent × situation cell (working, waiting, idle, killed, pid reuse, subagent) is backed by a test; known gaps are listed in [docs/accuracy-matrix.md](docs/accuracy-matrix.md)
-- **Conversation viewer** -- Expand any session to view the full conversation with formatted markdown, code blocks, and inline images
-- **Session activity** -- The expanded card has an Activity panel that sums up the files changed, commands run, subagents, time spent waiting for you and the cost, and since when the record waits for you. With tools shown, the conversation's tool rows gain their duration, a failure mark and the changed files the row does not already show. Read from the session's records on your machine; Claude Code and Codex only. `c9watch activity` prints the full timeline as JSON
-- **Session control** -- Stop sessions, open their parent terminal/IDE, or rename them for easier tracking
-- **Multi-project view** -- Sessions grouped by project with git branch info
-- **Dense view** -- Every session on one screen: one tile per project, one row per session, with Compact mode and adjustable text size
-- **Sort and customize Monitor** -- Sort by attention, project name or last activity; choose which details cards show (model, reasoning effort, working time, branch, messages, cost, age) in Settings → Monitor
-- **Agent-team teammates** -- Claude Code agent-team teammates appear as their own sessions, linked to their lead
-- **Tray popover** -- Click the menu bar icon for a quick-glance overlay with session status indicators and latest messages
-- **Status notifications** -- Get a native macOS notification when a session needs your attention
-- **Mobile/Web client** -- Watch sessions from a phone or another browser over WebSocket. Remote access is off by default: turn on LAN access in Settings → Remote access, then pair the device with a one-time code or QR code from Connect Mobile. Conversations and opening a terminal from the device are separate opt-in settings. LAN traffic is plain `ws://`, so use it only on a network you trust. See [docs/mobile-migration-c0h.md](docs/mobile-migration-c0h.md)
-- **Session history** -- Browse and search all past sessions with instant metadata filter and deep content search; click a result to scroll to and highlight the matching message
-- **Memory viewer** -- Browse and inspect Claude Code and Codex memory files with a two-panel layout and quick Claude command access
-- **Cost tracker** -- Track Claude Code spending, plus Codex and Pi cost data, with daily, per-project, and per-model breakdowns; click any session to preview the conversation; sort by date or cost
-- **Subscription usage** -- Quota meters for Claude Code, Codex, and Cursor in the toolbar and tray, with an elapsed-time marker for each window
-- **Claude Code hook bridge** _(opt-in)_ -- `c9watch hooks --install` lets Claude Code report permission prompts directly; see [docs/claude-hooks.md](docs/claude-hooks.md)
-- **CLI for agents** -- `c9watch list`, `view`, `history`, `search`, `stop`, `watch`, `wait`, `activity`, `tree`, `cost` commands for scriptable session management and agent-to-agent monitoring
-- **Subagent visibility** -- Detect and display Task-tool subagents spawned inside any session, with click-to-preview transcripts
-- **Entry animations** -- Staggered cascade transitions across tabs and overlay panels for fluid navigation
-- **Token distance visualizer** -- See your token usage as a rice stack towering past 22 real-world landmarks, with animated stacking, native share sheet, and Instagram-ready PNG export
-- **Debug console** -- Hidden diagnostic panel (`Cmd+Shift+D`) for troubleshooting session detection issues
+- **Version check** -- `c9watch doctor` and Settings → About & updates say whether your version of each agent is one c9watch was checked with. A status c9watch cannot tell shows as Unknown instead of a guess
+- **Hooks** _(opt-in)_ -- `c9watch hooks --install` lets Claude Code report permission prompts directly ([docs/claude-hooks.md](docs/claude-hooks.md)); other agents, or your own, can use [`c9watch report`](docs/report.md)
 
 ### Where Open takes you
 
@@ -242,18 +278,15 @@ Details, limits, and how each cell was checked: [docs/jump-matrix.md](docs/jump-
 
 ## How it works
 
-**Live monitoring** -- A background thread polls every 3.5 seconds, and sooner when an agent writes to its session files, scanning for running `claude` processes using `sysinfo`. Each process is matched to its session file in `~/.claude/projects/` via path encoding and timestamp correlation. The last N entries of each session's JSONL file are parsed to determine status:
-- **Working** -- Claude is generating a response or executing tools
-- **Needs Attention** -- A tool requires user approval, or Claude is asking the user a question
+**Live monitoring** -- c9watch watches the folders the agents write to and looks again as soon as one changes, at most twice a second, and every 3.5 seconds in any case. Each agent has its own reader: Claude Code's session registry (`claude agents --json`) and transcripts, Codex rollouts, OpenCode's database, and so on. The newest records decide the status:
 
-Run `c9watch hooks --install` to have Claude Code report permission prompts directly, instead of c9watch inferring them from the transcript. See [docs/claude-hooks.md](docs/claude-hooks.md).
-- **Idle** -- Session is waiting for your next prompt
+- **Working** -- the agent is generating a response or running a tool
+- **Needs Attention** -- a tool needs your approval, or the agent asked you a question
+- **Idle** -- the agent waits for your next prompt
 
-Status updates are pushed to the Svelte frontend via Tauri events. The UI reactively updates, sorting sessions by priority (permission requests surface first).
+**History and cost** -- Read from the same records. Token counts become dollars through per-model price tables, and files that did not change are not read again.
 
-**Session history** -- Reads `~/.claude/history.jsonl` for the session index, then scans individual JSONL files across all project directories for deep content search. Results link back to the full conversation viewer with scroll-to-match highlighting.
-
-**Cost tracking** -- Parses assistant message metadata from JSONL files to extract model usage and token counts. Costs are computed using per-model pricing tables and cached by file mtime to avoid re-scanning unchanged sessions.
+Everything stays on your machine: no telemetry, no account, no API key. The app uses the network for the update check and the plan-limit meters. [How It Works](https://c9watch.mclee.dev/how-it-works/) has the details for each agent.
 
 ## Tech stack
 
@@ -280,38 +313,23 @@ This starts both the Vite dev server (hot-reload for the frontend) and the Tauri
 c9watch/
 ├── src/                        # SvelteKit frontend
 │   ├── routes/
-│   │   ├── (app)/              # Main dashboard (monitor, history, cost tabs)
+│   │   ├── (app)/              # Main window (Monitor, Review, History, Cost, Memory, Settings)
 │   │   └── popover/            # Tray popover window
-│   ├── lib/
-│   │   ├── components/         # Svelte components
-│   │   │   ├── SessionCard     # Live session cards with status
-│   │   │   ├── SessionHistory  # History browser with search
-│   │   │   ├── CostTracker     # Spending dashboard
-│   │   │   ├── MessageBubble   # Conversation message rendering
-│   │   │   └── ...             # Overlays, nav map, status bar, etc.
-│   │   ├── stores/             # Reactive state management
-│   │   ├── demo/               # Demo mode with mock data
-│   │   ├── api.ts              # Tauri command wrappers
-│   │   └── types.ts            # TypeScript type definitions
-│   └── app.css                 # Global styles (Vercel Noir theme)
-├── src-tauri/                  # Rust backend (Tauri)
-│   └── src/
-│       ├── lib.rs              # App setup, tray icon, NSPanel popover
-│       ├── polling.rs          # Background session detection loop
-│       ├── actions.rs          # Stop/open session, IDE detection
-│       ├── web_server.rs       # WebSocket server for mobile clients
-│       ├── auth.rs             # Token generation, local IP discovery
-│       └── session/
-│           ├── parser.rs       # JSONL file parsing and message extraction
-│           ├── detector.rs     # Process-to-session matching
-│           ├── status.rs       # Status determination from JSONL entries
-│           ├── history.rs      # Session history index and deep search
-│           ├── cost.rs         # Cost aggregation with mtime caching
-│           ├── enrichment.rs   # Session metadata enrichment (titles, first prompt)
-│           ├── conversation.rs # Conversation loading and rendering
-│           ├── sanitize.rs     # Strip internal XML tags from messages
-│           ├── permissions.rs  # Auto-approval rule checking
-│           └── custom_names.rs # User-defined session titles
+│   └── lib/
+│       ├── components/         # Svelte components
+│       ├── stores/             # Reactive state
+│       ├── data/               # Data layer: Tauri, WebSocket and demo transports
+│       └── types.ts            # TypeScript types
+├── src-tauri/
+│   ├── src/                    # Desktop shell (Tauri): windows, tray, notifications, WebSocket server
+│   └── core/src/               # c9watch-core, no Tauri: used by the app and the CLI
+│       ├── cli/                # The `c9watch` commands
+│       ├── engine/             # Poll loop and index worker
+│       ├── harness/            # Registry of supported agents
+│       ├── session/            # Session readers, status, history, cost, review
+│       └── jump.rs             # Goes to a session's terminal tab or pane
+├── website/                    # c9watch.mclee.dev (Astro)
+└── tests/visual/               # Screenshot tests; site/ makes the pictures above
 ```
 
 ## Demo mode

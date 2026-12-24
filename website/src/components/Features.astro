@@ -1,68 +1,97 @@
 ---
 // website/src/components/Features.astro
-const features = [
+// Pictures come from `node tests/visual/site/shots.mjs` (made-up data).
+const lead = [
   {
-    title: 'Auto-discovery',
-    description: 'Detects running Claude Code, Codex, Cursor Agent and Pi sessions automatically. No plugins, no setup.',
-    image: '/screenshots/monitor-tab.png',
+    title: 'See what each agent is waiting for',
+    description: 'The command it wants to run, the file it wants to write, the question it asks. Press N to open the next one, read the request, and jump to its terminal to answer.',
+    image: '/screenshots/conversation-viewer.webp',
+    alt: 'A session that waits for approval of an npm install command',
+    size: [2560, 1600],
   },
   {
-    title: 'Real-time status',
-    description: 'See at a glance which sessions are Working, Need Attention, or Ready. Sessions that wait for you surface first.',
-    image: '/screenshots/monitor-tab.png',
+    title: 'Check the work before you trust it',
+    description: 'An agent can say "all tests pass" after a run that failed. The review card reads the session\'s record: the last test run, the files it changed, the commands it ran. Rules, not another model. Claude Code and Codex.',
+    image: '/screenshots/review-tab.webp',
+    alt: 'Review card: the agent said the work is done, but the last test run failed',
+    size: [2880, 1800],
   },
   {
-    title: 'Session history',
-    description: 'Browse and search all past sessions with instant metadata filter and deep content search.',
-    image: '/screenshots/history-tab.png',
-  },
-  {
-    title: 'Cost tracker',
-    description: 'Daily, per-project, and per-model spending across your Claude Code, Codex and Pi sessions.',
-    image: '/screenshots/cost-tab.png',
-  },
-  {
-    title: 'Tray popover',
-    description: 'Click the menu bar icon for a quick-glance overlay of session status.',
-    image: '/screenshots/tray-popover.jpeg',
-  },
-  {
-    title: 'Conversation viewer',
-    description: 'Expand any session to see the full conversation with formatted markdown, code blocks, and inline images.',
-    image: '/screenshots/conversation-viewer.png',
-  },
-  {
-    title: 'Memory viewer',
-    description: 'Browse and inspect memory files in a two-panel layout with quick access to Claude commands.',
-    image: '/screenshots/memory-tab.png',
-  },
-  {
-    title: 'Token distance',
-    description: 'Visualize your token usage as a rice stack towering past 17 real-world landmarks. Share as an Instagram-ready PNG.',
-    image: '/screenshots/token-distance-visualizer.png',
-  },
-  {
-    title: 'CLI for agents',
-    description: 'Scriptable session management with JSON output. List, view, search, watch, and stop sessions from other coding agents or scripts.',
+    title: 'Find that session from last week',
+    description: 'Search inside every past conversation, across agents and projects, and land on the matching message. Sessions stay in History and Cost after the agent deletes its transcripts.',
+    image: '/screenshots/history-tab.webp',
+    alt: 'History search for the word retry, with results from two agents',
+    size: [2560, 1600],
   },
 ];
+const features = [
+  {
+    title: 'What a session changed',
+    description: 'The git diff of a whole session, or edit by edit. Open a file in your editor or diff tool.',
+    image: '/screenshots/review-changes.webp',
+    size: [2880, 1800],
+  },
+  {
+    title: 'What it cost',
+    description: 'Claude Code, Codex and Pi, by day, project and model version. Subagents included.',
+    image: '/screenshots/cost-tab.webp',
+    size: [2560, 1600],
+  },
+  {
+    title: 'Everything on one screen',
+    description: 'Dense view: one tile per project, one row per session. Worktrees group under their repository.',
+    image: '/screenshots/monitor-dense.webp',
+    size: [2560, 1600],
+  },
+  {
+    title: 'From the menu bar',
+    description: 'The same sessions in a popover, a notification when one needs you, and your plan limits.',
+    image: '/screenshots/tray-popover.webp',
+    size: [960, 1200],
+    narrow: true,
+  },
+];
+const cli = `$ c9watch status
+{"schema":1,"total":8,"byStatus":{"Working":3, …}, …}
+
+$ c9watch wait 019a --until needs-input --timeout 600
+$ c9watch review claudeCode:46fe2af3 --pretty
+$ c9watch search "idempotency key"
+$ c9watch tree --compact`;
 ---
 
 <section class="features">
-  <h2 class="features-heading">Features</h2>
+  <h2 class="features-heading">What you get</h2>
+  {lead.map(f => (
+    <div class="lead">
+      <div class="lead-text">
+        <h3 class="lead-title">{f.title}</h3>
+        <p class="feature-desc">{f.description}</p>
+      </div>
+      <div class="feature-img">
+        <img src={f.image} alt={f.alt} width={f.size[0]} height={f.size[1]} loading="lazy" />
+      </div>
+    </div>
+  ))}
   <div class="features-grid">
     {features.map(f => (
       <div class="feature-card">
         <h3 class="feature-title">{f.title}</h3>
         <p class="feature-desc">{f.description}</p>
-        {f.image && (
-          <div class="feature-img">
-            <img src={f.image} alt={f.title} loading="lazy" />
-          </div>
-        )}
+        <div class:list={['feature-img', { narrow: f.narrow }]}>
+          <img src={f.image} alt={f.title} width={f.size[0]} height={f.size[1]} loading="lazy" />
+        </div>
       </div>
     ))}
   </div>
+  <div class="feature-card feature-cli">
+    <div>
+      <h3 class="feature-title">A CLI for your agents</h3>
+      <p class="feature-desc">The same data as JSON, with a versioned format. One agent can wait for another, check its work, or look up how a bug was fixed last month. macOS and Linux.</p>
+    </div>
+    <pre>{cli}</pre>
+  </div>
+  <p class="features-more"><a href="/features/">All features</a></p>
 </section>
 
 <style>
@@ -82,6 +111,27 @@ const features = [
     text-align: center;
     font-size: 1.75rem;
     margin-bottom: 3rem;
+  }
+
+  .lead {
+    margin-bottom: 5rem;
+  }
+
+  .lead-text {
+    max-width: 640px;
+    margin-bottom: 1.5rem;
+  }
+
+  .lead-title {
+    font-size: 1.5rem;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    margin-bottom: 0.5rem;
+  }
+
+  .lead .feature-desc {
+    font-size: 16px;
+    margin-bottom: 0;
   }
 
   .features-grid {
@@ -121,12 +171,62 @@ const features = [
 
   .feature-img img {
     width: 100%;
+    height: auto;
     display: block;
+    margin: 0;
+    border: none;
+  }
+
+  /* As tall as the 16:10 pictures beside it; the popover is cut at the bottom. */
+  .feature-img.narrow {
+    aspect-ratio: 16 / 10;
+    background: var(--bg-base);
+  }
+
+  .feature-img.narrow img {
+    width: 60%;
+    margin: 0 auto;
+  }
+
+  .feature-cli {
+    display: grid;
+    grid-template-columns: 1fr 1.4fr;
+    gap: 2rem;
+    align-items: center;
+    margin-top: 1.5rem;
+  }
+
+  .feature-cli .feature-desc {
+    margin-bottom: 0;
+  }
+
+  .feature-cli pre {
+    margin: 0;
+    min-width: 0;
+    padding: 1rem;
+    overflow-x: auto;
+    background: var(--bg-base);
+    border: 1px solid var(--border-muted);
+    color: var(--text-secondary);
+    font-family: var(--font-mono);
+    font-size: 13px;
+    line-height: 1.6;
+  }
+
+  .features-more {
+    margin-top: 2rem;
+    text-align: center;
+    font-size: 14px;
   }
 
   @media (max-width: 768px) {
-    .features-grid {
+    .features-grid,
+    .feature-cli {
       grid-template-columns: 1fr;
+    }
+
+    .lead {
+      margin-bottom: 3rem;
     }
   }
 </style>
