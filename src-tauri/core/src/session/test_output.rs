@@ -558,6 +558,20 @@ const RULES: &[Rule] = &[
         Fail,
         r"^(?:BUILD FAILED in |FAILURE: Build failed|There were failing tests\.)",
     ),
+    // A build passes without tests too. These say of a part of it whether it
+    // has any.
+    rule(
+        R::Gradle,
+        Part,
+        r"^> Task :(?:\S+:)?(?:test|\w*Test)(?: UP-TO-DATE| FROM-CACHE)?$",
+    ),
+    rule(
+        R::Gradle,
+        Start,
+        r"^> Task :(?:\S+:)?(?:test|\w*Test) NO-SOURCE$",
+    ),
+    rule(R::Maven, Part, r"^\[[A-Z]+\] Tests run: [1-9]"),
+    rule(R::Maven, Start, r"^\[INFO\] No tests to run\.$"),
     rule(R::Maven, Pass, r"^(?:\[INFO\] )?BUILD SUCCESS$"),
     rule(
         R::Maven,
@@ -1755,6 +1769,15 @@ fn reports_of(runner: Runner, own: &[&Found], lines: &[String], views: &[&View])
                     .filter_map(|n| n.parse().ok())
                     .collect();
                 out.push(report(f, numbers.first() == numbers.get(1)));
+            }
+        }
+        R::Maven | R::Gradle => {
+            let is_whole = |view: &&View| !view.start_cut && view.filters.is_empty();
+            let has_none = of(Mark::Part).next().is_none() && of(Mark::Start).next().is_some();
+            if has_none && views.iter().all(is_whole) {
+                for report in out.iter_mut().filter(|report| report.passed) {
+                    report.ran = Some(0);
+                }
             }
         }
         // `mix test` in a project of several (`==> app`): one for each.

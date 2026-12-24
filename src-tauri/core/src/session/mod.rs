@@ -63,6 +63,7 @@ pub mod repo;
 pub mod report;
 pub mod review;
 pub mod review_danger;
+mod review_options;
 mod review_places;
 mod review_programs;
 mod review_rules;

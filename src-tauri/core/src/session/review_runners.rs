@@ -523,11 +523,25 @@ pub(super) fn known_tool(name: &str, args: &[String]) -> Option<Option<Found>> {
             "build" => check(Runner::Script),
             _ => None,
         },
-        "mvn" | "mvnw" if has(&["test", "verify", "integration-test"]) => test(Runner::Maven),
-        "mvn" | "mvnw" if has(&["compile", "test-compile", "package", "install"]) => {
-            check(Runner::Maven)
+        "mvn" | "mvnw" => {
+            let skips = |arg: &String| {
+                let option = arg.strip_suffix("=true").unwrap_or(arg);
+                matches!(option, "-DskipTests" | "-Dmaven.test.skip")
+            };
+            let has_tests = has(&["test", "package", "integration-test", "verify", "install"]);
+            if has_tests && !args.iter().any(skips) {
+                test(Runner::Maven)
+            } else if has_tests || has(&["compile", "test-compile"]) {
+                check(Runner::Maven)
+            } else {
+                None
+            }
         }
         "gradle" | "gradlew" => {
+            let last_part = |task: &str| task.rsplit(':').next().unwrap_or(task).to_string();
+            let skips_tests = args.windows(2).any(|pair| {
+                pair[0] == "-x" && matches!(last_part(&pair[1]).as_str(), "test" | "check")
+            });
             let mut kind = None;
             let mut excluded = false;
             for task in args {
@@ -536,9 +550,12 @@ pub(super) fn known_tool(name: &str, args: &[String]) -> Option<Option<Found>> {
                     continue;
                 }
                 // `:app:testDebugUnitTest`: which variant says nothing.
-                let task = task.rsplit(':').next().unwrap_or(task);
-                let task = task.replace("Debug", "").replace("Release", "");
+                let task = last_part(task).replace("Debug", "").replace("Release", "");
                 kind = match name_kind(&task) {
+                    // These run the tests too.
+                    _ if !skips_tests && matches!(task.as_str(), "build" | "check") => {
+                        Some(CheckKind::Test)
+                    }
                     Some(CheckKind::Test) => Some(CheckKind::Test),
                     None if task.starts_with("assemble") => kind.or(Some(CheckKind::Check)),
                     found => kind.or(found),
@@ -602,8 +619,7 @@ pub(super) fn known_tool(name: &str, args: &[String]) -> Option<Option<Found>> {
             None => None,
         },
         "webpack" | "rollup" | "tsup" | "tsdown" | "esbuild" | "parcel" => check(Runner::Build),
-        "mvn" | "mvnw" | "cmake" | "golangci-lint" | "biome" | "pre-commit" | "prek"
-        | "lefthook" => None,
+        "cmake" | "golangci-lint" | "biome" | "pre-commit" | "prek" | "lefthook" => None,
         _ => return None,
     })
 }
@@ -694,7 +710,7 @@ fn script_run(interpreter: &str, args: &[String]) -> Option<Found> {
 }
 
 /// `login.test.ts`, `login_test.rb`, `test_login.py`.
-fn is_test_file(path: &str) -> bool {
+pub(super) fn is_test_file(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
     [".test.", ".spec.", "_test."]
         .iter()

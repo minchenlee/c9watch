@@ -414,6 +414,19 @@ fn a_run_that_did_not_start_or_found_no_test() {
             true,
         ),
         ("cargo test nope", none, none, true),
+        // A build passes without tests too.
+        (
+            "mvn package",
+            "[INFO] No tests to run.\n[INFO] BUILD SUCCESS",
+            "[INFO] BUILD SUCCESS",
+            true,
+        ),
+        (
+            "./gradlew build",
+            "> Task :test NO-SOURCE\n> Task :build\n\nBUILD SUCCESSFUL in 1s\n2 actionable tasks: 2 executed",
+            "BUILD SUCCESSFUL in 1s",
+            false,
+        ),
         // The script did something else after it.
         (
             "npm test",

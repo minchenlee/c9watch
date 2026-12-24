@@ -21,7 +21,7 @@ use super::shell::{skip_options, SHELL_PROGRAMS};
 use super::shell_edits::Does;
 use regex::Regex;
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 /// Where a program runs.
@@ -57,7 +57,10 @@ pub(super) fn done_by(words: &[String], cx: &Context) -> Option<Does> {
         }
         return match (done_by(inner, cx)?, name.as_str()) {
             // It gets the files from somewhere else.
-            (Does::Edit(_), "xargs" | "find") => Some(Does::Edit(Vec::new())),
+            (
+                Does::Edit(_) | Does::Write(_) | Does::Remove { .. } | Does::Move { .. },
+                "xargs" | "find",
+            ) => Some(Does::Edit(Vec::new())),
             (does, _) => Some(does),
         };
     }
@@ -81,11 +84,12 @@ pub(super) fn done_by(words: &[String], cx: &Context) -> Option<Does> {
         }
 
         // Those that name what they change.
-        "rm" | "unlink" | "touch" | "truncate" | "rimraf" | "trash" => cx.edit(args.names()),
-        "mv" => cx.edit(args.names()),
+        "rm" | "unlink" | "rimraf" | "trash" => cx.remove(&name, args.0),
+        "mv" => cx.rename(args.0),
+        "touch" | "truncate" => cx.write(args.names()),
         "cp" | "ln" | "install" => {
             let to = args.value(&["-t", "--target-directory"]);
-            cx.edit(to.or(args.names().next_back()).into_iter())
+            cx.write(to.or(args.names().next_back()).into_iter())
         }
         "rsync" | "scp" => {
             let to = args.names().next_back()?;
@@ -93,15 +97,15 @@ pub(super) fn done_by(words: &[String], cx: &Context) -> Option<Does> {
                 .split_once(':')
                 .is_some_and(|(host, _)| !host.contains('/'));
             let changes = !is_remote && !args.has_letter('n');
-            changes.then(|| cx.edit([to].into_iter()))?
+            changes.then(|| cx.write([to].into_iter()))?
         }
-        "sort" => cx.edit(args.value(&["-o", "--output"]).into_iter()),
+        "sort" => cx.write(args.value(&["-o", "--output"]).into_iter()),
         "curl" => match args.value(&["-o", "--output"]) {
-            Some(to) => cx.edit([to].into_iter()),
+            Some(to) => cx.write([to].into_iter()),
             None => may_edit(args.has(&["--remote-name"]) || args.has_letter('O')),
         },
         "wget" => match args.value(&["-O", "--output-document"]) {
-            Some(to) => cx.edit([to].into_iter()),
+            Some(to) => cx.write([to].into_iter()),
             None => may_edit(!args.has_letter('O') && !args.has(&["--spider"])),
         },
         "tar" | "unzip" => {
@@ -117,7 +121,7 @@ pub(super) fn done_by(words: &[String], cx: &Context) -> Option<Does> {
                 }
             };
             let to = args.value(&["-d", "-C", "--directory"]);
-            extracts.then(|| to.map_or(unnamed(true), |to| cx.edit([to].into_iter())))?
+            extracts.then(|| to.map_or(unnamed(true), |to| cx.write([to].into_iter())))?
         }
         "sed" | "perl" | "ruby" if edits_in_place(&name, args.0) => unnamed(true),
         "sed" => None,
@@ -217,12 +221,50 @@ pub(super) fn done_by(words: &[String], cx: &Context) -> Option<Does> {
 }
 
 impl Context<'_> {
-    /// A change of the files at `paths`; `None` when that is no file.
-    fn edit<'p>(&self, paths: impl Iterator<Item = &'p String>) -> Option<Does> {
-        self.edit_of(paths.map(String::as_str))
+    fn write<'p>(&self, paths: impl Iterator<Item = &'p String>) -> Option<Does> {
+        self.write_of(paths.map(String::as_str))
+    }
+
+    pub fn write_of<'p>(&self, paths: impl Iterator<Item = &'p str>) -> Option<Does> {
+        Some(match self.files(paths)? {
+            paths if paths.is_empty() => Does::Edit(paths),
+            paths => Does::Write(paths),
+        })
     }
 
     pub fn edit_of<'p>(&self, paths: impl Iterator<Item = &'p str>) -> Option<Does> {
+        self.files(paths).map(Does::Edit)
+    }
+
+    /// `args`: those of `program`, which is `rm` or one like it.
+    pub fn remove(&self, program: &str, args: &[String]) -> Option<Does> {
+        let args = Args(args);
+        let is_deep = matches!(program, "rimraf" | "trash")
+            || args.has(&["--recursive"])
+            || ['r', 'R'].iter().any(|flag| args.has_letter(*flag));
+        Some(match self.files(args.names().map(String::as_str))? {
+            paths if paths.is_empty() => Does::Edit(paths),
+            paths => Does::Remove { paths, is_deep },
+        })
+    }
+
+    /// `args`: those of `mv`.
+    pub fn rename(&self, args: &[String]) -> Option<Does> {
+        let args = Args(args);
+        let folder = args.value(&["-t", "--target-directory"]);
+        let to = folder.or(args.names().next_back())?;
+        let from = args.names().filter(|name| *name != to);
+        let paths = self.files(from.map(String::as_str))?;
+        let to = self.files([to.as_str()].into_iter())?.pop();
+        Some(match to {
+            Some(to) if !paths.is_empty() => Does::Move { paths, to },
+            _ => Does::Edit(Vec::new()),
+        })
+    }
+
+    /// The files at `paths`; `None` when that is no file. There are none in it
+    /// when it is not known which they are.
+    pub fn files<'p>(&self, paths: impl Iterator<Item = &'p str>) -> Option<Vec<PathBuf>> {
         let is_file = |path: &&str| *path != "-" && !path.starts_with("/dev/");
         let paths: Vec<&str> = paths.filter(is_file).collect();
         if paths.is_empty() {
@@ -233,11 +275,11 @@ impl Context<'_> {
             !path.contains(['$', '`']) && (self.folder.is_some() || path.starts_with(['/', '~']))
         };
         if !paths.iter().all(is_known) {
-            return Some(Does::Edit(Vec::new()));
+            return Some(Vec::new());
         }
         let paths = paths.iter();
         let absolute = paths.map(|path| absolute_path(path, self.folder, self.home));
-        Some(Does::Edit(absolute.collect()))
+        Some(absolute.collect())
     }
 }
 
@@ -404,7 +446,13 @@ fn code(cx: &Context) -> Option<Does> {
     if named.len() < writes {
         return Some(Does::Edit(Vec::new()));
     }
-    cx.edit_of(named.into_iter())
+    // It reads the file before it writes it, or removes it.
+    let is_change =
+        cx.text.contains("unlink") || named.iter().any(|path| cx.text.matches(path).count() > 1);
+    match is_change {
+        true => cx.edit_of(named.into_iter()),
+        false => cx.write_of(named.into_iter()),
+    }
 }
 
 /// Whether a script or target of this name only starts, stops or shows
@@ -538,7 +586,6 @@ static NPM_LEAVES_FILES: LazyLock<HashSet<&str>> = LazyLock::new(|| {
 mod tests {
     use super::super::shell_edits::acts;
     use super::*;
-    use std::path::PathBuf;
 
     /// What `command` does in `/work/app` besides its runs.
     fn does(command: &str) -> Vec<Does> {
@@ -643,45 +690,34 @@ mod tests {
         }
     }
 
+    fn paths(paths: &[&str]) -> Vec<PathBuf> {
+        let paths = paths.iter();
+        paths
+            .map(|path| Path::new("/work/app").join(path))
+            .collect()
+    }
+
     #[test]
-    fn commands_that_change_files() {
-        for (command, paths) in [
-            ("rm -rf src/a.ts", &["src/a.ts"][..]),
-            ("touch src/a.ts", &["src/a.ts"]),
-            ("mv src/a.ts src/b.ts", &["src/a.ts", "src/b.ts"]),
-            ("cp /tmp/a.ts src/a.ts", &["src/a.ts"]),
-            ("cp -t src /tmp/a.ts", &["src"]),
-            ("cd src && cp ../b.ts b.ts", &["src/b.ts"]),
-            ("curl -o src/a.json https://a.test", &["src/a.json"]),
-            ("sort -o a.txt a.txt", &["a.txt"]),
-            ("tar xzf a.tgz -C vendor", &["vendor"]),
-            ("rsync -a /tmp/x/ src/", &["src"]),
-            ("cat > src/a.ts <<'EOF'\nlet a = 1;\nEOF", &["src/a.ts"]),
-            ("echo x | tee src/a.ts", &["src/a.ts"]),
-            ("sed -i '' 's/a/b/' src/a.ts", &["src/a.ts"]),
-            ("perl -pi -e 's/a/b/' src/a.ts", &["src/a.ts"]),
-            ("python3 -c \"open('a.py', 'w').write('x')\"", &["a.py"]),
+    fn commands_that_write_files() {
+        for (command, written) in [
+            ("touch src/a.ts", "src/a.ts"),
+            ("cp /tmp/a.ts src/a.ts", "src/a.ts"),
+            ("cp -t src /tmp/a.ts", "src"),
+            ("cd src && cp ../b.ts b.ts", "src/b.ts"),
+            ("curl -o src/a.json https://a.test", "src/a.json"),
+            ("sort -o a.txt a.txt", "a.txt"),
+            ("tar xzf a.tgz -C vendor", "vendor"),
+            ("rsync -a /tmp/x/ src/", "src"),
+            ("cat > src/a.ts <<'EOF'\nlet a = 1;\nEOF", "src/a.ts"),
+            ("echo x | tee src/a.ts", "src/a.ts"),
+            ("python3 -c \"open('a.py', 'w').write('x')\"", "a.py"),
             (
                 "python3 - <<'EOF'\nfrom pathlib import Path\nPath('a.py').write_text('x')\nEOF",
-                &["a.py"],
+                "a.py",
             ),
-            ("node -e \"fs.writeFileSync('a.js', '')\"", &["a.js"]),
-            // Which ones is not known.
-            ("sed -i 's/a/b/' src/*.ts", &[]),
-            ("grep -rl foo src | xargs sed -i 's/foo/bar/'", &[]),
-            ("find src -name '*.ts' -exec sed -i 's/a/b/' {} +", &[]),
-            ("find src -name '*.orig.ts' -delete", &[]),
-            ("rm \"$file\"", &[]),
-            ("patch -p1 < fix.patch", &[]),
-            ("tar xzf a.tgz", &[]),
-            (
-                "python3 -c 'import shutil, sys; shutil.move(sys.argv[1], sys.argv[2])' a b",
-                &[],
-            ),
+            ("node -e \"fs.writeFileSync('a.js', '')\"", "a.js"),
         ] {
-            let paths = paths.iter().map(|path| Path::new("/work/app").join(path));
-            let expected = Does::Edit(paths.collect::<Vec<PathBuf>>());
-            assert_eq!(does(command), [expected], "{command}");
+            assert_eq!(does(command), [Does::Write(paths(&[written]))], "{command}");
         }
         // Not in this folder.
         for command in [
@@ -690,6 +726,66 @@ mod tests {
             "rsync -an a/ b/",
         ] {
             assert_eq!(does(command), [], "{command}");
+        }
+    }
+
+    #[test]
+    fn commands_that_take_files_away() {
+        for (command, files, is_deep) in [
+            ("rm -rf src/a.ts test", &["src/a.ts", "test"][..], true),
+            ("npx rimraf src", &["src"], true),
+            ("git rm -r --quiet src", &["src"], true),
+            ("rm -f src/a.ts", &["src/a.ts"], false),
+            ("cd src && git rm -q a.ts", &["src/a.ts"], false),
+        ] {
+            let paths = paths(files);
+            assert_eq!(
+                does(command),
+                [Does::Remove { paths, is_deep }],
+                "{command}"
+            );
+        }
+        for (command, files, to) in [
+            ("mv src/a.ts src/b.ts", &["src/a.ts"][..], "src/b.ts"),
+            ("mv -f a.ts b.ts lib/", &["a.ts", "b.ts"], "lib"),
+            ("mv -t lib a.ts b.ts", &["a.ts", "b.ts"], "lib"),
+            ("git mv a.ts b.ts", &["a.ts"], "b.ts"),
+        ] {
+            let (paths, to) = (paths(files), Path::new("/work/app").join(to));
+            assert_eq!(does(command), [Does::Move { paths, to }], "{command}");
+        }
+    }
+
+    #[test]
+    fn commands_that_change_files() {
+        for (command, changed) in [
+            ("sed -i '' 's/a/b/' src/a.ts", &["src/a.ts"][..]),
+            ("perl -pi -e 's/a/b/' src/a.ts", &["src/a.ts"]),
+            (
+                "python3 -c \"s = open('a.py').read(); open('a.py', 'w').write(s + 'x')\"",
+                &["a.py"],
+            ),
+            (
+                "python3 -c \"import pathlib; pathlib.Path('a.py').unlink()\"",
+                &["a.py"],
+            ),
+            // Which ones is not known.
+            ("sed -i 's/a/b/' src/*.ts", &[]),
+            ("grep -rl foo src | xargs sed -i 's/foo/bar/'", &[]),
+            ("find src -name '*.ts' -exec sed -i 's/a/b/' {} +", &[]),
+            ("find src -name '*.orig.ts' -delete", &[]),
+            ("rm \"$file\"", &[]),
+            ("mv \"$file\" src/a.ts", &[]),
+            ("echo x > \"$file\"", &[]),
+            ("patch -p1 < fix.patch", &[]),
+            ("tar xzf a.tgz", &[]),
+            (
+                "python3 -c 'import shutil, sys; shutil.move(sys.argv[1], sys.argv[2])' a b",
+                &[],
+            ),
+        ] {
+            let expected = Does::Edit(paths(changed));
+            assert_eq!(does(command), [expected], "{command}");
         }
     }
 }

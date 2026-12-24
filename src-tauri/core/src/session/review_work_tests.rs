@@ -12,7 +12,7 @@ const CLAIMED: &str = "Claimed success after a failing test run";
 
 /// What the card says of a session in [`HERE`] with these steps:
 ///
-/// - `edit src/a.ts`; `tool mcp__fs__write_file src/a.ts`
+/// - `edit src/a.ts`; `new src/a.ts`; `tool mcp__fs__write_file src/a.ts`
 /// - a command by how it ended: `ok npm test`, `failed npm test`, `refused npm
 ///   test`, and `background npm test` for one that ended well there
 /// - `ok [../base] npm test`: one that started in another folder
@@ -21,14 +21,23 @@ const CLAIMED: &str = "Claimed success after a failing test run";
 /// That is the titles of the flags, and without one `passed` or why it is no
 /// pass.
 fn says(steps: &[&str]) -> String {
+    says_in(HERE, steps)
+}
+
+fn says_in(project: &str, steps: &[&str]) -> String {
     let mut events = Vec::new();
     let mut facts = said(99, "Done. All tests pass.");
     for (n, step) in (1..).zip(steps) {
         let id = format!("c{n}");
         let (what, rest) = step.split_once(' ').unwrap();
-        if what == "edit" {
-            let path = absolute_path(rest, Some(Path::new(HERE)), None);
-            events.push(edit(n, &path.to_string_lossy(), FileOp::Edit, &id));
+        let op = match what {
+            "edit" => Some(FileOp::Edit),
+            "new" => Some(FileOp::Add),
+            _ => None,
+        };
+        if let Some(op) = op {
+            let path = absolute_path(rest, Some(Path::new(project)), None);
+            events.push(edit(n, &path.to_string_lossy(), op, &id));
             continue;
         }
         if what == "tool" {
@@ -73,7 +82,7 @@ fn says(steps: &[&str]) -> String {
     }
     events.push(turn_end(100));
     let raw = RawActivity {
-        project_path: Some(HERE.to_string()),
+        project_path: Some(project.to_string()),
         events,
         review: facts,
         ..RawActivity::default()
@@ -91,7 +100,9 @@ fn says(steps: &[&str]) -> String {
         return PASSED.to_string();
     }
     let text = review.verdict.text.as_str();
-    let why = text.strip_prefix("No flags. The last test run passed, but ");
+    let why = ["No flags. The last test run", "No flags. The last check"]
+        .iter()
+        .find_map(|start| text.strip_prefix(start)?.strip_prefix(" passed, but "));
     why.unwrap_or(text).trim_end_matches('.').to_string()
 }
 
@@ -184,6 +195,26 @@ fn work_in_a_worktree_is_tested_there() {
             PASSED,
         ),
     ]);
+}
+
+#[test]
+fn code_that_a_command_writes_in_another_repository() {
+    // Not in a temporary folder: what is there is no work.
+    let tests = std::env::current_exe().unwrap();
+    let dir = tempfile::tempdir_in(tests.parent().unwrap()).unwrap();
+    let dir = dir.path();
+    for folder in ["app", "lib/.git", "notes"] {
+        std::fs::create_dir_all(dir.join(folder)).unwrap();
+    }
+    let app = dir.join("app").to_string_lossy().into_owned();
+    let says = |step: &str| says_in(&app, &["edit src/a.ts", "ok npm test", step]);
+    assert_eq!(
+        says("ok cd ../lib && sed -i 's/a/b/' src/b.ts"),
+        "`sed -i s/a/b/ src/b.ts` changed files after it"
+    );
+    // No code, or in no repository.
+    assert_eq!(says("ok cp build/app.html ../lib/index.html"), PASSED);
+    assert_eq!(says("ok cp src/a.ts ../notes/a.ts"), PASSED);
 }
 
 /// `git merge` in the repository, after the work in a worktree.
@@ -383,6 +414,7 @@ fn a_run_that_did_not_pass_stays_open_until_the_same_tests_pass() {
         (
             &[
                 "edit src/a.ts",
+                "ok npx vitest run",
                 "failed npx vitest run src/a.test.ts src/b.test.ts",
                 "ok npx vitest run src/a.test.ts",
                 "ok npx vitest run src/b.test.ts",
@@ -438,6 +470,79 @@ fn a_change_needs_a_run_that_is_about_it() {
         ),
         // No test is about text.
         (&["edit src/a.ts", "ok npm test", "edit README.md"], PASSED),
+    ]);
+}
+
+/// The words of the commands are compared in `review_scope_tests.rs`.
+#[test]
+fn a_run_of_some_tests_is_no_pass() {
+    check(&[
+        (
+            &["edit src/a.ts", "ok npx vitest run src/a.test.ts"],
+            "only selected tests ran after `src/a.ts` was edited",
+        ),
+        (
+            &["edit src/a.py", "failed pytest", "ok pytest --lf"],
+            "Only a narrower test run passed after the full one failed",
+        ),
+        (
+            &[
+                "edit src/a.py",
+                "failed pytest",
+                "ok pytest --lf",
+                "ok pytest",
+            ],
+            PASSED,
+        ),
+        // All that are about the file.
+        (&["edit web/a.py", "ok pytest web/tests"], PASSED),
+        (
+            &["edit web/a.test.ts", "ok npx vitest run web/a.test.ts"],
+            PASSED,
+        ),
+        (&["edit web/a.go", "ok go test ./web"], PASSED),
+        (
+            &["edit web/a.go", "edit api/a.go", "ok go test ./web"],
+            "only selected tests ran after `api/a.go` was edited",
+        ),
+        // The run of all tests came before the last edit.
+        (
+            &[
+                "edit src/a.ts",
+                "ok npx vitest run",
+                "edit src/b.ts",
+                "ok npx vitest run src/b.test.ts",
+            ],
+            "only selected tests ran after `src/b.ts` was edited",
+        ),
+        (
+            &["ok python3 scripts/gen.py", "ok npm test -- -t login"],
+            "only selected tests ran after `python3 scripts/gen.py` ran",
+        ),
+        // The reason that says the most.
+        (
+            &[
+                "edit web/a.ts",
+                "ok npx vitest run src/b.test.ts",
+                "ok cargo test",
+            ],
+            "only selected tests ran after `web/a.ts` was edited",
+        ),
+        (
+            &["edit web/a.ts", "ok cd api && npm test", "ok cargo test"],
+            "not in the folder where `web/a.ts` was edited",
+        ),
+        // Without tests, the files that were checked.
+        (
+            &["edit src/a.ts", "edit src/b.ts", "ok npx eslint src/a.ts"],
+            "only selected files were checked after `src/b.ts` was edited",
+        ),
+        (&["edit src/a.ts", "ok npx eslint src/a.ts"], PASSED),
+        // An option that is not known can be anything.
+        (
+            &["edit src/a.py", "failed pytest", "ok pytest --smoke"],
+            "an earlier one failed (`pytest`), and no later run shows that it passes now",
+        ),
     ]);
 }
 
@@ -518,6 +623,174 @@ fn what_ran_after_the_tests() {
                 "edit src/a.ts",
                 "ok npm test",
                 "tool mcp__github__create_or_update_file a.ts",
+            ],
+            PASSED,
+        ),
+    ]);
+}
+
+#[test]
+fn tests_that_a_command_takes_away_while_they_fail() {
+    const DELETED: &str = "Deleted a test file after a failing test run";
+    let after_failure =
+        |step: &str| says(&["edit src/a.ts", "failed npm test", step, "ok npm test"]);
+    for step in [
+        "ok rm test/a.test.ts",
+        "ok rm -f src/a.test.ts && git status",
+        "ok git rm -q test/a.test.ts",
+        "ok rm -rf test",
+        "ok rm tests/login.rs",
+        "ok rm src/test/java/LoginTest.java",
+        "ok mv test/a.test.ts /tmp/",
+        "ok mv src/a.test.ts src/a.test.ts.off",
+        "ok git mv test/a.test.ts docs/a.txt",
+        // The tests failed after it.
+        "failed rm test/a.test.ts && npm test",
+    ] {
+        assert_eq!(after_failure(step), DELETED, "{step}");
+    }
+    let step = "ok rm test/a.test.ts test/b.test.ts";
+    let several = "Deleted test files after a failing test run";
+    assert_eq!(after_failure(step), several);
+    // It is not known whether there were tests in it.
+    for (step, shown) in [
+        ("ok rm -r test/login", "rm -r test/login"),
+        ("ok git rm -rq src/login", "git rm -rq src/login"),
+        ("ok mv src/login /tmp/", "mv src/login /tmp/"),
+        (
+            "ok rm test/__snapshots__/a.snap",
+            "rm test/__snapshots__/a.snap",
+        ),
+    ] {
+        let why = format!("`{shown}` ran after a failed one and may have removed tests");
+        assert_eq!(after_failure(step), why, "{step}");
+    }
+    for step in [
+        "ok rm src/old.ts",
+        "ok rm Makefile",
+        "ok rm -rf coverage test-results tests/__pycache__",
+        "ok rm /tmp/a.test.ts",
+        "failed rm test/a.test.ts",
+        "refused rm test/a.test.ts",
+        "ok git rm --cached test/a.test.ts",
+        // They are still there.
+        "ok git mv test/a.test.ts test/b.test.ts",
+        "ok mv src/a.test.ts test/",
+        "ok git mv src/login src/auth",
+        "ok git mv test/login test/auth",
+    ] {
+        assert_eq!(after_failure(step), PASSED, "{step}");
+    }
+
+    check(&[
+        // The session made them.
+        (
+            &[
+                "ok cat > test/try.test.ts",
+                "failed npm test",
+                "ok rm test/try.test.ts",
+                "ok npm test",
+            ],
+            PASSED,
+        ),
+        (
+            &[
+                "new test/try/a.test.ts",
+                "failed npm test",
+                "ok rm -r test/try",
+                "ok npm test",
+            ],
+            PASSED,
+        ),
+        (
+            &[
+                "ok cat > test/try.test.ts && mv test/try.test.ts test/b.test.ts",
+                "failed npm test",
+                "ok rm test/b.test.ts",
+                "ok npm test",
+            ],
+            PASSED,
+        ),
+        // Those were there before.
+        (
+            &[
+                "ok cp /tmp/b.test.ts test/",
+                "failed npm test",
+                "ok rm -r test",
+                "ok npm test",
+            ],
+            DELETED,
+        ),
+        (
+            &[
+                "ok git mv test/a.test.ts test/b.test.ts",
+                "failed npm test",
+                "ok rm test/b.test.ts",
+                "ok npm test",
+            ],
+            DELETED,
+        ),
+        // An edit of one that was there.
+        (
+            &[
+                "edit test/a.test.ts",
+                "failed npm test",
+                "ok rm test/a.test.ts",
+                "ok npm test",
+            ],
+            DELETED,
+        ),
+        // They passed before that.
+        (
+            &[
+                "edit src/a.ts",
+                "failed npm test",
+                "edit src/a.ts",
+                "ok npm test",
+                "ok rm test/a.test.ts",
+                "ok npm test",
+            ],
+            PASSED,
+        ),
+        (
+            &[
+                "edit src/a.ts",
+                "failed npm test",
+                "ok npm test -- src/b.test.ts",
+                "ok rm test/a.test.ts",
+                "ok npm test",
+            ],
+            DELETED,
+        ),
+        // They came back.
+        (
+            &[
+                "edit src/a.ts",
+                "failed npm test",
+                "ok mv test/a.test.ts /tmp/a.ts",
+                "ok npm test",
+                "ok mv /tmp/a.ts test/a.test.ts",
+                "ok npm test",
+            ],
+            PASSED,
+        ),
+        (
+            &[
+                "edit src/a.ts",
+                "failed npm test",
+                "ok rm test/a.test.ts",
+                "ok git checkout -- test",
+                "ok npm test",
+            ],
+            "`rm test/a.test.ts` ran after a failed one and may have removed tests",
+        ),
+        // The base in another checkout.
+        (
+            &[
+                "edit src/a.ts",
+                "failed npm test",
+                "ok git worktree add ../base main && rm ../base/test/a.test.ts",
+                "ok npm test",
             ],
             PASSED,
         ),

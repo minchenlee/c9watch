@@ -3,17 +3,21 @@
 //!
 //! `npm test` fails and `npm test -- src/login.test.ts` passes: that is less
 //! than what failed. `cd web && npm test` fails and `cd api && npm test`
-//! passes: those are other tests. The names in the commands are all there is
-//! to go by, so the answer can also be that they do not tell.
+//! passes: those are other tests. The words of the commands are all there is
+//! to go by, and for Cargo the manifests on disk, so the answer can also be
+//! that they do not tell. What an option says is in
+//! [`super::review_options`].
 
 use super::review::CheckKind;
+use super::review_options::{manager_meaning, meaning, Meaning, Means, ENVIRONMENT, PATH, TARGET};
+use super::review_places::Manifest;
 use super::review_runners::{
-    is_interpreter, known_tool, launched, manager_command, name_kind, name_parts, run_in,
-    tool_name, MANAGER_OPTIONS,
+    is_interpreter, is_test_file, known_tool, launched, manager_command, name_kind, name_parts,
+    run_in, tool_name, MANAGER_OPTIONS,
 };
-use super::shell::{skip_options, SHELL_PROGRAMS};
+use super::shell::{is_assignment, program_name, skip_options, SHELL_PROGRAMS};
 use super::test_output::Runner;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// What one run asks for.
@@ -25,13 +29,30 @@ pub(super) struct Scope {
     tool: Vec<String>,
     /// Files, folders and names of tests; none for all of them.
     names: Vec<String>,
-    /// Options that choose among the packages and tests, with their values
-    /// (`-k login`).
-    filters: Vec<(String, String)>,
+    /// What its options choose, by the kind of choice: `login` as a `name`
+    /// for `-k login`. A test runs when each kind chooses it.
+    only: BTreeMap<String, BTreeSet<String>>,
+    packages: Packages,
+    /// Its other options, with their values: those that leave tests out,
+    /// those with which more run or fail, and those that make it another
+    /// run. One that says nothing about that is in none of them.
+    left_out: BTreeSet<String>,
+    more: BTreeSet<String>,
+    other: BTreeSet<String>,
     /// The language of the code that it is about. `None`: any.
     pub language: Option<&'static str>,
     /// Where it runs. `None`: not known.
     folder: Option<PathBuf>,
+}
+
+/// The packages of a workspace whose tests run.
+#[derive(Debug, Clone, PartialEq)]
+enum Packages {
+    /// The one that the folder is in. `None`: it is not known which one, or
+    /// whether that is all of them.
+    Default(Option<String>),
+    Named(BTreeSet<String>),
+    All,
 }
 
 /// What a run says about one before it, from the least to the most.
@@ -47,59 +68,481 @@ pub(super) enum Relation {
     Covers,
 }
 
+/// What a run tested of the code around a file, when that is not all.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Part {
+    /// This package, and the file is in another one.
+    Package(String),
+    /// What was chosen, by a name or an option.
+    Chosen,
+}
+
 /// The first word of [`Scope::tool`] for a script of a package.
 const SCRIPT: &str = "script";
 
+// ── Reading a command ───────────────────────────────────────────────
+
 impl Scope {
-    /// Of the run that `words` are, in `folder`.
-    pub fn of(words: &[String], folder: Option<PathBuf>) -> Option<Self> {
+    /// Of the run that `words` are, in `folder`. `manifest`: see
+    /// [`super::review_places::Places::manifest`].
+    pub fn of(
+        words: &[String],
+        folder: Option<PathBuf>,
+        manifest: impl Fn(&Path) -> Manifest,
+    ) -> Option<Self> {
         let found = run_in(words)?;
         let program = launched(words)?;
-        let (tool, args) = tool_of(program)?;
         let mut scope = Self {
             kind: found.kind,
             runner: found.runner,
-            language: language(found.runner, &tool[0]),
-            tool,
+            tool: Vec::new(),
             names: Vec::new(),
-            filters: Vec::new(),
+            only: BTreeMap::new(),
+            packages: Packages::Default(None),
+            left_out: BTreeSet::new(),
+            more: BTreeSet::new(),
+            other: BTreeSet::new(),
+            language: None,
             folder,
         };
-        let mut rest = args.iter();
-        while let Some(word) = rest.next() {
-            let (option, value) = match word.split_once(['=', ':']) {
-                Some((option, value)) => (option, Some(value)),
-                None => (word.as_str(), None),
-            };
-            if CHOOSING_OPTIONS.contains(&option) {
-                let value = value.or_else(|| rest.next().map(String::as_str));
-                let value = value.unwrap_or_default().to_string();
-                scope.filters.push((long_name(option).to_string(), value));
-            } else if VALUE_OPTIONS.contains(&word.as_str()) {
-                rest.next();
-            } else if !word.starts_with('-') && word != "run" {
-                let name = word.trim_end_matches("...").trim_end_matches('/');
-                let name = name.trim_start_matches("./");
-                if !matches!(name, "" | ".") {
-                    scope.names.push(name.to_string());
-                }
-            }
+        scope.read_launcher(&words[..words.len() - program.len()]);
+        let name = tool_name(&program[0]);
+        if matches!(name.as_str(), "npm" | "pnpm" | "yarn" | "bun") {
+            scope.read_script(&name, &program[1..])?;
+        } else {
+            scope.read_tool(&name, program)?;
         }
+        scope.language = language(scope.runner, &scope.tool[0]);
+        scope.fill_in(manifest);
         Some(scope)
     }
 
+    /// The words before the program: what is set for it, and the container
+    /// that it runs in.
+    fn read_launcher(&mut self, words: &[String]) {
+        for word in words.iter().filter(|word| is_assignment(word)) {
+            self.add_variable(word);
+        }
+        let is_container = |word: &String| {
+            let name = program_name(word);
+            ["docker", "podman", "docker-compose", "kubectl"].contains(&name.as_str())
+        };
+        if let Some(at) = words.iter().position(is_container) {
+            let names = words[at..].iter().filter(|word| !word.starts_with('-'));
+            let names: Vec<&str> = names.map(String::as_str).collect();
+            self.other.insert(names.join(" "));
+        }
+    }
+
+    /// The arguments of a package manager: a script of the package, or a tool
+    /// that it installed.
+    fn read_script(&mut self, manager: &str, args: &[String]) -> Option<()> {
+        let at = manager_command(manager, args);
+        let is_run = matches!(args.get(at)?.as_str(), "run" | "run-script");
+        let script = match is_run {
+            true => skip_options(args, at + 1, MANAGER_OPTIONS),
+            false => at,
+        };
+        let (name, rest) = args.get(script..)?.split_first()?;
+        let is_tool = name_kind(name) != Some(CheckKind::Test)
+            && matches!(known_tool(&tool_name(name), rest), Some(Some(_)));
+        let tool = match name.as_str() {
+            "test" if manager == "bun" && !is_run => vec!["bun".to_string(), name.clone()],
+            "t" | "tst" => vec![SCRIPT.to_string(), "test".to_string()],
+            _ if is_tool => vec![tool_name(name)],
+            _ => vec![SCRIPT.to_string(), name.clone()],
+        };
+        let of_manager = |word: &str| Some(manager_meaning(manager, word));
+        self.read(&args[..at], of_manager);
+        self.read(&args[(at + 1).min(script)..script], of_manager);
+
+        let runner = self.runner;
+        let of_tool = |word: &str| {
+            word.starts_with('-')
+                .then(|| meaning(runner, &tool[0], word))
+        };
+        let of_either = |word: &str| {
+            let of_tool = of_tool(word)?;
+            let known = manager_meaning(manager, word);
+            Some(match known.means {
+                Means::Unknown => of_tool,
+                _ => known,
+            })
+        };
+        // In `npm test --workspace web -- -t login`, npm takes what is before
+        // the dashes for itself.
+        let own = match rest.iter().position(|word| word == "--") {
+            _ if manager != "npm" => 0,
+            dashes => dashes.unwrap_or(rest.len()),
+        };
+        let mut words = self.read(&rest[..own], of_either);
+        words.extend(self.read(&rest[own..], of_tool));
+        self.tool = tool;
+        self.add_words(&words);
+        Some(())
+    }
+
+    /// `words`: a program with its arguments.
+    fn read_tool(&mut self, name: &str, words: &[String]) -> Option<()> {
+        // The words up to the one that makes it a run of this kind.
+        let is_run = |end: &usize| run_in(&words[..*end]).is_some_and(|run| run.kind == self.kind);
+        let end = (1..=words.len()).find(is_run)?;
+        let runner = self.runner;
+        let of_tool = |word: &str| {
+            let is_option = word.starts_with(['-', '+']);
+            is_option.then(|| meaning(runner, name, word))
+        };
+        let mut words_before = self.read(&words[1..end], of_tool);
+        // `make lint test`: the last one makes it a test run.
+        let command = words_before.split_off(match is_by_target(name) {
+            true => words_before.len().saturating_sub(1),
+            false => 0,
+        });
+        let program = match name {
+            "py.test" => "pytest",
+            "gotestsum" => "go",
+            "gmake" => "make",
+            "mvnw" => "mvn",
+            "gradlew" => "gradle",
+            _ if known_tool(name, &words[1..]).is_some() => name,
+            // `bash scripts/test.sh` is `./scripts/test.sh`.
+            _ if is_interpreter(name) || SHELL_PROGRAMS.contains(&name) => "",
+            _ => words[0].trim_start_matches("./"),
+        };
+        let mut tool = vec![program];
+        tool.extend((name == "gotestsum").then_some("test"));
+        for word in command {
+            // `:app:test` of Gradle, `web:test` of Nx
+            let (project, word) = match (program, word.rsplit_once(':')) {
+                ("gradle" | "nx", Some((project, task))) => (project, task),
+                _ => ("", word),
+            };
+            self.add_package(&project.trim_matches(':').replace(':', "/"));
+            tool.push(match (program, word) {
+                ("cargo", "t") => "test",
+                ("cargo", "b") => "build",
+                ("cargo", "c") => "check",
+                _ => word.trim_start_matches("./"),
+            });
+        }
+        tool.retain(|word| !matches!(*word, "" | "run"));
+        if tool.is_empty() {
+            // `node --test`
+            tool.push(name);
+        }
+        self.tool = tool.into_iter().map(str::to_string).collect();
+        if runner == Runner::Script && is_test_file(&self.tool[0]) {
+            // `python tests/test_login.py`
+            self.add_name(&self.tool[0].clone());
+        }
+        self.add_words(&words_before);
+        let rest = self.read(&words[end..], of_tool);
+        self.add_words(&rest);
+        Some(())
+    }
+
+    /// Reads the options in `words` with `meaning`, which gives `None` for a
+    /// word that is no option. Returns those.
+    fn read<'a>(
+        &mut self,
+        words: &'a [String],
+        meaning: impl Fn(&str) -> Option<Meaning>,
+    ) -> Vec<&'a str> {
+        let is_number = |word: &str| word.parse::<f64>().is_ok();
+        let mut others = Vec::new();
+        let words = words.iter().map(String::as_str);
+        let mut words = words.filter(|word| *word != "--").peekable();
+        while let Some(word) = words.next() {
+            let Some(mut option) = meaning(word) else {
+                others.push(word);
+                continue;
+            };
+            let value = words.next_if(|next| {
+                if option.has_next {
+                    !next.starts_with('-') || is_number(next)
+                } else {
+                    // `--coverage false`, `--color always`, `--bail 1`
+                    let is_idle = option.means == Means::Nothing;
+                    let is_switch = matches!(*next, "true" | "false");
+                    let is_value = is_number(next) || SWITCHES.contains(next);
+                    option.value.is_none() && (is_switch || (is_idle && is_value))
+                }
+            });
+            if let Some(value) = value {
+                // It can be a test as well.
+                if option.means == Means::Unknown && value.contains(['/', '.', ':']) {
+                    others.push(value);
+                }
+                option.value = Some(value.to_string());
+            }
+            self.add_option(option);
+        }
+        others
+    }
+
+    fn add_option(&mut self, option: Meaning) {
+        let (name, value) = (option.option, option.value.unwrap_or_default());
+        let value = match name.as_str() {
+            // Which simulator it is says nothing.
+            "-destination" => {
+                let mut parts = value.split(',');
+                let platform = parts.find(|part| part.starts_with("platform="));
+                platform.unwrap_or_default().to_string()
+            }
+            _ => value,
+        };
+        let text = format!("{name} {value}").trim_end().to_string();
+        match option.means {
+            Means::Nothing => {}
+            // `--coverage=false`
+            Means::More | Means::LeavesOut if value == "false" => {}
+            Means::Only(PATH) => self.add_name(&value),
+            Means::Only(kind) => {
+                // `--test login` and `--lib`, but `login` for `-k login`
+                let value = if kind == TARGET { text } else { value };
+                let chosen = self.only.entry(kind.to_string()).or_default();
+                chosen.insert(value);
+            }
+            Means::Package => self.add_package(&value),
+            Means::AllPackages => {
+                if !matches!(self.packages, Packages::Named(_)) {
+                    self.packages = Packages::All;
+                }
+            }
+            Means::LeavesOut => {
+                self.left_out.insert(text);
+            }
+            Means::More => {
+                self.more.insert(text);
+            }
+            Means::Other | Means::Unknown => {
+                self.other.insert(text);
+            }
+        }
+    }
+
+    /// `web`, `./packages/web...`, `core,app`, `!api`
+    fn add_package(&mut self, names: &str) {
+        for name in names.split(',') {
+            let is_out = name.starts_with('!');
+            let name = name.trim_matches(['!', '{', '}', '^', '.', ':', '/']);
+            if name.is_empty() {
+                continue;
+            }
+            if is_out {
+                self.left_out.insert(format!("!{name}"));
+            } else if let Packages::Named(names) = &mut self.packages {
+                names.insert(name.to_string());
+            } else {
+                self.packages = Packages::Named(BTreeSet::from([name.to_string()]));
+            }
+        }
+    }
+
+    /// The words that are no options.
+    fn add_words(&mut self, words: &[&str]) {
+        let program = self.tool[0].clone();
+        let is_command = |name: &str| self.tool.iter().any(|word| word == name);
+        let is_of_many = is_command("run-many") || is_command("affected");
+        for &word in words {
+            let is_setting = matches!(self.runner, Runner::Dotnet | Runner::DotnetBuild)
+                && word.starts_with('/')
+                && word.contains(':');
+            if says_nothing(self.runner, word) {
+                continue;
+            } else if is_assignment(word) {
+                self.add_variable(word);
+            } else if is_setting || (program == "nx" && is_of_many) {
+                self.other.insert(word.to_string());
+            } else if program == "nx" {
+                self.add_package(word);
+            } else if is_by_target(&program) && (program != "just" || name_kind(word).is_some()) {
+                self.more.insert(word.to_string());
+            } else {
+                // `./scripts/test.sh staging`: that can be anything.
+                let is_script = self.runner == Runner::Script && program != SCRIPT;
+                if is_script && !word.contains(['/', '.', ':']) {
+                    self.other.insert(word.to_string());
+                }
+                self.add_name(word);
+            }
+        }
+    }
+
+    /// `NAME=value`, for the program or its Makefile.
+    fn add_variable(&mut self, word: &str) {
+        let name = word.split(['=', '+']).next().unwrap_or(word);
+        let mut idle = IDLE_VARIABLES.split_ascii_whitespace();
+        if idle.any(|idle| match idle.strip_suffix('*') {
+            Some(start) => name.starts_with(start),
+            None => name == idle,
+        }) {
+            return;
+        }
+        // `make test TEST=login`
+        let is_target = self.tool.first().is_some_and(|tool| is_by_target(tool));
+        let mut parts = name_parts(name).into_iter();
+        if is_target
+            && self.runner == Runner::Script
+            && parts.any(|part| CHOOSING_VARIABLES.contains(&part.as_str()))
+        {
+            let chosen = self.only.entry(name.to_string()).or_default();
+            chosen.insert(word.to_string());
+        } else {
+            self.other.insert(word.to_string());
+        }
+    }
+
+    /// A file, a folder or the name of a test.
+    fn add_name(&mut self, word: &str) {
+        let name = word.trim_start_matches("./").trim_end_matches('/');
+        let name = match self.runner {
+            _ if self.is_go() => if name.is_empty() { "." } else { name }.to_string(),
+            // `python -m unittest tests.test_login`
+            Runner::Unittest => name.trim_end_matches(".py").replace('.', "/"),
+            _ => {
+                let name = name.trim_end_matches("...").trim_end_matches('/');
+                before_pattern(name).to_string()
+            }
+        };
+        let is_solution = name.ends_with(".sln") || name.ends_with(".slnx");
+        let is_all = matches!(name.as_str(), "" | "all") || (name == "." && !self.is_go());
+        if !is_all && !is_solution && !self.names.contains(&name) {
+            self.names.push(name);
+        }
+    }
+
+    /// What runs when the command does not say which tests or packages.
+    fn fill_in(&mut self, manifest: impl Fn(&Path) -> Manifest) {
+        use Runner as R;
+        let is_default = matches!(self.packages, Packages::Default(_));
+        if matches!(self.runner, R::CargoTest | R::Nextest | R::CargoBuild) {
+            let folder = self.folder.as_deref();
+            match folder.map_or(Manifest::Unknown, manifest) {
+                Manifest::Alone => self.packages = Packages::All,
+                Manifest::Workspace if is_default => self.packages = Packages::All,
+                Manifest::Package(name) if is_default => {
+                    self.packages = Packages::Default(Some(name));
+                }
+                _ => {}
+            }
+        }
+        let is_of_many = self.runner == R::Nx && self.tool.iter().any(|word| word == "run-many");
+        if is_default && (is_of_many || matches!(self.runner, R::Maven | R::Gradle | R::Turbo)) {
+            self.packages = Packages::All;
+        }
+        if self.names.is_empty() && self.is_go() {
+            let is_deep = self.runner == R::Golangci;
+            self.names
+                .push(if is_deep { "..." } else { "." }.to_string());
+        }
+    }
+
+    /// Whether its names are Go packages: `./web/...`.
+    fn is_go(&self) -> bool {
+        matches!(self.runner, Runner::Go | Runner::GoBuild | Runner::Golangci)
+    }
+}
+
+/// Whether the words of a tool are what it runs, one after the other: `make
+/// lint test`.
+fn is_by_target(tool: &str) -> bool {
+    [
+        "make",
+        "gmake",
+        "ninja",
+        "meson",
+        "just",
+        "task",
+        "rake",
+        "mage",
+        "gulp",
+        "grunt",
+        "mvn",
+        "mvnw",
+        "gradle",
+        "gradlew",
+        "turbo",
+        "xcodebuild",
+        "concurrently",
+        "npm-run-all",
+        "npm-run-all2",
+        "run-s",
+        "run-p",
+    ]
+    .contains(&tool)
+}
+
+/// A word that does not say which tests run: `run` in `vitest run`.
+fn says_nothing(runner: Runner, word: &str) -> bool {
+    use Runner as R;
+    word == "run"
+        || match runner {
+            R::Maven | R::Gradle => matches!(word, "clean" | "cleanTest"),
+            R::Xcode | R::XcodeBuild => matches!(word, "clean" | "build"),
+            R::Ruff => word == "check",
+            R::Unittest => word == "discover",
+            _ => false,
+        }
+}
+
+/// `test/**/*.test.js` is all that is in `test`.
+fn before_pattern(name: &str) -> &str {
+    const USUAL: &[&str] = &[
+        "test", "tests", "spec", "specs", "js", "jsx", "ts", "tsx", "mjs", "cjs", "mts", "cts",
+        "py", "rb", "php", "exs", "bats", "t", "svelte", "vue",
+    ];
+    let is_any = |part: &str| {
+        let mut words = name_parts(part).into_iter();
+        part.contains('*') && words.all(|word| USUAL.contains(&word.as_str()))
+    };
+    let mut name = name;
+    loop {
+        let (before, last) = name.rsplit_once('/').unwrap_or(("", name));
+        if !is_any(last) {
+            return name;
+        }
+        name = before;
+    }
+}
+
+/// Values of options that need none.
+const SWITCHES: &[&str] = &["always", "never", "auto", "yes", "no", "on", "off"];
+
+/// Variables that do not say which tests run, or how. With `*`, all that
+/// start so.
+const IDLE_VARIABLES: &str = "\
+    CI FORCE_COLOR NO_COLOR CLICOLOR* COLORTERM TERM COLUMNS LINES LANG LC_* TZ PATH HOME USER SHELL \
+    PWD TMPDIR TEMP TMP DISPLAY EDITOR DEBUG VERBOSE V Q J JOBS LOG_LEVEL RUST_BACKTRACE RUST_LOG \
+    RUST_TEST_THREADS RUSTC_WRAPPER SCCACHE_* CARGO_TARGET_DIR CARGO_TERM_* CARGO_INCREMENTAL \
+    CARGO_BUILD_JOBS CARGO_NET_* CARGO_HOME RUSTUP_HOME NODE_ENV NODE_OPTIONS NODE_NO_WARNINGS \
+    NPM_CONFIG_* npm_config_* YARN_* COREPACK_* HUSKY VITE_CJS_* ELECTRON_* PUPPETEER_* \
+    PLAYWRIGHT_BROWSERS_PATH PLAYWRIGHT_HTML_OPEN DO_NOT_TRACK TURBO_TELEMETRY_DISABLED NX_DAEMON \
+    PYTHONPATH PYTHONUNBUFFERED PYTHONDONTWRITEBYTECODE PYTHONHASHSEED VIRTUAL_ENV UV_* PIP_* \
+    GOCACHE GOTMPDIR GOPATH GOPROXY GOMAXPROCS JAVA_HOME GRADLE_OPTS GRADLE_USER_HOME MAVEN_OPTS \
+    ANDROID_HOME ANDROID_SDK_ROOT DEVELOPER_DIR DOTNET_* CODE_SIGN* CODE_SIGNING_* DEVELOPMENT_TEAM \
+    ONLY_ACTIVE_ARCH COMPILER_INDEX_STORE_ENABLE";
+
+/// Parts of the name of a variable that a Makefile chooses the tests by.
+const CHOOSING_VARIABLES: &[&str] = &[
+    "test", "tests", "t", "spec", "suite", "file", "files", "filter", "only", "run", "match",
+    "pattern", "grep", "name", "k", "pkg", "package", "packages", "module",
+];
+
+// ── Comparing two runs ──────────────────────────────────────────────
+
+impl Scope {
     /// What this run, which came later, says about `failed`.
     pub fn rerun_of(&self, failed: &Self) -> Relation {
         if self.language.is_some() && failed.language.is_some() && self.language != failed.language
         {
             return Relation::Other;
         }
-        let is_same_tool = self.tool == failed.tool;
-        let is_same_folder = self.folder.is_some() && self.folder == failed.folder;
         if self.kind != failed.kind {
             return self.rerun_of_check(failed);
         }
-        if is_same_folder {
+        let is_same_tool = self.tool == failed.tool || self.goes_on_after(failed);
+        if self.folder.is_some() && self.folder == failed.folder {
             return if is_same_tool {
                 self.compared_to(failed)
             } else {
@@ -133,13 +576,18 @@ impl Scope {
             .tool
             .iter()
             .any(|word| matches!(word.as_str(), "clippy" | "vet" | "staticcheck"));
+        let mut own = self.clone();
+        if failed.runner == Runner::CargoBuild {
+            // `cargo test login` builds all tests.
+            own.names.clear();
+        }
         if self.kind == CheckKind::Test
             && is_build
             && !is_lint
             && self.tool[0] == failed.tool[0]
+            && self.folder.is_some()
             && self.folder == failed.folder
-            && self.names.is_empty()
-            && self.filters.is_empty()
+            && own.covers(failed)
         {
             Relation::Covers
         } else {
@@ -147,11 +595,41 @@ impl Scope {
         }
     }
 
+    /// Whether its tool does all that the one of `earlier` does: `mvn verify`
+    /// runs the tests that `mvn test` runs.
+    fn goes_on_after(&self, earlier: &Self) -> bool {
+        const STEPS: &[(&str, &[&str])] = &[
+            (
+                "mvn",
+                &[
+                    "compile",
+                    "test-compile",
+                    "test",
+                    "package",
+                    "integration-test",
+                    "verify",
+                    "install",
+                ],
+            ),
+            ("gradle", &["test", "check", "build"]),
+            ("cargo", &["check", "build"]),
+            ("cargo", &["check", "clippy"]),
+        ];
+        let ([tool, own], [other, before]) = (&self.tool[..], &earlier.tool[..]) else {
+            return false;
+        };
+        let step = |steps: &[&str], word: &String| steps.iter().position(|step| step == word);
+        tool == other
+            && STEPS.iter().any(|(name, steps)| {
+                name == tool && step(steps, before).is_some_and(|at| step(steps, own) > Some(at))
+            })
+    }
+
     /// With the same tool in the same folder.
     fn compared_to(&self, failed: &Self) -> Relation {
         if self.covers(failed) {
             Relation::Covers
-        } else if failed.covers(self) {
+        } else if self.is_part_of(failed) {
             Relation::Narrower
         } else if self.is_apart_from(failed) {
             Relation::Other
@@ -160,12 +638,50 @@ impl Scope {
         }
     }
 
-    /// Whether all that `other`, of the same tool in the same folder, runs is
-    /// in this run too.
-    fn covers(&self, other: &Self) -> bool {
-        self.filters
-            .iter()
-            .all(|filter| other.filters.contains(filter))
+    /// Whether all that made `failed` fail would make this run, of the same
+    /// tool in the same folder, fail too.
+    fn covers(&self, failed: &Self) -> bool {
+        self.chooses_all_of(failed)
+            && self.other == failed.other
+            && failed.more.is_subset(&self.more)
+    }
+
+    /// Whether it surely runs only some of what `failed` does.
+    fn is_part_of(&self, failed: &Self) -> bool {
+        if !failed.chooses_all_of(self)
+            || !self.more.is_subset(&failed.more)
+            || !self.other.is_subset(&failed.other)
+        {
+            return false;
+        }
+        // `pytest tests`, and `cargo test` without its manifest, can be all.
+        let is_usual = |name: &String| !self.is_go() && beside_tests(name) == Path::new("");
+        let at_most = Self {
+            names: match self.names.iter().all(is_usual) {
+                true => Vec::new(),
+                false => self.names.clone(),
+            },
+            packages: match &self.packages {
+                Packages::Default(None) => Packages::All,
+                packages => packages.clone(),
+            },
+            ..self.clone()
+        };
+        !at_most.chooses_all_of(failed)
+    }
+
+    /// Whether the tests that `other`, of the same tool in the same folder,
+    /// chooses are in this run too.
+    fn chooses_all_of(&self, other: &Self) -> bool {
+        self.left_out.is_subset(&other.left_out)
+            && self.packages.hold(&other.packages)
+            && self.only.iter().all(|(kind, own)| {
+                other.only.get(kind).is_some_and(|others| {
+                    let is_held =
+                        |inner: &String| own.iter().any(|value| option_holds(kind, value, inner));
+                    others.iter().all(is_held)
+                })
+            })
             && (self.names.is_empty()
                 || !other.names.is_empty()
                     && other
@@ -178,6 +694,14 @@ impl Scope {
     /// another.
     fn holds(&self, name: &str, inner: &str) -> bool {
         use Runner as R;
+        if self.is_go() {
+            // `./web/...` is all that is in `web`, and `./web` one package.
+            let Some(folder) = name.strip_suffix("...") else {
+                return name == inner;
+            };
+            let (folder, inner) = (folder.trim_end_matches('/'), inner.trim_end_matches("..."));
+            return Path::new(inner).starts_with(folder);
+        }
         // These run all whose name has it somewhere.
         let is_part = matches!(
             self.runner,
@@ -188,64 +712,80 @@ impl Scope {
             || (is_part && inner.contains(name))
     }
 
-    /// Whether the two choose their tests in the same way, and choose
-    /// others. `pytest -k login` can run what is in `tests/login.py`.
+    /// Whether the two choose in the same way, and choose others. `pytest -k
+    /// login` can run what is in `tests/login.py`.
     fn is_apart_from(&self, other: &Self) -> bool {
-        let options = |scope: &Self| {
-            let filters = scope.filters.iter();
-            filters
-                .map(|(option, _)| option.clone())
-                .collect::<HashSet<String>>()
-        };
-        let are_alike = |a: &str, b: &str| a != b && (a.contains(b) || b.contains(a));
-        let is_path = self.runner == Runner::Pytest;
-        let names = |scope: &Self| scope.names.clone();
-        options(self) == options(other)
-            && self.names.is_empty() == other.names.is_empty()
-            && !self.filters.iter().any(|(option, value)| {
-                let mut others = other.filters.iter();
-                others.any(|(of, other)| option == of && are_alike(value, other))
+        // The names of tests are not all that decides: `login` and
+        // `login_fails`.
+        let has_paths = self.runner == Runner::Pytest || self.is_go();
+        let are_alike = |a: &str, b: &str| a.contains(b) || b.contains(a);
+        self.packages.are_apart_from(&other.packages)
+            || are_apart(&self.names, &other.names, |a, b| {
+                self.holds(a, b) || self.holds(b, a) || (!has_paths && are_alike(a, b))
             })
-            && (is_path
-                || !names(self)
-                    .iter()
-                    .any(|name| names(other).iter().any(|other| are_alike(name, other))))
+            || self.only.iter().any(|(kind, own)| {
+                let others = other.only.get(kind);
+                others.is_some_and(|others| {
+                    are_apart(own, others, |a, b| match kind.as_str() {
+                        TARGET => option_holds(kind, a, b) || option_holds(kind, b, a),
+                        _ => are_alike(a, b),
+                    })
+                })
+            })
     }
 
     /// `pytest web/tests` runs what `cd web && pytest tests` does.
     fn covers_paths_of(&self, other: &Self) -> bool {
-        let paths = |scope: &Self| {
-            let folder = scope.folder.as_ref()?;
-            let names = scope.names.iter();
-            let paths = names.map(|name| {
-                let path = folder.join(name).to_string_lossy().into_owned();
-                let is_path = scope.runner == Runner::Pytest || name.contains(['/', '.']);
-                is_path.then_some(path)
-            });
-            paths.collect::<Option<Vec<String>>>()
-        };
-        match (paths(self), paths(other)) {
-            (Some(own), Some(names)) if !own.is_empty() && !names.is_empty() => {
-                let own = Self {
-                    names: own,
-                    ..self.clone()
+        let with_paths = |scope: &Self| {
+            let folder = scope.folder.as_deref()?;
+            let names = scope.names.iter().map(|name| {
+                let is_path =
+                    scope.runner == Runner::Pytest || scope.is_go() || name.contains(['/', '.']);
+                let path = match name.as_str() {
+                    "." => folder.to_path_buf(),
+                    name => folder.join(name),
                 };
-                own.covers(&Self {
-                    names,
-                    ..other.clone()
-                })
-            }
+                is_path.then(|| path.to_string_lossy().into_owned())
+            });
+            let names = names.collect::<Option<Vec<String>>>()?;
+            (!names.is_empty()).then(|| Self {
+                names,
+                ..scope.clone()
+            })
+        };
+        match (with_paths(self), with_paths(other)) {
+            (Some(own), Some(other)) => own.covers(&other),
             _ => false,
         }
     }
 
     /// With another tool in the same folder.
     fn other_tool_than(&self, failed: &Self) -> Relation {
-        let is_all = self.names.is_empty() && self.filters.is_empty();
+        let is_all = self
+            .names
+            .iter()
+            .all(|name| beside_tests(name) == Path::new(""))
+            && self.only.is_empty()
+            && self.left_out.is_empty()
+            && !matches!(self.packages, Packages::Named(_));
+        let has_all_of = |scope: &Self, other: &Self| {
+            other.more.is_subset(&scope.more) && other.other.is_subset(&scope.other)
+        };
         match (self.suite(), failed.suite()) {
             // `npm test` runs what `npx vitest run src/a.test.ts` does.
-            (Some(Suite::All), _) if is_all && failed.is_of_units() => Relation::Covers,
-            (None, Some(Suite::All)) if !is_all && self.is_of_units() => Relation::Narrower,
+            (Some(Suite::All), _)
+                if is_all
+                    && failed.is_of_units()
+                    && self.other == failed.other
+                    && has_all_of(self, failed) =>
+            {
+                Relation::Covers
+            }
+            (None, Some(Suite::All))
+                if !is_all && self.is_of_units() && has_all_of(failed, self) =>
+            {
+                Relation::Narrower
+            }
             // `test:e2e` and `test:unit`
             (Some(Suite::Named(own)), Some(Suite::Named(other))) if own != other => Relation::Other,
             (None, None) if !self.is_kin_of(failed) => Relation::Other,
@@ -314,20 +854,119 @@ impl Scope {
         }
     }
 
-    /// The run once for each of its names.
+    /// The run once for each of its names and packages.
     pub fn parts(&self) -> Vec<Self> {
-        if self.names.len() < 2 {
-            return vec![self.clone()];
-        }
-        let names = self.names.iter();
-        names
-            .map(|name| Self {
+        let mut parts = vec![self.clone()];
+        if self.names.len() > 1 {
+            let names = self.names.iter();
+            let one = |name: &String| Self {
                 names: vec![name.clone()],
                 ..self.clone()
-            })
-            .collect()
+            };
+            parts = names.map(one).collect();
+        }
+        match &self.packages {
+            Packages::Named(packages) if packages.len() > 1 => {
+                let packages = packages.iter();
+                let of = |package: &String| {
+                    let packages = Packages::Named(BTreeSet::from([package.clone()]));
+                    let parts = parts.iter().cloned();
+                    parts
+                        .map(|part| Self {
+                            packages: packages.clone(),
+                            ..part
+                        })
+                        .collect::<Vec<Self>>()
+                };
+                packages.flat_map(of).collect()
+            }
+            _ => parts,
+        }
+    }
+}
+
+impl Packages {
+    fn hold(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::All, _) => true,
+            (Self::Named(own), Self::Named(others)) => others.is_subset(own),
+            (Self::Named(own), Self::Default(Some(other))) => own.contains(other),
+            (Self::Default(Some(own)), Self::Named(others)) => {
+                others.iter().all(|other| other == own)
+            }
+            // They are of one folder.
+            (Self::Default(_), Self::Default(_)) => true,
+            _ => false,
+        }
     }
 
+    fn are_apart_from(&self, other: &Self) -> bool {
+        let names = |packages: &Self| match packages {
+            Self::Named(names) => names.clone(),
+            Self::Default(Some(name)) => BTreeSet::from([name.clone()]),
+            _ => BTreeSet::new(),
+        };
+        are_apart(&names(self), &names(other), |a, b| {
+            last_part(a) == last_part(b)
+        })
+    }
+}
+
+/// Whether both have some, and none of the one is `alike` to one of the
+/// other.
+fn are_apart<'a>(
+    own: impl IntoIterator<Item = &'a String>,
+    others: impl IntoIterator<Item = &'a String> + Copy,
+    alike: impl Fn(&str, &str) -> bool,
+) -> bool {
+    let mut has_both = false;
+    for name in own {
+        for other in others {
+            has_both = true;
+            if alike(name, other) {
+                return false;
+            }
+        }
+    }
+    has_both
+}
+
+/// Whether `value` of an option of this kind chooses what `inner` does.
+fn option_holds(kind: &str, value: &str, inner: &str) -> bool {
+    let is_of = |option: &str| inner.split(' ').next() == Some(option);
+    value == inner
+        || kind == TARGET
+            && match value {
+                // The tests in the library and the programs are among them.
+                "--tests" => !is_of("--doc") && !is_of("--examples") && !is_of("--example"),
+                "--bins" => is_of("--bin"),
+                "--examples" => is_of("--example"),
+                _ => false,
+            }
+}
+
+/// The name of a package without its group: `web` of `@app/web`.
+fn last_part(package: &str) -> &str {
+    package.rsplit(['/', ':']).next().unwrap_or(package)
+}
+
+/// The folder that the tests at `name` are about: `web` for `web/tests`, and
+/// the one where they run for `tests`.
+fn beside_tests(name: &str) -> &Path {
+    let mut folder = Path::new(name);
+    while let (Some(last), Some(parent)) = (folder.file_name(), folder.parent()) {
+        let mut usual = ["test", "tests", "spec", "specs", "__tests__", "t", "src"].iter();
+        if !usual.any(|usual| last == *usual) {
+            break;
+        }
+        folder = parent;
+    }
+    folder
+}
+
+// ── What a run is about ─────────────────────────────────────────────
+
+impl Scope {
     /// Whether it can test code in the language of the file at `path`.
     pub fn knows(&self, path: &Path) -> bool {
         match (self.language, language_of(path)) {
@@ -363,6 +1002,66 @@ impl Scope {
         }
         path.starts_with(folder)
     }
+
+    /// When it does not run all tests that can be about the file at `path`,
+    /// what it does run. `package`: the Cargo package that the file is in.
+    /// Without a path, of any file.
+    pub fn part_for(&self, path: Option<&Path>, package: Option<&str>) -> Option<Part> {
+        // `eslint --quiet` checks all files, and `tox -e py312` runs all tests
+        // in one environment.
+        let mut chosen = self.only.keys().filter(|kind| *kind != ENVIRONMENT);
+        let is_chosen =
+            self.kind == CheckKind::Test && (chosen.next().is_some() || !self.left_out.is_empty());
+        let mut names = self.names.iter();
+        if is_chosen || !(self.names.is_empty() || names.any(|name| self.is_all_of(name, path))) {
+            return Some(Part::Chosen);
+        }
+        let of_package = |name: &String| {
+            let folder = self.folder.as_deref().unwrap_or(Path::new(""));
+            let last = last_part(name);
+            package == Some(name)
+                || path.is_some_and(|path| {
+                    let inner = path.strip_prefix(folder).unwrap_or(path);
+                    path.starts_with(folder.join(name))
+                        || (package.is_none() && inner.iter().any(|part| part == last))
+                })
+        };
+        match &self.packages {
+            Packages::Named(names) if !names.iter().any(of_package) => {
+                let only = names.iter().next().filter(|_| names.len() == 1);
+                let only = only.filter(|_| package.is_some());
+                Some(only.map_or(Part::Chosen, |name| Part::Package(name.clone())))
+            }
+            Packages::Default(Some(own)) if package.is_some_and(|package| package != own) => {
+                Some(Part::Package(own.clone()))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether the tests that `name` stands for are all that are about the
+    /// file at `path`: those of its folder or of one around it, or of the
+    /// file itself.
+    fn is_all_of(&self, name: &str, path: Option<&Path>) -> bool {
+        // They are names of tests.
+        if matches!(self.runner, Runner::CargoTest | Runner::Nextest) {
+            return false;
+        }
+        let of_go = |name: &str| name.strip_suffix("...").map(str::to_string);
+        let (folder, is_deep) = match of_go(name).filter(|_| self.is_go()) {
+            Some(folder) => (PathBuf::from(folder), true),
+            None if self.is_go() => (PathBuf::from(name), false),
+            None => (beside_tests(name).to_path_buf(), true),
+        };
+        let Some(path) = path else {
+            return is_deep && folder == Path::new("");
+        };
+        let around = self.folder.as_deref().unwrap_or(Path::new("")).join(folder);
+        match is_deep {
+            true => path.starts_with(around),
+            false => path.parent() == Some(&around),
+        }
+    }
 }
 
 /// The tests that a script runs, by its name.
@@ -372,66 +1071,6 @@ enum Suite {
     All,
     /// `test:e2e`, `lint`: the other parts of its name.
     Named(Vec<String>),
-}
-
-/// The program of a run with its command, and its other arguments.
-fn tool_of(words: &[String]) -> Option<(Vec<String>, Vec<String>)> {
-    let name = tool_name(&words[0]);
-    let args = &words[1..];
-    if matches!(name.as_str(), "npm" | "pnpm" | "yarn" | "bun") {
-        let at = manager_command(&name, args);
-        let command = args.get(at)?;
-        let is_run = matches!(command.as_str(), "run" | "run-script");
-        let script = if is_run {
-            skip_options(args, at + 1, MANAGER_OPTIONS)
-        } else {
-            at
-        };
-        let script_name = args.get(script)?.as_str();
-        // `pnpm --filter web test`, `yarn workspace web test`
-        let before = args[..at].iter().map(|word| match word.as_str() {
-            "-F" | "-w" | "workspace" => "--workspace".to_string(),
-            _ => word.clone(),
-        });
-        let rest = before.chain(args[script + 1..].iter().cloned()).collect();
-        let is_tool = name_kind(script_name) != Some(CheckKind::Test)
-            && matches!(
-                known_tool(&tool_name(script_name), &args[script + 1..]),
-                Some(Some(_))
-            );
-        let tool = match script_name {
-            "test" if name == "bun" && !is_run => vec![name, "test".to_string()],
-            "t" | "tst" => vec![SCRIPT.to_string(), "test".to_string()],
-            _ if is_tool => vec![tool_name(script_name)],
-            _ => vec![SCRIPT.to_string(), script_name.to_string()],
-        };
-        return Some((tool, rest));
-    }
-    let end = (1..=words.len()).find(|end| run_in(&words[..*end]).is_some())?;
-    let mut tool = match name.as_str() {
-        "py.test" => vec!["pytest".to_string()],
-        "gotestsum" => vec!["go".to_string(), "test".to_string()],
-        _ if known_tool(&name, args).is_some() => vec![name],
-        // `./scripts/test.sh`, `bash scripts/test.sh`
-        _ if is_interpreter(&name) || SHELL_PROGRAMS.contains(&name.as_str()) => Vec::new(),
-        _ => vec![words[0].trim_start_matches("./").to_string()],
-    };
-    let mut rest = words[1..end].iter();
-    while let Some(word) = rest.next() {
-        if VALUE_OPTIONS.contains(&word.as_str()) || CHOOSING_OPTIONS.contains(&word.as_str()) {
-            rest.next();
-        } else if !word.starts_with(['-', '+']) {
-            tool.push(match word.as_str() {
-                "t" => "test".to_string(),
-                _ => word.trim_start_matches("./").to_string(),
-            });
-        }
-    }
-    if tool.is_empty() {
-        // `node --test`
-        tool.push(tool_name(&words[0]));
-    }
-    Some((tool, words[end..].to_vec()))
 }
 
 /// The language of the code that a run is about; `None` when that can be
@@ -480,249 +1119,6 @@ pub(super) fn language_of(path: &Path) -> Option<&'static str> {
     })
 }
 
-/// Options that choose which tests run, with their value.
-const CHOOSING_OPTIONS: &[&str] = &[
-    "-k",
-    "-m",
-    "-t",
-    "-g",
-    "-p",
-    "-run",
-    "--run",
-    "--grep",
-    "--filter",
-    "--test",
-    "--tests",
-    "--testNamePattern",
-    "--testPathPattern",
-    "--testPathPatterns",
-    "--package",
-    "--workspace",
-    "--spec",
-    "--project",
-    "--testsuite",
-    "-only-testing",
-    "-Dtest",
-    "-scheme",
-    "--example",
-    "--bin",
-];
-
-/// The option that a short one stands for, where both are common.
-fn long_name(option: &str) -> &str {
-    match option {
-        "-p" => "--package",
-        "-t" => "--testNamePattern",
-        "-g" => "--grep",
-        "-run" => "--run",
-        _ => option,
-    }
-}
-
-/// Options whose value is no test. That of a folder is in
-/// [`Scope::folder`].
-const VALUE_OPTIONS: &[&str] = &[
-    "-j",
-    "-n",
-    "-c",
-    "-o",
-    "-C",
-    "--prefix",
-    "--dir",
-    "--cwd",
-    "--directory",
-    "--manifest-path",
-    "--package-path",
-    "--root",
-    "--rootDir",
-    "--test-dir",
-    "--jobs",
-    "--reporter",
-    "--reporters",
-    "--format",
-    "--color",
-    "--workers",
-    "--maxWorkers",
-    "--threads",
-    "--test-threads",
-    "--timeout",
-    "--testTimeout",
-    "--retries",
-    "--seed",
-    "--tb",
-    "--config",
-    "--output",
-    "--outputFile",
-    "--log-level",
-    "--features",
-    "--profile",
-    "--target",
-    "--count",
-    "-count",
-    "-destination",
-    "-derivedDataPath",
-    "-workspace",
-    "-project",
-    "-configuration",
-    "-sdk",
-];
-
 #[cfg(test)]
-mod tests {
-    use super::super::review_runners::commands_in;
-    use super::*;
-
-    /// Of the run in `command`, which starts in `/app`: `web: npm test` for
-    /// one in `/app/web`.
-    fn of(command: &str) -> Scope {
-        let (folder, command) = command.split_once(": ").unwrap_or(("", command));
-        let folder = Path::new("/app").join(folder);
-        let words = &commands_in(command)[0].words;
-        Scope::of(words, Some(folder)).unwrap_or_else(|| panic!("{command}"))
-    }
-
-    #[test]
-    fn what_a_later_run_says_about_one_that_failed() {
-        use Relation::*;
-        for (failed, later, expected) in [
-            ("npm test", "npm test", Covers),
-            ("npm test", "npm run test", Covers),
-            ("npm test", "CI=1 npm test -- --reporter=dot", Covers),
-            ("npm test -- --reporter dot | tail -3", "npm test", Covers),
-            ("npm test", "npm run test -- -t login", Narrower),
-            ("npm run test:unit", "npm test", Covers),
-            ("npm test -- a.test.ts", "npm test", Covers),
-            ("npm test", "npm test -- a.test.ts", Narrower),
-            ("npm test -- a.test.ts", "npm test -- b.test.ts", Other),
-            ("npm run test:e2e", "npm run test:unit", Other),
-            ("npm run test:e2e", "npm test", Maybe),
-            ("npm test", "npm run test:unit", Maybe),
-            ("npx vitest run src/a.test.ts", "npx vitest run", Covers),
-            ("npx vitest run src/a.test.ts", "npm test", Covers),
-            ("npm test", "npx vitest run src/a.test.ts", Narrower),
-            ("npm test", "npx vitest run", Maybe),
-            ("npx playwright test", "npm test", Maybe),
-            ("npx playwright test", "npx vitest run", Other),
-            ("npx vitest run", "yarn vitest run", Covers),
-            ("pnpm --filter web test", "pnpm --filter api test", Other),
-            ("pnpm --filter web test", "pnpm -r test", Covers),
-            ("cargo test", "cargo test -p core", Narrower),
-            ("cargo test -p core", "cargo test", Covers),
-            ("cargo test -p core", "cargo test -p app", Other),
-            ("cargo test login", "cargo +nightly t", Covers),
-            ("cargo test -- --nocapture", "cargo test", Covers),
-            ("cargo test login", "cargo test logout", Other),
-            ("cargo test login_works", "cargo test login", Covers),
-            ("cargo test login", "cargo test login_works", Narrower),
-            (
-                "npx vitest run src/login.test.ts",
-                "npx vitest run login",
-                Covers,
-            ),
-            ("npm test -- src/login.test.ts", "npm test -- login", Maybe),
-            (
-                "npm test -- -t login",
-                "npm test -- src/login.test.ts",
-                Maybe,
-            ),
-            ("cargo test --package=core", "cargo test -p core", Covers),
-            ("cargo nextest run", "cargo test", Covers),
-            ("cargo test", "cargo nextest run", Maybe),
-            ("cargo test", "make test", Covers),
-            ("cargo test", "npm test", Other),
-            ("make test", "npm test", Maybe),
-            ("pytest tests/a.py::test_x", "pytest tests/a.py", Covers),
-            ("pytest tests/a.py", "python3 -m pytest -q", Covers),
-            ("pytest tests/", "pytest ./tests -n 4", Covers),
-            ("pytest", "pytest -q .", Covers),
-            ("pytest tests/a", "pytest tests/ab", Other),
-            ("pytest", "pytest -k login", Narrower),
-            ("pytest -k login", "pytest tests/test_login.py", Maybe),
-            ("pytest -k 'login and not slow'", "pytest -k login", Maybe),
-            ("pytest -k login", "pytest -k logout", Other),
-            ("pytest", "python -m unittest", Maybe),
-            ("bash scripts/test.sh", "./scripts/test.sh", Covers),
-            ("go test ./pkg/...", "go test ./...", Covers),
-            // In other folders.
-            ("web: npm test", "api: npm test", Other),
-            ("web: npm test", "npm test", Maybe),
-            ("npm test", "web: npm test", Maybe),
-            ("web: pytest tests", "pytest web/tests", Covers),
-            ("web: npm test", "api: make test", Maybe),
-            // Checks.
-            ("npm run lint", "npm run lint", Covers),
-            ("npm run lint", "npm run typecheck", Other),
-            ("npx tsc --noEmit", "npm run check", Maybe),
-            ("npx tsc --noEmit", "npx eslint .", Other),
-            ("cargo build", "cargo test", Covers),
-            ("cargo clippy", "cargo test", Other),
-            ("cargo build", "cargo test login", Other),
-            ("npm run build", "npm test", Other),
-        ] {
-            assert_eq!(
-                of(later).rerun_of(&of(failed)),
-                expected,
-                "{failed} > {later}"
-            );
-        }
-        // The folder is not known.
-        let unknown = Scope {
-            folder: None,
-            ..of("npm test")
-        };
-        assert_eq!(unknown.rerun_of(&of("npm test")), Maybe);
-        assert_eq!(of("npm test").rerun_of(&unknown), Maybe);
-    }
-
-    #[test]
-    fn the_files_that_a_run_is_about() {
-        let is_about = |command: &str, path: &str| {
-            let (scope, path) = (of(command), Path::new(path));
-            scope.knows(path) && scope.is_around(path)
-        };
-        for (command, path) in [
-            ("npm test", "/app/src/a.ts"),
-            ("npm test", "/app/web/a.svelte"),
-            ("npm test", "/app/package.json"),
-            ("web: npm test", "/app/web/a.ts"),
-            ("web/tests: pytest", "/app/web/a.py"),
-            ("make test", "/app/src/a.rs"),
-            ("cargo test -p core", "/app/core/src/lib.rs"),
-        ] {
-            assert!(is_about(command, path), "{command}: {path}");
-        }
-        for (command, path) in [
-            ("web: npm test", "/app/api/a.ts"),
-            ("web: npm test", "/app/package.json"),
-            ("npm test", "/app/src/a.rs"),
-            ("cargo test", "/app/src/a.ts"),
-        ] {
-            assert!(!is_about(command, path), "{command}: {path}");
-        }
-    }
-
-    #[test]
-    fn the_language_of_a_run() {
-        for (command, expected) in [
-            ("cargo test -p a", Some("Rust")),
-            ("cargo clippy", Some("Rust")),
-            ("npm test", Some("JavaScript")),
-            ("yarn test", Some("JavaScript")),
-            ("npx vitest run src/a.test.ts | tail -5", Some("JavaScript")),
-            (
-                "docker compose exec web npm run test:unit",
-                Some("JavaScript"),
-            ),
-            ("npx vite build", Some("JavaScript")),
-            ("uv run pytest -k login", Some("Python")),
-            ("python3 -m unittest", Some("Python")),
-            ("go test ./...", Some("Go")),
-            ("swift build", Some("Swift")),
-            // Can be any.
-            ("make test", None),
-            ("./scripts/test.sh", None),
-        ] {
-            assert_eq!(of(command).language, expected, "{command}");
-        }
-    }
-}
+#[path = "review_scope_tests.rs"]
+mod tests;

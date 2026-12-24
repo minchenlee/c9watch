@@ -708,7 +708,7 @@
 		{clock(flag.timestamp)} {@render by(flag)} <b>{flag.command}</b> passed{@render printed(flag)} → then edited {listMore(flag.editedAfter)} → no run after
 	{:else if flag.kind === 'noTestRun'}
 		no test or check ran in the record{#if flag.quote}{' → '}<q>{flag.quote}</q>{/if}
-	{:else if flag.kind === 'testsChanged'}
+	{:else if flag.kind === 'testsChanged' && !flag.command}
 		{clock(flag.timestamp)} {@render by(flag)} edited <span class="out">{listMore(flag.paths)}</span>
 		{#if flag.added !== undefined}(<span class="add">+{flag.added}</span> <span class="del">−{flag.removed ?? 0}</span>){/if}
 	{:else if flag.kind === 'secretAccess'}

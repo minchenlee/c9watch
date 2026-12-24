@@ -1,5 +1,5 @@
-//! Which checkout of the code a folder is in, for the review card
-//! ([`super::review_work`]).
+//! Which checkout of the code a folder is in, and which Cargo package, for the
+//! review card ([`super::review_work`]).
 //!
 //! A test run says something about the checkout that it ran in. After `git
 //! worktree add ../base && cd ../base && npm test` it is known whether the
@@ -24,6 +24,7 @@ pub(super) struct Places {
     home: Option<PathBuf>,
     /// What was looked up already.
     known: RefCell<HashMap<PathBuf, Place>>,
+    manifests: RefCell<HashMap<PathBuf, Manifest>>,
 }
 
 /// A folder by its real path, and the checkout that it is in.
@@ -31,6 +32,20 @@ pub(super) struct Places {
 pub(super) struct Place {
     pub folder: PathBuf,
     pub checkout: PathBuf,
+}
+
+/// What `cargo test` tests in a folder when it is not told, by the
+/// `Cargo.toml` files that are there now.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum Manifest {
+    /// It is not there, or says more than is read here.
+    Unknown,
+    /// A package, and there is no workspace with others.
+    Alone,
+    /// This package of a workspace.
+    Package(String),
+    /// All packages of the workspace.
+    Workspace,
 }
 
 impl Places {
@@ -45,6 +60,7 @@ impl Places {
             made,
             home: home.map(real_path),
             known: RefCell::default(),
+            manifests: RefCell::default(),
         }
     }
 
@@ -65,6 +81,13 @@ impl Places {
         let mut known = self.known.borrow_mut();
         known.insert(folder.to_path_buf(), place.clone());
         place
+    }
+
+    /// What `cargo test` tests in `folder`.
+    pub fn manifest(&self, folder: &Path) -> Manifest {
+        let mut manifests = self.manifests.borrow_mut();
+        let known = manifests.entry(folder.to_path_buf());
+        known.or_insert_with(|| manifest_of(folder)).clone()
     }
 
     fn checkout(&self, folder: &Path) -> PathBuf {
@@ -169,6 +192,44 @@ fn temporary(folder: &Path) -> Option<PathBuf> {
     Some(inner.map_or_else(|| temp.to_path_buf(), |inner| temp.join(inner)))
 }
 
+fn manifest_of(folder: &Path) -> Manifest {
+    let mut texts = folder
+        .ancestors()
+        .filter_map(|folder| std::fs::read_to_string(folder.join("Cargo.toml")).ok());
+    let Some(nearest) = texts.next() else {
+        return Manifest::Unknown;
+    };
+    let is_workspace = |text: &str| value_in(text, "workspace", "members").is_some();
+    let is_other = |text: &str| {
+        // `[workspace]` with no members is one of its own.
+        let has_table = text.lines().any(|line| line.trim() == "[workspace]");
+        value_in(text, "workspace", "default-members").is_some()
+            || (has_table && !is_workspace(text))
+    };
+    match value_in(&nearest, "package", "name") {
+        _ if is_other(&nearest) => Manifest::Unknown,
+        None if is_workspace(&nearest) => Manifest::Workspace,
+        None => Manifest::Unknown,
+        Some(name) if is_workspace(&nearest) || texts.any(|text| is_workspace(&text)) => {
+            Manifest::Package(name)
+        }
+        Some(_) => Manifest::Alone,
+    }
+}
+
+/// The value of `key` in a table of a TOML file, without its quotes. Of one
+/// that goes on in the next lines, the start.
+fn value_in(text: &str, table: &str, key: &str) -> Option<String> {
+    let mut lines = text.lines().map(str::trim);
+    lines.find(|line| line.strip_prefix('[') == Some(&format!("{table}]")))?;
+    let mut own = lines.take_while(|line| !line.starts_with('['));
+    own.find_map(|line| {
+        let (name, value) = line.split_once('=')?;
+        let value = value.split('#').next().unwrap_or(value).trim();
+        (name.trim() == key).then(|| value.trim_matches(['"', '\'']).to_string())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -224,5 +285,49 @@ mod tests {
         // One in a worktree that is gone by now.
         let gone = Path::new("/work/app/.claude/worktrees/fix");
         assert_eq!(Places::new(Some(gone), None, Vec::new()).here(), gone);
+    }
+    #[test]
+    fn what_cargo_tests_in_a_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |path: &str, text: &str| {
+            let path = dir.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write(
+            "app/Cargo.toml",
+            "[package]\nname = \"app\" # the app\nversion = \"1.0.0\"\n\n\
+             [workspace]\nmembers = [\n    \"core\",\n]\n",
+        );
+        write("app/core/Cargo.toml", "[package]\nname = \"app-core\"\n");
+        write(
+            "app/fuzz/Cargo.toml",
+            "[package]\nname = \"fuzz\"\n\n[workspace]\n",
+        );
+        write("all/Cargo.toml", "[workspace]\nmembers = [\"crates/*\"]\n");
+        write("all/crates/a/Cargo.toml", "[package]\nname = \"a\"\n");
+        write(
+            "some/Cargo.toml",
+            "[workspace]\nmembers = [\"a\", \"b\"]\ndefault-members = [\"a\"]\n",
+        );
+        write(
+            "one/Cargo.toml",
+            "[lib]\nname = \"x\"\n[package]\nname = 'one'\n",
+        );
+        let places = Places::new(None, None, Vec::new());
+        for (folder, expected) in [
+            ("app", Manifest::Package("app".to_string())),
+            ("app/src/bin", Manifest::Package("app".to_string())),
+            ("app/core/src", Manifest::Package("app-core".to_string())),
+            ("app/fuzz", Manifest::Unknown),
+            ("all", Manifest::Workspace),
+            ("all/crates/a", Manifest::Package("a".to_string())),
+            ("some", Manifest::Unknown),
+            ("one/src", Manifest::Alone),
+            ("none", Manifest::Unknown),
+        ] {
+            let found = places.manifest(&dir.path().join(folder));
+            assert_eq!(found, expected, "{folder}");
+        }
     }
 }

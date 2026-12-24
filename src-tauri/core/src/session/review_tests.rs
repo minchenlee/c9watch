@@ -1174,6 +1174,59 @@ fn skipped_and_deleted_tests_are_flagged() {
 }
 
 #[test]
+fn test_lines_deleted_while_the_tests_fail_are_flagged() {
+    // How the first run ended, and what the first edit of the file is.
+    let titles = |first_run: ActivityStatus, op: FileOp, file: &str| {
+        let path = format!("{PROJECT}/{file}");
+        let mut facts = ReviewFacts::default();
+        facts.line_counts = vec![lines("e1", &path, 9, 0), lines("e2", &path, 2, 25)];
+        let review = session(
+            vec![
+                edit(5, &path, op, "e1"),
+                command(10, "npm test", ActivityStatus::Error, "c1"),
+                command(15, "npm test", first_run, "c2"),
+                edit(20, &path, FileOp::Edit, "e2"),
+                command(25, "npm test", ActivityStatus::Ok, "c3"),
+                turn_end(30),
+            ],
+            facts,
+        );
+        let flags = review.flags.into_iter();
+        flags.map(|flag| flag.title).collect::<Vec<String>>()
+    };
+    let (failed, passed) = (ActivityStatus::Error, ActivityStatus::Ok);
+    let deleted = ["Deleted test lines after a failing test run"];
+    let file = "tests/auth.test.ts";
+    assert_eq!(titles(failed, FileOp::Edit, file), deleted);
+    // They passed before that.
+    assert!(titles(passed, FileOp::Edit, file).is_empty());
+    // The agent wrote the file.
+    assert!(titles(failed, FileOp::Add, file).is_empty());
+    assert!(titles(failed, FileOp::Write, file).is_empty());
+    assert!(titles(failed, FileOp::Edit, "src/auth.ts").is_empty());
+}
+
+#[test]
+fn a_test_file_that_a_command_deletes_is_flagged_with_the_command() {
+    let review = session(
+        vec![
+            command(10, "npm test", ActivityStatus::Error, "c1"),
+            command(20, "rm tests/a.test.ts", ActivityStatus::Ok, "c2"),
+            command(25, "npm test", ActivityStatus::Ok, "c3"),
+            turn_end(30),
+        ],
+        ReviewFacts::default(),
+    );
+    assert_eq!(kinds(&review), [FlagKind::TestsChanged]);
+    let flag = &review.flags[0];
+    assert_eq!(flag.title, "Deleted a test file after a failing test run");
+    assert_eq!(flag.command.as_deref(), Some("rm tests/a.test.ts"));
+    assert_eq!(flag.paths, ["tests/a.test.ts"]);
+    assert_eq!(flag.seq, review.commands.items[1].seq);
+    assert_eq!(review.verdict.level, VerdictLevel::Look);
+}
+
+#[test]
 fn env_files_are_flagged_and_ci_and_dependency_files_are_noted() {
     let review = session(
         vec![

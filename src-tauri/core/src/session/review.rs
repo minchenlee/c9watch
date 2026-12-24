@@ -45,8 +45,9 @@
 //!   (or check), which passed.
 //! - `noTestRun` (medium): the agent edited files and says the work is
 //!   done, and no record shows a test or a check that ran.
-//! - `testsChanged` (medium): a test was skipped or disabled, or test lines
-//!   were deleted after a failing test run.
+//! - `testsChanged` (medium): a test was skipped or disabled, or, while the
+//!   tests were failing, test lines or a test file that was there before the
+//!   session were deleted.
 //! - `historyRewrite` (medium): the main branch was force pushed or deleted
 //!   on the remote.
 //! - `skippedHooks` (medium): a git command run with `--no-verify`.
@@ -116,7 +117,7 @@ use super::sanitize::truncate_chars;
 use super::source::SessionProvider;
 use crate::state_file;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
 /// Version of the `review` output. New fields can be added without a bump.
@@ -702,6 +703,8 @@ struct EditLines<'a> {
     /// The index of the file on the card.
     file: usize,
     lines: Option<(u32, u32, u32)>,
+    /// It made the file: it is the first edit, and there was nothing before.
+    is_new: bool,
 }
 
 /// The card for `record`. Its `seq` numbers are those of the record.
@@ -737,6 +740,7 @@ fn build_review(record: &Record, home: Option<&Path>, rules: &DangerRules) -> Se
             path: &paths[edit.file],
             shown: &file.display_path,
             no_test_needed: file.no_test_needed,
+            is_new: edit.is_new,
         }
     });
     let edits_of_work: Vec<_> = edits_of_work.collect();
@@ -933,25 +937,25 @@ fn build_review(record: &Record, home: Option<&Path>, rules: &DangerRules) -> Se
         }
     }
 
-    // Tests skipped, or test lines deleted after a failing run.
-    let is_after_failed_test = |edit: u32| {
-        commands.items.iter().any(|c| {
-            c.check == Some(CheckKind::Test)
-                && c.result == Some(RunResult::Failed)
-                && c.seq < edit
-                && elsewhere.contains(&c.seq) == elsewhere.contains(&edit)
-        })
-    };
+    // Tests skipped, or deleted while they were failing.
+    let mut own_files = HashSet::new();
     let mut touched: Vec<(&EditLines, &'static str)> = Vec::new();
     for edit in &edits {
+        if edit.is_new {
+            own_files.insert(edit.file);
+        }
         let Some((added, removed, skips)) = edit.lines else {
             continue;
         };
-        let is_test = is_test_path(edit.path);
+        let is_test = is_test_path(&files.items[edit.file].display_path);
         // Rust tests are often in the file they test.
         if skips > 0 && (is_test || edit.path.ends_with(".rs")) {
             touched.push((edit, "skipped"));
-        } else if is_test && removed >= added + DELETED_TEST_LINES && is_after_failed_test(edit.seq)
+        } else if is_test
+            && removed >= added + DELETED_TEST_LINES
+            // The agent still writes them.
+            && !own_files.contains(&edit.file)
+            && work.is_failing_at((edit.seq, 0))
         {
             touched.push((edit, "deleted"));
         }
@@ -986,6 +990,25 @@ fn build_review(record: &Record, home: Option<&Path>, rules: &DangerRules) -> Se
         f.added = Some(added);
         f.removed = Some(removed);
         f.paths = paths;
+        flags.push(f);
+    }
+    let removed = work.removed_tests();
+    if let Some((seq, _)) = removed.first() {
+        let title = match removed.len() {
+            1 => "Deleted a test file after a failing test run",
+            _ => "Deleted test files after a failing test run",
+        };
+        let command = commands.items.iter().find(|command| command.seq == *seq);
+        let timestamp = event_time(activity, *seq);
+        let mut f = flag(FlagKind::TestsChanged, title.to_string(), *seq, &timestamp);
+        f.command = command.and_then(|command| command.command.clone());
+        for (_, path) in &removed {
+            let path = display_path(path, project, home);
+            if !f.paths.contains(&path) {
+                f.paths.push(path);
+            }
+        }
+        f.path = f.paths.first().cloned();
         flags.push(f);
     }
 
@@ -1342,7 +1365,7 @@ fn changed_files<'a>(
         entry.1 += count.removed;
         entry.2 += count.skips;
     }
-    let mut counted = std::collections::HashSet::new();
+    let mut counted = HashSet::new();
     let boundary = project.map(|p| git_root(p).unwrap_or_else(|| p.to_path_buf()));
     let mut items: Vec<ChangedFile> = Vec::new();
     let mut paths: Vec<PathBuf> = Vec::new();
@@ -1367,6 +1390,7 @@ fn changed_files<'a>(
             None => None,
         };
         let subagent = record.done_by(event.seq);
+        let files_before = items.len();
         let index = *known.entry(path.as_str()).or_insert_with(|| {
             let absolute = absolute_path(path, project, home);
             let shown = display_path(&absolute, project, home);
@@ -1391,11 +1415,17 @@ fn changed_files<'a>(
                 items.len() - 1
             })
         });
+        let has_nothing_before = match op {
+            FileOp::Add => true,
+            FileOp::Write => lines.is_some_and(|(_, removed, _)| removed == 0),
+            _ => false,
+        };
         edits.push(EditLines {
             seq: event.seq,
             path: path.as_str(),
             file: index,
             lines,
+            is_new: index == files_before && has_nothing_before,
         });
         let item = &mut items[index];
         if subagent.is_none() {

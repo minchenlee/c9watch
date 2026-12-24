@@ -42,6 +42,12 @@ pub(crate) enum Does {
     /// Changes the files at these paths; when there are none, files that the
     /// command does not name.
     Edit(Vec<PathBuf>),
+    /// Makes these files, writes them whole or adds to them.
+    Write(Vec<PathBuf>),
+    /// Takes these files away. `is_deep`: folders too, with all in them.
+    Remove { paths: Vec<PathBuf>, is_deep: bool },
+    /// `mv`: takes these files or folders away, and puts them at `to`.
+    Move { paths: Vec<PathBuf>, to: PathBuf },
     /// Can change files: what it does is not in the record.
     MayEdit,
     /// `git checkout main`, `git reset --hard`: files become what git has.
@@ -146,7 +152,7 @@ fn done(segment: &Segment, functions: &[String], cx: &Context) -> Vec<Does> {
     let words = &segment.words[program.at..];
     let does = match tool_name(&words[0]).as_str() {
         _ if functions.contains(&words[0]) => None,
-        "git" => git(&words[1..]),
+        "git" => git(&words[1..], cx),
         _ => done_by(words, cx),
     };
     // What it writes: `> file`, `tee file`, `sed -i … file`.
@@ -155,20 +161,15 @@ fn done(segment: &Segment, functions: &[String], cx: &Context) -> Vec<Does> {
         .iter()
         .filter(|(_, access)| *access == Access::CommandWrite)
         .map(|(path, _)| path.as_str());
-    let edit = cx.edit_of(written);
-    match (&does, &edit) {
-        // The files of `sed -i` have names, if they are not `src/*.ts`.
-        (Some(Does::Edit(paths)), Some(_))
-            if paths.is_empty() && edits_in_place(&program_name(&words[0]), &words[1..]) =>
-        {
-            edit.into_iter().collect()
-        }
-        _ => does.into_iter().chain(edit).collect(),
+    // The files of `sed -i` have names, if they are not `src/*.ts`.
+    if edits_in_place(&program_name(&words[0]), &words[1..]) {
+        return cx.edit_of(written).or(does).into_iter().collect();
     }
+    does.into_iter().chain(cx.write_of(written)).collect()
 }
 
 /// What a git command with its arguments does.
-fn git(args: &[String]) -> Option<Does> {
+fn git(args: &[String], cx: &Context) -> Option<Does> {
     let at = skip_options(args, 0, GIT_OPTIONS);
     let command = args.get(at)?.as_str();
     let args = &args[at + 1..];
@@ -193,7 +194,8 @@ fn git(args: &[String]) -> Option<Does> {
         }
         "apply" => edit(),
         "rm" | "mv" if has(&["--cached", "--dry-run", "-n"]) => return None,
-        "rm" | "mv" => edit(),
+        "rm" => return cx.remove(command, args),
+        "mv" => return cx.rename(args),
         "bisect" | "sparse-checkout" | "filter-branch" | "filter-repo" => Does::FromGit,
         "checkout" | "switch" => {
             let is_new = has(&[
@@ -363,10 +365,7 @@ fn new_checkout(segment: &Segment, cx: &Context) -> Option<PathBuf> {
     } else {
         first.clone()
     };
-    match cx.edit_of([path.as_str()].into_iter())? {
-        Does::Edit(paths) => paths.into_iter().next(),
-        _ => None,
-    }
+    cx.files([path.as_str()].into_iter())?.into_iter().next()
 }
 
 #[cfg(test)]
@@ -386,11 +385,6 @@ mod tests {
 
     fn does(command: &str) -> Vec<Does> {
         acts_of(command).into_iter().map(|(does, _)| does).collect()
-    }
-
-    /// An edit of the files at `paths`.
-    fn edit(paths: &[&str]) -> Does {
-        Does::Edit(paths.iter().map(PathBuf::from).collect())
     }
 
     #[test]
@@ -420,12 +414,11 @@ mod tests {
                 ],
             ),
             (
-                Some(edit(&[])),
+                Some(Edit(Vec::new())),
                 &[
                     "git cherry-pick abc123",
                     "git revert HEAD",
                     "git apply fix.patch",
-                    "git mv a.ts b.ts",
                 ],
             ),
             (Some(Commit), &["git add -A && git commit -m 'git merge x'"]),
@@ -518,17 +511,20 @@ mod tests {
     #[test]
     fn acts_come_in_the_order_of_the_text() {
         use Does::*;
-        let written = || edit(&["/work/app/src/a.ts"]);
+        let file = || vec![PathBuf::from("/work/app/src/a.ts")];
         for (command, expected) in [
             ("npm test", vec![Run]),
             (
                 "npm run build && npm test && git merge a",
                 vec![Run, Run, Merge],
             ),
-            ("sed -i 's/a/b/' src/a.ts && npm test", vec![written(), Run]),
+            (
+                "sed -i 's/a/b/' src/a.ts && npm test",
+                vec![Edit(file()), Run],
+            ),
             (
                 "echo x > src/a.ts; echo y | tee -a src/a.ts",
-                vec![written(), written()],
+                vec![Write(file()), Write(file())],
             ),
             (
                 "git stash -q && npm test; git stash pop",
