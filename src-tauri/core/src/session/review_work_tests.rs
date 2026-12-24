@@ -536,21 +536,23 @@ fn code_that_a_command_writes_in_another_repository() {
 
     // Of a folder that is gone it is not known.
     let changed = "`sed -i s/a/b/ src/b.ts` changed files after it";
-    assert_eq!(says("ok [../gone] sed -i 's/a/b/' src/b.ts"), changed);
     assert_eq!(says("ok [.wt/gone] sed -i 's/a/b/' src/b.ts"), changed);
+    // The folder of this test can be in a repository, and `/repo` is in none.
+    let says = |step: &str| says_in(HERE, &["edit src/a.ts", "ok npm test", step]);
+    assert_eq!(says("ok [../gone] sed -i 's/a/b/' src/b.ts"), changed);
     assert_eq!(says("ok [../gone] sed -i 's/a/b/' src/b.html"), PASSED);
     assert_eq!(says("ok [../gone] rm -f src/b.ts"), PASSED);
     // It has tests of its own.
     let tested = "ok [../gone] sed -i 's/a/b/' src/b.ts && npm test";
     assert_eq!(says(tested), PASSED);
-    let says = |folder: &str| {
+    let says = |project: &str, folder: &str| {
         let step = format!("ok [{folder}] sed -i 's/a/b/' src/b.ts");
-        says_in(&app, &[&step, "ok npm test"])
+        says_in(project, &[&step, "ok npm test"])
     };
     let elsewhere = "not in the folder where `sed -i s/a/b/ src/b.ts` ran";
-    assert_eq!(says("../gone"), elsewhere);
-    assert_eq!(says(".wt/gone"), elsewhere);
-    assert_eq!(says(".tools/gen"), PASSED);
+    assert_eq!(says(HERE, "../gone"), elsewhere);
+    assert_eq!(says(&app, ".wt/gone"), elsewhere);
+    assert_eq!(says(&app, ".tools/gen"), PASSED);
 }
 
 /// `git merge` in the repository, after the work in a worktree.
