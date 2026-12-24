@@ -416,6 +416,25 @@ fn relative_patch_paths_are_inside_unless_they_climb_out() {
     assert_eq!(review.files.items[1].display_path, "~/other/notes.md");
 }
 
+/// `/tmp` is such a link on macOS, and what was in it is often gone.
+#[cfg(unix)]
+#[test]
+fn a_path_is_real_as_far_as_it_exists() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path().canonicalize().unwrap();
+    std::fs::create_dir_all(dir.join("disk/app")).unwrap();
+    std::os::unix::fs::symlink(dir.join("disk"), dir.join("link")).unwrap();
+    for (path, expected) in [
+        ("link", "disk"),
+        ("link/app", "disk/app"),
+        ("link/a.ts", "disk/a.ts"),
+        ("link/gone/src/a.ts", "disk/gone/src/a.ts"),
+        ("gone/link/a.ts", "gone/link/a.ts"),
+    ] {
+        assert_eq!(real_path(&dir.join(path)), dir.join(expected), "{path}");
+    }
+}
+
 #[test]
 fn which_files_need_no_test() {
     let needs_none = |path: &str| {

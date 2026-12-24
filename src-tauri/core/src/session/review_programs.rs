@@ -718,6 +718,7 @@ static NPM_LEAVES_FILES: LazyLock<HashSet<&str>> = LazyLock::new(|| {
 
 #[cfg(test)]
 mod tests {
+    use super::super::review::real_path;
     use super::super::shell_edits::acts;
     use super::*;
 
@@ -833,10 +834,9 @@ mod tests {
     }
 
     fn paths(paths: &[&str]) -> Vec<PathBuf> {
-        let paths = paths.iter();
-        paths
-            .map(|path| Path::new("/work/app").join(path))
-            .collect()
+        let paths = paths.iter().map(|path| Path::new("/work/app").join(path));
+        // `/tmp` is a link on macOS.
+        paths.map(|path| real_path(&path)).collect()
     }
 
     #[test]
@@ -897,7 +897,7 @@ mod tests {
                 "b.py",
             ),
         ] {
-            let (paths, to) = (paths(files), Path::new("/work/app").join(to));
+            let (paths, to) = (paths(files), paths(&[to]).remove(0));
             assert_eq!(does(command), [Does::Copy { paths, to }], "{command}");
         }
     }
@@ -951,7 +951,7 @@ mod tests {
             ("mv a.ts{.bak,}", &["a.ts.bak"], "a.ts"),
             ("git mv a.ts b.ts", &["a.ts"], "b.ts"),
         ] {
-            let (paths, to) = (paths(files), Path::new("/work/app").join(to));
+            let (paths, to) = (paths(files), paths(&[to]).remove(0));
             assert_eq!(does(command), [Does::Move { paths, to }], "{command}");
         }
     }

@@ -2095,17 +2095,18 @@ pub(crate) fn without_dots(path: &Path) -> PathBuf {
     out
 }
 
-/// The path with symlinks resolved when it (or its folder) exists.
+/// The path with symlinks resolved, as far as it exists. On macOS
+/// `/tmp/build/a.ts` is in `/private/tmp`, also when the folder is gone.
 pub(crate) fn real_path(path: &Path) -> PathBuf {
-    if let Ok(real) = std::fs::canonicalize(path) {
-        return real;
+    for folder in path.ancestors() {
+        if let Ok(real) = std::fs::canonicalize(folder) {
+            return match path.strip_prefix(folder) {
+                Ok(rest) if !rest.as_os_str().is_empty() => real.join(rest),
+                _ => real,
+            };
+        }
     }
-    match (path.parent(), path.file_name()) {
-        (Some(parent), Some(name)) => std::fs::canonicalize(parent)
-            .map(|parent| parent.join(name))
-            .unwrap_or_else(|_| path.to_path_buf()),
-        _ => path.to_path_buf(),
-    }
+    path.to_path_buf()
 }
 
 /// The root of the git repository (or worktree) that holds `folder`.
