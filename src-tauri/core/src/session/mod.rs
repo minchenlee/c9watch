@@ -75,6 +75,7 @@ mod review_rules;
 mod review_runners;
 pub mod review_runs;
 mod review_scope;
+mod review_sed;
 mod review_shown;
 pub mod review_subagents;
 mod review_unseen;

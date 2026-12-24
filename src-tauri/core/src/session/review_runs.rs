@@ -21,7 +21,7 @@ use super::shell::{
     is_assignment, program_at, program_name, steps, Group, Part, RedirectKind, Segment, Step, BOTH,
 };
 use super::test_output::{
-    clean_lines, read_with_tools, tests_in, By, LineFilter, Run, Runner, Said, View,
+    clean_lines, read_with_summaries, By, LineFilter, Run, Runner, Said, Summaries, View,
 };
 use regex::Regex;
 use std::sync::LazyLock;
@@ -81,9 +81,7 @@ pub(crate) struct EachRun {
     pub at: usize,
     pub kind: CheckKind,
     pub went: Went,
-    /// Of a script, the tools whose summaries are in the output. None: what it
-    /// ran is not known.
-    pub tools: Vec<Runner>,
+    pub summaries: Summaries,
 }
 
 impl EachRun {
@@ -96,10 +94,10 @@ impl EachRun {
         )
     }
 
-    /// How many tests it ran, when the line with its result says so.
+    /// How many tests it ran, when the output says so.
     pub(crate) fn tests(&self) -> Option<u32> {
         match &self.went {
-            Went::Passed(Some(line)) | Went::Failed(Some(line)) => tests_in(line),
+            Went::Passed(_) | Went::Failed(_) => self.summaries.ran,
             _ => None,
         }
     }
@@ -225,13 +223,11 @@ impl RunOutcome {
 
     /// This and `other`, which are about the same command, run by run.
     fn joined(self, other: Self, join: fn(Went, Went) -> Went) -> Self {
-        let runs = self.runs.iter().zip(&other.runs).map(|(run, other)| {
-            let more = other.tools.iter().filter(|tool| !run.tools.contains(tool));
-            EachRun {
-                went: join(run.went.clone(), other.went.clone()),
-                tools: run.tools.iter().chain(more).copied().collect(),
-                ..*run
-            }
+        let runs = self.runs.iter().zip(&other.runs);
+        let runs = runs.map(|(run, other)| EachRun {
+            went: join(run.went.clone(), other.went.clone()),
+            summaries: run.summaries.joined(&other.summaries),
+            ..*run
         });
         Self::of(runs.collect()).unwrap_or(self)
     }
@@ -308,12 +304,12 @@ fn outcome_of(command: &str, ended: Ended, printed: Option<Printed>) -> Option<R
         .enumerate()
         .filter_map(|(at, segment)| Some((at, run_at(segment)?)))
         .collect();
-    let each = |tools: &[Vec<Runner>], went: &dyn Fn(usize) -> Went| {
+    let each = |summaries: &[Summaries], went: &dyn Fn(usize) -> Went| {
         let runs = runs.iter().enumerate().map(|(index, (at, run))| EachRun {
             at: *at,
             kind: run.kind,
             went: went(index),
-            tools: tools.get(index).cloned().unwrap_or_default(),
+            summaries: summaries.get(index).cloned().unwrap_or_default(),
         });
         RunOutcome::of(runs.collect())
     };
@@ -325,7 +321,7 @@ fn outcome_of(command: &str, ended: Ended, printed: Option<Printed>) -> Option<R
     place(&tree, &Place::default(), &mut places);
 
     let record = Record::new(&segments, &places, printed);
-    let (said, tools): (Vec<_>, Vec<_>) = record.said(&runs).into_iter().unzip();
+    let (said, summaries): (Vec<_>, Vec<_>) = record.said(&runs).into_iter().unzip();
     // `trap 'exit 0' EXIT` gives the shell another exit status.
     let is_trap = |segment: &Segment| {
         segment.words.first().is_some_and(|word| word == "trap")
@@ -348,7 +344,7 @@ fn outcome_of(command: &str, ended: Ended, printed: Option<Printed>) -> Option<R
     };
     let settled = Flow::new(&segments, &places, &runs, &record, status).solve(&tree, known);
 
-    each(&tools, &|index| {
+    each(&summaries, &|index| {
         let (at, run) = &runs[index];
         let place = places[*at].as_ref();
         let said = said[index].as_ref();
@@ -1100,9 +1096,9 @@ impl<'a> Record<'a> {
                 .any(|(other, _)| *other != at && (self.start_cut || is_others(*other)))
     }
 
-    /// What the output says about each run: see [`read_with_tools`].
-    fn said(&self, runs: &[(usize, Found)]) -> Vec<(Option<Said>, Vec<Runner>)> {
-        let mut out = vec![(None, Vec::new()); runs.len()];
+    /// What the output says about each run: see [`read_with_summaries`].
+    fn said(&self, runs: &[(usize, Found)]) -> Vec<(Option<Said>, Summaries)> {
+        let mut out = vec![(None, Summaries::default()); runs.len()];
         // Runs whose output is in the same lines are read together.
         let mut parts: Vec<((usize, usize), Vec<(usize, Run)>)> = Vec::new();
         for (index, (at, found)) in runs.iter().enumerate() {
@@ -1167,7 +1163,7 @@ impl<'a> Record<'a> {
             let (indexes, runs): (Vec<usize>, Vec<Run>) = runs.into_iter().unzip();
             for (index, said) in indexes
                 .into_iter()
-                .zip(read_with_tools(&self.lines[start..end], &runs))
+                .zip(read_with_summaries(&self.lines[start..end], &runs))
             {
                 out[index] = said;
             }

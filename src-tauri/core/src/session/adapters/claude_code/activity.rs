@@ -99,8 +99,8 @@
 
 use super::bash::{stopped_task, BackgroundRun, BashResult, ShownFile};
 use crate::session::activity::{
-    primary_model, ActivityCost, ActivityStatus, AgentMessage, FileOp, LineCount, RawActivity,
-    RawEvent, RawKind, ReviewFacts,
+    primary_model, ActivityCost, ActivityStatus, AgentMessage, Before, FileOp, LineCount,
+    RawActivity, RawEvent, RawKind, ReviewFacts,
 };
 use crate::session::away::{COMMAND_TOOLS, EDIT_TOOLS, SUBAGENT_TOOLS};
 use crate::session::cache::{
@@ -517,7 +517,10 @@ impl InputLines {
                 let mut edits = input.get("edits")?.as_array()?.iter();
                 edits.try_for_each(replace)?;
             }
-            "Write" => lines.replace("", str_field(input, "content")?),
+            "Write" => {
+                lines.replace("", str_field(input, "content")?);
+                lines.before = Before::Nothing;
+            }
             _ => return None,
         }
         Some(Self {
@@ -676,9 +679,11 @@ fn edited_lines(path: &str, result: &Value) -> Option<EditedLines> {
                 }
             }
         }
-        _ if created => str_field(result, "content")?
-            .lines()
-            .for_each(|line| lines.add(line)),
+        _ if created => {
+            let content = str_field(result, "content")?;
+            content.lines().for_each(|line| lines.add(line));
+            lines.before = Before::Nothing;
+        }
         _ => return None,
     }
     Some(lines)
@@ -913,6 +918,9 @@ impl Extractor {
                     recorded_as: None,
                 }
             } else if SUBAGENT_TOOLS.contains(&name) {
+                if input_str("isolation").as_deref() == Some("worktree") {
+                    self.review.own_worktrees.insert(id.to_string());
+                }
                 RawKind::Subagent {
                     agent_type: input_str("subagent_type"),
                     description: input_str("description"),
@@ -1927,6 +1935,19 @@ mod tests {
             assert_eq!(activity.summary.subagents, 1);
             assert!(!serde_json::to_string(&activity).unwrap().contains("SECRET"));
         }
+    }
+
+    #[test]
+    fn synthetic_subagents_with_a_worktree_of_their_own() {
+        let call = |id: &str, input: Value| synthetic_tool_use(5, id, id, "Agent", input);
+        let raw = extract_from_lines([
+            call(
+                "a-1",
+                json!({ "description": "d", "isolation": "worktree" }),
+            ),
+            call("a-2", json!({ "description": "d" })),
+        ]);
+        assert_eq!(raw.review.own_worktrees, HashSet::from(["a-1".to_string()]));
     }
 
     #[test]

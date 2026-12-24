@@ -16,9 +16,11 @@
 //!
 //! A subagent can have a git worktree for itself. A test run there says
 //! nothing of the files that the main agent's tests run on, and an edit
-//! there does not change them. So these are listed on the card, and no flag
-//! is raised because of when they ran. What it runs in the checkout of the
-//! main agent (`cd ~/app && npm test`) counts like any other run there.
+//! there does not change them. So no flag is raised because of when they
+//! ran. What it wrote there is a part of the work all the same: the card says
+//! that the tests passed only when they did on that too, there or where it
+//! came to (`git merge worktree-agent-a1`). What it runs in the checkout of
+//! the main agent (`cd ~/app && npm test`) counts like any other run there.
 //!
 //! # Subagents that are sessions
 //!
@@ -59,11 +61,15 @@ pub(super) struct Record {
     pub facts: ReviewFacts,
     /// `seq` of what subagents ran and edited in another checkout.
     pub elsewhere: HashSet<u32>,
+    /// Those that a subagent had for itself.
+    pub checkouts: Vec<PathBuf>,
     /// The folder that each command started in, by its `seq`.
     pub folders: HashMap<u32, PathBuf>,
     /// When each subagent ended whose own record is not there (milliseconds;
     /// `None`: not known). What it did is not known.
     pub unread: Vec<Option<i64>>,
+    /// One of those had a worktree for itself.
+    has_unread_worktree: bool,
     /// By `seq`: where the timeline of the main agent has it.
     in_main: Vec<InMain>,
     subagents: Vec<Subagent>,
@@ -112,12 +118,20 @@ impl Record {
             texts,
             elsewhere: HashSet::new(),
         };
+        let unread = unread(&main.events, subagents);
+        let ends = unread.iter().map(|(_, end)| *end).collect();
+        let had_worktree = |call: &Option<String>| {
+            call.as_ref()
+                .is_some_and(|call| facts.own_worktrees.contains(call))
+        };
         let mut record = Self {
-            unread: unread(&main.events, subagents),
+            has_unread_worktree: unread.iter().any(|(call, _)| had_worktree(call)),
+            unread: ends,
             activity,
             texts: CommandTexts::new(),
             facts,
             elsewhere: HashSet::new(),
+            checkouts: Vec::new(),
             folders: HashMap::new(),
             in_main: Vec::new(),
             subagents: Vec::new(),
@@ -170,6 +184,7 @@ impl Record {
             folder_at(&self.facts, started),
             folder.as_deref(),
         );
+        self.checkouts.extend(place.apart.as_deref().map(real_path));
         let (activity, texts) = assemble_with_commands(self.activity.provider, "", raw);
         let folders = started_in(&activity, &own);
 
@@ -267,13 +282,17 @@ impl Record {
         }
     }
 
-    /// Whether a subagent whose record is not there was still at work at the
-    /// time of `timestamp`, or after it.
-    pub fn is_unread_after(&self, timestamp: &str) -> bool {
-        let Some(at) = millis(timestamp) else {
-            return !self.unread.is_empty();
-        };
-        self.unread.iter().any(|end| end.is_none_or(|end| end > at))
+    /// What tests that ran at the time of `timestamp` say nothing about: what
+    /// a subagent did whose record is not there, after them or in a worktree
+    /// of its own.
+    pub fn unread_after(&self, timestamp: &str) -> Option<&'static str> {
+        let at = millis(timestamp);
+        let is_after = |end: &Option<i64>| end.zip(at).is_none_or(|(end, at)| end > at);
+        if self.unread.iter().any(is_after) {
+            return Some("a subagent whose record is not there worked after it");
+        }
+        self.has_unread_worktree
+            .then_some("a subagent whose record is not there worked in a worktree of its own")
     }
 
     /// The number of the subagent that did the event `seq`; `None`: the
@@ -443,9 +462,12 @@ fn is_shown_by(event: &ActivityEvent, subagent: &SubagentActivity) -> bool {
             if child_session_key.as_ref() == Some(shown_as))
 }
 
-/// The ends of the subagents that `main` shows and that are not among
-/// `subagents`. One that could not be started did nothing.
-fn unread(main: &[ActivityEvent], subagents: &[SubagentActivity]) -> Vec<Option<i64>> {
+/// The call and the end of the subagents that `main` shows and that are not
+/// among `subagents`. One that could not be started did nothing.
+fn unread(
+    main: &[ActivityEvent],
+    subagents: &[SubagentActivity],
+) -> Vec<(Option<String>, Option<i64>)> {
     let shown = main.iter().filter_map(|event| match &event.detail {
         ActivityDetail::Subagent {
             ended_at, status, ..
@@ -454,7 +476,7 @@ fn unread(main: &[ActivityEvent], subagents: &[SubagentActivity]) -> Vec<Option<
     });
     shown
         .filter(|(event, _)| !subagents.iter().any(|sub| is_shown_by(event, sub)))
-        .map(|(_, ended_at)| time_of(ended_at))
+        .map(|(event, ended_at)| (event.call_id.clone(), time_of(ended_at)))
         .collect()
 }
 

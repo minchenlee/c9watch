@@ -139,8 +139,8 @@
 
 use super::shell_output::ShellOutput;
 use crate::session::activity::{
-    primary_model, ActivityCost, ActivityStatus, AgentMessage, CommandFacts, CommandRecord, FileOp,
-    LineCount, RawActivity, RawEvent, RawKind, ReviewFacts,
+    primary_model, ActivityCost, ActivityStatus, AgentMessage, Before, CommandFacts, CommandRecord,
+    FileOp, LineCount, RawActivity, RawEvent, RawKind, ReviewFacts,
 };
 use crate::session::adapters::path_of_uri;
 use crate::session::codex_archive::CodexTokenUsage;
@@ -1329,7 +1329,11 @@ fn patch_files(patch: &str) -> Vec<(RawKind, Option<EditedLines>)> {
         if let Some((op, path)) = header {
             can_move = op == FileOp::Edit && !path.is_empty();
             if !path.is_empty() {
-                let lines = (op != FileOp::Delete).then(|| EditedLines::of(path));
+                let mut lines = EditedLines::of(path);
+                if op == FileOp::Add {
+                    lines.before = Before::Unsaid;
+                }
+                let lines = (op != FileOp::Delete).then_some(lines);
                 edits.push((file_edit(op, path.to_string(), None), lines));
             }
         } else if let Some(target) = trimmed.strip_prefix("*** Move to: ").map(str::trim) {
@@ -1380,6 +1384,8 @@ fn recorded_change(
     let mut edit = match change.get("type").and_then(Value::as_str)? {
         "add" => {
             text("content").lines().for_each(|line| lines.add(line));
+            // `*** Add File` writes over one that is there.
+            lines.before = Before::Unsaid;
             file_edit(FileOp::Add, in_folder(path), None)
         }
         "delete" => {

@@ -24,7 +24,7 @@
 use super::super::review_runs::{EachRun, Went};
 use super::super::shell::{is_assignment, program_name, Redirect, RedirectKind, Segment, BOTH};
 use super::super::shell_edits::From;
-use super::{Change, Place, Ran, Reader, Relation, When, Work};
+use super::{Change, Place, Ran, Reader, Relation, TestChange, When, Work};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -37,6 +37,8 @@ pub(super) struct Versions {
     staged: HashMap<PathBuf, Vec<Staged>>,
     /// By checkout, the last commit.
     commits: HashMap<PathBuf, When>,
+    /// The checkouts with more than one.
+    many_commits: HashSet<PathBuf>,
     /// The patches, with the last time that one was written, put in or taken
     /// out.
     pub patches: HashMap<PathBuf, When>,
@@ -112,15 +114,23 @@ impl Versions {
 
     /// Without `when` it is not known whether there was a commit.
     pub fn commit(&mut self, checkout: &Path, when: Option<When>) {
-        match when {
+        let before = match when {
             Some(when) => self.commits.insert(checkout.to_path_buf(), when),
             None => self.commits.remove(checkout),
         };
+        if when.is_none() || before.is_some() {
+            self.many_commits.insert(checkout.to_path_buf());
+        }
+    }
+
+    /// Whether there is only one commit of the session in `checkout`.
+    pub fn is_first_commit(&self, checkout: &Path) -> bool {
+        self.commits.contains_key(checkout) && !self.many_commits.contains(checkout)
     }
 
     /// When git got what it has of the file at `path`, or of the folder as a
     /// whole. `None`: before the session, or that is not known.
-    fn since(&self, checkout: &Path, path: &Path, from: From) -> Option<When> {
+    pub fn since(&self, checkout: &Path, path: &Path, from: From) -> Option<When> {
         let commit = self.commits.get(checkout);
         let is_there = |when: When| match from {
             From::Index => true,
@@ -168,7 +178,7 @@ impl Doubt {
 
 impl Change {
     /// The file or folder that it is about, when that is known.
-    fn is_about(&self) -> Option<&Path> {
+    pub(super) fn is_about(&self) -> Option<&Path> {
         self.path.as_deref().or(self.restored.as_deref())
     }
 
@@ -238,9 +248,13 @@ impl Reader<'_> {
             }
         }
         if !new.is_empty() {
+            let mut tests = TestChange::default();
+            for from in &new {
+                tests = tests.and(self.copy_tests(when, from, to));
+            }
             // When `to` is a folder, the other copies in it are as they were.
             let copies = std::mem::take(&mut self.versions.copies);
-            self.write_file(when, to.to_path_buf(), shown.to_string());
+            self.write_file(when, to.to_path_buf(), shown.to_string(), tests);
             self.versions.copies = copies;
         }
         for from in new {
@@ -261,7 +275,8 @@ impl Reader<'_> {
             self.put_back(when, file, since, &HashMap::new());
         } else {
             self.doubt(when, file, Some(since));
-            self.write_file(when, file.to_path_buf(), shown.to_string());
+            let tests = self.forget_tests(file);
+            self.write_file(when, file.to_path_buf(), shown.to_string(), tests);
         }
     }
 
@@ -289,7 +304,7 @@ impl Reader<'_> {
             self.put_back(when, &path, since, &inside);
         } else {
             self.doubt(when, &path, since);
-            self.change_from_git(when, path.clone(), shown.to_string());
+            self.change_from_git(when, path.clone(), from, shown.to_string());
         }
         // `git reset --hard main`: that is the last commit now.
         if from == From::Other && path == checkout {
@@ -308,6 +323,7 @@ impl Reader<'_> {
     fn put_back(&mut self, when: When, path: &Path, since: When, inside: &HashMap<PathBuf, When>) {
         self.restored = self.restored.max(when.end);
         self.versions.forget_copy(path);
+        self.known.changed(path);
         let place = self.place_at(path);
         let since = |change: &Change| {
             let own = change.is_about().and_then(|own| inside.get(own));
@@ -448,7 +464,8 @@ impl Reader<'_> {
             .filter(|change| !change.gone.is_empty())
             .cloned()
             .collect();
-        let new_tests = self.changes.iter().filter(|change| change.adds_tests);
+        let new_tests = self.changes.iter();
+        let new_tests = new_tests.filter(|change| change.tests.adds.is_some());
         let new_tests: Vec<&Change> = new_tests.collect();
         for run in &mut self.runs {
             let Some(place) = run.place.clone() else {
@@ -456,12 +473,16 @@ impl Reader<'_> {
             };
             for change in self.turned.iter().filter(|change| change.is_in(&place)) {
                 match change.differs_from_the_end(run.when) {
-                    Some(differs) => {
-                        run.is_on_undone |= differs;
-                        if differs && change.is_gone() && change.adds_tests {
-                            run.lost_tests = Some(true);
-                        }
+                    Some(true) => {
+                        run.is_on_undone = true;
+                        let lost = match change.is_gone() {
+                            true => change.tests.adds,
+                            // What it took away was there again.
+                            false => change.tests.cut.as_ref().map(|cut| !cut.tests.is_empty()),
+                        };
+                        run.lost_tests = run.lost_tests.max(lost);
                     }
+                    Some(false) => {}
                     None => run.is_on_part = true,
                 }
             }
@@ -496,7 +517,9 @@ impl Work {
         for at in left_out {
             let run = &mut self.runs[at];
             run.is_on_part = true;
-            self.tests_elsewhere |= run.has_tested();
+            if run.has_tested() {
+                self.tests_elsewhere = self.tests_elsewhere.max(Some(run.command));
+            }
             self.in_part.insert(run.command);
         }
         for run in kept {

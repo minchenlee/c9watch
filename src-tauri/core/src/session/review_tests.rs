@@ -1,6 +1,6 @@
 use super::*;
 use crate::session::activity::{
-    AgentMessage, LineCount, RawActivity, RawEvent, RawKind, ReviewFacts,
+    AgentMessage, Before, LineCount, RawActivity, RawEvent, RawKind, ReviewFacts,
 };
 use crate::session::skipped_tests::EditedLines;
 
@@ -84,6 +84,8 @@ fn lines(id: &str, path: &str, added: u32, removed: u32) -> LineCount {
         sides: None,
         parts: None,
         moved: Default::default(),
+        tests: Default::default(),
+        before: Before::Shown,
     }
 }
 
@@ -222,9 +224,9 @@ fn a_passing_last_run_is_no_flag() {
         project_path: Some(PROJECT.to_string()),
         events: vec![
             RawEvent::new(at(0), RawKind::Prompt),
-            command(10, "cargo test", ActivityStatus::Error, "c1"),
-            edit(20, &format!("{PROJECT}/src/lib.rs"), FileOp::Edit, "e1"),
-            command(30, "cargo test", ActivityStatus::Ok, "c2"),
+            command(10, "npm test", ActivityStatus::Error, "c1"),
+            edit(20, &format!("{PROJECT}/src/app.ts"), FileOp::Edit, "e1"),
+            command(30, "npm test", ActivityStatus::Ok, "c2"),
             edit(40, "/tmp/scratch.txt", FileOp::Write, "e2"),
             edit(41, "/Users/dev/.claude/plans/plan.md", FileOp::Write, "e3"),
             turn_end(50),
@@ -1092,6 +1094,8 @@ fn with_run(
 fn a_piped_run_has_the_result_its_output_shows() {
     let piped = "cargo test 2>&1 | tail -5";
     let after = |output: &str| {
+        let mut facts = with_run(said(29, "All tests pass."), "c2", piped, Ended::Ok, output);
+        facts.line_counts = vec![lines("e1", &format!("{PROJECT}/src/a.rs"), 1, 1)];
         session(
             vec![
                 RawEvent::new(at(0), RawKind::Prompt),
@@ -1100,7 +1104,7 @@ fn a_piped_run_has_the_result_its_output_shows() {
                 command(25, piped, ActivityStatus::Ok, "c2"),
                 turn_end(30),
             ],
-            with_run(said(29, "All tests pass."), "c2", piped, Ended::Ok, output),
+            facts,
         )
     };
     let passing = "test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out";

@@ -504,6 +504,38 @@ fn the_files_that_a_run_is_about() {
     }
 }
 
+/// Whether the tests in a file can be among those that ran.
+#[test]
+fn the_test_files_that_a_run_can_read() {
+    let can_run = |command: &str, path: &str| of(command).can_run(Path::new(path));
+    for (command, path) in [
+        ("npm test", "/app/src/a.test.ts"),
+        ("npx vitest run src", "/app/src/a.test.ts"),
+        ("npx vitest run a.test.ts", "/app/src/a.test.ts"),
+        ("npx jest 'src/(a|b)'", "/app/web/c.test.ts"),
+        ("pytest tests/test_a.py", "/app/tests/test_a.py"),
+        ("go test ./web/...", "/app/web/api/a_test.go"),
+        ("cargo test login", "/app/src/a.rs"),
+        // It names a folder of another place.
+        ("web: pytest ../tests", "/app/tests/test_a.py"),
+        (
+            "web: python3 -m unittest discover -s /app/api/tests",
+            "/app/api/tests/test_a.py",
+        ),
+        ("web: npx vitest run --dir=/app/api", "/app/api/a.test.ts"),
+    ] {
+        assert!(can_run(command, path), "{command}: {path}");
+    }
+    for (command, path) in [
+        ("web: npm test", "/app/api/a.test.ts"),
+        ("npx vitest run src/b.test.ts", "/app/src/a.test.ts"),
+        ("pytest tests/test_b.py", "/app/tests/test_a.py"),
+        ("go test ./web", "/app/api/a_test.go"),
+    ] {
+        assert!(!can_run(command, path), "{command}: {path}");
+    }
+}
+
 /// Whether all tests ran that can be about a file.
 #[test]
 fn the_part_of_the_tests_that_ran() {

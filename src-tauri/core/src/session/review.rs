@@ -111,7 +111,7 @@
 //! this machine and not served to remote clients.
 
 use super::activity::{
-    ActivityDetail, ActivityStatus, FileOp, LineCount, RawActivity, SessionActivity,
+    ActivityDetail, ActivityStatus, Before, FileOp, LineCount, RawActivity, SessionActivity,
 };
 use super::history::HistoryEntry;
 use super::review_danger::{Access, DangerHit, DangerLevel, DangerRules, PathContext, RuleKind};
@@ -611,6 +611,9 @@ pub enum Tested {
     /// None is known, or the last one failed, and this, which came after it,
     /// may have been one.
     Unseen(String),
+    /// None ran on the work, and this one did somewhere else: in another
+    /// checkout, or on another version of the code.
+    Elsewhere(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -745,8 +748,11 @@ struct EditLines {
     /// The text that it changed and what it made of it, when the records tell.
     sides: Option<(u64, u64)>,
     parts: Option<(u64, u64)>,
-    /// The tests that it took away, and those that it wrote.
+    /// The tests and functions that it took away, and those that it wrote.
     moved: (Vec<u64>, Vec<u64>),
+    /// The tests among them: see [`review_work::Edit::tests`].
+    tests: Option<(Vec<u64>, Vec<u64>)>,
+    before: Before,
 }
 
 /// Tests that were there and that an edit or a command turned off, or lines of
@@ -765,6 +771,7 @@ struct TouchedTests {
 /// itself counts once it fails.
 fn touched_tests(
     files: &FilesSection,
+    paths: &[PathBuf],
     edits: &[EditLines],
     work: &Work,
     shown: impl Fn(&Path) -> String,
@@ -784,7 +791,7 @@ fn touched_tests(
         let Some((added, removed, skips)) = edit.lines.filter(|_| !edit.is_new) else {
             continue;
         };
-        let is_failing = || work.is_failing_at((edit.seq, 0));
+        let is_failing = || work.is_failing_at((edit.seq, 0), &paths[edit.file]);
         *skipped.entry(path.clone()).or_default() += skips;
         let is_skip = skips > 0 && can_skip(path) && (!is_own || is_failing());
         let is_deleted = || {
@@ -802,11 +809,11 @@ fn touched_tests(
             });
         }
     }
-    for (seq, path, skips) in work.skipped_tests() {
-        let path = shown(path);
+    for (seq, at, skips) in work.skipped_tests() {
+        let path = shown(at);
         *skipped.entry(path.clone()).or_default() += skips;
         let is_own = own_files.contains(&path);
-        if skips > 0 && can_skip(&path) && (!is_own || work.is_failing_at((seq, 0))) {
+        if skips > 0 && can_skip(&path) && (!is_own || work.is_failing_at((seq, 0), at)) {
             touched.push(TouchedTests {
                 seq,
                 path,
@@ -870,10 +877,8 @@ fn build_review(record: &Record, home: Option<&Path>, rules: &DangerRules) -> Se
             moved_from: edit.moved_from.clone(),
             sides: edit.sides,
             parts: edit.parts,
-            adds_tests: is_test_path(&file.path) && !edit.moved.1.is_empty(),
-            cuts_tests: is_test_path(&file.path)
-                && edit.moved.0.len() > edit.moved.1.len()
-                && !has_moved_tests(edit, &edits, &files),
+            tests: edit.tests.as_ref(),
+            before: edit.before,
         }
     });
     let edits_of_work: Vec<_> = edits_of_work.collect();
@@ -1069,7 +1074,7 @@ fn build_review(record: &Record, home: Option<&Path>, rules: &DangerRules) -> Se
     let unseen = work.unseen().filter(|_| last_run.is_none());
     if last_run.is_none()
         && files.items.iter().any(|file| !file.no_test_needed)
-        && !work.tests_elsewhere
+        && work.tests_elsewhere.is_none()
         && unseen.is_none()
     {
         if let Some((message, claim)) = &claim {
@@ -1098,7 +1103,7 @@ fn build_review(record: &Record, home: Option<&Path>, rules: &DangerRules) -> Se
         }
     }
 
-    let touched = touched_tests(&files, &edits, &work, |path| {
+    let touched = touched_tests(&files, &paths, &edits, &work, |path| {
         display_path(path, project, home)
     });
     if let Some(first) = touched.first() {
@@ -1287,10 +1292,10 @@ fn build_review(record: &Record, home: Option<&Path>, rules: &DangerRules) -> Se
         let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
         truncate_chars(&text, SHOWN_COMMAND_CHARS)
     };
+    let shown = |at: usize| one_line(commands.items[at].command.as_deref().unwrap_or_default());
     let tested = last_run.map(|run| {
-        let shown = |at: usize| one_line(commands.items[at].command.as_deref().unwrap_or_default());
-        let is_unread = record.is_unread_after(&commands.items[run.command].timestamp);
-        work.tested(run, &shown, is_unread)
+        let unread = record.unread_after(&commands.items[run.command].timestamp);
+        work.tested(run, &shown, unread)
     });
     let tested = match (tested, unseen.or(again)) {
         (Some(Tested::Yes(at)), _) => work.unseen_failure().map_or(Tested::Yes(at), |failed| {
@@ -1298,7 +1303,11 @@ fn build_review(record: &Record, home: Option<&Path>, rules: &DangerRules) -> Se
             Tested::Not(format!("{failed}, {why}"))
         }),
         (_, Some(unseen)) if has_changes => Tested::Unseen(unseen.to_string()),
-        (tested, _) => tested.unwrap_or_default(),
+        (tested, _) => {
+            let elsewhere = work.tests_elsewhere.filter(|_| has_changes);
+            let elsewhere = elsewhere.map(|run| Tested::Elsewhere(shown(run)));
+            tested.or(elsewhere).unwrap_or_default()
+        }
     };
     let ended_as = ended_as(activity, claimed_high || claim.is_some());
     let summary = &activity.summary;
@@ -1438,6 +1447,9 @@ fn no_flags(facts: &ReviewNumbers) -> (VerdictLevel, String) {
         Tested::Unseen(what) => {
             format!("No flags. No test run is known, but {what} may have run tests.")
         }
+        Tested::Elsewhere(command) => format!(
+            "No flags. Tests ran only in another folder, or on another version of the code (`{command}`)."
+        ),
         Tested::No if result == Some(RunResult::Unknown) => {
             let line = run.and_then(|run| run.result_line.as_deref());
             match line {
@@ -1579,6 +1591,8 @@ fn changed_files(
             sides: count.and_then(|count| count.sides),
             parts: count.and_then(|count| count.parts),
             moved: count.map(|count| count.moved.clone()).unwrap_or_default(),
+            tests: count.map(|count| count.tests.clone()),
+            before: count.map(|count| count.before).unwrap_or_default(),
         });
         let item = &mut items[index];
         if subagent.is_none() {

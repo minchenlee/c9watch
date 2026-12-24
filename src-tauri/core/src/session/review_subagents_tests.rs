@@ -287,6 +287,160 @@ fn a_run_in_another_checkout_says_nothing_about_the_work() {
     assert_eq!(kinds(&breaks_here), [FlagKind::EditedAfterPass]);
 }
 
+/// The card's text for steps of the main agent, and of one that has a worktree
+/// for itself: `a1: edit src/calc.ts`.
+fn with_a_worktree(steps: &[&str]) -> String {
+    let (mut main, mut own) = (Vec::new(), Vec::new());
+    let id = |at: usize| format!("c{at}");
+    for (n, step) in steps.iter().enumerate() {
+        let seconds = 2 + 3 * n as u32;
+        let (events, step) = match step.strip_prefix("a1: ") {
+            Some(step) => (&mut own, step),
+            None => (&mut main, *step),
+        };
+        let (how, what) = step.split_once(' ').unwrap();
+        events.push(match how {
+            "edit" => edited(seconds, what, &id(n)),
+            "ok" => command(seconds, what, OK, &id(n)),
+            "failed" => command(seconds, what, FAILED, &id(n)),
+            _ => panic!("{how}"),
+        });
+    }
+    main.push(started(1, Some(95), "a1"));
+    main.sort_by(|a, b| a.timestamp.cmp(&b.timestamp));
+    let review = card_of(main_agent(main), &[subagent("a1", record(WORKTREE, own))]);
+    match review.verdict.level {
+        VerdictLevel::Passed => "passed".to_string(),
+        _ => review.verdict.text,
+    }
+}
+
+/// The tests have to pass on what it wrote there too: there, or where it came
+/// to.
+#[test]
+fn work_in_a_worktree_of_its_own_is_tested_too() {
+    const PASSED: &str = "passed";
+    let edited = "edit src/calc.ts";
+    let (own_edit, own_pass) = ("a1: edit src/calc.ts", "a1: ok npm test");
+    let own_failure = "a1: failed npm test";
+    let committed = "a1: ok git add -A && git commit -m x";
+    let merged = "ok git merge worktree-agent-a1";
+    let gone = "ok git worktree remove --force .claude/worktrees/agent-a1";
+    let not_there = "not in the folder where `.claude/worktrees/agent-a1/src/calc.ts` was edited";
+    for (steps, expected) in [
+        (&[own_edit, "ok npm test"][..], not_there),
+        (
+            &[edited, "ok npm test", own_edit],
+            "`.claude/worktrees/agent-a1/src/calc.ts` was edited after it",
+        ),
+        (
+            &[edited, "ok npm test", "a1: ok sed -i s/a/b/ src/calc.ts"],
+            "`sed -i s/a/b/ src/calc.ts` changed files after it",
+        ),
+        (&[edited, "ok npm test", "a1: edit README.md"], PASSED),
+        (&[edited, "ok npm test", own_edit, own_pass], PASSED),
+        (
+            &[edited, own_edit, own_pass, own_edit, "ok npm test"],
+            not_there,
+        ),
+        (
+            &[own_edit, own_pass],
+            "Tests ran only in another folder, or on another version of the code (`npm test`)",
+        ),
+        // They fail there.
+        (
+            &[edited, "ok npm test", own_edit, own_failure],
+            "a later one failed in another folder (`npm test`)",
+        ),
+        (
+            &[edited, own_edit, own_failure, "ok npm test"],
+            "an earlier one failed in another folder (`npm test`), and no later run shows that it \
+             passes now",
+        ),
+        (
+            &[
+                edited,
+                "ok npm test",
+                own_edit,
+                own_failure,
+                own_edit,
+                own_pass,
+            ],
+            PASSED,
+        ),
+        // It changed nothing there: how the tests did before.
+        (&[edited, "ok npm test", own_pass], PASSED),
+        (
+            &[edited, "ok npm test", own_failure],
+            "a later one failed in another folder (`npm test`)",
+        ),
+        // It came to the main agent's files.
+        (&[own_edit, committed, merged, "ok npm test"], PASSED),
+        (&[own_edit, merged, "ok npm test"], not_there),
+        (
+            &[
+                own_edit,
+                committed,
+                "ok git merge worktree-agent-b2",
+                "ok npm test",
+            ],
+            not_there,
+        ),
+        (
+            &[
+                own_edit,
+                own_failure,
+                own_edit,
+                committed,
+                merged,
+                "ok npm test",
+            ],
+            PASSED,
+        ),
+        (
+            &[
+                own_edit,
+                own_failure,
+                own_edit,
+                committed,
+                merged,
+                "ok npx vitest run src/b.test.ts",
+            ],
+            "an earlier one failed in another folder (`npm test`), and no later run shows that it \
+             passes now",
+        ),
+        // It is gone, with all that was done there.
+        (
+            &[edited, own_edit, own_failure, "ok npm test", gone],
+            PASSED,
+        ),
+        (
+            &[
+                edited,
+                own_edit,
+                "ok npm test",
+                "ok rm -rf .claude/worktrees/agent-a1 && git worktree prune",
+            ],
+            PASSED,
+        ),
+        // Its branch is still there.
+        (
+            &[edited, own_edit, committed, "ok npm test", gone],
+            not_there,
+        ),
+    ] {
+        let says = with_a_worktree(steps);
+        let is_right = match expected {
+            PASSED => says == PASSED,
+            _ => says.starts_with("No flags. ") && says.ends_with(&format!("{expected}.")),
+        };
+        assert!(is_right, "{steps:?}\n  says: {says}\n  not:  {expected}");
+    }
+    // Nobody ran any tests.
+    let says = with_a_worktree(&[own_edit]);
+    assert_eq!(says, "1 thing to look at before you trust this.");
+}
+
 /// The main agent went to the worktree first (`EnterWorktree`).
 #[test]
 fn a_subagent_works_where_the_main_agent_is_at_that_time() {
@@ -335,6 +489,17 @@ fn a_subagent_without_a_record_may_have_done_anything() {
             "No flags. The last test run passed, but a subagent whose record is not there worked after it."
         );
     }
+    // What it left in a worktree of its own did not run then.
+    let mut main = main_agent(vec![
+        edited(5, CODE, "e1"),
+        started(20, Some(30), "a1"),
+        ran(40, OK, "c1"),
+    ]);
+    main.review.own_worktrees.insert("a1".to_string());
+    assert_eq!(
+        card_of(main, &[]).verdict.text,
+        "No flags. The last test run passed, but a subagent whose record is not there worked in a worktree of its own."
+    );
     // It ended before the tests, or never started.
     assert_eq!(review(Some(30), OK).level, VerdictLevel::Passed);
     assert_eq!(review(Some(60), FAILED).level, VerdictLevel::Passed);

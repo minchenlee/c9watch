@@ -10,16 +10,20 @@
 //! which fail without them, and bring them back (`git stash pop`).
 
 use super::command_files::{edits_in_place, files, placed, works_in};
-use super::review_code::replaced_by_code;
+use super::review_code::{replaced_by_code, Replaced};
 use super::review_danger::Access;
 use super::review_launchers::{launched, said_around};
 use super::review_options::Meaning;
-use super::review_programs::{done_by, Context};
+use super::review_programs::{changes, done_by, is_agent, is_known_program, Context};
 use super::review_rules::GIT_OPTIONS;
-use super::review_runners::{commands_in, name_parts, run_in, tool_name};
+use super::review_runners::{
+    commands_in, is_interpreter, known_tool, name_parts, run_in, tool_name,
+};
+use super::review_sed::replaced_by_sed;
 use super::review_work::is_code;
 use super::sanitize::truncate_chars;
 use super::shell::{program_at, program_name, skip_options, RedirectKind, Segment};
+use super::skipped_tests::EditedLines;
 use regex::Regex;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -42,10 +46,14 @@ pub(crate) struct Act {
     pub run: Option<Segment>,
     /// What the commands around a run say about it: `nvm use 18 && …`.
     pub around: Vec<Meaning>,
-    /// The texts that it puts in the place of others, when it tells.
+    /// The texts that an edit puts in the place of others, when it tells.
     pub replaced: Vec<(String, String)>,
-    /// It takes lines out of a file, or makes them comments.
+    /// Lines of the files that it edits or writes can be gone then, or made
+    /// comments, and `replaced` does not show it. Of [`Does::MayEdit`]: it is
+    /// likely that these are lines of tests.
     pub cuts: bool,
+    /// All that is in the files that it writes, when it tells.
+    pub written: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -98,6 +106,9 @@ pub(crate) enum Does {
     /// `git worktree add`, `git clone`: the folder is that of a new
     /// checkout.
     NewCheckout,
+    /// `git switch -c fix`: the checkout is on a new branch, with the files as
+    /// they are.
+    NewBranch,
     /// `git worktree remove`: takes the checkout in this folder away.
     DropCheckout(PathBuf),
 }
@@ -132,11 +143,22 @@ pub(crate) fn acts(command: &str, start: Option<&Path>, home: Option<&Path>) -> 
                 Does::Run => said_around(as_written, &command_at.set),
                 _ => Vec::new(),
             };
-            let replaced = match does {
-                Does::Edit(_) | Does::Write(_) => replaced(segment),
-                _ => Vec::new(),
+            let is_edit = matches!(does, Does::Edit(_));
+            let written = match does {
+                Does::Edit(_) | Does::Write(_) => printed(segment),
+                _ => None,
             };
-            let cuts = matches!(does, Does::Edit(_)) && cuts(segment, &replaced);
+            let (replaced, cuts) = match &written {
+                // `cat >> a.ts <<EOF`
+                Some(added) if is_edit => (vec![(String::new(), added.clone())], false),
+                _ if is_edit => replaced(segment),
+                _ if does == Does::MayEdit => (Vec::new(), can_edit_tests(segment)),
+                // It leaves what is in a file that is there.
+                _ => (
+                    Vec::new(),
+                    program_in(segment).is_none_or(|(name, _)| name != "touch"),
+                ),
+            };
             out.push(Act {
                 at,
                 folder,
@@ -149,6 +171,7 @@ pub(crate) fn acts(command: &str, start: Option<&Path>, home: Option<&Path>) -> 
                 around,
                 replaced,
                 cuts,
+                written: written.filter(|_| !is_edit),
             });
         };
         if run_in(&as_written.words).is_some() {
@@ -212,74 +235,82 @@ fn input(segment: &Segment) -> Option<&str> {
     segment.input.as_deref().or(text)
 }
 
-/// The texts that `sed -i` or code puts in the place of others.
-fn replaced(segment: &Segment) -> Vec<(String, String)> {
-    let Some(at) = program_at(&segment.words).map(|program| program.at) else {
-        return Vec::new();
-    };
-    let words = launched(&segment.words[at..]).unwrap_or_default();
-    match words.split_first() {
-        Some((program, args)) if matches!(tool_name(program).as_str(), "sed" | "perl") => {
-            args.iter().filter_map(|arg| replaced_by_sed(arg)).collect()
+/// The name of the program that a command starts, and its arguments.
+fn program_in(segment: &Segment) -> Option<(String, &[String])> {
+    let at = program_at(&segment.words)?.at;
+    let (program, args) = launched(&segment.words[at..])?.split_first()?;
+    Some((tool_name(program), args))
+}
+
+/// What a command prints, when it shows that: `cat <<EOF`, `echo text`.
+fn printed(segment: &Segment) -> Option<String> {
+    let (name, args) = program_in(segment)?;
+    match name.as_str() {
+        "cat" if args.iter().all(|arg| arg == "-") => input(segment).map(str::to_string),
+        "tee" => input(segment).map(str::to_string),
+        "echo" | "printf" => {
+            let text = args.iter().filter(|arg| !arg.starts_with('-'));
+            let text: Vec<&str> = text.map(String::as_str).collect();
+            let text = text.join(" ").replace("\\n", "\n");
+            // `echo "$text"`
+            (!text.contains('$')).then_some(text)
         }
-        Some(_) => {
-            let code = words.iter().map(String::as_str).chain(input(segment));
+        _ => None,
+    }
+}
+
+/// What an edit does to the text of its files: see [`Act::replaced`] and
+/// [`Act::cuts`].
+fn replaced(segment: &Segment) -> (Vec<(String, String)>, bool) {
+    let Some((name, args)) = program_in(segment) else {
+        return (Vec::new(), true);
+    };
+    let Replaced { texts, is_all } = match name.as_str() {
+        name if edits_in_place(name, args) && name != "ruby" => replaced_by_sed(name, args),
+        name if is_interpreter(name) => {
+            let code = args.iter().map(String::as_str).chain(input(segment));
             replaced_by_code(&code.collect::<Vec<_>>().join("\n"))
         }
-        None => Vec::new(),
-    }
-}
-
-/// The two texts of `s/old/new/`, without what escapes a character.
-fn replaced_by_sed(script: &str) -> Option<(String, String)> {
-    // `/describe/s/it(/it.skip(/`, `10,20s|a|b|`
-    static SUBSTITUTE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^(?:[0-9,$ ]*|/[^/]*/ *)s([/|#,@!])").expect("a valid pattern")
-    });
-    let found = SUBSTITUTE.captures(script)?;
-    let mark = found[1].chars().next()?;
-    let mut parts = [String::new(), String::new()];
-    let mut part = 0;
-    let mut chars = script[found.get(0)?.end()..].chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '\\' => match chars.next()? {
-                'n' => parts[part].push('\n'),
-                // Perl: `\Qa * b\E`
-                'Q' | 'E' => {}
-                other => parts[part].push(other),
-            },
-            c if c == mark && part == 1 => break,
-            c if c == mark => part += 1,
-            c => parts[part].push(c),
-        }
-    }
-    let [old, new] = parts;
-    Some((old, new))
-}
-
-/// Whether `sed -i` takes lines out of a file: `/it('a'/,/^});/d`. Or whether
-/// a command that has the texts `replaced` makes comments of them, or puts
-/// nothing in the place of a pattern.
-fn cuts(segment: &Segment, replaced: &[(String, String)]) -> bool {
-    static DELETES: LazyLock<Regex> = LazyLock::new(|| {
-        let address = r"(?:[0-9]+|\$|\+[0-9]+|/(?:[^/\\\n]|\\.)*/I?)";
-        let command = format!(r"(?:{address}\s*(?:,\s*{address}\s*)?)?!?\s*[dDcq]");
-        let pattern = format!(r"(?:^|[;{{\n])\s*{command}\s*(?:[;}}\n\\]|$)");
-        Regex::new(&pattern).expect("a valid pattern")
-    });
+        name => Replaced {
+            texts: Vec::new(),
+            // The patch, the commit or the archive tells, and is not in the
+            // command. All others change the settings of a package.
+            is_all: !matches!(name, "git" | "patch" | "tar" | "truncate" | "unzip"),
+        },
+    };
     let is_comment = |text: &str| {
         let marks = ["//", "/*", "#", "--", "\"\"\"", "<!--"];
         marks.iter().any(|mark| text.trim_start().starts_with(mark))
     };
-    let is_sed = program_at(&segment.words)
-        .and_then(|program| launched(&segment.words[program.at..]))
-        .is_some_and(|words| tool_name(&words[0]) == "sed");
-    (is_sed && segment.words.iter().any(|word| DELETES.is_match(word)))
-        || replaced.iter().any(|(old, new)| {
-            let is_blank = new.trim().is_empty() && old.contains(".*");
-            is_blank || (is_comment(new) && !is_comment(old))
-        })
+    // It makes a comment of the text, or puts nothing in the place of a pattern.
+    let is_cut = texts.iter().any(|(old, new)| {
+        let is_blank = new.trim().is_empty() && old.contains(".*");
+        is_blank || (is_comment(new) && !is_comment(old))
+    });
+    (texts, is_cut || !is_all)
+}
+
+/// Whether a program can well have changed the tests, when it is not known what
+/// it does: another agent, or one that is given a file with tests: `ed -s
+/// a.test.ts`, `python3 patch.py a.test.ts`.
+fn can_edit_tests(segment: &Segment) -> bool {
+    let Some((name, args)) = program_in(segment) else {
+        return false;
+    };
+    if is_agent(&name) {
+        return true;
+    }
+    // Its name says that it runs them.
+    let runs = |name: &str| {
+        let parts = name_parts(name);
+        let words = ["test", "tests", "spec", "specs", "run", "check"];
+        parts.iter().any(|part| words.contains(&part.as_str())) && !changes(name)
+    };
+    let mut names = args.iter().filter(|arg| !arg.starts_with('-'));
+    let script = is_interpreter(&name).then(|| names.next()).flatten();
+    let script = script.map_or(name.clone(), |script| tool_name(script));
+    let is_known = is_known_program(&name) || known_tool(&name, args).is_some();
+    !is_known && !runs(&script) && names.any(|name| EditedLines::can_hold_tests(name))
 }
 
 /// Whether a run also rewrites the code that it checks: `eslint --fix`,
@@ -481,10 +512,13 @@ fn git(args: &[String], cx: &Context) -> Option<Does> {
                 let commit = names().find(|name| !is_path(name));
                 return restored(&files, from(commit), cx);
             }
-            // A new branch from where it is changes no file.
-            let changes = names().count() > usize::from(is_new);
-            changes.then_some(Does::FromGit)?
+            match names().count() > usize::from(is_new) {
+                true => Does::FromGit,
+                false if is_new => Does::NewBranch,
+                false => return None,
+            }
         }
+        "branch" if has(&["-m", "-M", "--move"]) => Does::NewBranch,
         "restore" => {
             let is_staged = has(&["--staged", "-S"]) || has_letter('S');
             if is_staged && !has(&["--worktree", "-W"]) && !has_letter('W') {
@@ -518,6 +552,38 @@ fn git(args: &[String], cx: &Context) -> Option<Does> {
         _ => Does::MayEdit,
     };
     Some(does)
+}
+
+/// The branch that a git command makes: `git switch -c fix`, `git worktree add
+/// ../app-fix`. `None`: it makes none, or that is not known.
+pub(super) fn new_branch(words: &[String]) -> Option<&str> {
+    let at = program_at(words)?.at + 1;
+    let at = skip_options(words, at, GIT_OPTIONS);
+    let (command, args) = words.get(at..)?.split_first()?;
+    let is_new = |arg: &String| {
+        let options = ["-b", "-B", "-c", "-C", "--create", "--force-create"];
+        options.contains(&arg.as_str())
+    };
+    let named = args.iter().position(is_new).and_then(|at| args.get(at + 1));
+    let mut names = args.iter().filter(|arg| !arg.starts_with('-'));
+    let is_detached = || args.iter().any(|arg| arg == "--detach" || arg == "-d");
+    let name = match command.as_str() {
+        "checkout" | "switch" => named?,
+        "branch" => names.next_back()?,
+        // Without a name, it is that of the folder.
+        "worktree" if named.is_some() => named?,
+        "worktree" if names.next()? == "add" && !is_detached() => {
+            let folder = names.next()?.trim_end_matches('/');
+            return match names.next() {
+                None => folder.rsplit('/').next(),
+                Some(name) => Some(name)
+                    .filter(|name| version(name) == From::Other)
+                    .map(String::as_str),
+            };
+        }
+        _ => return None,
+    };
+    Some(name)
 }
 
 /// Which version the commit `name` stands for.
@@ -916,6 +982,15 @@ mod tests {
                 Some(DropCheckout(PathBuf::from("/work/base"))),
                 &["git worktree remove --force ../base"],
             ),
+            (
+                Some(NewBranch),
+                &[
+                    "git checkout -b fix",
+                    "git switch -c fix",
+                    "git branch -m fix",
+                ],
+            ),
+            (Some(FromGit), &["git checkout -b fix origin/main"]),
             // An alias of the person.
             (Some(MayEdit), &["git sync"]),
             (
@@ -923,8 +998,7 @@ mod tests {
                 &[
                     "git status && git fetch && git log --oneline -3",
                     "git push --force-with-lease",
-                    "git checkout -b fix",
-                    "git switch -c fix",
+                    "git branch fix",
                     "git add -p",
                     "git add -N a.ts",
                     "git add",
@@ -1054,6 +1128,101 @@ mod tests {
             ),
         ] {
             assert_eq!(replaced(command), expected, "{command}");
+        }
+    }
+
+    #[test]
+    fn the_branch_that_a_command_makes() {
+        for (command, expected) in [
+            ("git checkout -b fix", Some("fix")),
+            (
+                "git -C ../app switch -c feat/fix origin/main",
+                Some("feat/fix"),
+            ),
+            ("git branch -m old fix", Some("fix")),
+            ("git worktree add -b fix ../app-fix main", Some("fix")),
+            ("git worktree add ../app-fix -b fix", Some("fix")),
+            ("git worktree add ../app-fix", Some("app-fix")),
+            ("git worktree add ../app-fix fix", Some("fix")),
+            // It has the version of another one.
+            ("git worktree add ../base HEAD", None),
+            ("git worktree add --detach ../base", None),
+            ("git worktree remove ../base", None),
+            ("git checkout fix", None),
+            ("git merge fix", None),
+        ] {
+            let words: Vec<String> = command.split(' ').map(str::to_string).collect();
+            assert_eq!(new_branch(&words), expected, "{command}");
+        }
+    }
+
+    /// Whether lines can be gone that the command does not show.
+    #[test]
+    fn commands_that_can_take_tests_away() {
+        let cuts = |command: &str| {
+            let acts = acts(command, Some(Path::new("/app")), None);
+            acts.iter().any(|act| act.does != Does::Run && act.cuts)
+        };
+        for command in [
+            "sed -i 10,20d a.test.ts",
+            "sed -i \"/it('a'/,/^});/d\" a.test.ts",
+            "sed -i 's/^it(/\\/\\/ it(/' a.test.ts",
+            "perl -0pi -e 's/it\\(.*//s' a.test.ts",
+            "truncate -s 40 a.test.ts",
+            "git apply fix.patch",
+            "git cherry-pick a1b2c3",
+            "unzip -o a.zip",
+            "tar -xf a.tar",
+            "cat > a.test.ts <<'EOF'\nit('a', go);\nEOF",
+            // Other agents and editors.
+            "claude -p 'mend the test'",
+            "codex exec 'mend the test'",
+            "ed -s a.test.ts < edits",
+            "ex -sc '3d|x' a.test.ts",
+            "dd if=b.ts of=a.test.ts",
+            "python3 patch.py a.test.ts",
+        ] {
+            assert!(cuts(command), "{command}");
+        }
+        for command in [
+            "sed -i 's/toBe(3)/toBe(4)/' a.test.ts",
+            "cat >> a.test.ts <<'EOF'\nit('a', go);\nEOF",
+            "touch a.test.ts",
+            "npm install left-pad",
+            "./gen.sh",
+            "python3 scripts/seed.py",
+            "npx prettier --write a.test.ts",
+            "npx eslint --fix a.test.ts",
+            "black tests/test_a.py",
+            "./run-tests.sh a.test.ts",
+        ] {
+            assert!(!cuts(command), "{command}");
+        }
+    }
+
+    #[test]
+    fn what_a_command_writes() {
+        let written = |command: &str| {
+            let acts = acts(command, Some(Path::new("/app")), None).into_iter();
+            acts.map(|act| act.written).collect::<Vec<_>>()
+        };
+        let text = |text: &str| vec![Some(text.to_string())];
+        for (command, expected) in [
+            (
+                "cat > a.ts <<'EOF'\nlet a;\nlet b;\nEOF",
+                text("let a;\nlet b;\n"),
+            ),
+            (
+                "tee a.ts <<'EOF' > /dev/null\nlet a;\nEOF",
+                text("let a;\n"),
+            ),
+            ("echo 'let a;' > a.ts", text("let a;")),
+            // Another command knows it, or it is not all that is in the file.
+            ("echo \"$text\" > a.ts", vec![None]),
+            ("curl -s https://a.example/a.ts > a.ts", vec![None]),
+            ("cat >> a.ts <<'EOF'\nlet a;\nEOF", vec![None]),
+        ] {
+            assert_eq!(written(command), expected, "{command}");
         }
     }
 

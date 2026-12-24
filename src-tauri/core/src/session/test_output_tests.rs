@@ -292,8 +292,202 @@ fn the_tools_that_a_script_started() {
             .iter()
             .map(|tool| run(*tool, View::default()))
             .collect();
-        let read = read_with_tools(&clean_lines(&text), &runs);
-        assert_eq!(read[0].1, expected, "{text}");
+        let read = read_with_summaries(&clean_lines(&text), &runs);
+        assert_eq!(read[0].1.tools, expected, "{text}");
+    }
+}
+
+#[test]
+fn the_number_of_tests_that_ran() {
+    let cargo = |passed: u32, failed: u32| {
+        let word = if failed > 0 { "FAILED" } else { "ok" };
+        format!("test result: {word}. {passed} passed; {failed} failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s")
+    };
+    let node = |passed: u32, failed: u32| {
+        format!("ℹ tests 9\nℹ suites 1\nℹ pass {passed}\nℹ fail {failed}\nℹ cancelled 0\nℹ skipped 1\nℹ todo 0\nℹ duration_ms 50")
+    };
+    for (runner, text, ran) in [
+        (
+            R::Unittest,
+            "Ran 5 tests in 0.001s\n\nOK".to_string(),
+            Some(5),
+        ),
+        (
+            R::Unittest,
+            "Ran 5 tests in 0.001s\n\nOK (skipped=2)".to_string(),
+            Some(3),
+        ),
+        (
+            R::Unittest,
+            "Ran 5 tests in 0.001s\n\nFAILED (failures=1, skipped=1)".to_string(),
+            Some(4),
+        ),
+        (R::Tap, node(8, 0), Some(8)),
+        (R::Tap, node(6, 2), Some(8)),
+        (R::Script, node(6, 2), Some(8)),
+        (
+            R::Mocha,
+            "  4 passing (9ms)\n  1 pending".to_string(),
+            Some(4),
+        ),
+        (
+            R::Mocha,
+            "  4 passing (9ms)\n  2 failing".to_string(),
+            Some(6),
+        ),
+        // The program with the most, and the one that failed.
+        (R::CargoTest, [cargo(5, 0), cargo(9, 0)].join("\n"), Some(9)),
+        (R::CargoTest, [cargo(9, 0), cargo(1, 1)].join("\n"), Some(2)),
+        (R::Go, "ok  \tlab/a\t0.005s".to_string(), None),
+    ] {
+        let read = read_with_summaries(&clean_lines(&text), &[run(runner, View::default())]);
+        assert_eq!(read[0].1.ran, ran, "{text}");
+    }
+}
+
+#[test]
+fn the_number_of_tests_that_there_are() {
+    let whole = View::default;
+    let tail = || View {
+        start_cut: true,
+        ..View::default()
+    };
+    let only = |pattern: &str| View {
+        filters: vec![LineFilter {
+            any_of: vec![Regex::new(pattern).expect("a valid pattern")],
+            invert: false,
+        }],
+        ..View::default()
+    };
+    let pytest = |above: &str, line: &str| format!("FAILED test_a.py::test_a - x\n{above}{line}");
+    let stopped = "!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!\n";
+    let vitest = |files: &str, tests: &str| format!(" Test Files  {files}\n      Tests  {tests}");
+    let jest = |files: &str, tests: &str| format!("Test Suites: {files}\nTests:       {tests}");
+    let ok = vitest("1 passed (1)", "6 passed | 1 skipped (7)");
+    for (runner, view, text, total) in [
+        (
+            R::Pytest,
+            tail(),
+            "=== 3 passed, 1 skipped, 2 warnings in 0.02s ===".to_string(),
+            Some(4),
+        ),
+        (
+            R::Pytest,
+            tail(),
+            pytest("", "=== 1 failed, 2 passed in 0.02s ==="),
+            Some(3),
+        ),
+        // It stopped, or can have, or a file did not load.
+        (
+            R::Pytest,
+            whole(),
+            pytest(stopped, "=== 1 failed, 2 passed in 0.02s ==="),
+            None,
+        ),
+        (
+            R::Pytest,
+            tail(),
+            "=== 1 failed, 2 passed in 0.02s ===".to_string(),
+            None,
+        ),
+        (
+            R::Pytest,
+            only("FAILED|passed|failed"),
+            pytest("", "=== 1 failed, 2 passed in 0.02s ==="),
+            None,
+        ),
+        (
+            R::Pytest,
+            whole(),
+            pytest("", "1 failed, 2 passed, 1 error in 0.02s"),
+            None,
+        ),
+        (
+            R::Unittest,
+            whole(),
+            "Ran 5 tests in 0.001s\n\nFAILED (failures=1, skipped=1)".to_string(),
+            Some(5),
+        ),
+        (
+            R::Unittest,
+            whole(),
+            "Ran 5 tests in 0.001s\n\nFAILED (errors=1)".to_string(),
+            None,
+        ),
+        // It can have been told to stop.
+        (
+            R::Script,
+            whole(),
+            "Ran 5 tests in 0.001s\n\nFAILED (failures=1)".to_string(),
+            None,
+        ),
+        (R::Vitest, tail(), ok.clone(), Some(7)),
+        (
+            R::Vitest,
+            tail(),
+            vitest("1 failed | 1 passed (2)", "2 failed | 5 passed (7)"),
+            Some(7),
+        ),
+        // Two files failed, and one of them can be one that did not load.
+        (
+            R::Vitest,
+            whole(),
+            vitest("2 failed | 1 passed (3)", "2 failed | 5 passed (7)"),
+            Some(7),
+        ),
+        (
+            R::Vitest,
+            tail(),
+            vitest("2 failed | 1 passed (3)", "2 failed | 5 passed (7)"),
+            None,
+        ),
+        (
+            R::Vitest,
+            whole(),
+            format!(
+                " Failed Suites 1 \n{}",
+                vitest("2 failed | 1 passed (3)", "2 failed | 5 passed (7)")
+            ),
+            None,
+        ),
+        (
+            R::Vitest,
+            whole(),
+            vitest("1 failed | 1 passed (2)", "5 passed (5)"),
+            None,
+        ),
+        // `--bail 1`
+        (
+            R::Vitest,
+            whole(),
+            vitest("1 failed (3)", "1 failed | 1 passed (3)"),
+            None,
+        ),
+        (
+            R::Jest,
+            tail(),
+            jest("1 failed, 1 passed, 2 total", "1 failed, 4 passed, 5 total"),
+            Some(5),
+        ),
+        (
+            R::Jest,
+            tail(),
+            jest("1 failed, 1 of 3 total", "1 failed, 1 passed, 2 total"),
+            None,
+        ),
+        // One before it can be cut, or there are two.
+        (R::Script, whole(), ok.clone(), Some(7)),
+        (R::Script, tail(), ok.clone(), None),
+        (R::Script, whole(), format!("{ok}\n{ok}"), None),
+        (
+            R::Mocha,
+            whole(),
+            "  4 passing (9ms)\n  2 failing".to_string(),
+            None,
+        ),
+    ] {
+        let read = read_with_summaries(&clean_lines(&text), &[run(runner, view)]);
+        assert_eq!(read[0].1.total, total, "{text}");
     }
 }
 

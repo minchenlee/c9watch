@@ -70,17 +70,35 @@ pub(super) fn done_by_code(text: &str, cx: &Context) -> Vec<Does> {
     out
 }
 
-/// The texts that the code `text` puts in the place of others:
-/// `s.replace(old, new)`, `re.sub(old, new, s)`.
-pub(super) fn replaced_by_code(text: &str) -> Vec<(String, String)> {
+/// What code does to the text of a file.
+pub(super) struct Replaced {
+    /// The texts that it puts in the place of others: `s.replace(old, new)`,
+    /// `re.sub(old, new, s)`.
+    pub texts: Vec<(String, String)>,
+    /// That is all, as far as it shows. If not, it can leave out some of the
+    /// text.
+    pub is_all: bool,
+}
+
+/// What the code `text` does to the text of a file.
+pub(super) fn replaced_by_code(text: &str) -> Replaced {
     static REPLACES: LazyLock<Regex> =
         LazyLock::new(|| pattern(r"\b(?:replace|replaceAll|sub|subn|gsub)\s*\("));
+    /// `lines[:3] + lines[9:]`, `if 'login' not in line`
+    static LEAVES_OUT: LazyLock<Regex> = LazyLock::new(|| {
+        pattern(
+            r"(?x) \bdel\s | \.(?:pop|remove|splice|slice|substring|substr|filter)\s*\(
+            | \.r?(?:split|partition)\s*\( | \[ [^\[\]\n]* : [^\[\]\n]* \]
+            | \bnot\s+in\b | \bcontinue\b | \bunless\b
+            | \bfor\s[^\n]*\sin\s[^\n]*\sif\s",
+        )
+    });
     let code = Code::read(text);
-    let calls = REPLACES.find_iter(text);
     let one = |values: Vec<String>| <[String; 1]>::try_from(values).ok().map(|[one]| one);
-    calls
-        .filter(|call| !code.is_quoted(call.start()))
-        .filter_map(|call| {
+    let calls = REPLACES.find_iter(text);
+    let calls = calls.filter(|call| !code.is_quoted(call.start()));
+    let replaced: Vec<Option<(String, String)>> = calls
+        .map(|call| {
             let (args, _) = code.split(call.end())?;
             let [old, new, ..] = args.as_slice() else {
                 return None;
@@ -88,7 +106,13 @@ pub(super) fn replaced_by_code(text: &str) -> Vec<(String, String)> {
             let value = |arg: &Range<usize>| one(code.value(arg.clone(), call.start(), 0)?);
             Some((value(old)?, value(new)?))
         })
-        .collect()
+        .collect();
+    let mut left_out = LEAVES_OUT.find_iter(text);
+    let leaves_out = left_out.any(|found| !code.is_quoted(found.start()));
+    Replaced {
+        is_all: !replaced.is_empty() && replaced.iter().all(Option::is_some) && !leaves_out,
+        texts: replaced.into_iter().flatten().collect(),
+    }
 }
 
 /// What a call does with the files that it is given.
@@ -1472,19 +1496,47 @@ mod tests {
     #[test]
     fn the_texts_that_code_replaces() {
         let pair = |old: &str, new: &str| (old.to_string(), new.to_string());
-        for (code, expected) in [
+        for (code, expected, is_all) in [
             (
                 "s = s.replace('it(', 'it.skip(')",
                 vec![pair("it(", "it.skip(")],
+                true,
             ),
             (
                 "old = '''a\nb'''\nnew = \"\"\"c\"\"\"\ns = s.replace(old, new, 1)",
                 vec![pair("a\nb", "c")],
+                true,
             ),
-            ("s = re.sub(r'a\\(', 'b(', s)", vec![pair("a\\(", "b(")]),
-            ("s = s.replace(old, new)", vec![]),
+            (
+                "s = re.sub(r'a\\(', 'b(', s)",
+                vec![pair("a\\(", "b(")],
+                true,
+            ),
+            // It is only in a text that it writes.
+            (
+                "s = s.replace('a', 'b[1:]')",
+                vec![pair("a", "b[1:]")],
+                true,
+            ),
+            ("s = s.replace(old, new)", vec![], false),
+            (
+                "s = s.replace('a', 'b').replace(old, '')",
+                vec![pair("a", "b")],
+                false,
+            ),
+            ("s = s.replace('a', 'b')[:-1]", vec![pair("a", "b")], false),
+            (
+                "s = '\\n'.join(l for l in lines if 'a' in l)",
+                vec![],
+                false,
+            ),
+            ("del lines[3:9]", vec![], false),
         ] {
-            assert_eq!(replaced_by_code(code), expected, "{code}");
+            let Replaced {
+                texts,
+                is_all: is_said,
+            } = replaced_by_code(code);
+            assert_eq!((texts, is_said), (expected, is_all), "{code}");
         }
     }
 

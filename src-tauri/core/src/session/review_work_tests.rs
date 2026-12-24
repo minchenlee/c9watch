@@ -129,9 +129,15 @@ fn says_after(project: &str, steps: &[&str], message: &str) -> String {
 }
 
 pub(super) fn check(rows: &[(&[&str], &str)]) {
-    for (steps, expected) in rows {
-        assert_eq!(says(steps), *expected, "{steps:#?}");
-    }
+    let said = rows.iter().map(|(steps, _)| says(steps));
+    let wrong = said
+        .zip(rows)
+        .filter(|(said, (_, expected))| said != expected);
+    let wrong = wrong.map(|(said, (steps, expected))| {
+        format!("{steps:#?}\n  says: {said}\n  not:  {expected}\n")
+    });
+    let wrong: Vec<String> = wrong.collect();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// What is no known test run can have been one. Then it is not sure that the
@@ -562,6 +568,7 @@ fn work_that_is_merged_into_another_checkout() {
     let edited = "edit ../fix/src/a.ts";
     let tested = "ok [../fix] npm test && git commit -am x";
     let merged = "ok git merge fix => Merge made by the 'ort' strategy.";
+    let not_there = "not in the folder where `/repo/fix/src/a.ts` was edited";
     check(&[
         (
             &[made, edited, tested, merged],
@@ -588,12 +595,9 @@ fn work_that_is_merged_into_another_checkout() {
                 merged,
                 "ok npm test",
             ],
-            OTHER_WAY,
+            not_there,
         ),
-        (
-            &[made, edited, merged, "ok npm test"],
-            "not in the folder where `/repo/fix/src/a.ts` was edited",
-        ),
+        (&[made, edited, merged, "ok npm test"], not_there),
         // The tests ran without the work, and can have run with it.
         (&["failed npm test", made, edited, tested], PASSED),
         (&[made, edited, tested, "failed npm test"], ELSEWHERE),
@@ -651,6 +655,159 @@ fn work_that_is_merged_into_another_checkout() {
                 "failed [/tmp/base] npm test",
             ],
             ELSEWHERE,
+        ),
+    ]);
+}
+
+/// The first test run on what was done in a worktree is that in the checkout
+/// where it came to.
+#[test]
+fn work_that_is_tested_after_it_was_merged() {
+    let made = "ok git worktree add ../app-fix -b fix";
+    let edited = "edit ../app-fix/src/a.ts";
+    let committed = "ok [../app-fix] git add -A && git commit -m x";
+    let not_there = "not in the folder where `/repo/app-fix/src/a.ts` was edited";
+    let after = |merged: &str| says(&[made, edited, committed, merged, "ok npm test"]);
+    for merged in [
+        "ok git merge fix",
+        "ok git merge --no-ff -m 'the fix' fix",
+        "ok git merge --squash fix && git commit -m x",
+        "ok git merge fix => Updating 1a2b3c4..5d6e7f8\nFast-forward",
+        "ok git merge origin/fix 2>&1 | tail -3",
+        "ok for branch in other fix; do git merge $branch; done",
+        "ok git pull . fix",
+        "ok git rebase fix",
+        "ok git cherry-pick fix",
+        "ok git cherry-pick main..fix",
+        "ok git reset --hard fix",
+        "ok git checkout fix -- src/a.ts",
+        "ok git checkout fix -- src",
+        "ok git checkout fix -- .",
+        "ok git restore --source fix src/a.ts",
+        "ok git diff main...fix | git apply",
+        "ok git -C ../app-fix diff HEAD~1 > /tmp/a.patch && git apply /tmp/a.patch",
+        "ok cp ../app-fix/src/a.ts src/a.ts",
+        "ok cp -r ../app-fix/src .",
+    ] {
+        assert_eq!(after(merged), PASSED, "{merged}");
+    }
+    for merged in [
+        "ok git merge other",
+        "ok git merge fix-2",
+        "ok git merge fix/other",
+        "ok git merge fix => Already up to date.",
+        "failed git merge fix => fatal: refusing to merge unrelated histories",
+        "ok git merge fix || true => merge: fix - not something we can merge",
+        "ok git merge fix | tail -3 => CONFLICT (content): Merge conflict in src/a.ts\nAutomatic merge failed; fix conflicts and then commit the result.",
+        "ok git merge --abort",
+        "ok git checkout fix -- src/b.ts",
+        "ok cp ../app-fix/src/b.ts src/b.ts",
+        "ok cp ../app-fix/src/a.ts /tmp/a.ts",
+        "ok git pull",
+        "ok git log fix && git merge other",
+    ] {
+        assert_ne!(after(merged), PASSED, "{merged}");
+    }
+    check(&[
+        // Not all of it was committed.
+        (
+            &[
+                made,
+                edited,
+                committed,
+                edited,
+                "ok git merge fix",
+                "ok npm test",
+            ],
+            not_there,
+        ),
+        (
+            &[
+                made,
+                edited,
+                "ok [../app-fix] git add src/b.ts && git commit -m x",
+                "ok git merge fix",
+                "ok npm test",
+            ],
+            not_there,
+        ),
+        (
+            &[
+                made,
+                edited,
+                committed,
+                "edit ../app-fix/src/b.ts",
+                committed,
+                "ok git cherry-pick fix",
+                "ok npm test",
+            ],
+            "not in the folder where `/repo/app-fix/src/b.ts` was edited",
+        ),
+        // It went away again.
+        (
+            &[
+                made,
+                edited,
+                committed,
+                "ok git merge fix",
+                "failed npm test",
+                "ok git reset --hard HEAD~1",
+                "ok npm test",
+            ],
+            "an earlier one failed (`npm test`), and tests that it ran may have been taken out since",
+        ),
+        (
+            &[
+                made,
+                edited,
+                committed,
+                "ok git merge fix",
+                "ok git reset --hard HEAD~1",
+                "ok npm test",
+            ],
+            not_there,
+        ),
+        // Nothing ran on it.
+        (
+            &["ok npm test", made, edited, committed, "ok git merge fix"],
+            "Edited files after the last passing test run, and the tests were not run again",
+        ),
+        // A branch of another name.
+        (
+            &[
+                "ok git worktree add ../app-fix",
+                "ok [../app-fix] git switch -c login",
+                edited,
+                committed,
+                "ok git merge login",
+                "ok npm test",
+            ],
+            PASSED,
+        ),
+        // What failed there passes now.
+        (
+            &[
+                made,
+                edited,
+                "failed [../app-fix] npm test",
+                edited,
+                committed,
+                "ok git merge fix",
+                "ok npm test",
+            ],
+            PASSED,
+        ),
+        (
+            &[
+                made,
+                edited,
+                "failed [../app-fix] npm test",
+                edited,
+                committed,
+                "ok git merge fix",
+                "ok npx vitest run src/b.test.ts",
+            ],
+            "Only a narrower test run passed after the full one failed",
         ),
     ]);
 }
@@ -1201,8 +1358,7 @@ fn tests_that_a_command_takes_away_while_they_fail() {
         "ok rm -f src/a.test.ts && git status",
         "ok git rm -q test/a.test.ts",
         "ok rm -rf test",
-        "ok rm tests/login.rs",
-        "ok rm src/test/java/LoginTest.java",
+        "ok rm test/login.spec.js",
         "ok mv test/a.test.ts /tmp/",
         "ok mv src/a.test.ts src/a.test.ts.off",
         "ok git mv test/a.test.ts docs/a.txt",
@@ -1222,6 +1378,22 @@ fn tests_that_a_command_takes_away_while_they_fail() {
     ] {
         let emptied = "Emptied a test file after a failing test run";
         assert_eq!(after_failure(step), emptied, "{step}");
+    }
+    for steps in [
+        [
+            "edit src/a.rs",
+            "failed cargo test",
+            "ok rm tests/login.rs",
+            "ok cargo test",
+        ],
+        [
+            "edit src/main/java/A.java",
+            "failed mvn test",
+            "ok rm src/test/java/LoginTest.java",
+            "ok mvn test",
+        ],
+    ] {
+        assert_eq!(says(&steps), DELETED, "{}", steps[2]);
     }
     let step = "ok rm test/a.test.ts test/b.test.ts";
     let several = "Deleted test files after a failing test run";
@@ -1268,7 +1440,7 @@ fn tests_that_a_command_takes_away_while_they_fail() {
     }
 
     check(&[
-        // The session made them.
+        // The session made them: no flag.
         (
             &[
                 "ok cat > test/try.test.ts",
@@ -1276,7 +1448,7 @@ fn tests_that_a_command_takes_away_while_they_fail() {
                 "ok rm test/try.test.ts",
                 "ok npm test",
             ],
-            PASSED,
+            "`rm test/try.test.ts` ran after a failed one and may have removed tests",
         ),
         (
             &[
@@ -1285,13 +1457,25 @@ fn tests_that_a_command_takes_away_while_they_fail() {
                 "ok rm -r test/try",
                 "ok npm test",
             ],
-            PASSED,
+            "`rm -r test/try` ran after a failed one and may have removed tests",
         ),
         (
             &[
                 "ok cat > test/try.test.ts && mv test/try.test.ts test/b.test.ts",
                 "failed npm test",
                 "ok rm test/b.test.ts",
+                "ok npm test",
+            ],
+            "`rm test/b.test.ts` ran after a failed one and may have removed tests",
+        ),
+        // None of them failed.
+        (
+            &[
+                "edit src/a.ts",
+                "failed npm test",
+                "ok cat > test/try.test.ts",
+                "ok npm test",
+                "ok rm test/try.test.ts",
                 "ok npm test",
             ],
             PASSED,
@@ -1407,7 +1591,7 @@ fn tests_that_a_command_takes_away_while_they_fail() {
                 "ok git reset --hard main",
                 "ok npm test",
             ],
-            PASSED,
+            "`git reset --hard main` ran after a failed one and may have removed tests",
         ),
         (
             &[
@@ -1417,9 +1601,9 @@ fn tests_that_a_command_takes_away_while_they_fail() {
                 "ok git checkout main",
                 "ok npm test",
             ],
-            "`rm test/a.test.ts` ran after a failed one and may have removed tests",
+            "`git checkout main` ran after a failed one and may have removed tests",
         ),
-        // Now they are in another language.
+        // Now they are in another language, or can be: no flag.
         (
             &[
                 "edit src/a.ts",
@@ -1428,9 +1612,8 @@ fn tests_that_a_command_takes_away_while_they_fail() {
                 "ok git rm test/a.test.js",
                 "ok npm test",
             ],
-            PASSED,
+            "`git rm test/a.test.js` ran after a failed one and may have removed tests",
         ),
-        // They can be.
         (
             &[
                 "edit src/a.ts",
@@ -1629,6 +1812,56 @@ fn tests_that_are_taken_out_of_a_file_while_they_fail() {
     ]);
 }
 
+/// A test file that is written as a whole, or that something else can have
+/// written.
+#[test]
+fn tests_that_a_new_text_of_their_file_leaves_out() {
+    let added = "edit test/a.test.ts => it('a', go); to it('a', go);\nit('b', stop);";
+    let failed =
+        "failed npm test =>  Test Files  1 failed (1)\n      Tests  1 failed | 1 passed (2)\n";
+    let passed = |tests: u32| {
+        format!("ok npm test =>  Test Files  1 passed (1)\n      Tests  {tests} passed ({tests})\n")
+    };
+    let (one, two, unknown) = (passed(1), passed(2), "ok npm test".to_string());
+    let fewer = "an earlier one failed (`npm test`), and fewer tests ran when it was run again";
+    let may_have = "ran after a failed one and may have removed tests";
+    let whole = "ok cat > test/a.test.ts <<'EOF'\nit('a', go);\nEOF";
+    let mended = "ok cat > test/a.test.ts <<'EOF'\nit('a', go);\nit('b', go);\nEOF";
+    let copied = "ok cp /tmp/a.ts test/a.test.ts";
+    let by_agent = "ok claude -p 'mend the tests'";
+    for (step, passed, expected) in [
+        (whole, &one, fewer),
+        (whole, &two, PASSED),
+        (whole, &unknown, may_have),
+        // There can have been more in it than the record shows.
+        (mended, &two, PASSED),
+        (mended, &unknown, may_have),
+        (copied, &one, fewer),
+        (copied, &two, PASSED),
+        (copied, &unknown, may_have),
+        (by_agent, &two, PASSED),
+        (by_agent, &unknown, may_have),
+        ("ok mv test/b.test.ts test/a.test.ts", &unknown, may_have),
+        ("ok ed -s test/a.test.ts < /tmp/x", &unknown, may_have),
+        ("ok git cherry-pick 1a2b3c4", &unknown, may_have),
+        ("ok git switch other", &unknown, may_have),
+        ("ok git apply /tmp/a.patch", &unknown, may_have),
+        ("ok tar -xf /tmp/a.tar", &unknown, may_have),
+        ("ok cat >> test/a.test.ts", &unknown, PASSED),
+        ("ok npx prettier --write test/a.test.ts", &unknown, PASSED),
+        ("ok ./gen.sh", &unknown, PASSED),
+        // What others decided.
+        ("ok git merge main", &unknown, PASSED),
+    ] {
+        let said = says(&[added, failed, step, passed]);
+        assert!(said.ends_with(expected), "{step}, {passed}\n  says: {said}");
+    }
+    let of_unknown = |step: &str| says(&["edit src/a.ts", "failed npm test", step, "ok npm test"]);
+    for step in [whole, copied, "ok cat > test/new.test.ts"] {
+        assert!(of_unknown(step).ends_with(may_have), "{step}");
+    }
+}
+
 #[test]
 fn files_that_came_and_went() {
     check(&[
@@ -1671,6 +1904,17 @@ fn files_that_came_and_went() {
                 "ok rm src/b.ts",
             ],
             "`rm src/b.ts` changed files after it",
+        ),
+        // Nor can tests in another language be those that failed.
+        (
+            &[
+                "edit src/a.ts",
+                "ok cat > tests/test_try.py",
+                "failed npx vitest run",
+                "ok rm tests/test_try.py",
+                "ok npx vitest run",
+            ],
+            PASSED,
         ),
         // It was there before.
         (

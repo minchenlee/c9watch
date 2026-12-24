@@ -1200,6 +1200,43 @@ impl Scope {
         }
     }
 
+    /// Whether the tests in the file at `path` can be among those that it ran.
+    pub fn can_run(&self, path: &Path) -> bool {
+        use Runner as R;
+        let Some(folder) = self.folder.as_deref().filter(|_| !self.is_open) else {
+            return true;
+        };
+        // `python3 -m unittest discover -s /work/app/tests`
+        let is_outside = |word: &String| {
+            let mut parts = word.split(['=', ' ', ':']);
+            word.contains("..") || parts.any(|part| part.starts_with('/'))
+        };
+        let names_another = self.words().any(is_outside);
+        if self.language.is_some() && !self.is_around(path) && !names_another {
+            return false;
+        }
+        // Of these, a name is that of a file or a folder, or a part of one.
+        let is_part = matches!(self.runner, R::Vitest | R::Jest | R::Bun | R::Playwright);
+        let is_path = is_part || self.is_go() || matches!(self.runner, R::Pytest | R::Mocha);
+        // `jest 'src/(a|b)'`
+        let is_plain = |name: &str| !name.contains(['(', '|', '[', '^', '$', '+', '\\']);
+        let inner = path.strip_prefix(folder).unwrap_or(path).to_string_lossy();
+        let is_in = |name: &String| {
+            if !is_plain(name) || name.contains("..") {
+                return true;
+            }
+            if self.is_go() {
+                return self.is_all_of(name, Some(path));
+            }
+            let own = match Path::new(name).is_absolute() {
+                true => path.to_string_lossy(),
+                false => inner.clone(),
+            };
+            can_share(name, &own) || (is_part && own.contains(name.as_str()))
+        };
+        !is_path || self.names.is_empty() || self.names.iter().any(is_in)
+    }
+
     /// Whether the file at `path` is in the folder that it tests.
     pub fn is_around(&self, path: &Path) -> bool {
         /// Folders of tests and of what is built: the code is beside them.

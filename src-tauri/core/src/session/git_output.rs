@@ -30,7 +30,7 @@ pub enum GitSaid {
     FastForward,
     /// `git commit` made one.
     Committed,
-    /// A git command did nothing.
+    /// A git command did nothing, or stopped at a conflict.
     Failed,
 }
 
@@ -105,7 +105,7 @@ pub(crate) fn git_said(command: &str, text: &str) -> Vec<GitSaid> {
             ),
             (
                 GitSaid::Failed,
-                r"^(?:fatal: |error: (?:pathspec|unable to|cannot|could not|Your local changes|you need to resolve))",
+                r"^(?:fatal: |error: (?:pathspec|unable to|cannot|could not|Your local changes|you need to resolve)|Automatic merge failed; |merge: .+ - not something we can merge$)",
             ),
         ]
         .into_iter()
@@ -113,7 +113,18 @@ pub(crate) fn git_said(command: &str, text: &str) -> Vec<GitSaid> {
         .collect()
     });
     let words = [
-        "stash", "merge", "pull", "rebase", "add", "commit", "checkout", "restore", "stage",
+        "stash",
+        "merge",
+        "pull",
+        "rebase",
+        "add",
+        "commit",
+        "checkout",
+        "restore",
+        "stage",
+        "cherry-pick",
+        "revert",
+        "apply",
     ];
     if !command.contains("git") || !words.iter().any(|word| command.contains(word)) {
         return Vec::new();
@@ -179,6 +190,19 @@ mod tests {
         );
         let merged = "Merge made by the 'ort' strategy.\n a | 1 +";
         assert_eq!(git_said("git merge fix", merged), []);
+        for (command, output) in [
+            (
+                "git merge fix",
+                "Auto-merging a\nCONFLICT (content): Merge conflict in a\nAutomatic merge failed; fix conflicts and then commit the result.",
+            ),
+            (
+                "git cherry-pick fix && git stash",
+                "CONFLICT (content): Merge conflict in a\nerror: could not apply 143bfd5... b",
+            ),
+            ("git merge fix", "merge: fix - not something we can merge"),
+        ] {
+            assert_eq!(git_said(command, output), [Failed], "{output}");
+        }
         // A test of a git tool prints such lines too.
         assert_eq!(git_said("npm test", "No local changes to save"), []);
     }

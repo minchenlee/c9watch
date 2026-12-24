@@ -104,7 +104,7 @@ use super::sanitize::{strip_system_tags, truncate_chars};
 use super::skipped_tests::EditedLines;
 use super::source::{SessionIdentity, SessionProvider};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 /// Version of the `activity` output. Bump only for breaking changes; new
@@ -473,6 +473,8 @@ pub struct ReviewFacts {
     /// When a tool call that changed files ended (RFC 3339), by its call id,
     /// where the records say: one that waits for a permission ends later.
     pub edits_ended: HashMap<String, String>,
+    /// The calls that started a subagent in a git worktree of its own.
+    pub own_worktrees: HashSet<String>,
 }
 
 /// What the records say about a command beyond its text, its status and its
@@ -574,9 +576,24 @@ pub struct LineCount {
     pub sides: Option<(u64, u64)>,
     /// The same without what is around it: see `EditedLines::parts`.
     pub parts: Option<(u64, u64)>,
-    /// The names of the tests that it took away, and of those that it wrote,
-    /// each as one number: see `EditedLines::moved`.
+    /// The names of the tests and functions that it took away, and of those
+    /// that it wrote, each as one number: see `EditedLines::moved`.
     pub moved: (Vec<u64>, Vec<u64>),
+    /// The same of the tests that run: see `EditedLines::tests`.
+    pub tests: (Vec<u64>, Vec<u64>),
+    pub before: Before,
+}
+
+/// What was in a file before an edit.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Before {
+    /// The edit shows all that it takes away.
+    #[default]
+    Shown,
+    /// There was no file: the lines that it adds are all of it.
+    Nothing,
+    /// So too, if there was none. The record would not say.
+    Unsaid,
 }
 
 impl LineCount {
@@ -590,6 +607,8 @@ impl LineCount {
             sides: lines.sides(),
             parts: lines.parts(),
             moved: lines.moved(),
+            tests: lines.tests(),
+            before: lines.before,
         }
     }
 
@@ -603,6 +622,11 @@ impl LineCount {
         self.parts = None;
         self.moved.0.extend(&other.moved.0);
         self.moved.1.extend(&other.moved.1);
+        self.tests.0.extend(&other.tests.0);
+        self.tests.1.extend(&other.tests.1);
+        if self.before == Before::Shown {
+            self.before = other.before;
+        }
     }
 }
 

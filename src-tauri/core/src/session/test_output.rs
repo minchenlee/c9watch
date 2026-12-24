@@ -996,13 +996,64 @@ pub(crate) fn read(lines: &[String], runs: &[Run]) -> Vec<Option<Said>> {
     said(lines, runs, &reports(lines, runs))
 }
 
-/// [`read`], with the tools whose summaries each of `runs` printed when it is
-/// a script. None when that is not known.
-pub(crate) fn read_with_tools(lines: &[String], runs: &[Run]) -> Vec<(Option<Said>, Vec<Runner>)> {
+/// What the summaries of a run say besides how it went.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Summaries {
+    /// Of a script, the tools that printed them. None: that is not known.
+    pub tools: Vec<Runner>,
+    /// How many tests ran, by the one that is shown.
+    pub ran: Option<u32>,
+    /// How many tests there are, with the skipped ones. `None`: not known.
+    pub total: Option<u32>,
+}
+
+impl Summaries {
+    /// What two looks at the output of one run say.
+    pub(crate) fn joined(&self, other: &Self) -> Self {
+        let tools = other.tools.iter().filter(|tool| !self.tools.contains(tool));
+        let total = match (self.total, other.total) {
+            (Some(own), Some(others)) => (own == others).then_some(own),
+            (own, others) => own.or(others),
+        };
+        Self {
+            tools: self.tools.iter().chain(tools).copied().collect(),
+            ran: self.ran.or(other.ran),
+            total,
+        }
+    }
+}
+
+/// [`read`], with what else the summaries of each of `runs` say.
+pub(crate) fn read_with_summaries(
+    lines: &[String],
+    runs: &[Run],
+) -> Vec<(Option<Said>, Summaries)> {
     let reports = reports(lines, runs);
     let said = said(lines, runs, &reports).into_iter();
-    let tools = runs.iter().map(|run| tools(run, runs, &reports));
-    said.zip(tools).collect()
+    let each = said.zip(runs).map(|(said, run)| {
+        let is_of_tests = |report: &&Report| {
+            let tool = report.runner;
+            run.can_print(report) && !tool.is_check() && !tool.is_script() && tool != R::Coverage
+        };
+        let mut own = reports.iter().filter(is_of_tests);
+        let shows = |report: &&Report| match &said {
+            Some(Said::Passed(Some(line)) | Said::Failed { line, .. }) => {
+                shown(&lines[report.line]) == *line
+            }
+            _ => false,
+        };
+        let ran = own.clone().find(shows);
+        let ran = ran.and_then(|report| tests_by(lines, report));
+        // A script can have run more, and what these printed is cut.
+        let is_cut = run.runner.is_script() && run.view.start_cut;
+        let total = match (own.next(), own.next()) {
+            (Some(report), None) if !is_cut => total_by(lines, report, run),
+            _ => None,
+        };
+        let tools = tools(run, runs, &reports);
+        (said, Summaries { tools, ran, total })
+    });
+    each.collect()
 }
 
 fn tools(run: &Run, runs: &[Run], reports: &[Report]) -> Vec<Runner> {
@@ -1630,11 +1681,115 @@ fn script_in(line: &str) -> Option<&str> {
     line.strip_prefix("> ").or_else(|| line.strip_prefix("$ "))
 }
 
+/// Of `unittest`, a line above the last one.
+static RAN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^Ran ([0-9]+) tests? in ").expect("a valid pattern"));
+
+/// How many tests ran, by the summary `report`. Skipped ones did not. When
+/// the tests are in several programs (`cargo test`), it is about one of them:
+/// the one that failed, or the one with the most.
+fn tests_by(lines: &[String], report: &Report) -> Option<u32> {
+    // `Ran 5 tests in 0.002s`, an empty line, `FAILED (failures=1, skipped=1)`
+    static SKIPPED: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\bskipped=([0-9]+)").expect("a valid pattern"));
+    // `ℹ pass 4`, `ℹ fail 1`; `  4 passing (9ms)`, `  1 failing`
+    static PASSED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(?:(?:#|ℹ) pass +([0-9]+)| +([0-9]+) passing\b.*)$").expect("a valid pattern")
+    });
+    static FAILED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(?:(?:#|ℹ) fail +([0-9]+)| +([0-9]+) failing)$").expect("a valid pattern")
+    });
+    let near = |most: usize| {
+        let end = (report.end + most).min(lines.len() - 1);
+        lines[report.line.saturating_sub(most)..=end].iter()
+    };
+    let number = |pattern: &Regex, line: &String| -> Option<u32> {
+        let found = pattern.captures(line)?;
+        let number = found.iter().skip(1).flatten().next()?;
+        number.as_str().parse().ok()
+    };
+    match report.runner {
+        R::Unittest => {
+            let own = &lines[report.line.saturating_sub(4)..=report.end];
+            let all = own.iter().rev().find_map(|line| number(&RAN, line))?;
+            let skipped = own.iter().rev().find_map(|line| number(&SKIPPED, line));
+            Some(all.saturating_sub(skipped.unwrap_or(0)))
+        }
+        R::Tap | R::Mocha => {
+            let passed = near(3).find_map(|line| number(&PASSED, line))?;
+            let failed = near(3).find_map(|line| number(&FAILED, line));
+            let is_known = failed.is_some() || (report.runner == R::Mocha && report.passed);
+            is_known.then(|| passed + failed.unwrap_or(0))
+        }
+        _ => tests_in(&shown(&lines[report.line])),
+    }
+}
+
+/// How many tests there are, by the only summary of `run`. After a failure it
+/// can have stopped early, or left out those of a file that does not load.
+/// `None`: that is so, or it is not known.
+fn total_by(lines: &[String], report: &Report, run: &Run) -> Option<u32> {
+    static EACH: LazyLock<Regex> = LazyLock::new(|| {
+        let words = "passed|failed|skipped|todo|pending|xfailed|xpassed|expected fail";
+        Regex::new(&format!(r"\b([0-9]+) (?:{words})\b")).expect("a valid pattern")
+    });
+    // `Tests  1 failed | 4 passed (5)`, `Tests: 1 failed, 4 passed, 5 total`
+    static ALL: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\(([0-9]+)\)$|, ([0-9]+) total$").expect("a valid pattern"));
+    static FAILED: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\b([0-9]+) failed\b").expect("a valid pattern"));
+    let number = |pattern: &Regex, line: &str| -> Option<u32> {
+        let found = pattern.captures(line)?;
+        let number = found.iter().skip(1).flatten().next()?;
+        number.as_str().parse().ok()
+    };
+    let sum = |line: &str| -> u32 {
+        let numbers = EACH.captures_iter(line);
+        let numbers = numbers.filter_map(|found| found[1].parse::<u32>().ok());
+        numbers.sum()
+    };
+    let view = &run.view;
+    let line = &lines[report.line];
+    let above = report.line.checked_sub(1).map(|above| &lines[above]);
+    match report.runner {
+        R::Pytest => {
+            let stopped =
+                "!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!";
+            let is_whole =
+                || view.shows(stopped) && above.is_some_and(|above| !above.starts_with("!!!"));
+            let is_known = !line.contains(" error") && (report.passed || is_whole());
+            is_known.then(|| sum(line))
+        }
+        R::Unittest => {
+            let words = &run.words;
+            let can_stop = |word: &String| matches!(word.as_str(), "-f" | "--failfast");
+            let is_whole = run.runner == R::Unittest && !words.iter().any(can_stop);
+            let is_known = report.passed || (is_whole && !line.contains("errors="));
+            let own = &lines[report.line.saturating_sub(4)..=report.end];
+            let all = own.iter().rev().find_map(|line| number(&RAN, line));
+            all.filter(|_| is_known)
+        }
+        R::Vitest | R::Jest => {
+            let all = number(&ALL, line).filter(|all| *all == sum(line))?;
+            let not_loaded = ["Failed Suites", "Test suite failed to run"];
+            let is_seen = !(view.start_cut || view.end_cut || view.opaque)
+                && not_loaded.iter().all(|heading| view.shows(heading))
+                && !lines
+                    .iter()
+                    .any(|line| not_loaded.iter().any(|heading| line.contains(heading)));
+            let is_whole = |files: &String| {
+                let has_all = number(&ALL, files) == Some(sum(files)) && !files.contains(" of ");
+                has_all && (is_seen || number(&FAILED, files) == Some(1))
+            };
+            (report.passed || above.is_some_and(is_whole)).then_some(all)
+        }
+        _ => None,
+    }
+}
+
 /// How many tests ran, when `line`, as the card shows it, gives those that
-/// passed and those that failed. Skipped ones did not. When the tests are in
-/// several programs (`cargo test`), it is about one of them: the one that
-/// failed, or the one with the most.
-pub(crate) fn tests_in(line: &str) -> Option<u32> {
+/// passed and those that failed.
+fn tests_in(line: &str) -> Option<u32> {
     // Vitest and Jest count the files too, and Playwright has a line for each
     // result.
     static NOT_ALL: LazyLock<Regex> = LazyLock::new(|| {

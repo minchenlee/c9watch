@@ -1,9 +1,13 @@
-//! Whether an edit skips or disables tests, for the review card
-//! ([`super::review`]): `it.skip(`, `#[ignore]`, `@pytest.mark.skip`,
-//! `t.Skip(`, `@Disabled`...
+//! What an edit does to the tests in a file, for the review card
+//! ([`super::review`]): which it adds and takes away, and whether it skips or
+//! disables some (`it.skip(`, `#[ignore]`, `@pytest.mark.skip`, `t.Skip(`,
+//! `@Disabled`...).
 
+use super::activity::Before;
+use super::review::is_test_path;
 use super::review_rules::pattern;
 use regex::Regex;
+use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::LazyLock;
 
@@ -11,10 +15,15 @@ use std::sync::LazyLock;
 #[derive(Debug, Clone, Default)]
 pub(crate) struct EditedLines {
     markers: Option<&'static LazyLock<Regex>>,
+    holds: Holds,
     pub added: u32,
     pub removed: u32,
+    pub before: Before,
     /// The lines that name a test or skip one, in their order.
     tests: Vec<TestLine>,
+    /// What is above the next line, in the text that was there and in the one
+    /// that is there now.
+    above: [Above; 2],
     /// Of all lines, those that were there and those that are there now.
     old: DefaultHasher,
     new: DefaultHasher,
@@ -29,9 +38,39 @@ pub(crate) struct EditedLines {
 #[derive(Debug, Clone, PartialEq)]
 struct TestLine {
     side: Side,
-    /// The test's title, or the name of its function.
+    /// The test's title, or the name of a function.
     name: Option<String>,
+    /// Whether that is a test, in the text that was there and in the one that
+    /// is there now.
+    is_test: [bool; 2],
+    /// It is the name of several tests: `describe('cart', …)`, `class CartTest`.
+    is_suite: bool,
     skip: Option<Skip>,
+}
+
+/// What is a test in a file.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Holds {
+    /// It is no file of tests.
+    #[default]
+    NoTests,
+    /// What has a title: `it('logs in', …)`.
+    Titles,
+    /// Also a function, by its name: `def test_login`, `func TestLogin`.
+    Named,
+    /// Or by what is above it: `@Test`.
+    Marked,
+    /// Only by that: `#[test]` in `src/login.rs`, which holds the code too.
+    MarkedOnly,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Above {
+    #[default]
+    Unknown,
+    /// What makes a function a test: `#[test]`, `@Test`.
+    Mark,
+    Other,
 }
 
 /// In which of the two texts a line is.
@@ -56,8 +95,14 @@ impl EditedLines {
     pub fn of(path: &str) -> Self {
         Self {
             markers: markers(path),
+            holds: Holds::of(path),
             ..Self::default()
         }
+    }
+
+    /// Whether the file at `path` can have tests in it.
+    pub fn can_hold_tests(path: &str) -> bool {
+        Holds::of(path) != Holds::NoTests
     }
 
     pub fn add(&mut self, line: &str) {
@@ -81,10 +126,13 @@ impl EditedLines {
         "\n".hash(&mut self.old);
         "\n".hash(&mut self.new);
         self.end_part();
+        self.above = Default::default();
         if self.tests.last().is_some_and(|line| line.side != Side::Gap) {
             self.tests.push(TestLine {
                 side: Side::Gap,
                 name: None,
+                is_test: [false; 2],
+                is_suite: false,
                 skip: None,
             });
         }
@@ -147,19 +195,40 @@ impl EditedLines {
         }
     }
 
-    /// The names of the tests that are only in the text that was there, and of
-    /// those only in what became of it, each as one number. Another edit with
-    /// the names the other way round moved the tests.
+    /// The names of the tests and functions that are only in the text that was
+    /// there, and of those only in what became of it, each as one number.
+    /// Another edit with the names the other way round moved them.
     pub fn moved(&self) -> (Vec<u64>, Vec<u64>) {
-        let (old, new) = (self.names(Side::Old), self.names(Side::New));
-        let only = |here: &[&str], there: &[&str]| -> Vec<u64> {
-            let names = here.iter().filter(|name| !there.contains(name));
-            names.map(|name| number_of(name)).collect()
-        };
-        (only(&old, &new), only(&new, &old))
+        only_in_one(&self.names(Side::Old), &self.names(Side::New))
     }
 
-    /// The names of the tests in one of the two texts.
+    /// The same of the tests that run: those that it takes away or turns off,
+    /// and those that it adds or turns on. Of a file that it writes whole
+    /// ([`Before`]), the second are all that are in it.
+    pub fn tests(&self) -> (Vec<u64>, Vec<u64>) {
+        only_in_one(&self.running(Side::Old), &self.running(Side::New))
+    }
+
+    /// The tests in one of the two texts, `side`, without those that it skips.
+    /// Of the suites, those that only the other text skips: these are tests
+    /// that run, whatever their names are.
+    fn running(&self, side: Side) -> Vec<&str> {
+        let (at, other) = match side {
+            Side::New => (1, Side::Old),
+            _ => (0, Side::New),
+        };
+        let (skipped, elsewhere) = (self.skipped(side), self.skipped(other));
+        let lines = self.tests.iter();
+        let lines = lines.filter(|line| line.side == side || line.side == Side::Both);
+        let names = lines.filter_map(|line| {
+            let name = line.name.as_deref()?;
+            let is_one = line.is_test[at] || (line.is_suite && elsewhere.contains(&Some(name)));
+            (is_one && !skipped.contains(&Some(name))).then_some(name)
+        });
+        names.collect()
+    }
+
+    /// The names of the tests and functions in one of the two texts.
     fn names(&self, side: Side) -> Vec<&str> {
         let lines = self.tests.iter();
         let names = lines.filter(|line| line.side == side || line.side == Side::Both);
@@ -240,6 +309,8 @@ impl EditedLines {
         };
         text.push_str(line);
         text.push('\n');
+        let name = name_of_test(line);
+        let is_test = self.is_test(side, line, name.as_ref());
         let Some(markers) = self.markers else {
             return;
         };
@@ -254,11 +325,126 @@ impl EditedLines {
                     false => Skip::Inside,
                 },
             );
-        let name = name_of_test(line);
         if skip.is_some() || name.is_some() {
-            self.tests.push(TestLine { side, name, skip });
+            self.tests.push(TestLine {
+                side,
+                is_suite: name.as_ref().is_some_and(|name| name.is_suite),
+                name: name.map(|name| name.text),
+                is_test,
+                skip,
+            });
         }
     }
+
+    /// Whether `line` begins a test, in the text that was there and in the one
+    /// that is there now. `name`: that of the test or function that it begins.
+    fn is_test(&mut self, side: Side, line: &str, name: Option<&Name>) -> [bool; 2] {
+        let is_one = name.is_some_and(|name| !name.is_suite);
+        match self.holds {
+            Holds::NoTests => return [false; 2],
+            Holds::Titles => return [is_one && name.is_some_and(|name| name.is_title); 2],
+            Holds::Named | Holds::Marked | Holds::MarkedOnly => {}
+        }
+        let has_mark = is_mark(line);
+        let is_there = [side != Side::New, side != Side::Old];
+        let mut is_test = [false; 2];
+        for (at, above) in self.above.iter_mut().enumerate() {
+            if !is_there[at] {
+                continue;
+            }
+            is_test[at] = name.filter(|_| is_one).is_some_and(|name| {
+                let is_marked = has_mark || *above == Above::Mark;
+                let is_named = name.is_title || is_name_of_test(&name.text);
+                match self.holds {
+                    Holds::MarkedOnly => is_marked,
+                    Holds::Marked => is_named || is_marked || *above == Above::Unknown,
+                    _ => is_named,
+                }
+            });
+            *above = match () {
+                () if name.is_some() => Above::Other,
+                () if has_mark => Above::Mark,
+                () if is_between(line) => *above,
+                () => Above::Other,
+            };
+        }
+        is_test
+    }
+}
+
+impl Holds {
+    /// The file at `path`.
+    fn of(path: &str) -> Self {
+        let is_test_file = is_test_path(path);
+        match extension(path).as_str() {
+            "rs" if !is_test_file => Self::MarkedOnly,
+            _ if !is_test_file => Self::NoTests,
+            "rs" | "java" | "kt" | "kts" | "scala" | "groovy" | "cs" | "fs" | "vb" | "swift"
+            | "php" => Self::Marked,
+            "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts" | "svelte" | "vue" => {
+                Self::Titles
+            }
+            _ => Self::Named,
+        }
+    }
+}
+
+/// Those of `old` that are not in `new`, and the other way round, each as one
+/// number.
+fn only_in_one(old: &[&str], new: &[&str]) -> (Vec<u64>, Vec<u64>) {
+    let (old, new) = (numbers(old), numbers(new));
+    let only = |here: &[u64], there: &[u64]| -> Vec<u64> {
+        let there: HashSet<&u64> = there.iter().collect();
+        let names = here.iter().filter(|name| !there.contains(name));
+        names.copied().collect()
+    };
+    (only(&old, &new), only(&new, &old))
+}
+
+/// Each of `names` as one number. The second of the same name has another one.
+fn numbers(names: &[&str]) -> Vec<u64> {
+    let mut seen: HashMap<&str, u32> = HashMap::new();
+    let names = names.iter().map(|name| {
+        let before = seen.entry(*name).or_default();
+        let mut hasher = DefaultHasher::new();
+        (*name, *before).hash(&mut hasher);
+        *before += 1;
+        hasher.finish()
+    });
+    names.collect()
+}
+
+/// Whether `line` makes the function below it a test, or the one on it.
+fn is_mark(line: &str) -> bool {
+    static MARK: LazyLock<Regex> = LazyLock::new(|| {
+        pattern(
+            r"(?x)^\s*(?:/?\*+\s*)? (?:
+            \#\[ (?:\w+::)* (?:test|rstest|test_case|bench|quickcheck|Test|DataProvider)\b
+            | \#\[ \w+::\w*test\b
+            | @(?:Test|ParameterizedTest|RepeatedTest|TestFactory|TestTemplate|Property|test)\b
+            | \[ (?:Fact|Theory|Test|TestCase|TestMethod|DataTestMethod|TestCaseSource)\b )",
+        )
+    });
+    MARK.is_match(line)
+}
+
+/// Whether what makes a function a test can be above `line`, and the function
+/// below it: another mark, a comment, a blank line.
+fn is_between(line: &str) -> bool {
+    let line = line.trim_start();
+    line.is_empty() || line.starts_with(['#', '@', '[', '/', '*', ')', ']', '"', '\''])
+}
+
+/// `test_login`, `TestLogin`, `ExampleLogin` of Go
+fn is_name_of_test(name: &str) -> bool {
+    let is_after = |start: &str| {
+        let rest = name.strip_prefix(start);
+        rest.is_some_and(|rest| !rest.starts_with(char::is_lowercase))
+    };
+    name.starts_with("test")
+        || ["Test", "Benchmark", "Fuzz", "Example"]
+            .into_iter()
+            .any(is_after)
 }
 
 /// What differs in two texts, from the first character that does to the last.
@@ -273,28 +459,43 @@ fn without_same_ends<'a>(old: &'a str, new: &'a str) -> (&'a str, &'a str) {
     (&old[..old.len() - end], &new[..new.len() - end])
 }
 
-fn number_of(name: &str) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    name.hash(&mut hasher);
-    hasher.finish()
+/// What a line of a test file calls the test or function that it begins.
+struct Name {
+    text: String,
+    /// It is the title of a test. If not, the name of a function, which can be
+    /// one that is no test.
+    is_title: bool,
+    /// It is that of several tests.
+    is_suite: bool,
 }
 
 /// The title or name of the test that `line` begins: `it('logs in', …`,
-/// `def test_login():`. A function can be one that is no test.
-fn name_of_test(line: &str) -> Option<String> {
+/// `def test_login():`.
+fn name_of_test(line: &str) -> Option<Name> {
     static TITLE: LazyLock<Regex> = LazyLock::new(|| {
         pattern(
             r#"(?x)
-            (?:^|[^\w.$]) [xf]?(?:it|test|describe|context|suite|specify|scenario|bench) (?:\.\w+)*
+            (?:^|[^\w.$])
+                (?: [xf]?(?:it|test|describe|context|suite|specify|scenario|bench) (?:\.\w+)*
+                    | testWidgets | group )
                 (?:\([^()]*\)|`[^`]*`)? \s* \(? \s*
                 (?: '(?<a>(?:[^'\\]|\\.)+)' | "(?<b>(?:[^"\\]|\\.)+)" | `(?<c>[^`]+)` )
-            | \b(?:def|func|fn|fun|function|class|void)\s+(?<d>[A-Za-z_]\w*)
-            | \b(?:t|b)\.Run\(\s*"(?<e>[^"]+)""#,
+            | \b(?:def|func|fn|fun|function|class|void|Task) \s+ (?:\([^()]*\)\s*)?
+                (?: (?<d>[A-Za-z_]\w*) | `(?<e>[^`]+)` )
+            | \b(?:t|b)\.Run\(\s*"(?<f>[^"]+)""#,
         )
     });
     let found = TITLE.captures(line)?;
     let name = found.iter().skip(1).flatten().next()?;
-    is_code(&line[..found.get(0)?.start()]).then(|| name.as_str().to_string())
+    let start = found.get(0)?.start();
+    // `test.describe('cart', …)`
+    let word = &line[start..name.start()];
+    let suites = ["describe", "context", "suite", "group", "class"];
+    is_code(&line[..start]).then(|| Name {
+        text: name.as_str().to_string(),
+        is_title: found.name("d").or(found.name("e")).is_none(),
+        is_suite: suites.iter().any(|suite| word.contains(suite)),
+    })
 }
 
 /// The lines of `old` that are still there in `new`, by their index in both:
@@ -341,6 +542,13 @@ fn kept_lines(old: &[&str], new: &[&str]) -> Vec<(usize, usize)> {
     kept
 }
 
+/// In lower case; empty when the name of the file at `path` has none.
+fn extension(path: &str) -> String {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension);
+    extension.to_ascii_lowercase()
+}
+
 /// How a test is skipped in the language of the file at `path`.
 fn markers(path: &str) -> Option<&'static LazyLock<Regex>> {
     macro_rules! markers {
@@ -349,9 +557,7 @@ fn markers(path: &str) -> Option<&'static LazyLock<Regex>> {
             Some(&MARKERS)
         }};
     }
-    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
-    let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension);
-    match extension.to_ascii_lowercase().as_str() {
+    match extension(path).as_str() {
         "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts" | "svelte" | "vue" => markers!(
             r"(?x)
             # it.skip('…'), test.describe.fixme('…'), describe.skip.each`…`; it.only('…')
@@ -625,6 +831,158 @@ mod tests {
             ("a.test.ts", "it.skip('a', () => {});", ""),
         ] {
             assert_eq!(skips_of(path, old, new), 0, "{path}: {new}");
+        }
+    }
+
+    /// How many tests an edit of the file at `path` that replaces `old` with
+    /// `new` takes away, and how many it adds.
+    fn tests_of(path: &str, old: &str, new: &str) -> (usize, usize) {
+        let mut edit = EditedLines::of(path);
+        edit.replace(old, new);
+        let (gone, added) = edit.tests();
+        (gone.len(), added.len())
+    }
+
+    #[test]
+    fn the_tests_that_an_edit_takes_away_are_told_from_other_functions() {
+        for (path, text, tests) in [
+            ("a.test.ts", "it('a', () => {});\nfunction setUp() {}", 1),
+            (
+                "a.test.ts",
+                "describe('a', () => {\n  test(`b`, go);\n});",
+                1,
+            ),
+            (
+                "a.spec.ts",
+                "test.describe('a', () => {\n  test('b', go);",
+                1,
+            ),
+            (
+                "test_a.py",
+                "def helper():\n    pass\n\ndef test_a():\n    go()",
+                1,
+            ),
+            (
+                "test_a.py",
+                "class TestA(TestCase):\n    def test_a(self):\n        go()",
+                1,
+            ),
+            (
+                "a_test.go",
+                "func setUp() {}\nfunc TestA(t *testing.T) {}",
+                1,
+            ),
+            (
+                "a_test.go",
+                "func (s *Suite) TestA() {}\nfunc setUp() {}",
+                1,
+            ),
+            ("a_test.go", "\tt.Run(\"empty\", func(t *testing.T) {", 1),
+            (
+                "src/a.rs",
+                "fn a() {}\n\n#[test]\nfn b() {}\n\nfn c() {}",
+                1,
+            ),
+            (
+                "src/a.rs",
+                "#[tokio::test]\n#[should_panic]\nasync fn b() {}",
+                1,
+            ),
+            ("src/a.rs", "fn test_connection() {}", 0),
+            (
+                "tests/a.rs",
+                "fn helper() {}\n\n#[test]\nfn b() {}\n\nfn c() {}",
+                2,
+            ),
+            (
+                "tests/ATest.java",
+                "import x;\nvoid a() {}\n  @Test\n  void b() {}",
+                1,
+            ),
+            (
+                "tests/ATest.java",
+                "class ATest {\n  @Test\n  void b() {}",
+                1,
+            ),
+            (
+                "tests/ATest.kt",
+                "import x\n@Test fun `adds two`() {}\nfun b() {}",
+                1,
+            ),
+            (
+                "tests/ATests.cs",
+                "using X;\n[Fact]\npublic async Task A() {}",
+                1,
+            ),
+            (
+                "tests/ATests.swift",
+                "import X\nfunc testA() {}\nfunc b() {}",
+                1,
+            ),
+            (
+                "tests/ATest.php",
+                "<?php\n/** @test */\npublic function a() {}",
+                1,
+            ),
+            (
+                "a_test.dart",
+                "group('a', () {\n  testWidgets('b', (t) async {",
+                1,
+            ),
+            ("tests/README.md", "function a", 0),
+            ("src/a.py", "def test_a():", 0),
+            ("src/a.ts", "it('a', go);", 0),
+        ] {
+            assert_eq!(tests_of(path, text, ""), (tests, 0), "{path}: {text}");
+            assert_eq!(tests_of(path, "", text), (0, tests), "{path}: {text}");
+        }
+        for (path, old, new, tests) in [
+            // Another name.
+            ("test_a.py", "def test_a():", "def test_b():", (1, 1)),
+            // Lines that stay tell what is above.
+            (
+                "src/a.rs",
+                "#[test]\nfn a() {}\n\n#[test]\nfn b() {}",
+                "#[test]\nfn b() {}",
+                (1, 0),
+            ),
+            // It is there, and does not run.
+            ("src/a.rs", "#[test]\nfn a() {}", "fn a() {}", (1, 0)),
+            (
+                "src/a.rs",
+                "#[test]\nfn a() {}",
+                "#[test]\n#[ignore]\nfn a() {}",
+                (1, 0),
+            ),
+            ("a.test.ts", "it.skip('a', go);", "it('a', go);", (0, 1)),
+            // All that are in it.
+            (
+                "a.test.ts",
+                "describe('a', () => {",
+                "describe.skip('a', () => {",
+                (1, 0),
+            ),
+            (
+                "test_a.py",
+                "class TestA:",
+                "@pytest.mark.skip\nclass TestA:",
+                (1, 0),
+            ),
+            // Put in a suite, and one of them left out.
+            (
+                "a.test.ts",
+                "it('a', go);\nit('b', go);",
+                "describe('c', () => {\n  it('a', go);\n});",
+                (1, 0),
+            ),
+            (
+                "test_a.py",
+                "def test_a():\n    a()",
+                "def test_a():\n    b()",
+                (0, 0),
+            ),
+        ] {
+            assert_eq!(tests_of(path, old, new), tests, "{path}: {new}");
         }
     }
 

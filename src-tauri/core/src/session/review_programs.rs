@@ -42,17 +42,23 @@ pub(super) fn is_known_program(name: &str) -> bool {
     static OTHERS: LazyLock<HashSet<&str>> = LazyLock::new(|| {
         words(
             "
-            . awk black claude codex convert cp cursor-agent curl cwebp fd ffmpeg find gawk gemini
-            gh gifsicle git install isort jj ln magick mv nix opencode optipng patch perl
-            pngquant pod prek pre-commit rimraf rm rsvg-convert rsync ruff rustfmt scp
-            screencapture sed sips sort source stylua swiftformat tar taplo touch trash truncate
-            unlink unzip wget yq
+            . awk black convert cp curl cwebp fd ffmpeg find gawk gh gifsicle git install isort
+            jj ln magick mv nix optipng patch perl pngquant pod prek pre-commit rimraf rm
+            rsvg-convert rsync ruff rustfmt scp screencapture sed sips sort source stylua
+            swiftformat tar taplo touch trash truncate unlink unzip wget yq
             ",
         )
     });
-    [&LEAVES_FILES, &WRITES_WHEN_TOLD, &SERVICES, &OTHERS]
-        .iter()
-        .any(|list| list.contains(name))
+    let lists = [&LEAVES_FILES, &WRITES_WHEN_TOLD, &SERVICES, &OTHERS];
+    is_agent(name) || lists.iter().any(|list| list.contains(name))
+}
+
+/// Whether the program of this name is another agent.
+pub(super) fn is_agent(name: &str) -> bool {
+    matches!(
+        name,
+        "aider" | "claude" | "codex" | "copilot" | "cursor-agent" | "gemini" | "opencode"
+    )
 }
 
 /// What `words`, a program with its arguments, does to files, besides what
@@ -357,8 +363,8 @@ fn done_by_program(program: &str, name: &str, args: Args, cx: &Context) -> Optio
              operation root show st status tag util",
         )),
         "nix" => may_edit(args.has(&["fmt", "init", "lock", "new", "update"])),
-        // Another agent: `claude -p '…'`.
-        "claude" | "codex" | "gemini" | "opencode" | "cursor-agent" => {
+        // `claude -p '…'`
+        name if is_agent(name) => {
             may_edit(!args.starts_with_one_of("mcp config doctor update login logout auth plugin"))
         }
 

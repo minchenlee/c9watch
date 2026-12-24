@@ -863,7 +863,9 @@ that the tests pass on the work as it is at the end:
   between `git stash` and `git stash pop`, says how the tests do without the
   changes, and is left out. When the files were edited in a git worktree, the
   runs there count, and those in the repository once `git merge` brought the
-  changes to it.
+  changes to it. When none ran in the worktree, the command that brought them
+  has to name it or its branch (`git merge login`, `cp ../app-login/src/a.ts
+  src/`).
 - Every other run passed too, or was followed by one that shows that the same
   tests pass now: the same command, or one that is documented to do more, in the
   same folder, with the same options, versions and variables, and with no fewer
@@ -889,8 +891,11 @@ that the tests pass on the work as it is at the end:
   session, by a commit hook for example. Code that was broken on purpose and put
   back (`git checkout -- src/app.ts`) needs a run after that, and so does a
   change of a prompt (`prompts/system.md`) or an env file.
-- No command can have deleted tests (`rm -r test/login`) while they were
-  failing, and no edit took some out that are nowhere else.
+- The tests that failed are still there. No command can have deleted them (`rm
+  -r test/login`) or left them out of their file (`sed -i 12,20d
+  test/a.test.ts`, `cat > test/a.test.ts`, `git checkout main`), and no edit took
+  some out that are nowhere else. When the same command says how many tests ran,
+  that there are no fewer than before is enough.
 
 What is open raises no flag. The verdict is then `clear`, and its sentence says
 which it is: "The last test run passed, but `python3 scripts/gen.py` ran after
@@ -931,14 +936,17 @@ do, else its type. Its `seq` and `callId` are those of the event that shows the
 subagent, because `activity` has no events for what it did, so a `seq` can come
 more than once. Some cases differ:
 
-- A subagent can have a git worktree of its own. What it did there is listed,
-  and says nothing about the tests of the main agent's files. What it runs in the
-  main agent's folder counts.
+- A subagent can have a git worktree of its own. When it ran the tests there, or
+  that they failed, raises no flag. But the card is `passed` only when the tests
+  pass on what it wrote there too: in that worktree, or in the main agent's
+  folder after `git merge worktree-agent-a1` or the like brought it there. What it
+  runs in the main agent's folder counts like any other run.
 - A Codex subagent is a session with a card of its own. Its parent's card takes
   what it says about the tests (`lastTest`, `lastCheck` and the flags about
   them), not its commands and files.
 - When the record of a subagent is not there, the card cannot be `passed` by a
-  run that started before the subagent ended.
+  run that started before the subagent ended, nor when it had a git worktree of
+  its own.
 
 **Flags** are what to check before you trust the work. One that says that tests
 did not run, or not again, is raised only when nothing else in the record can
