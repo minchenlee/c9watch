@@ -174,7 +174,7 @@ function oauth(): DemoReviewSession {
 }
 
 const NO_FLAGS = 'No flags. The rules cover failing or missing test runs, test changes, sensitive paths and dangerous commands; no flag is not a pass.';
-const PASSED = 'No flags, and the last test run passed after the last edit.';
+const PASSED = 'No flags. The last test run passed after the last code edit.';
 
 /** A command of a demo session. Its test run or check passed or failed with
  *  it, unless `result` or `unknown` (why) says otherwise. */
@@ -550,7 +550,7 @@ function buildDemoSessions(): DemoReviewSession[] {
 			{ command: 'npm run build 2>&1 | tail -3', check: 'check', printed: '✓ built in 4.12s' },
 			{ command: 'npm test 2>&1 | tail -5', check: 'test', printed: 'Tests: 88 passed, 88 total' }
 		]);
-	deps.review.verdict = { level: 'passed', text: PASSED };
+	deps.review.verdict = { level: 'clear', text: PASSED };
 	const manifest = deps.review.files.items[0];
 	const [clean, checkout] = deps.review.commands.items;
 	deps.review.notes = [
@@ -560,7 +560,7 @@ function buildDemoSessions(): DemoReviewSession[] {
 
 	const rename = simple('demo-review-rename', 'claudeCode', `${HOME}/code/web-app`, 'Rename config keys', 180, 6, 0.09,
 		['src/config.ts', '~/.config/web-app/config.json', '~/.config/web-app/staging.json'], [{ command: 'npm test', check: 'test', printed: 'Tests: 88 passed, 88 total' }]);
-	rename.review.verdict = { level: 'passed', text: PASSED };
+	rename.review.verdict = { level: 'clear', text: PASSED };
 	rename.review.notes = rename.review.files.items.filter((file) => file.outsideProject).map((file) => ({
 		kind: 'outsideProject', severity: 'note', title: 'Changed a file outside the project',
 		timestamp: file.timestamp, seq: file.seq, path: file.displayPath, added: file.added, removed: file.removed

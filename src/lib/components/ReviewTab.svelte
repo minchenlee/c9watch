@@ -33,7 +33,7 @@
 	import ToolCallRow from './ToolCallRow.svelte';
 	import ChangesView from './ChangesView.svelte';
 	import { treeListRows, type TreeListRow } from '$lib/history-tree';
-	import { aboutOf, bySubagent, commandNote, commandTone, failedHow, lastRunText, missingAfter, noteGroups, passedWhat, verdictParts, withResults } from '$lib/review-text';
+	import { aboutOf, bySubagent, commandNote, commandTone, failedHow, lastRunText, missingAfter, noteGroups, verdictParts, withResults } from '$lib/review-text';
 	import { worktreeLabel } from '$lib/project-group';
 
 	/** Rows a card section shows before "more". */
@@ -315,11 +315,10 @@
 		}
 	}
 
-	function verdictLabel(level: SessionReview['verdict']['level'], passed: 'tests' | 'check' = 'tests'): string {
+	function verdictLabel(level: SessionReview['verdict']['level']): string {
 		switch (level) {
 			case 'check': return 'Check before trusting';
 			case 'look': return 'Worth a look';
-			case 'passed': return passed === 'tests' ? 'Tests passed last' : 'Check passed last';
 			default: return 'No flags';
 		}
 	}
@@ -804,8 +803,6 @@
 						<span>no flag in the tree</span>
 					{:else if review.flags.length > 0}
 						<span class:fl={review.verdict.level === 'look'} class:bad={review.verdict.level === 'check'}>▲ {plural(review.flags.length, 'flag')}</span>
-					{:else if review.verdict.level === 'passed'}
-						<span class="ok">✓ {passedWhat(review)} passed</span>
 					{:else}
 						<span>no flags</span>
 					{/if}
@@ -867,7 +864,6 @@
 							<span class="state">
 								{#if m.flags.length > 0}<span class="bad">▲ {m.flags[0].title}{#if m.flags.length > 1} +{m.flags.length - 1}{/if}</span>
 								{:else if m.reviewedAt}<span>✓ reviewed {clock(m.reviewedAt)}</span>
-								{:else if m.verdict.level === 'passed'}<span class="ok">✓ {passedWhat(m)} passed</span>
 								{:else}<span>no flags</span>{/if}
 							</span>
 						</button>
@@ -987,7 +983,7 @@
 
 				<div class="verdict-row">
 					<div class={`verdict ${r.verdict.level}`}>
-						<span class="k">{verdictLabel(r.verdict.level, passedWhat(r))}</span>
+						<span class="k">{verdictLabel(r.verdict.level)}</span>
 						<span class="v">{#each verdictParts(r.verdict.text) as part}{#if part.code}<code>{part.text}</code>{:else}{part.text}{/if}{/each}</span>
 					</div>
 					<div class={`lastrun ${last.tone}`} title={[last.run?.command, last.run?.resultLine, bySubagent(last.run)].filter(Boolean).join('\n') || undefined}>
@@ -1310,7 +1306,6 @@
 	.r2 .pj { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 	.r2 .ago { margin-left: auto; }
 	.fl, .out { color: var(--accent-amber); }
-	.ok { color: var(--accent-green); }
 	.bad { color: var(--accent-red); }
 	.add { color: #5be3a0; }
 	.del { color: #ff7a7a; }
@@ -1358,7 +1353,6 @@
 	.verdict { display: flex; gap: 12px; align-items: center; }
 	.verdict.check { border-color: var(--accent-amber); background: rgba(var(--accent-amber-rgb), 0.06); }
 	.verdict.look { border-color: rgba(var(--accent-amber-rgb), 0.45); }
-	.verdict.passed { border-color: rgba(0, 255, 136, 0.35); }
 	.verdict.clear { border-color: var(--border-default); }
 	.verdict .k, .lastrun .k {
 		font-family: var(--font-mono);
@@ -1368,7 +1362,6 @@
 		white-space: nowrap;
 		color: var(--accent-amber);
 	}
-	.verdict.passed .k { color: var(--accent-green); }
 	.verdict.clear .k { color: var(--text-secondary); }
 	.verdict .v { color: var(--text-primary); }
 	.verdict .v code { font-family: var(--font-mono); font-size: 0.92em; overflow-wrap: anywhere; }

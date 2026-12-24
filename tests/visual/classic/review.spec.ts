@@ -44,9 +44,10 @@ test.describe('review tab', () => {
 		await openTab(page, 'REVIEW');
 		await page.locator('.item', { hasText: 'Bump deps' }).click();
 		const card = page.getByRole('region', { name: 'Review card' });
-		// Not counted: the card has no flag and its tests passed.
+		// Not counted: the card has no flag.
 		await expect(card.locator('.flag')).toHaveCount(0);
-		await expect(card.locator('.verdict')).toContainText('Tests passed last');
+		await expect(card.locator('.verdict')).toContainText('No flags');
+		await expect(card.locator('.verdict')).toContainText('The last test run passed after the last code edit.');
 		await expect(card.locator('.row.note')).toHaveCount(2);
 		const group = card.getByRole('button', { name: /Ran 2 commands that can throw away files or changes/ });
 		await expect(group).toContainText('rm -rf src/vendor');

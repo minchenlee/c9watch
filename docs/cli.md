@@ -855,8 +855,12 @@ with the same errors. Other providers get
 **Flags are rules, not judgement.** No model is asked. Each flag points at one
 event of the session's [activity](#activity--what-a-session-did) (`seq`).
 
-**No flag is not a pass.** The verdict is `passed` only when the record shows
-that the tests pass on the work as it is at the end:
+**No flag is not a pass**, and the card never says that the work is tested.
+Without a flag the verdict is `clear`, and its sentence says what the record
+shows of the last test run or, with no test run, of the last check: "The last
+test run passed after the last code edit", or what is open, as in "The last test
+run passed, but `python3 scripts/gen.py` ran after it and may have changed
+files". Nothing is open when all of this holds:
 
 - The last test run passed. With no test run, the last check did, and the agent
   did not say that the tests pass.
@@ -911,14 +915,12 @@ that the tests pass on the work as it is at the end:
   condition before a test, the rows of its table. When the same command says how
   many tests ran, that there are no fewer than before is enough.
 
-What is open raises no flag. The verdict is then `clear`, and its sentence says
-which it is: "The last test run passed, but `python3 scripts/gen.py` ran after
-it and may have changed files."
-
-The card knows which tests ran, not what they check. A changed expectation, an
-assertion that was taken out, or a failing test with another one in its place
-can leave it `passed`; `--changes` shows what the session changed. It also knows
-only the test suites that the session ran, not what else the project has.
+What is open raises no flag. With nothing open the card still knows only which
+tests ran, not what they check: a changed expectation, an assertion that was
+taken out, or a failing test with another one in its place does not show in its
+sentence (`--changes` shows what the session changed). It knows the test suites
+that the session ran, not what else the project has. And c9watch does not know
+every test tool, script and settings file, so more can be open than it says.
 
 **Results.** A test or check run's `result` is `passed`, `failed` or `unknown`.
 c9watch reads the whole command, how it ended and what it printed:
@@ -956,16 +958,16 @@ subagent, because `activity` has no events for what it did, so a `seq` can come
 more than once. Some cases differ:
 
 - A subagent can have a git worktree of its own. When it ran the tests there, or
-  that they failed, raises no flag. But the card is `passed` only when the tests
-  pass on what it wrote there too: in that worktree, or in the main agent's
-  folder after `git merge worktree-agent-a1` or the like brought it there. What it
-  runs in the main agent's folder counts like any other run.
+  that they failed, raises no flag. But what it wrote there is open until the
+  tests passed on it too: in that worktree, or in the main agent's folder after
+  `git merge worktree-agent-a1` or the like brought it there. What it runs in the
+  main agent's folder counts like any other run.
 - A Codex subagent is a session with a card of its own. Its parent's card takes
   what it says about the tests (`lastTest`, `lastCheck` and the flags about
   them), not its commands and files.
-- When the record of a subagent is not there, the card cannot be `passed` by a
-  run that started before the subagent ended, nor when it had a git worktree of
-  its own.
+- When the record of a subagent is not there, what it did is open when the last
+  run started before the subagent ended, or when it had a git worktree of its
+  own.
 
 **Flags** are what to check before you trust the work. One that says that tests
 did not run, or not again, is raised only when nothing else in the record can
@@ -1054,7 +1056,7 @@ fine.
 `sessionKey`, `sessionId`, `provider`, `title` (History title), `projectPath`,
 `gitBranch`, `startedAt`, `endedAt`, `endedAs` (`saidDone`, `waitingForYou`,
 `stoppedByYou`, `midTurn`), `verdict` (`level`: `check` with a high flag,
-`look` with only medium flags, `passed`, `clear`; and one sentence), `flags`,
+`look` with only medium flags, `clear` without; and one sentence), `flags`,
 `notes`, `files` (`count`, `added`, `removed`, `items` with `displayPath`,
 `subagent`, line counts when the records give them, `outsideProject`, `created`,
 `deleted`, and `unrecorded`), `commands` (`count`, `failed`, `items` with

@@ -80,63 +80,63 @@ const CODE: &str = "/repo/app/src/calc.ts";
 #[test]
 fn what_a_subagent_did_counts_in_the_order_it_happened() {
     use FlagKind::{ClaimedSuccess, EditedAfterPass, NoTestRun};
-    use VerdictLevel::{Check, Look, Passed};
+    const LOOK: &str = "1 thing to look at before you trust this.";
     let helper = || started(20, Some(60), "a1");
-    for (case, main, by_subagent, flags, level) in [
+    for (case, main, by_subagent, flags, text) in [
         (
             "it breaks the code after the tests",
             vec![ran(10, OK, "c1"), helper()],
             vec![edited(30, CODE, "s1")],
             &[EditedAfterPass][..],
-            Look,
+            LOOK,
         ),
         (
             "its own tests fail",
             vec![ran(10, OK, "c1"), helper()],
             vec![edited(30, CODE, "s1"), ran(40, FAILED, "s2")],
             &[ClaimedSuccess],
-            Check,
+            "The agent said the work is done, but the last test run failed.",
         ),
         (
             "it fixes what failed",
             vec![edited(5, CODE, "e1"), ran(10, FAILED, "c1"), helper()],
             vec![edited(30, CODE, "s1"), ran(40, OK, "s2")],
             &[],
-            Passed,
+            PASSED_LAST,
         ),
         (
             "it runs the tests that the main agent did not run again",
             vec![ran(5, OK, "c1"), edited(10, CODE, "e1"), helper()],
             vec![ran(30, OK, "s1")],
             &[],
-            Passed,
+            PASSED_LAST,
         ),
         (
             "the main agent edits while it tests",
             vec![helper(), edited(50, CODE, "e1")],
             vec![ran(40, OK, "s1")],
             &[EditedAfterPass],
-            Look,
+            LOOK,
         ),
         (
             "nobody runs tests",
             vec![helper()],
             vec![edited(30, CODE, "s1")],
             &[NoTestRun],
-            Look,
+            LOOK,
         ),
         (
             "it merges after the tests",
             vec![ran(10, OK, "c1"), helper()],
             vec![command(30, "git merge feature", OK, "s1")],
             &[],
-            VerdictLevel::Clear,
+            "No flags. The last test run passed, but `git merge feature` changed files after it.",
         ),
     ] {
         let subagents = [subagent("a1", record(FOLDER, by_subagent))];
         let review = card_of(main_agent(main), &subagents);
         assert_eq!(kinds(&review), flags, "{case}");
-        assert_eq!(review.verdict.level, level, "{case}");
+        assert_eq!(review.verdict.text, text, "{case}");
     }
 }
 
@@ -265,7 +265,7 @@ fn a_run_in_another_checkout_says_nothing_about_the_work() {
         let from_worktree = command(30, "cd /repo/app && npm test", status, "s1");
         review(vec![edited(5, CODE, "e1")], vec![from_worktree])
     };
-    assert_eq!(tests_here(OK).verdict.level, VerdictLevel::Passed);
+    assert_eq!(tests_here(OK).verdict.text, PASSED_LAST);
     assert_eq!(kinds(&tests_here(FAILED)), [FlagKind::ClaimedSuccess]);
 
     // What it did is on the card all the same.
@@ -309,9 +309,9 @@ fn with_a_worktree(steps: &[&str]) -> String {
     main.push(started(1, Some(95), "a1"));
     main.sort_by(|a, b| a.timestamp.cmp(&b.timestamp));
     let review = card_of(main_agent(main), &[subagent("a1", record(WORKTREE, own))]);
-    match review.verdict.level {
-        VerdictLevel::Passed => "passed".to_string(),
-        _ => review.verdict.text,
+    match review.verdict.text.as_str() {
+        PASSED_LAST => "passed".to_string(),
+        text => text.to_string(),
     }
 }
 
@@ -501,8 +501,8 @@ fn a_subagent_without_a_record_may_have_done_anything() {
         "No flags. The last test run passed, but a subagent whose record is not there worked in a worktree of its own."
     );
     // It ended before the tests, or never started.
-    assert_eq!(review(Some(30), OK).level, VerdictLevel::Passed);
-    assert_eq!(review(Some(60), FAILED).level, VerdictLevel::Passed);
+    assert_eq!(review(Some(30), OK).text, PASSED_LAST);
+    assert_eq!(review(Some(60), FAILED).text, PASSED_LAST);
 
     // It may have run the tests, also again.
     let main = main_agent(vec![edited(5, CODE, "e1"), started(20, Some(30), "a1")]);
@@ -590,7 +590,7 @@ fn a_subagent_with_a_card_of_its_own_adds_only_what_it_says_about_the_tests() {
 
     let review = card(vec![secret()]);
     assert_eq!(kinds(&review), []);
-    assert_eq!(review.verdict.level, VerdictLevel::Passed);
+    assert_eq!(review.verdict.text, PASSED_LAST);
 }
 
 /// Writes the transcript of the session `s-1` of Claude Code that starts a

@@ -92,10 +92,9 @@
               "enum": [
                 "check",
                 "look",
-                "passed",
                 "clear"
               ],
-              "description": "`check`: a high flag; `look`: only medium flags; `passed`: no flag, and the record shows that the tests (or checks) pass on the work as it is at the end; `clear`: no flag, which is not a pass."
+              "description": "`check`: a high flag; `look`: only medium flags; `clear`: no flag, which is not a pass: the text says what the record shows of the last test run."
             },
             "text": {
               "type": "string",
@@ -506,7 +505,6 @@
           "enum": [
             "check",
             "look",
-            "passed",
             "clear"
           ],
           "description": "The card's verdict level."

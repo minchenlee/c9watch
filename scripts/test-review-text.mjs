@@ -4,7 +4,7 @@ import { createModuleLoader } from './typescript-fixture.mjs';
 
 const { load } = createModuleLoader();
 await load('./types', '../src/lib/types.ts');
-const { bySubagent, commandFailed, commandNote, commandTone, failedHow, lastRunText, missingAfter, noteGroups, passedWhat, verdictParts, withResults } = await load('./review-text', '../src/lib/review-text.ts');
+const { bySubagent, commandFailed, commandNote, commandTone, failedHow, lastRunText, missingAfter, noteGroups, verdictParts, withResults } = await load('./review-text', '../src/lib/review-text.ts');
 
 const command = (more) => ({ seq: 1, timestamp: '2026-01-01T00:00:00Z', command: 'npm test', status: 'ok', ...more });
 const run = (more) => command({ check: 'test', ...more });
@@ -56,7 +56,7 @@ test('the sentence of the card quotes commands as code and does not repeat its l
   assert.deepEqual(parts('No flags. The last test run passed, but `git pull` changed files after it.'), [
     'The last test run passed, but ', { code: 'git pull' }, ' changed files after it.'
   ]);
-  assert.deepEqual(parts('No flags, and the last test run passed after the last edit.'), ['No flags, and the last test run passed after the last edit.']);
+  assert.deepEqual(parts('No flags. The last test run passed after the last code edit.'), ['The last test run passed after the last code edit.']);
   assert.deepEqual(parts('No flags.'), ['No flags.']);
   assert.deepEqual(parts('`npm test` was not run again.'), [{ code: 'npm test' }, ' was not run again.']);
 });
@@ -88,8 +88,6 @@ test('the last run is the last test run, else the last check', () => {
   assert.deepEqual(lastRunText(card({ lastTest: failed, lastCheck: passed })), { run: failed, label: 'Last test run', text: 'failed', tone: 'bad' });
   assert.equal(lastRunText(card({ lastTest: { ...passed, editedAfter: 1 } })).text, 'passed, 1 file edited after');
   assert.equal(lastRunText(card({ lastTest: { ...passed, result: 'unknown' } })).tone, 'warn');
-  assert.equal(passedWhat(card({ lastTest: passed, lastCheck: passed })), 'tests');
-  assert.equal(passedWhat(card({ lastCheck: passed })), 'check');
 });
 
 test('notes with one title are one group', () => {

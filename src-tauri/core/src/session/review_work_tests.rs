@@ -1,4 +1,5 @@
-//! Whether the card says that the tests passed on the work, and if not, why.
+//! What the card says of the last test run, and what of the work it leaves
+//! open.
 //! What a single command does and which tests it runs is tested in
 //! `review_programs.rs`, `shell_edits.rs` and `review_scope.rs`.
 
@@ -24,8 +25,8 @@ const OTHER_WAY: &str =
 /// - `ok [../base] npm test`: one that started in another folder
 /// - `ok git stash => No local changes to save`: with what it printed
 ///
-/// That is the titles of the flags, and without one `passed` or why it is no
-/// pass.
+/// That is the titles of the flags, and without one `passed`, when the last run
+/// passed after the last code edit, or what is open.
 pub(super) fn says(steps: &[&str]) -> String {
     says_in(HERE, steps)
 }
@@ -119,10 +120,14 @@ fn says_after(project: &str, steps: &[&str], message: &str) -> String {
     if !titles.is_empty() {
         return titles.join(", ");
     }
-    if review.verdict.level == VerdictLevel::Passed {
+    assert_eq!(review.verdict.level, VerdictLevel::Clear);
+    let text = review.verdict.text.as_str();
+    if matches!(review.facts.tested, Tested::Yes(_)) {
+        let says_so = text.ends_with(" passed after the last code edit.")
+            || text.contains(" passed; the record ");
+        assert!(says_so, "{text}");
         return PASSED.to_string();
     }
-    let text = review.verdict.text.as_str();
     let why = ["No flags. The last test run", "No flags. The last check"]
         .iter()
         .find_map(|start| text.strip_prefix(start)?.strip_prefix(" passed, but "));

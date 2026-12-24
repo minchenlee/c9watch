@@ -1,8 +1,8 @@
 //! What the record shows about the tests of the work, for the review card
 //! ([`super::review`]).
 //!
-//! The card says that the tests passed only when the record shows it. A last
-//! run that passed is not enough:
+//! The card never says that the work is tested. That its last run passed after
+//! the last code edit it says only when the record leaves nothing of this open:
 //!
 //! - It ran on the work as it is at the end. A run in another checkout (`cd
 //!   ../base && npm test`), or while the changes were put away (`git stash`),
@@ -21,8 +21,8 @@
 //!   ([`super::shell_edits`]), and nothing was changed back ([`undone`]).
 //! - The tests that failed are still there ([`lost_tests`]).
 //!
-//! When the record leaves one of these open, the card says which
-//! ([`Tested::Not`]). That is no flag: a flag is for what the record shows, and
+//! Else it says which of these is open ([`Tested::Not`]). That is no flag: a
+//! flag is for what the record shows, and
 //! not raised when something else can have run the tests again ([`again`]).
 //! So a run that failed while the code was broken on purpose is no flag when
 //! its tests passed before that, and once the code is put back, that they

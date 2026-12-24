@@ -96,6 +96,8 @@ fn lines(id: &str, path: &str, added: u32, removed: u32) -> LineCount {
 
 const PROJECT: &str = "/Users/dev/sample-project";
 const HOME: &str = "/Users/dev";
+/// What a card says whose last test run passed, with nothing left open.
+const PASSED_LAST: &str = "No flags. The last test run passed after the last code edit.";
 
 /// The mockup's session: a failing test run, an edit after it, a claim, a
 /// change to `~/.zshrc` and a force push.
@@ -247,8 +249,9 @@ fn a_passing_last_run_is_no_flag() {
     };
     let review = card(SessionProvider::Codex, raw, Some(Path::new(HOME)));
     assert!(review.flags.is_empty(), "{:?}", review.flags);
-    // The last test run passed after the last code edit: positive evidence.
-    assert_eq!(review.verdict.level, VerdictLevel::Passed);
+    // What was written after it is no code.
+    assert_eq!(review.verdict.level, VerdictLevel::Clear);
+    assert_eq!(review.verdict.text, PASSED_LAST);
     assert_eq!(review.ended_as, EndedAs::SaidDone);
     // No line counts: unknown, not zero.
     assert_eq!(review.files.items[0].added, None);
@@ -271,39 +274,35 @@ fn after_an_edit(commands: &[(&str, ActivityStatus)]) -> SessionReview {
 }
 
 #[test]
-fn tests_that_passed_before_a_command_changed_files_are_no_pass() {
-    use VerdictLevel::{Clear, Passed};
-    for (after, level) in [
-        ("git add -A && git commit -m 'Merge it' && git push", Passed),
-        ("git checkout -b fix && git commit -am fix", Passed),
-        ("cargo build --release > build.log", Passed),
-        ("cargo fmt --check && cargo run", Passed),
-        ("cargo fmt", Clear),
-        ("cat > /tmp/body.md <<'EOF'\nDone.\nEOF", Passed),
-        ("git merge -q feature", Clear),
-        ("git pull --rebase && git push", Clear),
-        ("sed -i 's/a + b/a - b/' src/lib.rs", Clear),
-        ("cd src && cat > lib.rs <<'EOF'\nfn a() {}\nEOF", Clear),
+fn a_command_that_changed_files_after_the_tests() {
+    for (after, changes) in [
+        ("git add -A && git commit -m 'Merge it' && git push", false),
+        ("git checkout -b fix && git commit -am fix", false),
+        ("cargo build --release > build.log", false),
+        ("cargo fmt --check && cargo run", false),
+        ("cargo fmt", true),
+        ("cat > /tmp/body.md <<'EOF'\nDone.\nEOF", false),
+        ("git merge -q feature", true),
+        ("git pull --rebase && git push", true),
+        ("sed -i 's/a + b/a - b/' src/lib.rs", true),
+        ("cd src && cat > lib.rs <<'EOF'\nfn a() {}\nEOF", true),
     ] {
         let ok = ActivityStatus::Ok;
         let review = after_an_edit(&[("cargo test", ok), (after, ok)]);
         assert_eq!(kinds(&review), [], "{after}");
-        assert_eq!(
-            review.verdict.level, level,
-            "{after}: {}",
-            review.verdict.text
-        );
+        let text = &review.verdict.text;
+        assert_eq!(text != PASSED_LAST, changes, "{after}: {text}");
         let review = after_an_edit(&[(&format!("cargo test && {after}"), ok)]);
         let text = &review.verdict.text;
         assert_eq!(
-            review.verdict.level, level,
+            text != PASSED_LAST,
+            changes,
             "with the tests: {after}: {text}"
         );
         let review = after_an_edit(&[(after, ok), ("cargo test", ok)]);
-        let text = &review.verdict.text;
         assert_eq!(
-            review.verdict.level, Passed,
-            "before the tests: {after}: {text}"
+            review.verdict.text, PASSED_LAST,
+            "before the tests: {after}"
         );
     }
 }
@@ -323,12 +322,7 @@ fn a_run_without_the_changes_says_nothing_about_them() {
     ] {
         let review = after_an_edit(&[&[("cargo test", ok)][..], baseline].concat());
         assert_eq!(kinds(&review), []);
-        assert_eq!(
-            review.verdict.level,
-            VerdictLevel::Clear,
-            "{}",
-            review.verdict.text
-        );
+        assert_ne!(review.verdict.text, PASSED_LAST);
 
         // The work fails, and the tests pass without it.
         let mut passes: Vec<_> = baseline.to_vec();
@@ -341,13 +335,13 @@ fn a_run_without_the_changes_says_nothing_about_them() {
         // Tests did run, and the card cannot say what of the work.
         let review = after_an_edit(baseline);
         assert_eq!(kinds(&review), []);
-        assert_eq!(review.verdict.level, VerdictLevel::Clear);
+        assert_ne!(review.verdict.text, PASSED_LAST);
     }
     // The changes are still away.
     let review = after_an_edit(&[("git stash", ok), ("cargo test", error)]);
     assert_eq!(kinds(&review), [FlagKind::ClaimedSuccess]);
     let review = after_an_edit(&[("cargo test", ok), ("git stash", ok)]);
-    assert_eq!(review.verdict.level, VerdictLevel::Clear);
+    assert_ne!(review.verdict.text, PASSED_LAST);
     // They come back to other files than the tests ran on.
     for commands in [
         &["git stash && git pull --rebase && git stash pop"][..],
@@ -357,8 +351,7 @@ fn a_run_without_the_changes_says_nothing_about_them() {
         let review = after_an_edit(&Vec::from_iter(
             [("cargo test", ok)].into_iter().chain(after),
         ));
-        assert_eq!(kinds(&review), []);
-        assert_eq!(review.verdict.level, VerdictLevel::Clear, "{commands:?}");
+        assert_eq!(kinds(&review), [], "{commands:?}");
         assert_eq!(
             review.verdict.text,
             "No flags. The last test run passed, but `git pull --rebase` changed files after it."
@@ -1129,7 +1122,7 @@ fn a_piped_run_has_the_result_its_output_shows() {
     let passing = "test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out";
     let review = after(passing);
     assert!(review.flags.is_empty(), "{:?}", review.flags);
-    assert_eq!(review.verdict.level, VerdictLevel::Passed);
+    assert_eq!(review.verdict.text, PASSED_LAST);
     let last = review.facts.last_test.unwrap();
     assert_eq!(last.result, RunResult::Passed);
     assert!(last.result_line.unwrap().contains("12 passed"));
@@ -1749,19 +1742,23 @@ fn a_file_that_changed_on_disk_after_the_tests_is_not_tested() {
         add_unrecorded_changes(tmp.path(), &mut review, git, Some(&others));
         withdraw_stale_pass(tmp.path(), &mut review);
         assert_eq!(kinds(&review), []);
-        (review.verdict.level, review.verdict.text)
+        review.verdict.text
     };
     write("src/mine.rs", 70);
     write("src/other.rs", 61);
     write("README.md", 10);
     write("Cargo.lock", 10);
-    assert_eq!(says().0, VerdictLevel::Passed);
+    let passed =
+        "No flags. The last check passed; the record shows no change of the project's files.";
+    assert_eq!(says(), passed);
     write("src/other.rs", 30);
-    let (level, text) = says();
-    assert_eq!(level, VerdictLevel::Clear);
-    assert!(text.ends_with("passed, but `src/other.rs` changed on disk after it."));
+    let text = says();
+    assert!(
+        text.ends_with("passed, but `src/other.rs` changed on disk after it."),
+        "{text}"
+    );
     write("src/mine.rs", 30);
-    let (_, text) = says();
+    let text = says();
     assert!(
         text.ends_with("/src/mine.rs` changed on disk after it."),
         "{text}"
@@ -1769,7 +1766,7 @@ fn a_file_that_changed_on_disk_after_the_tests_is_not_tested() {
     // The person changed it when the session had ended.
     write("src/other.rs", 61);
     write("src/mine.rs", -90);
-    assert_eq!(says().0, VerdictLevel::Passed);
+    assert_eq!(says(), passed);
 }
 
 #[test]

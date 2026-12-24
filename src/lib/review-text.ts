@@ -84,11 +84,6 @@ export function verdictParts(text: string): { text: string; code: boolean }[] {
 		.filter((part) => part.text !== '');
 }
 
-/** What passed last on a `passed` card: its tests, or only a check. */
-export function passedWhat(review: SessionReview): 'tests' | 'check' {
-	return review.facts.lastTest ? 'tests' : 'check';
-}
-
 export interface LastRunText {
 	/** `null`: no test run and no check. */
 	run: ReviewLastRun | null;

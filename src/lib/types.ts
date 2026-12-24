@@ -803,9 +803,9 @@ export interface SessionReview {
   startedAt?: string;
   endedAt?: string;
   endedAs: 'saidDone' | 'waitingForYou' | 'stoppedByYou' | 'midTurn';
-  /** `passed`: no flag and the last test run passed after the last edit;
-   *  `clear`: no flag, which is not a pass. */
-  verdict: { level: 'check' | 'look' | 'passed' | 'clear'; text: string };
+  /** `clear`: no flag, which is not a pass: the text says what the record
+   *  shows of the last test run. */
+  verdict: { level: 'check' | 'look' | 'clear'; text: string };
   flags: ReviewFlag[];
   /** What the person may want to know about: edits outside the project,
    *  commands that can lose work, files that changed without a record. Not

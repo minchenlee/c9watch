@@ -21,10 +21,11 @@
 //! refused) is passed over, and so is one that did not run on the work: in
 //! another checkout, or between `git stash` and `git stash pop`.
 //!
-//! The verdict is "passed" only when the record shows that the tests pass
-//! on the work as it is at the end ([`super::review_work`]). When it leaves
-//! that open, because a script ran after the tests say, that is no flag,
-//! but the verdict is "clear" and says why.
+//! No verdict says that the work is tested. Without a flag it is "clear",
+//! and its sentence says what the record shows of the last run: that it
+//! passed after the last code edit, or what is open
+//! ([`super::review_work`]), as when a script ran after it that can have
+//! changed files.
 //!
 //! # Flags
 //!
@@ -252,10 +253,8 @@ pub enum VerdictLevel {
     Check,
     /// Only medium flags.
     Look,
-    /// No flag, and the last test run (or check) passed after the last
-    /// edit: positive evidence, not only the absence of a flag.
-    Passed,
-    /// No flag. Not a pass: the rules cover only some cases.
+    /// No flag. Not a pass: the rules cover only some cases, and what the
+    /// tests check is not known.
     Clear,
 }
 
@@ -568,7 +567,7 @@ pub struct ReviewNumbers {
     pub last_test: Option<LastRun>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_check: Option<LastRun>,
-    /// Whether the last run passed on the work as it is at the end.
+    /// What the card's sentence says of the last run.
     #[serde(skip)]
     pub tested: Tested,
     /// Whether the record shows a change of the project's files.
@@ -595,18 +594,19 @@ pub enum Changes {
     Shown,
 }
 
-/// Whether the last run passed on the work as it is at the end.
+/// What the record shows of the tests of the work, for the card's sentence.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Tested {
     /// None ran, or it did not pass.
     #[default]
     No,
+    /// The last run passed after the last code edit, and nothing is open.
     /// With the time (milliseconds), when that is known, after which the
     /// record shows no change of a file.
     Yes(Option<i64>),
-    /// It passed, and the record does not show that the tests pass on all of
-    /// the work: why, to be read after "The last test run passed, but".
+    /// It passed, and this is open, to be read after "The last test run
+    /// passed, but".
     Not(String),
     /// Its result is not known, and this is known of another one, to be read
     /// after "The result of the last test run is not known;".
@@ -1417,7 +1417,7 @@ fn verdict(flags: &[ReviewFlag], facts: &ReviewNumbers) -> Verdict {
         };
     }
     let (level, text) = match flags.len() {
-        0 => no_flags(facts),
+        0 => (VerdictLevel::Clear, no_flags(facts)),
         1 => (
             VerdictLevel::Look,
             "1 thing to look at before you trust this.".to_string(),
@@ -1430,9 +1430,9 @@ fn verdict(flags: &[ReviewFlag], facts: &ReviewNumbers) -> Verdict {
     Verdict { level, text }
 }
 
-/// The verdict without a flag. It is no pass when the tests did not pass on
-/// the work as it is at the end, and then says why.
-fn no_flags(facts: &ReviewNumbers) -> (VerdictLevel, String) {
+/// The sentence of a card without a flag: what the record shows of the last
+/// run, and what it leaves open.
+fn no_flags(facts: &ReviewNumbers) -> String {
     let (run, name) = match (&facts.last_test, &facts.last_check) {
         (Some(run), _) => (Some(run), "test run"),
         (None, run) => (run.as_ref(), "check"),
@@ -1445,14 +1445,11 @@ fn no_flags(facts: &ReviewNumbers) -> (VerdictLevel, String) {
         )),
         Changes::None => Some("the record shows no change of the project's files".to_string()),
     };
-    let text = match &facts.tested {
-        Tested::Yes(_) => {
-            let text = match unchanged {
-                None => format!("No flags, and the last {name} passed after the last edit."),
-                Some(unchanged) => format!("No flags, and the last {name} passed; {unchanged}."),
-            };
-            return (VerdictLevel::Passed, text);
-        }
+    match &facts.tested {
+        Tested::Yes(_) => match unchanged {
+            None => format!("No flags. The last {name} passed after the last code edit."),
+            Some(unchanged) => format!("No flags. The last {name} passed; {unchanged}."),
+        },
         Tested::Not(why) => format!("No flags. The last {name} passed, but {why}."),
         Tested::Unseen(what) if run.is_some() => {
             let tests = if name == "check" { "it" } else { "the tests" };
@@ -1497,8 +1494,7 @@ fn no_flags(facts: &ReviewNumbers) -> (VerdictLevel, String) {
             format!("No flags. The last {name} failed, {but} {unchanged}.")
         }
         Tested::No | Tested::NotKnown(_) => "No flags. The rules cover failing or missing test runs, test changes, sensitive paths and dangerous commands; no flag is not a pass.".to_string(),
-    };
-    (VerdictLevel::Clear, text)
+    }
 }
 
 fn ended_as(activity: &SessionActivity, claims: bool) -> EndedAs {
@@ -2654,9 +2650,10 @@ fn add_unrecorded_changes(
 /// a file system can keep the time of a change in steps of two seconds.
 const AFTER_TESTS_MS: i64 = 2000;
 
-/// Takes back that the tests passed when a file of the work changed on disk
-/// after them, while the session ran, and its record has no change then: a
-/// commit hook formats the code, or another session or the person edits it.
+/// Takes back that the last run passed after the last code edit when a file of
+/// the work changed on disk after it, while the session ran, and its record has
+/// no change then: a commit hook formats the code, or another session or the
+/// person edits it.
 fn withdraw_stale_pass(home: &Path, review: &mut SessionReview) {
     let Tested::Yes(Some(tested)) = review.facts.tested else {
         return;
@@ -2941,7 +2938,7 @@ fn queue_from(
         let rank = |r: &SessionReview| match r.verdict.level {
             VerdictLevel::Check => 0,
             VerdictLevel::Look => 1,
-            VerdictLevel::Clear | VerdictLevel::Passed => 2,
+            VerdictLevel::Clear => 2,
         };
         let pending = |r: &SessionReview| u8::from(r.reviewed_at.is_some());
         pending(a)
