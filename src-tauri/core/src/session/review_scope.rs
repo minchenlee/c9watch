@@ -17,13 +17,13 @@
 //! [`super::review_names`].
 
 use super::command_files::is_open;
-use super::review::{absolute_path, CheckKind};
+use super::review::{absolute_path, is_inside, CheckKind};
 use super::review_launchers::{
     folders_on_path, language_of as version_of, launch, split_version, TOOL,
 };
 use super::review_names::{beside_tests, can_share, holds, names_in, spelled, words_of};
 use super::review_options::{
-    manager_meaning, meaning, Meaning, Means, ENVIRONMENT, PATH, RULE, TARGET,
+    manager_meaning, meaning, Meaning, Means, ENVIRONMENT, LISTED, PATH, RULE, TARGET,
 };
 use super::review_places::Manifest;
 use super::review_runners::{
@@ -33,7 +33,10 @@ use super::review_runners::{
 use super::shell::{is_assignment, Segment, SHELL_PROGRAMS};
 use super::test_output::Runner;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+pub(super) use test_sets::TestSet;
+pub(super) use usual_tests::Usual;
 
 /// What one run asks for.
 #[derive(Debug, Clone, PartialEq)]
@@ -44,6 +47,10 @@ pub(super) struct Scope {
     tool: Vec<String>,
     /// Files, folders and names of tests; none for all of them.
     names: Vec<String>,
+    /// It was given its own folder: `pytest .`
+    is_for_all_here: bool,
+    /// What it runs without names.
+    usual: Usual,
     /// What its options choose, by the kind of choice: `login` as a `name`
     /// for `-k login`. A test runs when each kind chooses it.
     only: BTreeMap<String, BTreeSet<String>>,
@@ -62,7 +69,8 @@ pub(super) struct Scope {
     /// Its words name something that the record does not tell: `pytest
     /// $FILES`. That can be something else each time.
     is_open: bool,
-    /// What it runs can be older than the files are.
+    /// What it runs can be older than the files are. That of a container is
+    /// not said here.
     pub old: Option<Old>,
     /// The language of the code that it is about. `None`: any.
     pub language: Option<&'static str>,
@@ -83,7 +91,10 @@ enum Packages {
 /// Why a run can have tested the code as it was before the last changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Old {
-    /// It ran what was built before: `dotnet test --no-build`.
+    /// It ran a program that can have been built before, or be a script that
+    /// builds what it runs: `./unit_tests`.
+    Program,
+    /// It ran what was built before: `dotnet test --no-build`, `ctest`.
     Build,
     /// It ran in a container, and the command does not say that the files of
     /// the folder are in it: `docker run app npm test`.
@@ -108,12 +119,19 @@ pub(super) enum Relation {
 pub(super) enum Part {
     /// This package, and the file is in another one.
     Package(String),
+    /// The packages of the workspace, and the file is in none of them.
+    Packages,
+    /// What a script or a target of this name runs: `test:unit`.
+    Script(String),
     /// What was chosen, by a name or an option.
     Chosen,
 }
 
 /// The first word of [`Scope::tool`] for a script of a package.
 const SCRIPT: &str = "script";
+
+/// Runs the jobs of GitHub workflows on this machine: all, or one.
+const ACT: &str = "act";
 
 // ── Reading a command ───────────────────────────────────────────────
 
@@ -135,6 +153,8 @@ impl Scope {
             runner: found.runner,
             tool: Vec::new(),
             names: Vec::new(),
+            is_for_all_here: false,
+            usual: Usual::default(),
             only: BTreeMap::new(),
             packages: Packages::Default(None),
             left_out: BTreeSet::new(),
@@ -144,7 +164,7 @@ impl Scope {
             other: BTreeSet::new(),
             with: BTreeMap::new(),
             is_open: false,
-            old: launch.is_apart.then_some(Old::Container),
+            old: None,
             language: None,
             folder,
         };
@@ -155,19 +175,14 @@ impl Scope {
         } else {
             scope.read_tool(&name, launch.program)?;
         }
+        if launch.is_given_files {
+            // `xargs -I{} pytest {}`
+            scope.names.retain(|name| name != "{}");
+        }
         for said in around.iter().chain(&launch.says) {
             scope.add_option(said.clone());
         }
-        let is_built = ["--no-build", "--skip-build", "--no-compile"];
-        let is_only_run =
-            |word: &String| ["test-without-building", "surefire:test"].contains(&word.as_str());
-        if is_built
-            .iter()
-            .any(|option| scope.settings.contains(*option))
-            || scope.tool.iter().any(is_only_run)
-        {
-            scope.old = Some(Old::Build);
-        }
+        scope.old = scope.runs_what_is_built(launch.program);
         // `pytest $(git diff --name-only)`, or too many names to spell out.
         let is_any_open = scope.words().any(|word| is_open(word));
         let has_many = |name: &String| name.contains('{') && name.contains(',');
@@ -175,6 +190,72 @@ impl Scope {
         scope.language = language(scope.runner, &scope.tool[0]);
         scope.fill_in(manifest);
         Some(scope)
+    }
+
+    /// When it runs what was built before it, and does not build that itself,
+    /// how sure that is. `words`: its program and the arguments.
+    fn runs_what_is_built(&self, words: &[String]) -> Option<Old> {
+        const OPTIONS: &[&str] = &[
+            "--no-build",
+            "--no-compile",
+            "--no-rebuild",
+            "--skip-build",
+            "surefire:test",
+            "test-without-building",
+        ];
+        let has = |options: &[&str]| words.iter().any(|word| options.contains(&word.as_str()));
+        let extension = |path: &str| {
+            let extension = Path::new(path).extension();
+            extension.map(|extension| extension.to_string_lossy().to_string())
+        };
+        let (program, name) = (&words[0], tool_name(&words[0]));
+        let is_known = is_interpreter(&name)
+            || SHELL_PROGRAMS.contains(&name.as_str())
+            || known_tool(&name, &words[1..]).is_some();
+        let is_program = !is_known
+            && program.contains('/')
+            && matches!(
+                extension(program).as_deref(),
+                None | Some("test" | "out" | "exe" | "bin")
+            );
+        let folder = self.folder.as_deref().unwrap_or(Path::new(""));
+        let own = Path::new(program);
+        let own = own.strip_prefix(folder).unwrap_or(own);
+        let script = self.tool.first().filter(|script| script.contains('/'));
+        let mut names = self.names.iter().chain(script);
+        // In a folder that CMake made, these run ctest and build nothing.
+        let is_target = matches!(name.as_str(), "make" | "gmake" | "ninja" | "cmake")
+            && self.tool.last().is_some_and(|target| target == "test")
+            && is_of_builds(folder.file_name());
+        if has(OPTIONS)
+            || (self.runner == Runner::Ctest && !has(&["--build-and-test"]))
+            || is_target
+            || (is_program && own.iter().any(|part| is_of_builds(Some(part))))
+            || (!is_program && names.any(|name| self.is_output(name)))
+        {
+            Some(Old::Build)
+        } else {
+            is_program.then_some(Old::Program)
+        }
+    }
+
+    /// Whether `name` is what was built, or in a folder of that: `dist`,
+    /// `build/test/a.js`. For a tool that takes the files as they are, it can
+    /// be the name of a test.
+    fn is_output(&self, name: &str) -> bool {
+        use Runner as R;
+        let path = Path::new(name);
+        let is_built = match path.extension().and_then(OsStr::to_str) {
+            None => true,
+            Some(extension) => {
+                name.contains('/') && ["js", "mjs", "cjs", "xctest"].contains(&extension)
+            }
+        };
+        let is_of_tool = matches!(
+            self.runner,
+            R::Tap | R::Mocha | R::Ava | R::Counted | R::Script
+        );
+        is_of_tool && is_built && is_of_builds(path.iter().next())
     }
 
     /// All that its command says about it.
@@ -295,6 +376,12 @@ impl Scope {
             tool.push(name);
         }
         self.tool = tool.into_iter().map(str::to_string).collect();
+        if name == ACT {
+            // `act -j test`
+            let is_option = |word: &&String| matches!(word.as_str(), "-j" | "--job");
+            let job = words.iter().skip_while(|word| !is_option(word)).nth(1);
+            self.tool.extend(job.cloned());
+        }
         if runner == Runner::Script && is_test_file(&self.tool[0]) {
             // `python tests/test_login.py`
             self.add_name(&self.tool[0].clone());
@@ -323,7 +410,8 @@ impl Scope {
             };
             let value = words.next_if(|next| {
                 if option.has_next {
-                    !next.starts_with('-') || is_number(next)
+                    // `-Xswiftc -warnings-as-errors`
+                    !next.starts_with('-') || is_number(next) || word.starts_with("-X")
                 } else {
                     // `--coverage false`, `--color always`, `--bail 1`
                     let is_idle = matches!(option.means, Means::Nothing | Means::Setting);
@@ -607,7 +695,9 @@ impl Scope {
         }
         for name in names {
             let is_solution = name.ends_with(".sln") || name.ends_with(".slnx");
-            let is_all = matches!(name.as_str(), "" | "all") || (name == "." && !self.is_go());
+            let is_here = name == "." && !self.is_go();
+            self.is_for_all_here |= is_here;
+            let is_all = matches!(name.as_str(), "" | "all") || is_here;
             if !is_all && !is_solution && !self.names.contains(&name) {
                 self.names.push(name);
             }
@@ -870,24 +960,11 @@ impl Scope {
     /// Whether a project cannot make this run, which by its words chooses all
     /// that `failed` does, leave out some of it.
     fn leaves_nothing_out_of(&self, failed: &Self) -> bool {
-        /// Kinds of tests that often run only when a command asks for them:
-        /// slow ones, by their mark.
-        const MARKS: &[&str] = &[
-            "mark",
-            "tag",
-            "group",
-            "suite",
-            "covers",
-            "configuration",
-            "pattern",
-            ENVIRONMENT,
-        ];
         let marks = failed.only.keys();
         let mut marks = marks.filter(|kind| MARKS.contains(&kind.as_str()));
         // `npm test --workspaces` does not run the tests of the root.
-        let is_without_root = self.language == Some("JavaScript")
-            && self.packages == Packages::All
-            && matches!(failed.packages, Packages::Default(_));
+        let is_without_root =
+            self.is_without_its_root().is_some() && matches!(failed.packages, Packages::Default(_));
         // Mocha runs what is in `test` itself, and not in the folders there.
         let is_flat = self.runner == Runner::Mocha && !self.more.contains("--recursive");
         let is_in = |inner: &String| {
@@ -900,6 +977,9 @@ impl Scope {
         marks.all(|kind| self.only.contains_key(kind))
             && !is_without_root
             && (!is_flat || failed.names.iter().all(is_in))
+            && failed.told().iter().all(|name| self.finds(name))
+            // `pytest .`, and then `pytest`, which looks only in `tests`.
+            && (!failed.told().is_empty() || self.told().is_empty())
     }
 
     /// Whether it surely runs only some of what `failed` does.
@@ -942,9 +1022,9 @@ impl Scope {
                 })
             })
             && (self.names.is_empty()
-                || !other.names.is_empty()
+                || !other.told().is_empty()
                     && other
-                        .names
+                        .told()
                         .iter()
                         .all(|inner| self.names.iter().any(|name| self.holds(name, inner))))
     }
@@ -1041,12 +1121,55 @@ impl Scope {
                 .any(|kin| kin.contains(&self.runner) && kin.contains(&other.runner))
     }
 
+    /// The tool whose tests it runs. `None`: a script or a target can start
+    /// any.
+    pub fn known_tool(&self) -> Option<Runner> {
+        Some(self.runner).filter(|runner| runner.has_own_tests())
+    }
+
+    /// Whether it starts the same script or target.
+    pub fn is_same_script(&self, other: &Self) -> bool {
+        self.known_tool().is_none() && self.tool == other.tool
+    }
+
+    /// Whether it starts a script that runs all tests, by its name: `npm test`.
+    pub fn is_script_for_all(&self) -> bool {
+        self.known_tool().is_none() && self.named_parts().iter().all(|part| part == "unit")
+    }
+
+    /// Whether it runs, by its words, all tests of the folder that `other` ran
+    /// in: nothing in them chooses some.
+    pub fn is_for_all_around(&self, other: &Self) -> bool {
+        let is_whole = self.names.is_empty()
+            && self.only.is_empty()
+            && self.left_out.is_empty()
+            && self.named_parts().is_empty()
+            && matches!(self.packages, Packages::All | Packages::Default(None));
+        let folders = self.folder.as_deref().zip(other.folder.as_deref());
+        is_whole && folders.is_some_and(|(own, other)| other.starts_with(own))
+    }
+
+    /// Whether all that `other` runs is among what it runs: it does as much or
+    /// more with the same tool, and chooses no fewer. How strict the two are is not said.
+    pub fn has_all_of(&self, other: &Self) -> bool {
+        self.by_its_tests(other) == Relation::Covers
+    }
+
+    /// Whether it was given the file at `path`, or a folder around it.
+    pub fn names_all_of(&self, path: &Path) -> bool {
+        let mut names = self.names.iter();
+        names.any(|name| self.is_all_of(name, Some(path)))
+    }
+
     /// What a script or target runs, by its name; `None` for a tool.
     fn suite(&self) -> Option<Suite> {
         if !matches!(self.runner, Runner::Script | Runner::Yarn | Runner::Build) {
             return None;
         }
         let name = self.tool.last()?;
+        if name == ACT {
+            return Some(Suite::All);
+        }
         let name = name.rsplit('/').next().unwrap_or(name);
         let mut parts = name_parts(name.split('.').next().unwrap_or(name));
         parts.retain(|part| {
@@ -1190,7 +1313,7 @@ impl Scope {
     /// Whether it can test code in the language of the file at `path`.
     /// `tools`: those that a script started, as far as their summaries tell.
     pub fn knows(&self, path: &Path, tools: &[Runner]) -> bool {
-        let Some(own) = language_of(path) else {
+        let Some(own) = language_about(path) else {
             return true;
         };
         let of_tools = tools.iter().map(|tool| language_by_summary(*tool));
@@ -1262,7 +1385,7 @@ impl Scope {
             }
             folder = parent;
         }
-        path.starts_with(folder)
+        is_inside(path, folder)
     }
 
     /// When it does not run all tests that can be about the file at `path`,
@@ -1273,24 +1396,26 @@ impl Scope {
         // in one environment.
         let is_own_target = path.is_some_and(|path| self.has_target(path));
         let is_all = |kind: &String| kind == ENVIRONMENT || (kind == TARGET && is_own_target);
-        let is_chosen = self.kind == CheckKind::Test
-            && !(self.only.keys().all(is_all) && self.left_out.is_empty());
+        let is_chosen = self.only.contains_key(LISTED)
+            || self.kind == CheckKind::Test
+                && !(self.only.keys().all(is_all) && self.left_out.is_empty());
         let mut names = self.names.iter();
-        if is_chosen || !(self.names.is_empty() || names.any(|name| self.is_all_of(name, path))) {
+        // Tests where its tool does not look.
+        let is_missed = path.is_some_and(|path| {
+            let path = path.to_string_lossy();
+            is_test_file(&path) && !self.finds(&path)
+        });
+        if is_chosen
+            || is_missed
+            || !(self.names.is_empty() || names.any(|name| self.is_all_of(name, path)))
+        {
             return Some(Part::Chosen);
         }
-        let of_package = |name: &String| {
-            let folder = self.folder.as_deref().unwrap_or(Path::new(""));
-            let last = last_part(name);
-            package == Some(name)
-                || path.is_some_and(|path| {
-                    let inner = path.strip_prefix(folder).unwrap_or(path);
-                    path.starts_with(folder.join(name))
-                        || (package.is_none() && inner.iter().any(|part| part == last))
-                })
-        };
+        if let Some(script) = self.script_for_some(path) {
+            return Some(Part::Script(script));
+        }
         match &self.packages {
-            Packages::Named(names) if !names.iter().any(of_package) => {
+            Packages::Named(names) if self.is_for_other_packages(path, package) => {
                 let only = names.iter().next().filter(|_| names.len() == 1);
                 let only = only.filter(|_| package.is_some());
                 Some(only.map_or(Part::Chosen, |name| Part::Package(name.clone())))
@@ -1300,6 +1425,110 @@ impl Scope {
             }
             _ => None,
         }
+    }
+
+    /// Its script or target, when that is by its name for some of the tests,
+    /// and not for those of the file at `path`: `npm run test:unit`, and `make
+    /// test-api` for a file that is not in `api`.
+    fn script_for_some(&self, path: Option<&Path>) -> Option<String> {
+        let parts = self.named_parts();
+        if self.kind != CheckKind::Test || parts.is_empty() {
+            return None;
+        }
+        let folder = self.folder.as_deref().unwrap_or(Path::new(""));
+        let inner = path.map(|path| path.strip_prefix(folder).unwrap_or(path));
+        let own = inner.map_or_else(Vec::new, |path| name_parts(&path.to_string_lossy()));
+        if parts.iter().all(|part| own.contains(part)) {
+            return None;
+        }
+        let script = self.tool.iter().skip_while(|word| *word == SCRIPT);
+        Some(script.cloned().collect::<Vec<_>>().join(" "))
+    }
+
+    /// The parts of the name of its script, target or task that say which
+    /// tests it runs: `unit` of `test:unit`. None for all.
+    fn named_parts(&self) -> Vec<String> {
+        let suite = match self.runner {
+            // Android has its unit tests in one task for each variant.
+            Runner::Gradle => self.tool.last().map(|task| {
+                let is_all = matches!(task.as_str(), "test" | "check" | "build" | "allTests")
+                    || (task.starts_with("test") && task.ends_with("UnitTest"));
+                match is_all {
+                    true => Suite::All,
+                    false => Suite::Named(name_parts(task)),
+                }
+            }),
+            _ => self.suite(),
+        };
+        let mut parts = match suite {
+            Some(Suite::Named(parts)) => parts,
+            _ => Vec::new(),
+        };
+        parts.retain(|part| !WAYS.contains(&part.as_str()));
+        parts
+    }
+
+    /// Whether it runs the tests of packages that it names, or of the one that
+    /// it is in, and not of all.
+    pub fn is_for_a_package(&self) -> bool {
+        matches!(
+            self.packages,
+            Packages::Named(_) | Packages::Default(Some(_))
+        )
+    }
+
+    /// Whether it runs the tests of packages that it names, and the file at
+    /// `path` is in none of them. `package`: the Cargo package of that.
+    pub fn is_for_other_packages(&self, path: Option<&Path>, package: Option<&str>) -> bool {
+        let Packages::Named(names) = &self.packages else {
+            return false;
+        };
+        let folder = self.folder.as_deref().unwrap_or(Path::new(""));
+        let is_there = |name: &String| {
+            let last = last_part(name);
+            package == Some(name)
+                || path.is_some_and(|path| {
+                    let inner = path.strip_prefix(folder).unwrap_or(path);
+                    path.starts_with(folder.join(name))
+                        || (package.is_none() && inner.iter().any(|part| part == last))
+                })
+        };
+        !names.iter().any(is_there)
+    }
+
+    /// When it runs the tests of a folder around the file at `path`, and not
+    /// those in the folders below it, that folder: the one with `tests` for
+    /// `pytest tests`.
+    pub fn tests_beside(&self, path: &Path) -> Option<PathBuf> {
+        // `npx vitest run test` runs all files with that in their path.
+        if self.is_go() || matches!(self.runner, Runner::Vitest | Runner::Jest) {
+            return None;
+        }
+        let own = self.folder.as_deref().unwrap_or(Path::new(""));
+        if self.told().is_empty() {
+            // `cd tests && pytest`
+            let beside = beside_tests(own.to_str()?);
+            return (own != beside).then(|| beside.to_path_buf());
+        }
+        let names = self.told().iter();
+        let around = names.filter(|name| self.is_all_of(name, Some(path)));
+        let around = around.map(|name| (Path::new(name), beside_tests(name)));
+        // `pytest api` runs all that are in there.
+        let around: Option<Vec<PathBuf>> = around
+            .map(|(name, beside)| (name != beside).then(|| own.join(beside)))
+            .collect();
+        around?
+            .into_iter()
+            .max_by_key(|folder| folder.components().count())
+    }
+
+    /// The folder of a workspace, when all its packages run and the one that
+    /// is this folder itself does not: `npm test --workspaces`.
+    pub fn is_without_its_root(&self) -> Option<&Path> {
+        let is_without = self.language == Some("JavaScript")
+            && self.packages == Packages::All
+            && !self.more.contains("--include-workspace-root");
+        self.folder.as_deref().filter(|_| is_without)
     }
 
     /// Whether the targets that it names include the file at `path`, which is
@@ -1335,7 +1564,12 @@ impl Scope {
         let (folder, is_deep) = match of_go(name).filter(|_| self.is_go()) {
             Some(folder) => (PathBuf::from(folder), true),
             None if self.is_go() => (PathBuf::from(name), false),
-            None => (beside_tests(name).to_path_buf(), true),
+            None => {
+                // The code is beside `dist` as it is beside `test`.
+                let inner = name.split_once('/').map_or("", |(_, inner)| inner);
+                let name = if self.is_output(name) { inner } else { name };
+                (beside_tests(name).to_path_buf(), true)
+            }
         };
         let Some(path) = path else {
             return is_deep && folder == Path::new("");
@@ -1347,6 +1581,135 @@ impl Scope {
         }
     }
 }
+
+/// The same as [`language_of`], and also for the files that a package manager or
+/// a tool of one language reads: `Cargo.toml` is about Rust.
+pub(super) fn language_about(path: &Path) -> Option<&'static str> {
+    const FILES: &[(&str, &[&str])] = &[
+        (
+            "JavaScript",
+            &[
+                "bun.lock",
+                "bun.lockb",
+                "deno.json",
+                "deno.jsonc",
+                "deno.lock",
+                "jsconfig.json",
+                "npm-shrinkwrap.json",
+                "package-lock.json",
+                "package.json",
+                "pnpm-lock.yaml",
+                "pnpm-workspace.yaml",
+                "tsconfig.json",
+                "yarn.lock",
+            ],
+        ),
+        (
+            "Python",
+            &[
+                "Pipfile",
+                "Pipfile.lock",
+                "pdm.lock",
+                "poetry.lock",
+                "pyproject.toml",
+                "pytest.ini",
+                "requirements.txt",
+                "setup.cfg",
+                "tox.ini",
+                "uv.lock",
+            ],
+        ),
+        ("Rust", &["Cargo.lock", "Cargo.toml"]),
+        ("Go", &["go.mod", "go.sum", "go.work"]),
+        ("Swift", &["Package.resolved"]),
+        ("Ruby", &["Gemfile", "Gemfile.lock"]),
+        ("PHP", &["composer.json", "composer.lock"]),
+        ("Dart", &["pubspec.lock", "pubspec.yaml"]),
+    ];
+    language_of(path).or_else(|| {
+        let name = path.file_name()?.to_str()?;
+        let mut files = FILES.iter();
+        let by_name = files.find(|(_, names)| names.contains(&name));
+        by_name.map(|(language, _)| *language)
+    })
+}
+
+/// Whether a folder of this name has what was built: `dist`, `.build`,
+/// `cmake-build-debug`.
+fn is_of_builds(name: Option<&OsStr>) -> bool {
+    const PARTS: &[&str] = &["bazel", "build", "builddir", "dist", "obj", "out", "target"];
+    let name = name.map(OsStr::to_string_lossy).unwrap_or_default();
+    let parts = name_parts(&name);
+    parts.iter().any(|part| PARTS.contains(&part.as_str()))
+}
+
+/// Kinds of tests that often run only when a command asks for them: slow
+/// ones, by their mark.
+const MARKS: &[&str] = &[
+    "mark",
+    "tag",
+    "group",
+    "suite",
+    "covers",
+    "configuration",
+    "pattern",
+    ENVIRONMENT,
+];
+
+/// Parts of the name of a script that say how the tests run, or with what.
+const WAYS: &[&str] = &[
+    "ci",
+    "cov",
+    "cover",
+    "full",
+    "headless",
+    "local",
+    "once",
+    "parallel",
+    "project",
+    "quiet",
+    "script",
+    "scripts",
+    "silent",
+    "single",
+    "suite",
+    "suites",
+    "verbose",
+    // With what, or in which language: see [`Scope::knows`].
+    "ava",
+    "bun",
+    "cargo",
+    "deno",
+    "docker",
+    "go",
+    "golang",
+    "gradle",
+    "java",
+    "javascript",
+    "jest",
+    "karma",
+    "kotlin",
+    "maven",
+    "mocha",
+    "nextest",
+    "node",
+    "npm",
+    "php",
+    "playwright",
+    "pnpm",
+    "py",
+    "pytest",
+    "python",
+    "rb",
+    "rs",
+    "ruby",
+    "rust",
+    "swift",
+    "tap",
+    "typescript",
+    "vitest",
+    "yarn",
+];
 
 /// The tests that a script runs, by its name.
 #[derive(Debug, PartialEq)]
@@ -1412,6 +1775,11 @@ pub(super) fn language_of(path: &Path) -> Option<&'static str> {
         _ => return None,
     })
 }
+
+#[path = "review_test_sets.rs"]
+mod test_sets;
+#[path = "review_usual_tests.rs"]
+mod usual_tests;
 
 #[cfg(test)]
 #[path = "review_scope_tests.rs"]

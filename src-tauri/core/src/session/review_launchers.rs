@@ -10,6 +10,7 @@
 //! test`). Such a run is seen, but its exit status says nothing: it is not
 //! known whose that is.
 
+use super::review::absolute_path;
 use super::review_options::{
     manager_meaning, read, Meaning, Means, Table, COMMON, ENVIRONMENT, PATH,
 };
@@ -17,6 +18,7 @@ use super::review_programs::is_known_program;
 use super::review_runners::{is_interpreter, is_tool, name_parts, run_of, tool_name};
 use super::shell::{is_assignment, program_at, program_name, script_of, Segment, SHELL_PROGRAMS};
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 /// A command, taken apart into its program and what starts that.
@@ -32,9 +34,23 @@ pub(super) struct Launch<'a> {
     pub is_guess: bool,
     /// What starts it again and again: `find`, `xargs`, `retry`.
     pub rounds: Option<&'static str>,
-    /// It runs in a container, and the words do not say that this has the
-    /// files of the folder: no `-v .:/app`, no `--build`.
-    pub is_apart: bool,
+    /// The one that it runs in: `docker run app npm test`.
+    pub container: Option<Container>,
+    /// Its last words are files that another command lists: that of the pipe
+    /// before `xargs`, or the one in [`Self::finds`].
+    pub is_given_files: bool,
+    /// `find tests -name 'a*'`, before `-exec`.
+    pub finds: Option<&'a [String]>,
+}
+
+/// A container, by the words before the program that it starts.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(super) struct Container {
+    /// The files and folders of this computer that it has as they are, and
+    /// where: `.` and `/app` for `-v .:/app`.
+    mounts: Vec<(String, String)>,
+    /// Where in it the program starts: `-w /app`.
+    starts_in: Option<String>,
 }
 
 /// The words of the program that does the work: see [`Launch::program`].
@@ -59,6 +75,9 @@ pub(super) fn launch(words: &[String]) -> Option<Launch<'_>> {
         };
         launch.program = &program[next..];
     }
+    // `ls test/*.js | parallel npx vitest run {}`
+    let is_place = |word: &String| word.starts_with('{') && word.ends_with('}');
+    launch.is_given_files |= launch.is_guess && launch.program.iter().any(is_place);
     Some(launch)
 }
 
@@ -455,14 +474,17 @@ impl<'a> Launch<'a> {
         };
         if name == "find" {
             let is_exec = |word: &String| matches!(word.as_str(), "-exec" | "-execdir");
-            let at = words.iter().position(is_exec)? + 1;
+            let at = words.iter().position(is_exec)?;
             self.rounds = Some("find");
-            return (at < words.len()).then_some(at);
+            self.is_given_files = true;
+            self.finds = Some(&words[..at]);
+            return (at + 1 < words.len()).then_some(at + 1);
         }
         let said = self.says.len();
         for launcher in BY_NAME.get(name.as_str()).into_iter().flatten() {
             let at = self.start(launcher, &name);
             if let Some(at) = at.filter(|at| *at < words.len()) {
+                self.is_given_files |= name == "xargs";
                 match name.as_str() {
                     "xargs" if repeats(&words[1..at]) => self.rounds = Some("xargs"),
                     "retry" => self.rounds = Some("retry"),
@@ -550,7 +572,12 @@ impl<'a> Launch<'a> {
         if launcher.is_manager && !words.get(at..).is_some_and(is_tool) {
             return None;
         }
-        self.is_apart |= launcher.is_container && !brings_files(&words[..at]);
+        if launcher.is_container {
+            // In another container, that has the files of the first one.
+            let is_first = self.container.is_none();
+            let container = is_first.then(|| Container::of(&words[..at]));
+            self.container = Some(container.unwrap_or_default());
+        }
         match launcher.itself {
             Means::Nothing => {}
             Means::With(kind) => {
@@ -655,30 +682,77 @@ fn own_word(word: &str, means: Means) -> Meaning {
     }
 }
 
-/// Whether the words before the program of a container bring the files as
-/// they are now into it: `-v "$PWD":/app`, `--mount type=bind,src=.`,
-/// `--build`.
-fn brings_files(words: &[String]) -> bool {
-    let is_folder = |source: &str| {
-        source.starts_with(['.', '/', '~', '$', '`']) && !source.starts_with("/var/run/")
-    };
-    let mut before = "";
-    words.iter().any(|word| {
-        let value = match word.split_once('=') {
-            Some((option @ ("-v" | "--volume" | "--mount"), value)) => Some((option, value)),
-            _ => Some((before, word.as_str())),
+impl Container {
+    /// `words`: those before the program.
+    fn of(words: &[String]) -> Self {
+        let mut container = Self::default();
+        let mut words = words.iter().map(String::as_str);
+        while let Some(word) = words.next() {
+            let (option, value) = match word.split_once('=') {
+                Some((option, value)) => (option, Some(value)),
+                None => (word, None),
+            };
+            if !matches!(option, "-v" | "--volume" | "--mount" | "-w" | "--workdir") {
+                continue;
+            }
+            let Some(value) = value.or_else(|| words.next()) else {
+                break;
+            };
+            match option {
+                "-w" | "--workdir" => container.starts_in = Some(value.to_string()),
+                _ => container.mounts.extend(mount(value, option == "--mount")),
+            }
+        }
+        container
+    }
+
+    /// The files and folders of this computer that the program finds as they
+    /// are, when the container is started in `folder`.
+    pub fn has(&self, folder: Option<&Path>, home: Option<&Path>) -> Vec<PathBuf> {
+        let start = self.starts_in.as_deref().map(Path::new);
+        // Not those of `-v .:/src -w /app`.
+        let is_there = |target: &str| {
+            let target = Path::new(target);
+            start.is_none_or(|start| start.starts_with(target) || target.starts_with(start))
         };
-        before = word;
-        word == "--build"
-            || value.is_some_and(|(option, value)| match option {
-                "-v" | "--volume" => is_folder(value),
-                "--mount" => {
-                    let mut parts = value.split(',').filter_map(|part| part.split_once('='));
-                    parts.any(|(name, value)| matches!(name, "src" | "source") && is_folder(value))
-                }
-                _ => false,
-            })
-    })
+        let mounts = self.mounts.iter().filter(|(_, target)| is_there(target));
+        let mounts = mounts.map(|(source, _)| absolute_path(source, folder, home));
+        mounts.filter(|path| path.is_absolute()).collect()
+    }
+
+    /// The folder of this computer that the program starts in: `web` for `-v
+    /// .:/app -w /app/web`. `None` when the words do not name it.
+    pub fn starts_at(&self, folder: Option<&Path>, home: Option<&Path>) -> Option<PathBuf> {
+        let start = Path::new(self.starts_in.as_deref()?);
+        let within = self.mounts.iter().filter_map(|(source, target)| {
+            let inner = start.strip_prefix(target).ok()?;
+            Some((target, source, inner))
+        });
+        let (_, source, inner) = within.max_by_key(|(target, ..)| target.len())?;
+        let source = absolute_path(source, folder, home);
+        Some(source.components().chain(inner.components()).collect())
+    }
+}
+
+/// What `-v .:/app` mounts, and where; or, with `is_named`, `--mount
+/// type=bind,src=.,dst=/app`. `None` when it is no folder of this computer, or
+/// it is not known which one.
+fn mount(value: &str, is_named: bool) -> Option<(String, String)> {
+    let (source, target) = if is_named {
+        let part = |names: &[&str]| {
+            let mut parts = value.split(',').filter_map(|part| part.split_once('='));
+            parts.find_map(|(name, value)| names.contains(&name).then_some(value))
+        };
+        (
+            part(&["src", "source"])?,
+            part(&["dst", "destination", "target"])?,
+        )
+    } else {
+        let mut parts = value.split(':');
+        (parts.next()?, parts.next()?)
+    };
+    let is_folder = source.starts_with(['.', '/', '~']);
+    is_folder.then(|| (source.to_string(), target.to_string()))
 }
 
 /// Whether the file at `path` is that of a program that a package manager put

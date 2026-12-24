@@ -21,10 +21,12 @@
 //! `b` of `a`), what ran in between says nothing about the work
 //! ([`super::Ran::is_on_part`]).
 
+use super::super::review::is_inside;
 use super::super::review_runs::{EachRun, Went};
 use super::super::shell::{is_assignment, program_name, Redirect, RedirectKind, Segment, BOTH};
 use super::super::shell_edits::From;
-use super::{Change, Place, Ran, Reader, Relation, TestChange, When, Work};
+use super::super::test_choice::Chooses;
+use super::{holds_tests, Change, Place, Ran, Reader, Relation, TestChange, When, Work};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -57,7 +59,7 @@ impl Versions {
     /// The file or folder at `path` changed, or what is at it.
     pub fn forget_copy(&mut self, path: &Path) {
         self.copies
-            .retain(|copy, _| !path.starts_with(copy) && !copy.starts_with(path));
+            .retain(|copy, _| !is_inside(path, copy) && !is_inside(copy, path));
     }
 
     /// `cp from to`. Without `when` it is not known whether that worked.
@@ -138,7 +140,7 @@ impl Versions {
             From::Other => false,
         };
         let mut staged = self.staged.get(checkout)?.iter().rev();
-        let holds = |paths: &[PathBuf]| paths.iter().any(|staged| path.starts_with(staged));
+        let holds = |paths: &[PathBuf]| paths.iter().any(|staged| is_inside(path, staged));
         let last = staged.find(|staged| is_there(staged.when) && holds(&staged.paths))?;
         last.is_known.then_some(last.when)
     }
@@ -171,7 +173,7 @@ impl Doubt {
 
     /// Whether `change` can have been changed back.
     fn is_about(&self, change: &Change) -> bool {
-        let is_it = |path: &Path| change.is_about().is_none_or(|own| own.starts_with(path));
+        let is_it = |path: &Path| change.is_about().is_none_or(|own| is_inside(own, path));
         self.path.as_deref().is_none_or(is_it) && change.when.order() >= self.from.order()
     }
 }
@@ -200,7 +202,7 @@ impl Change {
     }
 
     /// From `when` on it holds, or not.
-    fn turn(&mut self, holds: bool, when: When, by_edit: bool) {
+    pub(super) fn turn(&mut self, holds: bool, when: When, by_edit: bool) {
         if holds != self.is_gone() {
             return;
         }
@@ -292,7 +294,7 @@ impl Reader<'_> {
         let checkout = self.place_at(&path).checkout;
         let since = |path: &Path| self.versions.since(&checkout, path, from);
         let inside = self.changes.iter().filter_map(Change::is_about);
-        let inside = inside.filter(|own| *own != path && own.starts_with(&path));
+        let inside = inside.filter(|own| is_inside(own, &path) && *own != path);
         let inside: HashSet<&Path> = inside.collect();
         let inside = inside
             .into_iter()
@@ -317,6 +319,23 @@ impl Reader<'_> {
         }
     }
 
+    /// Whether other tests can run when the file or folder at `path` of
+    /// `checkout` is as git had it: it is one of tests or settings, or the
+    /// session changed one in it.
+    pub(super) fn can_bring_other_tests(&self, path: &Path, checkout: &Path) -> bool {
+        let inner = |path: &Path| path.strip_prefix(checkout).unwrap_or(path).to_path_buf();
+        let is_one = |path: &Path| {
+            let chooses = Chooses::of(&inner(path).to_string_lossy());
+            chooses.is_some_and(|chooses| chooses != Chooses::Modules)
+        };
+        let is_inside = |change: &&Change| {
+            let own = change.path.as_deref();
+            own.is_some_and(|own| is_inside(own, path) && is_one(own))
+        };
+        path != checkout && (is_one(path) || holds_tests(&inner(path)) == Some(true))
+            || self.changes.iter().any(|change| is_inside(&change))
+    }
+
     /// The file at `path`, or all in the folder, is again as it was at
     /// `since`. `inside`: when some of the files in the folder were as they
     /// are now, if that was not then.
@@ -331,20 +350,22 @@ impl Reader<'_> {
         };
         let is_before = |change: &Change| change.when.order() < since(change);
         let before = self.changes.iter().filter(|change| is_before(change));
-        let known: HashSet<PathBuf> = before.filter_map(|change| change.path.clone()).collect();
+        let known = before.filter_map(|change| change.path.as_deref());
+        let known = known.filter(|own| is_inside(own, path) && *own != path);
+        let known: HashSet<PathBuf> = known.map(Path::to_path_buf).collect();
         // git leaves a file that it does not have.
         let made = &self.made;
         let is_left = |own: &Path| own != path && made.contains(own) && !known.contains(own);
         let mut unnamed = None;
         for change in &mut self.changes {
             let own = change.is_about();
-            if own.is_some_and(|own| own.starts_with(path)) {
+            if own.is_some_and(|own| is_inside(own, path)) {
                 if !own.is_some_and(is_left) {
                     let held = is_before(change) && change.held_at(since(change));
                     change.turn(held, when, false);
                 }
             } else if !is_before(change)
-                && own.is_none_or(|own| path.starts_with(own))
+                && own.is_none_or(|own| is_inside(path, own))
                 && change.is_in(&place)
             {
                 // It can have changed this file too.
@@ -368,7 +389,7 @@ impl Reader<'_> {
         let place = self.place_at(path);
         let is_since = |change: &&Change| {
             let is_about_it = match change.is_about() {
-                Some(own) => own.starts_with(path),
+                Some(own) => is_inside(own, path),
                 None => change.is_in(&place),
             };
             is_about_it && since.is_none_or(|since| change.when.order() > since.order())
@@ -390,10 +411,15 @@ impl Reader<'_> {
     /// again that was turned around.
     pub(super) fn turns_around(&mut self, when: When, path: &Path, sides: (u64, u64)) -> bool {
         let (old, new) = sides;
-        let of_file = self.changes.iter_mut().rev();
-        let of_file = of_file.filter(|change| change.path.as_deref() == Some(path));
+        let opposite = (new, old);
+        // Paths are slow to compare, and there can be many changes.
+        let is_like_it = |change: &&mut Change| {
+            let is_one = change.sides == Some(sides) || change.sides == Some(opposite);
+            is_one && change.path.as_deref() == Some(path)
+        };
+        let of_file = self.changes.iter_mut().rev().filter(is_like_it);
         let mut found = of_file.filter_map(|change| match change.sides? {
-            other if other == (new, old) && !change.is_gone() => Some((change, false)),
+            other if other == opposite && !change.is_gone() => Some((change, false)),
             other if other == sides && change.is_gone() => Some((change, true)),
             _ => None,
         });
@@ -419,7 +445,7 @@ impl Reader<'_> {
         let (old, new) = parts?;
         let mut of_file = self.changes.iter().rev();
         let is_it = |change: &&Change| {
-            change.path.as_deref() == Some(path) && change.parts == Some((new, old))
+            change.parts == Some((new, old)) && change.path.as_deref() == Some(path)
         };
         let change = of_file.find(is_it)?;
         let from = change.when;
@@ -601,8 +627,8 @@ pub(super) fn is_sure(
     if part.conditional || part.background || part.negated || part.redirects.iter().any(is_quiet) {
         return false;
     }
-    if has_worked(segments, at, is_ok) == Some(true) {
-        return true;
+    if let Some(has_worked) = has_worked(segments, at, is_ok) {
+        return has_worked;
     }
     let before = &segments[..at];
     let can_end = |part: &Segment| {

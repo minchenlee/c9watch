@@ -134,6 +134,8 @@ fn find(table: Table, option: &str, value: Option<&str>) -> Option<(Means, bool)
 pub(super) const TARGET: &str = "target";
 /// And for a file or folder, as one without an option: `-s tests`.
 pub(super) const PATH: &str = "path";
+/// And for the files that another command lists for it.
+pub(super) const LISTED: &str = "listed";
 /// And for the environment that all tests run in: `-e py312`; also of
 /// [`Means::With`]: `conda run -n py312`.
 pub(super) const ENVIRONMENT: &str = "environment";
@@ -316,6 +318,8 @@ fn tables(runner: Runner, tool: &str) -> &'static [Table] {
 /// In tools of every kind.
 pub(super) const COMMON: Table = &[
     (Setting, "--debug"),
+    // `act`
+    (Other, "--container-architecture="),
     (
         Nothing,
         "-v -vv -vvv -q -qq --verbose --quiet --silent --color --colors --no-color \

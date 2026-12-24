@@ -145,6 +145,12 @@ fn a_summary_gives_the_result() {
             "Tests:       3 passed, 3 total",
             unclear("Tests: 3 passed, 3 total"),
         ),
+        // Swift.
+        (
+            R::Build,
+            "[9/9] Linking App\nBuild of product 'App' complete! (1.24s)",
+            passed("Build of product 'App' complete! (1.24s)"),
+        ),
         // Whether it ended says nothing about a summary that is not there.
         (R::Script, "> app@1.0.0 test\n> ./run.sh\n\nall good", None),
         // `npm test` that only checked the types ran no test that shows.
@@ -180,6 +186,13 @@ fn a_view_that_can_hide_a_failure_gives_no_pass() {
         let read = said(R::CargoTest, view.clone(), ok);
         assert_eq!(read, unclear(ok), "{view:?}");
     }
+    // Node says how many tests there are: none of them was cancelled.
+    let node = |passed: usize| {
+        let text = format!("ℹ tests 6\nℹ pass {passed}\nℹ fail 0");
+        said(R::Tap, only("^ℹ (tests|pass|fail)"), &text)
+    };
+    assert_eq!(node(6), passed("ℹ pass 6"));
+    assert_eq!(node(5), unclear("ℹ pass 5"));
     // Another test program began, and did not say how it ended.
     let begun = format!("{ok}\n     Running tests/api.rs (target/debug/deps/api-1)\n");
     assert_eq!(said(R::CargoTest, View::default(), &begun), unclear(ok));
@@ -482,13 +495,111 @@ fn the_number_of_tests_that_there_are() {
         (
             R::Mocha,
             whole(),
+            "  4 passing (9ms)\n  1 pending\n  2 failing".to_string(),
+            Some(7),
+        ),
+        // `--bail` can be in the script.
+        (
+            R::Script,
+            whole(),
             "  4 passing (9ms)\n  2 failing".to_string(),
             None,
         ),
+        (
+            R::Nextest,
+            whole(),
+            "     Summary [   0.007s] 2/3 tests run: 1 passed, 1 failed, 1 skipped".to_string(),
+            Some(4),
+        ),
+        (
+            R::Script,
+            whole(),
+            "ℹ tests 6\nℹ suites 1\nℹ pass 4\nℹ fail 1\nℹ cancelled 0\nℹ skipped 1\nℹ todo 0"
+                .to_string(),
+            Some(6),
+        ),
+        // tape counts what each test looks at.
+        (
+            R::Tap,
+            whole(),
+            "# tests 5\n# pass  4\n# fail  1".to_string(),
+            None,
+        ),
+        (
+            R::Rspec,
+            whole(),
+            "3 examples, 1 failure, 1 pending".to_string(),
+            Some(3),
+        ),
+        (
+            R::Counted,
+            whole(),
+            "2 tests, 1 failure".to_string(),
+            Some(2),
+        ),
+        (
+            R::Phpunit,
+            whole(),
+            "Tests: 2, Assertions: 2, Failures: 1.".to_string(),
+            Some(2),
+        ),
+        (
+            R::Ctest,
+            whole(),
+            "50% tests passed, 1 tests failed out of 2".to_string(),
+            Some(2),
+        ),
+        (R::Go, whole(), "ok  \tlab/a\t0.005s".to_string(), None),
     ] {
         let read = read_with_summaries(&clean_lines(&text), &[run(runner, view)]);
-        assert_eq!(read[0].1.total, total, "{text}");
+        let all: Vec<u32> = read[0].1.counts.iter().map(|count| count.all).collect();
+        assert_eq!(all, Vec::from_iter(total), "{text}");
     }
+}
+
+#[test]
+fn the_tests_of_each_program_are_counted() {
+    let of = |programs: &[(u32, u32, u32)], view: View| {
+        let line = |(passed, failed, ignored): &(u32, u32, u32)| {
+            let word = if *failed > 0 { "FAILED" } else { "ok" };
+            format!("test result: {word}. {passed} passed; {failed} failed; {ignored} ignored; 0 measured; 0 filtered out; finished in 0.00s")
+        };
+        let text = programs.iter().map(line).collect::<Vec<_>>().join("\n\n");
+        let read = read_with_summaries(&clean_lines(&text), &[run(R::CargoTest, view)]);
+        read[0].1.clone()
+    };
+    let whole = |programs: &[(u32, u32, u32)]| of(programs, View::default());
+    let failed = whole(&[(9, 0, 0), (4, 1, 1)]);
+    assert_eq!(
+        failed.counts,
+        [Count { all: 9, ran: 9 }, Count { all: 6, ran: 5 }]
+    );
+    // What the lines above them say is not known.
+    let tail = View {
+        start_cut: true,
+        ..View::default()
+    };
+    assert!(of(&[(9, 0, 0), (4, 1, 1)], tail).counts.is_empty());
+
+    // The programs after the one that failed did not run.
+    for (now, has_all, has_fewer) in [
+        (&[(9, 0, 0), (5, 0, 1), (3, 0, 0)][..], true, false),
+        (&[(9, 0, 0), (4, 0, 1), (3, 0, 0)], false, true),
+        (&[(9, 0, 0), (4, 0, 2), (3, 0, 0)], false, true),
+        (&[(9, 0, 0)], false, true),
+        // A new one can be before it.
+        (&[(9, 0, 0), (3, 0, 0), (5, 0, 1)], false, false),
+    ] {
+        let now = whole(now);
+        assert_eq!(now.has_all(&failed, 0), has_all, "{now:?}");
+        assert_eq!(now.has_fewer(&failed), has_fewer, "{now:?}");
+    }
+    // One came since, and is not there.
+    let same = whole(&[(9, 0, 0), (5, 0, 1)]);
+    assert!(same.has_all(&failed, 0) && !same.has_all(&failed, 1));
+    let unknown = Summaries::default();
+    assert!(!unknown.has_all(&failed, 0) && !same.has_all(&unknown, 0));
+    assert!(!unknown.has_fewer(&failed) && !same.has_fewer(&unknown));
 }
 
 /// A script file, `npm test --workspaces`: after a suite that failed comes
@@ -651,6 +762,7 @@ fn a_run_that_did_not_start_or_found_no_test() {
     for (command, text, line) in [
         ("npx vitest run", vitest, "Error: EPERM: operation not permitted, open '/work/.svelte-kit/app.js'"),
         ("npx vitest run", no_vite, "Error: Cannot find module 'vite' imported from '/work/vite.config.ts'"),
+        ("npx vitest run", &format!("✘ [ERROR] Failed to write to output file\n\n{vitest}"), "Error: EPERM: operation not permitted, open '/work/.svelte-kit/app.js'"),
         ("npx vitest run", not_loaded, "Error: EPERM: operation not permitted, mkdir '/work/.vite'"),
         ("npx vitest run", "npm error code EPERM\nnpm error syscall open", "npm error code EPERM"),
         (
@@ -760,6 +872,37 @@ fn a_run_that_did_not_start_or_found_no_test() {
             "{command}: {text}"
         );
     }
+}
+
+/// What a script of the project prints that no known tool did.
+#[test]
+fn the_last_words_of_a_script_can_say_that_it_failed() {
+    for text in [
+        "menu: 5 links\nFAIL menu: 5 links, expected 4\n",
+        "1 of 812 checks FAILED\n",
+        "2 failures\n\nsee out.log",
+        "all passed: menu\n3 checks failed",
+        "FAILED",
+    ] {
+        assert!(ends_with_failure(text), "{text}");
+    }
+    for text in [
+        "",
+        "done",
+        "0 failed",
+        "812 checks passed, 0 failed",
+        // It tried again.
+        "1 of 3 uploads failed\nretrying\nupload ok",
+        "FAIL menu\n\u{2714} menu, after a retry",
+        "wrote docs/failed-tests.md",
+        "The upload failed last week.",
+    ] {
+        assert!(!ends_with_failure(text), "{text}");
+    }
+    // Only its end is read, on whole characters.
+    let long = "ü".repeat(4 * 1024);
+    assert!(ends_with_failure(&format!("{long}\nFAILED\n")));
+    assert!(!ends_with_failure(&format!("FAILED\n{long}\n")));
 }
 
 /// The whole output of every recorded run, as its own runner prints it.

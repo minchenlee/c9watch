@@ -86,8 +86,14 @@ fn a_copy_that_comes_back() {
         ),
         (
             "ok cp src/a.ts /tmp/a.ts; sed -i 's/a/b/' src/a.ts",
-            "failed npm test || cp /tmp/a.ts src/a.ts =>  Tests  1 failed | 4 passed (5)",
+            "ok npm test || cp /tmp/a.ts src/a.ts =>  Tests  1 failed | 4 passed (5)",
             "a later one failed (`npm test || cp /tmp/a.ts src/a.ts`) on code that was changed back since",
+        ),
+        // The copy failed too.
+        (
+            "ok cp src/a.ts /tmp/a.ts; sed -i 's/a/b/' src/a.ts",
+            "failed npm test || cp /tmp/a.ts src/a.ts =>  Tests  1 failed | 4 passed (5)",
+            "one after it failed (`npm test || cp /tmp/a.ts src/a.ts`), and the record does not show on which changes",
         ),
     ]);
 }

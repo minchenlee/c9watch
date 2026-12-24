@@ -130,7 +130,7 @@ use super::source::SessionProvider;
 use crate::state_file;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::{Component, Path, PathBuf};
+use std::path::{is_separator, Component, Path, PathBuf};
 
 /// Version of the `review` output. New fields can be added without a bump.
 pub const REVIEW_SCHEMA: u32 = 1;
@@ -611,6 +611,8 @@ pub enum Tested {
     /// None is known, or the last one failed, and this, which came after it,
     /// may have been one.
     Unseen(String),
+    /// None is known, and this, which may have been one, failed.
+    UnseenFailed(String),
     /// None ran on the work, and this one did somewhere else: in another
     /// checkout, or on another version of the code.
     Elsewhere(String),
@@ -752,6 +754,8 @@ struct EditLines {
     moved: (Vec<u64>, Vec<u64>),
     /// The tests among them: see [`review_work::Edit::tests`].
     tests: Option<(Vec<u64>, Vec<u64>)>,
+    /// See [`review_work::Edit::chooses`].
+    chooses: bool,
     before: Before,
 }
 
@@ -878,6 +882,7 @@ fn build_review(record: &Record, home: Option<&Path>, rules: &DangerRules) -> Se
             sides: edit.sides,
             parts: edit.parts,
             tests: edit.tests.as_ref(),
+            chooses: edit.chooses,
             before: edit.before,
         }
     });
@@ -1297,12 +1302,18 @@ fn build_review(record: &Record, home: Option<&Path>, rules: &DangerRules) -> Se
         let unread = record.unread_after(&commands.items[run.command].timestamp);
         work.tested(run, &shown, unread)
     });
+    // The last run was a check.
+    let says_tests_pass = claim.as_ref().filter(|_| last_test.is_none());
+    let says_tests_pass = says_tests_pass.is_some_and(|(_, claim)| claim.is_of_tests());
+    let unseen_failure = work.unseen_failure().filter(|_| last_run.is_none());
     let tested = match (tested, unseen.or(again)) {
-        (Some(Tested::Yes(at)), _) => work.unseen_failure().map_or(Tested::Yes(at), |failed| {
-            let why = "which may have run tests, failed and was not run again";
-            Tested::Not(format!("{failed}, {why}"))
-        }),
-        (_, Some(unseen)) if has_changes => Tested::Unseen(unseen.to_string()),
+        (Some(Tested::Yes(_)), _) if says_tests_pass => {
+            Tested::Not("no test run is known, and the agent said that the tests pass".to_string())
+        }
+        (_, Some(unseen)) if has_changes => match unseen_failure {
+            Some(failed) => Tested::UnseenFailed(failed.to_string()),
+            None => Tested::Unseen(unseen.to_string()),
+        },
         (tested, _) => {
             let elsewhere = work.tests_elsewhere.filter(|_| has_changes);
             let elsewhere = elsewhere.map(|run| Tested::Elsewhere(shown(run)));
@@ -1447,6 +1458,9 @@ fn no_flags(facts: &ReviewNumbers) -> (VerdictLevel, String) {
         Tested::Unseen(what) => {
             format!("No flags. No test run is known, but {what} may have run tests.")
         }
+        Tested::UnseenFailed(what) => {
+            format!("No flags. No test run is known, and {what}, which may have run tests, failed.")
+        }
         Tested::Elsewhere(command) => format!(
             "No flags. Tests ran only in another folder, or on another version of the code (`{command}`)."
         ),
@@ -1456,7 +1470,15 @@ fn no_flags(facts: &ReviewNumbers) -> (VerdictLevel, String) {
                 Some(line) => format!(
                     "No flags. The last {name} printed \"{line}\", but the record does not say how it ended."
                 ),
-                None => format!("No flags. The result of the last {name} is not known."),
+                None => {
+                    let command = run.and_then(|run| run.command.as_deref());
+                    let command = command.map(|command| {
+                        let words: Vec<&str> = command.split_whitespace().collect();
+                        format!(" (`{}`)", truncate_chars(&words.join(" "), SHOWN_COMMAND_CHARS))
+                    });
+                    let command = command.unwrap_or_default();
+                    format!("No flags. The result of the last {name}{command} is not known.")
+                }
             }
         }
         Tested::No if result == Some(RunResult::Failed) && unchanged.is_some() => {
@@ -1592,6 +1614,7 @@ fn changed_files(
             parts: count.and_then(|count| count.parts),
             moved: count.map(|count| count.moved.clone()).unwrap_or_default(),
             tests: count.map(|count| count.tests.clone()),
+            chooses: count.is_some_and(|count| count.chooses),
             before: count.map(|count| count.before).unwrap_or_default(),
         });
         let item = &mut items[index];
@@ -2143,6 +2166,21 @@ pub(crate) fn absolute_path(path: &str, project: Option<&Path>, home: Option<&Pa
         _ => path,
     };
     real_path(&without_dots(&joined))
+}
+
+/// [`Path::starts_with`] for two paths of [`absolute_path`]. That one takes
+/// them apart, which is slow in a loop over all that a session did.
+pub(crate) fn is_inside(path: &Path, folder: &Path) -> bool {
+    let path = path.as_os_str().as_encoded_bytes();
+    let folder = folder.as_os_str().as_encoded_bytes();
+    let ends_name = |byte: Option<&u8>| byte.is_none_or(|byte| is_separator(char::from(*byte)));
+    let rest = path.strip_prefix(folder);
+    rest.is_some_and(|rest| ends_name(rest.first()) || ends_name(folder.last()))
+}
+
+/// Whether two paths of [`absolute_path`] are the same. See [`is_inside`].
+pub(crate) fn is_same(one: &Path, other: &Path) -> bool {
+    one.as_os_str() == other.as_os_str()
 }
 
 /// The path with `.` and `..` resolved by name, as the shell follows `cd`.
@@ -3043,7 +3081,7 @@ pub const CARDS_FILE_NAME: &str = "review-cards.json";
 /// Layout of [`StoredCards`] and of what a card is built from. Bump it when
 /// a rule, a card field or the activity read changes what a card says for
 /// the same record: every stored card is then built again.
-const STORED_CARDS_VERSION: u32 = 7;
+const STORED_CARDS_VERSION: u32 = 9;
 
 /// The cards the last queue read used, each with the [`record_fingerprint`]
 /// it was built from. A one-shot `c9watch review` starts from these instead

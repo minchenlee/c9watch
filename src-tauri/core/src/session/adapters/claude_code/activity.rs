@@ -669,7 +669,13 @@ pub(crate) fn is_turn_boundary(value: &Value) -> bool {
 fn edited_lines(path: &str, result: &Value) -> Option<EditedLines> {
     let mut lines = EditedLines::of(path);
     let created = str_field(result, "type") == Some("create");
+    // It wrote the file whole, and what was in it is not in the record.
+    let is_unsaid = || {
+        let now = str_field(result, "content");
+        now.is_some() && now != str_field(result, "originalFile")
+    };
     match result.get("structuredPatch").and_then(Value::as_array) {
+        Some(hunks) if hunks.is_empty() && !created && is_unsaid() => return None,
         Some(hunks) if !hunks.is_empty() || !created => {
             for hunk in hunks {
                 lines.leave_out();

@@ -7,11 +7,17 @@
 //! name the worktree or its branch: which of several was merged is not known
 //! otherwise.
 //!
+//! What came is from then on a change of the files in the other checkout, like
+//! one that was made there ([`Origin`]): the tests have to be about it, and it
+//! can be put away or changed back. Then it did not come.
+//!
 //! Subagents can have a worktree of their own. What they wrote there is a part
 //! of the work too: the tests have to pass on it, there or where it came to
 //! ([`Reader::own_checkouts`]).
 
+use super::super::review::{is_inside, is_same};
 use super::super::shell_edits::From;
+use super::lost_tests::{Removed, TestChange};
 use super::undone::Versions;
 use super::{At, Change, Kind, Place, Ran, Reader, When};
 use std::collections::{HashMap, HashSet};
@@ -46,6 +52,47 @@ pub(super) enum Brought<'a> {
     Files(&'a [PathBuf]),
 }
 
+/// How work comes to a checkout.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Way<'a> {
+    pub when: When,
+    /// The command, as the card shows it.
+    pub shown: &'a str,
+    pub brought: Brought<'a>,
+    /// The files are then just as they are where they come from.
+    pub as_is: bool,
+    pub kept: Kept,
+}
+
+/// Where git has what came to a checkout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Kept {
+    /// Nowhere: `git apply`, `cp`.
+    No,
+    /// In the index: `git merge --squash`, `git checkout fix -- src`.
+    Staged,
+    /// In a commit: `git merge fix`.
+    Committed,
+}
+
+/// Where a change comes from that was made in another checkout.
+#[derive(Debug, Clone)]
+pub(super) struct Origin {
+    /// The file there.
+    pub path: PathBuf,
+    kept: Kept,
+}
+
+/// What came of one file.
+struct Arriving {
+    path: PathBuf,
+    /// Where it is now.
+    to: PathBuf,
+    removed: Option<Removed>,
+    tests: TestChange,
+    is_minor: bool,
+}
+
 impl Branches {
     /// Those of the checkouts that `subagents` had for themselves.
     pub fn of(subagents: &[PathBuf]) -> Self {
@@ -69,7 +116,8 @@ impl Branches {
     /// The checkouts but `here` that `command` names, by their folder or a
     /// branch.
     fn named_in(&self, command: &str, here: &Path) -> Vec<PathBuf> {
-        let others = self.0.iter().filter(|(checkout, _)| *checkout != here);
+        let others = self.0.iter();
+        let others = others.filter(|(checkout, _)| !is_same(checkout, here));
         let named = others.filter(|(checkout, branches)| {
             let folder = checkout.file_name().and_then(OsStr::to_str);
             branches.iter().any(|branch| names_branch(command, branch))
@@ -112,6 +160,21 @@ fn names_folder(command: &str, folder: &str) -> bool {
     })
 }
 
+/// Whether `cp from to` puts what was at `path` at `there`.
+fn is_copied_to(path: &Path, from: &Path, to: &Path, there: &Path) -> bool {
+    let Ok(inner) = path.strip_prefix(from) else {
+        return false;
+    };
+    // `to` is a folder that is there, or what `from` is called there.
+    let inside = from.file_name().map(|name| to.join(name));
+    let ways = inside.into_iter().chain([to.to_path_buf()]);
+    ways.map(|way| match inner.as_os_str().is_empty() {
+        true => way,
+        false => way.join(inner),
+    })
+    .any(|way| way == there)
+}
+
 impl Change {
     /// Whether it came to another checkout after `when`.
     pub(super) fn came_after(&self, when: When) -> bool {
@@ -133,23 +196,24 @@ impl Change {
 impl Reader<'_> {
     /// `command`, which does this in the checkout `to`, brought changes from
     /// the checkouts that it names.
-    pub(super) fn bring(&mut self, when: When, command: &str, to: Option<&Path>, brought: Brought) {
+    pub(super) fn bring(&mut self, command: &str, to: Option<&Path>, way: Way) {
         let Some(to) = to else {
             return;
         };
-        let at = (when.order(), to.to_path_buf());
+        let brought = way.brought;
+        let at = (way.when.order(), to.to_path_buf());
         for from in self.branches.named_in(command, to) {
             let versions = &self.versions;
             let is_there = |place: &Option<Place>| {
                 let place = place.as_ref();
-                place.is_some_and(|place| place.checkout == from)
+                place.is_some_and(|place| is_same(&place.checkout, &from))
             };
             let is_in = |change: &Change, files: &[PathBuf]| {
                 let path = change.path.as_deref();
                 files.iter().any(|file| {
                     let own = file.strip_prefix(to).ok().map(|inner| from.join(inner));
                     own.zip(path)
-                        .is_some_and(|(own, path)| path.starts_with(own))
+                        .is_some_and(|(own, path)| is_inside(path, &own))
                 })
             };
             let is_brought = |change: &Change| match brought {
@@ -163,9 +227,12 @@ impl Reader<'_> {
                 }
             };
             let own = self.changes.iter_mut();
-            for change in own.filter(|change| is_there(&change.place) && is_brought(change)) {
-                change.came.push(at.clone());
-            }
+            let own = own.filter(|change| is_there(&change.place) && is_brought(change));
+            let arriving = arriving(own, &at, |path| {
+                let inner = path.strip_prefix(&from).ok()?;
+                Some(to.join(inner))
+            });
+            self.arrive(way, arriving);
             if matches!(brought, Brought::Files(_)) {
                 continue;
             }
@@ -177,30 +244,172 @@ impl Reader<'_> {
 
     /// `cp ../fix/src/a.ts src/a.ts`: these files or folders, some of which can
     /// be in other checkouts, are at `to` too.
-    pub(super) fn bring_files(&mut self, when: When, files: &[PathBuf], to: &Path) {
-        let to = self.place_at(to).checkout;
-        for change in &mut self.changes {
+    pub(super) fn bring_files(&mut self, when: When, files: &[PathBuf], to: &Path, shown: &str) {
+        let there = self.place_at(to).checkout;
+        let at = (when.order(), there.clone());
+        let is_copied = |change: &&mut Change| {
             let own = change.place.as_ref().map(|place| &place.checkout);
-            let path = change.path.as_deref().filter(|_| own != Some(&to));
-            if path.is_some_and(|path| files.iter().any(|file| path.starts_with(file))) {
-                change.came.push((when.order(), to.clone()));
+            let (Some(own), Some(path)) = (own, change.path.as_deref()) else {
+                return false;
+            };
+            // Under the name that it has in the other checkout.
+            let moved = path.strip_prefix(own).map(|inner| there.join(inner));
+            let mut files = files.iter();
+            own != &there
+                && change.removed.is_none()
+                && moved.is_ok_and(|moved| files.any(|file| is_copied_to(path, file, to, &moved)))
+        };
+        let places = &self.places;
+        let own = self.changes.iter_mut().filter(is_copied);
+        let arriving = arriving(own, &at, |path| {
+            let own = places.look_up(path.parent().unwrap_or(path)).checkout;
+            Some(there.join(path.strip_prefix(own).ok()?))
+        });
+        let way = Way {
+            when,
+            shown,
+            brought: Brought::Changes,
+            as_is: false,
+            kept: Kept::No,
+        };
+        self.arrive(way, arriving);
+    }
+
+    /// Adds what came to the changes of the checkout that it is in now.
+    fn arrive(&mut self, way: Way, files: Vec<Arriving>) {
+        for file in files {
+            let place = self.place_of(&file.to);
+            let (mut removed, mut tests) = (file.removed, file.tests);
+            if removed.is_some() {
+                let (own, gone) = self.take_away(&file.to, false);
+                (removed, tests) = (Some(own), tests.and(gone));
+            } else {
+                self.tests_came(way.when, &file.path, &file.to);
+            }
+            self.seen.insert(file.to.clone());
+            self.versions.forget_copy(&file.to);
+            if way.kept != Kept::Committed {
+                self.uncommitted.insert(place.checkout.clone());
+            }
+            let as_is = way.as_is;
+            self.change(
+                way.when,
+                Some(place),
+                Kind::Merged { as_is },
+                way.shown.to_string(),
+            );
+            if let Some(change) = self.changes.last_mut() {
+                change.path = Some(file.to);
+                change.removed = removed;
+                change.tests = tests;
+                change.is_minor = file.is_minor;
+                change.origin = Some(Origin {
+                    path: file.path,
+                    kept: way.kept,
+                });
             }
         }
     }
 
-    /// git put other versions of all files in the checkout `to`. What came
-    /// there can be gone. `is_kept`: what was committed there is not.
-    pub(super) fn forget_brought(&mut self, to: Option<&Path>, is_kept: bool) {
+    /// git put other versions of the files at `path` in the checkout `to`,
+    /// or, without it, of all files there. What came there can be gone.
+    /// `from`: where git has what is there now.
+    pub(super) fn forget_brought(
+        &mut self,
+        when: When,
+        to: Option<&Path>,
+        path: Option<&Path>,
+        from: From,
+    ) {
         let commit = to.and_then(|to| self.versions.last_commit(to));
-        let commit = commit.filter(|_| is_kept).map(When::order);
+        let commit = commit.filter(|_| from != From::Other).map(When::order);
         let is_left = |(at, there): &(At, PathBuf)| {
             to.is_some_and(|to| there != to) || commit.is_some_and(|commit| *at < commit)
         };
-        for change in &mut self.changes {
+        let versions = &self.versions;
+        let is_kept = |change: &Change, origin: &Origin| {
+            let is_there = match from {
+                From::Index => origin.kept >= Kept::Staged,
+                From::Head => origin.kept == Kept::Committed,
+                From::Other => false,
+            };
+            let own = to.zip(change.path.as_deref());
+            let since = own.and_then(|(to, path)| versions.since(to, path, from));
+            is_there || since.is_some_and(|since| since.order() > change.when.order())
+        };
+        let mut gone = Vec::new();
+        for (index, change) in self.changes.iter().enumerate() {
+            let Some(origin) = &change.origin else {
+                continue;
+            };
+            let own = change.place.as_ref().map(|place| place.checkout.as_path());
+            let is_there = |to: &Path| own.is_none_or(|own| own == to);
+            let is_it = |path: &Path| {
+                change
+                    .path
+                    .as_deref()
+                    .is_some_and(|own| is_inside(own, path))
+            };
+            let is_about = to.is_none_or(is_there) && path.is_none_or(is_it);
+            if is_about && !is_kept(change, origin) {
+                gone.push(index);
+            }
+        }
+        let mut went: HashSet<(At, PathBuf)> = HashSet::new();
+        for index in gone {
+            let change = &mut self.changes[index];
+            change.turn(false, when, false);
+            let origin = change.origin.as_ref();
+            went.extend(origin.map(|origin| (change.when.order(), origin.path.clone())));
+        }
+        for change in self.changes.iter_mut().filter(|_| !went.is_empty()) {
+            if let Some(path) = change.path.clone().filter(|_| !change.came.is_empty()) {
+                change
+                    .came
+                    .retain(|(at, _)| !went.contains(&(*at, path.clone())));
+            }
+        }
+        if path.is_some() {
+            return;
+        }
+        for change in self
+            .changes
+            .iter_mut()
+            .filter(|change| change.path.is_none())
+        {
             change.came.retain(is_left);
         }
         for run in &mut self.runs {
             run.came.retain(is_left);
+        }
+    }
+
+    /// `git reset`: the index has only what is in the last commit.
+    pub(super) fn unstage_brought(&mut self, to: Option<&Path>) {
+        for change in &mut self.changes {
+            let own = change.place.as_ref().map(|place| place.checkout.as_path());
+            if let Some(origin) = change.origin.as_mut().filter(|_| own == to) {
+                if origin.kept == Kept::Staged {
+                    origin.kept = Kept::No;
+                }
+            }
+        }
+    }
+
+    /// Of each change, the arrivals that are left at the end: what came can
+    /// have been put away, or changed back.
+    pub(super) fn leave_out_what_went(&mut self) {
+        let there = self.changes.iter().filter_map(|change| {
+            let origin = change.origin.as_ref()?;
+            Some((change.when.order(), origin.path.clone()))
+        });
+        let there: HashSet<(At, PathBuf)> = there.collect();
+        for change in &mut self.changes {
+            if let Some(path) = &change.path {
+                change
+                    .came
+                    .retain(|(at, _)| there.contains(&(*at, path.clone())));
+            }
         }
     }
 
@@ -308,6 +517,45 @@ impl Reader<'_> {
         }
         found
     }
+}
+
+/// Marks the changes `own` as brought `at` that time to that checkout, and
+/// says what that is for each file. Not again when they are there already.
+/// `moved`: where a file is then.
+fn arriving<'a>(
+    own: impl Iterator<Item = &'a mut Change>,
+    at: &(At, PathBuf),
+    moved: impl Fn(&Path) -> Option<PathBuf>,
+) -> Vec<Arriving> {
+    let mut files: Vec<Arriving> = Vec::new();
+    let mut known: HashMap<PathBuf, usize> = HashMap::new();
+    for change in own {
+        if change.came.iter().any(|(_, there)| *there == at.1) {
+            continue;
+        }
+        let path = change.path.clone();
+        let to = path.as_deref().and_then(&moved);
+        if path.is_none() || to.is_some() {
+            change.came.push(at.clone());
+        }
+        let (Some(path), Some(to)) = (path, to) else {
+            continue;
+        };
+        let index = *known.entry(path.clone()).or_insert_with(|| {
+            files.push(Arriving {
+                path,
+                to,
+                removed: None,
+                tests: TestChange::default(),
+                is_minor: false,
+            });
+            files.len() - 1
+        });
+        let file = &mut files[index];
+        file.tests = std::mem::take(&mut file.tests).and(change.tests.clone());
+        (file.removed, file.is_minor) = (change.removed, change.is_minor);
+    }
+    files
 }
 
 #[cfg(test)]

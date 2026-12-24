@@ -21,6 +21,10 @@ mod work;
 mod undone;
 
 #[cfg(test)]
+#[path = "review_suites_tests.rs"]
+mod suites;
+
+#[cfg(test)]
 #[path = "review_real_tests.rs"]
 mod real;
 
@@ -85,6 +89,7 @@ fn lines(id: &str, path: &str, added: u32, removed: u32) -> LineCount {
         parts: None,
         moved: Default::default(),
         tests: Default::default(),
+        chooses: false,
         before: Before::Shown,
     }
 }
@@ -422,6 +427,17 @@ fn relative_patch_paths_are_inside_unless_they_climb_out() {
 /// `/tmp` is such a link on macOS, and what was in it is often gone.
 #[cfg(unix)]
 #[test]
+fn a_path_is_inside_a_folder_by_its_text() {
+    for path in ["/a/b", "/a/b/c.ts", "/a/bc", "/a", "/", "a/b", ""] {
+        for folder in ["/a/b", "/a", "/", "/a/b/c.ts", "a", ""] {
+            let (path, folder) = (Path::new(path), Path::new(folder));
+            let expected = path.starts_with(folder);
+            assert_eq!(is_inside(path, folder), expected, "{path:?} {folder:?}");
+        }
+    }
+}
+
+#[test]
 fn a_path_is_real_as_far_as_it_exists() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path().canonicalize().unwrap();
@@ -720,6 +736,9 @@ fn history_rewrites() {
         "git reset HEAD file",
         "git rebase --abort",
         "git commit -m 'force push docs'",
+        // Only shown.
+        "git push --dry-run --force origin main",
+        "git push -n -f origin main",
         "git branch -d merged",
         "echo git push --force",
         "git log --oneline",
@@ -1132,7 +1151,7 @@ fn a_piped_run_has_the_result_its_output_shows() {
     assert_eq!(review.verdict.level, VerdictLevel::Clear);
     assert_eq!(
         review.verdict.text,
-        "No flags. The result of the last test run is not known."
+        "No flags. The result of the last test run (`cargo test 2>&1 | tail -5`) is not known."
     );
     let last = &review.commands.items[1];
     assert_eq!(last.result, Some(RunResult::Unknown));

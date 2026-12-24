@@ -12,7 +12,8 @@
 use super::command_files::{edits_in_place, files, placed, works_in};
 use super::review_code::{replaced_by_code, Replaced};
 use super::review_danger::Access;
-use super::review_launchers::{launched, said_around};
+use super::review_launchers::{launch, launched, said_around};
+use super::review_lists::said_by_list;
 use super::review_options::Meaning;
 use super::review_programs::{changes, done_by, is_agent, is_known_program, Context};
 use super::review_rules::GIT_OPTIONS;
@@ -46,6 +47,9 @@ pub(crate) struct Act {
     pub run: Option<Segment>,
     /// What the commands around a run say about it: `nvm use 18 && …`.
     pub around: Vec<Meaning>,
+    /// Of a run in a container: the files and folders of this computer that it
+    /// has as they are.
+    pub mounted: Option<Vec<PathBuf>>,
     /// The texts that an edit puts in the place of others, when it tells.
     pub replaced: Vec<(String, String)>,
     /// Lines of the files that it edits or writes can be gone then, or made
@@ -132,17 +136,25 @@ pub(crate) fn acts(command: &str, start: Option<&Path>, home: Option<&Path>) -> 
     let mut out = Vec::new();
     // `npm test | tee log`: a file with what a run prints is no edit.
     let mut in_run = false;
-    let commands = segments.iter().zip(placed(&segments, start, home));
-    for (at, (as_written, command_at)) in commands.enumerate() {
+    let commands = placed(&segments, start, home);
+    for (at, (as_written, command_at)) in segments.iter().zip(&commands).enumerate() {
         let segment = &command_at.segment;
         let is_here = !segment.remote;
         let folder = works_in(&segment.words, command_at.folder.as_deref(), home);
         let folder = folder.filter(|_| is_here);
         let mut add = |does: Does, folder: Option<PathBuf>| {
-            let around = match does {
-                Does::Run => said_around(as_written, &command_at.set),
-                _ => Vec::new(),
+            let is_run = does == Does::Run;
+            let around = match is_run {
+                true => {
+                    let mut around = said_around(as_written, &command_at.set);
+                    around.extend(said_by_list(&commands, at));
+                    around
+                }
+                false => Vec::new(),
             };
+            let launch = is_run.then(|| launch(&segment.words)).flatten();
+            let container = launch.and_then(|launch| launch.container);
+            let started_in = command_at.folder.as_deref();
             let is_edit = matches!(does, Does::Edit(_));
             let written = match does {
                 Does::Edit(_) | Does::Write(_) => printed(segment),
@@ -162,13 +174,14 @@ pub(crate) fn acts(command: &str, start: Option<&Path>, home: Option<&Path>) -> 
             out.push(Act {
                 at,
                 folder,
-                text: match does {
-                    Does::Run => shown_words(&as_written.words),
-                    _ => shown(as_written),
+                text: match is_run {
+                    true => shown_words(&as_written.words),
+                    false => shown(as_written),
                 },
-                run: (does == Does::Run).then(|| segment.clone()),
+                run: is_run.then(|| segment.clone()),
                 does,
                 around,
+                mounted: container.map(|container| container.has(started_in, home)),
                 replaced,
                 cuts,
                 written: written.filter(|_| !is_edit),
@@ -544,7 +557,13 @@ fn git(args: &[String], cx: &Context) -> Option<Does> {
         },
         "reset" if has(&["--keep", "--merge"]) => Does::FromGit,
         "reset" => Does::Unstage,
-        "clean" => (!has(&["--dry-run", "-n"])).then_some(Does::FromGit)?,
+        "clean" => {
+            let is_dry = |arg: &String| {
+                arg == "--dry-run"
+                    || (!arg.starts_with("--") && arg.starts_with('-') && arg.contains('n'))
+            };
+            (!args.iter().any(is_dry)).then_some(Does::FromGit)?
+        }
         "submodule" => has(&["update", "add", "sync"]).then_some(Does::FromGit)?,
         "lfs" => has(&["pull", "checkout"]).then_some(Does::FromGit)?,
         _ if GIT_LEAVES_FILES.contains(&command) => return None,
@@ -1003,6 +1022,7 @@ mod tests {
                     "git add -N a.ts",
                     "git add",
                     "git clean -n",
+                    "git clean -fdn",
                     "git stash list",
                     "git stash show -p",
                     "git apply --check fix.patch",

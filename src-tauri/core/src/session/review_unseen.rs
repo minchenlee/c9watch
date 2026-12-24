@@ -10,7 +10,7 @@
 //! server (for Xcode, for a browser).
 
 use super::review::{CheckKind, RunResult};
-use super::review_launchers::launch;
+use super::review_launchers::{launch, launched};
 use super::review_programs::is_known_program;
 use super::review_rules::pattern;
 use super::review_rules::GIT_OPTIONS;
@@ -19,7 +19,7 @@ use super::review_runners::{
     run_at, script_at, tool_name,
 };
 use super::shell::{is_assignment, skip_options, Segment, SHELL_PROGRAMS};
-use super::test_output::{may_be_result, said_at_end, By, Said};
+use super::test_output::{ends_with_failure, may_be_result, said_at_end, By, Said};
 use regex::Regex;
 use std::sync::LazyLock;
 
@@ -140,8 +140,12 @@ pub(super) fn can(segment: &Segment) -> Option<Can> {
         return None;
     }
     let name = tool_name(program);
-    // Runs the workflows of GitHub here.
-    let is_act = name == "gh" && args.first().is_some_and(|command| command == "act");
+    // Runs the workflows of GitHub here, all when it is given no job.
+    let is_act = match name.as_str() {
+        "act" => known.is_some() && !has(&["-j", "--job"]),
+        "gh" => args.first().is_some_and(|command| command == "act"),
+        _ => false,
+    };
     if is_act || (AGENTS.contains(&name.as_str()) && has(AT_WORK)) {
         return Some(Can::Test);
     }
@@ -416,15 +420,36 @@ pub(super) fn starts_others(segment: &Segment) -> bool {
     CONTAINERS.contains(&name.as_str()) || !is_known_program(&name)
 }
 
+/// Whether a part of a command starts a script or a program of the project by
+/// its file (`node tools/report.mjs`, `./run.sh`), or a script of
+/// `package.json`. It can have checks of its own, whatever it is called. A tool
+/// that builds the project says in the same words that it could not.
+pub(super) fn starts_a_script(segment: &Segment) -> bool {
+    let program = launched(&segment.words).and_then(|words| words.split_first());
+    let Some((program, args)) = program else {
+        return false;
+    };
+    let name = tool_name(program);
+    if is_interpreter(&name) || SHELL_PROGRAMS.contains(&name.as_str()) {
+        return script_at(&name, args).is_some();
+    }
+    if MANAGERS.contains(&name.as_str()) {
+        let command = args.get(manager_command(&name, args));
+        return command.is_some_and(|command| matches!(command.as_str(), "run" | "run-script"));
+    }
+    let is_builder = [BY_TARGET, BUILDERS, CONTAINERS]
+        .iter()
+        .any(|tools| tools.contains(&name.as_str()));
+    program.contains('/') && !is_builder && !is_known_program(&name)
+}
+
 /// The result of tests that the output of `command`, which is no known run,
 /// shows all the same.
 pub(crate) fn shows_tests(command: &str, output: &str) -> Option<RunResult> {
     if !may_be_result(output) {
         return None;
     }
-    let segments = commands_in(command);
-    let is_known = segments.iter().any(|segment| run_at(segment).is_some());
-    if is_known || !segments.iter().any(starts_others) {
+    if !can_show_others(command) {
         return None;
     }
     match said_at_end(output)? {
@@ -433,6 +458,20 @@ pub(crate) fn shows_tests(command: &str, output: &str) -> Option<RunResult> {
         Said::Unclear(_) | Said::PartFailed(_) => Some(RunResult::Unknown),
         _ => None,
     }
+}
+
+/// Whether the output of `command`, which is no known run, ends with words of
+/// a failure.
+pub(crate) fn says_failed(command: &str, output: &str) -> bool {
+    ends_with_failure(output) && can_show_others(command)
+}
+
+/// Whether the output of `command` can show what something else did, and no
+/// known run.
+fn can_show_others(command: &str) -> bool {
+    let segments = commands_in(command);
+    let is_known = segments.iter().any(|segment| run_at(segment).is_some());
+    !is_known && segments.iter().any(starts_others)
 }
 
 #[cfg(test)]
@@ -448,6 +487,7 @@ mod tests {
     fn a_command_can_run_tests_with_a_tool_that_is_not_known() {
         for command in [
             "apptester run",
+            "act",
             "gh act",
             "gh act -j build",
             "please test",
@@ -504,6 +544,8 @@ mod tests {
             "cargo clippy --all-targets",
             // No tests.
             "apptester --help",
+            "act -l",
+            "act -j lint",
             "docker ps --filter name=test",
             "docker compose logs test",
             "gh pr view 12",

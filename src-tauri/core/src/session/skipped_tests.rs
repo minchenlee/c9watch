@@ -6,6 +6,7 @@
 use super::activity::Before;
 use super::review::is_test_path;
 use super::review_rules::pattern;
+use super::test_choice::{Choices, Chooses};
 use regex::Regex;
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -32,6 +33,10 @@ pub(crate) struct EditedLines {
     changed: (String, String),
     /// Of all of these, only what differs in them.
     parts: (DefaultHasher, DefaultHasher),
+    chooses: Option<Chooses>,
+    /// Of the lines that it took away, and of those that it added, what can
+    /// decide which tests run.
+    choices: [Choices; 2],
 }
 
 /// A line that names a test, or skips one.
@@ -56,8 +61,10 @@ enum Holds {
     NoTests,
     /// What has a title: `it('logs in', …)`.
     Titles,
-    /// Also a function, by its name: `def test_login`, `func TestLogin`.
+    /// Also a function, by its name: `def test_login`.
     Named,
+    /// Only one with a capital letter: `func TestLogin`.
+    NamedInGo,
     /// Or by what is above it: `@Test`.
     Marked,
     /// Only by that: `#[test]` in `src/login.rs`, which holds the code too.
@@ -96,6 +103,7 @@ impl EditedLines {
         Self {
             markers: markers(path),
             holds: Holds::of(path),
+            chooses: Chooses::of(path),
             ..Self::default()
         }
     }
@@ -209,6 +217,13 @@ impl EditedLines {
         only_in_one(&self.running(Side::Old), &self.running(Side::New))
     }
 
+    /// Whether other tests can run now, though none of them is gone by its
+    /// name: see [`super::test_choice`].
+    pub fn chooses(&self) -> bool {
+        let [old, new] = &self.choices;
+        self.chooses.is_some_and(|own| old.differ_from(new, own))
+    }
+
     /// The tests in one of the two texts, `side`, without those that it skips.
     /// Of the suites, those that only the other text skips: these are tests
     /// that run, whatever their names are.
@@ -309,6 +324,13 @@ impl EditedLines {
         };
         text.push_str(line);
         text.push('\n');
+        if let Some(chooses) = self.chooses {
+            match side {
+                Side::Old => self.choices[0].read(chooses, line),
+                Side::New => self.choices[1].read(chooses, line),
+                Side::Both | Side::Gap => {}
+            }
+        }
         let name = name_of_test(line);
         let is_test = self.is_test(side, line, name.as_ref());
         let Some(markers) = self.markers else {
@@ -343,7 +365,7 @@ impl EditedLines {
         match self.holds {
             Holds::NoTests => return [false; 2],
             Holds::Titles => return [is_one && name.is_some_and(|name| name.is_title); 2],
-            Holds::Named | Holds::Marked | Holds::MarkedOnly => {}
+            Holds::Named | Holds::NamedInGo | Holds::Marked | Holds::MarkedOnly => {}
         }
         let has_mark = is_mark(line);
         let is_there = [side != Side::New, side != Side::Old];
@@ -356,6 +378,7 @@ impl EditedLines {
                 let is_marked = has_mark || *above == Above::Mark;
                 let is_named = name.is_title || is_name_of_test(&name.text);
                 match self.holds {
+                    Holds::NamedInGo => is_named && !name.text.starts_with("test"),
                     Holds::MarkedOnly => is_marked,
                     Holds::Marked => is_named || is_marked || *above == Above::Unknown,
                     _ => is_named,
@@ -384,6 +407,7 @@ impl Holds {
             "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts" | "svelte" | "vue" => {
                 Self::Titles
             }
+            "go" => Self::NamedInGo,
             _ => Self::Named,
         }
     }
@@ -878,6 +902,8 @@ mod tests {
                 1,
             ),
             ("a_test.go", "\tt.Run(\"empty\", func(t *testing.T) {", 1),
+            // Go does not run it by that name.
+            ("a_test.go", "func testA(t *testing.T) {}", 0),
             (
                 "src/a.rs",
                 "fn a() {}\n\n#[test]\nfn b() {}\n\nfn c() {}",
@@ -984,6 +1010,25 @@ mod tests {
         ] {
             assert_eq!(tests_of(path, old, new), tests, "{path}: {new}");
         }
+    }
+
+    #[test]
+    fn a_change_of_what_decides_which_tests_run() {
+        let chooses = |path: &str, old: &str, new: &str| {
+            let mut edit = EditedLines::of(path);
+            edit.replace(old, new);
+            edit.chooses()
+        };
+        let config = "vitest.config.ts";
+        assert!(chooses(config, "test: {", "test: {\nexclude: ['a'],"));
+        assert!(!chooses(config, "root: 'a',", "root: 'b',"));
+        // It was there before.
+        assert!(!chooses(
+            config,
+            "exclude: ['a'],",
+            "root: 'b',\nexclude: ['a'],"
+        ));
+        assert!(!chooses("src/a.ts", "if (a) {", "if (b) {"));
     }
 
     #[test]

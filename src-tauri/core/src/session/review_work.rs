@@ -15,6 +15,8 @@
 //!   folder or above, in its language, and of all tests there
 //!   ([`Scope::part_for`]). It took the files as they were then, not those of
 //!   an older build or in a container ([`builds`]).
+//! - The same is so of each test suite of the project that ran before
+//!   ([`suites`]).
 //! - No command after it changed files, or can have
 //!   ([`super::shell_edits`]), and nothing was changed back ([`undone`]).
 //! - The tests that failed are still there ([`lost_tests`]).
@@ -29,22 +31,27 @@
 use super::activity::{ActivityDetail, ActivityEvent, ActivityStatus, Before};
 use super::command_files::is_example;
 use super::git_output::GitSaid;
-use super::review::{absolute_path, is_test_path, needs_no_test, CheckKind, RunResult, Tested};
+use super::review::{
+    absolute_path, is_inside, is_same, is_test_path, needs_no_test, CheckKind, RunResult, Tested,
+};
 use super::review_places::{Manifest, Place, Places};
 use super::review_runners::{commands_in, name_parts};
 use super::review_runs::{EachRun, RunOutcome, Went};
-use super::review_scope::{language_of, Old, Part, Relation, Scope};
+use super::review_scope::{language_about, language_of, Old, Part, Relation, Scope};
 use super::review_shown::{is_from_code, ShownChanges};
 use super::review_subagents::Record;
+use super::shell::{RedirectKind, Segment};
 use super::shell_edits::{acts, new_branch, Act, Does, From};
 use super::skipped_tests::EditedLines;
+use super::test_choice::Chooses;
 use again::UnseenRun;
-use arrivals::{is_made_by_claude, Branches, Brought};
-use builds::{builds, built, can_miss, Build};
+use arrivals::{is_made_by_claude, Branches, Brought, Kept, Origin, Way};
+use builds::{builds, built, can_miss, image, Build, Later};
 use lost_tests::{holds_tests, KnownTests, Named, Removed, TestChange};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use suites::{suites, Suite};
 use undone::{has_worked, is_skipped, is_sure, Doubt, Versions};
 
 #[path = "review_again.rs"]
@@ -55,6 +62,8 @@ mod arrivals;
 mod builds;
 #[path = "review_lost_tests.rs"]
 mod lost_tests;
+#[path = "review_suites.rs"]
+mod suites;
 #[path = "review_undone.rs"]
 mod undone;
 
@@ -94,6 +103,8 @@ pub(super) struct Edit<'a> {
     /// The tests that it took out of the file or turned off, and those that it
     /// put in ([`EditedLines::tests`]). `None`: the record does not show it.
     pub tests: Option<&'a (Vec<u64>, Vec<u64>)>,
+    /// Other tests can run since: see [`EditedLines::chooses`].
+    pub chooses: bool,
     pub before: Before,
 }
 
@@ -123,6 +134,8 @@ pub(super) struct Work {
     restored: i64,
     /// The tests in the files at the end.
     known: KnownTests,
+    /// The files and folders that a command removed for good.
+    removed: HashSet<PathBuf>,
     places: Places,
 }
 
@@ -199,6 +212,8 @@ struct Ran {
     /// When what it ran was built last, if it does not take the files as they
     /// are ([`Old`]). `None`: not known.
     built: Option<When>,
+    /// The one that it ran in.
+    container: Option<Container>,
     /// `None`: not known.
     place: Option<Place>,
     /// It says nothing about the work: it did not run on all the changes, or
@@ -217,6 +232,25 @@ struct Ran {
     /// It ran in a checkout that a subagent had for itself. No flag comes from
     /// it.
     is_apart: bool,
+}
+
+/// What a container has of the files of this computer.
+struct Container {
+    /// Those that it has as they are.
+    mounted: Vec<PathBuf>,
+    /// When its image was built, and the folder whose files are in it. `None`:
+    /// not known.
+    image: Option<(When, PathBuf)>,
+}
+
+impl Container {
+    /// Whether it has what is at `path` as it is since `when`.
+    fn has(&self, path: &Path, when: When) -> bool {
+        let is_in_image =
+            |(built, folder): &(When, PathBuf)| is_inside(path, folder) && !can_miss(*built, when);
+        self.mounted.iter().any(|mount| is_inside(path, mount))
+            || self.image.as_ref().is_some_and(is_in_image)
+    }
 }
 
 impl Ran {
@@ -240,6 +274,7 @@ impl Ran {
             && self.when.agent == other.when.agent
             && self.is_after_arrival == other.is_after_arrival
             && self.ran == other.ran
+            && self.run.summaries.counts == other.run.summaries.counts
             && self.lost_tests == other.lost_tests
             && self.came == other.came
     }
@@ -248,6 +283,14 @@ impl Ran {
     /// `path`.
     fn knows(&self, path: &Path) -> bool {
         self.scope.knows(path, &self.run.summaries.tools)
+    }
+
+    /// Whether fewer tests ran than in `other`, as far as the output of both
+    /// tells.
+    fn has_fewer_than(&self, other: &Self) -> bool {
+        let is_less = self.ran.zip(other.ran);
+        is_less.is_some_and(|(own, others)| own < others)
+            || self.run.summaries.has_fewer(&other.run.summaries)
     }
 
     fn has_tested(&self) -> bool {
@@ -297,6 +340,8 @@ struct Change {
     is_turned_by_edit: bool,
     /// When it came to other checkouts ([`arrivals`]).
     came: Vec<(At, PathBuf)>,
+    /// It is what came of a change in another checkout.
+    origin: Option<Origin>,
 }
 
 /// Changes that were put away and not brought back.
@@ -424,6 +469,7 @@ impl Work {
             doubts: Vec::new(),
             turned: Vec::new(),
             unseen: Vec::new(),
+            with_tests: HashSet::new(),
             builds: Vec::new(),
             restored: i64::MIN,
             shown: ShownChanges::default(),
@@ -577,6 +623,12 @@ impl Work {
             .or_else(|| self.why_failing(last, shown))
             .or_else(|| self.why_removed())
             .or_else(|| {
+                let failed = self.unseen_failure()?;
+                Some(format!(
+                    "{failed}, which may have run tests, failed and was not run again"
+                ))
+            })
+            .or_else(|| {
                 let open = self.why_open(run);
                 match is_known {
                     true => open,
@@ -706,7 +758,10 @@ impl Work {
         let turned = turned.map(|change| (change, change.turned(), true));
         let open = made.chain(turned);
         let index = Index::of(self);
-        let open = open.filter(|(change, when, _)| !self.is_tested(change, *when, &index));
+        let open = open.filter(|(change, when, _)| {
+            !self.is_tested(change, *when, &index)
+                || self.not_run_again(change, *when, &index).is_some()
+        });
         // First what came after the last run, and first what is sure.
         let (change, when, is_turned) = open.min_by_key(|(change, when, is_turned)| {
             let is_before = !when.is_after(last.when);
@@ -726,7 +781,10 @@ impl Work {
             (true, false, true) if change.kind == Kind::Possible => {
                 format!("`{shown}` ran after it and may have changed files")
             }
-            (true, false, true) => format!("`{shown}` changed files after it{since}"),
+            (true, false, true) => {
+                let files = self.files_of(change);
+                format!("`{shown}` changed {files} after it{since}")
+            }
             (true, false, false) => format!("`{shown}` was edited after it{since}"),
             (true, true, true) if is_other => {
                 format!("what `{shown}` changed was changed back after it")
@@ -737,7 +795,11 @@ impl Work {
             (true, true, false) if is_other => format!("`{shown}` was changed back after it"),
             (true, true, false) => format!("`{shown}` was edited after it and changed back since"),
             (false, _, _) => {
+                let came = change.origin.as_ref().map(|_| change.name_in_checkout());
                 let what = match (is_turned, is_command) {
+                    (false, true) if came.is_some() => {
+                        format!("`{shown}` brought `{}`", came.unwrap_or_default())
+                    }
                     (false, true) => format!("`{shown}` ran"),
                     (false, false) => format!("`{shown}` was edited"),
                     (true, true) => format!("what `{shown}` changed was changed back"),
@@ -748,14 +810,33 @@ impl Work {
         })
     }
 
+    /// What a command changed, when its words do not say it: `python3 -`.
+    fn files_of(&self, change: &Change) -> String {
+        let name = change.path.as_deref().and_then(Path::file_name);
+        let is_said = |name: &OsStr| change.shown.contains(&*name.to_string_lossy());
+        if name.is_none_or(is_said) {
+            return "files".to_string();
+        }
+        let mut others = self.changes.iter().filter(|other| {
+            let is_other = other.path.is_some() && other.path != change.path;
+            is_other && other.when.order() == change.when.order()
+        });
+        let more = others.next().map_or("", |_| " and other files");
+        format!("`{}`{more}", change.name_in_checkout())
+    }
+
     /// Why no run that passed after `when`, when `what` was done, shows that
     /// the work is right with `change`.
     fn why_no_pass(&self, change: &Change, when: When, what: &str, index: &Index) -> String {
-        let passes = self
-            .passes()
-            .filter(|run| index.is_after_all(run, change, when));
+        let is_tested = self.is_tested(change, when, index);
+        let missing = is_tested.then(|| self.not_run_again(change, when, index));
+        if let Some(run) = missing.flatten() {
+            return self.why_not_enough(run, (change, when, what), index);
+        }
+        let is_after_all = index.after_all(change, when);
+        let passes = self.passes().filter(|run| is_after_all(run));
         let gap = passes.filter_map(|run| self.gap(run, change, when)).max();
-        let language = change.path.as_deref().and_then(language_of);
+        let language = change.path.as_deref().and_then(language_about);
         match (gap, language) {
             (Some(Gap::Part { part, is_test }), _) => match (part, is_test) {
                 (Part::Package(name), true) => {
@@ -764,13 +845,20 @@ impl Work {
                 (Part::Package(name), false) => {
                     format!("only the package `{name}` was checked after {what}")
                 }
+                (Part::Packages, true) => {
+                    format!("only the packages of the workspace were tested after {what}")
+                }
+                (Part::Packages, false) => {
+                    format!("only the packages of the workspace were checked after {what}")
+                }
+                (Part::Script(name), _) => format!("only `{name}` ran after {what}"),
                 (Part::Chosen, true) => format!("only selected tests ran after {what}"),
                 (Part::Chosen, false) => format!("only selected files were checked after {what}"),
             },
             (Some(Gap::Old(Old::Container)), _) => format!(
                 "it ran in a container, and the record does not show that this has the files as they were after {what}"
             ),
-            (Some(Gap::Old(Old::Build)), _) => {
+            (Some(Gap::Old(Old::Build | Old::Program)), _) => {
                 format!("it ran what was built before, and the record does not show that this was after {what}")
             }
             (Some(Gap::Language), Some(language)) => {
@@ -784,10 +872,11 @@ impl Work {
     /// made then, or undone. When it came to another checkout, what brought it
     /// is a change there.
     fn is_tested(&self, change: &Change, when: When, index: &Index) -> bool {
+        let is_after_all = index.after_all(change, when);
         change.came_after(when)
-            || index.passes_for(change).any(|run| {
-                index.is_after_all(run, change, when) && self.gap(run, change, when).is_none()
-            })
+            || index
+                .passes_for(change)
+                .any(|run| is_after_all(run) && self.gap(run, change, when).is_none())
     }
 
     /// Why `run` does not show that the work is right with `change`, which
@@ -825,10 +914,9 @@ impl Work {
         let run = &self.runs[at];
         // By a run of the same tests, if there were no fewer of them.
         let fixed_by = |by: usize| {
-            let is_fewer = match (self.runs[by].ran, run.ran) {
-                (Some(now), Some(then)) => *scope == run.scope && now < then,
-                _ => false,
-            };
+            let again = &self.runs[by];
+            let is_of_all = || self.relation(at, &run.scope, by) == Relation::Covers;
+            let is_fewer = again.has_fewer_than(run) && is_of_all();
             match is_fewer || run.lost_tests.is_some() {
                 true => Stands::Fewer,
                 false => Stands::Fixed(by),
@@ -930,7 +1018,15 @@ impl Change {
     /// known.
     fn is_in(&self, place: &Place) -> bool {
         let own = self.place.as_ref();
-        own.is_none_or(|own| own.checkout == place.checkout)
+        own.is_none_or(|own| is_same(&own.checkout, &place.checkout))
+    }
+
+    /// Its file, from the folder of the checkout.
+    fn name_in_checkout(&self) -> String {
+        let checkout = self.place.as_ref().map(|place| place.checkout.as_path());
+        let path = self.path.as_deref().unwrap_or(Path::new(""));
+        let inner = checkout.and_then(|checkout| path.strip_prefix(checkout).ok());
+        inner.unwrap_or(path).display().to_string()
     }
 
     /// Whether the agent changed a file of code.
@@ -943,6 +1039,7 @@ impl Change {
 /// What is asked for each change: a session can have thousands.
 struct Index<'a> {
     passes: HashMap<&'a Path, Vec<&'a Ran>>,
+    suites: Vec<Suite<'a>>,
     /// When each file was changed last, by each agent.
     files: HashMap<&'a Path, Vec<When>>,
     /// The same of the commands that do not show which files they changed, by
@@ -966,8 +1063,10 @@ impl<'a> Index<'a> {
                 None => last.push(change.when),
             }
         }
+        let passes = passes_by_checkout(&work.runs);
         Self {
-            passes: passes_by_checkout(&work.runs),
+            suites: suites(work, &passes),
+            passes,
             files,
             unnamed,
         }
@@ -982,20 +1081,21 @@ impl<'a> Index<'a> {
         there.chain(all.into_iter().flatten()).copied()
     }
 
-    /// Whether `run` came after `when`, and after all else that can have
+    /// Whether a run came after `when`, and after all else that can have
     /// changed the file of `change`.
-    fn is_after_all(&self, run: &Ran, change: &Change, when: When) -> bool {
-        let is_later = |others: &Vec<When>| others.iter().any(|other| other.is_after(run.when));
-        let is_touched = |path: &Path| {
-            let own = change.place.as_ref().map(|place| place.checkout.as_path());
-            let mut there = [None, own].into_iter();
-            self.files.get(path).is_some_and(is_later)
-                || match own {
-                    Some(_) => there.any(|at| self.unnamed.get(&at).is_some_and(is_later)),
-                    None => self.unnamed.values().any(is_later),
+    fn after_all(&self, change: &Change, when: When) -> impl Fn(&Ran) -> bool {
+        let mut all = vec![when];
+        if let Some(path) = &change.path {
+            all.extend(self.files.get(path.as_path()).into_iter().flatten());
+            match change.place.as_ref().map(|place| place.checkout.as_path()) {
+                Some(own) => {
+                    let there = [None, Some(own)].map(|at| self.unnamed.get(&at));
+                    all.extend(there.into_iter().flatten().flatten());
                 }
-        };
-        !when.is_after(run.when) && !change.path.as_deref().is_some_and(is_touched)
+                None => all.extend(self.unnamed.values().flatten()),
+            }
+        }
+        move |run| !all.iter().any(|when| when.is_after(run.when))
     }
 }
 
@@ -1044,6 +1144,9 @@ struct Reader<'a> {
     /// See [`Work::turned`].
     turned: Vec<Change>,
     unseen: Vec<UnseenRun>,
+    /// The commands that said of tests of their own that they failed, by their
+    /// words.
+    with_tests: HashSet<String>,
     builds: Vec<Build>,
     restored: i64,
     shown: ShownChanges,
@@ -1108,7 +1211,9 @@ impl Reader<'_> {
         self.look_for_unseen(command, &segments, &acts);
         let of_command = self.when(command.event);
         let is_ok_there = is_ok.filter(|_| !in_background);
-        let own = builds(&segments, &acts, runs, of_command, is_ok_there);
+        let start = self.record.folders.get(&command.event.seq);
+        let start = (of_command, start.map(PathBuf::as_path), self.home);
+        let own = builds(&segments, &acts, runs, start, is_ok_there);
         self.builds.extend(own);
         for (part, act) in acts.into_iter().enumerate() {
             if act.does != Does::Run && is_skipped(&segments, runs, act.at) {
@@ -1152,11 +1257,20 @@ impl Reader<'_> {
                     let manifest = |folder: &Path| self.places.manifest(folder);
                     let segment = act.run.as_ref().unwrap_or(&segments[act.at]);
                     let scope = Scope::of(segment, &act.around, folder, manifest);
+                    let usual = |folder: &Path| self.places.usual_of_pytest(folder);
+                    let scope = scope.map(|scope| scope.with_usual(usual));
                     let old = scope.as_ref().and_then(|scope| scope.old);
-                    let words = &segments[act.at].words;
-                    let from = act.folder.as_deref();
-                    let built =
-                        old.and_then(|old| built(&self.builds, old, words, from, act.at, when));
+                    let later = Later {
+                        words: &segments[act.at].words,
+                        folder: act.folder.as_deref(),
+                        at: act.at,
+                        when,
+                    };
+                    let built = old.and_then(|_| built(&self.builds, later));
+                    let container = act.mounted.map(|mounted| Container {
+                        mounted,
+                        image: image(&self.builds, later),
+                    });
                     self.runs.extend(run.zip(scope).map(|(run, scope)| Ran {
                         when: ended,
                         command: at,
@@ -1166,6 +1280,7 @@ impl Reader<'_> {
                         run: run.clone(),
                         scope,
                         built,
+                        container,
                         place,
                         is_on_part: false,
                         is_after_arrival: false,
@@ -1181,7 +1296,7 @@ impl Reader<'_> {
                         true => Kind::Possible,
                         false => Kind::Own,
                     };
-                    self.change(ended, place, kind, shown);
+                    self.change(ended, place, kind, shown.clone());
                     if act.cuts {
                         self.can_cut(checkout.as_deref());
                     }
@@ -1190,23 +1305,49 @@ impl Reader<'_> {
                         words[0] == "git" && words.iter().any(|word| word == command)
                     };
                     if is_of_git("revert") || words.iter().any(|word| word == "--abort") {
-                        self.forget_brought(checkout.as_deref(), false);
+                        self.forget_brought(when, checkout.as_deref(), None, From::Other);
                     } else if has_merged() {
-                        let is_range = words.iter().any(|word| word.contains(".."));
-                        let (from, brought) = match is_of_git("cherry-pick") {
-                            true if is_range => (named(), Brought::Commits),
-                            true => (named(), Brought::LastCommit),
-                            false => (text.to_string(), Brought::Changes),
+                        let has = |options: &[&str]| {
+                            words.iter().any(|word| options.contains(&word.as_str()))
                         };
-                        self.bring(when, &from, checkout.as_deref(), brought);
+                        let is_range = words.iter().any(|word| word.contains(".."));
+                        let (from, brought, kept) = match is_of_git("cherry-pick") {
+                            true => {
+                                let brought = match is_range {
+                                    true => Brought::Commits,
+                                    false => Brought::LastCommit,
+                                };
+                                let kept = match has(&["-n", "--no-commit"]) {
+                                    true => Kept::Staged,
+                                    false => Kept::Committed,
+                                };
+                                (named(), brought, kept)
+                            }
+                            false if has(&["--index", "--3way", "-3"]) => {
+                                (text.to_string(), Brought::Changes, Kept::Staged)
+                            }
+                            false => (text.to_string(), Brought::Changes, Kept::No),
+                        };
+                        let way = Way {
+                            when,
+                            shown: &shown,
+                            brought,
+                            as_is: false,
+                            kept,
+                        };
+                        self.bring(&from, checkout.as_deref(), way);
                     }
                 }
                 Does::Edit(paths) => {
+                    let is_shown = !act.replaced.is_empty() && !act.cuts;
                     for path in paths {
                         let lines = lines_of(&path, &act.replaced);
                         let parts = lines.parts();
                         let undoes = self.may_turn_around(when, &path, parts);
+                        let chooses = is_shown.then(|| lines.chooses());
+                        let chooses = self.can_choose(&path, &said_in(part), chooses);
                         let tests = self.edit_tests(when, &path, Some(&lines.tests()), act.cuts);
+                        let tests = tests.choosing(chooses);
                         let skips = lines.skips();
                         let change = self.change_file(ended, path, None, skips, shown.clone());
                         if let Some(change) = change {
@@ -1226,17 +1367,26 @@ impl Reader<'_> {
                             let new = text.map(|text| [(String::new(), text.to_string())]);
                             let new = new.map(|new| lines_of(&path, &new).tests().1);
                             let can_replace = self.can_replace(&path);
-                            self.write_tests(when, &path, new.as_deref(), can_replace)
+                            let chooses = self.can_choose_anew(&path, text);
+                            let tests = self.write_tests(when, &path, new.as_deref(), can_replace);
+                            tests.choosing(chooses)
                         });
                         self.write_file(ended, path, shown.clone(), tests.unwrap_or_default());
                     }
                 }
                 Does::Patch(path) => {
                     self.patched(when, path, place.as_ref());
-                    self.change(ended, place, Kind::Own, shown);
+                    self.change(ended, place, Kind::Own, shown.clone());
                     self.can_cut(checkout.as_deref());
                     if is_sure() {
-                        self.bring(when, text, checkout.as_deref(), Brought::Changes);
+                        let way = Way {
+                            when,
+                            shown: &shown,
+                            brought: Brought::Changes,
+                            as_is: false,
+                            kept: Kept::No,
+                        };
+                        self.bring(text, checkout.as_deref(), way);
                     }
                 }
                 Does::Empty(paths) => {
@@ -1326,7 +1476,7 @@ impl Reader<'_> {
                         let is_sure = is_sure();
                         self.copy(ended, &paths, &to, is_sure, &shown);
                         if is_sure {
-                            self.bring_files(when, &paths, &to);
+                            self.bring_files(when, &paths, &to, &shown);
                         }
                     }
                 }
@@ -1345,25 +1495,49 @@ impl Reader<'_> {
                         _ => Kind::FromGit,
                     };
                     self.versions.forget_git(checkout.as_deref());
-                    self.change(when, place, kind, shown);
+                    self.change(when, place, kind, shown.clone());
                     self.can_cut(checkout.as_deref());
                     if let Some(change) = self.changes.last_mut() {
                         // What is gone is what others decided.
                         change.tests.cut = None;
                     }
-                    if segments[act.at].words.iter().any(|word| word == "--abort") {
-                        self.forget_brought(checkout.as_deref(), false);
-                    } else if has_merged() {
-                        self.bring(when, &named(), checkout.as_deref(), Brought::Commits);
+                    let words = &segments[act.at].words;
+                    let has = |option: &str| words.iter().any(|word| word == option);
+                    // `-s ours`: it takes nothing of the other branch.
+                    let is_ours = words.iter().any(|word| {
+                        matches!(word.as_str(), "ours" | "-sours" | "-Xours")
+                            || word.ends_with("=ours")
+                    });
+                    if has("--abort") {
+                        self.forget_brought(when, checkout.as_deref(), None, From::Other);
+                    } else if has_merged() && !is_ours {
+                        let way = Way {
+                            when,
+                            shown: &shown,
+                            brought: Brought::Commits,
+                            as_is,
+                            kept: match has("--squash") || has("--no-commit") {
+                                true => Kept::Staged,
+                                false => Kept::Committed,
+                            },
+                        };
+                        self.bring(&named(), checkout.as_deref(), way);
                     }
                 }
                 Does::FromGit => {
                     self.versions.forget_git(checkout.as_deref());
-                    self.change(when, place, Kind::FromGit, shown);
+                    self.change(when, place, Kind::FromGit, shown.clone());
                     self.can_cut(checkout.as_deref());
-                    self.forget_brought(checkout.as_deref(), false);
+                    self.forget_brought(when, checkout.as_deref(), None, From::Other);
                     if !has_failed && is_sure() {
-                        self.bring(when, &named(), checkout.as_deref(), Brought::Commits);
+                        let way = Way {
+                            when,
+                            shown: &shown,
+                            brought: Brought::Commits,
+                            as_is: true,
+                            kept: Kept::Committed,
+                        };
+                        self.bring(&named(), checkout.as_deref(), way);
                         let branch = new_branch(&segments[act.at].words);
                         if let (Some(checkout), Some(branch)) = (&checkout, branch) {
                             self.branches.add(checkout, Some(branch));
@@ -1376,12 +1550,20 @@ impl Reader<'_> {
                         paths.extend(checkout.clone());
                     }
                     paths.retain(|path| !is_missing(path));
-                    if paths.iter().any(|path| Some(path) == checkout.as_ref()) {
-                        self.forget_brought(checkout.as_deref(), from != From::Other);
+                    for path in &paths {
+                        let is_all = Some(path) == checkout.as_ref();
+                        let own = Some(path.as_path()).filter(|_| !is_all);
+                        self.forget_brought(when, checkout.as_deref(), own, from);
                     }
                     if is_sure && from == From::Other {
-                        let brought = Brought::Files(&paths);
-                        self.bring(when, &named(), checkout.as_deref(), brought);
+                        let way = Way {
+                            when,
+                            shown: &shown,
+                            brought: Brought::Files(&paths),
+                            as_is: false,
+                            kept: Kept::Staged,
+                        };
+                        self.bring(&named(), checkout.as_deref(), way);
                     }
                     for path in paths {
                         self.restore(when, path, from, is_sure, &shown);
@@ -1400,7 +1582,10 @@ impl Reader<'_> {
                         None => self.versions.forget_git(None),
                     }
                 }
-                Does::Unstage => self.versions.forget_git(checkout.as_deref()),
+                Does::Unstage => {
+                    self.versions.forget_git(checkout.as_deref());
+                    self.unstage_brought(checkout.as_deref());
+                }
                 Does::Commit { all } => {
                     let Some(checkout) = checkout else {
                         self.versions.forget_git(None);
@@ -1429,7 +1614,7 @@ impl Reader<'_> {
                         .is_some_and(|checkout| self.uncommitted.contains(checkout));
                     let is_changed = |path: &PathBuf| {
                         let mut changed = self.changes.iter().map(|change| &change.path);
-                        changed.any(|of| of.as_ref().is_some_and(|of| of.starts_with(path)))
+                        changed.any(|of| of.as_ref().is_some_and(|of| is_inside(of, path)))
                     };
                     let paths = paths.filter(|_| has_changes);
                     let is_all = paths.as_ref().is_some_and(Vec::is_empty);
@@ -1634,7 +1819,8 @@ impl Reader<'_> {
         // Whether it is in a temporary folder is not asked here: there can
         // be a checkout.
         let is_minor = needs_no_test(edit.path, Some(&place.checkout), self.home);
-        if is_minor && !can_matter(edit.path, &place.checkout) {
+        let matters = || can_matter(edit.path, &place.checkout) || is_of_settings(edit.path);
+        if is_minor && !matters() {
             return;
         }
         self.versions.forget_copy(edit.path);
@@ -1669,6 +1855,7 @@ impl Reader<'_> {
             gone: Vec::new(),
             is_turned_by_edit: false,
             came: Vec::new(),
+            origin: None,
         });
     }
 
@@ -1692,7 +1879,8 @@ impl Reader<'_> {
         let is_file = path.extension().is_some();
         let place = self.place_at(&path);
         self.versions.forget_copy(&path);
-        let mut tests = self.forget_tests(&path);
+        let chooses = self.can_bring_other_tests(&path, &place.checkout);
+        let mut tests = self.forget_tests(&path).choosing(chooses);
         if from != From::Other {
             // Tests that git did not have yet: see [`undone`].
             tests.cut = None;
@@ -1720,7 +1908,8 @@ impl Reader<'_> {
         let place = self.place_of(&path);
         let checkout = place.checkout.as_path();
         let is_minor = needs_no_test(&path, Some(checkout), self.home);
-        if is_made_by_a_build(&path, checkout) || (is_minor && !can_matter(&path, checkout)) {
+        let matters = || can_matter(&path, checkout) || is_of_settings(&path);
+        if is_made_by_a_build(&path, checkout) || (is_minor && !matters()) {
             return None;
         }
         self.uncommitted.insert(place.checkout.clone());
@@ -1744,6 +1933,7 @@ impl Reader<'_> {
             gone: Vec::new(),
             is_turned_by_edit: false,
             came: Vec::new(),
+            origin: None,
         });
         self.changes.last_mut()
     }
@@ -1773,25 +1963,28 @@ impl Reader<'_> {
             gone: Vec::new(),
             is_turned_by_edit: false,
             came: Vec::new(),
+            origin: None,
         });
     }
 
     /// Leaves out what the session made and took away again, when nothing
     /// ran on it in between that can miss it: `cat > /tmp/try.py`, `rm`.
     fn forget_what_came_and_went(&mut self) {
-        let mut last: HashMap<&Path, &Change> = HashMap::new();
+        // The first change of each file, and the last one.
+        let mut changed: HashMap<&Path, (&Change, &Change)> = HashMap::new();
         for change in &self.changes {
             if let Some(path) = &change.path {
-                last.insert(path, change);
+                changed.entry(path).or_insert((change, change)).1 = change;
             }
         }
-        let is_gone = |change: &&Change| {
-            let path = change.path.as_deref().unwrap_or(Path::new(""));
-            let of_it = |other: &&Change| other.path.as_deref() == Some(path);
-            let made = self.changes.iter().find(of_it).map(|first| first.when);
+        let is_gone = |(path, (made, change)): (&Path, (&Change, &Change))| {
+            if !change.is_new || change.removed.is_none() {
+                return false;
+            }
+            let between = made.when.order()..change.when.order();
             let runs = self.runs.iter().filter(|run| {
-                let is_since = |made: When| run.when.order() > made.order();
-                made.is_some_and(is_since) && run.when.order() < change.when.order()
+                let at = run.when.order();
+                at > between.start && at < between.end
             });
             let mut runs = runs.peekable();
             // No other file can need a test, or what is no code.
@@ -1803,14 +1996,28 @@ impl Reader<'_> {
                 run.is_test() && is_open && run.can_have_run(path)
             };
             let is_hidden = change.tests.cut.is_some() && runs.any(has_failed);
-            change.is_new && change.removed.is_some() && !is_missed && !is_hidden
+            !is_missed && !is_hidden
         };
-        let gone = last.values().copied().filter(is_gone);
-        let gone: HashSet<PathBuf> = gone.filter_map(|change| change.path.clone()).collect();
+        let gone = changed.into_iter().filter(|of_file| is_gone(*of_file));
+        let gone: HashSet<PathBuf> = gone.map(|(path, _)| path.to_path_buf()).collect();
         self.changes.retain(|change| {
             let path = change.path.as_ref();
             !path.is_some_and(|path| gone.contains(path))
         });
+    }
+
+    /// See [`Work::removed`].
+    fn removed(&self) -> HashSet<PathBuf> {
+        let mut removed = HashSet::new();
+        for change in &self.changes {
+            if let Some(path) = &change.path {
+                match change.removed {
+                    Some(_) => removed.insert(path.clone()),
+                    None => removed.remove(path),
+                };
+            }
+        }
+        removed
     }
 
     fn finish(mut self) -> Work {
@@ -1821,7 +2028,9 @@ impl Reader<'_> {
         }
         self.changes.sort_by_key(|change| change.when.order());
         self.leave_out_what_is_undone();
+        let removed = self.removed();
         self.forget_what_came_and_went();
+        self.leave_out_what_went();
         let mut checkouts = self.worked_on();
         let own = self.own_checkouts(&checkouts);
         checkouts.extend(own.iter().cloned());
@@ -1871,8 +2080,12 @@ impl Reader<'_> {
         // The commands that brought something that nothing tested before.
         let untested = self.changes.iter().filter(|change| !change.came.is_empty());
         let untested = untested.filter(|change| !is_tested(change));
-        let brought = untested.flat_map(|change| change.came.iter().map(|(at, _)| *at));
-        let brought: HashSet<At> = brought.collect();
+        let brought = untested.flat_map(|change| {
+            let came = change.came.iter();
+            came.map(|(at, _)| (*at, change.path.clone()))
+        });
+        let brought: HashSet<(At, Option<PathBuf>)> = brought.collect();
+        let is_brought: HashSet<At> = brought.iter().map(|(at, _)| *at).collect();
         // The runs that failed there, and that a later one there shows to pass.
         let is_fixed = |(at, run): &(usize, &Ran)| {
             let is_later_pass = |later: &Ran| {
@@ -1909,8 +2122,12 @@ impl Reader<'_> {
             let arrival = arrival(&change.place);
             if arrival.is_some_and(|arrival| is_since(change.when, arrival.sure)) {
                 // What the tests ran on is there as it was.
+                let at = change.when.order();
                 return change.kind != Kind::Merged { as_is: true }
-                    || brought.contains(&change.when.order());
+                    || match &change.origin {
+                        Some(origin) => brought.contains(&(at, Some(origin.path.clone()))),
+                        None => is_brought.contains(&at),
+                    };
             }
             if is_untested(change) {
                 // It is not known of which project the tests are.
@@ -1967,6 +2184,7 @@ impl Reader<'_> {
             unseen: self.unseen,
             restored: self.restored,
             known: self.known,
+            removed,
             places: self.places,
         };
         work.settle_undone().with_doubtful_runs().compare()
@@ -1996,16 +2214,58 @@ fn gap(run: &Ran, change: &Change, when: When, runs: &[Ran], places: &Places) ->
         return Some(Gap::Folder);
     }
     let folder = path.and_then(Path::parent);
+    let folder = folder.filter(|_| run.scope.is_for_a_package());
     let package = match folder.map(|folder| places.manifest(folder)) {
         Some(Manifest::Package(name)) => Some(name),
         _ => None,
     };
-    if let Some(part) = run.scope.part_for(path, package.as_deref()) {
+    let is_of_root = |path: &Path| {
+        let root = run.scope.is_without_its_root();
+        root.is_some_and(|root| !places.is_in_package_of(root, path))
+    };
+    // `pytest tests`, and the file is in `api`, which has its own.
+    let has_nearer_tests = |path: &Path| {
+        let beside = run.scope.tests_beside(path);
+        beside.is_some_and(|root| places.has_nearer_tests(&root, path))
+    };
+    let part = match path {
+        Some(path) if is_of_root(path) => Some(Part::Packages),
+        Some(path) if has_nearer_tests(path) => Some(Part::Chosen),
+        _ => run.scope.part_for(path, package.as_deref()),
+    };
+    if let Some(part) = part {
         let is_test = run.is_test();
         return Some(Gap::Part { part, is_test });
     }
+    let checkout = change.place.as_ref().map(|place| place.checkout.as_path());
+    let has_it = |container: &Container| {
+        let changed = path.or(checkout);
+        changed.is_some_and(|changed| container.has(changed, when))
+    };
+    if run
+        .container
+        .as_ref()
+        .is_some_and(|container| !has_it(container))
+    {
+        return Some(Gap::Old(Old::Container));
+    }
     let is_built = run.built.is_some_and(|built| !can_miss(built, when));
-    run.scope.old.filter(|_| !is_built).map(Gap::Old)
+    let is_old = |old: &Old| match old {
+        // A script runs what is in the language of scripts as it is.
+        Old::Program => !is_built && path.is_some_and(is_compiled),
+        _ => !is_built,
+    };
+    run.scope.old.filter(is_old).map(Gap::Old)
+}
+
+/// Whether the file at `path` is code that is built before it can run.
+fn is_compiled(path: &Path) -> bool {
+    const LANGUAGES: &[&str] = &[
+        "adb", "asm", "c", "cc", "cpp", "cs", "cu", "cxx", "d", "f90", "fs", "go", "h", "hh",
+        "hpp", "hs", "hxx", "java", "kt", "m", "ml", "mm", "nim", "pas", "rs", "s", "scala",
+        "swift", "zig",
+    ];
+    extension(path).is_some_and(|extension| LANGUAGES.contains(&extension))
 }
 
 /// What came of `run`; `None` when nothing ran.
@@ -2038,6 +2298,25 @@ fn can_matter(path: &Path, checkout: &Path) -> bool {
     let is_env = name == ".env" || name.starts_with(".env.");
     (is_env && !is_example(name))
         || (parts.iter().any(|part| is_prompt(part)) && !parts.iter().any(|part| is_apart(part)))
+}
+
+/// Whether the file at `path` has settings of the tests.
+fn is_of_settings(path: &Path) -> bool {
+    let chooses = Chooses::of(&path.to_string_lossy());
+    chooses.is_some_and(|chooses| chooses.settings().is_some())
+}
+
+/// What a command says: its words, and the text on its input.
+fn said_in(segment: &Segment) -> String {
+    let texts = segment.redirects.iter();
+    let texts = texts.filter(|from| from.kind == RedirectKind::Text);
+    let texts = texts.map(|from| from.target.as_str());
+    let texts = texts.chain(segment.input.as_deref());
+    let words = segment.words.join(" ");
+    std::iter::once(words.as_str())
+        .chain(texts)
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Whether the file at `path` is code, by its ending.

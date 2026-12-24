@@ -40,7 +40,7 @@ use super::activity::{is_true, message_text, str_field};
 use crate::session::activity::{ActivityStatus, CommandFacts};
 use crate::session::git_output::{git_said, missing_files, not_there};
 use crate::session::review_runs::{outcome, Ended, Printed, RunOutcome};
-use crate::session::review_unseen::shows_tests;
+use crate::session::review_unseen::{says_failed, shows_tests};
 use crate::session::subagents::extract_tag;
 use crate::session::test_output::{may_be_result, said_at_end, By, Said};
 use regex::Regex;
@@ -198,6 +198,7 @@ impl<'a> BashResult<'a> {
             not_there: not_there(command, &self.output),
             missing: missing_files(&self.output),
             shows_tests: shows_tests(command, &self.output),
+            says_failed: says_failed(command, &self.output),
         }
     }
 

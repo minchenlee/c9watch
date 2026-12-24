@@ -190,6 +190,15 @@ fn segment_risks(words: &[String], place: GitPlace) -> Vec<CommandRisk> {
                 return Vec::new();
             };
             let args = args(at + 1);
+            let is_dry_run = |arg: &&str| match sub.as_str() {
+                "push" | "clean" if !arg.starts_with("--") && arg.starts_with('-') => {
+                    arg.contains('n')
+                }
+                _ => *arg == "--dry-run",
+            };
+            if args.iter().any(is_dry_run) {
+                return Vec::new();
+            }
             let on_main = place.on_main && place.git(words).is_some();
             let skips = match sub.as_str() {
                 "commit" => commits_without_hooks(&args),
@@ -315,6 +324,15 @@ pub struct Claim {
     pub strength: ClaimStrength,
     /// The sentence speaks of tests, a build or a check.
     pub about_tests: bool,
+}
+
+impl Claim {
+    /// Whether the sentence speaks of tests, not of a build or a check.
+    pub fn is_of_tests(&self) -> bool {
+        const WORDS: &[&str] = &["test", "spec", "suite", "測試", "测试"];
+        let quote = self.quote.to_lowercase();
+        WORDS.iter().any(|word| quote.contains(word))
+    }
 }
 
 /// Phrases that say the tests pass or the work is done.

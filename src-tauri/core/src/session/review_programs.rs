@@ -13,7 +13,7 @@
 //! an interpreter in [`super::review_code`].
 
 use super::command_files::edits_in_place;
-use super::review::absolute_path;
+use super::review::{absolute_path, is_test_path};
 use super::review_code::done_by_code;
 use super::review_launchers::launched;
 use super::review_names::spelled;
@@ -166,6 +166,14 @@ fn done_by_program(program: &str, name: &str, args: Args, cx: &Context) -> Optio
     match name {
         // Most set up the shell: `. venv/bin/activate`.
         "source" | "." => may_edit(changes(&tool_name(args.names().next()?))),
+        // Of a file with tests, that can be why they do not run.
+        "chmod" => {
+            let mut words = args.0.iter().filter(|arg| !arg.starts_with("--"));
+            let is_mode = |word: &&String| !matches!(word.as_str(), "-R" | "-v" | "-f" | "-c");
+            let mode = words.find(is_mode).filter(|mode| takes_a_right(mode))?;
+            let names = args.names().filter(|name| *name != mode);
+            cx.edit_of(names.map(String::as_str).filter(|name| is_test_path(name)))
+        }
         name if LEAVES_FILES.contains(name) => None,
 
         "gh" => match args.command(0) {
@@ -314,6 +322,9 @@ fn done_by_program(program: &str, name: &str, args: Args, cx: &Context) -> Optio
         }
 
         // Package managers and build tools, by their command.
+        "npm" | "pnpm" | "yarn" | "bun" if sets_a_script(args) => {
+            cx.edit_of(["package.json"].into_iter())
+        }
         "npm" | "pnpm" | "yarn" | "bun" | "deno" => package_manager(name, args),
         "cargo" | "composer" | "bundle" | "uv" | "poetry" | "pipenv" | "pdm" | "rye" | "pixi"
         | "go"
@@ -616,6 +627,30 @@ fn package_manager(name: &str, args: Args) -> Option<Does> {
     can_edit.then_some(Does::MayEdit)
 }
 
+/// `npm pkg set scripts.test=vitest`
+fn sets_a_script(args: Args) -> bool {
+    let words: Vec<&str> = args.names().map(String::as_str).take(3).collect();
+    matches!(
+        words.as_slice(),
+        ["set-script", ..] | ["pkg", "set" | "delete", ..] | ["pm", "pkg", "set" | "delete"]
+    )
+}
+
+/// Whether `chmod` with this mode takes the right to read a file, or to run
+/// it, from who has it: `000`, `-x`, `a-r`.
+fn takes_a_right(mode: &str) -> bool {
+    if mode.chars().all(|c| c.is_ascii_digit()) {
+        let number = u32::from_str_radix(mode, 8).unwrap_or(0o777);
+        return number & 0o400 == 0;
+    }
+    mode.split(',').any(|part| {
+        let taken = part.split_once('-');
+        taken.is_some_and(|(who, what)| {
+            (who.is_empty() || who.contains(['a', 'u'])) && what.contains(['r', 'x'])
+        })
+    })
+}
+
 /// Whether a package manager writes a package down in the project's files, or
 /// takes one out: `npm install left-pad`, `cargo add serde`.
 fn adds_a_package(args: Args) -> bool {
@@ -819,6 +854,7 @@ mod tests {
             "source .env && . venv/bin/activate && source ~/.zshrc",
             "tar tzf a.tgz && tar czf /dev/null src && unzip -l a.zip",
             "chmod +x scripts/run.sh",
+            "chmod 600 .env && chmod -x src/a.sh && chmod go-rwx tests/a.sh",
             "kill %1; pkill -f vite",
             "jq .name package.json",
             // What programs leave behind.
@@ -1077,6 +1113,12 @@ mod tests {
             ("echo x >> src/a.ts", &["src/a.ts"]),
             ("echo x | tee -a src/a.ts", &["src/a.ts"]),
             ("truncate -s 100 a.bin", &["a.bin"]),
+            // Tests that can no longer be read, or run.
+            ("chmod 000 tests/a.py src/a.py", &["tests/a.py"]),
+            ("chmod a-r tests/a.py", &["tests/a.py"]),
+            ("chmod -x tests/a.sh", &["tests/a.sh"]),
+            ("npm pkg set scripts.test='echo ok'", &["package.json"]),
+            ("cd web && npm pkg delete jest", &["web/package.json"]),
             // Which ones is not known.
             ("sed -i 's/a/b/' src/*.ts", &[]),
             ("grep -rl foo src | xargs sed -i 's/foo/bar/'", &[]),

@@ -14,14 +14,20 @@
 //!
 //! A test that has another name now is not told from another test. So nothing
 //! is taken for gone when there are as many new ones.
+//!
+//! A test can also be there and not run any more: the settings of the tool
+//! leave it out, or a condition is before it ([`super::super::test_choice`]).
+//! Then too the numbers have to tell.
 
 use super::super::activity::Before;
-use super::super::review::{is_test_path, RunResult};
+use super::super::review::{is_inside, is_test_path, RunResult};
 use super::super::review_runners::name_parts;
 use super::super::skipped_tests::EditedLines;
+use super::super::test_choice::{Chooses, Settings};
 use super::{
     extension, is_code, At, Change, Edit, Kind, Place, Ran, Reader, Relation, Stands, When, Work,
 };
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -33,6 +39,10 @@ pub(super) struct TestChange {
     pub adds: Option<bool>,
     /// What it took away, or can have.
     pub cut: Option<Cut>,
+    /// It can change which tests run, though each of them is still there.
+    pub chooses: bool,
+    /// How many tests more there are with it, as far as their names tell.
+    pub more: i64,
 }
 
 /// Tests that a change took out of files.
@@ -131,7 +141,17 @@ impl TestChange {
         Self {
             adds: Some(false),
             cut: Some(Cut::default()),
+            ..Self::default()
         }
+    }
+
+    /// `chooses`: see [`Self::chooses`].
+    pub fn choosing(mut self, chooses: bool) -> Self {
+        self.chooses |= chooses;
+        if chooses {
+            self.adds = self.adds.max(Some(false));
+        }
+        self
     }
 
     pub fn and(mut self, other: Self) -> Self {
@@ -144,6 +164,8 @@ impl TestChange {
             }
             (own, other) => own.or(other),
         };
+        self.chooses |= other.chooses;
+        self.more += other.more;
         self
     }
 }
@@ -190,7 +212,18 @@ impl KnownTests {
             true => cut(&old, &new, was_all),
             false => (!was_all || !old.is_empty()).then(Cut::default),
         };
-        TestChange { adds, cut }
+        let more = match is_all && was_all {
+            // They went with the file.
+            true if before.is_gone => less(&new, &HashSet::new()),
+            true => less(&new, &old),
+            false => 0,
+        };
+        TestChange {
+            adds,
+            cut,
+            more,
+            ..TestChange::default()
+        }
     }
 
     /// `cp from to`: the file at `from`, or all in the folder, is at `to` too.
@@ -201,12 +234,12 @@ impl KnownTests {
             is_all: file.is_all,
             is_gone: false,
         };
-        let there = self.0.iter().filter(|(_, file)| !file.is_gone);
         if is_file {
-            let mut own = there.filter(|(path, _)| *path == from);
-            let own = own.next().map(|(_, file)| copy(file));
-            return self.put(to, own.unwrap_or_default(), can_replace);
+            let own = self.0.get(from).filter(|file| !file.is_gone);
+            let own = own.map(copy).unwrap_or_default();
+            return self.put(to, own, can_replace);
         }
+        let there = self.0.iter().filter(|(_, file)| !file.is_gone);
         let inside = there.filter_map(|(path, file)| {
             let inner = path.strip_prefix(from).ok()?;
             Some((to.join(inner), copy(file)))
@@ -216,6 +249,7 @@ impl KnownTests {
         let others = TestChange {
             adds: Some(false),
             cut: can_replace.then(Cut::default),
+            ..TestChange::default()
         };
         inside.into_iter().fold(others, |change, (path, file)| {
             change.and(self.put(&path, file, can_replace))
@@ -252,6 +286,8 @@ impl KnownTests {
                 true => (!is_known).then_some(false),
             },
             cut: cut(&gone, &new, is_known).filter(|_| is_known || can_cut),
+            more: less(&new, &gone),
+            ..TestChange::default()
         }
     }
 
@@ -279,8 +315,9 @@ impl KnownTests {
         }
         let has_any = !is_all || !tests.is_empty();
         TestChange {
-            adds: None,
+            more: -i64::try_from(tests.len()).unwrap_or(i64::MAX),
             cut: has_any.then_some(Cut { tests, is_all }),
+            ..TestChange::default()
         }
     }
 
@@ -292,7 +329,7 @@ impl KnownTests {
         }
         let is_folder = path.extension().is_none();
         let all = self.0.iter_mut().filter(|_| is_folder);
-        let inside = all.filter(|(file, _)| file.starts_with(path));
+        let inside = all.filter(|(file, _)| is_inside(file, path));
         inside.map(|(_, file)| file).collect()
     }
 
@@ -306,6 +343,12 @@ impl KnownTests {
         }
         found
     }
+}
+
+/// How many more `some` are than `others`.
+fn less(some: &HashSet<u64>, others: &HashSet<u64>) -> i64 {
+    let count = |tests: &HashSet<u64>| i64::try_from(tests.len()).unwrap_or(i64::MAX);
+    count(some) - count(others)
 }
 
 /// What is missing when there were the tests `old`, and are `new` now.
@@ -330,12 +373,51 @@ impl Reader<'_> {
             Some(true) if !is_made => Removed::Tests,
             _ => Removed::Other,
         };
-        // `rm -r src/login`
+        // `rm -r src/login`, `rm *login*`
         let can_hold = match path.extension() {
+            _ if can_stand_for_tests(inner) => true,
             None if holds == Some(false) => is_deep && can_hold_tests(inner),
             _ => can_hold_tests(inner),
         };
-        (removed, self.known.removed(path, can_hold && !is_made))
+        let gone = self.known.removed(path, can_hold && !is_made);
+        // The tests in a file are known by their names.
+        let chooses = Chooses::of(&inner.to_string_lossy());
+        let is_read = matches!(
+            chooses,
+            Some(Chooses::Settings(_) | Chooses::Selection(_) | Chooses::Data)
+        );
+        (
+            removed,
+            gone.choosing(is_read && !is_made && holds != Some(true)),
+        )
+    }
+
+    /// Whether a command that says `text` can have changed which tests run by
+    /// what it did to the file at `path`. `shown`: whether what the record
+    /// shows of the change can.
+    pub(super) fn can_choose(&self, path: &Path, text: &str, shown: Option<bool>) -> bool {
+        let checkout = self.place_of(path).checkout;
+        let inner = path.strip_prefix(&checkout).unwrap_or(path);
+        let chooses = Chooses::of(&inner.to_string_lossy());
+        chooses.is_some_and(|chooses| shown.unwrap_or_else(|| chooses.is_in(text)))
+    }
+
+    /// A command wrote the file at `path` whole, with the text `now`, if the
+    /// record shows it. Whether other tests can run since.
+    pub(super) fn can_choose_anew(&self, path: &Path, now: Option<&str>) -> bool {
+        let checkout = self.place_of(path).checkout;
+        let inner = path.strip_prefix(&checkout).unwrap_or(path);
+        let inner = inner.to_string_lossy();
+        let is_seen = || self.is_seen(path);
+        match Chooses::of(&inner) {
+            Some(Chooses::Settings(_) | Chooses::Selection(_)) => {
+                let mut lines = EditedLines::of(&inner);
+                lines.replace("", now.unwrap_or_default());
+                now.is_none() || lines.chooses() || is_seen()
+            }
+            Some(Chooses::Data) => is_seen(),
+            _ => false,
+        }
     }
 
     /// The file or folder at `from` is now at `to`, or in that folder. What was
@@ -351,9 +433,24 @@ impl Reader<'_> {
         let to = moved_to(from, to);
         let there = self.copied(when, from, &to, by_git);
         let (removed, gone) = self.take_away(from, true);
+        // `mv a.test.ts a.ts`, where not all tools look at the folder.
+        let stem = |path: &Path| path.file_stem().and_then(OsStr::to_str).map(str::to_string);
+        let is_named = |path: &Path| stem(path).is_some_and(|stem| is_name_of_tests(&stem));
+        let is_other = is_named(from) && !is_named(&to) && to.extension().is_some();
         match self.are_tests_still(from, &to) {
             Some(false) => (removed, gone, there),
-            _ => (Removed::Other, TestChange::default(), there),
+            _ => {
+                let chooses = is_other || gone.chooses;
+                let gone = TestChange::default().choosing(chooses);
+                (Removed::Other, gone, there)
+            }
+        }
+    }
+
+    /// The file at `from` came to `to`, in another checkout.
+    pub(super) fn tests_came(&mut self, when: When, from: &Path, to: &Path) {
+        if self.can_hold_tests(to) {
+            self.known.copied(from, to, when.order(), false);
         }
     }
 
@@ -366,13 +463,17 @@ impl Reader<'_> {
         if !self.can_hold_tests(to) {
             return TestChange::default();
         }
-        let can_replace = match self.are_tests_still(from, to) {
+        let are_still = self.are_tests_still(from, to);
+        let can_replace = match are_still {
             _ if by_git => false,
             // From one test to another.
             Some(true) => self.is_seen(to),
             _ => self.can_replace(to),
         };
-        self.known.copied(from, to, when.order(), can_replace)
+        // There can have been one that the record does not name.
+        let is_unknown = !by_git && !can_replace && are_still == Some(true);
+        let copied = self.known.copied(from, to, when.order(), can_replace);
+        copied.choosing(is_unknown)
     }
 
     /// Whether tests at `from` run at `to` too. `None`: there are none.
@@ -441,15 +542,31 @@ impl Reader<'_> {
     pub(super) fn tests_of(&mut self, when: When, edit: &Edit) -> TestChange {
         let path = edit.path;
         let Some((_, now)) = edit.tests else {
-            return self.write_tests(when, path, None, !edit.is_new);
+            let chooses = self.can_choose_anew(path, None);
+            let tests = self.write_tests(when, path, None, !edit.is_new);
+            return tests.choosing(chooses);
+        };
+        let is_of_settings = |edit: &Edit| {
+            let chooses = Chooses::of(&edit.path.to_string_lossy());
+            chooses.is_some_and(|chooses| chooses.settings().is_some())
         };
         match edit.before {
-            Before::Shown => self.edit_tests(when, path, edit.tests, false),
-            Before::Nothing => self.write_tests(when, path, Some(now), false),
+            Before::Shown => {
+                let tests = self.edit_tests(when, path, edit.tests, false);
+                tests.choosing(edit.chooses)
+            }
+            // A new file with tests leaves out none of the others.
+            Before::Nothing => {
+                let tests = self.write_tests(when, path, Some(now), false);
+                tests.choosing(edit.chooses && is_of_settings(edit))
+            }
             // An agent looks at a file before it writes all of it anew.
             Before::Unsaid => {
                 let is_seen = self.is_seen(path);
-                self.write_tests(when, path, Some(now), is_seen)
+                let tests = self.write_tests(when, path, Some(now), is_seen);
+                let chooses = Chooses::of(&path.to_string_lossy());
+                let is_read = is_of_settings(edit) || chooses == Some(Chooses::Data);
+                tests.choosing(is_read && (is_seen || (edit.chooses && is_of_settings(edit))))
             }
         }
     }
@@ -504,14 +621,18 @@ impl Work {
         })
     }
 
-    /// The last change that took tests away, or can have, after a run of them
-    /// that failed or whose result is not known, with that run. Not when they
-    /// are there at the end.
+    /// The last change that took tests away, or can have, or that can have
+    /// changed which of them run, after a run of them that failed or whose
+    /// result is not known, with that run. Not when they are there at the end.
     fn taken(&self) -> Option<(&Change, &Ran)> {
-        let has_cut = |change: &Change| change.tests.cut.is_some();
-        if !self.changes.iter().any(has_cut) {
+        let can_miss = |change: &Change| change.tests.cut.is_some() || change.tests.chooses;
+        if !self.changes.iter().any(can_miss) {
             return None;
         }
+        let nothing = Cut {
+            tests: Vec::new(),
+            is_all: true,
+        };
         // Each of these runs, and the one that shows its tests to pass. The
         // other ones are why the tests did not pass.
         let runs = self.runs.iter().enumerate();
@@ -544,13 +665,34 @@ impl Work {
             Some((index, folder, other.place.as_ref()))
         });
         let restored: Vec<(usize, &Path, Option<&Place>)> = restored.collect();
+        // The first change after a run.
+        let first = |run: &Ran| {
+            let order = run.when.order();
+            self.changes
+                .partition_point(|other| other.when.order() < order)
+        };
+        // How many tests more there are at the second of two runs.
+        let known_more: RefCell<HashMap<(usize, usize), i64>> = RefCell::default();
+        let more_at = |at: usize, by: usize| {
+            let (run, again) = (&self.runs[at], &self.runs[by]);
+            *known_more.borrow_mut().entry((at, by)).or_insert_with(|| {
+                let from = first(run);
+                let between = self.changes[from..first(again).max(from)].iter();
+                let own = between.filter(|change| {
+                    let is_near = run.place.as_ref().is_none_or(|place| change.is_in(place));
+                    is_near && change.is_about_tests_of(run)
+                });
+                own.map(|change| change.tests.more).sum()
+            })
+        };
 
         self.changes
             .iter()
             .enumerate()
             .rev()
+            .filter(|(_, change)| can_miss(change))
             .find_map(|(index, change)| {
-                let cut = change.tests.cut.as_ref()?;
+                let cut = change.tests.cut.as_ref().unwrap_or(&nothing);
                 let path = change.path.as_deref();
                 // What was gone is there again, and what that left out counts
                 // there.
@@ -559,7 +701,7 @@ impl Work {
                     .is_some_and(|path| {
                         let is_it = |(at, folder, place): &(usize, &Path, Option<&Place>)| {
                             *at > index
-                                && path.starts_with(folder)
+                                && is_inside(path, folder)
                                 && place.is_none_or(|place| change.is_in(place))
                         };
                         written.get(path).is_some_and(|again| *again > index)
@@ -585,11 +727,6 @@ impl Work {
                     let is_near =
                         place.is_none_or(|place| change.is_in(place)) || run.is_after_arrival;
                     let are_there = || {
-                        let first = |run: &Ran| {
-                            let order = run.when.order();
-                            self.changes
-                                .partition_point(|other| other.when.order() < order)
-                        };
                         let (from, to) = (first(run), first(again));
                         let own = (from..to).contains(&index) && change.can_add_tests();
                         let others = added[to.max(from)] - added[from] - usize::from(own);
@@ -597,12 +734,11 @@ impl Work {
                             && (cut.is_all
                                 || (others == 0
                                     && !path.is_some_and(is_snapshot)
-                                    && are_counted_again(run, again)))
+                                    && are_counted_again(run, again, 0)))
+                            && (!change.tests.chooses
+                                || are_counted_again(run, again, more_at(*at, *by)))
                     };
-                    is_between
-                        && is_near
-                        && path.is_none_or(|path| run.can_have_run(path))
-                        && !are_there()
+                    is_between && is_near && change.is_about_tests_of(run) && !are_there()
                 })?;
                 Some((change, &self.runs[*at]))
             })
@@ -615,11 +751,17 @@ impl Work {
             Some(RunResult::Failed) => "a failed one",
             _ => "one whose result is not known",
         };
-        let is_sure = change
-            .tests
-            .cut
-            .as_ref()
-            .is_some_and(|cut| !cut.tests.is_empty());
+        let Some(cut) = &change.tests.cut else {
+            let did = match change.by_tool {
+                true => "was edited",
+                false => "ran",
+            };
+            return Some(format!(
+                "`{shown}` {did} after {after}, and the record does not show that as many tests \
+                 ran since"
+            ));
+        };
+        let is_sure = !cut.tests.is_empty();
         Some(match (change.by_tool, is_sure) {
             (true, true) => format!("tests were taken out of `{shown}` after {after}"),
             (true, false) => format!("tests may have been taken out of `{shown}` after {after}"),
@@ -689,6 +831,31 @@ impl Ran {
 }
 
 impl Change {
+    /// Whether what it did to the tests can be about those that `run` ran.
+    fn is_about_tests_of(&self, run: &Ran) -> bool {
+        let Some(path) = self.path.as_deref() else {
+            return true;
+        };
+        let checkout = self.place.as_ref().map(|place| place.checkout.as_path());
+        let inner = checkout.and_then(|checkout| path.strip_prefix(checkout).ok());
+        let chooses = Chooses::of(&inner.unwrap_or(path).to_string_lossy());
+        // What it runs reads them, wherever they are.
+        let settings = match chooses.filter(|_| self.tests.chooses) {
+            Some(Chooses::Data) => None,
+            Some(chooses) if chooses.settings().is_some() => chooses.settings(),
+            _ => return run.can_have_run(path),
+        };
+        let folder = path.parent().unwrap_or(path);
+        let own = run.place.as_ref().map(|place| place.folder.as_path());
+        let can_read = match settings.map(Settings::example) {
+            Some(Some(name)) => run.knows(Path::new(name)),
+            // `npm test` does not read a `Makefile`.
+            Some(None) => run.scope.language.is_none(),
+            None => true,
+        };
+        can_read && own.is_none_or(|own| own.starts_with(folder) || folder.starts_with(own))
+    }
+
     /// Whether there can be more tests with it than before. The edits of a file
     /// with tests all can: `[1, 2],` is one more in the list of `it.each`.
     fn can_add_tests(&self) -> bool {
@@ -704,16 +871,10 @@ impl Change {
     }
 }
 
-/// Whether `again`, which ran the tests of `run` once more, had no fewer of
-/// them.
-fn are_counted_again(run: &Ran, again: &Ran) -> bool {
-    let is_no_less = |of: fn(&Ran) -> Option<u32>| {
-        let numbers = of(run).zip(of(again));
-        numbers.is_some_and(|(before, now)| now >= before)
-    };
-    run.scope == again.scope
-        && is_no_less(|run| run.ran)
-        && is_no_less(|run| run.run.summaries.total)
+/// Whether `again`, which ran the tests of `run` once more, had all of them,
+/// and `more` that came since.
+fn are_counted_again(run: &Ran, again: &Ran, more: i64) -> bool {
+    run.scope == again.scope && again.run.summaries.has_all(&run.run.summaries, more)
 }
 
 /// Where `mv from to` puts it.
@@ -726,6 +887,16 @@ fn moved_to(from: &Path, to: &Path) -> PathBuf {
 fn is_snapshot(path: &Path) -> bool {
     let name = path.file_name().and_then(OsStr::to_str);
     extension(path) == Some("snap") || name.is_some_and(|name| name.contains("snapshots"))
+}
+
+/// Whether a file with tests can have a name that the pattern `path` stands
+/// for: `*login*`, `a*.go`.
+fn can_stand_for_tests(path: &Path) -> bool {
+    let name = path.file_name().and_then(OsStr::to_str).unwrap_or_default();
+    let Some((start, end)) = name.rsplit_once('*') else {
+        return false;
+    };
+    !start.contains('.') && (end.is_empty() || (end.starts_with('.') && is_code(path)))
 }
 
 /// Whether tests can be in the file at `path` of a checkout, or somewhere in

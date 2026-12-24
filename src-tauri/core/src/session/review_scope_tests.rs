@@ -668,3 +668,106 @@ fn the_language_of_a_run() {
         assert_eq!(of(command).language, expected, "{command}");
     }
 }
+
+/// Runs of a script or a target whose name says which tests it runs.
+#[test]
+fn a_script_for_some_of_the_tests() {
+    let part = |command: &str, path: &str| of(command).part_for(Some(Path::new(path)), None);
+    for (command, path, script) in [
+        ("npm run test:unit", "/app/src/a.ts", "test:unit"),
+        ("npm run test:cards", "/app/src/a.ts", "test:cards"),
+        ("make test-api", "/app/web/a.c", "make test-api"),
+        (
+            "./scripts/test-api.sh",
+            "/app/web/a.c",
+            "scripts/test-api.sh",
+        ),
+        (
+            "./gradlew integrationTest",
+            "/app/src/A.java",
+            "gradle integrationTest",
+        ),
+    ] {
+        let expected = Some(Part::Script(script.to_string()));
+        assert_eq!(part(command, path), expected, "{command}: {path}");
+    }
+    for (command, path) in [
+        ("npm run test:ci", "/app/src/a.ts"),
+        ("npm run test:web", "/app/packages/web/a.ts"),
+        ("yarn test:jest", "/app/src/a.ts"),
+        ("make test-api", "/app/api/a.c"),
+        ("./run-tests.sh", "/app/src/a.c"),
+        ("./gradlew testDebugUnitTest", "/app/src/A.java"),
+    ] {
+        assert_eq!(part(command, path), None, "{command}: {path}");
+    }
+}
+
+#[test]
+fn runs_that_build_nothing() {
+    use Old::*;
+    for (command, expected) in [
+        ("dotnet test --no-build", Some(Build)),
+        ("ctest --test-dir build", Some(Build)),
+        ("build: make test", Some(Build)),
+        ("node --test dist/a.test.js", Some(Build)),
+        ("node --test dist", Some(Build)),
+        ("npx mocha build/test", Some(Build)),
+        ("xcodebuild test-without-building -scheme App", Some(Build)),
+        ("./build/unit_tests", Some(Build)),
+        ("./unit_tests", Some(Program)),
+        // It is code as it is, or it is built first.
+        ("ctest --build-and-test . build", None),
+        ("dotnet test", None),
+        ("make test", None),
+        ("./run-tests.sh", None),
+        ("node --test test/dist.test.js", None),
+        ("npx vitest run dist", None),
+        ("python3 build/test_a.py", None),
+        ("cargo test build", None),
+        ("pytest build", None),
+    ] {
+        assert_eq!(of(command).old, expected, "{command}");
+    }
+}
+
+/// The folder whose tests a run names, and not those of the folders in it.
+#[test]
+fn the_folder_that_the_tests_are_beside() {
+    for (command, path, expected) in [
+        ("pytest tests", "/app/api/a.py", Some("/app")),
+        ("pytest tests api/tests", "/app/api/a.py", Some("/app/api")),
+        ("tests: pytest", "/app/api/a.py", Some("/app")),
+        ("node --test test", "/app/api/a.js", Some("/app")),
+        // All that are in there, or nothing is named.
+        ("pytest", "/app/api/a.py", None),
+        ("pytest api", "/app/api/a.py", None),
+        ("pytest tests api", "/app/api/a.py", None),
+        ("npx vitest run test", "/app/api/a.ts", None),
+        ("go test ./...", "/app/api/a.go", None),
+    ] {
+        let found = of(command).tests_beside(Path::new(path));
+        assert_eq!(
+            found.as_deref(),
+            expected.map(Path::new),
+            "{command}: {path}"
+        );
+    }
+}
+
+#[test]
+fn the_language_that_a_file_is_about() {
+    for (path, expected) in [
+        ("/app/src/a.ts", Some("JavaScript")),
+        ("/app/package.json", Some("JavaScript")),
+        ("/app/web/pnpm-lock.yaml", Some("JavaScript")),
+        ("/app/pyproject.toml", Some("Python")),
+        ("/app/Cargo.toml", Some("Rust")),
+        ("/app/go.mod", Some("Go")),
+        ("/app/Gemfile.lock", Some("Ruby")),
+        ("/app/data/a.json", None),
+        ("/app/Makefile", None),
+    ] {
+        assert_eq!(language_about(Path::new(path)), expected, "{path}");
+    }
+}

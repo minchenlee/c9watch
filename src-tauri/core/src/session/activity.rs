@@ -497,6 +497,9 @@ pub struct CommandFacts {
     pub missing: Vec<String>,
     /// It is no known test run, and its output shows the result of one.
     pub shows_tests: Option<RunResult>,
+    /// It is no known run, and its output ends with words of a failure: `1 of
+    /// 812 checks FAILED`.
+    pub says_failed: bool,
 }
 
 impl CommandFacts {
@@ -581,6 +584,8 @@ pub struct LineCount {
     pub moved: (Vec<u64>, Vec<u64>),
     /// The same of the tests that run: see `EditedLines::tests`.
     pub tests: (Vec<u64>, Vec<u64>),
+    /// Whether other tests can run now: see `EditedLines::chooses`.
+    pub chooses: bool,
     pub before: Before,
 }
 
@@ -608,6 +613,7 @@ impl LineCount {
             parts: lines.parts(),
             moved: lines.moved(),
             tests: lines.tests(),
+            chooses: lines.chooses(),
             before: lines.before,
         }
     }
@@ -624,6 +630,7 @@ impl LineCount {
         self.moved.1.extend(&other.moved.1);
         self.tests.0.extend(&other.tests.0);
         self.tests.1.extend(&other.tests.1);
+        self.chooses |= other.chooses;
         if self.before == Before::Shown {
             self.before = other.before;
         }

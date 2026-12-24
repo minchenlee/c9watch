@@ -12,6 +12,7 @@
 //! it.
 
 use super::review::{absolute_path, git_root, real_path};
+use super::review_scope::Usual;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -25,6 +26,10 @@ pub(super) struct Places {
     /// What was looked up already.
     known: RefCell<HashMap<PathBuf, Place>>,
     manifests: RefCell<HashMap<PathBuf, Manifest>>,
+    npm: RefCell<HashMap<PathBuf, Option<PathBuf>>>,
+    with_tests: RefCell<HashMap<PathBuf, bool>>,
+    with_folders: RefCell<HashMap<PathBuf, bool>>,
+    usual: RefCell<HashMap<PathBuf, Usual>>,
 }
 
 /// A folder by its real path, and the checkout that it is in.
@@ -61,6 +66,10 @@ impl Places {
             home: home.map(real_path),
             known: RefCell::default(),
             manifests: RefCell::default(),
+            npm: RefCell::default(),
+            with_tests: RefCell::default(),
+            with_folders: RefCell::default(),
+            usual: RefCell::default(),
         }
     }
 
@@ -93,6 +102,80 @@ impl Places {
             None => manifest_of(folder),
         };
         known.or_insert_with(read).clone()
+    }
+
+    /// Which tests pytest runs in `folder` when it is not told.
+    pub fn usual_of_pytest(&self, folder: &Path) -> Usual {
+        let mut usual = self.usual.borrow_mut();
+        let known = usual.entry(folder.to_path_buf());
+        let read = || {
+            let same = in_checkout_around(folder).filter(|_| !folder.exists());
+            Usual::of_pytest(same.as_deref().unwrap_or(folder))
+        };
+        known.or_insert_with(read).clone()
+    }
+
+    /// Whether the file at `path` is in a package of the npm workspace in
+    /// `root`: there is a `package.json` between them. When that is not on the
+    /// disk, whether it is where most workspaces have their packages.
+    pub fn is_in_package_of(&self, root: &Path, path: &Path) -> bool {
+        /// `packages/web`
+        const FOLDERS: &[&str] = &[
+            "apps", "examples", "libs", "modules", "packages", "plugins", "projects", "services",
+        ];
+        let (Ok(inner), Some(folder)) = (path.strip_prefix(root), path.parent()) else {
+            return false;
+        };
+        let mut npm = self.npm.borrow_mut();
+        let read = || {
+            let same = in_checkout_around(folder).filter(|_| !folder.exists());
+            let start = same.as_deref().unwrap_or(folder);
+            let mut around = start.ancestors();
+            let nearest = around.find(|folder| folder.join("package.json").is_file())?;
+            // As a folder of the checkout that `folder` is in.
+            let depth = start.strip_prefix(nearest).ok()?.components().count();
+            folder.ancestors().nth(depth).map(Path::to_path_buf)
+        };
+        let known = npm.entry(folder.to_path_buf()).or_insert_with(read);
+        match known.as_deref().filter(|package| package.starts_with(root)) {
+            Some(package) => package != root,
+            None => {
+                let mut parts = inner.iter().filter_map(|part| part.to_str());
+                parts.next().is_some_and(|first| FOLDERS.contains(&first)) && parts.count() > 1
+            }
+        }
+    }
+
+    /// Whether a folder between `root` and the file at `path` has tests of its
+    /// own: `packages/api/tests`.
+    pub fn has_nearer_tests(&self, root: &Path, path: &Path) -> bool {
+        const NAMES: &[&str] = &["__tests__", "spec", "test", "tests"];
+        let mut with_tests = self.with_tests.borrow_mut();
+        let mut has_tests = |folder: &Path| {
+            let known = with_tests.entry(folder.to_path_buf());
+            *known.or_insert_with(|| {
+                let same = in_checkout_around(folder).filter(|_| !folder.exists());
+                let folder = same.as_deref().unwrap_or(folder);
+                NAMES.iter().any(|name| folder.join(name).is_dir())
+            })
+        };
+        let folders = path.ancestors().skip(1);
+        let mut between = folders.take_while(|folder| *folder != root && folder.starts_with(root));
+        between.any(&mut has_tests)
+    }
+
+    /// Whether the project in `checkout` has a folder for a part of its code
+    /// with this name: `web`, `packages/web`.
+    pub fn has_folder(&self, checkout: &Path, name: &str) -> bool {
+        const AROUND: &[&str] = &["", "apps", "crates", "libs", "packages", "services", "src"];
+        let mut with = self.with_folders.borrow_mut();
+        let known = with.entry(checkout.join(name));
+        *known.or_insert_with(|| {
+            let same = in_checkout_around(checkout).filter(|_| !checkout.exists());
+            let checkout = same.as_deref().unwrap_or(checkout);
+            let mut around = AROUND.iter();
+            around.any(|around| checkout.join(around).join(name).is_dir())
+        })
     }
 
     fn checkout(&self, folder: &Path) -> PathBuf {
@@ -342,6 +425,49 @@ mod tests {
         let gone = Path::new("/work/app/.claude/worktrees/fix");
         assert_eq!(Places::new(Some(gone), None, Vec::new()).here(), gone);
     }
+
+    #[test]
+    fn what_is_in_a_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("app");
+        for path in [
+            "package.json",
+            "web/package.json",
+            "web/src/a.ts",
+            "src/a.ts",
+            "api/tests/test_a.py",
+            "api/login/a.py",
+            "crates/core/src/a.rs",
+            ".worktrees/kept/web/src/a.ts",
+        ] {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "{}").unwrap();
+        }
+        let settings = "[pytest]\ntestpaths = tests\n";
+        std::fs::write(root.join("api/pytest.ini"), settings).unwrap();
+        let places = Places::new(Some(&root), None, Vec::new());
+        // `fix` is gone.
+        for root in [root.clone(), root.join(".worktrees/fix")] {
+            let is_in_package = |path: &str| places.is_in_package_of(&root, &root.join(path));
+            assert!(is_in_package("web/src/a.ts"));
+            assert!(!is_in_package("src/a.ts") && !is_in_package("package.json"));
+            let has_tests = |path: &str| places.has_nearer_tests(&root, &root.join(path));
+            assert!(has_tests("api/a.py") && has_tests("api/login/a.py"));
+            assert!(!has_tests("web/src/a.ts") && !has_tests("a.py"));
+            assert!(places.has_folder(&root, "web") && places.has_folder(&root, "core"));
+            assert!(!places.has_folder(&root, "cards"));
+            let usual = |folder: &str| places.usual_of_pytest(&root.join(folder));
+            assert_ne!(usual("api"), usual("web"));
+            assert_eq!(usual("web"), usual("src"));
+        }
+        // Without files on the disk, by the usual names of folders.
+        let gone = Path::new("/work/app");
+        let is_in_package = |path: &str| places.is_in_package_of(gone, &gone.join(path));
+        assert!(is_in_package("packages/web/a.ts") && is_in_package("apps/web/src/a.ts"));
+        assert!(!is_in_package("src/web/a.ts") && !is_in_package("packages/a.ts"));
+    }
+
     #[test]
     fn what_cargo_tests_in_a_folder() {
         let dir = tempfile::tempdir().unwrap();

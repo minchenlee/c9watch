@@ -9,7 +9,7 @@
 
 use super::review::{git_root, without_dots};
 use super::review_danger::Access;
-use super::review_launchers::leaves_set;
+use super::review_launchers::{launch, leaves_set};
 use super::review_options::Meaning;
 use super::shell::{is_assignment, program_name, Group, ProgramAt, RedirectKind, Segment};
 use regex::Regex;
@@ -153,20 +153,46 @@ fn only_names(program: &str, args: &[String]) -> bool {
     }
 }
 
+/// What `grep`, `rg`... look for with `args`. `None`: a file has it (`-f`).
+pub(super) fn patterns<'a>(program: &str, args: &'a [String]) -> Option<Vec<&'a str>> {
+    let mut patterns = Vec::new();
+    let mut first = None;
+    let mut args = args.iter().map(String::as_str);
+    while let Some(arg) = args.next() {
+        let is_long = arg.starts_with("--");
+        let is_option = arg.starts_with('-') && arg.len() > 1;
+        match arg.split_once('=') {
+            Some(("--regexp", pattern)) if is_long => patterns.push(pattern),
+            Some(("--file", _)) if is_long => return None,
+            _ if arg == "--file" || (is_option && !is_long && arg.ends_with('f')) => return None,
+            // `-e`, `-ne`
+            _ if arg == "--regexp" || (is_option && !is_long && arg.ends_with('e')) => {
+                patterns.extend(args.next());
+            }
+            _ if takes_text(program, arg) => drop(args.next()),
+            _ if is_option => {}
+            _ => first = first.or(Some(arg)),
+        }
+    }
+    if patterns.is_empty() {
+        patterns.extend(first);
+    }
+    Some(patterns)
+}
+
 /// What an option of a program takes, when that is not a file it opens.
 fn takes_text(program: &str, option: &str) -> bool {
+    // `tar --exclude .env`: the ones that it leaves out.
+    if matches!(
+        option,
+        "--exclude" | "--exclude-dir" | "--exclude-from" | "--ignore-path" | "--ignore-pattern"
+    ) {
+        return true;
+    }
     let options: &[&str] = match program {
-        "grep" | "egrep" | "fgrep" | "zgrep" | "ggrep" => &[
-            "-e",
-            "--regexp",
-            "-A",
-            "-B",
-            "-C",
-            "-m",
-            "--include",
-            "--exclude",
-            "--exclude-dir",
-        ],
+        "grep" | "egrep" | "fgrep" | "zgrep" | "ggrep" => {
+            &["-e", "--regexp", "-A", "-B", "-C", "-m", "--include"]
+        }
         "rg" | "ag" | "ack" => &[
             "-e",
             "--regexp",
@@ -205,8 +231,18 @@ fn takes_text(program: &str, option: &str) -> bool {
         "gh" => &[
             "-t", "--title", "-b", "--body", "-q", "--jq", "--json", "-f", "-F", "-H",
         ],
+        "tar" | "bsdtar" | "gtar" => &["-X"],
+        "diff" => &["-x", "-X"],
         // A key to log in with, not a file to send.
-        "ssh" | "scp" | "sftp" | "rsync" => &["-i", "-F", "-o", "-e", "--rsh"],
+        "ssh" | "scp" | "sftp" => &["-i", "-F", "-o"],
+        "rsync" => &[
+            "-e",
+            "--rsh",
+            "-f",
+            "--filter",
+            "--include",
+            "--include-from",
+        ],
         "curl" => &[
             "-H",
             "--header",
@@ -271,9 +307,14 @@ fn file_args<'a>(program: &str, args: &'a [String]) -> Vec<&'a str> {
     );
     let is_code = matches!(program, "perl" | "ruby" | "node" | "php");
     let mut out = Vec::new();
-    let mut args = args.iter().map(String::as_str);
+    let mut args = args.iter().map(String::as_str).peekable();
     while let Some(arg) = args.next() {
         if arg.is_empty() || arg == "-" {
+            continue;
+        }
+        // `zip -r all.zip . -x .env '*.key'`: all up to the next option.
+        if program == "zip" && matches!(arg, "-x" | "--exclude" | "-i" | "--include") {
+            while args.next_if(|name| !name.starts_with('-')).is_some() {}
             continue;
         }
         if !arg.starts_with('-') {
@@ -565,7 +606,8 @@ fn one_of(name: &str, each: &[(String, Vec<String>)]) -> Option<String> {
 }
 
 /// The folder that a command which starts in `start` works in: `npm
-/// --prefix web test`, `make -C api test`.
+/// --prefix web test`, `make -C api test`, `docker run -v .:/app -w /app/web
+/// node npm test`.
 pub(crate) fn works_in(
     words: &[String],
     start: Option<&Path>,
@@ -576,7 +618,9 @@ pub(crate) fn works_in(
         home,
         values: HashMap::new(),
     };
-    let mut folder = start.map(Path::to_path_buf);
+    let container = launch(words).and_then(|launch| launch.container);
+    let in_it = container.and_then(|container| container.starts_at(start, home));
+    let mut folder = in_it.or_else(|| start.map(Path::to_path_buf));
     // Of `npx vitest`, those of both.
     let mut options: Vec<&str> = Vec::new();
     let mut words = words.iter().map(String::as_str);
@@ -600,6 +644,10 @@ pub(crate) fn works_in(
         let Some(value) = value.or_else(|| words.next()) else {
             break;
         };
+        // `cmake --build --preset dev`
+        if value.starts_with('-') {
+            continue;
+        }
         folder = names.folder(value, folder.as_deref());
         // `--manifest-path api/Cargo.toml`
         let is_file = Path::new(value).extension().is_some_and(|extension| {
@@ -701,8 +749,34 @@ mod tests {
             ("chmod 600 ~/.ssh/id_rsa; wc -l .env", vec![]),
             ("find ~/.aws -name credentials", vec![]),
             ("find ~/.aws -exec cat {} +", vec![]),
+            // Left out.
+            (
+                "tar -czf a.tgz --exclude=.env --exclude ~/.ssh src",
+                vec!["a.tgz", "src"],
+            ),
+            ("rsync -a --exclude .env src out", vec!["src", "out"]),
+            (
+                "zip -r a.zip src -x .env '*.key' -q .env",
+                vec!["a.zip", "src", ".env"],
+            ),
+            ("diff -r -x .env a b", vec!["a", "b"]),
         ] {
             assert_eq!(named(command), expected, "{command}");
+        }
+    }
+
+    #[test]
+    fn what_a_search_looks_for() {
+        for (command, expected) in [
+            ("grep -rn PORT .env", Some(vec!["PORT"])),
+            ("grep -ne PORT -e HOST .env", Some(vec!["PORT", "HOST"])),
+            ("grep -A 3 --regexp=PORT .env", Some(vec!["PORT"])),
+            ("rg -t ts PORT src", Some(vec!["PORT"])),
+            ("grep -f names.txt .env", None),
+            ("grep --file=names.txt .env", None),
+        ] {
+            let words = segments(command).remove(0).words;
+            assert_eq!(patterns(&words[0], &words[1..]), expected, "{command}");
         }
     }
 
@@ -765,6 +839,10 @@ mod tests {
             ("make -Capi test", "/p/api"),
             ("deno task --cwd web test", "/p/web"),
             ("mise -C web run test", "/p/web"),
+            ("cmake --build --preset dev", "/p"),
+            // In a container, that of this computer.
+            ("docker run -v .:/app -w /app/web node npm test", "/p/web"),
+            ("docker run -w /app/web app npm test", "/p"),
         ] {
             let segment = &segments(command)[0];
             let folder = works_in(&segment.words, Some(Path::new("/p")), None);

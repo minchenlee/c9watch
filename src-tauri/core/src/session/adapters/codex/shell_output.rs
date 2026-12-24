@@ -23,7 +23,7 @@
 use crate::session::activity::{ActivityStatus, CommandFacts};
 use crate::session::git_output::{git_said, missing_files, not_there};
 use crate::session::review_runs::{outcome, Ended, Printed, RunOutcome};
-use crate::session::review_unseen::shows_tests;
+use crate::session::review_unseen::{says_failed, shows_tests};
 use regex::Regex;
 use serde_json::Value;
 use std::borrow::Cow;
@@ -193,6 +193,7 @@ impl ShellOutput {
             not_there: not_there(command, &self.text),
             missing: missing_files(&self.text),
             shows_tests: shows_tests(command, &self.text),
+            says_failed: says_failed(command, &self.text),
         }
     }
 

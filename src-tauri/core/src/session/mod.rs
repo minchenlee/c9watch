@@ -67,6 +67,7 @@ mod review_code;
 pub mod review_danger;
 mod review_deletes;
 mod review_launchers;
+mod review_lists;
 mod review_names;
 mod review_options;
 mod review_places;
@@ -87,6 +88,7 @@ mod shell_edits;
 mod skipped_tests;
 pub mod state;
 pub mod tasks;
+mod test_choice;
 mod test_output;
 pub mod transitions;
 

@@ -169,6 +169,55 @@ fn what_a_command_leaves_set() {
     }
 }
 
+/// The files of this computer that a container has as they are, and where in
+/// them the program starts.
+#[test]
+fn what_a_container_has() {
+    let home = Path::new("/Users/me");
+    for (command, has, starts_at) in [
+        ("docker run app npm test", &[][..], None),
+        ("docker run -v .:/app app npm test", &["/work"][..], None),
+        (
+            "docker run -v .:/app -w /app/web node npm test",
+            &["/work"],
+            Some("/work/web"),
+        ),
+        (
+            "docker run --volume=./:/app --workdir=/app node npm test",
+            &["/work"],
+            Some("/work"),
+        ),
+        (
+            "podman run --mount type=bind,src=.,dst=/app -w /app node npm test",
+            &["/work"],
+            Some("/work"),
+        ),
+        (
+            "docker run -v ~/.npm:/root/.npm -v ./web:/app app npm test",
+            &["/Users/me/.npm", "/work/web"],
+            None,
+        ),
+        // The program does not see it, or it is no folder of this computer.
+        (
+            "docker run -v ~/.npm:/root/.npm -w /app app npm test",
+            &[],
+            None,
+        ),
+        ("docker run -v cache:/app/cache app npm test", &[], None),
+        // It started before, with what is not in this command.
+        ("docker compose exec -w /app web npm test", &[], None),
+    ] {
+        let segments = segments(command);
+        let launch = launch(&segments[0].words).unwrap();
+        let container = launch.container.expect(command);
+        let folder = Some(Path::new("/work"));
+        let has: Vec<PathBuf> = has.iter().map(PathBuf::from).collect();
+        assert_eq!(container.has(folder, Some(home)), has, "{command}");
+        let found = container.starts_at(folder, Some(home));
+        assert_eq!(found, starts_at.map(PathBuf::from), "{command}");
+    }
+}
+
 #[test]
 fn versions() {
     for (package, name, version) in [

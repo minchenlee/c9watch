@@ -8,7 +8,7 @@
 //! and add their own paths and commands in `review-flags.json` in
 //! c9watch's data folder ([`DangerConfig`]).
 
-use super::command_files::{files_and_patterns, is_example, is_open, placed};
+use super::command_files::{files_and_patterns, is_example, is_open, patterns, placed};
 use super::found_files::with_started;
 use super::review::Severity;
 use super::review_deletes::{deleted_by, folder_of, is_made_again, is_temporary};
@@ -530,7 +530,7 @@ impl DangerRules {
                     &mut hits,
                 );
             }
-            if cmd.at.elevated {
+            if cmd.is_elevated() {
                 push(self.builtin_hit("sudo", None, Access::Command), &mut hits);
             }
             let args = cmd.args;
@@ -559,7 +559,9 @@ impl DangerRules {
                     Some("disk-wipe")
                 }
                 "security" if reads_passwords(args) => Some("keychain"),
-                "chmod" if args.iter().any(|a| opens_mode(a)) => Some("chmod-open"),
+                "chmod" if args.iter().any(|a| opens_mode(a)) && !is_all_temporary(args, cx) => {
+                    Some("chmod-open")
+                }
                 "chown" | "chgrp"
                     if args.iter().any(|a| {
                         a == "--recursive"
@@ -596,12 +598,12 @@ impl DangerRules {
                     | "xh"
                     | "ftp"
             );
-            let is_shown = !reads_only_names(&segs, index);
+            let is_shown = !shows_no_secret(&segs, index);
             for (path, access) in files_and_patterns(seg, cmd.at) {
                 let Some(hit) = self.path_hit(&path, access, cx) else {
                     continue;
                 };
-                if access == Access::Command && !is_shown {
+                if access == Access::Command && !is_shown && !hit.custom {
                     continue;
                 }
                 if network && hit.level == DangerLevel::Critical {
@@ -791,7 +793,9 @@ fn builtin_path_rule(forms: &PathForms, access: Access) -> Option<&'static str> 
     if is_pattern {
         return None;
     }
-    if in_home("~/.ssh") && tilde != "~/.ssh" {
+    // Reading a public key tells nothing.
+    let is_read = matches!(access, Access::Read | Access::Command);
+    if in_home("~/.ssh") && tilde != "~/.ssh" && !(is_read && name.ends_with(".pub")) {
         return Some("ssh-settings");
     }
     if (name == ".env" || name == ".envrc" || name.starts_with(".env.")) && !is_example(&name) {
@@ -894,6 +898,65 @@ impl<'a> Program<'a> {
         })
     }
 
+    /// Whether it runs something with `sudo`. `sudo -v` and `sudo -n true`
+    /// only ask whether that would work.
+    fn is_elevated(&self) -> bool {
+        self.at.elevated
+            && match self.name.as_str() {
+                // Nothing comes after its options: with these a shell starts.
+                "sudo" | "doas" => {
+                    let is_shell =
+                        |arg: &String| matches!(arg.as_str(), "-s" | "-i" | "--shell" | "--login");
+                    self.args.iter().any(is_shell)
+                }
+                "true" | ":" | "id" | "whoami" => false,
+                _ => true,
+            }
+    }
+
+    /// Whether it prints only the lines with a name that no secret has: `grep
+    /// PORT`, not `grep KEY`, `grep .` or `grep -v PORT`.
+    fn finds_no_secret(&self) -> bool {
+        /// Of secrets, and of services: `grep STRIPE` finds `STRIPE_SECRET`.
+        static SECRET: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(
+                r"(?ix) key | token | secret | pass | pwd | cred | auth | private | cookie
+                | session | salt | jwt | cert | sign | url | uri | dsn | conn | database | db
+                | sql | mongo | redis | mail | smtp | hook | api | bot | user | account | login
+                | aws | azure | gcp | google | git | npm_ | anthropic | claude | openai | gemini
+                | hugging | hf_ | stripe | paypal | slack | discord | telegram | sentry | twilio
+                | cloudflare | vercel | supabase | firebase",
+            )
+            .expect("a valid pattern")
+        });
+        /// What stands for more than itself.
+        static OPEN: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"\[[^\]]*\]|\\[A-Za-z]|\([^)]*\)[?*]").expect("a valid pattern")
+        });
+        static WORD: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"[A-Za-z][A-Za-z0-9_-]{2}").expect("a valid pattern"));
+        let is_named = |pattern: &&str| {
+            let closed = OPEN.replace_all(pattern, " ");
+            !SECRET.is_match(pattern) && closed.split('|').all(|part| WORD.is_match(part))
+        };
+        // The others, and the lines around it.
+        let shows_more = |arg: &String| match arg.strip_prefix("--") {
+            Some(option) => ["invert", "after", "before", "context", "passthru"]
+                .iter()
+                .any(|more| option.starts_with(more)),
+            None => {
+                let flags = arg.strip_prefix('-').unwrap_or_default();
+                flags.contains(['v', 'A', 'B', 'C'])
+                    || flags.starts_with(|c: char| c.is_ascii_digit())
+            }
+        };
+        let name = self.name.as_str();
+        matches!(name, "grep" | "egrep" | "fgrep" | "rg" | "ag" | "ack")
+            && !self.args.iter().any(shows_more)
+            && patterns(name, self.args)
+                .is_some_and(|all| !all.is_empty() && all.iter().all(is_named))
+    }
+
     /// Whether of lines such as `NAME=value` it prints only the names, or how
     /// many there are.
     fn prints_only_names(&self) -> bool {
@@ -935,7 +998,8 @@ enum Code<'a> {
     Given(&'a str),
 }
 
-/// What `sh`, `python3`, `node`... runs; `None` for another program.
+/// What `sh`, `python3`, `node`... runs; `None` for another program, and for
+/// `sh -n`, which only looks for mistakes.
 fn interpreted<'a>(program: &Program<'a>) -> Option<Code<'a>> {
     let name = program.name.as_str();
     let is_python = name.starts_with("python");
@@ -946,7 +1010,18 @@ fn interpreted<'a>(program: &Program<'a>) -> Option<Code<'a>> {
     }
     let mut args = program.args.iter().map(String::as_str);
     while let Some(arg) = args.next() {
+        let is_short = arg.starts_with(['-', '+']) && !arg.starts_with("--");
+        // `bash -euo pipefail`
+        if is_shell && is_short && arg.ends_with(['o', 'O']) {
+            match args.next() {
+                Some("noexec") => return None,
+                _ => continue,
+            }
+        }
         let is_code = match arg {
+            _ if is_shell && is_short && arg.contains('n') => return None,
+            "-c" | "-wc" | "--check" if matches!(name, "node" | "perl" | "ruby") => return None,
+            "-l" if name == "php" => return None,
             "-" => return Some(Code::Input),
             "-s" if is_shell => return Some(Code::Input),
             "--eval" | "--print" => true,
@@ -1025,9 +1100,9 @@ fn prints_the_environment(segments: &[Segment], index: usize) -> bool {
     })
 }
 
-/// Whether the command at `index` reads a file and prints no line of it as it
-/// is: `cut -d= -f1 .env`, `cat .env | wc -l`.
-fn reads_only_names(segments: &[Segment], index: usize) -> bool {
+/// Whether the command at `index` reads a file and prints no secret of it:
+/// `cut -d= -f1 .env`, `cat .env | wc -l`, `grep PORT .env`.
+fn shows_no_secret(segments: &[Segment], index: usize) -> bool {
     const READERS: &[&str] = &[
         "awk", "bat", "cat", "cut", "egrep", "gawk", "grep", "head", "less", "nl", "rg", "sed",
         "sort", "tail",
@@ -1036,7 +1111,7 @@ fn reads_only_names(segments: &[Segment], index: usize) -> bool {
     let is_reader = pipe
         .peek()
         .is_some_and(|program| READERS.contains(&program.name.as_str()));
-    is_reader && pipe.any(|program| program.prints_only_names())
+    is_reader && pipe.any(|program| program.prints_only_names() || program.finds_no_secret())
 }
 
 /// Those of the folders `names`, which are deleted, that are `/`, `~` or `..`,
@@ -1083,8 +1158,8 @@ fn is_disk(arg: &str) -> bool {
     device.is_some_and(|device| !OTHERS.iter().any(|other| device.starts_with(other)))
 }
 
-/// Whether `security` with `args` prints passwords or keys. Without `-w` or
-/// `-g` it only says that there is one.
+/// Whether `security` with `args` prints passwords or keys. Without `-w`,
+/// `-g` or `-d` it only says which ones there are.
 fn reads_passwords(args: &[String]) -> bool {
     let has = |letters: &[char]| {
         let mut flags = args.iter().filter(|arg| arg.starts_with('-'));
@@ -1092,9 +1167,24 @@ fn reads_passwords(args: &[String]) -> bool {
     };
     match args.first().map(String::as_str) {
         Some("find-generic-password" | "find-internet-password") => has(&['w', 'g']),
-        Some("dump-keychain" | "export") => true,
+        Some("dump-keychain") => has(&['d']),
+        Some("export") => true,
         _ => false,
     }
+}
+
+/// Whether all files that `chmod` with `args` changes are in a temporary folder.
+fn is_all_temporary(args: &[String], cx: PathContext) -> bool {
+    let mut files = args
+        .iter()
+        .filter(|arg| !arg.starts_with('-'))
+        .skip(1)
+        .peekable();
+    files.peek().is_some()
+        && files.all(|file| {
+            let path = PathForms::of(file, cx).map(|forms| forms.absolute);
+            !is_open(file) && path.is_some_and(|path| is_temporary(Path::new(&path)))
+        })
 }
 
 /// `777`, `0666`, `o+w`, `a+rwx`: others may write.
