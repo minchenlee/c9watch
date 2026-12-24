@@ -17,7 +17,8 @@
 //! A subagent can have a git worktree for itself. A test run there says
 //! nothing of the files that the main agent's tests run on, and an edit
 //! there does not change them. So these are listed on the card, and no flag
-//! is raised because of when they ran.
+//! is raised because of when they ran. What it runs in the checkout of the
+//! main agent (`cd ~/app && npm test`) counts like any other run there.
 //!
 //! # Subagents that are sessions
 //!
@@ -31,7 +32,7 @@ use super::activity::{
 use super::review::{absolute_path, git_root, millis, real_path, SessionReview};
 use super::sanitize::truncate_chars;
 use super::source::SessionProvider;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// What a subagent was asked to do is cut to this many characters.
@@ -58,6 +59,8 @@ pub(super) struct Record {
     pub facts: ReviewFacts,
     /// `seq` of what subagents ran and edited in another checkout.
     pub elsewhere: HashSet<u32>,
+    /// The folder that each command started in, by its `seq`.
+    pub folders: HashMap<u32, PathBuf>,
     /// When each subagent ended whose own record is not there (milliseconds;
     /// `None`: not known). What it did is not known.
     pub unread: Vec<Option<i64>>,
@@ -89,6 +92,8 @@ struct Agent {
     texts: CommandTexts,
     /// `seq` of its events in another checkout.
     elsewhere: HashSet<u32>,
+    /// The folder that each of its commands started in, by `seq`.
+    folders: HashMap<u32, PathBuf>,
 }
 
 impl Record {
@@ -102,6 +107,7 @@ impl Record {
         let facts = std::mem::take(&mut main.review);
         let (mut activity, texts) = assemble_with_commands(provider, session_id, main);
         let main = Agent {
+            folders: started_in(&activity, &facts),
             events: std::mem::take(&mut activity.events),
             texts,
             elsewhere: HashSet::new(),
@@ -112,6 +118,7 @@ impl Record {
             texts: CommandTexts::new(),
             facts,
             elsewhere: HashSet::new(),
+            folders: HashMap::new(),
             in_main: Vec::new(),
             subagents: Vec::new(),
         };
@@ -164,9 +171,14 @@ impl Record {
             folder.as_deref(),
         );
         let (activity, texts) = assemble_with_commands(self.activity.provider, "", raw);
+        let folders = started_in(&activity, &own);
 
         let facts = &mut self.facts;
         let is_new = |id: &str| !seen.contains(id);
+        let commands = own.commands.into_iter().filter(|(id, _)| is_new(id));
+        facts.commands.extend(commands);
+        let edits_ended = own.edits_ended.into_iter().filter(|(id, _)| is_new(id));
+        facts.edits_ended.extend(edits_ended);
         let runs = own.runs.into_iter().filter(|(id, _)| is_new(id));
         facts.runs.extend(runs);
         let exit_codes = own.exit_codes.into_iter().filter(|(id, _)| is_new(id));
@@ -215,6 +227,7 @@ impl Record {
             events,
             texts,
             elsewhere,
+            folders,
         }
     }
 
@@ -240,6 +253,9 @@ impl Record {
             if agent.elsewhere.contains(&event.seq) {
                 self.elsewhere.insert(seq);
             }
+            let folder = agent.folders.get(&event.seq);
+            self.folders
+                .extend(folder.map(|folder| (seq, folder.clone())));
             self.in_main.push(match at.checked_sub(1) {
                 Some(subagent) => InMain::By(subagent),
                 None => InMain::Itself(event.seq),
@@ -260,12 +276,33 @@ impl Record {
         self.unread.iter().any(|end| end.is_none_or(|end| end > at))
     }
 
-    /// The subagent that did the event `seq`; `None`: the main agent.
-    fn subagent(&self, seq: u32) -> Option<&Subagent> {
+    /// The number of the subagent that did the event `seq`; `None`: the
+    /// main agent.
+    pub fn agent_of(&self, seq: u32) -> Option<usize> {
         match self.in_main.get(usize::try_from(seq).ok()?)? {
             InMain::Itself(_) => None,
-            InMain::By(at) => self.subagents.get(*at),
+            InMain::By(at) => Some(*at),
         }
+    }
+
+    fn subagent(&self, seq: u32) -> Option<&Subagent> {
+        self.subagents.get(self.agent_of(seq)?)
+    }
+
+    /// When `event` started and ended (milliseconds), as far as the records
+    /// say.
+    pub fn span(&self, event: &ActivityEvent) -> (i64, i64) {
+        let start = started(event).unwrap_or(i64::MIN);
+        let duration = match &event.detail {
+            ActivityDetail::Command { duration_ms, .. }
+            | ActivityDetail::ToolCall { duration_ms, .. } => *duration_ms,
+            _ => None,
+        };
+        let duration = duration.and_then(|duration| i64::try_from(duration).ok());
+        let id = event.call_id.as_deref();
+        let edit = id.and_then(|id| millis(self.facts.edits_ended.get(id)?));
+        let end = edit.or_else(|| start.checked_add(duration?));
+        (start, end.unwrap_or(start).max(start))
     }
 
     /// What the subagent that did the event `seq` was asked to do; `None`:
@@ -369,9 +406,28 @@ fn started(event: &ActivityEvent) -> Option<i64> {
     }
 }
 
-/// The folder that the main agent worked in at `time`.
-fn folder_at(main: &ReviewFacts, time: Option<i64>) -> Option<&str> {
-    let folders = &main.folders;
+/// The folder that each command of `activity`, of the agent with these
+/// `facts`, started in, by its `seq`.
+fn started_in(activity: &SessionActivity, facts: &ReviewFacts) -> HashMap<u32, PathBuf> {
+    let project = activity.project_path.as_deref();
+    let mut folders = HashMap::new();
+    for event in &activity.events {
+        if !matches!(event.detail, ActivityDetail::Command { .. }) {
+            continue;
+        }
+        let of_agent = folder_at(facts, started(event)).or(project);
+        let of_agent = Path::new(of_agent.unwrap_or_default());
+        let id = event.call_id.as_deref();
+        let own = id.and_then(|id| facts.commands.get(id)?.folder.as_deref());
+        let folder = own.map_or(of_agent.to_path_buf(), |own| of_agent.join(own));
+        folders.insert(event.seq, folder);
+    }
+    folders
+}
+
+/// The folder that an agent worked in at `time`.
+fn folder_at(agent: &ReviewFacts, time: Option<i64>) -> Option<&str> {
+    let folders = &agent.folders;
     let mut latest_first = folders.iter().rev();
     let then = latest_first.find(|(since, _)| millis(since) <= time);
     then.or(folders.first()).map(|(_, folder)| folder.as_str())

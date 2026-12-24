@@ -49,6 +49,13 @@ fn test_runs() {
         ("nice -n 10 env A=1 cargo test", Runner::CargoTest),
         ("docker compose exec -T app pytest", Runner::Pytest),
         ("npx turbo run test --filter=web", Runner::Turbo),
+        ("npx run-s lint test:unit", Runner::Script),
+        ("npx lerna run test --stream", Runner::Script),
+        ("moon run web:test", Runner::Script),
+        (
+            "npx concurrently npm:lint 'npm run test:unit'",
+            Runner::Script,
+        ),
         (
             "find . -name '*.test.js' | xargs -n1 npx mocha",
             Runner::Mocha,
@@ -72,12 +79,16 @@ fn checks() {
         ("go vet ./...", Runner::GoBuild),
         ("ruff check .", Runner::Ruff),
         ("uvx mypy src", Runner::Mypy),
+        ("uvx ty check", Runner::Script),
+        ("pyrefly check src", Runner::Script),
         ("npm run typecheck", Runner::Script),
         ("npm run test:types", Runner::Script),
         ("pnpm build", Runner::Script),
         ("yarn lint", Runner::Yarn),
         ("npx svelte-check", Runner::SvelteCheck),
         ("npx vite build", Runner::Build),
+        ("npx run-p lint typecheck", Runner::Script),
+        ("npx concurrently npm:lint npm:build", Runner::Script),
         ("make lint", Runner::Script),
         ("./gradlew assembleDebug", Runner::Gradle),
         ("pre-commit run --all-files", Runner::Script),
@@ -102,6 +113,7 @@ fn commands_that_only_name_a_test() {
         "npm ci",
         "npx playwright install",
         "npx playwright show-report",
+        "npx concurrently npm:dev 'npm run watch'",
         "npx vitest --help",
         "npx jest --listTests",
         "pytest --collect-only -q",
@@ -213,73 +225,4 @@ fn what_the_options_of_a_run_change() {
     }
     assert!(run("npx eslint . --max-warnings 0").strict);
     assert!(!run("npx eslint .").strict);
-}
-
-#[test]
-fn which_tests_a_run_covers() {
-    let covers = |run: &str, other: &str| {
-        let of = |command: &str| RunScope::of(command).expect(command);
-        of(run).covers(&of(other))
-    };
-    for (all, some) in [
-        ("npm test", "npm test src/auth.test.ts"),
-        ("npm test", "npm run test -- -t login"),
-        ("cargo test", "cargo test parser::"),
-        ("cargo test 2>&1 | tail -5", "cd core && cargo test parser"),
-        ("cargo test", "cargo test -p core"),
-        ("pytest", "pytest tests/test_a.py::test_b -x"),
-        ("pytest tests", "pytest tests/test_a.py"),
-        ("pytest tests/test_a.py", "pytest tests/test_a.py::test_b"),
-        ("go test ./...", "go test ./api -run TestLogin"),
-        ("npx vitest run", "npx vitest run -t login"),
-    ] {
-        assert!(covers(all, some), "{all} > {some}");
-        assert!(!covers(some, all), "{some} > {all}");
-    }
-    for (one, same) in [
-        ("npm test", "npm run test"),
-        ("npm test", "CI=1 npm test -- --reporter=dot"),
-        ("npm test", "npm test -- --reporter dot | tail -3"),
-        ("cargo test", "RUST_BACKTRACE=1 cargo test -- --nocapture"),
-        ("pytest", "pytest -q ."),
-        ("pytest tests/", "pytest ./tests -n 4"),
-    ] {
-        assert!(covers(one, same), "{one} > {same}");
-        assert!(covers(same, one), "{same} > {one}");
-    }
-    for (one, other) in [
-        ("npm test", "npm run test:e2e"),
-        ("cargo test -p core", "cargo test -p app"),
-        ("pytest tests/a", "pytest tests/ab"),
-        ("cargo test", "npm test"),
-    ] {
-        assert!(!covers(one, other), "{one} > {other}");
-        assert!(!covers(other, one), "{other} > {one}");
-    }
-}
-
-#[test]
-fn the_language_of_a_run() {
-    let of = |command| languages(command).map(|found| found.join(" "));
-    for (command, expected) in [
-        ("cd core && cargo test -p a", "Rust"),
-        ("cargo nextest run && cargo clippy", "Rust"),
-        ("npm test", "Node"),
-        ("npx vitest run src/a.test.ts | tail -5", "Node"),
-        ("docker compose exec web npm run test:unit", "Node"),
-        ("uv run pytest -k login", "Python"),
-        ("python3 -m unittest", "Python"),
-        ("go test ./... && npm test", "Go Node"),
-    ] {
-        assert_eq!(of(command).as_deref(), Some(expected), "{command}");
-    }
-    // Can be any, or is no run.
-    for command in [
-        "make test",
-        "./scripts/test.sh",
-        "cargo test && make test",
-        "ls",
-    ] {
-        assert_eq!(of(command), None, "{command}");
-    }
 }

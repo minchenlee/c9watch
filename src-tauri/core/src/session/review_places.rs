@@ -1,0 +1,228 @@
+//! Which checkout of the code a folder is in, for the review card
+//! ([`super::review_work`]).
+//!
+//! A test run says something about the checkout that it ran in. After `git
+//! worktree add ../base && cd ../base && npm test` it is known whether the
+//! tests pass without the changes, and nothing about the tests of the work.
+//!
+//! A checkout is the innermost of these around a folder: a worktree or a
+//! clone that the session made, a worktree that a tool made (known by its
+//! path, because it can be gone by now), the git repository on disk, and the
+//! session's own folder. A git submodule belongs to the repository around
+//! it.
+
+use super::review::{absolute_path, git_root, real_path};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+pub(super) struct Places {
+    /// The checkout of the session's folder.
+    here: PathBuf,
+    /// The worktrees and clones that the session made.
+    made: Vec<PathBuf>,
+    home: Option<PathBuf>,
+    /// What was looked up already.
+    known: RefCell<HashMap<PathBuf, Place>>,
+}
+
+/// A folder by its real path, and the checkout that it is in.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Place {
+    pub folder: PathBuf,
+    pub checkout: PathBuf,
+}
+
+impl Places {
+    /// `project`: the session's folder. Without one, everything is there.
+    pub fn new(project: Option<&Path>, home: Option<&Path>, made: Vec<PathBuf>) -> Self {
+        let project = real_path(project.unwrap_or(Path::new("")));
+        let around = worktree_by_name(&project)
+            .into_iter()
+            .chain(repository(&project));
+        Self {
+            here: innermost(around).unwrap_or(project),
+            made,
+            home: home.map(real_path),
+            known: RefCell::default(),
+        }
+    }
+
+    /// The checkout of the session's folder.
+    pub fn here(&self) -> &Path {
+        &self.here
+    }
+
+    pub fn look_up(&self, folder: &Path) -> Place {
+        if let Some(known) = self.known.borrow().get(folder) {
+            return known.clone();
+        }
+        let path = absolute_path(&folder.to_string_lossy(), None, self.home.as_deref());
+        let place = Place {
+            checkout: self.checkout(&path),
+            folder: path,
+        };
+        let mut known = self.known.borrow_mut();
+        known.insert(folder.to_path_buf(), place.clone());
+        place
+    }
+
+    fn checkout(&self, folder: &Path) -> PathBuf {
+        let known = self.made.iter().chain([&self.here]);
+        let around = known
+            .filter(|checkout| folder.starts_with(checkout))
+            .cloned()
+            .chain(worktree_by_name(folder))
+            .chain(repository(folder));
+        innermost(around)
+            .or_else(|| temporary(folder))
+            .unwrap_or_else(|| self.top(folder))
+    }
+
+    /// For a folder that is in no repository, or in one that is gone: the
+    /// first folder on the way to it from the user's home, or the second
+    /// from the root.
+    fn top(&self, folder: &Path) -> PathBuf {
+        let home = self.home.as_deref();
+        let depth = match home.filter(|home| folder.starts_with(home)) {
+            Some(home) => home.components().count() + 1,
+            None => 3,
+        };
+        folder.components().take(depth).collect()
+    }
+
+    /// Whether what runs at `place` can be about `checkout` too: a folder
+    /// above it that is no checkout of its own (`cd .. && ./test-all.sh`).
+    pub fn is_around(&self, place: &Place, checkout: &Path) -> bool {
+        let Ok(inner) = checkout.strip_prefix(&place.folder) else {
+            return false;
+        };
+        let known = self.made.iter().chain([&self.here]);
+        let is_checkout = known.into_iter().any(|known| *known == place.checkout)
+            || place.checkout.join(".git").exists()
+            // `.claude/worktrees/fix` is in the checkout that it is made from.
+            || [".claude", ".worktrees", "worktrees"]
+                .iter()
+                .any(|name| inner.starts_with(name));
+        !is_checkout
+    }
+
+    /// Whether `checkout` is there to try something in: the session made it,
+    /// or it is in a temporary folder.
+    pub fn is_for_trying(&self, checkout: &Path) -> bool {
+        self.here != checkout
+            && (self.made.iter().any(|made| made == checkout) || temporary(checkout).is_some())
+    }
+}
+
+fn innermost(checkouts: impl Iterator<Item = PathBuf>) -> Option<PathBuf> {
+    checkouts.max_by_key(|checkout| checkout.components().count())
+}
+
+/// The git repository or worktree on disk that holds `folder`.
+fn repository(folder: &Path) -> Option<PathBuf> {
+    let root = git_root(folder)?;
+    // `.git` of a submodule: `gitdir: ../.git/modules/lib`.
+    let is_submodule = std::fs::read_to_string(root.join(".git"))
+        .is_ok_and(|text| text.starts_with("gitdir:") && text.contains("/modules/"));
+    match root.parent().filter(|_| is_submodule) {
+        Some(around) => repository(around).or(Some(root)),
+        None => Some(root),
+    }
+}
+
+/// The worktree that `folder` is in, by the names that tools give them:
+/// `.claude/worktrees/<name>`, `.worktrees/<name>`. Any other
+/// `worktrees/<name>` is one when it is gone: what is there shows itself.
+fn worktree_by_name(folder: &Path) -> Option<PathBuf> {
+    let parts: Vec<_> = folder.components().collect();
+    let up_to = |end: usize| parts[..end].iter().collect::<PathBuf>();
+    let at = (0..parts.len().checked_sub(1)?).rev().find(|at| {
+        let is = |at: usize, name: &str| parts[at].as_os_str() == name;
+        is(*at, ".worktrees")
+            || (is(*at, "worktrees")
+                && ((*at > 0 && is(at - 1, ".claude")) || !up_to(at + 2).exists()))
+    })?;
+    Some(up_to(at + 2))
+}
+
+/// The folder in a temporary folder that `folder` is in, or the temporary
+/// folder itself.
+fn temporary(folder: &Path) -> Option<PathBuf> {
+    let own = std::env::temp_dir();
+    let own = [real_path(&own), own];
+    let own = own.iter().filter(|temp| temp.as_os_str().len() > 1);
+    let known = [
+        "/tmp",
+        "/private/tmp",
+        "/var/tmp",
+        "/private/var/tmp",
+        "/var/folders",
+        "/private/var/folders",
+    ]
+    .map(Path::new);
+    let temp = own
+        .map(PathBuf::as_path)
+        .chain(known)
+        .find(|temp| folder.starts_with(temp))?;
+    let inner = folder.strip_prefix(temp).ok()?.components().next();
+    Some(inner.map_or_else(|| temp.to_path_buf(), |inner| temp.join(inner)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_checkout_that_is_gone_is_told_by_its_path() {
+        let made = vec![PathBuf::from("/work/base"), PathBuf::from("/work/app/copy")];
+        let home = Path::new("/home/me");
+        let places = Places::new(Some(Path::new("/work/app")), Some(home), made);
+        for (folder, expected) in [
+            ("/work/app", "/work/app"),
+            ("/work/app/web/src", "/work/app"),
+            ("/work/app/web/../../base", "/work/base"),
+            // Made by the session.
+            ("/work/base/web", "/work/base"),
+            ("/work/app/copy/src", "/work/app/copy"),
+            // Made by a tool.
+            (
+                "/work/app/.claude/worktrees/fix/src",
+                "/work/app/.claude/worktrees/fix",
+            ),
+            ("/work/app/.worktrees/fix", "/work/app/.worktrees/fix"),
+            (
+                "/home/me/.codex/worktrees/1a2b/app",
+                "/home/me/.codex/worktrees/1a2b",
+            ),
+            ("/tmp/base/web", "/tmp/base"),
+            ("/tmp", "/tmp"),
+            // Nothing on disk tells what it was.
+            ("/work/other/web", "/work/other"),
+            ("/home/me/code/lib/src", "/home/me/code"),
+            ("/home/me", "/home/me"),
+        ] {
+            let found = places.look_up(Path::new(folder)).checkout;
+            assert_eq!(found, Path::new(expected), "{folder}");
+        }
+        let is_for_trying = |checkout: &str| places.is_for_trying(Path::new(checkout));
+        assert!(is_for_trying("/work/base") && is_for_trying("/tmp/base"));
+        assert!(!is_for_trying("/work/app") && !is_for_trying("/work/lib"));
+        // What a folder that is no checkout holds.
+        let is_around = |places: &Places, folder: &str, checkout: &str| {
+            places.is_around(&places.look_up(Path::new(folder)), Path::new(checkout))
+        };
+        assert!(is_around(&places, "/work", "/work/app"));
+        assert!(!is_around(&places, "/work/other", "/work/app"));
+        assert!(!is_around(&places, "/work/app", "/work/app/copy"));
+        assert!(!is_around(&places, "/work/lib", "/work/lib/.worktrees/a"));
+        // A session in a temporary folder.
+        let places = Places::new(Some(Path::new("/tmp/app")), None, Vec::new());
+        let found = places.look_up(Path::new("/tmp/app/web")).checkout;
+        assert_eq!(found, Path::new("/tmp/app"));
+        assert!(!places.is_for_trying(&found));
+        // One in a worktree that is gone by now.
+        let gone = Path::new("/work/app/.claude/worktrees/fix");
+        assert_eq!(Places::new(Some(gone), None, Vec::new()).here(), gone);
+    }
+}

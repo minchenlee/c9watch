@@ -330,14 +330,26 @@ fn shell_options() {
     // `set` in a pipe is in a shell of its own, and may not run after `||`.
     assert_eq!(flags("set -e | cat; npm test"), (false, false));
     assert_eq!(flags("a || set -e; npm test"), (false, false));
-    assert_eq!(flags("a && set -e; npm test"), (false, true));
+    // After `&&` it runs only when what is before it worked: it holds to the
+    // end of that list.
+    assert_eq!(flags("a && set -e && npm test"), (false, true));
+    assert_eq!(
+        flags("a && set -eo pipefail && b; npm test"),
+        (false, false)
+    );
+    assert_eq!(flags("set -e; a && set +e; npm test"), (false, true));
+    assert_eq!(flags("set -e & npm test"), (false, false));
 }
 
 #[test]
 fn a_script_that_runs_again_and_again_is_read_as_a_loop() {
     let segments = segments_of("xargs sh -c 'a; b'; c", &|words| {
         let text = script_of(&words[1..])?;
-        Some(Script { text, once: false })
+        Some(Script {
+            text: Some(text),
+            remote: false,
+            once: false,
+        })
     });
     let read: Vec<_> = segments
         .iter()

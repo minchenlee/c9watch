@@ -7,6 +7,10 @@ use crate::session::activity::{
 #[path = "review_subagents_tests.rs"]
 mod subagents;
 
+#[cfg(test)]
+#[path = "review_work_tests.rs"]
+mod work;
+
 /// The card of a record that an extractor read, with the built-in danger
 /// rules.
 fn card(provider: SessionProvider, raw: RawActivity, home: Option<&Path>) -> SessionReview {
@@ -230,7 +234,12 @@ fn a_passing_last_run_is_no_flag() {
 /// What the card says of a session that edited a file and then ran
 /// `commands`, one after the other.
 fn after_an_edit(commands: &[(&str, ActivityStatus)]) -> SessionReview {
-    let mut events = vec![edit(1, "/repo/src/lib.rs", FileOp::Edit, "e1")];
+    let mut events = vec![edit(
+        1,
+        &format!("{PROJECT}/src/lib.rs"),
+        FileOp::Edit,
+        "e1",
+    )];
     for (n, (text, status)) in (0..).zip(commands) {
         events.push(command(10 + n, text, *status, &format!("c{n}")));
     }
@@ -244,7 +253,9 @@ fn tests_that_passed_before_a_command_changed_files_are_no_pass() {
     for (after, level) in [
         ("git add -A && git commit -m 'Merge it' && git push", Passed),
         ("git checkout -b fix && git commit -am fix", Passed),
-        ("cargo fmt && cargo build --release > build.log", Passed),
+        ("cargo build --release > build.log", Passed),
+        ("cargo fmt --check && cargo run", Passed),
+        ("cargo fmt", Clear),
         ("cat > /tmp/body.md <<'EOF'\nDone.\nEOF", Passed),
         ("git merge -q feature", Clear),
         ("git pull --rebase && git push", Clear),
@@ -254,11 +265,23 @@ fn tests_that_passed_before_a_command_changed_files_are_no_pass() {
         let ok = ActivityStatus::Ok;
         let review = after_an_edit(&[("cargo test", ok), (after, ok)]);
         assert_eq!(kinds(&review), [], "{after}");
-        assert_eq!(review.verdict.level, level, "{after}");
+        assert_eq!(
+            review.verdict.level, level,
+            "{after}: {}",
+            review.verdict.text
+        );
         let review = after_an_edit(&[(&format!("cargo test && {after}"), ok)]);
-        assert_eq!(review.verdict.level, level, "with the tests: {after}");
+        let text = &review.verdict.text;
+        assert_eq!(
+            review.verdict.level, level,
+            "with the tests: {after}: {text}"
+        );
         let review = after_an_edit(&[(after, ok), ("cargo test", ok)]);
-        assert_eq!(review.verdict.level, Passed, "before the tests: {after}");
+        let text = &review.verdict.text;
+        assert_eq!(
+            review.verdict.level, Passed,
+            "before the tests: {after}: {text}"
+        );
     }
 }
 
@@ -268,7 +291,7 @@ fn tests_that_passed_before_a_command_changed_files_are_no_pass() {
 fn a_run_without_the_changes_says_nothing_about_them() {
     let (ok, error) = (ActivityStatus::Ok, ActivityStatus::Error);
     for baseline in [
-        &[("git stash && cargo test; git stash pop", error)][..],
+        &[("git stash && cargo test; git stash pop", ok)][..],
         &[
             ("git stash -u", ok),
             ("cargo test", error),
@@ -277,7 +300,12 @@ fn a_run_without_the_changes_says_nothing_about_them() {
     ] {
         let review = after_an_edit(&[&[("cargo test", ok)][..], baseline].concat());
         assert_eq!(kinds(&review), []);
-        assert_eq!(review.verdict.level, VerdictLevel::Passed);
+        assert_eq!(
+            review.verdict.level,
+            VerdictLevel::Passed,
+            "{}",
+            review.verdict.text
+        );
 
         // The work fails, and the tests pass without it.
         let mut passes: Vec<_> = baseline.to_vec();
@@ -310,7 +338,7 @@ fn a_run_without_the_changes_says_nothing_about_them() {
         assert_eq!(review.verdict.level, VerdictLevel::Clear, "{commands:?}");
         assert_eq!(
             review.verdict.text,
-            "No flags. The last test run passed, but a command changed files after it."
+            "No flags. The last test run passed, but `git pull --rebase` changed files after it."
         );
     }
 }
@@ -369,6 +397,43 @@ fn relative_patch_paths_are_inside_unless_they_climb_out() {
     assert!(review.files.items[0].created);
     assert!(review.files.items[1].outside_project);
     assert_eq!(review.files.items[1].display_path, "~/other/notes.md");
+}
+
+#[test]
+fn which_files_need_no_test() {
+    let needs_none = |path: &str| {
+        let (root, home) = (Path::new(PROJECT), Path::new(HOME));
+        needs_no_test(&root.join(path), Some(root), Some(home))
+    };
+    for path in [
+        "README.md",
+        "docs/guide.mdx",
+        "notes.txt",
+        "test/README.md",
+        "/tmp/try.py",
+        "/Users/dev/.claude/plans/plan.md",
+    ] {
+        assert!(needs_none(path), "{path}");
+    }
+    for path in [
+        "src/a.rs",
+        "package.json",
+        "Dockerfile",
+        "CMakeLists.txt",
+        "requirements.txt",
+        "requirements-dev.txt",
+        "requirements/base.txt",
+        "constraints.txt",
+        "tests/expected.txt",
+        "tests/fixtures/page.md",
+        "src/__snapshots__/page.md",
+        "/Users/dev/other/src/a.rs",
+    ] {
+        assert!(!needs_none(path), "{path}");
+    }
+    // A project in a temporary folder.
+    let root = Path::new("/tmp/app");
+    assert!(!needs_no_test(&root.join("src/a.rs"), Some(root), None));
 }
 
 #[test]
@@ -1330,6 +1395,57 @@ fn changes_that_another_session_shows_are_listed_and_not_flagged() {
     assert_eq!(flags(&other), [FlagKind::UnrecordedChanges]);
 }
 
+/// A commit hook formats the code, or another session changes it.
+#[test]
+fn a_file_that_changed_on_disk_after_the_tests_is_not_tested() {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(repo) = git_repo(tmp.path()) else {
+        return;
+    };
+    let now = chrono::Utc::now();
+    let write = |path: &str, seconds_ago: i64| {
+        let file = std::fs::File::create(repo.join(path)).unwrap();
+        let at = now - chrono::Duration::seconds(seconds_ago);
+        file.set_modified(at.into()).unwrap();
+    };
+    let mut other = session_in(&repo, &["src/other.rs", "Cargo.lock"]);
+    other.session_key = "codex:other".to_string();
+    // The tests ended a minute ago.
+    let says = || {
+        let mut review = session_in(&repo, &["src/mine.rs", "README.md"]);
+        // The card was built for another folder.
+        review.files.items[0].no_test_needed = false;
+        let tests_ended = now - chrono::Duration::seconds(60);
+        review.facts.tested = Tested::Yes(Some(tests_ended.timestamp_millis()));
+        let mut others = OtherEdits::default();
+        others.extend([&other]);
+        let git = &mut GitStatusCache::default();
+        add_unrecorded_changes(tmp.path(), &mut review, git, Some(&others));
+        withdraw_stale_pass(tmp.path(), &mut review);
+        assert_eq!(kinds(&review), []);
+        (review.verdict.level, review.verdict.text)
+    };
+    write("src/mine.rs", 70);
+    write("src/other.rs", 61);
+    write("README.md", 10);
+    write("Cargo.lock", 10);
+    assert_eq!(says().0, VerdictLevel::Passed);
+    write("src/other.rs", 30);
+    let (level, text) = says();
+    assert_eq!(level, VerdictLevel::Clear);
+    assert!(text.ends_with("passed, but `src/other.rs` changed on disk after it."));
+    write("src/mine.rs", 30);
+    let (_, text) = says();
+    assert!(
+        text.ends_with("/src/mine.rs` changed on disk after it."),
+        "{text}"
+    );
+    // The person changed it when the session had ended.
+    write("src/other.rs", 61);
+    write("src/mine.rs", -90);
+    assert_eq!(says().0, VerdictLevel::Passed);
+}
+
 #[test]
 fn when_too_many_files_changed_those_that_no_record_shows_are_kept() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1626,7 +1742,7 @@ fn cards_of_sessions_that_left_the_queue_window_are_dropped_from_memory() {
 #[test]
 fn a_stored_card_keeps_the_fields_its_json_leaves_out() {
     let mut review = oauth_session("All tests pass.");
-    review.facts.tested = Tested::Yes;
+    review.facts.tested = Tested::Yes(None);
     review.facts.child_sessions = vec!["child".to_string()];
     assert!(!review.files.items.is_empty());
     review.files.items[0].no_test_needed = true;

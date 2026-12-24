@@ -257,6 +257,14 @@ fn a_run_in_another_checkout_says_nothing_about_the_work() {
     );
     assert_eq!(kinds(&fails_there), []);
     assert_eq!(fails_there.verdict.level, VerdictLevel::Passed);
+    // It goes to the main agent's files for the tests.
+    let tests_here = |status: ActivityStatus| {
+        let from_worktree = command(30, "cd /repo/app && npm test", status, "s1");
+        review(vec![edited(5, CODE, "e1")], vec![from_worktree])
+    };
+    assert_eq!(tests_here(OK).verdict.level, VerdictLevel::Passed);
+    assert_eq!(kinds(&tests_here(FAILED)), [FlagKind::ClaimedSuccess]);
+
     // What it did is on the card all the same.
     let file = &fails_there.files.items[1];
     assert_eq!(file.display_path, ".claude/worktrees/agent-a1/src/calc.ts");

@@ -97,12 +97,13 @@
 //! cleaned and cut like the other texts, and [`compact`] keeps it. The
 //! timeline is not served to remote clients.
 
+use super::git_output::GitSaid;
 use super::review_runs::RunOutcome;
 use super::sanitize::{strip_system_tags, truncate_chars};
 use super::skipped_tests::EditedLines;
 use super::source::{SessionIdentity, SessionProvider};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
 /// Version of the `activity` output. Bump only for breaking changes; new
@@ -465,6 +466,27 @@ pub struct ReviewFacts {
     /// from how the command ended and from what it printed. The output
     /// itself is not kept.
     pub runs: Vec<(String, RunOutcome)>,
+    /// What else the records say about a command, by its call id. Left out
+    /// where they say nothing of it.
+    pub commands: HashMap<String, CommandFacts>,
+    /// When a tool call that changed files ended (RFC 3339), by its call id,
+    /// where the records say: one that waits for a permission ends later.
+    pub edits_ended: HashMap<String, String>,
+}
+
+/// What the records say about a command beyond its text, its status and its
+/// duration.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CommandFacts {
+    /// The folder it started in, when that is not the one the agent works
+    /// in: absolute, or from there.
+    pub folder: Option<String>,
+    /// It was refused: nothing ran.
+    pub refused: bool,
+    /// It went on in the background.
+    pub background: bool,
+    /// What git printed about the files that it changed.
+    pub git: Vec<GitSaid>,
 }
 
 impl ReviewFacts {
@@ -479,6 +501,17 @@ impl ReviewFacts {
             Some((_, kept)) => *kept = kept.clone().updated(outcome),
             None => self.runs.push((call_id.to_string(), outcome)),
         }
+    }
+
+    /// Adds what a record says about the command `call_id`: of one with
+    /// several records, the last says how it went.
+    pub(crate) fn add_command(&mut self, call_id: &str, facts: CommandFacts) {
+        if facts == CommandFacts::default() && !self.commands.contains_key(call_id) {
+            return;
+        }
+        let kept = self.commands.entry(call_id.to_string()).or_default();
+        let folder = facts.folder.or(kept.folder.take());
+        *kept = CommandFacts { folder, ..facts };
     }
 
     /// The agent works in `folder` at `timestamp`, the latest so far.

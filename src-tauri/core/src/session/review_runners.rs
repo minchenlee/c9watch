@@ -5,8 +5,8 @@
 
 use super::review::CheckKind;
 use super::shell::{
-    is_assignment, program_at, program_name, script_of, segments_of, skip_options, Script, Segment,
-    SHELL_PROGRAMS,
+    is_assignment, program_at, program_name, reads_script_from_input, script_of, segments_of,
+    skip_options, Script, Segment, SHELL_PROGRAMS,
 };
 use super::test_output::Runner;
 use regex::Regex;
@@ -23,24 +23,28 @@ pub fn check_kind(command: &str) -> Option<CheckKind> {
 
 /// The commands of `command`, with those that it gives to a shell on another
 /// machine or in a container: `ssh host 'cd app && npm test'`,
-/// `docker exec app sh -c '…'`.
+/// `docker exec app sh -c '…'`, `ssh host <<EOF`.
 pub(crate) fn commands_in(command: &str) -> Vec<Segment> {
     segments_of(command, &|words| {
         let program = launched(words)?;
-        let text = if program_name(&program[0]) == "ssh" {
+        let remote = program_name(&program[0]) == "ssh";
+        let text = if remote {
             let host = skip_options(
                 program,
                 1,
                 &["-i", "-p", "-o", "-l", "-F", "-J", "-L", "-R", "-D", "-S"],
             );
             let script = program.get(host + 1..)?;
-            (!script.is_empty()).then(|| script.join(" "))?
+            let on_input = script.is_empty() || reads_script_from_input(script);
+            (!on_input).then(|| script.join(" "))
+        } else if reads_script_from_input(program) {
+            None
         } else {
-            script_of(program)?
+            Some(script_of(program)?)
         };
         let before = &words[..words.len() - program.len()];
         let once = rounds(before).is_none();
-        Some(Script { text, once })
+        Some(Script { text, remote, once })
     })
 }
 
@@ -252,174 +256,8 @@ fn run_of(words: &[String]) -> Option<Found> {
     None
 }
 
-/// The languages of the code that the runs in `command` test or check;
-/// `None` when that can be any: `make test`, `./ci.sh`.
-pub(crate) fn languages(command: &str) -> Option<Vec<&'static str>> {
-    let segments = commands_in(command);
-    let runs = segments.iter().filter(|s| run_in(&s.words).is_some());
-    let mut found = runs
-        .map(|segment| language(launched(&segment.words)?))
-        .collect::<Option<Vec<_>>>()?;
-    found.sort_unstable();
-    found.dedup();
-    (!found.is_empty()).then_some(found)
-}
-
-fn language(words: &[String]) -> Option<&'static str> {
-    use Runner as R;
-    let runner = run_in(words)?.runner;
-    Some(match runner {
-        R::CargoTest | R::Nextest | R::CargoBuild => "Rust",
-        R::Vitest | R::Jest | R::Mocha | R::Tap | R::Ava | R::Playwright | R::Cypress => "Node",
-        R::Bun | R::Deno | R::Yarn | R::Tsc | R::Eslint | R::SvelteCheck | R::Biome => "Node",
-        R::Pytest | R::Unittest | R::Ruff | R::Mypy | R::Pyright | R::Flake8 => "Python",
-        R::Go | R::GoBuild | R::Golangci => "Go",
-        R::Swift | R::Xcode | R::XcodeBuild => "Swift",
-        R::Rspec | R::Minitest => "Ruby",
-        R::Phpunit => "PHP",
-        R::Dotnet | R::DotnetBuild => ".NET",
-        R::Dart => "Dart",
-        R::Zig => "Zig",
-        // The scripts of a `package.json`.
-        R::Script | R::Build => match tool_name(&words[0]).as_str() {
-            "npm" | "pnpm" | "bun" => "Node",
-            _ => return None,
-        },
-        _ => return None,
-    })
-}
-
-/// Which tests a test run asks for.
-#[derive(Debug, PartialEq)]
-pub(crate) struct RunScope {
-    /// `cargo test`, `npm run test:unit`
-    program: Vec<String>,
-    /// Files, folders and names after it; none for all tests.
-    names: Vec<String>,
-    /// Options that choose among them (`-k login`).
-    filters: Vec<String>,
-}
-
-impl RunScope {
-    /// Of the first run in `command`.
-    pub fn of(command: &str) -> Option<Self> {
-        let segments = commands_in(command);
-        let mut each = segments.iter().map(|segment| segment.words.as_slice());
-        let words = each.find(|words| run_in(words).is_some())?;
-        let words = &words[program_at(words)?.at..];
-        let end = (1..=words.len()).find(|end| run_in(&words[..*end]).is_some())?;
-        let mut scope = Self {
-            program: words[..end].to_vec(),
-            names: Vec::new(),
-            filters: Vec::new(),
-        };
-        // `npm test` is `npm run test`.
-        scope.program.retain(|word| word != "run");
-        let mut rest = words[end..].iter();
-        while let Some(word) = rest.next() {
-            let option = word.split(['=', ':']).next().unwrap_or(word);
-            if CHOOSING_OPTIONS.contains(&option) {
-                let value = if option.len() < word.len() {
-                    None
-                } else {
-                    rest.next()
-                };
-                scope
-                    .filters
-                    .push(format!("{word} {}", value.map_or("", |value| value)));
-            } else if VALUE_OPTIONS.contains(&word.as_str()) {
-                rest.next();
-            } else if !word.starts_with('-') && word != "run" {
-                let name = word.trim_end_matches("...").trim_end_matches('/');
-                let name = name.trim_start_matches("./");
-                if !matches!(name, "" | ".") {
-                    scope.names.push(name.to_string());
-                }
-            }
-        }
-        Some(scope)
-    }
-
-    /// Whether all that `other` runs is in this run too.
-    pub fn covers(&self, other: &Self) -> bool {
-        let holds = |name: &str, inner: &str| {
-            inner
-                .strip_prefix(name)
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', ':']))
-        };
-        self.program == other.program
-            && self
-                .filters
-                .iter()
-                .all(|filter| other.filters.contains(filter))
-            && (self.names.is_empty()
-                || !other.names.is_empty()
-                    && other
-                        .names
-                        .iter()
-                        .all(|inner| self.names.iter().any(|name| holds(name, inner))))
-    }
-}
-
-/// Options that choose which tests run, with their value.
-const CHOOSING_OPTIONS: &[&str] = &[
-    "-k",
-    "-m",
-    "-t",
-    "-g",
-    "-p",
-    "-run",
-    "--run",
-    "--grep",
-    "--filter",
-    "--test",
-    "--tests",
-    "--testNamePattern",
-    "--testPathPattern",
-    "--testPathPatterns",
-    "--package",
-    "--spec",
-    "--project",
-    "--testsuite",
-    "-only-testing",
-    "-Dtest",
-    "--example",
-    "--bin",
-];
-
-/// Options whose value is no test.
-const VALUE_OPTIONS: &[&str] = &[
-    "-j",
-    "-n",
-    "-c",
-    "-o",
-    "--jobs",
-    "--reporter",
-    "--reporters",
-    "--format",
-    "--color",
-    "--workers",
-    "--maxWorkers",
-    "--threads",
-    "--test-threads",
-    "--timeout",
-    "--testTimeout",
-    "--retries",
-    "--seed",
-    "--tb",
-    "--config",
-    "--output",
-    "--outputFile",
-    "--log-level",
-    "--features",
-    "--profile",
-    "--target",
-    "--count",
-    "-count",
-];
-
 /// `vitest@latest`, `/usr/bin/pytest`, `phpunit.phar`: the tool's name.
-fn tool_name(program: &str) -> String {
+pub(super) fn tool_name(program: &str) -> String {
     let name = program_name(program);
     let name = name.split('@').next().unwrap_or(&name);
     [".exe", ".cmd", ".phar", ".js", ".mjs", ".cjs", ".py"]
@@ -429,7 +267,7 @@ fn tool_name(program: &str) -> String {
         .to_string()
 }
 
-fn is_interpreter(name: &str) -> bool {
+pub(super) fn is_interpreter(name: &str) -> bool {
     matches!(
         name,
         "node" | "tsx" | "ts-node" | "ruby" | "php" | "perl" | "lua" | "pwsh"
@@ -439,7 +277,7 @@ fn is_interpreter(name: &str) -> bool {
 
 /// The words of the program that does the work, past what only starts it:
 /// `npx`, `uv run`, `bundle exec`, `python -m`, `docker exec app`...
-fn launched(words: &[String]) -> Option<&[String]> {
+pub(super) fn launched(words: &[String]) -> Option<&[String]> {
     let mut words = words;
     for _ in 0..8 {
         words = &words[program_at(words)?.at..];
@@ -547,7 +385,7 @@ const UV_OPTIONS: &[&str] = &[
     "--rcfile",
 ];
 
-const MANAGER_OPTIONS: &[&str] = &[
+pub(super) const MANAGER_OPTIONS: &[&str] = &[
     "-C",
     "--prefix",
     "--dir",
@@ -584,7 +422,7 @@ const DOCKER_OPTIONS: &[&str] = &[
 ];
 
 /// A tool this module knows: `Some(None)` when what it does here is no run.
-fn known_tool(name: &str, args: &[String]) -> Option<Option<Found>> {
+pub(super) fn known_tool(name: &str, args: &[String]) -> Option<Option<Found>> {
     let has = |flags: &[&str]| args.iter().any(|arg| flags.contains(&arg.as_str()));
     let words = || args.iter().filter(|arg| !arg.starts_with('-'));
     let sub_with = |options: &[&str]| {
@@ -715,6 +553,27 @@ fn known_tool(name: &str, args: &[String]) -> Option<Option<Found>> {
         }
         "ninja" => targets(Runner::Script).or(check(Runner::Script)),
         "cmake" if has(&["--build"]) => targets(Runner::Script).or(check(Runner::Script)),
+        "npm-run-all" | "npm-run-all2" | "run-s" | "run-p" => targets(Runner::Script),
+        "lerna" | "moon" | "rush" => args
+            .iter()
+            .filter_map(|arg| name_kind(arg.rsplit(':').next().unwrap_or(arg)))
+            .min_by_key(|kind| *kind != CheckKind::Test)
+            .map(|kind| Found::new(kind, Runner::Script)),
+        // `concurrently npm:lint 'npm run test:unit'`
+        "concurrently" => {
+            let kinds = args.iter().filter_map(|arg| {
+                let script = ["npm:", "yarn:", "pnpm:", "bun:", "node:"]
+                    .iter()
+                    .find_map(|manager| arg.strip_prefix(manager));
+                match script {
+                    Some(script) => name_kind(script),
+                    None => check_kind(arg),
+                }
+            });
+            kinds
+                .min_by_key(|kind| *kind != CheckKind::Test)
+                .map(|kind| Found::new(kind, Runner::Script))
+        }
         "turbo" => targets(Runner::Turbo),
         "nx" => args
             .iter()
@@ -726,6 +585,7 @@ fn known_tool(name: &str, args: &[String]) -> Option<Option<Found>> {
         "svelte-check" => check(Runner::SvelteCheck),
         "eslint" => check(Runner::Eslint),
         "oxlint" | "pylint" | "clippy-driver" => check(Runner::Script),
+        "ty" | "pyrefly" if sub == "check" => check(Runner::Script),
         "ruff" if matches!(sub, "format" | "clean" | "rule" | "server") => None,
         "ruff" => check(Runner::Ruff),
         "mypy" | "dmypy" => check(Runner::Mypy),
@@ -748,19 +608,26 @@ fn known_tool(name: &str, args: &[String]) -> Option<Option<Found>> {
     })
 }
 
+/// Where the command of a package manager is among its arguments: `test` in
+/// `pnpm --filter web test`.
+pub(super) fn manager_command(manager: &str, args: &[String]) -> usize {
+    let at = skip_options(args, 0, MANAGER_OPTIONS);
+    match args.get(at).map(String::as_str) {
+        Some("workspace") => at + 2,
+        // `yarn workspaces foreach -A run test`.
+        Some("workspaces") => args.iter().position(|arg| arg == "run").unwrap_or(at),
+        // `npm -w web test`; pnpm's `-w` takes no value.
+        _ if manager == "npm" && at > 0 && args.get(at - 1).is_some_and(|arg| arg == "-w") => {
+            at + 1
+        }
+        _ => at,
+    }
+}
+
 /// `npm test`, `pnpm --filter web test:unit`, `yarn vitest run`: a script
 /// of the package, or a tool it installed.
 fn package_script(manager: &str, args: &[String]) -> Option<Found> {
-    let mut at = skip_options(args, 0, MANAGER_OPTIONS);
-    if manager == "npm" && args.get(at.wrapping_sub(1)).is_some_and(|arg| arg == "-w") {
-        at += 1; // `npm -w web test`; pnpm's `-w` takes no value.
-    }
-    if args.get(at).is_some_and(|arg| arg == "workspace") {
-        at += 2;
-    } else if args.get(at).is_some_and(|arg| arg == "workspaces") {
-        // `yarn workspaces foreach -A run test`.
-        at = args.iter().position(|arg| arg == "run")?;
-    }
+    let mut at = manager_command(manager, args);
     let sub = args.get(at)?.as_str();
     let is_run = matches!(sub, "run" | "run-script");
     if is_run {
@@ -884,7 +751,7 @@ fn file_kind(path: &str) -> Option<CheckKind> {
 }
 
 /// The parts of a name: `test:unit`, `check-types`, `testDebugUnitTest`.
-fn name_parts(name: &str) -> Vec<String> {
+pub(super) fn name_parts(name: &str) -> Vec<String> {
     let mut parts = vec![String::new()];
     let mut after_lower = false;
     for c in name.chars() {
@@ -903,7 +770,7 @@ fn name_parts(name: &str) -> Vec<String> {
 }
 
 /// What a script or target of this name runs.
-fn name_kind(name: &str) -> Option<CheckKind> {
+pub(super) fn name_kind(name: &str) -> Option<CheckKind> {
     let parts = name_parts(name);
     let has = |words: &[&str]| parts.iter().any(|part| words.contains(&part.as_str()));
     if has(&[

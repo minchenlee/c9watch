@@ -1,3 +1,4 @@
+use super::super::review_runners::kind_of;
 use super::super::test_output::tests::recorded;
 use super::*;
 
@@ -11,6 +12,11 @@ fn ended(code: i64) -> Ended {
     } else {
         Ended::Failed(Some(code))
     }
+}
+
+/// A line as the result has it.
+fn shown(line: &str) -> String {
+    line.trim_matches('=').to_string()
 }
 
 fn printed(text: &str) -> Printed<'_> {
@@ -62,6 +68,31 @@ fn the_exit_status_of_the_last_command_is_not_always_that_of_the_tests() {
         ),
         ("npm test > out.log 2>&1", PASS, FAIL),
         ("set -o pipefail; cargo test | tail", PASS, FAIL),
+        ("set -o pipefail && cargo test | tail", PASS, FAIL),
+        // It is set only when what comes before it worked.
+        (
+            "test -f ci.sh && set -o pipefail; cargo test | tail",
+            unknown("piped"),
+            unknown("piped"),
+        ),
+        (
+            "set -o pipefail & cargo test | tail",
+            unknown("piped"),
+            unknown("piped"),
+        ),
+        (
+            "test -f ci.sh && set -e\nnpm test\necho done",
+            unknown("followed by another command"),
+            unknown("followed by another command"),
+        ),
+        // `exec` ends the text.
+        (
+            "npm test; exec true",
+            unknown("followed by another command"),
+            unknown("followed by another command"),
+        ),
+        ("exec npm test; echo done", PASS, FAIL),
+        ("exec > out.log 2>&1; npm test", PASS, FAIL),
         // `echo` does not fail either.
         ("set -e\nnpm test\necho done", PASS, FAIL),
         (
@@ -140,6 +171,104 @@ fn the_output_settles_what_the_status_does_not() {
     ] {
         assert_eq!(result(command, code, text), expected, "{command}\n{text}");
     }
+}
+
+/// `--no-fail-fast` runs the test binaries after one that failed, and says
+/// that one did on standard error.
+#[test]
+fn a_test_binary_that_failed_before_the_last_ones() {
+    let both = [FAILED, OK, OK].join("\n");
+    let last = [OK, OK].join("\n");
+    let error = "error: 1 target failed:\n    `-p app --lib`";
+    let every = "cargo test --no-fail-fast 2>&1";
+    for (rest, text, expected) in [
+        ("| grep 'test result'", &both, RunResult::Failed),
+        ("| grep 'test result'", &last, RunResult::Passed),
+        ("| grep 'test result' | tail -2", &last, RunResult::Unknown),
+        ("| tail -2 | grep 'test result'", &last, RunResult::Unknown),
+        ("| grep -v '^error' | tail -2", &last, RunResult::Unknown),
+        ("| tail -2", &last, RunResult::Passed),
+        ("| tail -2", &error.to_string(), RunResult::Failed),
+        (
+            "| grep -E 'test result|^error' | tail -2",
+            &last,
+            RunResult::Passed,
+        ),
+    ] {
+        let command = format!("{every} {rest}");
+        assert_eq!(result(&command, 0, text), expected, "{command}\n{text}");
+    }
+    for (command, expected) in [
+        (
+            "cargo test --no-fail-fast 2>/dev/null | tail -2",
+            RunResult::Unknown,
+        ),
+        // Standard error goes past `tail`, into the record.
+        ("cargo test --no-fail-fast | tail -2", RunResult::Passed),
+    ] {
+        assert_eq!(result(command, 0, &last), expected, "{command}");
+    }
+    // Without it, the first one that fails is the last.
+    let command = "cargo test 2>&1 | grep 'test result' | tail -2";
+    assert_eq!(result(command, 0, &last), RunResult::Passed);
+    // `go test` goes on too, and says so on the last line.
+    let packages = "ok  \tlab/b\t0.01s\nok  \tlab/c\t0.01s";
+    for (filter, expected) in [
+        ("grep -E 'ok|FAIL\\s' | tail -2", RunResult::Unknown),
+        ("grep -E 'ok|FAIL' | tail -2", RunResult::Passed),
+        ("grep -E 'ok|FAIL\\s'", RunResult::Passed),
+        ("tail -2", RunResult::Passed),
+    ] {
+        let command = format!("go test ./... 2>&1 | {filter}");
+        assert_eq!(result(&command, 0, packages), expected, "{command}");
+    }
+}
+
+/// The result of a command is the strongest of its runs, and each keeps its
+/// own.
+#[test]
+fn each_run_of_a_command_has_its_own_result() {
+    let went = |command: &str, code: i64, text: Option<&str>| -> Vec<Went> {
+        let run = outcome(command, ended(code), text.map(printed)).unwrap();
+        run.runs.into_iter().map(|run| run.went).collect()
+    };
+    let two = "cargo test -p a; cargo test -p b";
+    let text = [FAILED, OK].join("\n");
+    assert_eq!(
+        went(two, 0, Some(&text)),
+        [
+            Went::Failed(Some(shown(FAILED))),
+            Went::Passed(Some(shown(OK)))
+        ]
+    );
+    // The last one gives the exit status; what the first did is not known.
+    assert_eq!(
+        went(two, 0, None),
+        [
+            Went::Unknown("followed by another command", None),
+            Went::Passed(None)
+        ]
+    );
+    assert_eq!(
+        went("cargo build && cargo test", 0, None),
+        [Went::Passed(None), Went::Passed(None)]
+    );
+    let error = "error: could not compile `app` (lib) due to 1 previous error";
+    assert_eq!(
+        went("cargo build && cargo test", 101, Some(error)),
+        [
+            Went::Failed(Some(error.to_string())),
+            Went::NotRun { failed: true }
+        ]
+    );
+    // What a later look says of one of them is kept with what the first
+    // look said of the other.
+    let run = |text: &str| outcome(two, Ended::Background, Some(printed(text))).unwrap();
+    let after = outcome(two, Ended::Ok, None)
+        .unwrap()
+        .with_output(run(&text));
+    assert_eq!(after.runs[0].went, Went::Failed(Some(shown(FAILED))));
+    assert_eq!(after.result, RunResult::Failed);
 }
 
 #[test]

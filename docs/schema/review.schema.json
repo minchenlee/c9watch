@@ -95,7 +95,7 @@
                 "passed",
                 "clear"
               ],
-              "description": "`check`: a high flag; `look`: only medium flags; `passed`: no flag, and the last test run (or check) passed after the last edit; `clear`: no flag, which is not a pass."
+              "description": "`check`: a high flag; `look`: only medium flags; `passed`: no flag, and the record shows that the tests (or checks) pass on the work as it is at the end; `clear`: no flag, which is not a pass."
             },
             "text": {
               "type": "string",

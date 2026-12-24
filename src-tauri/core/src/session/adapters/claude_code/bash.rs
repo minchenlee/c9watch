@@ -29,7 +29,8 @@
 //! - `Read` gives numbered lines, and nothing on how many there are.
 
 use super::activity::{is_true, message_text, str_field};
-use crate::session::activity::ActivityStatus;
+use crate::session::activity::{ActivityStatus, CommandFacts};
+use crate::session::git_output::git_said;
 use crate::session::review_runs::{outcome, Ended, Printed, RunOutcome};
 use crate::session::subagents::extract_tag;
 use regex::Regex;
@@ -144,6 +145,16 @@ impl<'a> BashResult<'a> {
     /// The result of `command`, when that is a test run or a check.
     pub fn outcome(&self, command: &str) -> Option<RunOutcome> {
         outcome(command, self.ended, self.printed())
+    }
+
+    /// What else the result says about `command`.
+    pub fn facts(&self, command: &str) -> CommandFacts {
+        CommandFacts {
+            folder: None,
+            refused: self.ended == Ended::Refused,
+            background: self.ended == Ended::Background,
+            git: git_said(command, &self.output),
+        }
     }
 
     fn printed(&self) -> Option<Printed<'_>> {

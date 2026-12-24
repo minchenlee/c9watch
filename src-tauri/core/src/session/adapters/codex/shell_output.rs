@@ -20,7 +20,8 @@
 //!
 //! A long output is cut in the middle (`…512 tokens truncated…`).
 
-use crate::session::activity::ActivityStatus;
+use crate::session::activity::{ActivityStatus, CommandFacts};
+use crate::session::git_output::git_said;
 use crate::session::review_runs::{outcome, Ended, Printed, RunOutcome};
 use regex::Regex;
 use serde_json::Value;
@@ -179,6 +180,16 @@ impl ShellOutput {
             end_cut: ended == Ended::Background,
         };
         outcome(command, ended, Some(printed))
+    }
+
+    /// What else the record says about `command`.
+    pub fn facts(&self, command: &str) -> CommandFacts {
+        CommandFacts {
+            folder: None,
+            refused: self.ended == Some(Ended::Refused),
+            background: self.session.is_some(),
+            git: git_said(command, &self.text),
+        }
     }
 
     /// Adds what a later `write_stdin` call shows of the same command.

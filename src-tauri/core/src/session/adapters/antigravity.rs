@@ -650,27 +650,7 @@ pub(crate) fn prompt_of(payload: &[u8]) -> Option<String> {
 /// The workspace folder of `trajectory_metadata_blob` `main` (field 1,
 /// its field 1: a `file://` URI).
 pub(crate) fn workspace_of(data: &[u8]) -> Option<String> {
-    let uri = string_at(data, &[1, 1])?;
-    let path = uri.strip_prefix("file://")?;
-    let path = percent_decode(path)?;
-    path.starts_with('/').then_some(path)
-}
-
-fn percent_decode(s: &str) -> Option<String> {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' {
-            let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
-            out.push(u8::from_str_radix(hex, 16).ok()?);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8(out).ok()
+    super::path_of_uri(&string_at(data, &[1, 1])?)
 }
 
 // ── Liveness ────────────────────────────────────────────────────────

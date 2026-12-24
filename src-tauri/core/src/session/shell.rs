@@ -64,6 +64,8 @@ pub(crate) struct Segment {
     pub negated: bool,
     /// Run through `sudo bash -c '…'`.
     pub elevated: bool,
+    /// Run on another machine: `ssh host '…'`.
+    pub remote: bool,
     /// `set -o pipefail` holds: a pipe fails when any of its commands does.
     pub pipefail: bool,
     /// `set -e` holds: the text ends at the first command that fails.
@@ -149,7 +151,11 @@ pub(crate) fn steps(segments: &[Segment], list: usize) -> Vec<Step> {
 pub(crate) fn segments(command: &str) -> Vec<Segment> {
     segments_of(command, &|words| {
         let text = script_of(words)?;
-        Some(Script { text, once: true })
+        Some(Script {
+            text: Some(text),
+            remote: false,
+            once: true,
+        })
     })
 }
 
@@ -165,7 +171,9 @@ type ScriptIn = dyn Fn(&[String]) -> Option<Script>;
 
 /// The script that a command gives to a shell.
 pub(crate) struct Script {
-    pub text: String,
+    /// `None`: it is on the command's standard input (`<<EOF`).
+    pub text: Option<String>,
+    pub remote: bool,
     /// It runs once. If not, it is read as the body of a loop.
     pub once: bool,
 }
@@ -187,6 +195,7 @@ struct Context {
     conditional: bool,
     times: Option<u32>,
     elevated: bool,
+    remote: bool,
     pipefail: bool,
     errexit: bool,
 }
@@ -197,6 +206,7 @@ impl Default for Context {
             conditional: false,
             times: Some(1),
             elevated: false,
+            remote: false,
             pipefail: false,
             errexit: false,
         }
@@ -324,6 +334,7 @@ impl<'a> Reader<'a> {
             closed: None,
             pattern: false,
             header: None,
+            options_before: None,
             heredoc_keys: Vec::new(),
             scripts: Vec::new(),
         };
@@ -1133,15 +1144,26 @@ impl<'a> Reader<'a> {
         segment.conditional = state.context.conditional;
         segment.times = state.context.times;
         segment.elevated = state.context.elevated;
+        segment.remote = state.context.remote;
         segment.pipefail = state.context.pipefail;
         segment.errexit = state.context.errexit;
         segment.negated = std::mem::take(&mut state.negated);
         state.closed = None;
-        // In a pipe it runs in a shell of its own; after `||` it may not
-        // run.
         let before = self.out.last().filter(|last| last.list == state.list);
-        if op != "|" && before.is_none_or(|last| !matches!(last.op, "|" | "||")) {
+        let before = before.map_or("", |last| last.op);
+        // In a pipe or the background it runs in a shell of its own; after
+        // `||` it may not run.
+        if !matches!(op, "|" | "&") && !matches!(before, "|" | "||") {
+            let options = (state.context.pipefail, state.context.errexit);
             state.context.apply_set(&segment.words);
+            if before == "&&" {
+                state.options_before.get_or_insert(options);
+            }
+        }
+        if !matches!(op, "&&" | "|") {
+            if let Some((pipefail, errexit)) = state.options_before.take() {
+                (state.context.pipefail, state.context.errexit) = (pipefail, errexit);
+            }
         }
         let index = self.out.len();
         self.out.push(segment);
@@ -1160,20 +1182,26 @@ impl<'a> Reader<'a> {
         for (index, keys) in std::mem::take(&mut state.scripts).into_iter().rev() {
             let segment = &self.out[index];
             let script = (self.script_in)(&segment.words).or_else(|| {
-                let text = reads_script_from_input(segment)
-                    .then(|| keys.iter().rev().find_map(|key| self.bodies[*key].clone()))
-                    .flatten()?;
-                Some(Script { text, once: true })
+                reads_script_from_input(&segment.words).then_some(Script {
+                    text: None,
+                    remote: false,
+                    once: true,
+                })
             });
             let Some(script) = script.filter(|_| state.depth < MAX_DEPTH) else {
                 continue;
             };
-            let mut inner = Reader::new(&script.text, self.lists, self.script_in);
+            let on_input = || keys.iter().rev().find_map(|key| self.bodies[*key].clone());
+            let Some(text) = script.text.or_else(on_input) else {
+                continue;
+            };
+            let mut inner = Reader::new(&text, self.lists, self.script_in);
             let mut context = Context {
                 conditional: segment.conditional || !script.once,
                 times: segment.times.filter(|_| script.once),
                 elevated: segment.elevated
                     || program_at(&segment.words).is_some_and(|program| program.elevated),
+                remote: segment.remote || script.remote,
                 pipefail: false,
                 errexit: false,
             };
@@ -1252,6 +1280,9 @@ struct ListState {
     /// In a `case`, before the `)` of a pattern.
     pattern: bool,
     header: Option<Header>,
+    /// `pipefail` and `errexit` before a `set` that comes after `&&`: when
+    /// what is before it fails, the text goes on without it.
+    options_before: Option<(bool, bool)>,
     /// Heredocs of the command being read.
     heredoc_keys: Vec<usize>,
     /// Commands of this line that run a script of their own, with their
@@ -1491,15 +1522,15 @@ fn shell_options(words: &[String], context: &mut Context) {
 
 /// Whether a command is a shell that reads its script from standard input:
 /// no script file and no `-c`.
-fn reads_script_from_input(segment: &Segment) -> bool {
-    let Some(at) = program_at(&segment.words).map(|p| p.at) else {
+pub(crate) fn reads_script_from_input(words: &[String]) -> bool {
+    let Some(at) = program_at(words).map(|p| p.at) else {
         return false;
     };
-    let name = program_name(&segment.words[at]);
-    if !SHELL_PROGRAMS.contains(&name.as_str()) || script_of(&segment.words).is_some() {
+    let name = program_name(&words[at]);
+    if !SHELL_PROGRAMS.contains(&name.as_str()) || script_of(words).is_some() {
         return false;
     }
-    let mut args = segment.words[at + 1..].iter();
+    let mut args = words[at + 1..].iter();
     while let Some(arg) = args.next() {
         if arg == "-s" || arg == "-" {
             return true;

@@ -910,13 +910,17 @@ impl Run {
             "FAIL\tlab/a\t0.005s",
         ];
         let view = &self.view;
+        let failures = match self.runner {
+            R::CargoTest => &FAILURES[..1],
+            _ => FAILURES,
+        };
         // `npm error …`, `make: *** …` and Jest's summary are on standard
         // error, and more can come after a summary.
         (self.runner.is_script() && (view.no_errors || view.end_cut))
             || (self.goes_on
                 && (view.start_cut
                     || view.end_cut
-                    || FAILURES.iter().any(|line| !view.shows(line))))
+                    || failures.iter().any(|line| !view.shows(line))))
     }
 
     /// Whether the view may leave out that too little of the code ran in
@@ -1576,9 +1580,13 @@ fn reports_of(runner: Runner, own: &[&Found], lines: &[String], views: &[&View])
             let oks: Vec<&&Found> = of(Mark::PartPass).collect();
             let empty: Vec<&&Found> = of(Mark::Empty).collect();
             if let Some(last) = oks.last().or(empty.last()) {
+                // The packages come in any order; the last line says `FAIL`
+                // when one of them failed.
+                let is_end_hidden = |view: &&View| view.start_cut && !view.shows("FAIL");
                 out.push(Report {
                     ran: if oks.is_empty() { Some(0) } else { None },
-                    doubtful: hides(true, &["FAIL\tlab/a\t0.005s"]),
+                    doubtful: hides(true, &["FAIL\tlab/a\t0.005s"])
+                        || views.iter().any(is_end_hidden),
                     count: count(oks.len().max(1)),
                     ..report(last, true)
                 });

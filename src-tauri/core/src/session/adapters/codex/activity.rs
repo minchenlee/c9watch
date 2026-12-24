@@ -139,9 +139,10 @@
 
 use super::shell_output::ShellOutput;
 use crate::session::activity::{
-    primary_model, ActivityCost, ActivityStatus, AgentMessage, CommandRecord, FileOp, LineCount,
-    RawActivity, RawEvent, RawKind, ReviewFacts,
+    primary_model, ActivityCost, ActivityStatus, AgentMessage, CommandFacts, CommandRecord, FileOp,
+    LineCount, RawActivity, RawEvent, RawKind, ReviewFacts,
 };
+use crate::session::adapters::path_of_uri;
 use crate::session::codex_archive::CodexTokenUsage;
 use crate::session::review_subagents::SubagentActivity;
 use crate::session::rollout_file;
@@ -739,6 +740,12 @@ impl Extractor {
             }
             let outcome = text.as_deref().and_then(|text| output.outcome(text));
             self.review.set_run(id, outcome);
+            // A path, or a `file://` URI.
+            let folder = non_empty_str(item.get("cwd"))
+                .map(|cwd| path_of_uri(cwd).unwrap_or_else(|| cwd.to_string()));
+            let facts = output.facts(text.as_deref().unwrap_or_default());
+            self.review
+                .add_command(id, CommandFacts { folder, ..facts });
         }
         let duration_ms = item.get("duration").and_then(|duration| {
             let secs = duration.get("secs")?.as_u64()?;
@@ -977,6 +984,11 @@ impl Extractor {
                         let may_be_patch = text.is_none();
                         let index = self.push(event(command(name, text)));
                         if let Some(id) = &call_id {
+                            let facts = CommandFacts {
+                                folder: non_empty_str(arguments.get("workdir")).map(str::to_string),
+                                ..CommandFacts::default()
+                            };
+                            self.review.add_command(id, facts);
                             self.call_commands.push((index, id.clone()));
                             if may_be_patch {
                                 self.patch_calls.insert(id.clone(), vec![index]);
@@ -1101,7 +1113,9 @@ impl Extractor {
         }
         *status = output.status();
         let outcome = text.as_deref().and_then(|text| output.outcome(text));
+        let facts = output.facts(text.as_deref().unwrap_or_default());
         self.review.set_run(call_id, outcome);
+        self.review.add_command(call_id, facts);
         if let Some(code) = output.exit_code() {
             self.review.set_exit_code(call_id, code);
         }

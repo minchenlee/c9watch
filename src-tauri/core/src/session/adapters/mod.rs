@@ -653,6 +653,25 @@ pub fn capabilities(provider: SessionProvider) -> Capabilities {
     adapter(provider).capabilities()
 }
 
+/// The path of a `file://` URI.
+fn path_of_uri(uri: &str) -> Option<String> {
+    let path = uri.strip_prefix("file://")?.as_bytes();
+    let mut bytes = Vec::with_capacity(path.len());
+    let mut at = 0;
+    while at < path.len() {
+        if path[at] == b'%' {
+            let hex = std::str::from_utf8(path.get(at + 1..at + 3)?).ok()?;
+            bytes.push(u8::from_str_radix(hex, 16).ok()?);
+            at += 3;
+        } else {
+            bytes.push(path[at]);
+            at += 1;
+        }
+    }
+    let path = String::from_utf8(bytes).ok()?;
+    path.starts_with('/').then_some(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

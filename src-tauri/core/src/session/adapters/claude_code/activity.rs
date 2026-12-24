@@ -982,6 +982,8 @@ impl Extractor {
                     status: slot, path, ..
                 } => {
                     *slot = Some(status);
+                    let ended = &mut self.review.edits_ended;
+                    ended.insert(id.to_string(), timestamp.to_string());
                     let by_input = self.input_lines.remove(id);
                     if status == ActivityStatus::Ok {
                         let lines = launch
@@ -1007,6 +1009,7 @@ impl Extractor {
                         self.review.exit_codes.push((id.to_string(), code));
                     }
                     self.review.set_run(id, result.outcome(command));
+                    self.review.add_command(id, result.facts(command));
                     for run in &mut self.background {
                         let shown = run.shown_by(command, &result);
                         self.review.set_run(&run.call_id, shown);

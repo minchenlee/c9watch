@@ -853,12 +853,29 @@ with the same errors. Other providers get
 `review is not supported for Cursor sessions (supported: Claude Code, Codex)`.
 
 **Flags are rules, not judgement.** No model is asked. Each flag points at one
-event of the session's [activity](#activity--what-a-session-did) (`seq`). No
-flag is not a pass: the verdict is `passed` only when the last test run (or
-check) passed after the last edit. A command after it that is made to change
-files (`git merge`, `git pull`, `sed -i`, `cat > src/app.ts`) raises no flag,
-but the verdict is then `clear`, and its sentence says why. A run between `git
-stash` and `git stash pop` is not one of the work.
+event of the session's [activity](#activity--what-a-session-did) (`seq`).
+
+**No flag is not a pass.** The verdict is `passed` only when the record shows
+that the tests pass on the work as it is at the end:
+
+- The last test run (or, with no test run, the last check) passed.
+- It ran on the work. A run in another checkout (`cd ../base && npm test`), or
+  between `git stash` and `git stash pop`, says how the tests do without the
+  changes, and is left out. When the files were edited in a git worktree, the
+  runs there count, and those in the repository once `git merge` brought the
+  changes to it.
+- Every other run passed too, or was followed by one of the same tests that
+  did. `npm test` after `npm run test:e2e` failed is not one of the same tests.
+- Each edited file had a run after its last edit that is about it: in its folder
+  or above, and in its language. Docs and temporary files need none.
+- Nothing changed files after that run, or can have: `git merge`, `sed -i`,
+  `cat > src/app.ts`, or a script or program that c9watch does not know
+  (`python3 scripts/gen.py`). Nor did a file change on disk later in the
+  session, by a commit hook for example.
+
+What is open raises no flag. The verdict is then `clear`, and its sentence says
+which it is: "The last test run passed, but `python3 scripts/gen.py` ran after
+it and may have changed files."
 
 **Results.** A test or check run's `result` is `passed`, `failed` or `unknown`.
 c9watch reads the whole command, how it ended and what it printed:
@@ -896,7 +913,8 @@ subagent, because `activity` has no events for what it did, so a `seq` can come
 more than once. Some cases differ:
 
 - A subagent can have a git worktree of its own. What it did there is listed,
-  and says nothing about the tests of the main agent's files.
+  and says nothing about the tests of the main agent's files. What it runs in the
+  main agent's folder counts.
 - A Codex subagent is a session with a card of its own. Its parent's card takes
   what it says about the tests (`lastTest`, `lastCheck` and the flags about
   them), not its commands and files.
@@ -908,8 +926,8 @@ more than once. Some cases differ:
 | `kind` | `severity` | When |
 |--------|------------|------|
 | `claimedSuccess` | `high` | The last test run failed (or, with no test run, the last check such as a build or lint), and the agent's last message, written after it, says the tests pass or the work is done, with no sentence that admits a failure. The flag quotes that sentence. |
-| `endedOnFailure` | `medium` | The same failed run, without such a claim. A weaker claim ("fixed", "implemented", "works") is quoted but stays medium. Also when the last test run did not fail, but a check failed after it, or an earlier test run failed and only tests of another language ran after it (`cargo test` failed, then `npm test` passed). |
-| `narrowerRerun` | `medium` | After a test run failed, only a narrower run of it passed: the same command for fewer tests (`npm test` failed, `npm test src/a.test.ts` passed). |
+| `endedOnFailure` | `medium` | The same failed run, without such a claim. A weaker claim ("fixed", "implemented", "works") is quoted but stays medium. Also when the last test run did not fail, but a check failed after it, or an earlier test run failed and only other tests ran after it, in another language or folder say (`cargo test` failed, then `npm test` passed). |
+| `narrowerRerun` | `medium` | After a test run (or, with no test run, a check) failed, only a narrower run of it passed: the same command for fewer tests (`npm test` failed, `npm test src/a.test.ts` passed). |
 | `editedAfterPass` | `medium` | Files were edited after the last test run (or check), which passed. Temporary files, plan files and docs are not counted. |
 | `noTestRun` | `medium` | The agent edited code and its last message claims success, and no record shows a test or a check that ran. Not raised when another tool, or a subagent whose record is not there, may have run them. |
 | `testsChanged` | `medium` | An edit skips or disables a test, in the way of the file's language (`it.skip(`, `#[ignore]`, `@pytest.mark.skip`, `t.Skip(`, `@Disabled`...), or a test file lost at least 5 more lines than it gained after a failing test run. |

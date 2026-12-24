@@ -16,11 +16,11 @@
 //! ([`RunOutcome::line`]).
 
 use super::review::{CheckKind, RunResult};
-use super::review_runners::{commands_in, kind_of, may_be_run, run_in, Found};
+use super::review_runners::{commands_in, may_be_run, run_in, Found};
 use super::shell::{
     is_assignment, program_at, program_name, steps, Group, Part, RedirectKind, Segment, Step, BOTH,
 };
-use super::test_output::{clean_lines, read, By, LineFilter, Run, Said, View};
+use super::test_output::{clean_lines, read, By, LineFilter, Run, Runner, Said, View};
 use regex::Regex;
 use std::sync::LazyLock;
 
@@ -52,7 +52,9 @@ pub(crate) struct Printed<'a> {
     pub end_cut: bool,
 }
 
-/// The result of a test run or check.
+/// The result of a command that is a test run or a check. When it runs
+/// several, that of the strongest: one that failed, then one that is not
+/// known.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunOutcome {
     /// What the result is about: `cargo build && cargo test` that ends at
@@ -66,37 +68,160 @@ pub struct RunOutcome {
     pub line: Option<String>,
     /// No test ran: none matched, or the runner did not start.
     pub none_ran: bool,
+    /// Each run of the command, in the order of its text.
+    pub(crate) runs: Vec<EachRun>,
 }
 
-impl RunOutcome {
+/// One of the runs of a command.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct EachRun {
+    /// Its index in [`commands_in`] the command.
+    pub at: usize,
+    pub kind: CheckKind,
+    pub went: Went,
+}
+
+/// What is known about one run.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Went {
+    /// The command ended before it, because something failed or not.
+    NotRun {
+        failed: bool,
+    },
+    Passed(Option<String>),
+    /// No test ran, and why.
+    NoTests(&'static str, Option<String>),
+    /// Why, and a line that looks like a pass.
+    Unknown(&'static str, Option<String>),
+    Failed(Option<String>),
+}
+
+impl Went {
+    fn rank(&self) -> u8 {
+        match self {
+            Self::NotRun { .. } => 0,
+            Self::Passed(None) => 1,
+            Self::Passed(Some(_)) => 2,
+            Self::NoTests(..) => 3,
+            Self::Unknown(..) => 4,
+            Self::Failed(None) => 5,
+            Self::Failed(Some(_)) => 6,
+        }
+    }
+
     fn is_known(&self) -> bool {
-        self.result != RunResult::Unknown || self.none_ran
+        !matches!(self, Self::Unknown(..))
+    }
+
+    /// Fills in the line of `other` when both went the same way.
+    fn or_line_of(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Passed(line), Self::Passed(more)) => Self::Passed(line.or(more)),
+            (Self::Failed(line), Self::Failed(more)) => Self::Failed(line.or(more)),
+            (Self::Unknown(because, line), Self::Unknown(_, more)) => {
+                Self::Unknown(because, line.or(more))
+            }
+            (own, _) => own,
+        }
     }
 
     /// This, from how the run ended, with what a look at its output says.
-    pub(crate) fn with_output(self, shown: Self) -> Self {
-        if shown.none_ran || (!self.is_known() && shown.is_known()) {
+    fn with_output(self, shown: Self) -> Self {
+        if matches!(shown, Self::NoTests(..)) || (!self.is_known() && shown.is_known()) {
             return shown;
         }
-        Self {
-            line: shown.line.filter(|_| self.result == shown.result),
-            ..self
-        }
+        self.or_line_of(shown)
     }
 
     /// This, after an earlier look at the same run: `later` can be from
     /// less of its output, or from its exit status alone.
-    pub(crate) fn updated(self, later: Self) -> Self {
-        let by_status = later.result == RunResult::Passed && later.line.is_none();
-        if (self.is_known() && !later.is_known()) || (self.none_ran && by_status) {
+    fn updated(self, later: Self) -> Self {
+        let by_status = later == Self::Passed(None);
+        if (self.is_known() && !later.is_known())
+            || (matches!(self, Self::NoTests(..)) && by_status)
+        {
             return self;
         }
-        Self {
-            line: later
-                .line
-                .or(self.line.filter(|_| self.result == later.result)),
-            ..later
+        later.or_line_of(self)
+    }
+
+    /// This, from the end of the output, with what its start says: a pass
+    /// has to show at the end, a failure can show there too.
+    fn with_start(self, start: Self) -> Self {
+        match (&self, &start) {
+            (Self::Failed(Some(_)), _) => self,
+            (_, Self::Failed(Some(_))) => start,
+            _ => self,
         }
+    }
+}
+
+impl RunOutcome {
+    pub(crate) fn of(runs: Vec<EachRun>) -> Option<Self> {
+        let of = |kind: CheckKind| {
+            let own = runs.iter().filter(move |run| run.kind == kind);
+            own.map(|run| &run.went)
+        };
+        let kind = if of(CheckKind::Test).next().is_some() {
+            CheckKind::Test
+        } else {
+            CheckKind::Check
+        };
+        // The tests did not run because the build before them failed: the
+        // result is the build's.
+        let kind = if of(kind).all(|went| matches!(went, Went::NotRun { .. }))
+            && of(CheckKind::Check).any(|went| matches!(went, Went::Failed(_)))
+        {
+            CheckKind::Check
+        } else {
+            kind
+        };
+        let mut strongest = of(kind).next()?;
+        for went in of(kind) {
+            if went.rank() > strongest.rank() {
+                strongest = went;
+            }
+        }
+        let (result, unknown_because, line, none_ran) = match strongest.clone() {
+            Went::Failed(line) => (RunResult::Failed, None, line, false),
+            Went::Passed(line) => (RunResult::Passed, None, line, false),
+            Went::Unknown(because, line) => (RunResult::Unknown, Some(because), line, false),
+            Went::NoTests(because, line) => (RunResult::Unknown, Some(because), line, true),
+            // Something before the run failed.
+            Went::NotRun { failed: true } => (RunResult::Failed, None, None, false),
+            Went::NotRun { failed: false } => (RunResult::Unknown, Some(NOT_STARTED), None, true),
+        };
+        Some(Self {
+            kind,
+            result,
+            unknown_because,
+            line,
+            none_ran,
+            runs,
+        })
+    }
+
+    /// This and `other`, which are about the same command, run by run.
+    fn joined(self, other: Self, join: fn(Went, Went) -> Went) -> Self {
+        let runs = self
+            .runs
+            .iter()
+            .zip(&other.runs)
+            .map(|(run, other)| EachRun {
+                went: join(run.went.clone(), other.went.clone()),
+                ..*run
+            });
+        Self::of(runs.collect()).unwrap_or(self)
+    }
+
+    /// This, from how the runs ended, with what a look at their output says.
+    pub(crate) fn with_output(self, shown: Self) -> Self {
+        self.joined(shown, Went::with_output)
+    }
+
+    /// This, after an earlier look at the same runs.
+    pub(crate) fn updated(self, later: Self) -> Self {
+        self.joined(later, Went::updated)
     }
 }
 
@@ -124,21 +249,17 @@ pub fn status_unknown_because(command: &str) -> Option<&'static str> {
 /// other command.
 pub(crate) fn outcome(command: &str, ended: Ended, printed: Option<Printed>) -> Option<RunOutcome> {
     let run = outcome_of(command, ended, printed)?;
-    let failed = |run: &RunOutcome| run.result == RunResult::Failed && run.line.is_some();
     let start = printed.and_then(|printed| printed.start);
-    match start.filter(|start| !start.is_empty() && !failed(&run)) {
-        // A pass has to show at the end; a failure can show here too.
-        Some(start) => {
-            let start = Printed {
-                text: start,
-                start: None,
-                end_cut: true,
-            };
-            let shown = outcome_of(command, ended, Some(start));
-            Some(shown.filter(failed).unwrap_or(run))
-        }
-        None => Some(run),
-    }
+    let Some(start) = start.filter(|start| !start.is_empty()) else {
+        return Some(run);
+    };
+    let start = Printed {
+        text: start,
+        start: None,
+        end_cut: true,
+    };
+    let start = outcome_of(command, ended, Some(start))?;
+    Some(run.joined(start, Went::with_start))
 }
 
 /// [`outcome`], with `text` as all that is known of the output.
@@ -152,15 +273,16 @@ fn outcome_of(command: &str, ended: Ended, printed: Option<Printed>) -> Option<R
         .enumerate()
         .filter_map(|(at, segment)| Some((at, run_in(&segment.words)?)))
         .collect();
-    let kind = kind_of(runs.iter().map(|(_, run)| *run))?;
-    if ended == Ended::Refused {
-        return Some(RunOutcome {
-            kind,
-            result: RunResult::Unknown,
-            unknown_because: Some(REFUSED),
-            line: None,
-            none_ran: true,
+    let each = |went: &dyn Fn(usize) -> Went| {
+        let runs = runs.iter().enumerate().map(|(index, (at, run))| EachRun {
+            at: *at,
+            kind: run.kind,
+            went: went(index),
         });
+        RunOutcome::of(runs.collect())
+    };
+    if ended == Ended::Refused {
+        return each(&|_| Went::NoTests(REFUSED, None));
     }
     let tree = steps(&segments, 0);
     let mut places = vec![None; segments.len()];
@@ -190,155 +312,86 @@ fn outcome_of(command: &str, ended: Ended, printed: Option<Printed>) -> Option<R
     };
     let settled = Flow::new(&segments, &places, &runs, &record, status).solve(&tree, known);
 
-    let each: Vec<One> = runs
-        .iter()
-        .enumerate()
-        .map(|(index, (at, run))| {
-            let place = places[*at].as_ref();
-            let said = said[index].as_ref();
-            let by_status = |ways: Ways| ways.result().filter(|ok| run.by_status || !ok);
-            if settled[index].is_not_run() {
-                return One::NotRun;
+    each(&|index| {
+        let (at, run) = &runs[index];
+        let place = places[*at].as_ref();
+        let said = said[index].as_ref();
+        let by_status = |ways: Ways| ways.result().filter(|ok| run.by_status || !ok);
+        if settled[index].is_not_run() {
+            return Went::NotRun {
+                failed: ended != Ended::Ok,
+            };
+        }
+        match (by_status(plain[index]).or(by_status(settled[index])), said) {
+            // A script can fail at something else after it.
+            (Some(false), Some(Said::NoneRan { at_end: false, .. }))
+                if run.runner.can_ignore_tests() =>
+            {
+                Went::Failed(None)
             }
-            match (by_status(plain[index]).or(by_status(settled[index])), said) {
-                // A script can fail at something else after it.
-                (Some(false), Some(Said::NoneRan { at_end: false, .. }))
-                    if run.runner.can_ignore_tests() =>
-                {
-                    One::Failed(None)
-                }
-                (_, Some(Said::NoneRan { line, .. })) => One::NoTests(NONE_RAN, Some(line.clone())),
-                // `|| true` in a script, `-` in a Makefile: the tests failed
-                // all the same.
-                (
-                    Some(true),
-                    Some(Said::Failed {
-                        line,
-                        by: By::Tests,
-                    }),
-                ) if run.kind == CheckKind::Test && run.runner.can_ignore_tests() => {
-                    One::Failed(Some(line.clone()))
-                }
-                (
-                    Some(true),
-                    Some(
-                        Said::PartFailed(_)
-                        | Said::Failed {
-                            by: By::Wrapper, ..
-                        },
-                    ),
-                ) if run.runner.can_ignore_tests() => One::Unknown(PART_FAILED, None),
-                (Some(false), Some(Said::PartFailed(line))) => One::Failed(Some(line.clone())),
-                (None, Some(Said::PartFailed(_))) => One::Unknown(PART_FAILED, None),
-                (Some(true), said) => One::Passed(match said {
-                    Some(Said::Passed(line)) => line.clone(),
-                    _ => None,
+            (_, Some(Said::NoneRan { line, .. })) => Went::NoTests(NONE_RAN, Some(line.clone())),
+            // `|| true` in a script, `-` in a Makefile: the tests failed
+            // all the same.
+            (
+                Some(true),
+                Some(Said::Failed {
+                    line,
+                    by: By::Tests,
                 }),
-                (Some(false) | None, Some(Said::NotStarted(line))) => {
-                    One::NoTests(NOT_STARTED, Some(line.clone()))
-                }
-                (Some(false), said) => match (ended, said) {
-                    (_, Some(Said::Failed { line, .. })) => One::Failed(Some(line.clone())),
-                    (Ended::Failed(Some(126 | 127)), _) => One::NoTests(NOT_STARTED, None),
-                    // Killed, or out of time.
-                    (Ended::Failed(Some(124 | 130 | 137 | 141 | 143)), _) => {
-                        One::Unknown(STOPPED, None)
-                    }
-                    _ => One::Failed(None),
-                },
-                (None, Some(Said::Passed(line))) => One::Passed(line.clone()),
-                (None, Some(Said::Failed { line, .. })) => One::Failed(Some(line.clone())),
-                (None, said) => {
-                    let because = match place {
-                        _ if ended == Ended::Background => BACKGROUND,
-                        _ if ended == Ended::Stopped => STOPPED,
-                        None => CAPTURED,
-                        Some(place) if place.background => BACKGROUND,
-                        Some(place) if place.branch => BRANCH,
-                        Some(place) if !place.readers.is_empty() && !segments[*at].pipefail => {
-                            PIPED
-                        }
-                        Some(place) if place.or_after => OR_AFTER,
-                        Some(_) if !run.by_status => ALWAYS_OK,
-                        Some(_) => MORE_AFTER,
-                    };
-                    One::Unknown(
-                        because,
-                        match said {
-                            Some(Said::Unclear(line)) => Some(line.clone()),
-                            _ => None,
-                        },
-                    )
-                }
+            ) if run.kind == CheckKind::Test && run.runner.can_ignore_tests() => {
+                Went::Failed(Some(line.clone()))
             }
-        })
-        .collect();
-
-    let of = |kind: CheckKind| {
-        runs.iter()
-            .zip(&each)
-            .filter(move |((_, run), _)| run.kind == kind)
-            .map(|(_, one)| one)
-    };
-    // The tests did not run because the build before them failed: the
-    // result is the build's.
-    let kind = if of(kind).all(|one| *one == One::NotRun)
-        && of(CheckKind::Check).any(|one| matches!(one, One::Failed(_)))
-    {
-        CheckKind::Check
-    } else {
-        kind
-    };
-    let mut sum = One::NotRun;
-    for one in of(kind) {
-        if one.rank() > sum.rank() {
-            sum = one.clone();
+            (
+                Some(true),
+                Some(
+                    Said::PartFailed(_)
+                    | Said::Failed {
+                        by: By::Wrapper, ..
+                    },
+                ),
+            ) if run.runner.can_ignore_tests() => Went::Unknown(PART_FAILED, None),
+            (Some(false), Some(Said::PartFailed(line))) => Went::Failed(Some(line.clone())),
+            (None, Some(Said::PartFailed(_))) => Went::Unknown(PART_FAILED, None),
+            (Some(true), said) => Went::Passed(match said {
+                Some(Said::Passed(line)) => line.clone(),
+                _ => None,
+            }),
+            (Some(false) | None, Some(Said::NotStarted(line))) => {
+                Went::NoTests(NOT_STARTED, Some(line.clone()))
+            }
+            (Some(false), said) => match (ended, said) {
+                (_, Some(Said::Failed { line, .. })) => Went::Failed(Some(line.clone())),
+                (Ended::Failed(Some(126 | 127)), _) => Went::NoTests(NOT_STARTED, None),
+                // Killed, or out of time.
+                (Ended::Failed(Some(124 | 130 | 137 | 141 | 143)), _) => {
+                    Went::Unknown(STOPPED, None)
+                }
+                _ => Went::Failed(None),
+            },
+            (None, Some(Said::Passed(line))) => Went::Passed(line.clone()),
+            (None, Some(Said::Failed { line, .. })) => Went::Failed(Some(line.clone())),
+            (None, said) => {
+                let because = match place {
+                    _ if ended == Ended::Background => BACKGROUND,
+                    _ if ended == Ended::Stopped => STOPPED,
+                    None => CAPTURED,
+                    Some(place) if place.background => BACKGROUND,
+                    Some(place) if place.branch => BRANCH,
+                    Some(place) if !place.readers.is_empty() && !segments[*at].pipefail => PIPED,
+                    Some(place) if place.or_after => OR_AFTER,
+                    Some(_) if !run.by_status => ALWAYS_OK,
+                    Some(_) => MORE_AFTER,
+                };
+                Went::Unknown(
+                    because,
+                    match said {
+                        Some(Said::Unclear(line)) => Some(line.clone()),
+                        _ => None,
+                    },
+                )
+            }
         }
-    }
-    let (result, unknown_because, line, none_ran) = match sum {
-        One::Failed(line) => (RunResult::Failed, None, line, false),
-        One::Passed(line) => (RunResult::Passed, None, line, false),
-        One::Unknown(because, line) => (RunResult::Unknown, Some(because), line, false),
-        One::NoTests(because, line) => (RunResult::Unknown, Some(because), line, true),
-        One::NotRun if ended == Ended::Ok => (RunResult::Unknown, Some(NOT_STARTED), None, true),
-        // Something before the run failed.
-        One::NotRun => (RunResult::Failed, None, None, false),
-    };
-    Some(RunOutcome {
-        kind,
-        result,
-        unknown_because,
-        line,
-        none_ran,
     })
-}
-
-/// What is known about one of the runs.
-#[derive(Debug, Clone, PartialEq)]
-enum One {
-    /// The command ended before it.
-    NotRun,
-    Passed(Option<String>),
-    NoTests(&'static str, Option<String>),
-    /// Why, and a line that looks like a pass.
-    Unknown(&'static str, Option<String>),
-    Failed(Option<String>),
-}
-
-impl One {
-    /// Of several runs the strongest counts: one that failed, then one
-    /// that is not known.
-    fn rank(&self) -> u8 {
-        match self {
-            Self::NotRun => 0,
-            Self::Passed(None) => 1,
-            Self::Passed(Some(_)) => 2,
-            Self::NoTests(..) => 3,
-            Self::Unknown(..) => 4,
-            Self::Failed(None) => 5,
-            Self::Failed(Some(_)) => 6,
-        }
-    }
 }
 
 // ── Where a command stands ──────────────────────────────────────────
@@ -1014,11 +1067,18 @@ impl<'a> Record<'a> {
                 .is_some_and(|most| count >= most || self.start_cut);
             view.start_cut |= view.tail.is_some_and(|most| count >= most);
             view.joint = view.start_cut && self.is_joint(*at, shown_at, runs);
-            // It goes on after a failure, and says so on standard error.
             let words = &self.segments[*at].words;
-            if words.iter().any(|word| word == "--no-fail-fast") && view.no_errors {
-                view.opaque = true;
-            }
+            // After a test binary that fails it runs the next one, and says
+            // so at the end, on standard error.
+            let is_error_shown = !view.no_errors
+                && view
+                    .filters
+                    .iter()
+                    .all(|f| f.lets("error: 1 target failed:"));
+            let goes_on = found.goes_on
+                || (found.runner == Runner::CargoTest
+                    && words.iter().any(|word| word == "--no-fail-fast")
+                    && !is_error_shown);
             let run = Run {
                 kind: found.kind,
                 runner: found.runner,
@@ -1034,7 +1094,7 @@ impl<'a> Record<'a> {
                         || word == "c8"
                         || word == "nyc"
                 }),
-                goes_on: found.goes_on,
+                goes_on,
                 strict: found.strict,
                 words: words.clone(),
                 folders: self.folders(*at),
@@ -1346,10 +1406,9 @@ impl<'a> Flow<'a> {
 
     fn can_exit(&self, part: &Part) -> bool {
         part.any(&|at| {
-            self.segments[at]
-                .words
-                .first()
-                .is_some_and(|word| matches!(word.as_str(), "exit" | "return"))
+            let words = &self.segments[at].words;
+            let first = words.first().map(String::as_str);
+            matches!(first, Some("exit" | "return")) || replaces_shell(words)
         })
     }
 
@@ -1466,7 +1525,7 @@ impl<'a> Flow<'a> {
             }
         };
         self.ran[at] = Some(self.status == Code::Ok);
-        exited
+        exited || replaces_shell(&self.segments[at].words)
     }
 
     /// The exit statuses a source stands for, at this point.
@@ -1500,6 +1559,13 @@ impl Part {
             Self::Group(_, inner) => inner.iter().any(|step| step.part.any(is)),
         }
     }
+}
+
+/// `exec npm test`: the program takes the place of the shell, and nothing of
+/// the text runs after it. `exec > out.log` only sends the output there.
+fn replaces_shell(words: &[String]) -> bool {
+    let mut words = words.iter().skip_while(|word| is_assignment(word));
+    words.next().is_some_and(|word| word == "exec") && words.next().is_some()
 }
 
 /// What a command that is no run does.
