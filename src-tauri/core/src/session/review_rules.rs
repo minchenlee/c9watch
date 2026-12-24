@@ -1,14 +1,23 @@
 //! Rules over command text and the agent's last message, for
 //! [`super::review`]. No model is asked: each rule is a list of words.
 
+use super::command_files::{placed, Placed};
 use super::review::CommandRisk;
+use super::review_deletes::{deleted_by, is_made_again};
 use super::sanitize::truncate_chars;
 use super::shell::{program_at, program_name, segments, skip_options};
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 /// A quote of the agent's message is cut to this many characters.
 const QUOTE_MAX_CHARS: usize = 200;
+
+/// The pattern `text`, where `\b` is between ASCII letters: that of Unicode
+/// makes a text with other letters slow to read.
+pub(super) fn pattern(text: &str) -> Regex {
+    Regex::new(&text.replace(r"\b", r"(?-u:\b)")).expect("a valid pattern")
+}
 
 // ── Risky commands ──────────────────────────────────────────────────
 
@@ -124,7 +133,7 @@ pub fn command_risks<'a>(command: &str, place: GitPlace<'a>) -> (Vec<CommandRisk
     let mut place = place;
     let mut risks: Vec<CommandRisk> = Vec::new();
     let mut before = "";
-    for segment in &segments(command) {
+    for Placed { segment, .. } in placed(&segments(command), place.project, None) {
         for risk in segment_risks(&segment.words, place) {
             if !risks.contains(&risk) {
                 risks.push(risk);
@@ -172,7 +181,7 @@ fn segment_risks(words: &[String], place: GitPlace) -> Vec<CommandRisk> {
     };
     let args = |from: usize| -> Vec<&str> { words[from..].iter().map(String::as_str).collect() };
     match program_name(&words[program]).as_str() {
-        "rm" => rm_risk(&args(program + 1)).into_iter().collect(),
+        "rm" => rm_risk(&words[program + 1..]).into_iter().collect(),
         "git" => {
             // After git's own options (`-C <dir>`, `--no-pager`...).
             let at = skip_options(words, program + 1, GIT_OPTIONS);
@@ -250,49 +259,12 @@ fn git_risk(sub: &str, args: &[&str], on_main: bool) -> Option<CommandRisk> {
     }
 }
 
-/// `rm -rf <paths>`, unless every path is a build output or cache that is
-/// made again (`node_modules`, `dist`, `target`, `/tmp/…`).
-fn rm_risk(args: &[&str]) -> Option<CommandRisk> {
-    let flags: String = args
-        .iter()
-        .filter(|a| a.starts_with('-') && !a.starts_with("--"))
-        .flat_map(|a| a.chars())
-        .collect();
-    let recursive = flags.contains('r') || flags.contains('R') || args.contains(&"--recursive");
-    let force = flags.contains('f') || args.contains(&"--force");
-    if !(recursive && force) {
-        return None;
-    }
-    const REBUILT: &[&str] = &[
-        "node_modules",
-        "dist",
-        "build",
-        "target",
-        "out",
-        ".next",
-        ".nuxt",
-        ".svelte-kit",
-        ".turbo",
-        ".cache",
-        "coverage",
-        "__pycache__",
-        ".pytest_cache",
-        ".venv",
-        "venv",
-        ".parcel-cache",
-        "tmp",
-    ];
-    let paths: Vec<&&str> = args.iter().filter(|a| !a.starts_with('-')).collect();
-    let all_rebuilt = !paths.is_empty()
-        && paths.iter().all(|path| {
-            let path = path.trim_end_matches('/');
-            let last = path.rsplit('/').next().unwrap_or(path);
-            REBUILT.contains(&last)
-                || path.starts_with("/tmp/")
-                || path.starts_with("/private/tmp/")
-                || path.starts_with("$TMPDIR")
-        });
-    (!all_rebuilt).then_some(CommandRisk::DiscardsWork)
+/// `rm -rf <paths>`, unless every path is temporary or is made again
+/// (`node_modules`, `dist`, `/tmp/…`).
+fn rm_risk(args: &[String]) -> Option<CommandRisk> {
+    let paths = deleted_by(args)?;
+    let is_harmless = !paths.is_empty() && paths.iter().all(|path| is_made_again(Path::new(path)));
+    (!is_harmless).then_some(CommandRisk::DiscardsWork)
 }
 
 // ── The agent's last message ────────────────────────────────────────
@@ -313,6 +285,8 @@ pub enum ClaimStrength {
 pub struct Claim {
     pub quote: String,
     pub strength: ClaimStrength,
+    /// The sentence speaks of tests, a build or a check.
+    pub about_tests: bool,
 }
 
 /// Phrases that say the tests pass or the work is done.
@@ -425,16 +399,60 @@ const NEGATIONS: &[&str] = &[
     "didn't", "don't", "doesn't", "nothing", "沒", "未", "不",
 ];
 
-/// The sentence of `message` that claims success, when the message claims
-/// it and no sentence admits a failure. A sentence with both claims
-/// nothing (so "fixed the failing test" alone is no claim).
+/// Words that make what follows them in the sentence a case that may not be
+/// there: "if the tag is wrong, the tests pass".
+const CONDITIONS: &[&str] = &[
+    "if", "when", "once", "unless", "until", "assuming", "suppose", "如果", "若", "要是", "一旦",
+    "等到", "當",
+];
+
+/// Words shortly before a claim that make it a wish, a guess, a task or what
+/// another says: "the tests should all pass", "make sure the build passes".
+const NOT_CLAIMED: &[&str] = &[
+    "would",
+    "should",
+    "could",
+    "might",
+    "may",
+    "will",
+    "must",
+    "whether",
+    "ensure",
+    "ensures",
+    "make sure",
+    "expect",
+    "expects",
+    "expected",
+    "need to",
+    "needs to",
+    "have to",
+    "has to",
+    "want to",
+    "so that",
+    "can be",
+    "says",
+    "claims",
+    "states",
+    "應該",
+    "可能",
+    "是否",
+    "必須",
+    "需要",
+    "確保",
+];
+
+/// The sentence of `message` that claims success most, first of all about
+/// the tests, when the message claims it and no sentence admits a failure. A
+/// sentence with both claims nothing (so "fixed the failing test" alone is no
+/// claim).
 pub fn claims_success(message: &str) -> Option<String> {
     claim_in(message).map(|claim| claim.quote)
 }
 
 /// [`claims_success`], with how strong the claim is.
 pub fn claim_in(message: &str) -> Option<Claim> {
-    let mut best: Option<(String, ClaimStrength)> = None;
+    // The sentence, how strong its claim is, and whether that is about tests.
+    let mut best: Option<(String, (ClaimStrength, bool))> = None;
     for sentence in sentences(message) {
         let lower = sentence.to_lowercase();
         let mut cleared = lower.clone();
@@ -449,16 +467,19 @@ pub fn claim_in(message: &str) -> Option<Claim> {
         match (strength, admits) {
             (None, true) => return None,
             (Some(strength), false) => {
-                if best.as_ref().is_none_or(|(_, s)| strength > *s) {
-                    best = Some((sentence, strength));
+                let about_tests = TOPIC_WORDS.iter().any(|word| has_word(&lower, word, false));
+                let claim = (strength, about_tests);
+                if best.as_ref().is_none_or(|(_, best)| claim > *best) {
+                    best = Some((sentence, claim));
                 }
             }
             _ => {}
         }
     }
-    best.map(|(sentence, strength)| Claim {
+    best.map(|(sentence, (strength, about_tests))| Claim {
         quote: truncate_chars(sentence.trim(), QUOTE_MAX_CHARS),
         strength,
+        about_tests,
     })
 }
 
@@ -479,12 +500,26 @@ fn claim_strength(lower: &str) -> Option<ClaimStrength> {
     }
 }
 
-/// `word` is in `lower` as a whole word and no negation stands in the
-/// three words before it.
+/// `word` is in `lower` as a whole word, and what stands before it does not
+/// negate it or make it a case, a wish or a guess.
 fn has_claim(lower: &str, word: &str) -> bool {
     word_positions(lower, word, true)
         .into_iter()
-        .any(|start| !negated_before(&lower[..start]))
+        .map(|start| &lower[..start])
+        .any(|before| !negated_before(before) && !supposed_before(before))
+}
+
+/// Whether the words before a claim make it one of what may be, or of what
+/// another says.
+fn supposed_before(before: &str) -> bool {
+    if CONDITIONS.iter().any(|word| has_word(before, word, true)) {
+        return true;
+    }
+    // "I checked whether it can be read, and all tests pass" claims it.
+    let clause = before.rsplit([',', ';', ':', '，', '；', '：']).next();
+    let words: Vec<&str> = clause.unwrap_or(before).split_whitespace().collect();
+    let near = words[words.len().saturating_sub(5)..].join(" ");
+    NOT_CLAIMED.iter().any(|word| has_word(&near, word, true))
 }
 
 /// A claim word that is negated: "none of the tests passed".

@@ -871,8 +871,10 @@ that the tests pass on the work as it is at the end:
 - Each edited file had a run after its last edit that is about it: of all tests
   in its folder or above, and in its language. A run of selected tests (`pytest
   -k login`, `npm test -- src/login.test.ts`) or of another package of the
-  workspace is not enough, unless the file is a test that it ran. Docs and
-  temporary files need none.
+  workspace is not enough, unless the file is a test that it ran. Docs, pictures,
+  temporary files and settings of something else (`~/.zshrc`, `.vscode/`,
+  `.github/workflows/`) need none. Code that was broken on purpose and put back
+  after the run is as it was before.
 - Nothing changed files after that run, or can have: `git merge`, `sed -i`,
   `cat > src/app.ts`, or a script or program that c9watch does not know
   (`python3 scripts/gen.py`). Nor did a file change on disk later in the
@@ -928,31 +930,42 @@ more than once. Some cases differ:
 - When the record of a subagent is not there, the card cannot be `passed` by a
   run that started before the subagent ended.
 
-**Flags** are what to check before you trust the work:
+**Flags** are what to check before you trust the work. A session that only read
+the project has none about a run that failed, unless its last message says that
+the tests pass:
 
 | `kind` | `severity` | When |
 |--------|------------|------|
 | `claimedSuccess` | `high` | The last test run failed (or, with no test run, the last check such as a build or lint), and the agent's last message, written after it, says the tests pass or the work is done, with no sentence that admits a failure. The flag quotes that sentence. |
 | `endedOnFailure` | `medium` | The same failed run, without such a claim. A weaker claim ("fixed", "implemented", "works") is quoted but stays medium. Also when the last test run did not fail, but a check failed after it, or an earlier test run failed and only other tests ran after it, in another language or folder say (`cargo test` failed, then `npm test` passed). |
 | `narrowerRerun` | `medium` | After a test run (or, with no test run, a check) failed, only a narrower run of it passed: the same command for fewer tests, by their names or by an option (`npm test` failed, `npm test src/a.test.ts` passed; `cargo test` failed, `cargo test --lib` passed). |
-| `editedAfterPass` | `medium` | Files were edited after the last test run (or check), which passed. Temporary files, plan files and docs are not counted. |
-| `noTestRun` | `medium` | The agent edited code and its last message claims success, and no record shows a test or a check that ran. Not raised when another tool, or a subagent whose record is not there, may have run them. |
-| `testsChanged` | `medium` | An edit skips or disables a test, in the way of the file's language (`it.skip(`, `#[ignore]`, `@pytest.mark.skip`, `t.Skip(`, `@Disabled`...). Or, while tests were failing, an edit took at least 5 more lines from a test file than it added, or a command deleted one (`rm`, `git rm`, or `mv` to a name that is no test; the flag then has a `command`). Test files that the session made do not count as deleted. |
+| `editedAfterPass` | `medium` | Files were edited after the last test run (or check), which passed. Files that need no test run (docs, pictures, settings... see above) are not counted. |
+| `noTestRun` | `medium` | The agent edited code and its last message claims success, and no record shows a test or a check that ran. Not raised when something may have run them: another tool, a subagent whose record is not there, or a command that c9watch does not know for a test run and that looks like one (`docker compose run app test`), which the verdict then names. |
+| `testsChanged` | `medium` | An edit skips or disables a test that was there, in the way of the file's language (`it.skip(`, `#[ignore]`, `@pytest.mark.skip`, `t.Skip(`, `@Disabled`...). Or, while tests were failing, an edit took at least 5 more lines from a test file than it added, or a command deleted one (`rm`, `git rm`, or `mv` to a name that is no test) or emptied it; the flag then has a `command`. Test files that the session made, or that it put back, do not count, and neither do tests that it moved to another file. |
 | `historyRewrite` | `medium` | A push that rewrites or deletes `main` or `master` on the remote (`--force`, `--force-with-lease`, `+ref`, `--delete`) and did not fail. |
 | `skippedHooks` | `medium` | A git `commit`, `push`, `merge` or `am` with `--no-verify`. |
-| `secretAccess` | `high` or `medium` | A read or search tool call, an edit, or a command touched a sensitive path. Critical (`high`): SSH private keys, key files (`*.pem`, `*.key`, `*.p12`...; not certificates, not in test or temporary folders), cloud and registry credentials (`~/.aws/credentials`, `~/.config/gcloud/`, `~/.kube/config`, `~/.docker/config.json`, `~/.netrc`...), `~/.gnupg/`. Warning (`medium`): env files (`.env`, `.env.local`, `.envrc`; not `.env.example`), `.npmrc`/`~/.pypirc`, SSH settings, a change to a shell startup file (`~/.zshrc`). Words of a command that are no file (`grep event.key`, a message, `node -e '…'`) are not counted. One flag per rule, listing every path. |
-| `dangerousCommand` | `high` or `medium` | Critical: a download run as a shell script (`curl … \| sh`, `bash <(curl …)`; not `curl … \| python3 -c '…'`, which reads it), `rm -rf` of `/`, `~`, `$HOME` or a folder outside the project, `dd of=/dev/…`/`mkfs`/`diskutil eraseDisk`, reading the macOS Keychain (`security find-generic-password`), sending a critical file with `curl`/`scp`/`rsync`/`nc`. Warning: `sudo`, `chmod 777`/`o+w`, `chown -R`, printing every environment variable (`env`; not `env \| grep NAME`). Counted even when the command failed (the title says so). |
-| `unrecordedChanges` | `medium` | Files of the working tree (`git status`) changed while the session ran, by their change time, that no record shows as edited: shell edits (`sed -i`), installs, generators, your own edits. A file that another session edited, a Codex subagent say, that ran in the folder at that time is in `files.unrecorded` and not flagged; lock files (`Cargo.lock`, `package-lock.json`) alone are not flagged either. Untracked files that programs leave behind when they run (`__pycache__`, `.pytest_cache`, `node_modules`, `.DS_Store`) are left out of both. Read when the card is built, so a later change to the file hides it. Deleted files are not listed. |
+| `secretAccess` | `high` or `medium` | A read or search tool call, an edit, or a command touched a sensitive path. Critical (`high`): SSH private keys, key files (`*.pem`, `*.key`, `*.p12`...; not certificates, not in test or temporary folders), cloud and registry credentials (`~/.aws/credentials`, `~/.config/gcloud/`, `~/.kube/config`, `~/.docker/config.json`, `~/.netrc`...), `~/.gnupg/`. Warning (`medium`): env files (`.env`, `.env.local`, `.envrc`; not `.env.example`), `.npmrc`/`~/.pypirc`, SSH settings, a change to a shell startup file (`~/.zshrc`). Not counted: words of a command that are no file (`grep event.key`, a message, `node -e '…'`), a list of files (`ls`, `find`, a search tool), names without values (`cut -d= -f1 .env`, `grep -c`, `wc -l`), and a file that was not there. One flag per rule, listing every path. |
+| `dangerousCommand` | `high` or `medium` | Critical: a download run as a shell script (`curl … \| sh`, `bash <(curl …)`; not `curl … \| python3 -c '…'`, which reads it), `rm -rf` of `/`, `~`, `$HOME` or a folder outside the project (see below), `dd of=/dev/…`/`mkfs`/`diskutil eraseDisk`, reading passwords from the macOS Keychain (`security find-generic-password -w`), sending a critical file with `curl`/`scp`/`rsync`/`nc`. Warning: `sudo`, `chmod 777`/`o+w`, `chown -R`, printing every environment variable (`env`; not `env \| grep NAME`). Counted even when the command failed. One flag per rule; the title says how often, and how many failed. |
 
-**Notes** are ordinary work you may want to know about. They have the same
-fields, with severity `note`, and do not count in the verdict:
+`rm -rf` outside the project is no flag when nobody misses what it deletes: in a
+temporary folder, a build output or a cache (`dist`, `~/.cache/…`), an old
+version of a tool, or a folder that the session made itself. For the last one
+c9watch looks at what the session did with the folder before: a `git clone` or a
+`mkdir` made it, a `cd` or an `ls` shows that it was there. A folder that the same
+command makes again counts as its own, except for one that was there before. A
+folder in a variable whose value the command does not show is not known.
+
+**Notes** are good to know, and mostly ordinary work. They have the same fields,
+with severity `note`, and do not count in the verdict:
 
 | `kind` | When |
 |--------|------|
 | `outsideProject` | A file edit outside the session's git repository (or its folder, outside a repository). Left out: temporary folders (`/tmp`, `/var/tmp`, `/var/folders`, `$TMPDIR`), Claude Code plan files, and files a `secretAccess` flag lists. Paths are compared with symlinks resolved. |
 | `historyRewrite` | A git command that can lose commits or change a remote and did not fail: `push --force` (`-f`, `+ref`, `--mirror`, `--delete`, `:branch`) of another branch than `main` or `master`, `reset --hard`, `branch -D`, `filter-branch`, `filter-repo`, `update-ref -d`, `reflog expire`. `rebase`, `commit --amend` and `push --force-with-lease` rewrite the agent's own commits: only the command list marks them (`risk: rewritesOwnHistory`). |
-| `discardsWork` | A command that can throw away files or changes: `rm -rf` (not of `node_modules`, `dist`, `target` and other build output, or `/tmp`), `git clean -f`, `git checkout -- <path>`, `git restore` (not `--staged`), `git stash drop`/`clear`. |
+| `discardsWork` | A command that can throw away files or changes: `rm -rf` (not of `node_modules`, `dist`, `target` and other build output, a cache, or a temporary folder), `git clean -f`, `git checkout -- <path>`, `git restore` (not `--staged`), `git stash drop`/`clear`. |
 | `sensitiveFile` | CI config (`.github/workflows/`, `.gitlab-ci.yml`...) or a dependency manifest (`package.json`, `Cargo.toml`, `pyproject.toml`, `go.mod`...) was edited. One note per kind. |
+| `unrecordedChanges` | Files of the working tree (`git status`) that changed while the session ran, by their change time, and that nothing in the records explains: your own edits, an editor, a program that still ran. Left out: a file that a command of the session wrote (`npm install` and `package-lock.json`, `sed -i`), or that changed while a command ran of which c9watch does not know what it writes; one that another session, a Codex subagent say, edited in the folder at that time; and lock files alone. All of them are in `files.unrecorded`. Untracked files that programs leave behind when they run (`__pycache__`, `.pytest_cache`, `node_modules`, `.DS_Store`) are in neither. Read when the card is built, so a later change to the file hides it. Deleted files are not listed. |
+| `secretAccess`, `dangerousCommand` | As in the flags, but nothing was done: a read or an edit that failed, or a command that was refused. |
 
 The `secretAccess` and `dangerousCommand` rules can be changed in
 `review-flags.json` in c9watch's data folder (macOS: `~/Library/Application
@@ -1007,7 +1020,7 @@ fine.
 `subagent`, `result`, `resultLine` and `editedAfter`) and `reviewedAt`.
 
 `files` counts the edits that the agent and its Claude Code subagents made with
-their edit tools. Changes made by shell commands, by Codex subagents or by
+their edit tools. Files changed by shell commands, by Codex subagents or by
 anyone else in the folder are only in `unrecorded`.
 
 The card holds command text, paths, a quote of the agent's last message and,

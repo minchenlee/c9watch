@@ -17,7 +17,15 @@
 //!   `backgroundOutputPath`. Its end is a `<task-notification>` with the
 //!   exit code in its `<summary>`. The file ends with
 //!   `[exited with code 1]`; the agent reads it with `Read`, `tail`...
-//! - Refused, blocked or cancelled: `is_error` without `Exit code`.
+//! - Refused, blocked or cancelled: `is_error` without `Exit code`. In 2025
+//!   a command that failed had none either, only its output.
+//! - `toolUseResult.hiddenRunFailure` (`tests`, `other`): Claude Code found
+//!   that exit status 0 hides a failure.
+//!
+//! A command that the code of a `REPL` call runs has a call and a result of
+//! its own (`isVirtual`), with an empty `content` and its output in
+//! `toolUseResult.stdout`. One that still ran at the end of the code has
+//! `is_error` and `Still running when the code stopped, …`.
 //!
 //! The transcript of a subagent has no `toolUseResult`, so `content` has to
 //! tell all of this:
@@ -30,9 +38,11 @@
 
 use super::activity::{is_true, message_text, str_field};
 use crate::session::activity::{ActivityStatus, CommandFacts};
-use crate::session::git_output::git_said;
+use crate::session::git_output::{git_said, missing_files, not_there};
 use crate::session::review_runs::{outcome, Ended, Printed, RunOutcome};
+use crate::session::review_unseen::shows_tests;
 use crate::session::subagents::extract_tag;
+use crate::session::test_output::{may_be_result, said_at_end, By, Said};
 use regex::Regex;
 use serde_json::Value;
 use std::borrow::Cow;
@@ -49,6 +59,30 @@ pub(super) struct BashResult<'a> {
     end_cut: bool,
     /// The task that goes on with it, and the file it prints to.
     background: Option<(String, String)>,
+    /// Its exit status 0 hides a failure, as Claude Code says.
+    hides_failure: bool,
+}
+
+/// Whether the text of an error says that the command did not get to its end.
+fn is_stopped(content: &str) -> bool {
+    content.contains("interrupted by user")
+        || content.starts_with("Still running when the code stopped")
+        || content.starts_with("Command timed out after")
+}
+
+/// Whether the text of an error without an exit code is the output of tests
+/// that failed, not why the command did not run.
+fn shows_failing_tests(content: &str) -> bool {
+    const REFUSED: &[&str] = &[
+        "<tool_use_error>",
+        "hook error",
+        "blocked by hook",
+        "Permission to",
+    ];
+    let is_failed = |said| matches!(said, Said::Failed { by: By::Tests, .. });
+    !REFUSED.iter().any(|text| content.contains(text))
+        && may_be_result(content)
+        && said_at_end(content).is_some_and(is_failed)
 }
 
 impl<'a> BashResult<'a> {
@@ -60,8 +94,9 @@ impl<'a> BashResult<'a> {
         if status == ActivityStatus::Error {
             let (ended, output) = match exit_code(&content) {
                 Some((code, rest)) => (Ended::Failed(Some(code)), rest.to_string()),
-                None if interrupted || content.contains("interrupted by user") => {
-                    (Ended::Stopped, String::new())
+                None if interrupted || is_stopped(&content) => (Ended::Stopped, String::new()),
+                None if shows_failing_tests(&content) => {
+                    (Ended::Failed(None), content.into_owned())
                 }
                 None => (Ended::Refused, String::new()),
             };
@@ -105,6 +140,7 @@ impl<'a> BashResult<'a> {
         };
         let mut ok = Self::new(ended, output);
         ok.end_cut = end_cut || field("persistedOutputPath").is_some();
+        ok.hides_failure = field("hiddenRunFailure").is_some();
         ok
     }
 
@@ -130,6 +166,7 @@ impl<'a> BashResult<'a> {
             cut,
             end_cut: false,
             background: None,
+            hides_failure: false,
         }
     }
 
@@ -144,7 +181,11 @@ impl<'a> BashResult<'a> {
 
     /// The result of `command`, when that is a test run or a check.
     pub fn outcome(&self, command: &str) -> Option<RunOutcome> {
-        outcome(command, self.ended, self.printed())
+        let outcome = outcome(command, self.ended, self.printed())?;
+        Some(match self.hides_failure {
+            true => outcome.doubted(),
+            false => outcome,
+        })
     }
 
     /// What else the result says about `command`.
@@ -154,6 +195,9 @@ impl<'a> BashResult<'a> {
             refused: self.ended == Ended::Refused,
             background: self.ended == Ended::Background,
             git: git_said(command, &self.output),
+            not_there: not_there(command, &self.output),
+            missing: missing_files(&self.output),
+            shows_tests: shows_tests(command, &self.output),
         }
     }
 

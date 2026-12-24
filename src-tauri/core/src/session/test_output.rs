@@ -16,6 +16,7 @@
 //! their source.
 
 use super::review::CheckKind;
+use super::review_rules::pattern;
 use regex::{Regex, RegexSet};
 use std::sync::LazyLock;
 
@@ -782,6 +783,8 @@ pub(crate) struct View {
     pub opaque: bool,
     /// What it printed on standard error is not there.
     pub no_errors: bool,
+    /// Only that is there.
+    pub only_errors: bool,
     /// What cut the start read the output of other runs too, or of several
     /// rounds of a loop: the end of this run can be missing.
     pub joint: bool,
@@ -851,7 +854,8 @@ pub(crate) enum Said {
         /// Nothing else can have made it fail.
         at_end: bool,
     },
-    /// The runner is not there, or the script or folder is not.
+    /// The runner is not there, or the script or folder is not, or a sandbox
+    /// kept it out.
     NotStarted(String),
 }
 
@@ -952,6 +956,38 @@ impl Run {
     }
 }
 
+/// A quick look: whether `output` has a word for the result of tests.
+pub(crate) fn may_be_result(output: &str) -> bool {
+    static WORDS: LazyLock<Regex> = LazyLock::new(|| {
+        pattern(r"(?i)\b(?:pass(?:ed|es|ing)?|fail(?:ed|ures?|ing)?|tests?|ok|examples|specs?)\b")
+    });
+    WORDS.is_match(output)
+}
+
+/// What the end of `output` says about tests, of whatever tool.
+pub(crate) fn said_at_end(output: &str) -> Option<Said> {
+    const LAST_BYTES: usize = 32 * 1024;
+    let mut start = output.len().saturating_sub(LAST_BYTES);
+    while !output.is_char_boundary(start) {
+        start += 1;
+    }
+    let run = Run {
+        kind: CheckKind::Test,
+        runner: R::Script,
+        view: View {
+            start_cut: start > 0,
+            ..View::default()
+        },
+        times: 1,
+        coverage: false,
+        goes_on: true,
+        strict: false,
+        words: Vec::new(),
+        folders: Vec::new(),
+    };
+    read(&clean_lines(&output[start..]), &[run]).pop()?
+}
+
 /// Reads what `lines` say about each of `runs`, which printed them, in that
 /// order.
 pub(crate) fn read(lines: &[String], runs: &[Run]) -> Vec<Option<Said>> {
@@ -960,10 +996,15 @@ pub(crate) fn read(lines: &[String], runs: &[Run]) -> Vec<Option<Said>> {
     // `npm test` failed because its script or its tool is not there.
     let is_wrapper = |report: &Report| report.runner == R::Script && !report.passed;
     for (out, run) in out.iter_mut().zip(runs) {
-        let own = reports.iter().filter(|report| run.can_print(report));
-        if own.into_iter().all(is_wrapper) {
-            *out = not_started(lines, run).map(|at| Said::NotStarted(shown(&lines[at])));
-        }
+        let own = || reports.iter().filter(|report| run.can_print(report));
+        let at = if own().all(is_wrapper) {
+            not_started(lines, run).or_else(|| kept_out(lines))
+        } else if own().any(|report| !report.passed) {
+            kept_from_loading(lines)
+        } else {
+            None
+        };
+        *out = at.map(|at| Said::NotStarted(shown(&lines[at])));
     }
     if out.iter().all(Option::is_some) {
         return out;
@@ -1099,6 +1140,14 @@ pub(crate) fn read(lines: &[String], runs: &[Run]) -> Vec<Option<Said>> {
             *said = Some(Said::Passed(None));
         }
     }
+    // Whose words they are is known when only one is left that can say them.
+    let mut left = (0..runs.len()).filter(|run| {
+        let Run { runner, view, .. } = &runs[*run];
+        out[*run].is_none() && runner.is_script() && !view.opaque && !view.only_errors
+    });
+    if let (Some(run), None) = (left.next(), left.next()) {
+        out[run] = by_its_words(lines, &runs[run]);
+    }
     if let ([out @ None], [run]) = (&mut out[..], runs) {
         let unclear = reports.iter().rev().find(|report| run.can_print(report));
         // One that is clear stands for fewer rounds than there were.
@@ -1157,8 +1206,7 @@ fn may_be_anothers(report: &Report, run: &Run, runs: &[Run]) -> bool {
 
 /// Whether the summary of a checker counts warnings.
 fn has_warnings(line: &str) -> bool {
-    static WARNINGS: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"\b[1-9][0-9]* warnings?\b").expect("a valid pattern"));
+    static WARNINGS: LazyLock<Regex> = LazyLock::new(|| pattern(r"\b[1-9][0-9]* warnings?\b"));
     WARNINGS.is_match(line)
 }
 
@@ -1335,8 +1383,9 @@ fn is_after_another(lines: &[String]) -> bool {
 /// Whether a line is that of an error: `TypeError: …`, `Traceback (…`.
 fn is_error(line: &str) -> bool {
     static ERROR: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^\W*(?:(?:[A-Za-z_][\w.]*)?(?:Error|Exception)|ERROR|FATAL|FAIL(?:ED|URE)?|error|fatal|panic|Traceback|not ok)\b")
-            .expect("a valid pattern")
+        pattern(
+            r"^\W*(?:(?:[A-Za-z_][\w.]*)?(?:Error|Exception)|ERROR|FATAL|FAIL(?:ED|URE)?|error|fatal|panic|Traceback|not ok)\b",
+        )
     });
     ERROR.is_match(line)
 }
@@ -1349,12 +1398,14 @@ fn is_crash(line: &str) -> bool {
 /// Whether a line speaks of a failure.
 fn says_trouble(line: &str) -> bool {
     static NONE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)\b(?:0|no|zero|without)(?: any)? (?:errors?|failures?|failed|failing|problems?)\b|\b(?:errors?|failures?|failed|fail|cancelled):? +0\b")
-            .expect("a valid pattern")
+        pattern(
+            r"(?i)\b(?:0|no|zero|without)(?: any)? (?:errors?|failures?|failed|failing|problems?)\b|\b(?:errors?|failures?|failed|fail|cancelled):? +0\b",
+        )
     });
     static TROUBLE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)\b(?:errors?|err|fail|fails|failed|failures?|failing|fatal|panic|panicked|exception|traceback|abort|aborted|killed|denied|not ok|not found|no such|missing|invalid|unknown|unable|cannot|couldn't|can't|could not|did not|not the \w+ command)\b|\b(?:code|status) [1-9]|error:|ERR!|[✗✘✖❌]")
-            .expect("a valid pattern")
+        pattern(
+            r"(?i)\b(?:errors?|err|fail|fails|failed|failures?|failing|fatal|panic|panicked|exception|traceback|abort|aborted|killed|denied|not ok|not found|no such|missing|invalid|unknown|unable|cannot|couldn't|can't|could not|did not|not the \w+ command)\b|\b(?:code|status) [1-9]|error:|ERR!|[✗✘✖❌]",
+        )
     });
     !line.is_empty() && TROUBLE.is_match(&NONE.replace_all(line, ""))
 }
@@ -1391,14 +1442,13 @@ fn not_started(lines: &[String], run: &Run) -> Option<usize> {
             r"^Don't know how to build task '([^']+)'",
         ]
         .iter()
-        .map(|pattern| Regex::new(pattern).expect("a valid pattern"))
+        .map(|text| pattern(text))
         .collect()
     });
     static FOLDER: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(
+        pattern(
             r"\bcd(?::[0-9]+)?: (?:(?:no such file or directory|not a directory): (.+)|(.+): (?:No such file or directory|Not a directory))$",
         )
-        .expect("a valid pattern")
     });
     /// A program, and what it says when it has nothing to run.
     static NOTHING_THERE: LazyLock<Vec<(&str, Regex)>> = LazyLock::new(|| {
@@ -1417,7 +1467,7 @@ fn not_started(lines: &[String], run: &Run) -> Option<usize> {
             ("ssh", r"^ssh: (?:connect to host |Could not resolve hostname )"),
         ]
         .iter()
-        .map(|(program, pattern)| (*program, Regex::new(pattern).expect("a valid pattern")))
+        .map(|(program, text)| (*program, pattern(text)))
         .collect()
     });
     let words = &run.words;
@@ -1462,6 +1512,67 @@ fn not_started(lines: &[String], run: &Run) -> Option<usize> {
                 && pattern.is_match(line)
         })
     })
+}
+
+/// What a system says of a file, a folder or a port that a program may not
+/// have: it is in a sandbox, or has no permission.
+static DENIED: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(
+        r"\b(?:EPERM|EACCES|EROFS): |\b(?:Operation not permitted|Permission denied|Read-only file system) \(os error (?:1|13|30)\)$",
+    )
+});
+
+/// The line that says what kept a run from its first test, when that is
+/// nothing the tests can say: a sandbox, no permission, no network, or a
+/// package that is not installed.
+fn kept_out(lines: &[String]) -> Option<usize> {
+    static BEFORE_IT: LazyLock<Regex> = LazyLock::new(|| {
+        pattern(
+            r"^npm (?:ERR!|error) code (?:EPERM|EACCES|EROFS|ENOSPC|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNRESET|ECONNREFUSED)$|^sandbox-exec: sandbox_apply: Operation not permitted",
+        )
+    });
+    // zsh, bash: it has no input.
+    static NO_INPUT: LazyLock<Regex> =
+        LazyLock::new(|| pattern(r"\bcan(?:no|')t create temp file for here[- ]document: "));
+    static NO_PACKAGE: LazyLock<Regex> = LazyLock::new(|| {
+        pattern(
+            r"^(?:Error: )?Cannot find (?:module|package) '(?:@[\w.-]+/)?\w[\w.-]*(?:/[\w./-]+)?'",
+        )
+    });
+    let find = |pattern: &Regex, from: usize| {
+        let mut at = from..lines.len();
+        at.find(|at| pattern.is_match(&lines[*at]))
+    };
+    let mut said = lines.iter().filter(|line| !line.is_empty());
+    if said.all(|line| NO_INPUT.is_match(line)) {
+        return find(&NO_INPUT, 0);
+    }
+    if let Some(at) = find(&BEFORE_IT, 0) {
+        return Some(at);
+    }
+    // Vitest reads its configuration first.
+    let is_config = |line: &String| {
+        line.contains(" Startup Error ") || line.starts_with("failed to load config")
+    };
+    if let Some(at) = lines.iter().position(is_config) {
+        return find(&DENIED, at).or_else(|| find(&NO_PACKAGE, at));
+    }
+    // Cargo, uv: `error: failed to open …`, `Caused by:`, and the reason.
+    let error = lines.iter().position(|line| line.starts_with("error: "))?;
+    let cause = lines[error..]
+        .iter()
+        .position(|line| line == "Caused by:")?
+        + error;
+    find(&DENIED, cause).filter(|at| at - cause <= 4 && cause - error <= 4)
+}
+
+/// The same for a run that says that it failed, and that no file with tests
+/// could be read.
+fn kept_from_loading(lines: &[String]) -> Option<usize> {
+    static NONE: LazyLock<Regex> =
+        LazyLock::new(|| pattern(r"^ *Tests +no tests$|^Tests: +0 total$"));
+    lines.iter().position(|line| NONE.is_match(line))?;
+    lines.iter().position(|line| DENIED.is_match(line))
 }
 
 /// The script in a line that a package manager prints before it runs it:
@@ -1514,6 +1625,38 @@ fn is_silent_pass(lines: &[String], run: &Run) -> bool {
         }
     }
     run.kind == CheckKind::Check && silent > 0 && scripts.len() > nested
+}
+
+/// What a script of the project says in words of its own: `FAIL menu: 5 links,
+/// expected 4`, `ALL PASSED`.
+fn by_its_words(lines: &[String], run: &Run) -> Option<Said> {
+    static FAILED: LazyLock<Regex> = LazyLock::new(|| {
+        pattern(
+            r"^\W*(?:FAIL|FAILED|FAILURE)(?:[: ]|\W*$)|(?i)^\W*[1-9][0-9]* (?:[a-z-]+ ){0,2}(?:failed|failing|failures?)(?:,|\W*$)",
+        )
+    });
+    static PASSED: LazyLock<Regex> = LazyLock::new(|| {
+        pattern(
+            r"(?i)^\W*(?:all|everything)(?: [\w-]+){0,3}? (?:pass|passes|passed|passing|green|succeeded)\W*$",
+        )
+    });
+    let view = &run.view;
+    if let Some(line) = lines.iter().rev().find(|line| FAILED.is_match(line)) {
+        let line = shown(line);
+        let by = By::Wrapper;
+        return Some(Said::Failed { line, by });
+    }
+    let last = lines.iter().rev().find(|line| !line.is_empty())?;
+    let is_whole = !(view.start_cut || view.end_cut || view.no_errors) && run.times == 1;
+    let shows_failures = ["FAIL a: b", "FAILED", "1 failed", "error: a", "✗ a"];
+    let shows_failures = shows_failures.iter().any(|line| view.shows(line));
+    let is_passed = is_whole
+        && shows_failures
+        && PASSED.is_match(last)
+        // "All checks passed!" is what Ruff says, of its own.
+        && !SET.is_match(last)
+        && !lines.iter().any(|line| says_trouble(line));
+    is_passed.then(|| Said::Passed(Some(shown(last))))
 }
 
 /// The summaries of one runner.
@@ -1683,7 +1826,15 @@ fn reports_of(runner: Runner, own: &[&Found], lines: &[String], views: &[&View])
             for first in of(Mark::First) {
                 let second =
                     of(Mark::Second).find(|f| f.line > first.line && f.line - first.line <= 6);
-                let Some(second) = second else {
+                // `Ran 9 tests in 2s`, `FAILED (failures=1)`, and then the lines
+                // of another run.
+                let is_anothers = |second: &&&Found| {
+                    own.iter().any(|f| {
+                        matches!(f.mark, Mark::First | Mark::Fail)
+                            && (first.line + 1..second.line).contains(&f.line)
+                    })
+                };
+                let Some(second) = second.filter(|second| !is_anothers(second)) else {
                     continue;
                 };
                 let ran = match runner {
@@ -1714,11 +1865,13 @@ fn reports_of(runner: Runner, own: &[&Found], lines: &[String], views: &[&View])
                     ..report(show, true)
                 });
             }
-            // One of the two alone: `Tests  5 passed (5)`.
+            // One of the two alone: `Tests  5 passed (5)`. That can be there
+            // with a file that could not be read. `OK` says it all.
             if out.is_empty() {
                 let alone = of(Mark::Second).chain(of(Mark::Part)).last();
+                let is_hidden = runner != R::Unittest || hides(true, &["FAILED (failures=1)"]);
                 out.extend(alone.map(|f| Report {
-                    doubtful: true,
+                    doubtful: is_hidden,
                     ..report(f, true)
                 }));
             }

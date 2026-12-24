@@ -6,10 +6,16 @@
 //! command ends and the next begins, over several lines: quotes, comments,
 //! heredocs, `$( … )`, groups, `if` and loops. The rules need that to tell
 //! `cargo test` from the text `"cargo test"`, and a run whose exit status
-//! the record holds from one that something follows.
+//! the record holds from one that something follows. What a function of the
+//! text does is read where it is called ([`functions`]).
 //!
 //! Text it cannot read (an unclosed quote, say) gives the commands read so
 //! far, never an error.
+
+use std::sync::Arc;
+
+#[path = "shell_functions.rs"]
+mod functions;
 
 /// A redirection of one command (`2>&1`, `> out.log`, `<<EOF`).
 #[derive(Debug, Clone, PartialEq)]
@@ -48,6 +54,8 @@ pub(crate) struct Segment {
     /// For each word, whether any of it was in quotes.
     pub quoted: Vec<bool>,
     pub redirects: Vec<Redirect>,
+    /// The text of its heredoc.
+    pub input: Option<Arc<str>>,
     /// `&&`, `||`, `|`, `;`, `&` or `` (the end).
     pub op: &'static str,
     /// The list the command is in: 0 for the text itself, another number
@@ -60,6 +68,8 @@ pub(crate) struct Segment {
     /// How many times it runs, when it is in loops over words that are
     /// written out (`for d in a b c`): the product. `None`: not known.
     pub times: Option<u32>,
+    /// The variables of those loops, and the words that each goes through.
+    pub each: Vec<(String, Vec<String>)>,
     /// `! command`: its exit status is turned around.
     pub negated: bool,
     /// Run through `sudo bash -c '…'`.
@@ -77,6 +87,12 @@ pub(crate) struct Segment {
     pub closes: usize,
     /// `( command & )`: in the background of the group that ends here.
     pub background: bool,
+    /// The words of the commands whose script it is in, outermost first:
+    /// `docker exec app sh -c '…'`.
+    pub within: Vec<Arc<[String]>>,
+    /// The function in whose body it is, until [`functions`] has put that
+    /// where it is called.
+    body_of: Option<Arc<functions::Function>>,
 }
 
 /// Commands that the shell runs as one.
@@ -86,8 +102,10 @@ pub(crate) enum Group {
     Brace,
     /// `( … )` and the script of `bash -c`: `exit` ends only the group.
     Subshell,
-    /// `if`, `case`, a loop or a function's body: what runs in it, and how
-    /// often, is not known.
+    /// What a function does, where it is called: `return` ends only the group.
+    Function,
+    /// `if`, `case`, a loop or the body of a function that is not called: what
+    /// runs in it, and how often, is not known.
     Branch,
 }
 
@@ -146,8 +164,8 @@ pub(crate) fn steps(segments: &[Segment], list: usize) -> Vec<Step> {
 
 /// The simple commands of `command`, in the order they are written. The
 /// text of `bash -c '<script>'` and `eval '<script>'` is read in its place,
-/// and so is a heredoc given to a shell (`bash <<'EOF'`). Other heredocs
-/// are left out.
+/// and so are a heredoc given to a shell (`bash <<'EOF'`) and the body of a
+/// function. Other heredocs are left out.
 pub(crate) fn segments(command: &str) -> Vec<Segment> {
     segments_of(command, &|words| {
         let text = script_of(words)?;
@@ -164,6 +182,7 @@ pub(crate) fn segments(command: &str) -> Vec<Segment> {
 pub(crate) fn segments_of(command: &str, script_in: &ScriptIn) -> Vec<Segment> {
     let mut reader = Reader::new(command, 0, script_in);
     reader.read_list(End::Text, 0, 0, &Context::default());
+    reader.put_in_functions();
     reader.out
 }
 
@@ -194,6 +213,7 @@ enum End {
 struct Context {
     conditional: bool,
     times: Option<u32>,
+    each: Vec<(String, Vec<String>)>,
     elevated: bool,
     remote: bool,
     pipefail: bool,
@@ -205,6 +225,7 @@ impl Default for Context {
         Self {
             conditional: false,
             times: Some(1),
+            each: Vec::new(),
             elevated: false,
             remote: false,
             pipefail: false,
@@ -288,8 +309,10 @@ struct OpenGroup {
     outer: Context,
     /// How often a loop's body runs.
     times: Option<u32>,
-    /// The body of a function.
-    is_function: bool,
+    /// Its variable, and the words that it goes through.
+    each: (String, Vec<String>),
+    /// The function whose body it is.
+    function: Option<String>,
 }
 
 struct Reader<'a> {
@@ -334,6 +357,7 @@ impl<'a> Reader<'a> {
             closed: None,
             pattern: false,
             header: None,
+            function: None,
             options_before: None,
             heredoc_keys: Vec::new(),
             scripts: Vec::new(),
@@ -853,7 +877,7 @@ impl<'a> Reader<'a> {
             if self.peek(1) == Some(')') && !state.word.quoted && state.segment.words.is_empty() {
                 // `name() { … }`: the body does not run here.
                 self.at += 2;
-                state.word = Word::default();
+                state.function = Some(std::mem::take(&mut state.word).text);
                 state.header = Some(Header::Function);
                 return;
             }
@@ -893,6 +917,12 @@ impl<'a> Reader<'a> {
             }
             return;
         }
+        let is_function = matches!(state.header, Some(Header::Function));
+        if is_function && self.peek(1) == Some(')') {
+            // `function name ()`
+            self.at += 2;
+            return;
+        }
         if self.peek(1) == Some('(') {
             // `(( … ))`.
             self.at += 2;
@@ -906,23 +936,21 @@ impl<'a> Reader<'a> {
         if state.depth >= MAX_DEPTH {
             return;
         }
-        let mut context = state.context.clone();
-        if matches!(state.header, Some(Header::Function)) {
-            // `name() ( … )`.
+        let context = state.context.clone();
+        // `name() ( … )`
+        let function = state.function.take().filter(|_| is_function);
+        if is_function {
             state.header = None;
-            context.conditional = true;
         }
-        let kind = if context.conditional && !state.context.conditional {
-            Group::Branch
-        } else {
-            Group::Subshell
-        };
         let negated = std::mem::take(&mut state.negated);
         self.read_list(End::Paren, state.list, state.depth + 1, &context);
         for segment in &mut self.out[start..] {
             segment.negated |= negated;
         }
-        mark_group(&mut self.out[start..], state.list, kind);
+        match function {
+            Some(name) => self.define(name, start, state.list, true),
+            None => mark_group(&mut self.out[start..], state.list, Group::Subshell),
+        }
         state.closed = Some(Closed::new(start, self.out.len()));
     }
 
@@ -963,21 +991,28 @@ impl<'a> Reader<'a> {
                 // `{` opens the body.
                 if word.text == "{" && !word.quoted {
                     state.header = None;
-                    let outer = state.context.clone();
-                    state.context.conditional = true;
                     state.groups.push(OpenGroup {
                         kind: GroupKind::Brace,
                         start: self.out.len(),
-                        outer,
+                        outer: state.context.clone(),
                         times: Some(1),
-                        is_function: true,
+                        each: Default::default(),
+                        function: Some(state.function.take().unwrap_or_default()),
                     });
                     return true;
                 }
                 // `function name`.
+                state.function = Some(word.text.clone());
                 true
             }
             Header::For { items, listing } => {
+                if let Some(OpenGroup { each, .. }) = state.groups.last_mut() {
+                    match listing {
+                        true => each.1.push(word.text.clone()),
+                        false if word.text != "in" => each.0.clone_from(&word.text),
+                        false => {}
+                    }
+                }
                 state.header = Some(if !listing {
                     Header::For {
                         items,
@@ -1012,7 +1047,8 @@ impl<'a> Reader<'a> {
                 start: reader.out.len(),
                 outer,
                 times,
-                is_function: false,
+                each: Default::default(),
+                function: None,
             });
         };
         match word {
@@ -1050,6 +1086,9 @@ impl<'a> Reader<'a> {
                         (Some(outer), Some(own)) => outer.checked_mul(own),
                         _ => None,
                     };
+                    if group.times.is_some() {
+                        state.context.each.push(group.each.clone());
+                    }
                 }
             }
             "done" => self.close_group(state, GroupKind::Loop),
@@ -1086,16 +1125,14 @@ impl<'a> Reader<'a> {
         };
         let group = state.groups.swap_remove(at);
         state.groups.truncate(at);
-        let is_plain = kind == GroupKind::Brace && !group.is_function;
-        mark_group(
-            &mut self.out[group.start..],
-            state.list,
-            if is_plain {
-                Group::Brace
-            } else {
-                Group::Branch
-            },
-        );
+        let kind = match kind {
+            GroupKind::Brace => Group::Brace,
+            _ => Group::Branch,
+        };
+        match group.function {
+            Some(name) => self.define(name, group.start, state.list, false),
+            None => mark_group(&mut self.out[group.start..], state.list, kind),
+        }
         state.context = group.outer;
         state.header = None;
         state.closed = Some(Closed::new(group.start, self.out.len()));
@@ -1112,6 +1149,12 @@ impl<'a> Reader<'a> {
             return;
         }
         let mut segment = std::mem::take(&mut state.segment);
+        let writes = |to: &Redirect| to.kind == RedirectKind::Write;
+        if segment.words.is_empty() && segment.redirects.iter().any(writes) {
+            // `> file` empties it, as `: > file` does.
+            segment.words.push(":".to_string());
+            segment.quoted.push(false);
+        }
         if segment.words.is_empty() {
             match &state.closed {
                 // After a group: the operator is the group's.
@@ -1143,6 +1186,7 @@ impl<'a> Reader<'a> {
         segment.list = state.list;
         segment.conditional = state.context.conditional;
         segment.times = state.context.times;
+        segment.each.clone_from(&state.context.each);
         segment.elevated = state.context.elevated;
         segment.remote = state.context.remote;
         segment.pipefail = state.context.pipefail;
@@ -1180,48 +1224,60 @@ impl<'a> Reader<'a> {
     fn expand(&mut self, state: &mut ListState) {
         // Last first, so the indexes of the others stay right.
         for (index, keys) in std::mem::take(&mut state.scripts).into_iter().rev() {
-            let segment = &self.out[index];
-            let script = (self.script_in)(&segment.words).or_else(|| {
-                reads_script_from_input(&segment.words).then_some(Script {
-                    text: None,
-                    remote: false,
-                    once: true,
-                })
-            });
-            let Some(script) = script.filter(|_| state.depth < MAX_DEPTH) else {
-                continue;
-            };
-            let on_input = || keys.iter().rev().find_map(|key| self.bodies[*key].clone());
-            let Some(text) = script.text.or_else(on_input) else {
-                continue;
-            };
-            let mut inner = Reader::new(&text, self.lists, self.script_in);
-            let mut context = Context {
-                conditional: segment.conditional || !script.once,
-                times: segment.times.filter(|_| script.once),
-                elevated: segment.elevated
-                    || program_at(&segment.words).is_some_and(|program| program.elevated),
-                remote: segment.remote || script.remote,
-                pipefail: false,
-                errexit: false,
-            };
-            shell_options(&segment.words, &mut context);
-            inner.read_list(End::Text, segment.list, state.depth + 1, &context);
-            self.lists = inner.lists;
-            if !inner.out.iter().any(|s| s.list == segment.list) {
-                continue;
-            }
-            let is_eval = program_at(&segment.words)
-                .is_some_and(|program| program_name(&segment.words[program.at]) == "eval");
-            let kind = if !script.once {
-                Group::Branch
-            } else if is_eval {
-                Group::Brace
-            } else {
-                Group::Subshell
-            };
-            self.replace(index, kind, inner.out);
+            let body = keys
+                .iter()
+                .rev()
+                .find_map(|key| self.bodies[*key].as_deref());
+            self.out[index].input = body.map(Arc::from);
+            self.expand_at(index, state.depth);
         }
+    }
+
+    /// Puts the commands of the script that the one at `index` runs, if it
+    /// runs one, in its place.
+    fn expand_at(&mut self, index: usize, depth: u32) {
+        let segment = &self.out[index];
+        let script = (self.script_in)(&segment.words).or_else(|| {
+            reads_script_from_input(&segment.words).then_some(Script {
+                text: None,
+                remote: false,
+                once: true,
+            })
+        });
+        let Some(script) = script.filter(|_| depth < MAX_DEPTH) else {
+            return;
+        };
+        let on_input = || segment.input.as_deref().map(str::to_string);
+        let Some(text) = script.text.or_else(on_input) else {
+            return;
+        };
+        let mut inner = Reader::new(&text, self.lists, self.script_in);
+        let mut context = Context {
+            conditional: segment.conditional || !script.once,
+            times: segment.times.filter(|_| script.once),
+            each: Vec::new(),
+            elevated: segment.elevated
+                || program_at(&segment.words).is_some_and(|program| program.elevated),
+            remote: segment.remote || script.remote,
+            pipefail: false,
+            errexit: false,
+        };
+        shell_options(&segment.words, &mut context);
+        inner.read_list(End::Text, segment.list, depth + 1, &context);
+        self.lists = inner.lists;
+        if !inner.out.iter().any(|s| s.list == segment.list) {
+            return;
+        }
+        let is_eval = program_at(&segment.words)
+            .is_some_and(|program| program_name(&segment.words[program.at]) == "eval");
+        let kind = if !script.once {
+            Group::Branch
+        } else if is_eval {
+            Group::Brace
+        } else {
+            Group::Subshell
+        };
+        self.replace(index, kind, inner.out);
     }
 
     /// Replaces the command at `index` with `commands`, which take over its
@@ -1236,6 +1292,13 @@ impl<'a> Reader<'a> {
         for segment in commands.iter_mut().filter(|s| s.list == old.list) {
             segment.negated |= old.negated;
             segment.redirects.splice(0..0, outer.clone().cloned());
+        }
+        let words: Arc<[String]> = old.words.into();
+        for segment in &mut commands {
+            segment.within.insert(0, Arc::clone(&words));
+        }
+        if let Some(function) = &old.body_of {
+            functions::belong_to(&mut commands, function);
         }
         mark_group(&mut commands, old.list, kind);
         if let Some(first) = commands.iter_mut().find(|s| s.list == old.list) {
@@ -1280,6 +1343,8 @@ struct ListState {
     /// In a `case`, before the `)` of a pattern.
     pattern: bool,
     header: Option<Header>,
+    /// The name in the header of a function.
+    function: Option<String>,
     /// `pipefail` and `errexit` before a `set` that comes after `&&`: when
     /// what is before it fails, the text goes on without it.
     options_before: Option<(bool, bool)>,

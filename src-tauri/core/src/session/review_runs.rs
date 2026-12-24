@@ -16,7 +16,7 @@
 //! ([`RunOutcome::line`]).
 
 use super::review::{CheckKind, RunResult};
-use super::review_runners::{commands_in, may_be_run, run_in, Found};
+use super::review_runners::{commands_in, may_be_run, run_at, Found};
 use super::shell::{
     is_assignment, program_at, program_name, steps, Group, Part, RedirectKind, Segment, Step, BOTH,
 };
@@ -214,6 +214,17 @@ impl RunOutcome {
         Self::of(runs.collect()).unwrap_or(self)
     }
 
+    /// This, of a command that hides a failure, as its harness says.
+    pub(crate) fn doubted(mut self) -> Self {
+        for run in &mut self.runs {
+            if let Went::Passed(line) = &mut run.went {
+                run.went = Went::Unknown(HIDDEN, line.take());
+            }
+        }
+        let runs = std::mem::take(&mut self.runs);
+        Self::of(runs).unwrap_or(self)
+    }
+
     /// This, from how the runs ended, with what a look at their output says.
     pub(crate) fn with_output(self, shown: Self) -> Self {
         self.joined(shown, Went::with_output)
@@ -232,6 +243,8 @@ const MORE_AFTER: &str = "followed by another command";
 const BRANCH: &str = "in a branch or loop";
 const CAPTURED: &str = "its output was captured";
 const ALWAYS_OK: &str = "ends with 0 whatever it finds";
+const BY_ANOTHER: &str = "the exit status is that of another tool";
+const HIDDEN: &str = "Claude Code says that it hides a failure";
 const PART_FAILED: &str = "a part of it failed";
 const NONE_RAN: &str = "no test ran";
 const NOT_STARTED: &str = "did not start";
@@ -271,7 +284,7 @@ fn outcome_of(command: &str, ended: Ended, printed: Option<Printed>) -> Option<R
     let runs: Vec<(usize, Found)> = segments
         .iter()
         .enumerate()
-        .filter_map(|(at, segment)| Some((at, run_in(&segment.words)?)))
+        .filter_map(|(at, segment)| Some((at, run_at(segment)?)))
         .collect();
     let each = |went: &dyn Fn(usize) -> Went| {
         let runs = runs.iter().enumerate().map(|(index, (at, run))| EachRun {
@@ -316,7 +329,11 @@ fn outcome_of(command: &str, ended: Ended, printed: Option<Printed>) -> Option<R
         let (at, run) = &runs[index];
         let place = places[*at].as_ref();
         let said = said[index].as_ref();
-        let by_status = |ways: Ways| ways.result().filter(|ok| run.by_status || !ok);
+        // How the tool that started it ended, and that the output shows a
+        // pass and no failure, say it together.
+        let shows_pass = matches!(said, Some(Said::Passed(_) | Said::Unclear(_)));
+        let is_proof = run.by_status && (!run.by_another || shows_pass);
+        let by_status = |ways: Ways| ways.result().filter(|ok| is_proof || !ok);
         if settled[index].is_not_run() {
             return Went::NotRun {
                 failed: ended != Ended::Ok,
@@ -354,6 +371,7 @@ fn outcome_of(command: &str, ended: Ended, printed: Option<Printed>) -> Option<R
             (None, Some(Said::PartFailed(_))) => Went::Unknown(PART_FAILED, None),
             (Some(true), said) => Went::Passed(match said {
                 Some(Said::Passed(line)) => line.clone(),
+                Some(Said::Unclear(line)) if run.by_another => Some(line.clone()),
                 _ => None,
             }),
             (Some(false) | None, Some(Said::NotStarted(line))) => {
@@ -380,6 +398,7 @@ fn outcome_of(command: &str, ended: Ended, printed: Option<Printed>) -> Option<R
                     Some(place) if !place.readers.is_empty() && !segments[*at].pipefail => PIPED,
                     Some(place) if place.or_after => OR_AFTER,
                     Some(_) if !run.by_status => ALWAYS_OK,
+                    Some(_) if run.by_another => BY_ANOTHER,
                     Some(_) => MORE_AFTER,
                 };
                 Went::Unknown(
@@ -514,9 +533,11 @@ fn filter(words: &[String]) -> Filter {
             Filter::Whole
         }
         "cut"
-            if args
-                .iter()
-                .any(|arg| arg.starts_with("-c1-") || arg.starts_with("1-")) =>
+            if args.iter().any(|arg| {
+                ["-c1-", "-c-", "1-"]
+                    .iter()
+                    .any(|start| arg.starts_with(start))
+            }) =>
         {
             Filter::Whole
         }
@@ -899,6 +920,7 @@ impl<'a> Record<'a> {
         view.no_errors = matches!(err, Stream::File(_) | Stream::Nowhere);
         if out != Stream::Out && err != Stream::Out {
             // Past the pipe, or not at all.
+            view.only_errors = out != Stream::Err;
             return (out == Stream::Err || err == Stream::Err).then_some(view);
         }
         for reader in &place.readers {
@@ -1234,6 +1256,8 @@ struct Flow<'a> {
     saved: Vec<(String, Code)>,
     ran: Vec<Option<bool>>,
     fits: bool,
+    /// What ended the shell was a `return`, which ends only the function.
+    returned: bool,
 }
 
 /// With more commands that can go either way than this, nothing is tried.
@@ -1293,6 +1317,7 @@ impl<'a> Flow<'a> {
             saved: Vec::new(),
             ran: vec![None; segments.len()],
             fits: true,
+            returned: false,
         }
     }
 
@@ -1406,10 +1431,14 @@ impl<'a> Flow<'a> {
 
     fn can_exit(&self, part: &Part) -> bool {
         part.any(&|at| {
-            let words = &self.segments[at].words;
-            let first = words.first().map(String::as_str);
-            matches!(first, Some("exit" | "return")) || replaces_shell(words)
+            matches!(self.word(at), Some("exit" | "return"))
+                || replaces_shell(&self.segments[at].words)
         })
+    }
+
+    /// The first word of the command at `at`.
+    fn word(&self, at: usize) -> Option<&str> {
+        self.segments[at].words.first().map(String::as_str)
     }
 
     fn bit(&self, bit: u32) -> bool {
@@ -1487,9 +1516,16 @@ impl<'a> Flow<'a> {
                 } else {
                     Code::Fail(None)
                 };
+                self.returned = !part.any(&|at| self.word(at) == Some("exit"));
                 return self.can_exit(part) && self.bit(bit + 1);
             }
-            Part::Group(kind, inner) => return self.list(inner) && *kind == Group::Brace,
+            Part::Group(kind, inner) => {
+                return match (self.list(inner), kind) {
+                    (is_over, Group::Brace) => is_over,
+                    (true, Group::Function) => !self.returned,
+                    _ => false,
+                }
+            }
         };
         let mut exited = false;
         self.status = match self.fates[at].clone() {
@@ -1499,6 +1535,7 @@ impl<'a> Flow<'a> {
             Fate::Open(_) => Code::Fail(None),
             Fate::Exit(source, code) => {
                 exited = true;
+                self.returned = self.word(at) == Some("return");
                 source.map_or(code, |source| {
                     self.code_of(&source).first().copied().unwrap_or(code)
                 })

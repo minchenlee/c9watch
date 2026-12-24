@@ -186,6 +186,11 @@ fn branches_and_loops() {
     assert_eq!(all[1].words, ["npm", "test"]);
     assert_eq!(all[1].op, "||");
     assert_eq!(all[1].times, Some(3));
+    let words = |all: &[&str]| all.iter().map(|word| word.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        all[1].each,
+        [("d".to_string(), words(&["api", "web", "c d"]))]
+    );
     assert!(all[1].conditional);
     assert_eq!(all[3].words, ["ls"]);
     assert_eq!((all[3].times, all[3].conditional), (Some(1), false));
@@ -202,11 +207,10 @@ fn branches_and_loops() {
         ["npm test ;", "ls ;", "pwd"]
     );
     // A definition runs nothing.
-    let all = segments("run() {\n  npm test\n}\nrun");
+    let all = segments("run() {\n  npm test\n}\nls");
     assert_eq!(all[0].words, ["npm", "test"]);
     assert!(all[0].conditional);
     assert!(!all[1].conditional);
-    assert_eq!(all[1].words, ["run"]);
     // `[[ … ]]` holds no operators.
     assert_eq!(
         read("[[ -n $x && $y < 3 ]] && npm test"),
@@ -267,7 +271,7 @@ fn shape(command: &str) -> String {
                     Part::Command(index) => segments[*index].words.join(" "),
                     Part::Group(kind, inner) => {
                         let (open, close) = match kind {
-                            Group::Brace => ('{', '}'),
+                            Group::Brace | Group::Function => ('{', '}'),
                             Group::Subshell => ('(', ')'),
                             Group::Branch => ('[', ']'),
                         };
@@ -298,8 +302,8 @@ fn groups_are_a_tree() {
         ("eval 'a; b' && d", "{a; b}&& d"),
         ("if a; then b; else c; fi && d", "[a; b; c]&& d"),
         ("for i in 1 2; do (a; b) || c; done; d", "[(a; b)|| c]; d"),
-        ("f() { a; b; }; f", "[a; b]; f"),
-        ("f() ( a; b ); f", "[a; b]; f"),
+        ("f() { a; b; }; c", "[a; b]; c"),
+        ("f() ( a; b ); c", "[a; b]; c"),
         ("{ x=$(a; b); c; } | d", "{x=$(a; b); c}| d"),
         ("(a &) && b", "(a&)&& b"),
         ("( (a; b) &); c", "((a; b)); c"),

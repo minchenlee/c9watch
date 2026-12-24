@@ -807,8 +807,9 @@ export interface SessionReview {
    *  `clear`: no flag, which is not a pass. */
   verdict: { level: 'check' | 'look' | 'passed' | 'clear'; text: string };
   flags: ReviewFlag[];
-  /** Ordinary work the person may want to know about: edits outside the
-   *  project, commands that can lose work. Not counted in the verdict. */
+  /** What the person may want to know about: edits outside the project,
+   *  commands that can lose work, files that changed without a record. Not
+   *  counted in the verdict. */
   notes?: ReviewFlag[];
   files: {
     count: number;

@@ -11,7 +11,8 @@ test.describe('review tab', () => {
 		await expect(card.locator('.verdict')).toContainText('the last test run failed');
 		await expect(card.locator('.lastrun')).toContainText('failed');
 		await expect(card.locator('.lastrun')).toContainText('Tests: 1 failed, 41 passed');
-		await expect(card.locator('.flag')).toHaveCount(4);
+		await expect(card.locator('.flag')).toHaveCount(3);
+		await expect(card.locator('.row.note').first()).toContainText('Files changed during the session that the record does not show');
 		await expect(card.locator('.flag').first()).toContainText('All tests pass and the feature is complete.');
 		await expect(card).toContainText('Edited by the agent');
 		await expect(card).toContainText('Also changed');
@@ -28,7 +29,7 @@ test.describe('review tab', () => {
 		await page.locator('.flag').first().click();
 		await settle(page);
 		await expect(page.locator('.row.selected')).toContainText('npm test');
-		await expect(page.locator('.banner')).toContainText('flag 1 of 4');
+		await expect(page.locator('.banner')).toContainText('flag 1 of 3');
 		await expect(page.locator('.change')).toContainText('npm test');
 		await page.getByRole('button', { name: 'next ›' }).click();
 		await settle(page);
@@ -48,10 +49,10 @@ test.describe('review tab', () => {
 		await expect(card.locator('.verdict')).toContainText('Tests passed last');
 		await expect(card.locator('.row.note')).toHaveCount(2);
 		const group = card.getByRole('button', { name: /Ran 2 commands that can throw away files or changes/ });
-		await expect(group).toContainText('rm -rf .cache/deps');
+		await expect(group).toContainText('rm -rf src/vendor');
 		await group.click();
 		await expect(card.locator('.row.note.one')).toHaveCount(2);
-		await expect(group).not.toContainText('rm -rf .cache/deps');
+		await expect(group).not.toContainText('rm -rf src/vendor');
 		await snapOrSkipWithoutBaseline(page, testInfo, 'review-notes');
 		await card.locator('.row.note.one').nth(1).click();
 		await settle(page);

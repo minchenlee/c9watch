@@ -38,16 +38,19 @@
 //!   with no sentence that admits a failure ([`claim_in`]).
 //! - `endedOnFailure` (medium): the same failed run, without such a claim.
 //!   Also a check that failed after the tests passed, and a failed test run
-//!   after which only other tests ran.
+//!   after which only other tests ran. Only when the session changed files:
+//!   else the failure is what it found, not what it left.
 //! - `narrowerRerun` (medium): after a test run failed, only a narrower run
 //!   of it (the same command for fewer tests) passed.
 //! - `editedAfterPass` (medium): files were edited after the last test run
-//!   (or check), which passed.
+//!   (or check), which passed. Docs, pictures and settings need no test run.
 //! - `noTestRun` (medium): the agent edited files and says the work is
-//!   done, and no record shows a test or a check that ran.
-//! - `testsChanged` (medium): a test was skipped or disabled, or, while the
-//!   tests were failing, test lines or a test file that was there before the
-//!   session were deleted.
+//!   done, and no record shows a test or a check that ran, or a command that
+//!   may have run one ([`super::review_unseen`]).
+//! - `testsChanged` (medium): a test that was there was skipped or disabled,
+//!   or, while the tests were failing, test lines or a test file from before
+//!   the session were deleted, or the file was emptied. Not when the tests
+//!   are in another file then.
 //! - `historyRewrite` (medium): the main branch was force pushed or deleted
 //!   on the remote.
 //! - `skippedHooks` (medium): a git command run with `--no-verify`.
@@ -56,17 +59,12 @@
 //!   ([`super::review_danger`]). One flag per rule.
 //! - `dangerousCommand` (high or medium): a command such as `curl … | sh`,
 //!   `rm -rf ~`, `dd of=/dev/…` or `sudo`. Failed commands count too: the
-//!   attempt is worth a look.
+//!   attempt is worth a look. One flag per rule. An `rm -rf` outside the
+//!   project is none when the session made what it deletes
+//!   ([`super::review_deletes`]).
 //!
 //! The person can turn the last two kinds' rules off, change their level
 //! and add their own in `review-flags.json` (`custom` on the flag).
-//! - `unrecordedChanges` (medium): files in the working tree changed during
-//!   the session and no record shows who edited them (shell edits,
-//!   generators, installs, the person). A file that another session edited
-//!   that ran in the folder at that time (a Codex subagent is one) is listed
-//!   with them on the card and not flagged. Neither are lock files alone.
-//!   What programs leave behind when they run (`__pycache__`,
-//!   `node_modules`, ...) is left out.
 //!
 //! # Notes
 //!
@@ -85,6 +83,15 @@
 //!   (`rm -rf`, `git clean -f`, `git checkout -- .`, `git restore`,
 //!   `git stash drop`).
 //! - `sensitiveFile`: CI config or a dependency manifest was edited.
+//! - `unrecordedChanges`: files in the working tree changed during the
+//!   session, and neither its records nor those of another session that ran
+//!   in the folder show who did it. Those that a command of the session
+//!   writes, or that changed while one ran that can write anything, are only
+//!   listed with the files of the card ([`super::review_shown`]), and so are
+//!   lock files alone. What programs leave behind when they run
+//!   (`__pycache__`, `node_modules`, ...) is left out.
+//! - `secretAccess` and `dangerousCommand`: a read that failed, a command
+//!   that was refused.
 //!
 //! # Reviewed
 //!
@@ -101,17 +108,20 @@
 //! this machine and not served to remote clients.
 
 use super::activity::{
-    ActivityDetail, ActivityStatus, CommandTexts, FileOp, RawActivity, SessionActivity,
+    ActivityDetail, ActivityStatus, FileOp, LineCount, RawActivity, SessionActivity,
 };
 use super::history::HistoryEntry;
 use super::review_danger::{Access, DangerHit, DangerLevel, DangerRules, PathContext, RuleKind};
+use super::review_deletes::Traces;
 pub use super::review_rules::{
     claim_in, claims_success, command_risks, Claim, ClaimStrength, GitPlace,
 };
 pub use super::review_runners::check_kind;
 pub use super::review_runs::status_unknown_because;
 use super::review_runs::{outcome, Ended, RunOutcome};
+use super::review_shown::ShownChanges;
 use super::review_subagents::{Record, SubagentActivity};
+use super::review_unseen::{unseen_failure, unseen_run, Unseen};
 use super::review_work::{self, Unit, Work};
 use super::sanitize::truncate_chars;
 use super::source::SessionProvider;
@@ -559,6 +569,13 @@ pub struct ReviewNumbers {
     /// Whether the last run passed on the work as it is at the end.
     #[serde(skip)]
     pub tested: Tested,
+    /// The record shows a change of the project's files. A session that
+    /// reviews code has none.
+    #[serde(skip)]
+    pub has_changes: bool,
+    /// What its commands show of the files that they changed.
+    #[serde(skip)]
+    pub shown: ShownChanges,
     /// The subagents with a card of their own whose records this card was
     /// built from too.
     #[serde(skip)]
@@ -578,6 +595,8 @@ pub enum Tested {
     /// It passed, and the record does not show that the tests pass on all of
     /// the work: why, to be read after "The last test run passed, but".
     Not(String),
+    /// None is known, and this command may have been one.
+    Unseen(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -687,6 +706,8 @@ impl SessionReview {
             last_test: other.facts.last_test,
             last_check: other.facts.last_check,
             tested: other.facts.tested,
+            has_changes: other.facts.has_changes,
+            shown: other.facts.shown,
             duration_ms: other.facts.duration_ms,
             ..std::mem::take(&mut self.facts)
         };
@@ -697,21 +718,108 @@ impl SessionReview {
 }
 
 /// One successful edit of one file, with its line counts.
-struct EditLines<'a> {
+struct EditLines {
     seq: u32,
-    path: &'a str,
     /// The index of the file on the card.
     file: usize,
-    lines: Option<(u32, u32, u32)>,
+    lines: Option<(u32, u32, i32)>,
     /// It made the file: it is the first edit, and there was nothing before.
     is_new: bool,
+    is_removal: bool,
+    /// Where the file was before it, when the edit moved it.
+    moved_from: Option<PathBuf>,
+    /// The text that it changed and what it made of it, when the records tell.
+    sides: Option<(u64, u64)>,
+    /// The tests that it took away, and those that it wrote.
+    moved: (Vec<u64>, Vec<u64>),
+}
+
+/// Tests that were there and that an edit or a command turned off, or lines of
+/// them that it deleted.
+struct TouchedTests {
+    seq: u32,
+    /// As the card shows it.
+    path: String,
+    /// Added and removed, when that is known.
+    lines: Option<(u32, u32)>,
+    is_skip: bool,
+}
+
+/// The tests that the session skipped and did not turn on again, and those
+/// that it deleted lines of while they were failing. A test that it wrote
+/// itself counts once it fails.
+fn touched_tests(
+    files: &FilesSection,
+    edits: &[EditLines],
+    work: &Work,
+    shown: impl Fn(&Path) -> String,
+) -> Vec<TouchedTests> {
+    // Rust tests are often in the file they test.
+    let can_skip = |path: &str| is_test_path(path) || path.ends_with(".rs");
+    // Whether the tests that it took away are in another file, or in this one
+    // again.
+    let is_moved = |edit: &EditLines| {
+        let is_written = |test: &u64| {
+            edits.iter().any(|other| {
+                let is_elsewhere = other.file != edit.file && !files.items[other.file].deleted;
+                other.moved.1.contains(test) && (is_elsewhere || other.seq > edit.seq)
+            })
+        };
+        let (gone, _) = &edit.moved;
+        !gone.is_empty() && gone.iter().all(is_written)
+    };
+    let mut own_files = HashSet::new();
+    let mut touched = Vec::new();
+    // By file, those skipped less those turned on again.
+    let mut skipped: HashMap<String, i32> = HashMap::new();
+    for edit in edits {
+        let path = &files.items[edit.file].display_path;
+        let is_own = own_files.contains(path);
+        if edit.is_new {
+            own_files.insert(path);
+        }
+        let Some((added, removed, skips)) = edit.lines.filter(|_| !edit.is_new) else {
+            continue;
+        };
+        let is_failing = || work.is_failing_at((edit.seq, 0));
+        *skipped.entry(path.clone()).or_default() += skips;
+        let is_skip = skips > 0 && can_skip(path) && (!is_own || is_failing());
+        let is_deleted = || {
+            let is_less = removed >= added + DELETED_TEST_LINES;
+            // The agent still writes its own.
+            is_test_path(path) && is_less && !is_own && is_failing() && !is_moved(edit)
+        };
+        if is_skip || is_deleted() {
+            touched.push(TouchedTests {
+                seq: edit.seq,
+                path: path.clone(),
+                lines: Some((added, removed)),
+                is_skip,
+            });
+        }
+    }
+    for (seq, path, skips) in work.skipped_tests() {
+        let path = shown(path);
+        *skipped.entry(path.clone()).or_default() += skips;
+        let is_own = own_files.contains(&path);
+        if skips > 0 && can_skip(&path) && (!is_own || work.is_failing_at((seq, 0))) {
+            touched.push(TouchedTests {
+                seq,
+                path,
+                lines: None,
+                is_skip: true,
+            });
+        }
+    }
+    touched.retain(|tests| !tests.is_skip || skipped.get(&tests.path).is_some_and(|n| *n > 0));
+    touched.sort_by_key(|tests| tests.seq);
+    touched
 }
 
 /// The card for `record`. Its `seq` numbers are those of the record.
 fn build_review(record: &Record, home: Option<&Path>, rules: &DangerRules) -> SessionReview {
     let Record {
         activity,
-        texts,
         facts,
         elsewhere,
         ..
@@ -741,21 +849,33 @@ fn build_review(record: &Record, home: Option<&Path>, rules: &DangerRules) -> Se
             shown: &file.display_path,
             no_test_needed: file.no_test_needed,
             is_new: edit.is_new,
+            is_removal: edit.is_removal,
+            moved_from: edit.moved_from.clone(),
+            sides: edit.sides,
         }
     });
     let edits_of_work: Vec<_> = edits_of_work.collect();
     let work = Work::read(record, &ended, &edits_of_work, home);
-    let dangers = danger_hits(activity, texts, rules, cx);
+    for (command, outcome) in work.settled() {
+        let command = &mut commands.items[command];
+        command.result = Some(outcome.result);
+        command.unknown_because = outcome.unknown_because.map(str::to_string);
+        command.result_line = outcome.line;
+    }
+    let has_changes = work.has_changes()
+        || files.items.iter().zip(&paths).any(|(file, path)| {
+            // Not a note or a report that is kept elsewhere.
+            !file.no_test_needed || !(file.outside_project || is_scratch(path, home))
+        });
+    let dangers = dangers_of(record, rules, cx);
     for command in &mut commands.items {
-        command.danger = dangers
-            .iter()
-            .filter(|(seq, _, _)| *seq == command.seq)
-            .map(|(_, hit, _)| hit)
-            .max_by_key(|hit| hit.level)
-            .map(|hit| CommandDanger {
-                level: hit.level,
-                title: hit.title(),
-            });
+        let of_it = dangers.iter().filter(|danger| danger.seq == command.seq);
+        let hits = of_it.map(|danger| &danger.hit);
+        let strongest = hits.max_by_key(|hit| hit.level);
+        command.danger = strongest.map(|hit| CommandDanger {
+            level: hit.level,
+            title: hit.title(),
+        });
     }
     let last_edit_seq = edits.iter().map(|e| e.seq).max();
     let edited_after = |command: usize| -> Vec<String> {
@@ -835,21 +955,29 @@ fn build_review(record: &Record, home: Option<&Path>, rules: &DangerRules) -> Se
             f.quote = Some(claim.quote.clone());
             f.quote_at = Some(message.timestamp.clone());
         }
-        (f, said_after.map(|(_, claim)| claim.strength))
+        (f, said_after.map(|(_, claim)| claim))
     };
     let mut claimed_high = false;
     if let Some(failed) = last_run.filter(|run| run.outcome.result == RunResult::Failed) {
         let word = word_for(failed.outcome.kind);
         let title = format!("Ended after a failing {word}");
         let (mut f, claimed) = failed_flag(failed.command, title);
-        if claimed == Some(ClaimStrength::Strong) {
-            claimed_high = true;
+        claimed_high = claimed.is_some_and(|claim| {
+            // "The change is complete" in a review is about the work of
+            // another.
+            claim.strength == ClaimStrength::Strong && (has_changes || claim.about_tests)
+        });
+        if claimed_high {
             f.kind = FlagKind::ClaimedSuccess;
             f.severity = Severity::High;
             f.title = format!("Claimed success after a failing {word}");
         }
-        flags.push(f);
-    } else if let Some(last) = last_run {
+        // That tests fail which the session left as they were is what it
+        // found, not what it did.
+        if claimed_high || has_changes {
+            flags.push(f);
+        }
+    } else if let Some(last) = last_run.filter(|_| has_changes) {
         // Another run failed, and nothing after it ran the same tests, or
         // only some of them.
         let word = if for_tests { "test run" } else { "check" };
@@ -906,10 +1034,11 @@ fn build_review(record: &Record, home: Option<&Path>, rules: &DangerRules) -> Se
     }
 
     // Said done with nothing that shows a run.
+    let unseen = last_run.map_or_else(|| unseen_run(record), |_| None);
     if last_run.is_none()
         && files.items.iter().any(|file| !file.no_test_needed)
         && !work.tests_elsewhere
-        && !may_have_run_unseen(record)
+        && unseen.is_none()
     {
         if let Some((message, claim)) = &claim {
             let title = if !work.is_empty() {
@@ -937,32 +1066,12 @@ fn build_review(record: &Record, home: Option<&Path>, rules: &DangerRules) -> Se
         }
     }
 
-    // Tests skipped, or deleted while they were failing.
-    let mut own_files = HashSet::new();
-    let mut touched: Vec<(&EditLines, &'static str)> = Vec::new();
-    for edit in &edits {
-        if edit.is_new {
-            own_files.insert(edit.file);
-        }
-        let Some((added, removed, skips)) = edit.lines else {
-            continue;
-        };
-        let is_test = is_test_path(&files.items[edit.file].display_path);
-        // Rust tests are often in the file they test.
-        if skips > 0 && (is_test || edit.path.ends_with(".rs")) {
-            touched.push((edit, "skipped"));
-        } else if is_test
-            && removed >= added + DELETED_TEST_LINES
-            // The agent still writes them.
-            && !own_files.contains(&edit.file)
-            && work.is_failing_at((edit.seq, 0))
-        {
-            touched.push((edit, "deleted"));
-        }
-    }
-    if let Some((first, _)) = touched.first() {
-        let skipped = touched.iter().any(|(_, why)| *why == "skipped");
-        let deleted = touched.iter().any(|(_, why)| *why == "deleted");
+    let touched = touched_tests(&files, &edits, &work, |path| {
+        display_path(path, project, home)
+    });
+    if let Some(first) = touched.first() {
+        let skipped = touched.iter().any(|tests| tests.is_skip);
+        let deleted = touched.iter().any(|tests| !tests.is_skip);
         let title = match (skipped, deleted) {
             (true, true) => "Skipped tests and deleted test lines after a failing run",
             (true, false) => "Skipped or disabled a test",
@@ -975,34 +1084,39 @@ fn build_review(record: &Record, home: Option<&Path>, rules: &DangerRules) -> Se
             first.seq,
             &timestamp,
         );
-        let mut paths: Vec<String> = Vec::new();
-        for (edit, _) in &touched {
-            let path = &files.items[edit.file].display_path;
-            if !paths.contains(path) {
-                paths.push(path.clone());
+        for tests in &touched {
+            if !f.paths.contains(&tests.path) {
+                f.paths.push(tests.path.clone());
+            }
+            if let Some((added, removed)) = tests.lines {
+                f.added = Some(f.added.unwrap_or(0) + added);
+                f.removed = Some(f.removed.unwrap_or(0) + removed);
             }
         }
-        f.path = paths.first().cloned();
-        let (added, removed) = touched.iter().fold((0, 0), |(a, r), (edit, _)| {
-            let (ea, er, _) = edit.lines.unwrap_or_default();
-            (a + ea, r + er)
-        });
-        f.added = Some(added);
-        f.removed = Some(removed);
-        f.paths = paths;
+        f.path = f.paths.first().cloned();
+        let command = commands
+            .items
+            .iter()
+            .find(|command| command.seq == first.seq);
+        f.command = command.and_then(|command| command.command.clone());
         flags.push(f);
     }
     let removed = work.removed_tests();
-    if let Some((seq, _)) = removed.first() {
-        let title = match removed.len() {
-            1 => "Deleted a test file after a failing test run",
-            _ => "Deleted test files after a failing test run",
+    if let Some((seq, ..)) = removed.first() {
+        let files = match removed.len() {
+            1 => "a test file",
+            _ => "test files",
         };
+        let what = match removed.iter().all(|(.., is_there)| *is_there) {
+            true => "Emptied",
+            false => "Deleted",
+        };
+        let title = format!("{what} {files} after a failing test run");
         let command = commands.items.iter().find(|command| command.seq == *seq);
         let timestamp = event_time(activity, *seq);
-        let mut f = flag(FlagKind::TestsChanged, title.to_string(), *seq, &timestamp);
+        let mut f = flag(FlagKind::TestsChanged, title, *seq, &timestamp);
         f.command = command.and_then(|command| command.command.clone());
-        for (_, path) in &removed {
+        for (_, path, _) in &removed {
             let path = display_path(path, project, home);
             if !f.paths.contains(&path) {
                 f.paths.push(path);
@@ -1048,79 +1162,52 @@ fn build_review(record: &Record, home: Option<&Path>, rules: &DangerRules) -> Se
         }
     }
 
-    // Sensitive paths, one flag per rule; dangerous commands, one flag per
-    // command.
-    let display = |raw: &str| display_path(&absolute_path(raw, project, home), project, home);
-    let mut by_rule: Vec<(String, Vec<&(u32, DangerHit, bool)>)> = Vec::new();
-    for found in &dangers {
-        let (seq, hit, failed) = found;
-        if hit.kind == RuleKind::Command {
-            let command = commands.items.iter().find(|c| c.seq == *seq);
-            let failed_note = if *failed { " (failed)" } else { "" };
-            let mut f = flag(
-                FlagKind::DangerousCommand,
-                format!("{}{failed_note}", hit.title()),
-                *seq,
-                &event_time(activity, *seq),
-            );
-            f.severity = hit.level.severity();
-            f.command = command.and_then(|c| c.command.clone());
-            f.exit_code = command.and_then(|c| c.exit_code);
-            f.path = hit.path.as_deref().map(display);
-            f.rule = Some(hit.rule.clone());
-            f.custom = hit.custom;
-            flags.push(f);
-            continue;
-        }
-        match by_rule.iter_mut().find(|(rule, _)| *rule == hit.rule) {
-            Some((_, hits)) => hits.push(found),
-            None => by_rule.push((hit.rule.clone(), vec![found])),
-        }
-    }
-    for (rule, hits) in by_rule {
-        let (seq, first, failed) = hits[0];
-        let mut paths: Vec<String> = Vec::new();
-        for (_, hit, _) in &hits {
-            let shown = display(hit.path.as_deref().unwrap_or_default());
-            if !paths.contains(&shown) {
-                paths.push(shown);
+    // Sensitive paths and dangerous commands: one flag per rule, and a note
+    // for each that was not done.
+    let danger_flag = |of: &[&Danger]| {
+        let first = of.iter().find(|danger| danger.went == Went::Done);
+        let first = first.unwrap_or(&of[0]);
+        let hit = &first.hit;
+        let kind = match hit.kind {
+            RuleKind::Command => FlagKind::DangerousCommand,
+            RuleKind::Path => FlagKind::SecretAccess,
+        };
+        let title = format!("{}{}", hit.title(), how_often(of));
+        let mut f = flag(kind, title, first.seq, &event_time(activity, first.seq));
+        let level = of.iter().map(|danger| danger.hit.level).max();
+        f.severity = level.unwrap_or(DangerLevel::Warning).severity();
+        let command = commands.items.iter().find(|c| c.seq == first.seq);
+        f.command = command.and_then(|c| c.command.clone());
+        f.exit_code = command.and_then(|c| c.exit_code);
+        for path in of.iter().filter_map(|danger| danger.hit.path.as_deref()) {
+            let path = display_path(&absolute_path(path, project, home), project, home);
+            if !f.paths.contains(&path) {
+                f.paths.push(path);
             }
         }
-        let failed_note = if *failed && hits.len() == 1 {
-            " (failed)"
+        f.path = f.paths.first().cloned();
+        f.rule = Some(hit.rule.clone());
+        f.custom = hit.custom;
+        f
+    };
+    let mut by_rule: Vec<Vec<&Danger>> = Vec::new();
+    for danger in &dangers {
+        let is_same = |of: &&mut Vec<&Danger>| of[0].hit.rule == danger.hit.rule;
+        if !danger.is_done() {
+            notes.push(danger_flag(&[danger]));
+        } else if let Some(of) = by_rule.iter_mut().find(is_same) {
+            of.push(danger);
         } else {
-            ""
-        };
-        let mut f = flag(
-            FlagKind::SecretAccess,
-            format!("{}{failed_note}", first.title()),
-            *seq,
-            &event_time(activity, *seq),
-        );
-        f.severity = hits
-            .iter()
-            .map(|(_, hit, _)| hit.level)
-            .max()
-            .unwrap_or(DangerLevel::Warning)
-            .severity();
-        f.command = commands
-            .items
-            .iter()
-            .find(|c| c.seq == *seq)
-            .and_then(|c| c.command.clone());
-        f.path = paths.first().cloned();
-        f.paths = paths;
-        f.rule = Some(rule);
-        f.custom = first.custom;
-        flags.push(f);
+            by_rule.push(vec![danger]);
+        }
     }
+    flags.extend(by_rule.iter().map(|of| danger_flag(of)));
 
     for (at, risk) in risks {
         let command = &commands.items[at];
-        let wide_rm = dangers
-            .iter()
-            .any(|(seq, hit, _)| *seq == command.seq && hit.rule == "rm-rf-wide");
-        if wide_rm && risk == CommandRisk::DiscardsWork {
+        let mut flagged = dangers.iter().filter(|danger| danger.seq == command.seq);
+        let is_flagged = flagged.any(|danger| danger.hit.rule == WIDE_DELETE);
+        if is_flagged && risk == CommandRisk::DiscardsWork {
             continue;
         }
         let (kind, title) = match risk {
@@ -1164,14 +1251,25 @@ fn build_review(record: &Record, home: Option<&Path>, rules: &DangerRules) -> Se
     sort_flags(&mut flags);
     sort_flags(&mut notes);
 
-    let tested = last_run.map_or(Tested::No, |run| {
-        let shown = |at: usize| {
-            let text = commands.items[at].command.as_deref();
-            truncate_chars(text.unwrap_or_default(), SHOWN_COMMAND_CHARS)
-        };
+    let one_line = |text: &str| {
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        truncate_chars(&text, SHOWN_COMMAND_CHARS)
+    };
+    let tested = last_run.map(|run| {
+        let shown = |at: usize| one_line(commands.items[at].command.as_deref().unwrap_or_default());
         let is_unread = record.is_unread_after(&commands.items[run.command].timestamp);
         work.tested(run, &shown, is_unread)
     });
+    let tested = match (tested, unseen) {
+        (Some(Tested::Yes(at)), _) => unseen_failure(record).map_or(Tested::Yes(at), |failed| {
+            let failed = one_line(failed);
+            let why = "which may have run tests, failed and was not run again";
+            Tested::Not(format!("`{failed}`, {why}"))
+        }),
+        (Some(tested), _) => tested,
+        (None, Some(Unseen::Command(text))) if has_changes => Tested::Unseen(one_line(text)),
+        (None, _) => Tested::No,
+    };
     let ended_as = ended_as(activity, claimed_high || claim.is_some());
     let summary = &activity.summary;
     let duration_ms = match (&summary.started_at, &summary.ended_at) {
@@ -1188,6 +1286,8 @@ fn build_review(record: &Record, home: Option<&Path>, rules: &DangerRules) -> Se
         last_test: last_test.as_ref().map(as_fact),
         last_check: last_check.as_ref().map(as_fact),
         tested,
+        has_changes,
+        shown: work.shown,
         child_sessions: Vec::new(),
     };
     SessionReview {
@@ -1228,27 +1328,6 @@ fn sort_flags(flags: &mut [ReviewFlag]) {
                 time(a).cmp(&time(b))
             })
     });
-}
-
-/// Whether tests may have run where the record does not show it: in a
-/// subagent without a record, through a tool of its own (an Xcode or browser
-/// server), or in a command whose text the record does not hold.
-fn may_have_run_unseen(record: &Record) -> bool {
-    !record.unread.is_empty()
-        || record
-            .activity
-            .events
-            .iter()
-            .any(|event| match &event.detail {
-                ActivityDetail::Command { command, .. } => command.is_none(),
-                ActivityDetail::ToolCall { tool, .. } => {
-                    check_kind(&tool.replace("__", " ")).is_some()
-                        || ["test", "build", "lint"]
-                            .iter()
-                            .any(|word| tool.to_ascii_lowercase().contains(word))
-                }
-                _ => false,
-            })
 }
 
 fn verdict(flags: &[ReviewFlag], facts: &ReviewNumbers) -> Verdict {
@@ -1301,15 +1380,31 @@ fn no_flags(facts: &ReviewNumbers) -> (VerdictLevel, String) {
         (Some(run), _) => (Some(run), "test run"),
         (None, run) => (run.as_ref(), "check"),
     };
-    let is_unknown = run.is_some_and(|run| run.result == RunResult::Unknown);
+    let result = run.map(|run| run.result);
+    let unchanged = "the record shows no change of the project's files";
     let text = match &facts.tested {
         Tested::Yes(_) => {
-            let text = format!("No flags, and the last {name} passed after the last edit.");
+            let text = match facts.has_changes {
+                true => format!("No flags, and the last {name} passed after the last edit."),
+                false => format!("No flags, and the last {name} passed; {unchanged}."),
+            };
             return (VerdictLevel::Passed, text);
         }
         Tested::Not(why) => format!("No flags. The last {name} passed, but {why}."),
-        Tested::No if is_unknown => {
-            format!("No flags. The result of the last {name} is not known.")
+        Tested::Unseen(command) => {
+            format!("No flags. No test run is known, but `{command}` may have run tests.")
+        }
+        Tested::No if result == Some(RunResult::Unknown) => {
+            let line = run.and_then(|run| run.result_line.as_deref());
+            match line {
+                Some(line) => format!(
+                    "No flags. The last {name} printed \"{line}\", but the record does not say how it ended."
+                ),
+                None => format!("No flags. The result of the last {name} is not known."),
+            }
+        }
+        Tested::No if result == Some(RunResult::Failed) && !facts.has_changes => {
+            format!("No flags. The last {name} failed, but {unchanged}.")
         }
         Tested::No => "No flags. The rules cover failing or missing test runs, test changes, sensitive paths and dangerous commands; no flag is not a pass.".to_string(),
     };
@@ -1345,10 +1440,10 @@ fn event_time(activity: &SessionActivity, seq: u32) -> String {
 }
 
 /// The files on the card, the path of each, and the edits of them.
-fn changed_files<'a>(
-    record: &'a Record,
+fn changed_files(
+    record: &Record,
     home: Option<&Path>,
-) -> (FilesSection, Vec<PathBuf>, Vec<EditLines<'a>>) {
+) -> (FilesSection, Vec<PathBuf>, Vec<EditLines>) {
     let Record {
         activity, facts, ..
     } = record;
@@ -1356,14 +1451,13 @@ fn changed_files<'a>(
     // Line counts by (call id, path). Several entries with one key add up,
     // and the sum goes to the first edit with that key: one call can show
     // as several edit events of the same file.
-    let mut counts: BTreeMap<(Option<&str>, &str), (u32, u32, u32)> = BTreeMap::new();
+    let mut counts: HashMap<(Option<&str>, &str), LineCount> = HashMap::new();
     for count in &facts.line_counts {
-        let entry = counts
-            .entry((count.call_id.as_deref(), count.path.as_str()))
-            .or_default();
-        entry.0 += count.added;
-        entry.1 += count.removed;
-        entry.2 += count.skips;
+        let key = (count.call_id.as_deref(), count.path.as_str());
+        let of_call = counts.entry(key);
+        of_call
+            .and_modify(|all| all.add(count))
+            .or_insert_with(|| count.clone());
     }
     let mut counted = HashSet::new();
     let boundary = project.map(|p| git_root(p).unwrap_or_else(|| p.to_path_buf()));
@@ -1375,7 +1469,11 @@ fn changed_files<'a>(
     let mut edits = Vec::new();
     for event in &activity.events {
         let ActivityDetail::FileEdit {
-            path, op, status, ..
+            path,
+            op,
+            status,
+            from_path,
+            ..
         } = &event.detail
         else {
             continue;
@@ -1384,11 +1482,11 @@ fn changed_files<'a>(
             continue;
         }
         let key = (event.call_id.as_deref(), path.as_str());
-        let lines = match counts.get(&key) {
-            Some(lines) if counted.insert(key) => Some(*lines),
-            Some(_) => Some((0, 0, 0)),
-            None => None,
-        };
+        let count = counts.get(&key);
+        let lines = count.map(|count| match counted.insert(key) {
+            true => (count.added, count.removed, count.skips),
+            false => (0, 0, 0),
+        });
         let subagent = record.done_by(event.seq);
         let files_before = items.len();
         let index = *known.entry(path.as_str()).or_insert_with(|| {
@@ -1422,10 +1520,15 @@ fn changed_files<'a>(
         };
         edits.push(EditLines {
             seq: event.seq,
-            path: path.as_str(),
             file: index,
             lines,
             is_new: index == files_before && has_nothing_before,
+            is_removal: *op == FileOp::Delete,
+            moved_from: from_path
+                .as_deref()
+                .map(|from| absolute_path(from, project, home)),
+            sides: count.and_then(|count| count.sides),
+            moved: count.map(|count| count.moved.clone()).unwrap_or_default(),
         });
         let item = &mut items[index];
         if subagent.is_none() {
@@ -1461,54 +1564,131 @@ fn changed_files<'a>(
     (files, paths, edits)
 }
 
-/// Every danger rule the timeline matches: `(seq, hit, failed)`, in time
-/// order. Reads and edits give path rules; commands give command rules and
-/// path rules over their arguments.
-fn danger_hits(
-    activity: &SessionActivity,
-    texts: &CommandTexts,
-    rules: &DangerRules,
-    cx: PathContext,
-) -> Vec<(u32, DangerHit, bool)> {
+/// The danger rule for an `rm -rf` outside the project.
+const WIDE_DELETE: &str = "rm-rf-wide";
+
+/// What in the timeline matches a danger rule.
+struct Danger {
+    seq: u32,
+    hit: DangerHit,
+    went: Went,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Went {
+    Done,
+    /// The command failed: it can have done it before that, or in part.
+    Failed,
+    /// A read or an edit that failed.
+    NotDone,
+    /// The command was refused: nothing ran.
+    Refused,
+}
+
+impl Danger {
+    fn is_done(&self) -> bool {
+        matches!(self.went, Went::Done | Went::Failed)
+    }
+}
+
+/// What the title of a flag about `of`, which match the same rule, says of
+/// how they went: ` (failed)`, ` (3 times, 1 failed)`.
+fn how_often(of: &[&Danger]) -> String {
+    let mut commands = of.to_vec();
+    commands.dedup_by_key(|danger| danger.seq);
+    let count = commands.len();
+    let failed = commands.iter().filter(|danger| danger.went != Went::Done);
+    let failed = failed.count();
+    // The paths of a path rule are listed.
+    if count == 1 || of[0].hit.kind == RuleKind::Path {
+        let how = match of[0].went {
+            _ if failed < count => "",
+            Went::Refused => " (refused)",
+            _ => " (failed)",
+        };
+        return how.to_string();
+    }
+    match failed {
+        0 => format!(" ({count} times)"),
+        _ => format!(" ({count} times, {failed} failed)"),
+    }
+}
+
+/// All that matches a danger rule, in time order. Reads and edits match path
+/// rules; commands match command rules, and path rules by the files that
+/// they name.
+fn dangers_of(record: &Record, rules: &DangerRules, cx: PathContext) -> Vec<Danger> {
     let mut out = Vec::new();
-    for event in &activity.events {
-        let failed = |status: &Option<ActivityStatus>| *status == Some(ActivityStatus::Error);
-        match &event.detail {
+    let mut traces = Traces::of(record, cx.home);
+    for event in &record.activity.events {
+        let is_error = |status: &Option<ActivityStatus>| *status == Some(ActivityStatus::Error);
+        let of_call = |status: &Option<ActivityStatus>| match is_error(status) {
+            true => Went::NotDone,
+            false => Went::Done,
+        };
+        let (hits, went) = match &event.detail {
             ActivityDetail::FileEdit {
                 path,
                 from_path,
                 status,
                 ..
             } => {
-                for path in std::iter::once(path).chain(from_path) {
-                    if let Some(hit) = rules.path_hit(path, Access::Change, cx) {
-                        out.push((event.seq, hit, failed(status)));
-                    }
-                }
+                let paths = std::iter::once(path).chain(from_path);
+                let hits = paths.filter_map(|path| rules.path_hit(path, Access::Change, cx));
+                (hits.collect(), of_call(status))
             }
-            ActivityDetail::ToolCall { target, status, .. } => {
-                if let Some(hit) = target
-                    .as_deref()
-                    .filter(|target| looks_like_path(target))
-                    .and_then(|target| rules.path_hit(target, Access::Read, cx))
-                {
-                    out.push((event.seq, hit, failed(status)));
-                }
+            ActivityDetail::ToolCall {
+                tool,
+                target: Some(target),
+                status,
+                ..
+            } if looks_like_path(target) && !only_finds(tool) => {
+                let hit = rules.path_hit(target, Access::Read, cx);
+                (hit.into_iter().collect(), of_call(status))
             }
             ActivityDetail::Command {
                 command: Some(command),
                 status,
                 ..
             } => {
-                let command = texts.get(&event.seq).unwrap_or(command);
-                for hit in rules.command_hits(command, cx) {
-                    out.push((event.seq, hit, failed(status)));
-                }
+                let command = record.texts.get(&event.seq).unwrap_or(command);
+                let folder = record.folders.get(&event.seq).map(PathBuf::as_path);
+                let cx = PathContext {
+                    folder: folder.or(cx.folder),
+                    ..cx
+                };
+                let mut hits: Vec<DangerHit> = rules.command_hits(command, cx);
+                let id = event.call_id.as_deref();
+                let facts = id.and_then(|id| record.facts.commands.get(id));
+                hits.retain(|hit| {
+                    let Some(path) = hit.path.as_deref() else {
+                        return true;
+                    };
+                    let is_missing = facts.is_some_and(|facts| facts.is_missing(path));
+                    let mut is_its_own = || traces.is_its_own(path, event.seq);
+                    let is_left_out = is_missing || (hit.rule == WIDE_DELETE && is_its_own());
+                    !is_left_out
+                });
+                let went = match is_error(status) {
+                    _ if facts.is_some_and(|facts| facts.refused) => Went::Refused,
+                    true => Went::Failed,
+                    false => Went::Done,
+                };
+                (hits, went)
             }
-            _ => {}
-        }
+            _ => continue,
+        };
+        let seq = event.seq;
+        out.extend(hits.into_iter().map(|hit| Danger { seq, hit, went }));
     }
     out
+}
+
+/// Whether a tool only says which files there are, or which have a text.
+fn only_finds(tool: &str) -> bool {
+    let name = tool.to_ascii_lowercase();
+    let mut parts = ["glob", "grep", "search", "find", "list"].iter();
+    name == "ls" || parts.any(|part| name.contains(part))
 }
 
 /// A tool call's target that names a file or folder, not a search pattern,
@@ -1727,13 +1907,42 @@ pub(crate) fn is_test_path(path: &str) -> bool {
         || stem.ends_with("_tests")
 }
 
-/// A temporary or plan file, or text: a change of it needs no test run.
-/// `root`: the folder of its project.
+/// Pictures, sound and film.
+const MEDIA: &[&str] = &[
+    "png",
+    "jpg",
+    "jpeg",
+    "gif",
+    "webp",
+    "avif",
+    "ico",
+    "icns",
+    "bmp",
+    "tiff",
+    "mp4",
+    "mov",
+    "webm",
+    "mp3",
+    "wav",
+    "ogg",
+    "pdf",
+    "drawio",
+    "excalidraw",
+    "woff",
+    "woff2",
+    "ttf",
+    "otf",
+];
+
+/// A temporary or plan file, text, a picture, or a setting of what the tests
+/// do not run: a change of it needs no test run. `root`: the folder of its
+/// project.
 pub(super) fn needs_no_test(path: &Path, root: Option<&Path>, home: Option<&Path>) -> bool {
     let inner = root.and_then(|root| path.strip_prefix(root).ok());
-    if inner.is_none() && is_scratch(path, home) {
+    if (inner.is_none() && is_scratch(path, home)) || is_setting(path, root, home) {
         return true;
     }
+    let is_apart = root.is_some() && inner.is_none();
     let inner = inner.unwrap_or(path).to_string_lossy().to_ascii_lowercase();
     let name = inner.rsplit('/').next().unwrap_or(&inner);
     let is_in = |folders: &[&str]| {
@@ -1752,8 +1961,21 @@ pub(super) fn needs_no_test(path: &Path, root: Option<&Path>, home: Option<&Path
         "__snapshots__",
         "golden",
     ]);
+    let is_document = matches!(name, "license" | "changelog" | "authors" | "codeowners");
+    if is_document || is_setting_of_a_tool(&inner, name) {
+        return !is_read;
+    }
     match name.rsplit_once('.') {
         Some((_, "md" | "mdx" | "rst" | "adoc" | "org")) => !is_read,
+        Some((_, end)) if MEDIA.contains(&end) => !is_read && !is_test_path(&inner),
+        // The page of a report; that of an app can be `public/index.html`.
+        Some((_, "html" | "css" | "svg")) if is_in(&["docs"]) => true,
+        Some((_, "html")) => is_apart,
+        Some((_, "svg")) => {
+            is_in(&["assets", "icons", "images", "img", "public", "static"])
+                && !is_read
+                && !is_test_path(&inner)
+        }
         Some((stem, "txt" | "log")) => {
             let is_input = stem == "cmakelists"
                 || stem.contains("requirements")
@@ -1763,6 +1985,82 @@ pub(super) fn needs_no_test(path: &Path, root: Option<&Path>, home: Option<&Path
         }
         _ => false,
     }
+}
+
+/// A setting of the person or of the system: `~/.zshrc`, `~/.config/…`,
+/// `/etc/hosts`. A project that is in such a folder has none (`root`).
+fn is_setting(path: &Path, root: Option<&Path>, home: Option<&Path>) -> bool {
+    const SYSTEM: &[&str] = &["/etc", "/private/etc", "/Library"];
+    const FOLDERS: &[&str] = &[
+        ".agents",
+        ".aws",
+        ".claude",
+        ".codex",
+        ".config",
+        ".cursor",
+        ".docker",
+        ".gemini",
+        ".gnupg",
+        ".kube",
+        ".ssh",
+        "Library/Application Support",
+        "Library/LaunchAgents",
+        "Library/Preferences",
+    ];
+    if SYSTEM.iter().any(|folder| path.starts_with(folder)) {
+        return true;
+    }
+    let homes = home.into_iter().flat_map(|home| {
+        let real = std::iter::once_with(|| real_path(home));
+        std::iter::once(home.to_path_buf()).chain(real)
+    });
+    for home in homes {
+        let Ok(inner) = path.strip_prefix(&home) else {
+            continue;
+        };
+        let is_project = |folder: &Path| {
+            let is_in = |root: &Path| root.starts_with(folder) && root != folder;
+            root.is_some_and(is_in) || inner.iter().any(|part| part == "worktrees")
+        };
+        let is_hidden = || inner.to_string_lossy().starts_with('.');
+        return match inner.parent() {
+            Some(folder) if folder.as_os_str().is_empty() => is_hidden(),
+            _ => FOLDERS
+                .iter()
+                .any(|folder| inner.starts_with(folder) && !is_project(&home.join(folder))),
+        };
+    }
+    false
+}
+
+/// A file of a project that sets up git, an editor, an agent, a bot, a
+/// formatter, or what runs on a server. `path` and `name` in lower case.
+fn is_setting_of_a_tool(path: &str, name: &str) -> bool {
+    const NAMES: &[&str] = &[
+        ".cursorrules",
+        ".editorconfig",
+        ".gitattributes",
+        ".gitignore",
+        ".gitkeep",
+        ".mailmap",
+        ".mcp.json",
+        ".npmignore",
+        ".prettierignore",
+        "renovate.json",
+        "renovate.json5",
+    ];
+    let has_folder = |folders: &[&str]| path.split('/').any(|part| folders.contains(&part));
+    let is_data = [".json", ".jsonc", ".toml", ".yaml", ".yml"]
+        .iter()
+        .any(|end| name.ends_with(end));
+    NAMES.contains(&name)
+        || name.starts_with(".prettierrc")
+        // A flag of its own says that these changed.
+        || name == ".env"
+        || name.starts_with(".env.")
+        || sensitive_kind(path) == Some(Sensitive::Ci)
+        || has_folder(&[".vscode", ".idea", ".zed"])
+        || (is_data && has_folder(&[".agents", ".claude", ".codex", ".cursor", ".gemini", ".github"]))
 }
 
 // ── Paths ───────────────────────────────────────────────────────────
@@ -1779,8 +2077,13 @@ pub(crate) fn absolute_path(path: &str, project: Option<&Path>, home: Option<&Pa
         Some(project) if path.is_relative() && !path.starts_with("~") => project.join(&path),
         _ => path,
     };
+    real_path(&without_dots(&joined))
+}
+
+/// The path with `.` and `..` resolved by name, as the shell follows `cd`.
+pub(crate) fn without_dots(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
-    for component in joined.components() {
+    for component in path.components() {
         match component {
             Component::ParentDir => {
                 out.pop();
@@ -1789,7 +2092,7 @@ pub(crate) fn absolute_path(path: &str, project: Option<&Path>, home: Option<&Pa
             other => out.push(other.as_os_str()),
         }
     }
-    real_path(&out)
+    out
 }
 
 /// The path with symlinks resolved when it (or its folder) exists.
@@ -2092,8 +2395,8 @@ fn is_lock_file(path: &str) -> bool {
 
 /// Adds the files of the session's working tree that changed while the
 /// session ran (by their change time) and that none of its own recorded
-/// edits shows, and a flag for those that no other record shows either.
-/// Deleted files have no change time and are left out.
+/// edits shows, and a note for those that no command and no other record
+/// shows either. Deleted files have no change time and are left out.
 ///
 /// `others`: the edits of the sessions already read; `None` looks for them
 /// when a file needs it.
@@ -2166,7 +2469,11 @@ fn add_unrecorded_changes(
     // With whether another record shows who changed it.
     let mut listed: Vec<(UnrecordedFile, bool)> = changed
         .into_iter()
-        .map(|(file, path, at)| (file, others.show(home, key, &path, at)))
+        .map(|(file, path, at)| {
+            let is_explained =
+                review.facts.shown.explains(&path, at) || others.show(home, key, &path, at);
+            (file, is_explained)
+        })
         .collect();
     // When there are too many, those that none shows are kept.
     let unexplained = listed.iter().filter(|(_, is_explained)| !is_explained);
@@ -2189,7 +2496,7 @@ fn add_unrecorded_changes(
         unexplained.clear();
     }
 
-    let flag = unexplained.first().map(|first| {
+    let note = unexplained.first().map(|first| {
         let seq = review
             .commands
             .items
@@ -2200,7 +2507,7 @@ fn add_unrecorded_changes(
             .unwrap_or(0);
         ReviewFlag {
             kind: FlagKind::UnrecordedChanges,
-            severity: Severity::Medium,
+            severity: Severity::Note,
             title: "Files changed during the session that the record does not show".to_string(),
             timestamp: first.modified_at.clone(),
             seq,
@@ -2225,12 +2532,11 @@ fn add_unrecorded_changes(
         }
     });
     review
-        .flags
-        .retain(|flag| flag.kind != FlagKind::UnrecordedChanges);
-    review.flags.extend(flag);
+        .notes
+        .retain(|note| note.kind != FlagKind::UnrecordedChanges);
+    review.notes.extend(note);
     review.files.unrecorded = listed.into_iter().map(|(file, _)| file).collect();
-    sort_flags(&mut review.flags);
-    review.verdict = verdict(&review.flags, &review.facts);
+    sort_flags(&mut review.notes);
 }
 
 /// A file changed after the tests when it did so this long after they ended:
@@ -2671,7 +2977,7 @@ pub const CARDS_FILE_NAME: &str = "review-cards.json";
 /// Layout of [`StoredCards`] and of what a card is built from. Bump it when
 /// a rule, a card field or the activity read changes what a card says for
 /// the same record: every stored card is then built again.
-const STORED_CARDS_VERSION: u32 = 5;
+const STORED_CARDS_VERSION: u32 = 6;
 
 /// The cards the last queue read used, each with the [`record_fingerprint`]
 /// it was built from. A one-shot `c9watch review` starts from these instead
@@ -2695,6 +3001,8 @@ struct StoredCard {
     /// The card's fields that its JSON leaves out (`serde(skip)`), which a
     /// later step still reads. A field added there must be added here too.
     tested: Tested,
+    has_changes: bool,
+    shown: ShownChanges,
     child_sessions: Vec<String>,
     /// `no_test_needed` of each of `review.files.items`, in order.
     no_test_needed: Vec<bool>,
@@ -2712,6 +3020,8 @@ impl StoredCard {
             session_id: session_id.to_string(),
             built_from: built_from.to_string(),
             tested: review.facts.tested.clone(),
+            has_changes: review.facts.has_changes,
+            shown: review.facts.shown.clone(),
             child_sessions: review.facts.child_sessions.clone(),
             no_test_needed: review
                 .files
@@ -2730,6 +3040,8 @@ impl StoredCard {
             return None;
         }
         review.facts.tested = self.tested;
+        review.facts.has_changes = self.has_changes;
+        review.facts.shown = self.shown;
         review.facts.child_sessions = self.child_sessions;
         for (file, flag) in review.files.items.iter_mut().zip(self.no_test_needed) {
             file.no_test_needed = flag;

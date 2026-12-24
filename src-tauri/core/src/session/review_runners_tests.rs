@@ -54,6 +54,10 @@ fn test_runs() {
         ("npx run-s lint test:unit", Runner::Script),
         ("npx lerna run test --stream", Runner::Script),
         ("moon run web:test", Runner::Script),
+        ("bazel --noshow_progress test //...", Runner::Script),
+        ("just test -n 4", Runner::Script),
+        ("tox -e py312 -- -l", Runner::Tox),
+        ("npx nx run web:test", Runner::Nx),
         (
             "npx concurrently npm:lint 'npm run test:unit'",
             Runner::Script,
@@ -94,6 +98,8 @@ fn checks() {
         ("make lint", Runner::Script),
         ("./gradlew assembleDebug", Runner::Gradle),
         ("./gradlew build -x test", Runner::Gradle),
+        ("./gradlew testClasses compileTestJava", Runner::Gradle),
+        ("bazel build //tests:all", Runner::Script),
         ("mvn verify -DskipTests", Runner::Maven),
         ("mvn install -Dmaven.test.skip=true", Runner::Maven),
         ("pre-commit run --all-files", Runner::Script),
@@ -135,7 +141,24 @@ fn commands_that_only_name_a_test() {
         // Scratch files try something out.
         "python3 /tmp/test_parse.py",
         "node /private/tmp/claude/test.js",
+        // They list what they could run, or say what they would do.
         "make -n test",
+        "just -n test",
+        "just --show test",
+        "rake -T test",
+        "npm run test:list",
+        "npx jest --clearCache",
+        "npx mocha --list-reporters",
+        "npx turbo run test --dry=json",
+        "npx nx show projects --with-target test",
+        "bazel query 'tests(//...)'",
+        "./gradlew test -m",
+        "tox -l",
+        "tox --notest",
+        "nox -l",
+        "deno test --no-run",
+        "bats --count test",
+        "prove -D t",
         "test -f package.json",
         "[ -d tests ] && ls",
         "python check_prices.py",
@@ -225,6 +248,12 @@ fn what_the_options_of_a_run_change() {
         ("xargs -n1 npx mocha", true),
         ("xargs -P 4 -I{} npx mocha {}", true),
         ("find . -exec npx mocha {} ';'", true),
+        // A program that is not known.
+        ("queue run --lane b --max 30 -- npx mocha", false),
+        ("bash scripts/with-db.sh npx mocha", false),
+        ("again 5 npx mocha", true),
+        ("stress --count 5 -- npx mocha", true),
+        ("bash scripts/each-package.sh npx mocha", true),
     ] {
         assert_eq!(run(command).repeated, repeated, "{command}");
     }

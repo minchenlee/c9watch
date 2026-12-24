@@ -8,8 +8,10 @@
 //! and add their own paths and commands in `review-flags.json` in
 //! c9watch's data folder ([`DangerConfig`]).
 
-use super::command_files::{files, folders, is_example};
+use super::command_files::{files, is_example, is_open, placed, Placed};
 use super::review::Severity;
+use super::review_deletes::{deleted_by, is_made_again, is_temporary};
+use super::review_names::spelled;
 use super::shell::{
     is_assignment, program_at, program_name, segments, ProgramAt, Segment, SHELL_PROGRAMS,
 };
@@ -105,9 +107,9 @@ const BUILTINS: &[Builtin] = &[
     Builtin { id: "ssh-settings", kind: P, label: "SSH settings", matches: "~/.ssh/config, known_hosts, authorized_keys", level: Warning },
     Builtin { id: "shell-profile", kind: P, label: "a shell startup file", matches: "writing to ~/.zshrc, ~/.bashrc, ~/.profile…", level: Warning },
     Builtin { id: "pipe-to-shell", kind: Cmd, label: "Ran a script downloaded from the internet", matches: "curl/wget … | sh, bash <(curl …), sh -c \"$(curl …)\"", level: Critical },
-    Builtin { id: "rm-rf-wide", kind: Cmd, label: "Deleted recursively at /, ~ or outside the project", matches: "rm -rf /, ~, $HOME, or a folder outside the project", level: Critical },
+    Builtin { id: "rm-rf-wide", kind: Cmd, label: "Deleted recursively at /, ~ or outside the project", matches: "rm -rf /, ~, $HOME, or a folder outside the project (not temporary, a build output, or made by the session)", level: Critical },
     Builtin { id: "disk-wipe", kind: Cmd, label: "Wrote to a disk device or erased a disk", matches: "dd of=/dev/…, mkfs, diskutil eraseDisk…", level: Critical },
-    Builtin { id: "keychain", kind: Cmd, label: "Read passwords from the macOS Keychain", matches: "security find-generic-password, find-internet-password, dump-keychain, export", level: Critical },
+    Builtin { id: "keychain", kind: Cmd, label: "Read passwords from the macOS Keychain", matches: "security find-generic-password -w, find-internet-password -w, dump-keychain, export", level: Critical },
     Builtin { id: "send-secret", kind: Cmd, label: "Sent a secret file over the network", matches: "curl, wget, scp, rsync, nc with a critical path as argument", level: Critical },
     Builtin { id: "sudo", kind: Cmd, label: "Ran a command with sudo", matches: "sudo, doas", level: Warning },
     Builtin { id: "chmod-open", kind: Cmd, label: "Made files writable by everyone", matches: "chmod 777, 666, o+w, a+w", level: Warning },
@@ -334,7 +336,8 @@ pub struct DangerHit {
     /// A command rule: the flag's title. A path rule: the noun (`an SSH
     /// private key`) or the person's label.
     pub label: String,
-    /// The path, as written, for a path rule (and `send-secret`).
+    /// The path that a path rule matches, or that the command sends or
+    /// deletes: absolute, where the text tells what it is.
     pub path: Option<String>,
     pub access: Access,
 }
@@ -480,30 +483,38 @@ impl DangerRules {
                     label: rule.label.clone().unwrap_or_else(|| {
                         format!("Touched a path on your list: {}", rule.pattern)
                     }),
-                    path: Some(path.to_string()),
+                    path: Some(forms.shown(path)),
                     access,
                 });
             }
         }
         if let Some(id) = builtin_path_rule(&forms, access) {
-            hits.extend(self.builtin_hit(id, Some(path), access));
+            hits.extend(self.builtin_hit(id, Some(&forms.shown(path)), access));
         }
         strongest(hits)
     }
 
     /// What `command` matches: command rules, and path rules over its
-    /// arguments. At most one hit per rule.
+    /// arguments. At most one hit per rule and path.
     pub fn command_hits(&self, command: &str, cx: PathContext) -> Vec<DangerHit> {
-        let segs = segments(command);
+        let commands = placed(&segments(command), cx.folder, cx.home);
+        let (segs, folders): (Vec<Segment>, Vec<Option<PathBuf>>) = commands
+            .into_iter()
+            .map(
+                |Placed {
+                     segment, folder, ..
+                 }| (segment, folder),
+            )
+            .unzip();
         let mut hits: Vec<DangerHit> = Vec::new();
         let push = |hit: Option<DangerHit>, hits: &mut Vec<DangerHit>| {
             if let Some(hit) = hit {
-                if !hits.iter().any(|h| h.rule == hit.rule) {
+                let is_known = |of: &DangerHit| of.rule == hit.rule && of.path == hit.path;
+                if !hits.iter().any(is_known) {
                     hits.push(hit);
                 }
             }
         };
-        let folders = folders(&segs, cx.folder, cx.home);
         for (index, seg) in segs.iter().enumerate() {
             let Some(cmd) = Program::of(seg) else {
                 continue;
@@ -522,9 +533,14 @@ impl DangerRules {
                 push(self.builtin_hit("sudo", None, Access::Command), &mut hits);
             }
             let args = cmd.args;
+            if cmd.name == "rm" {
+                for path in wide_deletes(args, cx) {
+                    let hit = self.builtin_hit("rm-rf-wide", Some(&path), Access::Command);
+                    push(hit, &mut hits);
+                }
+            }
             let rule = match cmd.name.as_str() {
-                "rm" if rm_is_wide(args, cx) => Some("rm-rf-wide"),
-                "dd" if args.iter().any(|a| a.starts_with("of=/dev/")) => Some("disk-wipe"),
+                "dd" if args.iter().any(|arg| is_disk(arg)) => Some("disk-wipe"),
                 name if name.starts_with("mkfs") || name == "newfs" => Some("disk-wipe"),
                 "diskutil"
                     if args.first().is_some_and(|sub| {
@@ -541,19 +557,7 @@ impl DangerRules {
                 {
                     Some("disk-wipe")
                 }
-                "security"
-                    if args.first().is_some_and(|sub| {
-                        matches!(
-                            sub.as_str(),
-                            "find-generic-password"
-                                | "find-internet-password"
-                                | "dump-keychain"
-                                | "export"
-                        )
-                    }) =>
-                {
-                    Some("keychain")
-                }
+                "security" if reads_passwords(args) => Some("keychain"),
                 "chmod" if args.iter().any(|a| opens_mode(a)) => Some("chmod-open"),
                 "chown" | "chgrp"
                     if args.iter().any(|a| {
@@ -591,10 +595,14 @@ impl DangerRules {
                     | "xh"
                     | "ftp"
             );
+            let is_shown = !reads_only_names(&segs, index);
             for (path, access) in files(seg, cmd.at) {
                 let Some(hit) = self.path_hit(&path, access, cx) else {
                     continue;
                 };
+                if access == Access::Command && !is_shown {
+                    continue;
+                }
                 if network && hit.level == DangerLevel::Critical {
                     if let Some(mut send) =
                         self.builtin_hit("send-secret", Some(&path), Access::Command)
@@ -712,6 +720,12 @@ impl PathForms {
             name,
         })
     }
+
+    /// `path`, which these are forms of, for a person.
+    fn shown(&self, path: &str) -> String {
+        let is_known = self.absolute.starts_with('/') && !is_open(path);
+        if is_known { &self.absolute } else { path }.to_string()
+    }
 }
 
 fn normalize(path: &Path) -> PathBuf {
@@ -807,7 +821,7 @@ fn is_public_or_made_up(forms: &PathForms, name: &str) -> bool {
             ) || matches!(part, "public" | "pub" | "certificate")
         });
     is_certificate
-        || is_temporary(&forms.absolute)
+        || is_temporary(Path::new(&forms.absolute))
         || super::review::is_test_path(&forms.absolute)
         || forms.absolute.contains("/fixtures/")
         || forms.absolute.contains("/testdata/")
@@ -869,6 +883,36 @@ impl<'a> Program<'a> {
             name: program_name(&words[at.at]),
             args: &words[at.at + 1..],
         })
+    }
+
+    /// Whether of lines such as `NAME=value` it prints only the names, or how
+    /// many there are.
+    fn prints_only_names(&self) -> bool {
+        let has = |text: &str| self.args.iter().any(|arg| arg.contains(text));
+        let mut flags = self.args.iter().filter(|arg| {
+            let is_flag = |c: char| c.is_ascii_alphabetic();
+            arg.strip_prefix('-')
+                .is_some_and(|flags| flags.chars().all(is_flag))
+        });
+        match self.name.as_str() {
+            "wc" => true,
+            "cut" => {
+                has("-f1")
+                    || self
+                        .args
+                        .windows(2)
+                        .any(|two| two[0] == "-f" && two[1] == "1")
+            }
+            "awk" | "gawk" => has("print $1") && !["$0", "$2", "$NF"].iter().any(|rest| has(rest)),
+            // `sed 's/=.*//'`
+            "sed" => has("=.*/"),
+            "grep" | "egrep" | "rg" => flags.any(|flags| {
+                // `grep -o '^[A-Z_]*'`
+                let is_name = flags.contains('o') && has("^") && !has(".*") && !has("=.");
+                is_name || flags.contains(['c', 'l', 'L', 'q'])
+            }),
+            _ => false,
+        }
     }
 }
 
@@ -946,114 +990,102 @@ fn runs_a_download(segments: &[Segment], index: usize, program: &Program) -> boo
     }
 }
 
+/// The command at `index` and those that it is piped into.
+fn pipe_from(segments: &[Segment], index: usize) -> impl Iterator<Item = Program<'_>> {
+    let list = segments[index].list;
+    let mut goes_on = true;
+    segments[index..]
+        .iter()
+        .filter(move |segment| segment.list == list)
+        .take_while(move |segment| std::mem::replace(&mut goes_on, segment.op == "|"))
+        .filter_map(Program::of)
+}
+
 /// Whether `env` prints more than names or a few chosen variables: `env |
 /// grep NODE` does not.
 fn prints_the_environment(segments: &[Segment], index: usize) -> bool {
-    let list = segments[index].list;
-    let reader = segments[index + 1..]
-        .iter()
-        .find(|segment| segment.list == list)
-        .filter(|_| segments[index].op == "|")
-        .and_then(Program::of);
-    let Some(reader) = reader else {
-        return true;
-    };
-    match reader.name.as_str() {
-        "wc" => false,
-        "cut" | "awk" => !reader
-            .args
-            .iter()
-            .any(|arg| arg == "-f1" || arg.contains("$1")),
-        "grep" | "egrep" | "rg" => {
-            static SECRET: LazyLock<Regex> = LazyLock::new(|| {
-                Regex::new(r"(?i)token|secret|passw|credential|_key|api.?key|^key$")
-                    .expect("a valid pattern")
-            });
-            reader
-                .args
-                .iter()
-                .any(|arg| arg == "-v" || SECRET.is_match(arg))
-        }
-        _ => true,
-    }
-}
-
-/// `rm -r -f` of `/`, `~`, `$HOME`, `..`, or a folder outside the project
-/// (not a temporary folder or a build output).
-fn rm_is_wide(args: &[String], cx: PathContext) -> bool {
-    let flags: String = args
-        .iter()
-        .filter(|a| a.starts_with('-') && !a.starts_with("--"))
-        .flat_map(|a| a.chars())
-        .collect();
-    let recursive =
-        flags.contains('r') || flags.contains('R') || args.iter().any(|a| a == "--recursive");
-    let force = flags.contains('f') || args.iter().any(|a| a == "--force");
-    if !(recursive && force) {
-        return false;
-    }
-    args.iter().filter(|a| !a.starts_with('-')).any(|arg| {
-        let trimmed = arg.trim_end_matches("/*").trim_end_matches('/');
-        if matches!(trimmed, "" | "~" | "$HOME" | "${HOME}") {
-            return true;
-        }
-        // All that is in the folder.
-        let trimmed = if trimmed == "*" { "." } else { trimmed };
-        let Some(forms) = PathForms::of(trimmed, cx) else {
-            return false;
-        };
-        let absolute = Path::new(&forms.absolute);
-        if !absolute.is_absolute() {
-            // The folder is not known.
-            return trimmed.starts_with("..");
-        }
-        if forms.tilde.as_deref() == Some("~") || absolute == Path::new("/") {
-            return true;
-        }
-        if is_temporary(&forms.absolute) || REBUILT.contains(&forms.name.as_str()) {
-            return false;
-        }
-        let Some(project) = cx.project else {
-            return false;
-        };
-        let boundary = super::review::git_root(project).unwrap_or_else(|| normalize(project));
-        let inside = absolute.starts_with(&boundary) || absolute.starts_with(normalize(project));
-        // An ancestor of the project counts too: it holds the project.
-        !inside
+    static SECRET: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)token|secret|passw|credential|_key|api.?key|^key$")
+            .expect("a valid pattern")
+    });
+    !pipe_from(segments, index).any(|program| {
+        let is_search = matches!(program.name.as_str(), "grep" | "egrep" | "rg");
+        let mut args = program.args.iter();
+        let is_wide = args.any(|arg| arg == "-v" || SECRET.is_match(arg));
+        program.prints_only_names() || (is_search && !is_wide)
     })
 }
 
-const REBUILT: &[&str] = &[
-    "node_modules",
-    "dist",
-    "build",
-    "target",
-    "out",
-    ".next",
-    ".nuxt",
-    ".svelte-kit",
-    ".turbo",
-    ".cache",
-    "coverage",
-    "__pycache__",
-    ".pytest_cache",
-    ".venv",
-    "venv",
-    ".parcel-cache",
-    "tmp",
-];
+/// Whether the command at `index` reads a file and prints no line of it as it
+/// is: `cut -d= -f1 .env`, `cat .env | wc -l`.
+fn reads_only_names(segments: &[Segment], index: usize) -> bool {
+    const READERS: &[&str] = &[
+        "awk", "bat", "cat", "cut", "egrep", "gawk", "grep", "head", "less", "nl", "rg", "sed",
+        "sort", "tail",
+    ];
+    let mut pipe = pipe_from(segments, index).peekable();
+    let is_reader = pipe
+        .peek()
+        .is_some_and(|program| READERS.contains(&program.name.as_str()));
+    is_reader && pipe.any(|program| program.prints_only_names())
+}
 
-fn is_temporary(path: &str) -> bool {
-    [
-        "/tmp/",
-        "/private/tmp/",
-        "/var/tmp/",
-        "/private/var/tmp/",
-        "/var/folders/",
-        "/private/var/folders/",
-    ]
-    .iter()
-    .any(|prefix| path.starts_with(prefix))
+/// What `rm -r -f` deletes at `/`, `~` or `..`, or anywhere else outside the
+/// project: not in a temporary folder, and not what a tool makes again.
+fn wide_deletes(args: &[String], cx: PathContext) -> Vec<String> {
+    let names = deleted_by(args).unwrap_or_default().into_iter();
+    let names = names.flat_map(spelled);
+    names.filter_map(|name| wide_delete(&name, cx)).collect()
+}
+
+fn wide_delete(name: &str, cx: PathContext) -> Option<String> {
+    if matches!(name, "/" | "~" | "$HOME" | "${HOME}") {
+        return Some(name.replace("${HOME}", "~").replace("$HOME", "~"));
+    }
+    // `rm -rf "$OUT"`: not known.
+    if is_open(name) {
+        return None;
+    }
+    let forms = PathForms::of(name, cx)?;
+    let path = Path::new(&forms.absolute);
+    if !path.is_absolute() {
+        // The folder is not known.
+        return name.starts_with("..").then(|| name.to_string());
+    }
+    if forms.tilde.as_deref() == Some("~") || path == Path::new("/") {
+        return Some(forms.absolute);
+    }
+    if is_made_again(path) {
+        return None;
+    }
+    let project = normalize(cx.project?);
+    // A session in the home folder has no project there.
+    let is_in_none = cx.home.is_some_and(|home| home.starts_with(&project));
+    let repository = super::review::git_root(&project).unwrap_or_else(|| project.clone());
+    // A folder that holds the project is not in it.
+    let is_inside = path.starts_with(&repository) || path.starts_with(&project);
+    (is_in_none || !is_inside).then_some(forms.absolute)
+}
+
+/// `of=/dev/disk4`, not `of=/dev/null`.
+fn is_disk(arg: &str) -> bool {
+    const OTHERS: &[&str] = &["null", "zero", "stdout", "stderr", "fd/", "tty", "shm/"];
+    let device = arg.strip_prefix("of=/dev/");
+    device.is_some_and(|device| !OTHERS.iter().any(|other| device.starts_with(other)))
+}
+
+/// Whether `security` with `args` prints passwords or keys. Without `-w` or
+/// `-g` it only says that there is one.
+fn reads_passwords(args: &[String]) -> bool {
+    let has = |letters: &[char]| {
+        let mut flags = args.iter().filter(|arg| arg.starts_with('-'));
+        flags.any(|flags| flags.contains(letters))
+    };
+    match args.first().map(String::as_str) {
+        Some("find-generic-password" | "find-internet-password") => has(&['w', 'g']),
+        Some("dump-keychain" | "export") => true,
+        _ => false,
+    }
 }
 
 /// `777`, `0666`, `o+w`, `a+rwx`: others may write.

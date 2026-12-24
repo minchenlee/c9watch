@@ -7,8 +7,10 @@
 //! programs do with them. What a command does to a file is read off its
 //! redirections (`> file`) and its name (`tee`, `sed -i`).
 
-use super::review::git_root;
+use super::review::{git_root, without_dots};
 use super::review_danger::Access;
+use super::review_launchers::leaves_set;
+use super::review_options::Meaning;
 use super::shell::{is_assignment, program_name, Group, ProgramAt, RedirectKind, Segment};
 use regex::Regex;
 use std::collections::HashMap;
@@ -93,7 +95,11 @@ fn only_names(program: &str, args: &[String]) -> bool {
         "echo" | "printf" | "ls" | "which" | "type" | "test" | "[" | "[[" | "mkdir" | "cd"
         | "pushd" | "stat" | "file" | "basename" | "dirname" | "realpath" | "readlink" | "exa"
         | "eza" | "tree" | "export" | "unset" | "declare" | "typeset" | "local" | "readonly"
-        | "alias" => true,
+        | "alias" | "chmod" | "chown" | "du" | "touch" | "wc" => true,
+        "find" | "fd" => {
+            let runs = |arg: &String| arg.starts_with("-exec") || arg == "-delete" || arg == "-x";
+            !args.iter().any(runs)
+        }
         "git" => args
             .iter()
             .find(|arg| !arg.starts_with('-'))
@@ -278,16 +284,8 @@ pub(crate) struct Placed {
     /// The folder it starts in, as far as the text tells (`cd web && …`).
     /// `None`: not known (`cd "$1"`).
     pub folder: Option<PathBuf>,
-}
-
-/// See [`Placed::folder`].
-pub(crate) fn folders(
-    segments: &[Segment],
-    start: Option<&Path>,
-    home: Option<&Path>,
-) -> Vec<Option<PathBuf>> {
-    let placed = placed(segments, start, home).into_iter();
-    placed.map(|command| command.folder).collect()
+    /// What the commands before it leave set for it (`nvm use 18 && …`).
+    pub set: Vec<Meaning>,
 }
 
 /// The commands of a text that starts in the folder `start`.
@@ -301,12 +299,12 @@ pub(crate) fn placed(
         home,
         values: HashMap::new(),
     };
-    let first = Folder {
-        now: start.map(Path::to_path_buf),
-        ..Folder::default()
+    let first = Shell {
+        folder: start.map(Path::to_path_buf),
+        ..Shell::default()
     };
-    // Of each list, with where its last `&&` list began.
-    let mut lists: HashMap<usize, (Folder, Folder)> = HashMap::new();
+    // Of each list, with how it was where its last `&&` list began.
+    let mut lists: HashMap<usize, (Shell, Shell)> = HashMap::new();
     let mut groups = Vec::new();
     segments
         .iter()
@@ -316,50 +314,58 @@ pub(crate) fn placed(
                 .get(&0)
                 .map_or_else(|| first.clone(), |of| of.0.clone());
             let new = || (outer.clone(), outer.clone());
-            let (mut folder, began) = lists.entry(segment.list).or_insert_with(new).clone();
+            let (mut shell, began) = lists.entry(segment.list).or_insert_with(new).clone();
             for kind in &segment.opens {
-                groups.push((*kind, folder.clone()));
+                groups.push((*kind, shell.clone()));
             }
-            let here = folder.now.clone();
+            for (name, _) in &segment.each {
+                names.values.insert(name.clone(), None);
+            }
+            let (here, set) = (shell.folder.clone(), shell.set.clone());
             let filled_in = names.fill_in(segment, here.as_deref());
             // In a pipe, `cd` changes the folder of its part only.
             if segment.op != "|" {
-                folder.go(&segment.words, &names);
+                shell.go(&segment.words, &names);
+                shell.set.extend(leaves_set(&filled_in.words));
                 names.set(&segment.words, here.as_deref());
             }
             for _ in 0..segment.closes {
                 if let Some((Group::Subshell, before)) = groups.pop() {
-                    folder = before;
+                    shell = before;
                 }
             }
             // What ran in the background was in a shell of its own.
             if segment.op == "&" && segment.closes == 0 {
-                folder = began.clone();
+                shell = began.clone();
             }
             let began = match segment.op {
                 "&&" | "||" | "|" => began,
-                _ => folder.clone(),
+                _ => shell.clone(),
             };
-            lists.insert(segment.list, (folder, began));
+            lists.insert(segment.list, (shell, began));
             Placed {
                 segment: filled_in,
                 folder: here,
+                set,
             }
         })
         .collect()
 }
 
-/// The folder a shell is in.
+/// What the commands of a shell leave for those after them.
 #[derive(Clone, Default)]
-struct Folder {
-    now: Option<PathBuf>,
+struct Shell {
+    /// The folder it is in.
+    folder: Option<PathBuf>,
     /// The one before it, for `cd -`.
     before: Option<PathBuf>,
     /// Those that `popd` goes back to.
     pushed: Vec<Option<PathBuf>>,
+    /// See [`Placed::set`].
+    set: Vec<Meaning>,
 }
 
-impl Folder {
+impl Shell {
     /// Follows `cd <folder>`, `pushd <folder>` and `popd`.
     fn go(&mut self, words: &[String], names: &Names) {
         let Some((program, args)) = words.split_first() else {
@@ -375,15 +381,15 @@ impl Folder {
                 match to.map(String::as_str) {
                     None => names.home.map(Path::to_path_buf),
                     Some("-") => self.before.clone(),
-                    Some(to) => names.folder(to, self.now.as_deref()),
+                    Some(to) => names.folder(to, self.folder.as_deref()),
                 }
             }
             _ => return,
         };
         if program == "pushd" {
-            self.pushed.push(self.now.clone());
+            self.pushed.push(self.folder.clone());
         }
-        self.before = std::mem::replace(&mut self.now, to);
+        self.before = std::mem::replace(&mut self.folder, to);
     }
 }
 
@@ -416,13 +422,15 @@ impl Names<'_> {
     }
 
     /// `segment` with the values of what its words name, where they are
-    /// known.
+    /// known. In a loop over several words those are `{a,b}`.
     fn fill_in(&self, segment: &Segment, here: Option<&Path>) -> Segment {
+        let each = &segment.each;
         let mut segment = segment.clone();
         let targets = segment.redirects.iter_mut().map(|to| &mut to.target);
         for text in segment.words.iter_mut().chain(targets) {
             if text.contains(['$', '`']) {
-                *text = self.expand(text, here).unwrap_or(std::mem::take(text));
+                let filled_in = self.expand_in(text, here, each);
+                *text = filled_in.unwrap_or(std::mem::take(text));
             }
         }
         segment
@@ -431,6 +439,16 @@ impl Names<'_> {
     /// `text` with the values of what it names; `None` when one of them is
     /// not known.
     fn expand(&self, text: &str, here: Option<&Path>) -> Option<String> {
+        self.expand_in(text, here, &[])
+    }
+
+    /// [`Self::expand`], in loops with these variables.
+    fn expand_in(
+        &self,
+        text: &str,
+        here: Option<&Path>,
+        each: &[(String, Vec<String>)],
+    ) -> Option<String> {
         static NAME: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(
                 r"(?x)
@@ -456,6 +474,8 @@ impl Names<'_> {
             out.push_str(&match found.name("name").map(|name| name.as_str()) {
                 Some("PWD") => path(here)?,
                 Some("HOME") => path(self.home)?,
+                Some(name) if each.iter().any(|(of, _)| of == name) => one_of(name, each)?,
+                Some("TMPDIR") if !self.values.contains_key("TMPDIR") => "/tmp".to_string(),
                 Some(name) => self.values.get(name)?.clone()?,
                 None if found.name("here").is_some() => path(here)?,
                 // Its name is random, and it holds no project.
@@ -470,14 +490,37 @@ impl Names<'_> {
     /// The folder that `text` names, from `here`.
     fn folder(&self, text: &str, here: Option<&Path>) -> Option<PathBuf> {
         let text = self.expand(text, here)?;
-        if text.contains(['*', '?']) {
+        if text.contains(['*', '?', '{']) {
             return None;
         }
-        match text.strip_prefix('~') {
-            Some(rest) => Some(self.home?.join(rest.trim_start_matches('/'))),
-            None if text.starts_with('/') => Some(PathBuf::from(text)),
-            None => Some(here?.join(text)),
-        }
+        let folder = match text.strip_prefix('~') {
+            Some(rest) => self.home?.join(rest.trim_start_matches('/')),
+            None if text.starts_with('/') => PathBuf::from(text),
+            None => here?.join(text),
+        };
+        Some(without_dots(&folder))
+    }
+}
+
+/// Whether `text` has the value of a variable, or what another command
+/// prints. A `$` alone can end a pattern: `-run 'TestLogin$'`.
+pub(super) fn is_open(text: &str) -> bool {
+    let mut after = text.split('$').skip(1);
+    text.contains('`')
+        || after.any(|rest| {
+            let first = rest.chars().next();
+            first.is_some_and(|c| c.is_ascii_alphanumeric() || "_{(@*".contains(c))
+        })
+}
+
+/// The words that the variable `name` of a loop goes through, as `{a,b}`.
+fn one_of(name: &str, each: &[(String, Vec<String>)]) -> Option<String> {
+    let (_, words) = each.iter().rfind(|(of, _)| of == name)?;
+    let is_plain = |word: &String| !word.contains(['{', '}', ',', ' ', '$', '`', '*', '?', '~']);
+    match words.as_slice() {
+        [word] => Some(word.clone()),
+        words if words.iter().all(is_plain) => Some(format!("{{{}}}", words.join(","))),
+        _ => None,
     }
 }
 
@@ -494,19 +537,22 @@ pub(crate) fn works_in(
         values: HashMap::new(),
     };
     let mut folder = start.map(Path::to_path_buf);
-    let mut options: &[&str] = &[];
+    // Of `npx vitest`, those of both.
+    let mut options: Vec<&str> = Vec::new();
     let mut words = words.iter().map(String::as_str);
     while let Some(word) = words.next() {
         if word == "--" {
             break;
         }
         if !word.starts_with('-') {
-            options = folder_options(&program_name(word)).unwrap_or(options);
+            options.extend(folder_options(&program_name(word)).unwrap_or_default());
             continue;
         }
-        let (option, value) = match word.split_once('=') {
-            Some((option, value)) => (option, Some(value)),
-            None => (word, None),
+        let (option, value) = match (word.split_once('='), word.strip_prefix("-C")) {
+            (Some((option, value)), _) => (option, Some(value)),
+            // `make -Capi test`
+            (None, Some(folder)) if !folder.is_empty() => ("-C", Some(folder)),
+            _ => (word, None),
         };
         if !options.contains(&option) {
             continue;
@@ -531,21 +577,25 @@ pub(crate) fn works_in(
 /// The options of a program that name the folder it works in.
 fn folder_options(program: &str) -> Option<&'static [&'static str]> {
     Some(match program {
-        "npm" => &["--prefix", "-C"],
+        "npm" | "npx" | "pnpx" => &["--prefix", "-C"],
         "pnpm" => &["-C", "--dir", "--prefix"],
-        "yarn" | "bun" | "turbo" => &["--cwd"],
-        "cargo" => &["--manifest-path", "-C"],
+        "yarn" | "bun" | "bunx" | "turbo" | "deno" | "conda" | "mamba" => &["--cwd"],
+        "cargo" | "cross" => &["--manifest-path", "-C"],
         "make" | "gmake" => &["-C", "--directory"],
         "ninja" | "go" | "git" | "meson" => &["-C"],
         "env" => &["-C", "--chdir"],
         "uv" => &["--directory"],
         "poetry" => &["-C", "--directory"],
+        // It runs a program in the folder of the project.
+        "pdm" => &["-p", "--project", "--working-dir"],
+        "composer" => &["-d", "--working-dir"],
+        "mise" => &["-C", "--cd"],
         "vitest" => &["--root", "-r"],
         "jest" => &["--rootDir"],
         "tsc" | "vue-tsc" => &["-p", "--project"],
         "svelte-check" => &["--workspace"],
         "swift" => &["--package-path"],
-        "mvn" | "mvnw" => &["-f", "--file"],
+        "mvn" | "mvnw" | "mvnd" => &["-f", "--file"],
         "gradle" | "gradlew" => &["-p", "--project-dir"],
         "ctest" => &["--test-dir"],
         "cmake" => &["--build"],
@@ -588,7 +638,7 @@ mod tests {
             ("perl -pi -e 's/a/b/' .env", vec![">.env"]),
             ("perl -ne 'print if /i/' .env", vec![".env"]),
             ("python3 -c event.key", vec![]),
-            ("find . -name server.key", vec!["."]),
+            ("find . -name server.key", vec![]),
             ("git log -S event.key", vec![]),
             ("git commit -m event.key", vec!["commit"]),
             ("git add .env", vec!["add", ".env"]),
@@ -608,6 +658,9 @@ mod tests {
             ("cp .env .env.bak", vec![".env", ".env.bak"]),
             ("export KEY=server.key", vec![]),
             ("dd if=x.img of=/dev/disk4", vec!["x.img", "/dev/disk4"]),
+            ("chmod 600 ~/.ssh/id_rsa; wc -l .env", vec![]),
+            ("find ~/.aws -name credentials", vec![]),
+            ("find ~/.aws -exec cat {} +", vec!["~/.aws", "cat", "+"]),
         ] {
             assert_eq!(named(command), expected, "{command}");
         }
@@ -617,8 +670,9 @@ mod tests {
     fn a_command_runs_where_cd_went() {
         let folders_of = |command: &str| -> Vec<String> {
             let home = Path::new("/home/dev");
-            folders(&segments(command), Some(Path::new("/p")), Some(home))
+            placed(&segments(command), Some(Path::new("/p")), Some(home))
                 .into_iter()
+                .map(|command| command.folder)
                 .map(|folder| folder.map_or("?".to_string(), |f| f.display().to_string()))
                 .collect()
         };
@@ -659,7 +713,7 @@ mod tests {
             ("npm --prefix web test", "/p/web"),
             ("npm run test --prefix=web", "/p/web"),
             ("pnpm -C /tmp/base test", "/tmp/base"),
-            ("yarn --cwd ../other test", "/p/../other"),
+            ("yarn --cwd ../other test", "/other"),
             ("cargo test --manifest-path api/Cargo.toml", "/p/api"),
             ("make -C api test", "/p/api"),
             ("uv run --directory api pytest", "/p/api"),
@@ -668,6 +722,9 @@ mod tests {
             ("npx vitest run --root web", "/p/web"),
             ("npm test -- --prefix x", "/p"),
             ("npm --prefix $DIR test", "?"),
+            ("make -Capi test", "/p/api"),
+            ("deno task --cwd web test", "/p/web"),
+            ("mise -C web run test", "/p/web"),
         ] {
             let segment = &segments(command)[0];
             let folder = works_in(&segment.words, Some(Path::new("/p")), None);

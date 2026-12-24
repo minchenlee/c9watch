@@ -7,9 +7,13 @@
 //! run with it is not taken for one without.
 //!
 //! The lists are from what each tool prints for `--help` or has in its
-//! documentation (December 2026).
+//! documentation (December 2026). What starts a tool has options too: those
+//! are in [`super::review_launchers`].
 
 use super::test_output::Runner;
+use Means::{
+    AllPackages, LeavesOut, Less, More, Nothing, Only, Other, Package, Sets, Unknown, With,
+};
 
 /// What an option says about the run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,12 +28,24 @@ pub(super) enum Means {
     /// Some tests do not run: `--lf`, `--ignore tests/slow`.
     LeavesOut,
     /// More tests run than without it, or more makes them fail:
-    /// `--include-ignored`, `--coverage`.
+    /// `--include-ignored`, `--coverage`, `--repeat-each=5`.
     More,
+    /// Some that fail without it can pass: `--retries=3`, one at a time.
+    Less,
     /// The same tests run, and find the same: `--verbose`.
     Nothing,
     /// Not the same run as without it: `--release`.
     Other,
+    /// The version of this that they run with: `--python=3.9`.
+    With(&'static str),
+    /// A package that they run with: `-p node@18`, `--with django==5`.
+    Needs,
+    /// A variable that is set for them: `--env TZ=UTC`.
+    Sets,
+    /// What comes next is the program that runs: `python -m pytest`.
+    Program,
+    /// Its value is what a shell runs: `nix-shell --run 'make test'`.
+    Text,
     /// Not listed.
     Unknown,
 }
@@ -45,54 +61,76 @@ pub(super) struct Meaning {
     pub has_next: bool,
 }
 
-/// The options of a tool, by what they say. With `=` at its end, one has a
-/// value; with `*`, any that starts so is meant.
-struct Table {
-    only: &'static [(&'static str, &'static str)],
-    package: &'static str,
-    all_packages: &'static str,
-    out: &'static str,
-    more: &'static str,
-    nothing: &'static str,
-    other: &'static str,
+impl Meaning {
+    pub fn new(option: impl Into<String>, means: Means) -> Self {
+        Self {
+            option: option.into(),
+            means,
+            value: None,
+            has_next: false,
+        }
+    }
+
+    /// See [`Means::With`].
+    pub fn with(name: &'static str, value: &str) -> Self {
+        Self {
+            value: Some(value.to_string()),
+            ..Self::new(name, With(name))
+        }
+    }
 }
 
-impl Table {
-    /// What `option` says, and whether it has a value.
-    fn find(&self, option: &str) -> Option<(Means, bool)> {
-        let only = self.only.iter();
-        let lists = only.map(|(kind, list)| (Means::Only(kind), *list)).chain([
-            (Means::Package, self.package),
-            (Means::AllPackages, self.all_packages),
-            (Means::LeavesOut, self.out),
-            (Means::More, self.more),
-            (Means::Nothing, self.nothing),
-            (Means::Other, self.other),
-        ]);
-        let mut starts = None;
-        for (means, list) in lists {
-            for listed in list.split_ascii_whitespace() {
-                let name = listed.trim_end_matches('=');
-                let has_value = name.len() < listed.len();
-                if name == option {
-                    return Some((means, has_value));
-                }
-                let start = name.strip_suffix('*');
-                if start.is_some_and(|start| option.starts_with(start)) {
-                    starts = starts.or(Some((means, has_value)));
-                }
+/// The options of a tool, by what they say. One that ends with `=` has a
+/// value; what is written after that is for this value alone. `*` at the end
+/// stands for any.
+pub(super) type Table = &'static [(Means, &'static str)];
+
+/// What `option` says in `table`, and whether it has a value. `value`: the
+/// one that it has, as far as that is known.
+fn find(table: Table, option: &str, value: Option<&str>) -> Option<(Means, bool)> {
+    /// How well a listed text fits one.
+    fn fit(listed: &str, text: &str) -> u8 {
+        match listed.strip_suffix('*') {
+            _ if listed == text => 2,
+            Some(start) if text.starts_with(start) => 1,
+            _ => 0,
+        }
+    }
+    let mut best = ((0, 0), None);
+    // Most lists do not have it, and it takes longer to read them.
+    let can_have = |list: &str| list.contains(option) || list.contains('*');
+    for (means, list) in table.iter().filter(|(_, list)| can_have(list)) {
+        for listed in list.split_ascii_whitespace() {
+            let (name, of_value) = match listed.split_once('=') {
+                Some((name, of_value)) => (name, Some(of_value)),
+                None => (listed, None),
+            };
+            let of_name = fit(name, option);
+            let of_value_fit = match of_value {
+                None | Some("") => 1,
+                Some(of_value) => match value.map_or(0, |value| fit(of_value, value)) {
+                    0 => continue,
+                    fits => fits + 1,
+                },
+            };
+            if of_name > 0 && (of_name, of_value_fit) > best.0 {
+                best = ((of_name, of_value_fit), Some((*means, of_value.is_some())));
             }
         }
-        starts
     }
+    best.1
 }
 
 /// The kind of [`Means::Only`] for what kind of target runs: `--lib`.
 pub(super) const TARGET: &str = "target";
 /// And for a file or folder, as one without an option: `-s tests`.
 pub(super) const PATH: &str = "path";
-/// And for the environment that all tests run in: `-e py312`.
+/// And for the environment that all tests run in: `-e py312`; also of
+/// [`Means::With`]: `conda run -n py312`.
 pub(super) const ENVIRONMENT: &str = "environment";
+/// And for the rules of a check: they are in place of those that it has
+/// without the option.
+pub(super) const RULE: &str = "rule";
 
 /// What the option `word` says to `tool`, the program of a run of `runner`.
 pub(super) fn meaning(runner: Runner, tool: &str, word: &str) -> Meaning {
@@ -120,15 +158,27 @@ pub(super) fn meaning(runner: Runner, tool: &str, word: &str) -> Meaning {
 /// `pnpm --filter web test`.
 pub(super) fn manager_meaning(manager: &str, word: &str) -> Meaning {
     let own = match manager {
-        "npm" => &NPM,
-        "pnpm" | "bun" => &PNPM,
-        _ => &YARN,
+        "npm" => NPM,
+        "pnpm" => PNPM,
+        "bun" => BUN_RUN,
+        "yarn" => YARN,
+        "pdm" => PDM,
+        "hatch" => HATCH,
+        "pipenv" => PIPENV,
+        "rye" | "pixi" | "poe" => PIXI,
+        _ => COMPOSER,
     };
-    read(word, (&[own, &MANAGER, &COMMON], false))
+    read(word, (&[own, MANAGER, COMMON], false))
 }
 
-fn read(word: &str, (tables, has_letters): (&[&Table], bool)) -> Meaning {
-    let find = |option: &str| tables.iter().find_map(|table| table.find(option));
+/// What the option `word` says by the first of `tables` that has it.
+/// `has_letters`: `-xvs` is `-x -v -s`.
+pub(super) fn read(word: &str, (tables, has_letters): (&[Table], bool)) -> Meaning {
+    let find = |option: &str, value: Option<&str>| {
+        let of_first = |option: &str| tables.iter().find_map(|table| find(table, option, value));
+        // `--test-name-pattern` is `--testNamePattern` to Jest and Vitest.
+        of_first(option).or_else(|| of_first(&in_camel_case(option)?))
+    };
     let (option, value) = match word.split_once(['=', ':']) {
         Some((option, value)) => (option, Some(value)),
         None => (word, None),
@@ -139,7 +189,17 @@ fn read(word: &str, (tables, has_letters): (&[&Table], bool)) -> Meaning {
         has_next: found.1 && value.is_none(),
         value: value.map(str::to_string),
     };
-    if let Some(found) = find(option) {
+    // `--isolate=false` is `--no-isolate`, and `--coverage=false` nothing.
+    if let (Some(name), Some("false")) = (option.strip_prefix("--"), value) {
+        let off = format!("--no-{name}");
+        if let Some((means, _)) = find(&off, None) {
+            return Meaning::new(off, means);
+        }
+        if find(option, None).is_some_and(|(_, has_value)| !has_value) {
+            return Meaning::new(option, Nothing);
+        }
+    }
+    if let Some(found) = find(option, value) {
         return meaning(option, value, found);
     }
     let letters = option.strip_prefix('-').filter(|letters| {
@@ -149,711 +209,1060 @@ fn read(word: &str, (tables, has_letters): (&[&Table], bool)) -> Meaning {
     for (at, letter) in letters.unwrap_or_default().char_indices() {
         let rest = &option[at + 1 + letter.len_utf8()..];
         let option = format!("-{letter}");
-        match find(&option) {
-            Some((Means::Nothing, false)) if rest.is_empty() => {
-                return meaning(&option, None, (Means::Nothing, false));
+        let value = Some(rest).filter(|rest| !rest.is_empty()).or(value);
+        match find(&option, value) {
+            Some((Nothing, false)) if rest.is_empty() => {
+                return meaning(&option, None, (Nothing, false));
             }
-            Some((Means::Nothing, false)) => {}
-            Some(found) if found.1 => {
-                let value = Some(rest).filter(|rest| !rest.is_empty()).or(value);
-                return meaning(&option, value, found);
-            }
+            Some((Nothing, false)) => {}
+            Some(found) if found.1 => return meaning(&option, value, found),
             Some(found) if rest.is_empty() => return meaning(&option, value, found),
             _ => break,
         }
     }
     // Whether it has a value is not known either.
-    meaning(option, value, (Means::Unknown, true))
+    meaning(option, value, (Unknown, true))
 }
 
-fn tables(runner: Runner, tool: &str) -> &'static [&'static Table] {
+/// `--testNamePattern` for `--test-name-pattern`.
+fn in_camel_case(option: &str) -> Option<String> {
+    let mut words = option.strip_prefix("--")?.split('-');
+    let mut name = format!("--{}", words.next()?);
+    let first = name.len();
+    for word in words {
+        let mut letters = word.chars();
+        name.extend(letters.next()?.to_uppercase());
+        name.push_str(letters.as_str());
+    }
+    (name.len() > first).then_some(name)
+}
+
+fn tables(runner: Runner, tool: &str) -> &'static [Table] {
     use Runner as R;
     match tool {
-        "nox" => return &[&NOX, &TOX, &COMMON],
-        "flutter" => return &[&FLUTTER, &DART, &COMMON],
-        "mix" => return &[&MIX, &COMMON],
-        "golangci-lint" => return &[&GOLANGCI, &COMMON],
-        "make" | "gmake" | "ninja" | "cmake" => return &[&MAKE, &COMMON],
-        "lerna" => return &[&LERNA, &COMMON],
+        "nox" => return &[NOX, TOX, COMMON],
+        "flutter" => return &[FLUTTER, DART, COMMON],
+        "mix" => return &[MIX, COMMON],
+        "golangci-lint" => return &[GOLANGCI, COMMON],
+        "make" | "gmake" | "ninja" | "cmake" => return &[MAKE, COMMON],
+        "lerna" => return &[LERNA, COMMON],
+        "ginkgo" => return &[GINKGO, COMMON],
+        "forge" => return &[FORGE, COMMON],
         _ => {}
     }
     match runner {
-        R::CargoTest | R::Nextest => &[&CARGO_TEST, &CARGO, &COMMON],
-        R::CargoBuild => &[&CARGO_BUILD, &CARGO, &COMMON],
-        R::Go | R::GoBuild => &[&GO, &COMMON],
-        R::Pytest => &[&PYTEST, &COMMON],
-        R::Unittest => &[&UNITTEST, &COMMON],
-        R::Tox => &[&TOX, &COMMON],
-        R::Jest => &[&JEST, &JS, &COMMON],
-        R::Mocha => &[&MOCHA, &JS, &COMMON],
-        R::Playwright => &[&PLAYWRIGHT, &JS, &COMMON],
-        R::Cypress => &[&CYPRESS, &JS, &COMMON],
-        R::Ava => &[&AVA, &JS, &COMMON],
-        R::Vitest | R::Tap | R::Bun | R::Counted => &[&JS, &COMMON],
-        R::Script | R::Yarn => &[&JS, &COMMON],
-        R::Deno => &[&DENO, &COMMON],
-        R::Rspec => &[&RSPEC, &COMMON],
-        R::Minitest => &[&MINITEST, &COMMON],
-        R::Phpunit => &[&PHPUNIT, &COMMON],
-        R::Swift => &[&SWIFT, &COMMON],
-        R::Xcode | R::XcodeBuild => &[&XCODE, &COMMON],
-        R::Dotnet | R::DotnetBuild => &[&DOTNET, &COMMON],
-        R::Dart => &[&DART, &COMMON],
-        R::Zig => &[&ZIG, &COMMON],
-        R::Ctest => &[&CTEST, &COMMON],
-        R::Bats => &[&BATS, &COMMON],
-        R::Prove => &[&PROVE, &COMMON],
-        R::Gradle => &[&GRADLE, &COMMON],
-        R::Maven => &[&MAVEN, &COMMON],
-        R::Turbo => &[&TURBO, &COMMON],
-        R::Nx => &[&NX, &COMMON],
-        R::Tsc => &[&TSC, &COMMON],
-        R::Eslint => &[&ESLINT, &COMMON],
-        R::SvelteCheck => &[&SVELTE_CHECK, &COMMON],
-        R::Biome => &[&BIOME, &COMMON],
-        R::Ruff => &[&RUFF, &COMMON],
-        R::Mypy => &[&MYPY, &COMMON],
-        R::Pyright => &[&PYRIGHT, &COMMON],
-        R::Flake8 => &[&FLAKE8, &COMMON],
-        R::Golangci => &[&GOLANGCI, &COMMON],
-        R::Build | R::Coverage => &[&BUILD, &COMMON],
+        R::CargoTest | R::Nextest => &[CARGO_TEST, CARGO, COMMON],
+        R::CargoBuild => &[CARGO_BUILD, CARGO, COMMON],
+        R::Go | R::GoBuild => &[GO, COMMON],
+        R::Pytest => &[PYTEST, COMMON],
+        R::Unittest => &[UNITTEST, COMMON],
+        R::Tox => &[TOX, COMMON],
+        R::Jest => &[JEST, JS, COMMON],
+        R::Bun => &[BUN, JS, COMMON],
+        R::Mocha => &[MOCHA, JS, COMMON],
+        R::Playwright => &[PLAYWRIGHT, JS, COMMON],
+        R::Cypress => &[CYPRESS, JS, COMMON],
+        R::Ava => &[AVA, JS, COMMON],
+        R::Vitest | R::Tap | R::Counted | R::Script | R::Yarn => &[JS, COMMON],
+        R::Deno => &[DENO, COMMON],
+        R::Rspec => &[RSPEC, COMMON],
+        R::Minitest => &[MINITEST, COMMON],
+        R::Phpunit => &[PHPUNIT, COMMON],
+        R::Swift => &[SWIFT, COMMON],
+        R::Xcode | R::XcodeBuild => &[XCODE, COMMON],
+        R::Dotnet | R::DotnetBuild => &[DOTNET, COMMON],
+        R::Dart => &[DART, COMMON],
+        R::Zig => &[ZIG, COMMON],
+        R::Ctest => &[CTEST, COMMON],
+        R::Bats => &[BATS, COMMON],
+        R::Prove => &[PROVE, COMMON],
+        R::Gradle => &[GRADLE, COMMON],
+        R::Maven => &[MAVEN, COMMON],
+        R::Turbo => &[TURBO, COMMON],
+        R::Nx => &[NX, COMMON],
+        R::Tsc => &[TSC, COMMON],
+        R::Eslint => &[ESLINT, COMMON],
+        R::SvelteCheck => &[SVELTE_CHECK, COMMON],
+        R::Biome => &[BIOME, COMMON],
+        R::Ruff => &[RUFF, COMMON],
+        R::Mypy => &[MYPY, COMMON],
+        R::Pyright => &[PYRIGHT, COMMON],
+        R::Flake8 => &[FLAKE8, COMMON],
+        R::Golangci => &[GOLANGCI, COMMON],
+        R::Coverage => &[COVERAGE, COMMON],
+        R::Build => &[BUILD, COMMON],
     }
 }
 
 /// In tools of every kind.
-const COMMON: Table = Table {
-    nothing: "-v -vv -vvv -q -qq --verbose --quiet --silent --color --colors --no-color \
-              --no-colors --no-colour --ci --progress --no-progress --debug",
-    ..NONE
-};
-
-const NONE: Table = Table {
-    only: &[],
-    package: "",
-    all_packages: "",
-    out: "",
-    more: "",
-    nothing: "",
-    other: "",
-};
+pub(super) const COMMON: Table = &[(
+    Nothing,
+    "-v -vv -vvv -q -qq --verbose --quiet --silent --color --colors --no-color --no-colors \
+     --no-colour --progress --no-progress --debug",
+)];
 
 // ── Package managers ────────────────────────────────────────────────
 
-const NPM: Table = Table {
-    package: "-w= --workspace=",
-    all_packages: "-ws --workspaces",
-    ..NONE
-};
+const NPM: Table = &[
+    (Package, "-w= --workspace="),
+    (AllPackages, "-ws --workspaces"),
+];
 
-const PNPM: Table = Table {
-    package: "-F= --filter= --filter-prod=",
-    all_packages: "-r --recursive recursive",
-    other: "-w --workspace-root",
-    ..NONE
-};
+const PNPM: Table = &[
+    (Package, "-F= --filter= --filter-prod="),
+    (AllPackages, "-r --recursive recursive"),
+    (Other, "-w --workspace-root"),
+];
 
-const YARN: Table = Table {
-    package: "--include= workspace=",
-    all_packages: "workspaces foreach -A --all -R --recursive -W --worktree",
-    ..NONE
-};
+const BUN_RUN: Table = &[
+    (Package, "-F= --filter="),
+    (AllPackages, "--workspaces"),
+    (
+        Other,
+        "--bun -b --env-file= --preload= -r= --define= --conditions=",
+    ),
+    (Nothing, "--smol --elide-lines="),
+];
 
-const MANAGER: Table = Table {
-    out: "--exclude= --since= --no-private --resume-from= --changed-files-ignore-pattern=",
-    nothing: "-s --if-present --bail --no-bail --parallel --stream --aggregate-output -p -i -t \
-              --interlaced --topological --topological-dev --sort --no-sort --reverse \
-              --report-summary --foreground-scripts --no-fund --no-audit --no-update-notifier \
-              --include-workspace-root --shell-emulator -j= --jobs= --workspace-concurrency= \
-              --reporter= --loglevel= --prefix= -C= --dir= --cwd=",
-    ..NONE
-};
+const YARN: Table = &[
+    (Package, "--include= workspace="),
+    (
+        AllPackages,
+        "workspaces foreach -A --all -R --recursive -W --worktree",
+    ),
+    (Other, "-T --top-level"),
+];
 
-const LERNA: Table = Table {
-    package: "--scope=",
-    out: "--ignore= --since= --no-private --exclude-dependents",
-    nothing: "--stream --parallel --no-bail --no-prefix --sort --no-sort --skip-nx-cache \
-              --concurrency= --npm-client= --loglevel=",
-    ..NONE
-};
+const MANAGER: Table = &[
+    (
+        LeavesOut,
+        "--exclude= --since= --no-private --resume-from= --changed-files-ignore-pattern=",
+    ),
+    (
+        Nothing,
+        "-s --if-present --bail --no-bail --parallel --stream --aggregate-output -p -i -t -y --yes \
+         --interlaced --topological --topological-dev --sort --no-sort --reverse \
+         --report-summary --foreground-scripts --no-fund --no-audit --no-update-notifier \
+         --include-workspace-root --shell-emulator -j= --jobs= --workspace-concurrency= \
+         --reporter= --loglevel= --prefix= -C= --dir= --cwd=",
+    ),
+];
+
+const LERNA: Table = &[
+    (Package, "--scope="),
+    (
+        LeavesOut,
+        "--ignore= --since= --no-private --exclude-dependents",
+    ),
+    (
+        Nothing,
+        "--stream --parallel --no-bail --no-prefix --sort --no-sort --skip-nx-cache \
+         --concurrency= --npm-client= --loglevel=",
+    ),
+];
+
+const PDM: Table = &[
+    (With(ENVIRONMENT), "--venv="),
+    (Sets, "--env="),
+    (Nothing, "-n --non-interactive --no-cache --recreate"),
+    (
+        Other,
+        "-p= --project= --working-dir= --env-file= -c= --config= -k= --skip= -g --global \
+         -s --site-packages -I --ignore-python",
+    ),
+];
+
+const HATCH: Table = &[
+    (With(ENVIRONMENT), "-e= --env="),
+    (
+        Nothing,
+        "--interactive --no-interactive --data-dir= --cache-dir=",
+    ),
+    (Other, "-p= --project= --config="),
+];
+
+const PIPENV: Table = &[
+    (With("python"), "--python="),
+    (Nothing, "--clear --bare --pypi-mirror= --no-site-packages"),
+    (Other, "--system --site-packages"),
+];
+
+/// Also of Rye and Poe.
+const PIXI: Table = &[
+    (With(ENVIRONMENT), "-e= --environment="),
+    (
+        Nothing,
+        "--frozen --locked --no-install --no-lockfile-update --as-is --force-activate \
+         --no-completions",
+    ),
+    (
+        Other,
+        "--manifest-path= --clean-env --pyproject= -C= --directory= -x --executable",
+    ),
+];
+
+const COMPOSER: Table = &[
+    (
+        Nothing,
+        "-n --no-interaction --ansi --no-ansi --timeout= --no-cache --profile",
+    ),
+    (
+        Other,
+        "-d= --working-dir= --dev --no-dev --no-plugins --no-scripts",
+    ),
+];
 
 // ── Rust and Go ─────────────────────────────────────────────────────
 
-const CARGO: Table = Table {
-    package: "-p= --package=",
-    all_packages: "--workspace --all",
-    out: "--exclude= --no-deps -A=",
-    more: "-D= -W= --fail-on-warnings",
-    nothing: "--no-fail-fast --fail-fast --locked --offline --frozen --keep-going \
-              --ignore-rust-version --future-incompat-report --timings --fix --allow-dirty \
-              --allow-staged --allow-no-vcs --broken-code -j= --jobs= --message-format= \
-              --target-dir= --manifest-path= -m= --lockfile-path= -C=",
-    other: "--release -r --all-features --no-default-features --features= -F= --profile= \
-            --target= --config= -Z= --edition=",
-    ..NONE
-};
+const CARGO: Table = &[
+    (Package, "-p= --package="),
+    (AllPackages, "--workspace --all"),
+    (LeavesOut, "--exclude= --no-deps -A="),
+    (More, "-D= -W= --fail-on-warnings"),
+    (
+        Nothing,
+        "--no-fail-fast --fail-fast --locked --offline --frozen --keep-going \
+         --ignore-rust-version --future-incompat-report --timings --fix --allow-dirty \
+         --allow-staged --allow-no-vcs --broken-code -j= --jobs= --message-format= \
+         --target-dir= --manifest-path= -m= --lockfile-path= -C=",
+    ),
+    (
+        Other,
+        "--release -r --all-features --no-default-features --features= -F= --profile= \
+         --target= --config= -Z= --edition=",
+    ),
+];
 
-const CARGO_TEST: Table = Table {
-    only: &[
-        (
-            TARGET,
-            "--lib --bins --bin= --tests --test= --examples --example= --doc",
-        ),
-        ("expression", "-E= --filter-expr= --filterset="),
-    ],
-    out: "--skip= --partition=",
-    more: "--include-ignored --fail-under= --fail-under-lines= --fail-under-functions= \
-           --fail-under-regions= --fail-uncovered-lines=",
-    nothing: "--nocapture --no-capture --show-output --report-time --shuffle --nff --ff \
-              --hide-progress-bar --cargo-quiet --no-clean --no-report --skip-clean --open \
-              --html --text --lcov --json --cobertura --summary-only --test-threads= --format= \
-              --shuffle-seed= --max-fail= --retries= --status-level= --final-status-level= \
-              --failure-output= --success-output= --show-progress= --no-tests= --build-jobs= \
-              --cargo-message-format= --output-path= --output-dir= --out= --engine= --timeout= \
-              --ignore-filename-regex=",
-    other: "--benches --all-targets --exact --ignored --run-ignored= -P= --cargo-profile= --bench=",
-    ..NONE
-};
+const CARGO_TEST: Table = &[
+    (
+        Only(TARGET),
+        "--lib --bins --bin= --tests --test= --examples --example= --doc",
+    ),
+    (Only("expression"), "-E= --filter-expr= --filterset="),
+    (LeavesOut, "--skip= --partition="),
+    (
+        More,
+        "--include-ignored --fail-under= --fail-under-lines= --fail-under-functions= \
+         --fail-under-regions= --fail-uncovered-lines= --shuffle --shuffle-seed= --stress-count= \
+         --stress-duration=",
+    ),
+    (Less, "--test-threads=1 --retries="),
+    (
+        Nothing,
+        "--nocapture --no-capture --show-output --report-time --nff --ff --hide-progress-bar \
+         --cargo-quiet --no-clean --no-report --skip-clean --open --html --text --lcov --json \
+         --cobertura --summary-only --test-threads= --format= --max-fail= --retries=0 \
+         --status-level= --final-status-level= --failure-output= --success-output= \
+         --show-progress= --no-tests= --build-jobs= --cargo-message-format= --output-path= \
+         --output-dir= --out= --engine= --timeout= --ignore-filename-regex=",
+    ),
+    (
+        Other,
+        "--benches --all-targets --exact --ignored --run-ignored= -P= --cargo-profile= --bench=",
+    ),
+];
 
 /// Without one of its targets it builds the library and the programs.
-const CARGO_BUILD: Table = Table {
-    only: &[(TARGET, "--lib --bins --bin=")],
-    more: "--all-targets --tests --examples --benches --test= --example= --bench=",
-    ..NONE
-};
+const CARGO_BUILD: Table = &[
+    (Only(TARGET), "--lib --bins --bin="),
+    (
+        More,
+        "--all-targets --tests --examples --benches --test= --example= --bench=",
+    ),
+];
 
-const GO: Table = Table {
-    only: &[("name", "-run=")],
-    out: "-skip= -short",
-    more: "-race -msan -asan",
-    nothing: "-json -failfast -fullpath -cover -benchmem -a -x -work -trimpath -buildvcs \
-              -artifacts -count= -timeout= -parallel= -p= -shuffle= -covermode= -coverprofile= \
-              -coverpkg= -outputdir= -benchtime= -blockprofile= -blockprofilerate= -cpuprofile= \
-              -memprofile= -memprofilerate= -mutexprofile= -mutexprofilefraction= -trace= -C= -o= \
-              -pkgdir= -modcacherw -format= -f= -junitfile= -jsonfile= -max-fails= -rerun-fails \
-              -hide-summary= -no-summary= -post-run-command=",
-    other: "-tags= -mod= -modfile= -overlay= -vet= -bench= -cpu= -exec= -toolexec= -buildmode= \
-            -compiler= -gcflags= -ldflags= -asmflags= -gccgoflags= -linkshared -pgo= -fuzz= \
-            -checks= -tests=",
-    ..NONE
-};
+const GO: Table = &[
+    (Only("name"), "-run="),
+    (LeavesOut, "-skip= -short"),
+    (More, "-race -msan -asan -count= -shuffle="),
+    (Less, "-parallel=1 -p=1 -rerun-fails"),
+    (
+        Nothing,
+        "-json -failfast -fullpath -cover -benchmem -a -x -work -trimpath -buildvcs \
+         -artifacts -count=1 -shuffle=off -timeout= -parallel= -p= -covermode= -coverprofile= \
+         -coverpkg= -outputdir= -benchtime= -blockprofile= -blockprofilerate= -cpuprofile= \
+         -memprofile= -memprofilerate= -mutexprofile= -mutexprofilefraction= -trace= -C= -o= \
+         -pkgdir= -modcacherw -format= -f= -junitfile= -jsonfile= -max-fails= \
+         -hide-summary= -no-summary= -post-run-command=",
+    ),
+    (
+        Other,
+        "-tags= -mod= -modfile= -overlay= -vet= -bench= -cpu= -exec= -toolexec= -buildmode= \
+         -compiler= -gcflags= -ldflags= -asmflags= -gccgoflags= -linkshared -pgo= -fuzz= \
+         -checks= -tests=",
+    ),
+];
 
-const GOLANGCI: Table = Table {
-    only: &[("linter", "--enable-only=")],
-    out: "--new --new-from-rev= --new-from-patch= --new-from-merge-base= -D= --disable= \
-          --disable-all --skip-dirs= --skip-files= --exclude= --fast --fast-only",
-    more: "-E= --enable= --enable-all --whole-files",
-    nothing: "--fix --allow-parallel-runners --allow-serial-runners --show-stats --timeout= \
-              --out-format= --output.* -j= --concurrency= --max-issues-per-linter= \
-              --max-same-issues= --uniq-by-line= --path-prefix= --path-mode= --print-*",
-    other: "-c= --config= --no-config --build-tags= --go= -p= --presets= --default= --tests= \
-            --modules-download-mode=",
-    ..NONE
-};
+const GINKGO: Table = &[
+    (
+        Only("name"),
+        "--focus= -focus= --focus-file= --label-filter=",
+    ),
+    (LeavesOut, "--skip= -skip= --skip-file= --skip-package="),
+    (
+        More,
+        "--race -race --cover --fail-on-pending --until-it-fails --repeat= --randomize-all \
+         --seed=",
+    ),
+    (Less, "--flake-attempts="),
+    (
+        Nothing,
+        "-r -p --keep-going --fail-fast --trace --procs= --timeout= --junit-report=",
+    ),
+    (Other, "--tags="),
+];
+
+const GOLANGCI: Table = &[
+    (Only(RULE), "--enable-only="),
+    (
+        LeavesOut,
+        "--new --new-from-rev= --new-from-patch= --new-from-merge-base= -D= --disable= \
+         --disable-all --skip-dirs= --skip-files= --exclude= --fast --fast-only",
+    ),
+    (More, "-E= --enable= --enable-all --whole-files"),
+    (
+        Nothing,
+        "--fix --allow-parallel-runners --allow-serial-runners --show-stats --timeout= \
+         --out-format= --output.* -j= --concurrency= --max-issues-per-linter= \
+         --max-same-issues= --uniq-by-line= --path-prefix= --path-mode= --print-*",
+    ),
+    (
+        Other,
+        "-c= --config= --no-config --build-tags= --go= -p= --presets= --default= --tests= \
+         --modules-download-mode=",
+    ),
+];
+
+const FORGE: Table = &[
+    (
+        Only("name"),
+        "--match-test= --mt= --match-contract= --mc= --match-path= --mp=",
+    ),
+    (
+        LeavesOut,
+        "--no-match-test= --nmt= --no-match-contract= --nmc= --no-match-path= --nmp= --rerun",
+    ),
+    (More, "--fuzz-runs= --fuzz-seed="),
+    (
+        Nothing,
+        "-vvvv -vvvvv --gas-report --summary --detailed --json --offline -j= --root=",
+    ),
+];
 
 // ── Python ──────────────────────────────────────────────────────────
 
-const PYTEST: Table = Table {
-    only: &[("name", "-k="), ("mark", "-m=")],
-    out: "--ignore= --ignore-glob= --deselect= --lf --last-failed --sw --stepwise --sw-skip \
-          --stepwise-skip --testmon --picked --splits= --group= --shard-id= --num-shards=",
-    more: "--strict --strict-markers --strict-config --runxfail --runslow --run-slow \
-           --doctest-modules --doctest-glob= --max-warnings= --cov= --cov-fail-under= --cov-branch",
-    nothing: "-x --exitfirst -s -l --showlocals --no-showlocals --no-header --no-summary \
-              --disable-warnings --disable-pytest-warnings --no-cov --no-cov-on-fail --cov-append \
-              --cache-clear --ff --failed-first --nf --new-first --full-trace --setup-show \
-              --trace-config --forked --xfail-tb --force-short-summary --no-fold-skipped --pdb \
-              --self-contained-html --continue-on-collection-errors --json-report --reuse-db \
-              --create-db --no-migrations --nomigrations --random-order --maxfail= --tb= \
-              --capture= --show-capture= -r= --report-chars= --durations= --durations-min= \
-              --verbosity= --code-highlight= -n= --numprocesses= --dist= --maxprocesses= \
-              --max-worker-restart= --basetemp= --rootdir= --junitxml= --junit-xml= --html= \
-              --json-report-file= --cov-report= --cov-context= --log-* --timeout= \
-              --timeout-method= --reruns= --reruns-delay= -p= --randomly-seed= \
-              --random-order-seed= --count= --lfnf= --last-failed-no-failures= --pdbcls=",
-    other: "-c= --config-file= -o= --override-ini= -W= --pythonwarnings= --import-mode= \
-            --confcutdir= --noconftest --pyargs --assert= --snapshot-update --inline-snapshot= \
-            --ds= --dc= --asyncio-mode= --anyio-mode= --browser= --headed --benchmark-only \
-            --benchmark-skip --setup-only --disable-plugin-autoload",
-    ..NONE
-};
+const PYTEST: Table = &[
+    (Only("name"), "-k="),
+    (Only("mark"), "-m="),
+    (
+        LeavesOut,
+        "--ignore= --ignore-glob= --deselect= --lf --last-failed --sw --stepwise --sw-skip \
+         --stepwise-skip --testmon --picked --splits= --group= --shard-id= --num-shards=",
+    ),
+    (
+        More,
+        "--strict --strict-markers --strict-config --runxfail --runslow --run-slow \
+         --doctest-modules --doctest-glob= --max-warnings= --cov= --cov-fail-under= --cov-branch \
+         --count= --randomly-seed= --random-order --random-order-bucket= --random-order-seed= \
+         --flake-finder --flake-runs= -p=",
+    ),
+    (
+        Less,
+        "--reruns= --retries= --force-flaky --max-runs= --min-passes= --forked",
+    ),
+    (
+        Nothing,
+        "-x --exitfirst -s -l --showlocals --no-showlocals --no-header --no-summary \
+         --disable-warnings --disable-pytest-warnings --no-cov --no-cov-on-fail --cov-append \
+         --cache-clear --ff --failed-first --nf --new-first --full-trace --setup-show \
+         --trace-config --xfail-tb --force-short-summary --no-fold-skipped --pdb \
+         --self-contained-html --continue-on-collection-errors --json-report --reuse-db \
+         --create-db --no-migrations --nomigrations --maxfail= --tb= \
+         --capture= --show-capture= -r= --report-chars= --durations= --durations-min= \
+         --verbosity= --code-highlight= -n= --numprocesses= --dist= --maxprocesses= \
+         --max-worker-restart= --basetemp= --rootdir= --junitxml= --junit-xml= --html= \
+         --json-report-file= --cov-report= --cov-context= --log-* --timeout= \
+         --timeout-method= --reruns-delay= --count=1 --lfnf= --last-failed-no-failures= \
+         --pdbcls= --assert= -p=no:cacheprovider -p=no:warnings -p=no:cov -p=no:sugar",
+    ),
+    (
+        Other,
+        "-c= --config-file= -o= --override-ini= -W= --pythonwarnings= --import-mode= \
+         --confcutdir= --noconftest --pyargs --snapshot-update --inline-snapshot= \
+         --ds= --dc= --asyncio-mode= --anyio-mode= --browser= --headed --benchmark-only \
+         --benchmark-skip --setup-only --disable-plugin-autoload -p=no:*",
+    ),
+];
 
-const UNITTEST: Table = Table {
-    only: &[
-        ("name", "-k="),
-        ("tag", "--tag="),
-        (PATH, "-s= --start-directory="),
-    ],
-    out: "--exclude-tag=",
-    nothing: "-f --failfast -c --catch -b --buffer --locals --keepdb --noinput --no-input \
-              --debug-mode --reverse --shuffle --timing --traceback --pdb --parallel \
-              --durations= -t= --top-level-directory= --verbosity=",
-    other: "--settings= --testrunner= -p= --pattern=",
-    ..NONE
-};
+const UNITTEST: Table = &[
+    (Only("name"), "-k="),
+    (Only("tag"), "--tag="),
+    (Only(PATH), "-s= --start-directory="),
+    (LeavesOut, "--exclude-tag="),
+    (More, "--shuffle --reverse"),
+    (
+        Nothing,
+        "-f --failfast -c --catch -b --buffer --locals --keepdb --noinput --no-input \
+         --debug-mode --timing --traceback --pdb --parallel \
+         --durations= -t= --top-level-directory= --verbosity=",
+    ),
+    (Other, "--settings= --testrunner= -p= --pattern="),
+];
 
-const TOX: Table = Table {
-    only: &[
-        (ENVIRONMENT, "-e= -s= --session= --sessions= --env="),
-        ("tag", "-k= -m= -t= --tags= --keywords="),
-    ],
-    nothing: "-r -R --recreate --skip-missing-interpreters --skip-pkg-install --develop \
-              --stop-on-first-error --no-error-on-missing-interpreters \
-              --reuse-existing-virtualenvs -p= --parallel= --result-json= --workdir=",
-    other: "-c= --conf= --notest -f= --noxfile=",
-    ..NONE
-};
+const TOX: Table = &[
+    (Only(ENVIRONMENT), "-e= -s= --session= --sessions= --env="),
+    (Only("tag"), "-k= -m= -t= --tags= --keywords="),
+    (
+        Nothing,
+        "-r -R --recreate --skip-missing-interpreters --skip-pkg-install --develop \
+         --stop-on-first-error --no-error-on-missing-interpreters \
+         --reuse-existing-virtualenvs -p= --parallel= --result-json= --workdir=",
+    ),
+    (Other, "-c= --conf= --notest -f= --noxfile="),
+];
 
-const NOX: Table = Table {
-    only: &[(ENVIRONMENT, "-p= --python= --pythons=")],
-    ..NONE
-};
+const NOX: Table = &[(Only(ENVIRONMENT), "-p= --python= --pythons=")];
 
-const RUFF: Table = Table {
-    only: &[("rule", "--select=")],
-    out: "--ignore= --extend-ignore= --exclude= --extend-exclude= --per-file-ignores= \
-          --extend-per-file-ignores=",
-    more: "--extend-select= --preview",
-    nothing: "--fix --no-fix --unsafe-fixes --no-unsafe-fixes --show-fixes --no-show-fixes --diff \
-              --fix-only -n --no-cache --statistics --show-files --show-source \
-              --exit-non-zero-on-fix --respect-gitignore --force-exclude -s --output-format= \
-              --output-file= -o= --cache-dir=",
-    other: "--config= --target-version= --isolated --ignore-noqa --no-preview --fixable= \
-            --unfixable= --stdin-filename= --line-length= --extension=",
-    ..NONE
-};
+/// `coverage report`
+const COVERAGE: Table = &[
+    (LeavesOut, "--include= --omit= --contexts="),
+    (More, "--fail-under="),
+    (Nothing, "-m --show-missing --skip-covered --skip-empty --no-skip-covered --precision= --sort= --format= -i --ignore-errors"),
+    (Other, "--rcfile= --data-file="),
+];
 
-const MYPY: Table = Table {
-    only: &[("module", "-m= --module= -p= --package=")],
-    out: "--exclude= --exclude-gitignore --disable-error-code= --allow-* \
-          --ignore-missing-imports --untyped-calls-exclude= --deprecated-calls-exclude=",
-    more: "--strict --strict-* --disallow-* --warn-* --check-untyped-defs --extra-checks \
-           --no-implicit-reexport --no-implicit-optional --enable-error-code=",
-    nothing: "--pretty --no-pretty --no-color-output --no-error-summary --show-* --hide-* \
-              --install-types --non-interactive --no-incremental --sqlite-cache --skip-* --tb \
-              --raise-exceptions --explicit-package-bases --namespace-packages \
-              --cache-fine-grained --no-fixed-format-cache -O= --output= --cache-dir= -n= \
-              --num-workers= --junit-xml= --junit-format= --html-report= --txt-report= \
-              --xml-report= --python-executable=",
-    other: "--config-file= --python-version= --platform= --follow-imports= \
-            --follow-untyped-imports --no-site-packages --always-true= --always-false= \
-            --no-strict-optional --implicit-optional -c= --no-namespace-packages",
-    ..NONE
-};
+const RUFF: Table = &[
+    (Only(RULE), "--select="),
+    (
+        LeavesOut,
+        "--ignore= --extend-ignore= --exclude= --extend-exclude= --per-file-ignores= \
+         --extend-per-file-ignores=",
+    ),
+    (More, "--extend-select= --preview"),
+    (
+        Nothing,
+        "--fix --no-fix --unsafe-fixes --no-unsafe-fixes --show-fixes --no-show-fixes --diff \
+         --fix-only -n --no-cache --statistics --show-files --show-source \
+         --exit-non-zero-on-fix --respect-gitignore --force-exclude -s --output-format= \
+         --output-file= -o= --cache-dir=",
+    ),
+    (
+        Other,
+        "--config= --target-version= --isolated --ignore-noqa --no-preview --fixable= \
+         --unfixable= --stdin-filename= --line-length= --extension=",
+    ),
+];
 
-const PYRIGHT: Table = Table {
-    more: "--warnings",
-    nothing: "--outputjson --stats --dependencies --pythonpath= -v= --venvpath= --venv-path= -t= \
-              --typeshedpath= --typeshed-path= --threads=",
-    other: "-p= --project= --pythonversion= --pythonplatform= --level= --skipunannotated \
-            --verifytypes= --ignoreexternal --createstub=",
-    ..NONE
-};
+const MYPY: Table = &[
+    (Only("module"), "-m= --module= -p= --package="),
+    (
+        LeavesOut,
+        "--exclude= --exclude-gitignore --disable-error-code= --allow-* \
+         --ignore-missing-imports --untyped-calls-exclude= --deprecated-calls-exclude=",
+    ),
+    (
+        More,
+        "--strict --strict-* --disallow-* --warn-* --check-untyped-defs --extra-checks \
+         --no-implicit-reexport --no-implicit-optional --enable-error-code=",
+    ),
+    (
+        Nothing,
+        "--pretty --no-pretty --no-color-output --no-error-summary --show-* --hide-* \
+         --install-types --non-interactive --no-incremental --sqlite-cache --skip-* --tb \
+         --raise-exceptions --explicit-package-bases --namespace-packages \
+         --cache-fine-grained --no-fixed-format-cache -O= --output= --cache-dir= -n= \
+         --num-workers= --junit-xml= --junit-format= --html-report= --txt-report= \
+         --xml-report=",
+    ),
+    (With("python"), "--python-version="),
+    (
+        Other,
+        "--config-file= --python-executable= --platform= --follow-imports= \
+         --follow-untyped-imports --no-site-packages --always-true= --always-false= \
+         --no-strict-optional --implicit-optional -c= --no-namespace-packages",
+    ),
+];
 
-const FLAKE8: Table = Table {
-    only: &[("rule", "--select=")],
-    out: "--ignore= --extend-ignore= --exclude= --extend-exclude= --filename= --per-file-ignores=",
-    more: "--extend-select= --max-complexity= --max-line-length= --max-doc-length=",
-    nothing: "--count --statistics --show-source --no-show-source --benchmark --tee --format= \
-              --output-file= -j= --jobs=",
-    other: "--config= --append-config= --isolated --disable-noqa --stdin-display-name=",
-    ..NONE
-};
+const PYRIGHT: Table = &[
+    (More, "--warnings"),
+    (
+        Nothing,
+        "--outputjson --stats --dependencies --pythonpath= -v= --venvpath= --venv-path= -t= \
+         --typeshedpath= --typeshed-path= --threads=",
+    ),
+    (With("python"), "--pythonversion="),
+    (
+        Other,
+        "-p= --project= --pythonplatform= --level= --skipunannotated \
+         --verifytypes= --ignoreexternal --createstub=",
+    ),
+];
+
+const FLAKE8: Table = &[
+    (Only(RULE), "--select="),
+    (
+        LeavesOut,
+        "--ignore= --extend-ignore= --exclude= --extend-exclude= --filename= \
+         --per-file-ignores=",
+    ),
+    (
+        More,
+        "--extend-select= --max-complexity= --max-line-length= --max-doc-length=",
+    ),
+    (
+        Nothing,
+        "--count --statistics --show-source --no-show-source --benchmark --tee --format= \
+         --output-file= -j= --jobs=",
+    ),
+    (
+        Other,
+        "--config= --append-config= --isolated --disable-noqa --stdin-display-name=",
+    ),
+];
 
 // ── JavaScript ──────────────────────────────────────────────────────
 
 /// Of Vitest, Jest, `node --test`, Bun and others: a script of the package
-/// (`npm test -- -t login`) can start any of them.
-const JS: Table = Table {
-    only: &[
-        (
-            "name",
-            "-t= --testNamePattern= --test-name-pattern= -g= --grep= --fgrep= --match= -m=",
-        ),
-        ("project", "--project= --projects= --selectProjects="),
-        (
-            PATH,
-            "--testPathPattern= --testPathPatterns= --spec= --dir=",
-        ),
-        ("tag", "--tagsFilter="),
-    ],
-    out: "--changed --changedSince= --onlyChanged --only-changed --onlyFailures --lastFailed \
-          --last-failed --lastCommit --shard= --exclude= --ignore= \
-          --grep-invert= --invert --testPathIgnorePatterns= --ignoreProjects= \
-          --test-skip-pattern= --test-only --only --todo --path-ignore-patterns= --test-shard= \
-          --testMatch= --testRegex= --roots= --filter= --include=",
-    more: "--coverage --code-coverage --collectCoverage --coverage.enabled \
-           --coverage.thresholds* --typecheck --typecheck.enabled --forbid-only --strictTags \
-           --errorOnDeprecated --detectAsyncLeaks --experimental-test-coverage \
-           --test-coverage-lines= --test-coverage-branches= --test-coverage-functions= \
-           --max-warnings=",
-    nothing: "--run -i --runInBand --forceExit --detectOpenHandles --logHeapUsage --cache \
-              --no-cache --watchAll --no-watch --watch --fileParallelism --no-file-parallelism \
-              --isolate --no-isolate --passWithNoTests --pass-with-no-tests --no-coverage \
-              --hideSkippedTests --printConsoleTrace --disableConsoleIntercept \
-              --disable-console-intercept --clearScreen --globals --json --noStackTrace \
-              --useStderr --watchman --no-watchman --showSeed --exit --bail --fail-fast \
-              --no-threads --threads --single-thread --expandSnapshotDiff --runTestsByPath \
-              --test-force-exit --only-failures --dots --smol --concurrent --randomize \
-              --no-warnings --enable-source-maps --coverage.* --sequence.* --poolOptions.* \
-              --diff.* --expect.* --retry.* --reporter= --reporters= --outputFile= \
-              --outputFile.*= --maxWorkers= --minWorkers= --workers= --maxConcurrency= \
-              --max-concurrency= --test-concurrency= --test-reporter= \
-              --test-reporter-destination= --test-timeout= --test-isolation= --testTimeout= \
-              --hookTimeout= --teardownTimeout= --timeout= --retry= --retries= --repeats= --pool= \
-              --seed= --rerun-each= --output= --coverageDirectory= --coverageReporters= \
-              --coverageProvider= --coverage-reporter= --coverage-dir= --reporter-outfile= \
-              --slowTestThreshold= --logLevel= --loglevel= --prefix= -C= --cwd= --root= --rootDir= \
-              --test --findRelatedTests",
-    other: "-u --update --updateSnapshot --update-snapshots --test-update-snapshots -c= --config= \
-            --configFile= --environment= --env= --env-file= --mode= --browser= --browsers= \
-            --tsconfig= --testEnvironment= --import= --loader= -r= --require= --preload= \
-            --conditions= --setupFilesAfterEnv= --globalSetup=",
-    ..NONE
-};
+/// (`npm test -- -t login`) can start any of them. Of two ways to write one,
+/// `--test-name-pattern` and `--testNamePattern`, the second is enough.
+const JS: Table = &[
+    (
+        Only("name"),
+        "-t= --testNamePattern= -g= --grep= --fgrep= --match= -m=",
+    ),
+    (Only("project"), "--project= --projects= --selectProjects="),
+    (
+        Only(PATH),
+        "--testPathPattern= --testPathPatterns= --spec= --dir=",
+    ),
+    (Only("tag"), "--tagsFilter="),
+    (
+        LeavesOut,
+        "--changed --changedSince= --onlyChanged --onlyFailures --lastFailed --lastCommit \
+         --shard= --exclude= --ignore= --grepInvert= --invert --testPathIgnorePatterns= \
+         --ignoreProjects= --testSkipPattern= --testOnly --only --todo --pathIgnorePatterns= \
+         --testShard= --testMatch= --testRegex= --roots= --filter= --include= \
+         --testRerunFailures=",
+    ),
+    (
+        More,
+        "--coverage --codeCoverage --collectCoverage --coverage.enabled \
+         --coverage.thresholds* --typecheck --typecheck.enabled --forbidOnly --no-allowOnly \
+         --strictTags --errorOnDeprecated --detectAsyncLeaks --experimentalTestCoverage \
+         --testCoverageLines= --testCoverageBranches= --testCoverageFunctions= \
+         --maxWarnings= --ci --repeats= --repeatEach= --rerunEach= --randomize --seed= \
+         --sequence.shuffle* --sequence.seed= --concurrent --sequence.concurrent",
+    ),
+    (
+        Less,
+        "-i --runInBand --no-fileParallelism --no-file-parallelism --singleThread \
+         --poolOptions.threads.singleThread --poolOptions.forks.singleFork --maxWorkers=1 \
+         --workers=1 --maxConcurrency=1 --testConcurrency=1 --retry= --retries= --retry.* \
+         --dangerouslyIgnoreUnhandledErrors",
+    ),
+    (
+        Nothing,
+        "--run --forceExit --detectOpenHandles --logHeapUsage --cache --no-cache --watchAll \
+         --no-watch --watch --fileParallelism --isolate --allowOnly \
+         --passWithNoTests --no-coverage --hideSkippedTests --printConsoleTrace \
+         --disableConsoleIntercept --clearScreen --globals --json --noStackTrace \
+         --useStderr --watchman --no-watchman --showSeed --exit --bail --failFast \
+         --threads --expandSnapshotDiff --testForceExit --no-warnings --enableSourceMaps \
+         --coverage.* --sequence.hooks= --diff.* --expect.* --reporter= --reporters= \
+         --outputFile= --outputFile.*= --maxWorkers= --minWorkers= --workers= \
+         --maxConcurrency= --testConcurrency= --testReporter= --testReporterDestination= \
+         --testTimeout= --hookTimeout= --teardownTimeout= --timeout= --retry=0 --retries=0 \
+         --output= --coverageDirectory= --coverageReporters= --coverageProvider= \
+         --coverageReporter= --coverageDir= --reporterOutfile= --slowTestThreshold= \
+         --logLevel= --loglevel= --prefix= -C= --cwd= --root= --rootDir= --test \
+         --runTestsByPath --findRelatedTests",
+    ),
+    (
+        Other,
+        "-u --update --updateSnapshot --updateSnapshots --testUpdateSnapshots -c= --config= \
+         --configFile= --environment= --env= --envFile= --mode= --browser= --browsers= \
+         --tsconfig= --testEnvironment= --import= --loader= -r= --require= --preload= \
+         --conditions= --setupFilesAfterEnv= --globalSetup= --no-isolate --testIsolation= \
+         --no-threads --pool= --poolOptions.* --sequence.*",
+    ),
+];
 
-const JEST: Table = Table {
-    out: "-o -f",
-    nothing: "-b -e -w=",
-    ..NONE
-};
+const JEST: Table = &[(LeavesOut, "-o -f"), (Less, "-w=1"), (Nothing, "-b -e -w=")];
 
-const MOCHA: Table = Table {
-    only: &[("name", "-f=")],
-    out: "-i",
-    more: "--recursive --forbid-pending",
-    nothing: "-b -c -p --parallel --diff --inline-diffs --full-trace --check-leaks --delay \
-              --allow-uncaught -R= -t= -s= --slow= -j= --jobs= -O= --reporter-option= \
-              --reporter-options=",
-    ..NONE
-};
+const BUN: Table = &[(Nothing, "--onlyFailures --dots --smol")];
 
-const PLAYWRIGHT: Table = Table {
-    out: "-G= --test-list= --test-list-invert=",
-    more: "--fail-on-flaky-tests",
-    nothing: "-x --headed --fully-parallel --shuffle -j= --repeat-each= --max-failures= \
-              --global-timeout= --trace= --video= --ui-port= --ui-host=",
-    ..NONE
-};
+const MOCHA: Table = &[
+    (Only("name"), "-f="),
+    (LeavesOut, "-i"),
+    (More, "--recursive --forbidPending"),
+    (
+        Nothing,
+        "-b -c -p --parallel --diff --inlineDiffs --fullTrace --checkLeaks --delay \
+         --allowUncaught -R= -t= -s= --slow= -j= --jobs= -O= --reporterOption= \
+         --reporterOptions=",
+    ),
+];
 
-const CYPRESS: Table = Table {
-    only: &[(PATH, "-s=")],
-    out: "--parallel",
-    nothing: "--headed --headless --record --no-exit --no-runner-ui --runner-ui -r= -o= \
-              --reporter-options= -k= --key= --group= --ci-build-id= -t= --tag= -p= --port= -P= \
-              --project= --auto-cancel-after-failures=",
-    other: "-b= -e= --component --e2e",
-    ..NONE
-};
+const PLAYWRIGHT: Table = &[
+    (LeavesOut, "-G= --testList= --testListInvert="),
+    (More, "--failOnFlakyTests --fullyParallel --shuffle"),
+    (Less, "-j=1 --ignoreSnapshots"),
+    (
+        Nothing,
+        "-x --headed -j= --maxFailures= --globalTimeout= --trace= --video= --uiPort= --uiHost=",
+    ),
+];
 
-const AVA: Table = Table {
-    nothing: "-s --serial -t --tap --no-worker-threads -T= -c= --concurrency=",
-    ..NONE
-};
+const CYPRESS: Table = &[
+    (Only(PATH), "-s="),
+    (LeavesOut, "--parallel"),
+    (
+        Nothing,
+        "--headed --headless --record --no-exit --no-runner-ui --runner-ui -r= -o= \
+         --reporter-options= -k= --key= --group= --ci-build-id= -t= --tag= -p= --port= -P= \
+         --project= --auto-cancel-after-failures=",
+    ),
+    (Other, "-b= -e= --component --e2e"),
+];
 
-const DENO: Table = Table {
-    only: &[("name", "--filter=")],
-    out: "--ignore=",
-    more: "--doc --check",
-    nothing: "-A --allow-* -R -W -N -E -S --unstable* --parallel --no-prompt --trace-leaks \
-              --trace-ops --cached-only --no-lock --frozen --permit-no-files --clean --shuffle \
-              --fail-fast --coverage --reporter= --junit-path= --cwd=",
-    other: "-c= --config= --import-map= --no-check --node-modules-dir --env-file",
-    ..NONE
-};
+const AVA: Table = &[
+    (Less, "-s --serial -c=1 --concurrency=1"),
+    (
+        Nothing,
+        "-t --tap --no-worker-threads -T= -c= --concurrency=",
+    ),
+];
 
-const TURBO: Table = Table {
-    package: "-F= --filter= --scope=",
-    out: "--affected --since= --ignore= --only",
-    nothing: "--force --no-cache --no-daemon --daemon --summarize --remote-only --parallel \
-              --no-update-notifier --skip-infer --continue --cache= --concurrency= \
-              --output-logs= --log-order= --log-prefix= --ui= --cache-dir= --env-mode= --token= \
-              --team= --api= --profile= --trace= --verbosity= --cwd=",
-    ..NONE
-};
+const DENO: Table = &[
+    (Only("name"), "--filter="),
+    (LeavesOut, "--ignore="),
+    (More, "--doc --check --shuffle"),
+    (
+        Nothing,
+        "-A --allow-* -R -W -N -E -S --unstable* --parallel --no-prompt --trace-leaks \
+         --trace-ops --cached-only --no-lock --frozen --permit-no-files --clean \
+         --fail-fast --coverage --reporter= --junit-path= --cwd=",
+    ),
+    (
+        Other,
+        "-c= --config= --import-map= --no-check --node-modules-dir --env-file --deny-*",
+    ),
+];
 
-const NX: Table = Table {
-    package: "-p= --projects= --project=",
-    out: "--exclude= --base= --head= --files= --uncommitted --untracked",
-    more: "--all",
-    nothing: "--skip-nx-cache --skipNxCache --nx-bail --nxBail --no-cloud --no-tui --tui= \
-              --parallel= --maxParallel= --output-style= --outputStyle= --runner=",
-    other: "-c= --configuration= -t= --target= --targets= --args=",
-    ..NONE
-};
+const TURBO: Table = &[
+    (Package, "-F= --filter= --scope="),
+    (LeavesOut, "--affected --since= --ignore= --only"),
+    (
+        Nothing,
+        "--force --no-cache --no-daemon --daemon --summarize --remote-only --parallel \
+         --no-update-notifier --skip-infer --continue --cache= --concurrency= \
+         --output-logs= --log-order= --log-prefix= --ui= --cache-dir= --env-mode= --token= \
+         --team= --api= --profile= --trace= --verbosity= --cwd=",
+    ),
+];
 
-const TSC: Table = Table {
-    more: "--strict --strict* --noUnused* --noImplicit* --noUnchecked* --noFallthrough* \
-           --exactOptionalPropertyTypes",
-    nothing: "--noEmit --pretty --incremental --noErrorTruncation --diagnostics \
-              --extendedDiagnostics --listFiles --traceResolution --explainFiles \
-              --preserveWatchOutput --emitDeclarationOnly --declaration --force -f --outDir= \
-              --tsBuildInfoFile= --generateTrace= --locale=",
-    other: "-b --build --skipLibCheck -p= --project= --lib= -t= --target= -m= --module= --types= \
-            --jsx= --moduleResolution=",
-    ..NONE
-};
+const NX: Table = &[
+    (Package, "-p= --projects= --project="),
+    (
+        LeavesOut,
+        "--exclude= --base= --head= --files= --uncommitted --untracked",
+    ),
+    (More, "--all"),
+    (
+        Nothing,
+        "--skip-nx-cache --skipNxCache --nx-bail --nxBail --no-cloud --no-tui --tui= \
+         --parallel= --maxParallel= --output-style= --outputStyle= --runner=",
+    ),
+    (
+        Other,
+        "-c= --configuration= -t= --target= --targets= --args=",
+    ),
+];
 
-const ESLINT: Table = Table {
-    out: "--ignore-pattern= --ignore-path= --quiet",
-    more: "--max-warnings= --report-unused-* --no-inline-config --no-ignore",
-    nothing: "--fix --fix-dry-run --cache --no-cache --no-error-on-unmatched-pattern \
-              --pass-on-no-patterns --no-warn-ignored --stats --exit-on-fatal-error --fix-type= \
-              --cache-location= --cache-file= --cache-strategy= -f= --format= -o= --output-file= \
-              --concurrency=",
-    other: "-c= --config= --no-eslintrc --no-config-lookup --ext= --rule= --rulesdir= --plugin= \
-            --parser= --parser-options= --env= --global= --flag= --suppress-* \
-            --suppressions-location= --resolve-plugins-relative-to=",
-    ..NONE
-};
+const TSC: Table = &[
+    (
+        More,
+        "--strict --strict* --noUnused* --noImplicit* --noUnchecked* --noFallthrough* \
+         --exactOptionalPropertyTypes",
+    ),
+    (
+        Nothing,
+        "--noEmit --pretty --incremental --noErrorTruncation --diagnostics \
+         --extendedDiagnostics --listFiles --traceResolution --explainFiles \
+         --preserveWatchOutput --emitDeclarationOnly --declaration --force -f --outDir= \
+         --tsBuildInfoFile= --generateTrace= --locale=",
+    ),
+    (
+        Other,
+        "-b --build --skipLibCheck -p= --project= --lib= -t= --target= -m= --module= --types= \
+         --jsx= --moduleResolution=",
+    ),
+];
 
-const SVELTE_CHECK: Table = Table {
-    out: "--ignore=",
-    more: "--fail-on-warnings",
-    nothing: "--preserveWatchOutput --output= --workspace=",
-    other: "--no-tsconfig --tsgo --incremental --tsconfig= --threshold= --compiler-warnings= \
-            --diagnostic-sources=",
-    ..NONE
-};
+const ESLINT: Table = &[
+    (LeavesOut, "--ignore-pattern= --ignore-path="),
+    (
+        More,
+        "--max-warnings= --report-unused-* --no-inline-config --no-ignore",
+    ),
+    (
+        Nothing,
+        "--quiet --fix --fix-dry-run --cache --no-cache --no-error-on-unmatched-pattern \
+         --pass-on-no-patterns --no-warn-ignored --stats --exit-on-fatal-error --fix-type= \
+         --cache-location= --cache-file= --cache-strategy= -f= --format= -o= --output-file= \
+         --concurrency=",
+    ),
+    (
+        Other,
+        "-c= --config= --no-eslintrc --no-config-lookup --ext= --rule= --rulesdir= --plugin= \
+         --parser= --parser-options= --env= --global= --flag= --suppress-* \
+         --suppressions-location= --resolve-plugins-relative-to=",
+    ),
+];
 
-const BIOME: Table = Table {
-    only: &[("rule", "--only=")],
-    out: "--skip= --changed --staged --since=",
-    more: "--error-on-warnings",
-    nothing: "--write --fix --apply --apply-unsafe --unsafe --no-errors-on-unmatched \
-              --use-server --max-diagnostics= --reporter= --colors= --log-level= --log-kind= \
-              --files-max-size=",
-    other: "--diagnostic-level= --config-path= --stdin-file-path=",
-    ..NONE
-};
+const SVELTE_CHECK: Table = &[
+    (LeavesOut, "--ignore="),
+    (More, "--fail-on-warnings"),
+    (Nothing, "--preserveWatchOutput --output= --workspace="),
+    (
+        Other,
+        "--no-tsconfig --tsgo --incremental --tsconfig= --threshold= --compiler-warnings= \
+         --diagnostic-sources=",
+    ),
+];
 
-const BUILD: Table = Table {
-    nothing: "--clearScreen --emptyOutDir -l= --logLevel= --outDir= --sourcemap",
-    ..NONE
-};
+const BIOME: Table = &[
+    (Only(RULE), "--only="),
+    (LeavesOut, "--skip= --changed --staged --since="),
+    (More, "--error-on-warnings"),
+    (
+        Nothing,
+        "--write --fix --apply --apply-unsafe --unsafe --no-errors-on-unmatched \
+         --use-server --max-diagnostics= --reporter= --colors= --log-level= --log-kind= \
+         --files-max-size=",
+    ),
+    (
+        Other,
+        "--diagnostic-level= --config-path= --stdin-file-path=",
+    ),
+];
+
+const BUILD: Table = &[(
+    Nothing,
+    "--clearScreen --emptyOutDir -l= --logLevel= --outDir= --sourcemap",
+)];
 
 // ── Ruby, PHP, Elixir ───────────────────────────────────────────────
 
-const RSPEC: Table = Table {
-    only: &[
-        ("name", "-e= --example= -E= --example-matches="),
-        ("tag", "-t= --tag="),
-        ("pattern", "-P= --pattern="),
-    ],
-    out: "--exclude-pattern= --only-failures -n --next-failure",
-    nothing: "-b --backtrace -c --force-color --force-colour -w --warnings --fail-fast \
-              --no-fail-fast -p --profile --no-profile -X --drb --no-drb -f= --format= -o= \
-              --out= --seed= --order= --deprecation-out= -I= --drb-port=",
-    other: "-r= --require= -O= --options= --bisect --failure-exit-code= --error-exit-code=",
-    ..NONE
-};
+const RSPEC: Table = &[
+    (Only("name"), "-e= --example= -E= --example-matches="),
+    (Only("tag"), "-t= --tag="),
+    (Only("pattern"), "-P= --pattern="),
+    (
+        LeavesOut,
+        "--exclude-pattern= --only-failures -n --next-failure",
+    ),
+    (More, "--seed="),
+    (
+        Nothing,
+        "-b --backtrace -c --force-color --force-colour -w --warnings --fail-fast \
+         --no-fail-fast -p --profile --no-profile -X --drb --no-drb -f= --format= -o= \
+         --out= --deprecation-out= -I= --drb-port=",
+    ),
+    (
+        Other,
+        "-r= --require= -O= --options= --bisect --order= --failure-exit-code= \
+         --error-exit-code=",
+    ),
+];
 
-const MINITEST: Table = Table {
-    only: &[("name", "-n= --name= -i= --include=")],
-    out: "--exclude= -x=",
-    nothing: "-f --fail-fast -b --backtrace -d --defer-output -c -p --pride --show-skips \
-              --no-plugins -w --warnings -s= --seed= -j= --jobs=",
-    other: "-e= --environment=",
-    ..NONE
-};
+const MINITEST: Table = &[
+    (Only("name"), "-n= --name= -i= --include="),
+    (LeavesOut, "--exclude= -x="),
+    (More, "-s= --seed="),
+    (
+        Nothing,
+        "-f --fail-fast -b --backtrace -d --defer-output -c -p --pride --show-skips \
+         --no-plugins -w --warnings -j= --jobs=",
+    ),
+    (Other, "-e= --environment="),
+];
 
-const PHPUNIT: Table = Table {
-    only: &[
-        ("name", "--filter= --run-test-id="),
-        ("suite", "--testsuite="),
-        ("group", "--group="),
-        ("covers", "--covers= --uses="),
-    ],
-    out: "--exclude-filter= --exclude-testsuite= --exclude-group= --dirty --todos --shard= \
-          --only-impacted --impacted-by= --impacted-by-file=",
-    more: "--coverage --min= --strict-* --require-coverage-contribution --disallow-test-output \
-           --enforce-time-limit --fail-on-* --type-coverage --all",
-    nothing: "--testdox --testdox-summary --stop-on-* --display-* --no-results --no-output \
-              --no-logging --no-coverage --process-isolation --compact --teamcity --stderr \
-              --reverse-list --reverse-order --random-order --resolve-dependencies \
-              --ignore-dependencies --cache-result --do-not-cache-result --profile --bail -p \
-              --parallel --recreate-databases --coverage-text --branch-coverage --path-coverage \
-              --processes= --columns= --order-by= --random-seed= --random-order-seed= \
-              --cache-directory= --log-*= --coverage-*= --testdox-html= --testdox-text=",
-    other: "-c= --configuration= --bootstrap= -d= --include-path= --extension= --use-baseline= \
-            --test-suffix= --no-configuration --no-extensions --env= --do-not-fail-on-*",
-    ..NONE
-};
+const PHPUNIT: Table = &[
+    (Only("name"), "--filter= --run-test-id="),
+    (Only("suite"), "--testsuite="),
+    (Only("group"), "--group="),
+    (Only("covers"), "--covers= --uses="),
+    (
+        LeavesOut,
+        "--exclude-filter= --exclude-testsuite= --exclude-group= --dirty --todos --shard= \
+         --only-impacted --impacted-by= --impacted-by-file=",
+    ),
+    (
+        More,
+        "--coverage --min= --strict-* --require-coverage-contribution --disallow-test-output \
+         --enforce-time-limit --fail-on-* --type-coverage --all --ci --repeat= --random-order \
+         --random-seed= --random-order-seed= --reverse-order",
+    ),
+    (Less, "--retry"),
+    (
+        Nothing,
+        "--testdox --testdox-summary --stop-on-* --display-* --no-results --no-output \
+         --no-logging --no-coverage --process-isolation --compact --teamcity --stderr \
+         --reverse-list --resolve-dependencies \
+         --ignore-dependencies --cache-result --do-not-cache-result --profile --bail -p \
+         --parallel --recreate-databases --coverage-text --branch-coverage --path-coverage \
+         --processes= --columns= \
+         --cache-directory= --log-*= --coverage-*= --testdox-html= --testdox-text=",
+    ),
+    (
+        Other,
+        "-c= --configuration= --bootstrap= -d= --include-path= --extension= --use-baseline= \
+         --test-suffix= --no-configuration --no-extensions --env= --do-not-fail-on-* \
+         --order-by=",
+    ),
+];
 
-const MIX: Table = Table {
-    only: &[("tag", "--only=")],
-    out: "--exclude= --failed --stale --partitions=",
-    more: "--include= --warnings-as-errors --cover",
-    nothing: "--force --trace --raise --no-compile --no-deps-check --no-archives-check \
-              --no-elixir-version-check --preload-modules --listen-on-stdin --seed= --slowest= \
-              --slowest-modules= --timeout= --max-cases= --max-failures= --formatter= \
-              --profile-require= --export-coverage=",
-    ..NONE
-};
+const MIX: Table = &[
+    (Only("tag"), "--only="),
+    (LeavesOut, "--exclude= --failed --stale --partitions="),
+    (
+        More,
+        "--include= --warnings-as-errors --cover --seed= --repeat-until-failure=",
+    ),
+    (Less, "--max-cases=1"),
+    (
+        Nothing,
+        "--force --trace --raise --no-compile --no-deps-check --no-archives-check \
+         --no-elixir-version-check --preload-modules --listen-on-stdin --seed=0 --slowest= \
+         --slowest-modules= --timeout= --max-cases= --max-failures= --formatter= \
+         --profile-require= --export-coverage=",
+    ),
+];
 
 // ── Swift, .NET, Dart, Zig, C, shell ────────────────────────────────
 
-const SWIFT: Table = Table {
-    only: &[("name", "--filter= -s= --specifier=")],
-    out: "--skip= --disable-xctest --disable-swift-testing",
-    more: "--sanitize=",
-    nothing: "--parallel --no-parallel --skip-build --skip-update --enable-code-coverage \
-              --disable-code-coverage --enable-xctest --enable-swift-testing --disable-sandbox \
-              --disable-automatic-resolution --force-resolved-versions --very-verbose --vv \
-              --num-workers= --package-path= --build-path= --scratch-path= --cache-path= -j= \
-              --jobs= --xunit-output= --attachments-path= --event-stream-output-path=",
-    other: "-c= --configuration= --triple= --swift-sdk= --arch= --traits= --build-system= \
-            --product= --target= -Xswiftc= -Xcc= -Xlinker= -Xcxx=",
-    ..NONE
-};
+const SWIFT: Table = &[
+    (Only("name"), "--filter= -s= --specifier="),
+    (
+        LeavesOut,
+        "--skip= --disable-xctest --disable-swift-testing",
+    ),
+    (More, "--sanitize="),
+    (Less, "--no-parallel"),
+    (
+        Nothing,
+        "--parallel --skip-build --skip-update --enable-code-coverage \
+         --disable-code-coverage --enable-xctest --enable-swift-testing --disable-sandbox \
+         --disable-automatic-resolution --force-resolved-versions --very-verbose --vv \
+         --num-workers= --package-path= --build-path= --scratch-path= --cache-path= -j= \
+         --jobs= --xunit-output= --attachments-path= --event-stream-output-path=",
+    ),
+    (
+        Other,
+        "-c= --configuration= --triple= --swift-sdk= --arch= --traits= --build-system= \
+         --product= --target= -Xswiftc= -Xcc= -Xlinker= -Xcxx=",
+    ),
+];
 
-const XCODE: Table = Table {
-    only: &[
-        ("name", "-only-testing="),
-        ("configuration", "-only-test-configuration="),
-    ],
-    out: "-skip-testing= -skip-test-configuration=",
-    more: "-enableThreadSanitizer= -enableAddressSanitizer= -enableUndefinedBehaviorSanitizer=",
-    nothing: "-quiet -verbose -json -retry-tests-on-failure -allowProvisioningUpdates \
-              -allowProvisioningDeviceRegistration -skipPackagePluginValidation \
-              -skipMacroValidation -skipPackageUpdates -parallelizeTargets \
-              -onlyUsePackageVersionsFromResolvedFile -disableAutomaticPackageResolution \
-              -hideShellScriptEnvironment -showBuildTimingSummary -resultBundlePath= \
-              -resultStreamPath= -derivedDataPath= -clonedSourcePackagesDirPath= \
-              -packageCachePath= -parallel-testing-enabled= -parallel-testing-worker-count= \
-              -maximum-parallel-testing-workers= \
-              -maximum-concurrent-test-simulator-destinations= -test-iterations= \
-              -enableCodeCoverage= -jobs= -destination-timeout= -collect-test-diagnostics= \
-              -test-timeouts-enabled=",
-    other: "-scheme= -project= -workspace= -testPlan= -configuration= -sdk= -arch= -target= \
-            -xctestrun= -xcconfig= -destination= -toolchain= -alltargets",
-    ..NONE
-};
+const XCODE: Table = &[
+    (Only("name"), "-only-testing="),
+    (Only("configuration"), "-only-test-configuration="),
+    (LeavesOut, "-skip-testing= -skip-test-configuration="),
+    (
+        More,
+        "-enableThreadSanitizer= -enableAddressSanitizer= -enableUndefinedBehaviorSanitizer= \
+         -test-iterations= -run-tests-until-failure",
+    ),
+    (Less, "-retry-tests-on-failure -parallel-testing-enabled=NO"),
+    (
+        Nothing,
+        "-quiet -verbose -json -allowProvisioningUpdates \
+         -allowProvisioningDeviceRegistration -skipPackagePluginValidation \
+         -skipMacroValidation -skipPackageUpdates -parallelizeTargets \
+         -onlyUsePackageVersionsFromResolvedFile -disableAutomaticPackageResolution \
+         -hideShellScriptEnvironment -showBuildTimingSummary -resultBundlePath= \
+         -resultStreamPath= -derivedDataPath= -clonedSourcePackagesDirPath= \
+         -packageCachePath= -parallel-testing-enabled= -parallel-testing-worker-count= \
+         -maximum-parallel-testing-workers= \
+         -maximum-concurrent-test-simulator-destinations= \
+         -enableCodeCoverage= -jobs= -destination-timeout= -collect-test-diagnostics= \
+         -test-timeouts-enabled=",
+    ),
+    (
+        Other,
+        "-scheme= -project= -workspace= -testPlan= -configuration= -sdk= -arch= -target= \
+         -xctestrun= -xcconfig= -destination= -toolchain= -alltargets",
+    ),
+];
 
-const DOTNET: Table = Table {
-    only: &[("name", "--filter=")],
-    nothing: "--no-build --no-restore --nologo --interactive --disable-build-servers --blame \
-              --blame-crash --blame-crash-collect-always --blame-hang --blame-hang-timeout= \
-              --blame-hang-dump-type= --blame-crash-dump-type= -l= --logger= --collect= \
-              --results-directory= -o= --output= --artifacts-path= -d= --diag= -v= --verbosity= \
-              -m -maxcpucount --tl --test-adapter-path= -clp",
-    other: "-c= --configuration= -f= --framework= -r= --runtime= -a= --arch= --os= -s= \
-            --settings= -p= --property= -e= --environment= -warnaserror --use-current-runtime",
-    ..NONE
-};
+const DOTNET: Table = &[
+    (Only("name"), "--filter="),
+    (Less, "--retry-failed-tests="),
+    (
+        Nothing,
+        "--no-build --no-restore --nologo --interactive --disable-build-servers --blame \
+         --blame-crash --blame-crash-collect-always --blame-hang --blame-hang-timeout= \
+         --blame-hang-dump-type= --blame-crash-dump-type= -l= --logger= --collect= \
+         --results-directory= -o= --output= --artifacts-path= -d= --diag= -v= --verbosity= \
+         -m -maxcpucount --tl --test-adapter-path= -clp",
+    ),
+    (
+        Other,
+        "-c= --configuration= -f= --framework= -r= --runtime= -a= --arch= --os= -s= \
+         --settings= -p= --property= -e= --environment= -warnaserror --use-current-runtime",
+    ),
+];
 
-const DART: Table = Table {
-    only: &[
-        ("name", "-n= --name= -N= --plain-name="),
-        ("tag", "-t= --tag= --tags="),
-    ],
-    out: "-x= --exclude-tag= --exclude-tags= --total-shards= --shard-index=",
-    more: "--run-skipped",
-    nothing: "--ignore-timeouts --chain-stack-traces --no-chain-stack-traces --no-retry \
-              --fail-fast --pub --no-pub --machine --verbose-trace --js-trace --offline \
-              --branch-coverage --track-widget-creation -r= --reporter= --file-reporter= -j= \
-              --concurrency= --timeout= --suite-load-timeout= --test-randomize-ordering-seed= \
-              --coverage= --coverage-path= --coverage-package=",
-    other: "-p= --platform= -c= --compiler= -P= --preset= -d= --device-id= --dart-define= \
-            --dart-define-from-file= --flavor= --enable-experiment= --web-renderer= \
-            --update-goldens --wasm --enable-impeller",
-    ..NONE
-};
+const DART: Table = &[
+    (Only("name"), "-n= --name= -N= --plain-name="),
+    (Only("tag"), "-t= --tag= --tags="),
+    (
+        LeavesOut,
+        "-x= --exclude-tag= --exclude-tags= --total-shards= --shard-index=",
+    ),
+    (
+        More,
+        "--run-skipped --no-retry --test-randomize-ordering-seed=",
+    ),
+    (Less, "-j=1 --concurrency=1"),
+    (
+        Nothing,
+        "--ignore-timeouts --chain-stack-traces --no-chain-stack-traces \
+         --fail-fast --pub --no-pub --machine --verbose-trace --js-trace --offline \
+         --branch-coverage --track-widget-creation -r= --reporter= --file-reporter= -j= \
+         --concurrency= --timeout= --suite-load-timeout= \
+         --coverage= --coverage-path= --coverage-package=",
+    ),
+    (
+        Other,
+        "-p= --platform= -c= --compiler= -P= --preset= -d= --device-id= --dart-define= \
+         --dart-define-from-file= --flavor= --enable-experiment= --web-renderer= \
+         --update-goldens --wasm --enable-impeller",
+    ),
+];
 
-const FLUTTER: Table = Table {
-    nothing: "--coverage --merge-coverage",
-    ..NONE
-};
+const FLUTTER: Table = &[(Nothing, "--coverage --merge-coverage")];
 
-const ZIG: Table = Table {
-    only: &[("name", "--test-filter= -Dtest-filter=")],
-    nothing: "-fincremental -fno-incremental --summary= -j* --cache-dir= --global-cache-dir=",
-    other: "-D*",
-    ..NONE
-};
+const ZIG: Table = &[
+    (Only("name"), "--test-filter= -Dtest-filter="),
+    (
+        Nothing,
+        "-fincremental -fno-incremental --summary= -j* --cache-dir= --global-cache-dir=",
+    ),
+    (Other, "-D*"),
+];
 
-const CTEST: Table = Table {
-    only: &[
-        ("name", "-R= --tests-regex="),
-        ("label", "-L= --label-regex="),
-        ("number", "-I= --tests-information="),
-    ],
-    out: "-E= --exclude-regex= -LE= --label-exclude= -FA= -FS= -FC= --rerun-failed",
-    nothing: "-V -VV --extra-verbose -Q -F --output-on-failure --stop-on-failure \
-              --schedule-random --no-label-summary --no-subproject-summary \
-              --no-compress-output -j= -j* --parallel= --timeout= --test-dir= --repeat= \
-              --repeat-until-fail= -O= --output-log= --output-junit= --max-width= --no-tests= \
-              --test-load= --test-output-size-passed= --test-output-size-failed=",
-    other: "-C= --build-config= --preset= -U --union",
-    ..NONE
-};
+const CTEST: Table = &[
+    (Only("name"), "-R= --tests-regex="),
+    (Only("label"), "-L= --label-regex="),
+    (Only("number"), "-I= --tests-information="),
+    (
+        LeavesOut,
+        "-E= --exclude-regex= -LE= --label-exclude= -FA= -FS= -FC= --rerun-failed",
+    ),
+    (
+        More,
+        "--repeat-until-fail= --repeat=until-fail* --schedule-random",
+    ),
+    (Less, "--repeat="),
+    (
+        Nothing,
+        "-V -VV --extra-verbose -Q -F --output-on-failure --stop-on-failure \
+         --no-label-summary --no-subproject-summary \
+         --no-compress-output -j= -j* --parallel= --timeout= --test-dir= \
+         -O= --output-log= --output-junit= --max-width= --no-tests= \
+         --test-load= --test-output-size-passed= --test-output-size-failed=",
+    ),
+    (Other, "-C= --build-config= --preset= -U --union"),
+];
 
-const BATS: Table = Table {
-    only: &[("name", "-f= --filter="), ("tag", "--filter-tags=")],
-    out: "--filter-status= --negative-filter=",
-    more: "-r --recursive",
-    nothing: "-t --tap -p --pretty -T --timing -x --trace --print-output-on-failure \
-              --show-output-of-passing-tests --no-tempdir-cleanup --verbose-run \
-              --no-parallelize-across-files --no-parallelize-within-files -j= --jobs= -F= \
-              --formatter= --report-formatter= -o= --output= --gather-test-outputs-in=",
-    ..NONE
-};
+const BATS: Table = &[
+    (Only("name"), "-f= --filter="),
+    (Only("tag"), "--filter-tags="),
+    (LeavesOut, "--filter-status= --negative-filter="),
+    (More, "-r --recursive"),
+    (
+        Nothing,
+        "-t --tap -p --pretty -T --timing -x --trace --print-output-on-failure \
+         --show-output-of-passing-tests --no-tempdir-cleanup --verbose-run \
+         --no-parallelize-across-files --no-parallelize-within-files -j= --jobs= -F= \
+         --formatter= --report-formatter= -o= --output= --gather-test-outputs-in=",
+    ),
+];
 
-const PROVE: Table = Table {
-    more: "-r --recurse",
-    nothing: "-l --lib -b --blib -f -o -s --shuffle -m --merge -Q --timer --comments --directives \
-              --failures --normalize --count --nocount --trap --parse -j= --jobs= -I= --harness= \
-              --formatter= -a= --archive=",
-    other: "--state= -e= --exec= --ext= --source= --rules= -P=",
-    ..NONE
-};
+const PROVE: Table = &[
+    (More, "-r --recurse -s --shuffle"),
+    (
+        Nothing,
+        "-l --lib -b --blib -f -o -m --merge -Q --timer --comments --directives \
+         --failures --normalize --count --nocount --trap --parse -j= --jobs= -I= --harness= \
+         --formatter= -a= --archive=",
+    ),
+    (Other, "--state= -e= --exec= --ext= --source= --rules= -P="),
+];
 
-const MAKE: Table = Table {
-    nothing: "-k --keep-going -s -B --always-make -w -i --ignore-errors --trace \
-              --no-print-directory --output-on-failure --output-sync -O -j= --jobs= -l= \
-              --load-average= -C= --directory= --build= --parallel=",
-    ..NONE
-};
+const MAKE: Table = &[(
+    Nothing,
+    "-k --keep-going -s -B --always-make -w -i --ignore-errors --trace \
+     --no-print-directory --output-on-failure --output-sync -O -j= --jobs= -l= \
+     --load-average= -C= --directory= --build= --parallel=",
+)];
 
 // ── Java ────────────────────────────────────────────────────────────
 
-const GRADLE: Table = Table {
-    only: &[("name", "--tests=")],
-    out: "-x= --exclude-task= -a --no-rebuild",
-    nothing: "-i --info -d -s --stacktrace -S --full-stacktrace -w --warn --daemon --no-daemon \
-              --continue --no-continue --rerun-tasks --rerun --rerun-task --build-cache \
-              --no-build-cache --configuration-cache --no-configuration-cache \
-              --configure-on-demand --no-configure-on-demand --parallel --no-parallel --offline \
-              --scan --no-scan --profile -U --refresh-dependencies --refresh-keys --write-locks \
-              --watch-fs --no-watch-fs --problems-report --no-problems-report --foreground \
-              --console= --warning-mode= --max-workers= --priority= -p= --project-dir= -g= \
-              --gradle-user-home= --project-cache-dir= --configuration-cache-problems= \
-              -Dorg.gradle.*",
-    other: "-P* -D* -b= --build-file= -c= --settings-file= -I= --init-script= --include-build=",
-    ..NONE
-};
+const GRADLE: Table = &[
+    (Only("name"), "--tests="),
+    (LeavesOut, "-x= --exclude-task= -a --no-rebuild"),
+    (
+        Nothing,
+        "-i --info -d -s --stacktrace -S --full-stacktrace -w --warn --daemon --no-daemon \
+         --continue --no-continue --rerun-tasks --rerun --rerun-task --build-cache \
+         --no-build-cache --configuration-cache --no-configuration-cache \
+         --configure-on-demand --no-configure-on-demand --parallel --no-parallel --offline \
+         --scan --no-scan --profile -U --refresh-dependencies --refresh-keys --write-locks \
+         --watch-fs --no-watch-fs --problems-report --no-problems-report --foreground \
+         --console= --warning-mode= --max-workers= --priority= -p= --project-dir= -g= \
+         --gradle-user-home= --project-cache-dir= --configuration-cache-problems= \
+         -Dorg.gradle.*",
+    ),
+    (
+        Other,
+        "-P* -D* -b= --build-file= -c= --settings-file= -I= --init-script= --include-build=",
+    ),
+];
 
-const MAVEN: Table = Table {
-    only: &[
-        ("name", "-Dtest= -Dit.test="),
-        ("group", "-Dgroups= -Dgroup="),
-    ],
-    package: "-pl= --projects=",
-    out: "-DskipITs -DskipUTs -DexcludedGroups= -rf= --resume-from= -N --non-recursive",
-    nothing: "-B --batch-mode -o --offline -U --update-snapshots -e --errors -X -ntp \
-              --no-transfer-progress -nsu --no-snapshot-updates -ff --fail-fast -fae \
-              --fail-at-end -V --show-version -am --also-make -amd --also-make-dependents -C \
-              --strict-checksums -c --lax-checksums -T* --threads= -l= --log-file= \
-              -Dstyle.color= -DfailIfNoTests= -Dsurefire.failIfNoSpecifiedTests= \
-              -Dsurefire.useFile= -DtrimStackTrace= -Dmaven.repo.local=",
-    other: "-P* --activate-profiles= -D* -f= --file= -s= --settings= -gs= --global-settings= -t= \
-            --toolchains=",
-    ..NONE
-};
+const MAVEN: Table = &[
+    (Only("name"), "-Dtest= -Dit.test="),
+    (Only("group"), "-Dgroups= -Dgroup="),
+    (Package, "-pl= --projects="),
+    (
+        LeavesOut,
+        "-DskipITs -DskipUTs -DexcludedGroups= -rf= --resume-from= -N --non-recursive",
+    ),
+    (
+        Less,
+        "-Dsurefire.rerunFailingTestsCount= -Dfailsafe.rerunFailingTestsCount=",
+    ),
+    (
+        Nothing,
+        "-B --batch-mode -o --offline -U --update-snapshots -e --errors -X -ntp \
+         --no-transfer-progress -nsu --no-snapshot-updates -ff --fail-fast -fae \
+         --fail-at-end -V --show-version -am --also-make -amd --also-make-dependents -C \
+         --strict-checksums -c --lax-checksums -T* --threads= -l= --log-file= \
+         -Dstyle.color= -DfailIfNoTests= -Dsurefire.failIfNoSpecifiedTests= \
+         -Dsurefire.useFile= -DtrimStackTrace= -Dmaven.repo.local=",
+    ),
+    (
+        Other,
+        "-P* --activate-profiles= -D* -f= --file= -s= --settings= -gs= --global-settings= -t= \
+         --toolchains=",
+    ),
+];
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use Means::*;
 
     #[test]
     fn what_an_option_says() {
@@ -970,71 +1379,74 @@ mod tests {
     /// An option in two lists of one tool is a mistake in one of them.
     #[test]
     fn no_option_is_listed_twice() {
-        let tables: [(&str, &Table); 46] = [
-            ("COMMON", &COMMON),
-            ("NPM", &NPM),
-            ("PNPM", &PNPM),
-            ("YARN", &YARN),
-            ("MANAGER", &MANAGER),
-            ("LERNA", &LERNA),
-            ("CARGO", &CARGO),
-            ("CARGO_TEST", &CARGO_TEST),
-            ("CARGO_BUILD", &CARGO_BUILD),
-            ("GO", &GO),
-            ("GOLANGCI", &GOLANGCI),
-            ("PYTEST", &PYTEST),
-            ("UNITTEST", &UNITTEST),
-            ("TOX", &TOX),
-            ("NOX", &NOX),
-            ("RUFF", &RUFF),
-            ("MYPY", &MYPY),
-            ("PYRIGHT", &PYRIGHT),
-            ("FLAKE8", &FLAKE8),
-            ("JS", &JS),
-            ("JEST", &JEST),
-            ("MOCHA", &MOCHA),
-            ("PLAYWRIGHT", &PLAYWRIGHT),
-            ("CYPRESS", &CYPRESS),
-            ("AVA", &AVA),
-            ("DENO", &DENO),
-            ("TURBO", &TURBO),
-            ("NX", &NX),
-            ("TSC", &TSC),
-            ("ESLINT", &ESLINT),
-            ("SVELTE_CHECK", &SVELTE_CHECK),
-            ("BIOME", &BIOME),
-            ("BUILD", &BUILD),
-            ("RSPEC", &RSPEC),
-            ("MINITEST", &MINITEST),
-            ("PHPUNIT", &PHPUNIT),
-            ("MIX", &MIX),
-            ("SWIFT", &SWIFT),
-            ("XCODE", &XCODE),
-            ("DOTNET", &DOTNET),
-            ("DART", &DART),
-            ("FLUTTER", &FLUTTER),
-            ("ZIG", &ZIG),
-            ("CTEST", &CTEST),
-            ("BATS", &BATS),
-            ("PROVE", &PROVE),
+        let tables = [
+            ("COMMON", COMMON),
+            ("NPM", NPM),
+            ("PNPM", PNPM),
+            ("BUN_RUN", BUN_RUN),
+            ("YARN", YARN),
+            ("MANAGER", MANAGER),
+            ("LERNA", LERNA),
+            ("PDM", PDM),
+            ("HATCH", HATCH),
+            ("PIPENV", PIPENV),
+            ("PIXI", PIXI),
+            ("COMPOSER", COMPOSER),
+            ("CARGO", CARGO),
+            ("CARGO_TEST", CARGO_TEST),
+            ("CARGO_BUILD", CARGO_BUILD),
+            ("GO", GO),
+            ("GINKGO", GINKGO),
+            ("GOLANGCI", GOLANGCI),
+            ("FORGE", FORGE),
+            ("PYTEST", PYTEST),
+            ("UNITTEST", UNITTEST),
+            ("TOX", TOX),
+            ("NOX", NOX),
+            ("COVERAGE", COVERAGE),
+            ("RUFF", RUFF),
+            ("MYPY", MYPY),
+            ("PYRIGHT", PYRIGHT),
+            ("FLAKE8", FLAKE8),
+            ("JS", JS),
+            ("JEST", JEST),
+            ("BUN", BUN),
+            ("MOCHA", MOCHA),
+            ("PLAYWRIGHT", PLAYWRIGHT),
+            ("CYPRESS", CYPRESS),
+            ("AVA", AVA),
+            ("DENO", DENO),
+            ("TURBO", TURBO),
+            ("NX", NX),
+            ("TSC", TSC),
+            ("ESLINT", ESLINT),
+            ("SVELTE_CHECK", SVELTE_CHECK),
+            ("BIOME", BIOME),
+            ("BUILD", BUILD),
+            ("RSPEC", RSPEC),
+            ("MINITEST", MINITEST),
+            ("PHPUNIT", PHPUNIT),
+            ("MIX", MIX),
+            ("SWIFT", SWIFT),
+            ("XCODE", XCODE),
+            ("DOTNET", DOTNET),
+            ("DART", DART),
+            ("FLUTTER", FLUTTER),
+            ("ZIG", ZIG),
+            ("CTEST", CTEST),
+            ("BATS", BATS),
+            ("PROVE", PROVE),
+            ("MAKE", MAKE),
+            ("GRADLE", GRADLE),
+            ("MAVEN", MAVEN),
         ];
-        for (name, table) in
-            tables
-                .into_iter()
-                .chain([("MAKE", &MAKE), ("GRADLE", &GRADLE), ("MAVEN", &MAVEN)])
-        {
-            let only = table.only.iter().map(|(_, list)| *list);
-            let lists = only.chain([
-                table.package,
-                table.all_packages,
-                table.out,
-                table.more,
-                table.nothing,
-                table.other,
-            ]);
+        for (name, table) in tables {
             let mut seen = std::collections::HashSet::new();
-            for word in lists.flat_map(str::split_ascii_whitespace) {
-                let option = word.trim_end_matches('=');
+            for option in table
+                .iter()
+                .flat_map(|(_, list)| list.split_ascii_whitespace())
+            {
+                let option = option.strip_suffix('=').unwrap_or(option);
                 assert!(seen.insert(option), "{name}: {option}");
             }
         }

@@ -1353,7 +1353,7 @@ fn patch_files(patch: &str) -> Vec<(RawKind, Option<EditedLines>)> {
             can_move = false;
         } else if let Some((_, Some(lines))) = edits.last_mut() {
             if !trimmed.starts_with("***") {
-                count_line(lines, line);
+                lines.diff(line);
             }
         }
     }
@@ -1389,7 +1389,7 @@ fn recorded_change(
         "update" => {
             // Only hunks, without the two lines that name the files.
             for line in text("unified_diff").lines() {
-                count_line(&mut lines, line);
+                lines.diff(line);
             }
             match non_empty_str(change.get("move_path")) {
                 Some(target) => file_edit(FileOp::Move, in_folder(target), Some(in_folder(path))),
@@ -1411,15 +1411,6 @@ fn file_edit(op: FileOp, path: String, from_path: Option<String>) -> RawKind {
         path,
         from_path,
         status: None,
-    }
-}
-
-/// Counts a line of a diff when it adds or removes one.
-fn count_line(lines: &mut EditedLines, line: &str) {
-    if let Some(added) = line.strip_prefix('+') {
-        lines.add(added);
-    } else if let Some(removed) = line.strip_prefix('-') {
-        lines.remove(removed);
     }
 }
 

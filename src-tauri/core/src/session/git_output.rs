@@ -1,5 +1,5 @@
-//! What git printed about the files that it changed, for the review card
-//! ([`super::review_work`]).
+//! What git printed about the files that it changed, and `rm` about those
+//! that were not there, for the review card ([`super::review_work`]).
 //!
 //! `git stash` can have had nothing to put away, `git stash pop` can have
 //! stopped at a conflict, and `git pull` can have found nothing new. The
@@ -28,6 +28,58 @@ pub enum GitSaid {
     UpToDate,
     /// `git merge` or `git pull` put the files at another commit as it is.
     FastForward,
+    /// `git commit` made one.
+    Committed,
+    /// A git command did nothing.
+    Failed,
+}
+
+/// The files that `command` was to take away, move, copy or put back and that
+/// it did not, by what `rm`, `mv`, `cp` or git printed.
+pub(crate) fn not_there(command: &str, text: &str) -> Vec<String> {
+    static LINE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?xm)^(?:
+            (?:\S*/)?(?:rm|mv|cp|unlink|trash):\ (?:cannot\ (?:[a-z]+\ )+)?
+                ['‘]?(?<path>.+?)['’]?(?:\ for\ reading)?
+                :\ (?:No\ such\ file\ or\ directory|Permission\ denied|Read-only\ file\ system)
+            | (?:fatal|error):\ pathspec\ '(?<spec>.+)'\ did\ not\ match\ any\ file.*
+            )\s*$",
+        )
+        .expect("a valid pattern")
+    });
+    let words = ["rm", "mv", "cp", "unlink", "trash", "git"];
+    if !words.iter().any(|word| command.contains(word)) {
+        return Vec::new();
+    }
+    let found = LINE.captures_iter(text);
+    found
+        .filter_map(|line| line.name("path").or(line.name("spec")))
+        .map(|path| path.as_str().to_string())
+        .collect()
+}
+
+/// The files that a command was to read and that were not there, by what the
+/// programs of its output `text` print.
+pub(crate) fn missing_files(text: &str) -> Vec<String> {
+    static LINE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?xim)^\ *(?:
+            [^\s:]+:\ (?:line\ \d+:\ |\d+:\ )?
+                (?:(?:cannot|can't|could\ not)\ (?:open|access|stat|read|find)\ (?:file\ )?)?
+                ['‘]?(?<path>[^\s'‘’:]+)['’]?(?:\ for\ reading)?
+                (?::\ |\ \()no\ such\ file\ or\ directory\)?
+            | (?:\S+\ )?no\ such\ file\ or\ directory:\ (?<named>\S+)
+            )\s*$",
+        )
+        .expect("a valid pattern")
+    });
+    if !text.contains("o such file or directory") {
+        return Vec::new();
+    }
+    let found = LINE.captures_iter(text);
+    let paths = found.filter_map(|line| line.name("path").or(line.name("named")));
+    paths.map(|path| path.as_str().to_string()).collect()
 }
 
 /// What the output `text` of `command` says, in its order.
@@ -47,15 +99,23 @@ pub(crate) fn git_said(command: &str, text: &str) -> Vec<GitSaid> {
                 r"^(?:Already up[ -]to[ -]date\.|Current branch .+ is up to date\.)$",
             ),
             (GitSaid::FastForward, r"^Fast-forward$"),
+            (
+                GitSaid::Committed,
+                r"^\[(?:detached HEAD|\S+)(?: \(root-commit\))? [0-9a-f]{7,64}\] ",
+            ),
+            (
+                GitSaid::Failed,
+                r"^(?:fatal: |error: (?:pathspec|unable to|cannot|could not|Your local changes|you need to resolve))",
+            ),
         ]
         .into_iter()
         .map(|(said, line)| (said, Regex::new(line).expect("a valid pattern")))
         .collect()
     });
-    if !["stash", "merge", "pull", "rebase"]
-        .iter()
-        .any(|word| command.contains(word))
-    {
+    let words = [
+        "stash", "merge", "pull", "rebase", "add", "commit", "checkout", "restore", "stage",
+    ];
+    if !command.contains("git") || !words.iter().any(|word| command.contains(word)) {
         return Vec::new();
     }
     text.lines()
@@ -121,5 +181,50 @@ mod tests {
         assert_eq!(git_said("git merge fix", merged), []);
         // A test of a git tool prints such lines too.
         assert_eq!(git_said("npm test", "No local changes to save"), []);
+    }
+
+    #[test]
+    fn files_that_a_command_was_to_read() {
+        for line in [
+            "cat: .env: No such file or directory",
+            "head: cannot open '.env' for reading: No such file or directory",
+            "sed: can't read .env: No such file or directory",
+            "/usr/bin/grep: .env: No such file or directory",
+            "awk: cannot open .env (No such file or directory)",
+            "bash: line 3: .env: No such file or directory",
+            "zsh:1: no such file or directory: .env",
+            "(eval):source:1: no such file or directory: .env",
+        ] {
+            let text = format!("$ go\n{line}\ndone\n");
+            assert_eq!(missing_files(&text), [".env"], "{line}");
+        }
+        for line in [
+            "Error: ENOENT: no such file or directory, open '.env'",
+            "It says No such file or directory",
+            "cat: .env: Permission denied",
+        ] {
+            assert_eq!(missing_files(line), Vec::<String>::new(), "{line}");
+        }
+    }
+
+    #[test]
+    fn files_that_were_not_there() {
+        for line in [
+            "rm: cannot remove 'test/a.test.ts': No such file or directory",
+            // macOS
+            "rm: test/a.test.ts: No such file or directory",
+            "mv: cannot stat 'test/a.test.ts': No such file or directory",
+            "fatal: pathspec 'test/a.test.ts' did not match any files",
+        ] {
+            let text = format!("removing\n{line}\ndone");
+            assert_eq!(
+                not_there("rm a || true", &text),
+                ["test/a.test.ts"],
+                "{line}"
+            );
+        }
+        assert_eq!(not_there("rm a", "removed 'a'"), Vec::<String>::new());
+        let other = "cat: a: No such file or directory";
+        assert_eq!(not_there("cat a; rm b", other), Vec::<String>::new());
     }
 }

@@ -6,16 +6,25 @@
 //! passes: those are other tests. The words of the commands are all there is
 //! to go by, and for Cargo the manifests on disk, so the answer can also be
 //! that they do not tell. What an option says is in
-//! [`super::review_options`].
+//! [`super::review_options`], what starts a run in
+//! [`super::review_launchers`], and which files a name stands for in
+//! [`super::review_names`].
 
-use super::review::CheckKind;
-use super::review_options::{manager_meaning, meaning, Meaning, Means, ENVIRONMENT, PATH, TARGET};
+use super::command_files::is_open;
+use super::review::{absolute_path, CheckKind};
+use super::review_launchers::{
+    folders_on_path, is_same_version, language_of as version_of, launch, split_version, TOOL,
+};
+use super::review_names::{beside_tests, can_share, holds, names_in, words_of};
+use super::review_options::{
+    manager_meaning, meaning, Meaning, Means, ENVIRONMENT, PATH, RULE, TARGET,
+};
 use super::review_places::Manifest;
 use super::review_runners::{
-    is_interpreter, is_test_file, known_tool, launched, manager_command, name_kind, name_parts,
-    run_in, tool_name, MANAGER_OPTIONS,
+    is_interpreter, is_test_file, known_tool, manager_command, name_kind, name_parts, past_options,
+    run_in, tool_name,
 };
-use super::shell::{is_assignment, program_name, skip_options, SHELL_PROGRAMS};
+use super::shell::{is_assignment, Segment, SHELL_PROGRAMS};
 use super::test_output::Runner;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -34,11 +43,18 @@ pub(super) struct Scope {
     only: BTreeMap<String, BTreeSet<String>>,
     packages: Packages,
     /// Its other options, with their values: those that leave tests out,
-    /// those with which more run or fail, and those that make it another
-    /// run. One that says nothing about that is in none of them.
+    /// those with which more run or fail, those with which less fails, and
+    /// those that make it another run. One that says nothing about that is
+    /// in none of them.
     left_out: BTreeSet<String>,
     more: BTreeSet<String>,
+    less: BTreeSet<String>,
     other: BTreeSet<String>,
+    /// What it runs with, by what that is the version of: `python`.
+    with: BTreeMap<&'static str, String>,
+    /// Its words name something that the record does not tell: `pytest
+    /// $FILES`.
+    is_open: bool,
     /// The language of the code that it is about. `None`: any.
     pub language: Option<&'static str>,
     /// Where it runs. `None`: not known.
@@ -83,15 +99,18 @@ const SCRIPT: &str = "script";
 // ── Reading a command ───────────────────────────────────────────────
 
 impl Scope {
-    /// Of the run that `words` are, in `folder`. `manifest`: see
+    /// Of the run that `segment` is, in `folder`. `around`: what the
+    /// commands around it say about it. `manifest`: see
     /// [`super::review_places::Places::manifest`].
     pub fn of(
-        words: &[String],
+        segment: &Segment,
+        around: &[Meaning],
         folder: Option<PathBuf>,
         manifest: impl Fn(&Path) -> Manifest,
     ) -> Option<Self> {
-        let found = run_in(words)?;
-        let program = launched(words)?;
+        let words = words_of(segment);
+        let found = run_in(&words)?;
+        let launch = launch(&words)?;
         let mut scope = Self {
             kind: found.kind,
             runner: found.runner,
@@ -101,37 +120,26 @@ impl Scope {
             packages: Packages::Default(None),
             left_out: BTreeSet::new(),
             more: BTreeSet::new(),
+            less: BTreeSet::new(),
             other: BTreeSet::new(),
+            with: BTreeMap::new(),
+            is_open: launch.program.iter().any(|word| is_open(word)),
             language: None,
             folder,
         };
-        scope.read_launcher(&words[..words.len() - program.len()]);
-        let name = tool_name(&program[0]);
+        let (program, args) = launch.program.split_first()?;
+        let name = tool_name(program);
         if matches!(name.as_str(), "npm" | "pnpm" | "yarn" | "bun") {
-            scope.read_script(&name, &program[1..])?;
+            scope.read_script(&name, args)?;
         } else {
-            scope.read_tool(&name, program)?;
+            scope.read_tool(&name, launch.program)?;
+        }
+        for said in around.iter().chain(&launch.says) {
+            scope.add_option(said.clone());
         }
         scope.language = language(scope.runner, &scope.tool[0]);
         scope.fill_in(manifest);
         Some(scope)
-    }
-
-    /// The words before the program: what is set for it, and the container
-    /// that it runs in.
-    fn read_launcher(&mut self, words: &[String]) {
-        for word in words.iter().filter(|word| is_assignment(word)) {
-            self.add_variable(word);
-        }
-        let is_container = |word: &String| {
-            let name = program_name(word);
-            ["docker", "podman", "docker-compose", "kubectl"].contains(&name.as_str())
-        };
-        if let Some(at) = words.iter().position(is_container) {
-            let names = words[at..].iter().filter(|word| !word.starts_with('-'));
-            let names: Vec<&str> = names.map(String::as_str).collect();
-            self.other.insert(names.join(" "));
-        }
     }
 
     /// The arguments of a package manager: a script of the package, or a tool
@@ -140,7 +148,7 @@ impl Scope {
         let at = manager_command(manager, args);
         let is_run = matches!(args.get(at)?.as_str(), "run" | "run-script");
         let script = match is_run {
-            true => skip_options(args, at + 1, MANAGER_OPTIONS),
+            true => past_options(manager, args, at + 1),
             false => at,
         };
         let (name, rest) = args.get(script..)?.split_first()?;
@@ -202,7 +210,7 @@ impl Scope {
             "py.test" => "pytest",
             "gotestsum" => "go",
             "gmake" => "make",
-            "mvnw" => "mvn",
+            "mvnw" | "mvnd" => "mvn",
             "gradlew" => "gradle",
             _ if known_tool(name, &words[1..]).is_some() => name,
             // `bash scripts/test.sh` is `./scripts/test.sh`.
@@ -269,6 +277,12 @@ impl Scope {
                 }
             });
             if let Some(value) = value {
+                // `-p no:django` is another option than `-p`.
+                let of_value = meaning(&format!("{word}={value}"));
+                let of_value = of_value.filter(|of_value| of_value.means != Means::Unknown);
+                if let Some(of_value) = of_value.filter(|_| option.has_next) {
+                    option.means = of_value.means;
+                }
                 // It can be a test as well.
                 if option.means == Means::Unknown && value.contains(['/', '.', ':']) {
                     others.push(value);
@@ -295,7 +309,7 @@ impl Scope {
         match option.means {
             Means::Nothing => {}
             // `--coverage=false`
-            Means::More | Means::LeavesOut if value == "false" => {}
+            Means::More | Means::LeavesOut | Means::Less if value == "false" => {}
             Means::Only(PATH) => self.add_name(&value),
             Means::Only(kind) => {
                 // `--test login` and `--lib`, but `login` for `-k login`
@@ -315,8 +329,54 @@ impl Scope {
             Means::More => {
                 self.more.insert(text);
             }
-            Means::Other | Means::Unknown => {
+            Means::Less => {
+                self.less.insert(text);
+            }
+            Means::With(kind) => self.add_version(kind, value),
+            Means::Needs => self.add_need(&value),
+            Means::Sets if value.is_empty() => self.add_variable(&name),
+            Means::Sets => self.add_variable(&value),
+            Means::Other | Means::Unknown | Means::Program | Means::Text => {
                 self.other.insert(text);
+            }
+        }
+    }
+
+    fn add_version(&mut self, of: &'static str, value: String) {
+        if !(matches!(of, ENVIRONMENT | PATH) && self.is_own_environment(&value)) {
+            self.with.insert(of, value);
+        }
+    }
+
+    /// Whether the environment at `path` is the one of the project: `.venv`
+    /// in the folder of the run or in one around it.
+    fn is_own_environment(&self, path: &str) -> bool {
+        let Some(folder) = self.folder.as_deref() else {
+            return false;
+        };
+        let path = absolute_path(path, Some(folder), None);
+        let (Some(name), Some(parent)) = (path.file_name(), path.parent()) else {
+            return false;
+        };
+        let mut usual = [".venv", "venv", ".env", "env"].iter();
+        usual.any(|usual| name == *usual) && folder.starts_with(parent)
+    }
+
+    /// A package that it runs with: `node@18`, `vitest`, `django==5.0`.
+    fn add_need(&mut self, package: &str) {
+        let (name, version) = split_version(package);
+        let tool = self.tool[0].as_str();
+        // `npx -p @playwright/test playwright test`
+        let is_tool = last_part(name) == tool || name.trim_start_matches('@').starts_with(tool);
+        let of = version_of(name).or(is_tool.then_some(TOOL));
+        match (of, version) {
+            (Some(of), Some(version)) => self.add_version(of, version.to_string()),
+            (Some(_), None) => {}
+            (None, Some(_)) => {
+                self.other.insert(package.to_string());
+            }
+            (None, None) => {
+                self.more.insert(package.to_string());
             }
         }
     }
@@ -371,7 +431,57 @@ impl Scope {
 
     /// `NAME=value`, for the program or its Makefile.
     fn add_variable(&mut self, word: &str) {
-        let name = word.split(['=', '+']).next().unwrap_or(word);
+        let (name, value) = word.split_once('=').unwrap_or((word, ""));
+        let name = name.trim_end_matches('+');
+        let of = match name {
+            "PATH" => PATH,
+            "VIRTUAL_ENV" | "UV_PROJECT_ENVIRONMENT" | "CONDA_DEFAULT_ENV" => ENVIRONMENT,
+            "UV_PYTHON" | "PYENV_VERSION" => "python",
+            "NODE_VERSION" => "node",
+            "RBENV_VERSION" => "ruby",
+            "RUSTUP_TOOLCHAIN" => "rust",
+            "GOTOOLCHAIN" => "go",
+            "JAVA_HOME" => "java",
+            "DEVELOPER_DIR" => "xcode",
+            _ => "",
+        };
+        if !of.is_empty() {
+            let version = match of {
+                PATH => folders_on_path(value),
+                _ => value.to_string(),
+            };
+            if !version.is_empty() {
+                self.add_version(of, version);
+            }
+            return;
+        }
+        let has_only = |options: &str| {
+            let mut words = value.split_ascii_whitespace();
+            let is_listed = |option: &str| {
+                let name = option.split('=').next().unwrap_or(option);
+                options.split_ascii_whitespace().any(|own| own == name)
+            };
+            words.all(is_listed)
+        };
+        match (name, value) {
+            ("CI", "" | "0" | "false") => return,
+            // A tool can be stricter then.
+            ("CI", _) => {
+                self.more.insert(CI.to_string());
+                return;
+            }
+            ("NODE_OPTIONS", _) if has_only(IDLE_NODE_OPTIONS) => return,
+            ("NODE_OPTIONS", _) if has_only(LENIENT_NODE_OPTIONS) => {
+                self.less.insert(word.to_string());
+                return;
+            }
+            // What fails without them can pass.
+            ("RUST_TEST_THREADS", "1") | ("NODE_ENV", "test") => {
+                self.less.insert(word.to_string());
+                return;
+            }
+            _ => {}
+        }
         let mut idle = IDLE_VARIABLES.split_ascii_whitespace();
         if idle.any(|idle| match idle.strip_suffix('*') {
             Some(start) => name.starts_with(start),
@@ -396,19 +506,18 @@ impl Scope {
     /// A file, a folder or the name of a test.
     fn add_name(&mut self, word: &str) {
         let name = word.trim_start_matches("./").trim_end_matches('/');
-        let name = match self.runner {
-            _ if self.is_go() => if name.is_empty() { "." } else { name }.to_string(),
+        let names = match self.runner {
+            _ if self.is_go() => vec![if name.is_empty() { "." } else { name }.to_string()],
             // `python -m unittest tests.test_login`
-            Runner::Unittest => name.trim_end_matches(".py").replace('.', "/"),
-            _ => {
-                let name = name.trim_end_matches("...").trim_end_matches('/');
-                before_pattern(name).to_string()
-            }
+            Runner::Unittest => vec![name.trim_end_matches(".py").replace('.', "/")],
+            _ => names_in(name.trim_end_matches("...")),
         };
-        let is_solution = name.ends_with(".sln") || name.ends_with(".slnx");
-        let is_all = matches!(name.as_str(), "" | "all") || (name == "." && !self.is_go());
-        if !is_all && !is_solution && !self.names.contains(&name) {
-            self.names.push(name);
+        for name in names {
+            let is_solution = name.ends_with(".sln") || name.ends_with(".slnx");
+            let is_all = matches!(name.as_str(), "" | "all") || (name == "." && !self.is_go());
+            if !is_all && !is_solution && !self.names.contains(&name) {
+                self.names.push(name);
+            }
         }
     }
 
@@ -486,42 +595,35 @@ fn says_nothing(runner: Runner, word: &str) -> bool {
         }
 }
 
-/// `test/**/*.test.js` is all that is in `test`.
-fn before_pattern(name: &str) -> &str {
-    const USUAL: &[&str] = &[
-        "test", "tests", "spec", "specs", "js", "jsx", "ts", "tsx", "mjs", "cjs", "mts", "cts",
-        "py", "rb", "php", "exs", "bats", "t", "svelte", "vue",
-    ];
-    let is_any = |part: &str| {
-        let mut words = name_parts(part).into_iter();
-        part.contains('*') && words.all(|word| USUAL.contains(&word.as_str()))
-    };
-    let mut name = name;
-    loop {
-        let (before, last) = name.rsplit_once('/').unwrap_or(("", name));
-        if !is_any(last) {
-            return name;
-        }
-        name = before;
-    }
-}
-
 /// Values of options that need none.
 const SWITCHES: &[&str] = &["always", "never", "auto", "yes", "no", "on", "off"];
+
+/// A run where `CI` is set, in [`Scope::more`].
+const CI: &str = "CI";
 
 /// Variables that do not say which tests run, or how. With `*`, all that
 /// start so.
 const IDLE_VARIABLES: &str = "\
-    CI FORCE_COLOR NO_COLOR CLICOLOR* COLORTERM TERM COLUMNS LINES LANG LC_* TZ PATH HOME USER SHELL \
-    PWD TMPDIR TEMP TMP DISPLAY EDITOR DEBUG VERBOSE V Q J JOBS LOG_LEVEL RUST_BACKTRACE RUST_LOG \
+    FORCE_COLOR NO_COLOR CLICOLOR* COLORTERM TERM COLUMNS LINES HOME USER SHELL PWD TMPDIR TEMP \
+    TMP DISPLAY EDITOR DEBUG VERBOSE V Q J JOBS LOG_LEVEL XDG_* RUST_BACKTRACE RUST_LOG \
     RUST_TEST_THREADS RUSTC_WRAPPER SCCACHE_* CARGO_TARGET_DIR CARGO_TERM_* CARGO_INCREMENTAL \
-    CARGO_BUILD_JOBS CARGO_NET_* CARGO_HOME RUSTUP_HOME NODE_ENV NODE_OPTIONS NODE_NO_WARNINGS \
-    NPM_CONFIG_* npm_config_* YARN_* COREPACK_* HUSKY VITE_CJS_* ELECTRON_* PUPPETEER_* \
-    PLAYWRIGHT_BROWSERS_PATH PLAYWRIGHT_HTML_OPEN DO_NOT_TRACK TURBO_TELEMETRY_DISABLED NX_DAEMON \
-    PYTHONPATH PYTHONUNBUFFERED PYTHONDONTWRITEBYTECODE PYTHONHASHSEED VIRTUAL_ENV UV_* PIP_* \
-    GOCACHE GOTMPDIR GOPATH GOPROXY GOMAXPROCS JAVA_HOME GRADLE_OPTS GRADLE_USER_HOME MAVEN_OPTS \
-    ANDROID_HOME ANDROID_SDK_ROOT DEVELOPER_DIR DOTNET_* CODE_SIGN* CODE_SIGNING_* DEVELOPMENT_TEAM \
-    ONLY_ACTIVE_ARCH COMPILER_INDEX_STORE_ENABLE";
+    CARGO_BUILD_JOBS CARGO_NET_* CARGO_HOME RUSTUP_HOME NODE_NO_WARNINGS NPM_CONFIG_* \
+    npm_config_* YARN_* PNPM_HOME VOLTA_HOME BUN_INSTALL NVM_DIR DENO_DIR COREPACK_* HUSKY \
+    VITE_CJS_* ELECTRON_* PUPPETEER_* PLAYWRIGHT_BROWSERS_PATH PLAYWRIGHT_HTML_OPEN \
+    DO_NOT_TRACK TURBO_TELEMETRY_DISABLED NX_DAEMON PYTHONPATH PYTHONUNBUFFERED \
+    PYTHONDONTWRITEBYTECODE PYENV_ROOT UV_* PIP_* RBENV_ROOT GOCACHE GOTMPDIR GOPATH GOPROXY \
+    GOROOT GRADLE_OPTS GRADLE_USER_HOME MAVEN_OPTS ANDROID_HOME ANDROID_SDK_ROOT DOTNET_* \
+    CODE_SIGN* CODE_SIGNING_* DEVELOPMENT_TEAM ONLY_ACTIVE_ARCH COMPILER_INDEX_STORE_ENABLE";
+
+/// The options in `NODE_OPTIONS` that say nothing about the tests.
+const IDLE_NODE_OPTIONS: &str = "\
+    --no-warnings --disable-warning --no-deprecation --trace-warnings --trace-deprecation \
+    --trace-uncaught --enable-source-maps --stack-trace-limit --inspect --inspect-brk";
+
+/// And those that a run which failed can need.
+const LENIENT_NODE_OPTIONS: &str = "\
+    --max-old-space-size --max_old_space_size --max-semi-space-size --experimental-vm-modules \
+    --experimental-strip-types --no-warnings --enable-source-maps";
 
 /// Parts of the name of a variable that a Makefile chooses the tests by.
 const CHOOSING_VARIABLES: &[&str] = &[
@@ -534,6 +636,27 @@ const CHOOSING_VARIABLES: &[&str] = &[
 impl Scope {
     /// What this run, which came later, says about `failed`.
     pub fn rerun_of(&self, failed: &Self) -> Relation {
+        let relation = self.by_its_tests(failed);
+        let is_as_strict = self.is_with_same(failed) && self.less.is_subset(&failed.less);
+        match relation {
+            Relation::Covers if !is_as_strict => Relation::Maybe,
+            relation => relation,
+        }
+    }
+
+    /// Whether it runs with the versions that `failed` ran with.
+    fn is_with_same(&self, failed: &Self) -> bool {
+        let mut kinds = self.with.keys().chain(failed.with.keys());
+        kinds.all(|kind| match (self.with.get(kind), failed.with.get(kind)) {
+            (Some(own), Some(other)) => own == other || is_same_version(own, other),
+            // What failed ran without the environment that it needs.
+            (Some(_), None) => *kind == ENVIRONMENT,
+            (None, _) => false,
+        })
+    }
+
+    /// [`Self::rerun_of`], by which tests run and how.
+    fn by_its_tests(&self, failed: &Self) -> Relation {
         if self.language.is_some() && failed.language.is_some() && self.language != failed.language
         {
             return Relation::Other;
@@ -618,6 +741,11 @@ impl Scope {
         let ([tool, own], [other, before]) = (&self.tool[..], &earlier.tool[..]) else {
             return false;
         };
+        // `testDebugUnitTest` is a part of `test`.
+        let is_variant = before.starts_with("test") && before.ends_with("UnitTest");
+        if tool == "gradle" && tool == other && own == "test" && is_variant {
+            return true;
+        }
         let step = |steps: &[&str], word: &String| steps.iter().position(|step| step == word);
         tool == other
             && STEPS.iter().any(|(name, steps)| {
@@ -629,6 +757,8 @@ impl Scope {
     fn compared_to(&self, failed: &Self) -> Relation {
         if self.covers(failed) {
             Relation::Covers
+        } else if self.is_open || failed.is_open {
+            Relation::Maybe
         } else if self.is_part_of(failed) {
             Relation::Narrower
         } else if self.is_apart_from(failed) {
@@ -648,8 +778,9 @@ impl Scope {
 
     /// Whether it surely runs only some of what `failed` does.
     fn is_part_of(&self, failed: &Self) -> bool {
+        let mut more = self.more.iter().filter(|more| *more != CI);
         if !failed.chooses_all_of(self)
-            || !self.more.is_subset(&failed.more)
+            || !more.all(|more| failed.more.contains(more))
             || !self.other.is_subset(&failed.other)
         {
             return false;
@@ -675,6 +806,8 @@ impl Scope {
     fn chooses_all_of(&self, other: &Self) -> bool {
         self.left_out.is_subset(&other.left_out)
             && self.packages.hold(&other.packages)
+            // The rules of a check are in place of its usual ones.
+            && self.only.contains_key(RULE) == other.only.contains_key(RULE)
             && self.only.iter().all(|(kind, own)| {
                 other.only.get(kind).is_some_and(|others| {
                     let is_held =
@@ -707,9 +840,7 @@ impl Scope {
             self.runner,
             R::CargoTest | R::Nextest | R::Vitest | R::Jest | R::Bun | R::Playwright
         );
-        let after = inner.strip_prefix(name);
-        after.is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', ':']))
-            || (is_part && inner.contains(name))
+        holds(name, inner) || (is_part && inner.contains(name))
     }
 
     /// Whether the two choose in the same way, and choose others. `pytest -k
@@ -721,7 +852,10 @@ impl Scope {
         let are_alike = |a: &str, b: &str| a.contains(b) || b.contains(a);
         self.packages.are_apart_from(&other.packages)
             || are_apart(&self.names, &other.names, |a, b| {
-                self.holds(a, b) || self.holds(b, a) || (!has_paths && are_alike(a, b))
+                self.holds(a, b)
+                    || self.holds(b, a)
+                    || can_share(a, b)
+                    || (!has_paths && are_alike(a, b))
             })
             || self.only.iter().any(|(kind, own)| {
                 let others = other.only.get(kind);
@@ -832,12 +966,14 @@ impl Scope {
 
     /// Whether it runs tests that `npm test` is there to run.
     fn is_of_units(&self) -> bool {
+        use Runner as R;
         match self.suite() {
             Some(Suite::All) => false,
             Some(Suite::Named(parts)) => self.kind == CheckKind::Test && parts == ["unit"],
             None => {
-                self.kind == CheckKind::Test
-                    && !matches!(self.runner, Runner::Playwright | Runner::Cypress)
+                // `npm test` does not run what these do, or not in the same way.
+                let others = [R::Playwright, R::Cypress, R::Bun, R::Deno];
+                self.kind == CheckKind::Test && !others.contains(&self.runner)
             }
         }
     }
@@ -948,20 +1084,6 @@ fn option_holds(kind: &str, value: &str, inner: &str) -> bool {
 /// The name of a package without its group: `web` of `@app/web`.
 fn last_part(package: &str) -> &str {
     package.rsplit(['/', ':']).next().unwrap_or(package)
-}
-
-/// The folder that the tests at `name` are about: `web` for `web/tests`, and
-/// the one where they run for `tests`.
-fn beside_tests(name: &str) -> &Path {
-    let mut folder = Path::new(name);
-    while let (Some(last), Some(parent)) = (folder.file_name(), folder.parent()) {
-        let mut usual = ["test", "tests", "spec", "specs", "__tests__", "t", "src"].iter();
-        if !usual.any(|usual| last == *usual) {
-            break;
-        }
-        folder = parent;
-    }
-    folder
 }
 
 // ── What a run is about ─────────────────────────────────────────────

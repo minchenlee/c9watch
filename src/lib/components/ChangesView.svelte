@@ -151,7 +151,7 @@
 				.map((e) => ({ seq: e.seq, timestamp: e.timestamp, callId: e.callId, flags: flagsOnEdit(e, display) }));
 		const fileFlags = (display: string, subagent?: string): string[] => {
 			const labels = review.flags.flatMap((f) => {
-				if (['unrecordedChanges', 'testsChanged'].includes(f.kind) && (f.paths ?? (f.path ? [f.path] : [])).includes(display)) return [f.title];
+				if (f.kind === 'testsChanged' && (f.paths ?? (f.path ? [f.path] : [])).includes(display)) return [f.title];
 				// This timeline has no edit of a subagent to put it on.
 				return subagent && f.editedAfter?.includes(display) ? [editedAfterLabel(f)] : [];
 			});

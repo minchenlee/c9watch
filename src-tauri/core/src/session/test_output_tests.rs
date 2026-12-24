@@ -387,6 +387,67 @@ fn a_run_that_did_not_start_or_found_no_test() {
         let expected = Some(Said::NotStarted(shown(text.lines().last().unwrap())));
         assert_eq!(read(command, text), expected, "{command}: {text}");
     }
+    // A sandbox, no permission, no network, or a package that is not there.
+    let vitest = "The `runner` config loader is deprecated\n\n⎯⎯⎯⎯⎯⎯⎯ Startup Error ⎯⎯⎯⎯⎯⎯⎯⎯\nError: EPERM: operation not permitted, open '/work/.svelte-kit/app.js'\n    at open (node:internal/fs) {\n  code: 'EPERM',\n  plugin: 'vite-plugin-sveltekit-setup'\n}";
+    let no_vite = "failed to load config from /work/vite.config.ts\n\n⎯⎯⎯⎯⎯⎯⎯ Startup Error ⎯⎯⎯⎯⎯⎯⎯⎯\nError: Cannot find module 'vite' imported from '/work/vite.config.ts'";
+    let not_loaded = " ❯ tests/card.test.ts (0 test)\n\n⎯⎯⎯⎯⎯⎯ Failed Suites 1 ⎯⎯⎯⎯⎯⎯⎯\n\n FAIL  tests/card.test.ts [ tests/card.test.ts ]\nError: EPERM: operation not permitted, mkdir '/work/.vite'\n\n Test Files  1 failed (1)\n      Tests  no tests\n";
+    for (command, text, line) in [
+        ("npx vitest run", vitest, "Error: EPERM: operation not permitted, open '/work/.svelte-kit/app.js'"),
+        ("npx vitest run", no_vite, "Error: Cannot find module 'vite' imported from '/work/vite.config.ts'"),
+        ("npx vitest run", not_loaded, "Error: EPERM: operation not permitted, mkdir '/work/.vite'"),
+        ("npx vitest run", "npm error code EPERM\nnpm error syscall open", "npm error code EPERM"),
+        (
+            "python3 -m unittest -",
+            "zsh:1: can't create temp file for here document: operation not permitted",
+            "zsh:1: can't create temp file for here document: operation not permitted",
+        ),
+        (
+            "swift test",
+            "sandbox-exec: sandbox_apply: Operation not permitted",
+            "sandbox-exec: sandbox_apply: Operation not permitted",
+        ),
+        (
+            "cargo test",
+            "error: failed to open: /work/target/debug/.cargo-lock\n\nCaused by:\n  Operation not permitted (os error 1)",
+            "Operation not permitted (os error 1)",
+        ),
+    ] {
+        let expected = Some(Said::NotStarted(line.to_string()));
+        assert_eq!(read(command, text), expected, "{command}: {text}");
+    }
+    // The tests ran, or it can be the code that does it.
+    for (command, text) in [
+        (
+            "npx vitest run",
+            "Error: EPERM: operation not permitted, open '/x'\n\n Test Files  1 failed | 1 passed (2)\n      Tests  1 failed | 8 passed (9)",
+        ),
+        ("npx vitest run", "⎯⎯⎯⎯⎯⎯⎯ Startup Error ⎯⎯⎯⎯⎯⎯⎯⎯\nError: Cannot find module './plugins/a.ts'"),
+        ("npm test", "Error: EACCES: permission denied, open '/work/data.json'"),
+        ("npm test", "error: cannot read\nCaused by:\n  not found"),
+    ] {
+        let not_there = matches!(read(command, text), Some(Said::NotStarted(_)));
+        assert!(!not_there, "{command}: {text}");
+    }
+    // A script says it in its own words.
+    for (text, expected) in [
+        ("menu ok\nALL PASSED", passed("ALL PASSED")),
+        ("All 12 tests passed!", passed("All 12 tests passed!")),
+        (
+            "FAIL menu: 5 links\nFAILED 3",
+            failed_by(By::Wrapper, "FAILED 3"),
+        ),
+        (
+            "menu ok\n2 checks failed",
+            failed_by(By::Wrapper, "2 checks failed"),
+        ),
+        // One of its parts, or not the end.
+        ("menu: all passed", None),
+        ("all passed\nuploading", None),
+        ("error: no menu\nall passed", None),
+        ("0 failed", None),
+    ] {
+        assert_eq!(read("./scripts/test.sh", text), expected, "{text}");
+    }
     // Not what the command names: something that the tests start.
     for (command, text) in [
         ("pytest -q", "/usr/bin/python3: No module named flask"),

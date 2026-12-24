@@ -100,7 +100,7 @@ function oauth(): DemoReviewSession {
 		endedAs: 'saidDone',
 		verdict: {
 			level: 'check',
-			text: 'The agent said the work is done, but the last test run failed. 3 more flags below.'
+			text: 'The agent said the work is done, but the last test run failed. 2 more flags below.'
 		},
 		flags: [
 			{
@@ -116,13 +116,13 @@ function oauth(): DemoReviewSession {
 			{
 				kind: 'secretAccess', severity: 'medium', title: 'Changed a shell startup file',
 				timestamp: at(49), seq: 7, callId: 'e4', path: '~/.zshrc', paths: ['~/.zshrc'], rule: 'shell-profile'
-			},
-			{
-				kind: 'unrecordedChanges', severity: 'medium', title: 'Files changed during the session that the record does not show',
-				timestamp: at(57), seq: 2, path: 'package-lock.json', paths: ['package-lock.json', 'package.json']
 			}
 		],
 		notes: [
+			{
+				kind: 'unrecordedChanges', severity: 'note', title: 'Files changed during the session that the record does not show',
+				timestamp: at(34), seq: 12, path: '.env.example', paths: ['.env.example']
+			},
 			{
 				kind: 'historyRewrite', severity: 'note', title: 'Ran a command that can lose commits or rewrite a remote',
 				timestamp: at(21), seq: 18, callId: 'c7', command: 'git push --force origin oauth', exitCode: 0
@@ -141,6 +141,7 @@ function oauth(): DemoReviewSession {
 				{ path: p('src/auth/session.ts'), displayPath: 'src/auth/session.ts', added: 11, removed: 0, edits: 1, seq: 11, timestamp: at(40) }
 			],
 			unrecorded: [
+				{ displayPath: '.env.example', modifiedAt: at(34), status: 'M' },
 				{ displayPath: 'package-lock.json', modifiedAt: at(57), status: 'M' },
 				{ displayPath: 'package.json', modifiedAt: at(57), status: 'M' }
 			]
@@ -403,6 +404,11 @@ export function session(config: { secret: string; maxAgeMs: number }) {
 			after: '{\n  "name": "sample-project",\n  "dependencies": {\n    "express": "^4.19.2",\n    "passport": "^0.7.0",\n    "passport-google-oauth20": "^2.0.0"\n  }\n}\n'
 		},
 		{
+			rel: '.env.example', abs: p('.env.example'), edits: [],
+			before: 'SESSION_SECRET=\n',
+			after: 'SESSION_SECRET=\nGOOGLE_CLIENT_ID=\nGOOGLE_CLIENT_SECRET=\n'
+		},
+		{
 			rel: 'package-lock.json', abs: p('package-lock.json'), edits: [],
 			before: '{\n  "name": "sample-project",\n  "lockfileVersion": 3,\n  "packages": {\n    "node_modules/passport": { "version": "0.7.0" }\n  }\n}\n',
 			after: '{\n  "name": "sample-project",\n  "lockfileVersion": 3,\n  "packages": {\n    "node_modules/oauth": { "version": "0.10.0" },\n    "node_modules/passport": { "version": "0.7.0" },\n    "node_modules/passport-google-oauth20": { "version": "2.0.0" },\n    "node_modules/passport-oauth2": { "version": "1.8.0" }\n  }\n}\n'
@@ -538,7 +544,7 @@ function buildDemoSessions(): DemoReviewSession[] {
 	const deps = simple('demo-review-deps', 'claudeCode', `${HOME}/code/web-app`, 'Bump deps, regenerate lockfile', 140, 7, 0.22,
 		['package.json', 'src/vendor.d.ts'],
 		[
-			{ command: 'rm -rf .cache/deps' },
+			{ command: 'rm -rf src/vendor' },
 			{ command: 'git checkout -- package-lock.json' },
 			{ command: 'npm install' },
 			{ command: 'npm run build 2>&1 | tail -3', check: 'check', printed: '✓ built in 4.12s' },

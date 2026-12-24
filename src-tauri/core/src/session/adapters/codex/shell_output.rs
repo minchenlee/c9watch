@@ -21,8 +21,9 @@
 //! A long output is cut in the middle (`…512 tokens truncated…`).
 
 use crate::session::activity::{ActivityStatus, CommandFacts};
-use crate::session::git_output::git_said;
+use crate::session::git_output::{git_said, missing_files, not_there};
 use crate::session::review_runs::{outcome, Ended, Printed, RunOutcome};
+use crate::session::review_unseen::shows_tests;
 use regex::Regex;
 use serde_json::Value;
 use std::borrow::Cow;
@@ -189,6 +190,9 @@ impl ShellOutput {
             refused: self.ended == Some(Ended::Refused),
             background: self.session.is_some(),
             git: git_said(command, &self.text),
+            not_there: not_there(command, &self.text),
+            missing: missing_files(&self.text),
+            shows_tests: shows_tests(command, &self.text),
         }
     }
 

@@ -83,11 +83,16 @@ impl Places {
         place
     }
 
-    /// What `cargo test` tests in `folder`.
+    /// What `cargo test` tests in `folder`. Of a worktree that is gone, what it
+    /// does in the checkout that holds it.
     pub fn manifest(&self, folder: &Path) -> Manifest {
         let mut manifests = self.manifests.borrow_mut();
         let known = manifests.entry(folder.to_path_buf());
-        known.or_insert_with(|| manifest_of(folder)).clone()
+        let read = || match in_checkout_around(folder).filter(|_| !folder.exists()) {
+            Some(same) => manifest_of(&same),
+            None => manifest_of(folder),
+        };
+        known.or_insert_with(read).clone()
     }
 
     fn checkout(&self, folder: &Path) -> PathBuf {
@@ -169,6 +174,18 @@ fn worktree_by_name(folder: &Path) -> Option<PathBuf> {
     Some(up_to(at + 2))
 }
 
+/// The folder that `folder`, in `.claude/worktrees/fix`, is a copy of.
+fn in_checkout_around(folder: &Path) -> Option<PathBuf> {
+    let worktree = worktree_by_name(folder)?;
+    let mut around = worktree.ancestors().skip(1);
+    let is_for_tools = |folder: &&Path| {
+        let name = folder.file_name().and_then(|name| name.to_str());
+        matches!(name, Some("worktrees" | ".worktrees" | ".claude"))
+    };
+    let checkout = around.find(|folder| !is_for_tools(folder))?;
+    Some(checkout.join(folder.strip_prefix(&worktree).ok()?))
+}
+
 /// The folder in a temporary folder that `folder` is in, or the temporary
 /// folder itself.
 fn temporary(folder: &Path) -> Option<PathBuf> {
@@ -237,7 +254,7 @@ mod tests {
     #[test]
     fn a_checkout_that_is_gone_is_told_by_its_path() {
         let made = vec![PathBuf::from("/work/base"), PathBuf::from("/work/app/copy")];
-        let home = Path::new("/home/me");
+        let home = Path::new("/Users/me");
         let places = Places::new(Some(Path::new("/work/app")), Some(home), made);
         for (folder, expected) in [
             ("/work/app", "/work/app"),
@@ -253,18 +270,19 @@ mod tests {
             ),
             ("/work/app/.worktrees/fix", "/work/app/.worktrees/fix"),
             (
-                "/home/me/.codex/worktrees/1a2b/app",
-                "/home/me/.codex/worktrees/1a2b",
+                "/Users/me/.codex/worktrees/1a2b/app",
+                "/Users/me/.codex/worktrees/1a2b",
             ),
             ("/tmp/base/web", "/tmp/base"),
             ("/tmp", "/tmp"),
             // Nothing on disk tells what it was.
             ("/work/other/web", "/work/other"),
-            ("/home/me/code/lib/src", "/home/me/code"),
-            ("/home/me", "/home/me"),
+            ("/Users/me/code/lib/src", "/Users/me/code"),
+            ("/Users/me", "/Users/me"),
         ] {
             let found = places.look_up(Path::new(folder)).checkout;
-            assert_eq!(found, Path::new(expected), "{folder}");
+            // `/tmp` is a link on macOS.
+            assert_eq!(found, real_path(Path::new(expected)), "{folder}");
         }
         let is_for_trying = |checkout: &str| places.is_for_trying(Path::new(checkout));
         assert!(is_for_trying("/work/base") && is_for_trying("/tmp/base"));
@@ -280,7 +298,7 @@ mod tests {
         // A session in a temporary folder.
         let places = Places::new(Some(Path::new("/tmp/app")), None, Vec::new());
         let found = places.look_up(Path::new("/tmp/app/web")).checkout;
-        assert_eq!(found, Path::new("/tmp/app"));
+        assert_eq!(found, real_path(Path::new("/tmp/app")));
         assert!(!places.is_for_trying(&found));
         // One in a worktree that is gone by now.
         let gone = Path::new("/work/app/.claude/worktrees/fix");
@@ -325,6 +343,12 @@ mod tests {
             ("some", Manifest::Unknown),
             ("one/src", Manifest::Alone),
             ("none", Manifest::Unknown),
+            // A worktree that is gone, of this project.
+            (
+                "app/.worktrees/fix/core/src",
+                Manifest::Package("app-core".to_string()),
+            ),
+            ("all/.claude/worktrees/fix", Manifest::Workspace),
         ] {
             let found = places.manifest(&dir.path().join(folder));
             assert_eq!(found, expected, "{folder}");

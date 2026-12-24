@@ -511,7 +511,7 @@ fn a_recorded_run_does_not_hide_the_one_before_or_after_it() {
         .collect();
     let tool = |command: &str| {
         let segments = commands_in(command);
-        segments.iter().find_map(|segment| run_in(&segment.words))
+        segments.iter().find_map(run_at)
     };
     let tools: Vec<_> = runs.iter().map(|run| tool(&run.command)).collect();
     let (mut known, mut all, mut wrong) = (0, 0, Vec::new());

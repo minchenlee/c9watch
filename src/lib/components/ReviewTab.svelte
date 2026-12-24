@@ -718,10 +718,8 @@
 		{#if flag.custom}<span class="chip mine">your rule</span>{/if}
 	{:else if flag.kind === 'dangerousCommand'}
 		{clock(flag.timestamp)} {@render by(flag)} <b>{flag.command}</b>
-		{#if flag.path}→ <span class="out">{flag.path}</span>{/if}
+		{#if flag.paths && flag.paths.length > 0}→ <span class="out">{listMore(flag.paths, 3)}</span>{/if}
 		{#if flag.custom}<span class="chip mine">your rule</span>{/if}
-	{:else if flag.kind === 'unrecordedChanges'}
-		<span class="out">{listMore(flag.paths, 3)}</span>
 	{:else}
 		{clock(flag.timestamp)} {@render by(flag)} <b>{flag.command}</b>
 	{/if}
@@ -1065,7 +1063,7 @@
 							<button type="button" class="more" onclick={() => (filesOpen = !filesOpen)}>{filesOpen ? 'less' : `${r.files.items.length - SECTION_ROWS} more`}</button>
 						{/if}
 						{#if r.files.unrecorded && r.files.unrecorded.length > 0}
-							<div class="sh sub">Also changed <i>not in the record: shell, installs, subagents</i></div>
+							<div class="sh sub">Also changed <i>not with the edit tools: commands, installs, you</i></div>
 							{#each r.files.unrecorded.slice(0, filesOpen ? undefined : SECTION_ROWS) as file (file.displayPath)}
 								<button type="button" class="row link" title={`git status ${file.status}, changed ${clock(file.modifiedAt)}\nSee its diff`} onclick={() => openChanges({ path: file.displayPath })}>
 									<span class="p out">{file.displayPath}</span>

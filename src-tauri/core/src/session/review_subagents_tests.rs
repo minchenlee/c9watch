@@ -490,7 +490,7 @@ fn a_file_that_a_subagent_edited_is_not_an_unrecorded_change() {
     assert_eq!(review.files.added, Some(1));
     // Its edit of this one failed, so the record does not explain the change.
     assert_eq!(unrecorded(&review), ["src/refused.rs"]);
-    assert_eq!(kinds(&review), [FlagKind::UnrecordedChanges]);
+    assert_eq!(note_kinds(&review), [FlagKind::UnrecordedChanges]);
 }
 
 /// The transcript of the main agent does not change while a subagent works.

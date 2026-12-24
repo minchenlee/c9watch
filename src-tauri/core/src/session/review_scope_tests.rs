@@ -1,4 +1,4 @@
-use super::super::review_runners::commands_in;
+use super::super::shell_edits::{acts, Does};
 use super::Relation::*;
 use super::*;
 
@@ -9,7 +9,10 @@ use super::*;
 fn of(command: &str) -> Scope {
     let (folder, command) = command.split_once(": ").unwrap_or(("", command));
     let folder = Path::new("/app").join(folder);
-    let words = &commands_in(command)[0].words;
+    let mut acts = acts(command, Some(&folder), None).into_iter();
+    let run = acts.find(|act| act.does == Does::Run);
+    let run = run.unwrap_or_else(|| panic!("{command}"));
+    let segment = &run.run.unwrap();
     let manifest = |folder: &Path| match folder.to_str().unwrap() {
         "/app/root" => Manifest::Package("app".to_string()),
         "/app/root/core" => Manifest::Package("core".to_string()),
@@ -17,7 +20,8 @@ fn of(command: &str) -> Scope {
         "/app/one" => Manifest::Alone,
         _ => Manifest::Unknown,
     };
-    Scope::of(words, Some(folder), manifest).unwrap_or_else(|| panic!("{command}"))
+    let scope = Scope::of(segment, &run.around, run.folder, manifest);
+    scope.unwrap_or_else(|| panic!("{command}"))
 }
 
 /// `(failed, later, what the later run says about the one that failed)`
@@ -143,7 +147,8 @@ fn the_same_tests_by_their_options() {
         ("cargo test", "RUST_BACKTRACE=1 cargo test -q", Covers),
         ("pytest -x", "pytest -q --tb=short -n auto", Covers),
         ("pytest", "pytest -p no:cacheprovider -xvs", Covers),
-        ("go test ./...", "go test -p 1 -count=1 ./... -v", Covers),
+        ("go test ./...", "go test -count=1 ./... -v", Covers),
+        ("go test ./...", "go test -p 1 ./...", Maybe),
         ("dotnet test", "dotnet test --no-build -v q", Covers),
         ("uv run pytest -x -q", "uv run pytest", Covers),
         // Fewer run.
@@ -368,6 +373,39 @@ fn the_same_checks() {
         ("go build ./...", "go test ./web", Other),
         ("go vet ./...", "go test ./...", Other),
         ("npm run build", "npm test", Other),
+    ]);
+}
+
+#[test]
+fn the_values_of_what_a_command_names() {
+    let each = |names: &str| format!("for t in {names}; do pytest tests/$t.py; done");
+    check(&[
+        ("pytest tests/a.py", "T=tests/a.py; pytest $T", Covers),
+        ("pytest tests/a.py", "T=tests/b.py; pytest $T", Other),
+        ("T=a; pytest tests/$T.py", "T=b; pytest tests/$T.py", Other),
+        (&each("a b"), "pytest tests/a.py tests/b.py", Covers),
+        (&each("a b"), &each("b a"), Covers),
+        (&each("a b"), &each("a"), Narrower),
+        (&each("a b"), &each("c"), Other),
+        // Not known.
+        ("pytest $FILES", "pytest $FILES", Covers),
+        ("pytest $FILES", "pytest", Covers),
+        ("pytest $FILES", "pytest tests/a.py", Maybe),
+        ("pytest tests/a.py", "pytest $FILES", Maybe),
+        ("pytest", "pytest $FILES", Maybe),
+        ("pytest", "pytest $(git diff --name-only)", Maybe),
+        ("pytest tests/a.py", "pytest `cat failed.txt`", Maybe),
+        (
+            "while read t; do pytest $t; done",
+            "pytest tests/a.py",
+            Maybe,
+        ),
+        // The end of a pattern.
+        (
+            "go test -run 'TestA$' ./...",
+            "go test -run 'TestB$' ./...",
+            Other,
+        ),
     ]);
 }
 

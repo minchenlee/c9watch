@@ -668,16 +668,11 @@ fn edited_lines(path: &str, result: &Value) -> Option<EditedLines> {
     let created = str_field(result, "type") == Some("create");
     match result.get("structuredPatch").and_then(Value::as_array) {
         Some(hunks) if !hunks.is_empty() || !created => {
-            for line in hunks
-                .iter()
-                .filter_map(|hunk| hunk.get("lines").and_then(Value::as_array))
-                .flatten()
-                .filter_map(Value::as_str)
-            {
-                if let Some(added) = line.strip_prefix('+') {
-                    lines.add(added);
-                } else if let Some(removed) = line.strip_prefix('-') {
-                    lines.remove(removed);
+            for hunk in hunks {
+                lines.leave_out();
+                let of_hunk = hunk.get("lines").and_then(Value::as_array);
+                for line in of_hunk.into_iter().flatten().filter_map(Value::as_str) {
+                    lines.diff(line);
                 }
             }
         }

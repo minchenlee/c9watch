@@ -114,6 +114,56 @@ fn a_run_that_was_refused_or_stopped_has_no_result() {
     let (block, mut result) = ok("");
     result["interrupted"] = json!(true);
     assert_eq!(read("npm test", &(block, result)).0, Ended::Stopped);
+    for text in [
+        "Still running when the code stopped, so it gave no result. It may have run in part or in full.",
+        "Command timed out after 2m 0.0s\nrunning 12 tests",
+    ] {
+        let (ended, code, run) = read("npm test", &error(text));
+        assert_eq!((ended, code), (Ended::Stopped, None), "{text}");
+        assert!(!run.none_ran, "{text}");
+    }
+}
+
+#[test]
+fn an_older_failure_has_no_exit_code() {
+    let (ended, code, run) = read("cargo test", &error(&format!("running 12 tests\n{FAILED}")));
+    assert_eq!((ended, code), (Ended::Failed(None), None));
+    assert_eq!(run.result, RunResult::Failed);
+    assert_eq!(run.line.as_deref(), Some(FAILED));
+    // The tests of a hook, which did not let the command run.
+    let hook = format!("PreToolUse:Bash hook error: [./check.sh]: {FAILED}");
+    assert_eq!(read("cargo test", &error(&hook)).0, Ended::Refused);
+}
+
+/// In the shape that `REPL` calls of 2.1.3xx wrote on a Mac.
+#[test]
+fn a_run_from_the_code_of_a_repl_call() {
+    let block = |content: &str, is_error: bool| json!({"type": "tool_result", "tool_use_id": "repl_1", "content": content, "is_error": is_error});
+    let (_, mut result) = ok(PASSED);
+    let (ended, code, run) = read("cargo test", &(block("", false), result.clone()));
+    assert_eq!((ended, code), (Ended::Ok, Some(0)));
+    assert_eq!(run.line.as_deref(), Some(PASSED));
+    // Claude Code knows of a failure that the output does not show here.
+    result["hiddenRunFailure"] = json!("tests");
+    let (ended, _, run) = read("cargo test", &(block("", false), result.clone()));
+    assert_eq!((ended, run.result), (Ended::Ok, RunResult::Unknown));
+    let because = Some("Claude Code says that it hides a failure");
+    assert_eq!(run.unknown_because, because);
+    result["stdout"] = json!(FAILED);
+    let (_, _, run) = read("cargo test; true", &(block("", false), result));
+    assert_eq!(run.result, RunResult::Failed);
+    // After its time limit it goes on in the background.
+    let result = json!({"stdout": "", "stderr": "", "interrupted": false,
+        "backgroundTaskId": "b1", "timedOutAfterMs": 120000});
+    let (ended, code, run) = read("cargo test", &(block("", false), result));
+    assert_eq!((ended, code), (Ended::Background, None));
+    assert_eq!(run.result, RunResult::Unknown);
+    let failed = block(&format!("Exit code 101\n{FAILED}"), true);
+    let (ended, _, run) = read("cargo test", &(failed, Value::Null));
+    assert_eq!(
+        (ended, run.result),
+        (Ended::Failed(Some(101)), RunResult::Failed)
+    );
 }
 
 /// `command`, put in the background.

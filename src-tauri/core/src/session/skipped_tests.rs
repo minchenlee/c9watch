@@ -2,7 +2,9 @@
 //! ([`super::review`]): `it.skip(`, `#[ignore]`, `@pytest.mark.skip`,
 //! `t.Skip(`, `@Disabled`...
 
+use super::review_rules::pattern;
 use regex::Regex;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::LazyLock;
 
 /// The lines an edit adds to a file and removes from it.
@@ -11,8 +13,38 @@ pub(crate) struct EditedLines {
     markers: Option<&'static LazyLock<Regex>>,
     pub added: u32,
     pub removed: u32,
-    skips_added: u32,
-    skips_removed: u32,
+    /// The lines that name a test or skip one, in their order.
+    tests: Vec<TestLine>,
+    /// Of all lines, those that were there and those that are there now.
+    old: DefaultHasher,
+    new: DefaultHasher,
+}
+
+/// A line that names a test, or skips one.
+#[derive(Debug, Clone, PartialEq)]
+struct TestLine {
+    side: Side,
+    /// The test's title, or the name of its function.
+    name: Option<String>,
+    skip: Option<Skip>,
+}
+
+/// In which of the two texts a line is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Old,
+    New,
+    Both,
+    /// No line: what comes next is somewhere else in the file.
+    Gap,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Skip {
+    /// `#[ignore]`: the test comes after it.
+    Before,
+    /// `it.skip('…')`, `t.Skip()`: the test is on the line, or before it.
+    Inside,
 }
 
 impl EditedLines {
@@ -25,12 +57,43 @@ impl EditedLines {
 
     pub fn add(&mut self, line: &str) {
         self.added = self.added.saturating_add(1);
-        self.skips_added += u32::from(self.skips_a_test(line));
+        self.read(Side::New, line);
     }
 
     pub fn remove(&mut self, line: &str) {
         self.removed = self.removed.saturating_add(1);
-        self.skips_removed += u32::from(self.skips_a_test(line));
+        self.read(Side::Old, line);
+    }
+
+    /// A line around them that stays as it is.
+    pub fn keep(&mut self, line: &str) {
+        self.read(Side::Both, line);
+    }
+
+    /// The next lines are somewhere else in the file.
+    pub fn leave_out(&mut self) {
+        // No text has a line like it.
+        "\n".hash(&mut self.old);
+        "\n".hash(&mut self.new);
+        if self.tests.last().is_some_and(|line| line.side != Side::Gap) {
+            self.tests.push(TestLine {
+                side: Side::Gap,
+                name: None,
+                skip: None,
+            });
+        }
+    }
+
+    /// A line of a diff, with the mark before it.
+    pub fn diff(&mut self, line: &str) {
+        match line.split_at_checked(1) {
+            Some(("+", added)) => self.add(added),
+            Some(("-", removed)) => self.remove(removed),
+            Some((" ", kept)) => self.keep(kept),
+            // `@@ -1,3 +1,4 @@`
+            Some(("@", _)) => self.leave_out(),
+            _ => {}
+        }
     }
 
     /// Adds what changes `old` into `new`, line by line.
@@ -39,27 +102,152 @@ impl EditedLines {
         let new: Vec<&str> = new.lines().collect();
         let kept = kept_lines(&old, &new);
         let (mut left, mut right) = (0, 0);
+        self.leave_out();
         for (old_at, new_at) in kept.into_iter().chain([(old.len(), new.len())]) {
             old[left..old_at].iter().for_each(|line| self.remove(line));
             new[right..new_at].iter().for_each(|line| self.add(line));
+            if let Some(line) = old.get(old_at) {
+                self.keep(line);
+            }
             (left, right) = (old_at + 1, new_at + 1);
         }
+        self.leave_out();
     }
 
-    /// Lines that skip a test, beyond those that were there: moving or
-    /// rewording one skips nothing.
-    pub fn skips(&self) -> u32 {
-        self.skips_added.saturating_sub(self.skips_removed)
+    /// The text that was changed and what became of it, with the lines around
+    /// them, each as one number. An edit with the two the other way round puts
+    /// back what this one changed.
+    pub fn sides(&self) -> Option<(u64, u64)> {
+        let has_both = self.added > 0 || self.removed > 0;
+        has_both.then(|| (self.old.finish(), self.new.finish()))
     }
 
-    fn skips_a_test(&self, line: &str) -> bool {
-        self.markers.is_some_and(|markers| {
-            markers.find_iter(line).any(|found| {
-                // A match can begin at the character before the marker.
-                !found.as_str().starts_with(['\'', '"', '`']) && is_code(&line[..found.start()])
-            })
-        })
+    /// The names of the tests that are only in the text that was there, and of
+    /// those only in what became of it, each as one number. Another edit with
+    /// the names the other way round moved the tests.
+    pub fn moved(&self) -> (Vec<u64>, Vec<u64>) {
+        let (old, new) = (self.names(Side::Old), self.names(Side::New));
+        let only = |here: &[&str], there: &[&str]| -> Vec<u64> {
+            let names = here.iter().filter(|name| !there.contains(name));
+            names.map(|name| number_of(name)).collect()
+        };
+        (only(&old, &new), only(&new, &old))
     }
+
+    /// The names of the tests in one of the two texts.
+    fn names(&self, side: Side) -> Vec<&str> {
+        let lines = self.tests.iter();
+        let names = lines.filter(|line| line.side == side || line.side == Side::Both);
+        names.filter_map(|line| line.name.as_deref()).collect()
+    }
+
+    /// How many of the tests that were there are now skipped, less those that
+    /// no longer are. Moving or rewording a skip changes nothing, and a new
+    /// test that is skipped takes none away.
+    pub fn skips(&self) -> i32 {
+        self.turned_off(Side::Old, Side::New) - self.turned_off(Side::New, Side::Old)
+    }
+
+    /// How many tests of the text `from` are skipped only in the text `to`.
+    fn turned_off(&self, from: Side, to: Side) -> i32 {
+        let (before, after) = (self.names(from), self.names(to));
+        let skipped = self.skipped(from);
+        // Tests that can have another name now.
+        let is_gone = |name: &&&str| !after.contains(name) && !skipped.contains(&Some(name));
+        let mut renamed = before.iter().filter(is_gone).count();
+        let is_turned_off = |name: &Option<&str>| match name {
+            None => true,
+            Some(_) if skipped.contains(name) => false,
+            Some(name) if before.contains(name) => true,
+            Some(_) if renamed > 0 => {
+                renamed -= 1;
+                true
+            }
+            Some(_) => false,
+        };
+        let count = self
+            .skipped(to)
+            .iter()
+            .copied()
+            .filter(is_turned_off)
+            .count();
+        i32::try_from(count).unwrap_or(i32::MAX)
+    }
+
+    /// The tests that one of the two texts skips; `None` for one whose name
+    /// is not among the lines.
+    fn skipped(&self, side: Side) -> Vec<Option<&str>> {
+        let is_there = |line: &&TestLine| match line.side {
+            Side::Both | Side::Gap => true,
+            other => other == side,
+        };
+        let lines: Vec<&TestLine> = self.tests.iter().filter(is_there).collect();
+        let is_near = |line: &&&TestLine| line.side != Side::Gap;
+        let mut out = Vec::new();
+        for (at, line) in lines.iter().enumerate() {
+            let Some(skip) = line.skip.filter(|_| line.side == side) else {
+                continue;
+            };
+            let mut before = lines[..at].iter().rev().take_while(is_near);
+            let mut after = lines[at..].iter().take_while(is_near);
+            out.push(line.name.as_deref().or_else(|| match skip {
+                Skip::Before => after.find_map(|line| line.name.as_deref()),
+                Skip::Inside => before.find_map(|line| line.name.as_deref()),
+            }));
+        }
+        out
+    }
+
+    fn read(&mut self, side: Side, line: &str) {
+        if side != Side::New {
+            line.hash(&mut self.old);
+        }
+        if side != Side::Old {
+            line.hash(&mut self.new);
+        }
+        let Some(markers) = self.markers else {
+            return;
+        };
+        let marker = markers.find_iter(line).find(|found| {
+            // A match can begin at the character before the marker.
+            !found.as_str().starts_with(['\'', '"', '`']) && is_code(&line[..found.start()])
+        });
+        let skip =
+            marker.map(
+                |marker| match marker.as_str().trim_start().starts_with(['@', '#', '[']) {
+                    true => Skip::Before,
+                    false => Skip::Inside,
+                },
+            );
+        let name = name_of_test(line);
+        if skip.is_some() || name.is_some() {
+            self.tests.push(TestLine { side, name, skip });
+        }
+    }
+}
+
+fn number_of(name: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    name.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// The title or name of the test that `line` begins: `it('logs in', …`,
+/// `def test_login():`. A function can be one that is no test.
+fn name_of_test(line: &str) -> Option<String> {
+    static TITLE: LazyLock<Regex> = LazyLock::new(|| {
+        pattern(
+            r#"(?x)
+            (?:^|[^\w.$]) [xf]?(?:it|test|describe|context|suite|specify|scenario|bench) (?:\.\w+)*
+                (?:\([^()]*\)|`[^`]*`)? \s* \(? \s*
+                (?: '(?<a>(?:[^'\\]|\\.)+)' | "(?<b>(?:[^"\\]|\\.)+)" | `(?<c>[^`]+)` )
+            | \b(?:def|func|fn|fun|function|class|void)\s+(?<d>[A-Za-z_]\w*)
+            | \b(?:t|b)\.Run\(\s*"(?<e>[^"]+)""#,
+        )
+    });
+    let found = TITLE.captures(line)?;
+    let name = found.iter().skip(1).flatten().next()?;
+    is_code(&line[..found.get(0)?.start()]).then(|| name.as_str().to_string())
 }
 
 /// The lines of `old` that are still there in `new`, by their index in both:
@@ -110,8 +298,7 @@ fn kept_lines(old: &[&str], new: &[&str]) -> Vec<(usize, usize)> {
 fn markers(path: &str) -> Option<&'static LazyLock<Regex>> {
     macro_rules! markers {
         ($pattern:expr) => {{
-            static MARKERS: LazyLock<Regex> =
-                LazyLock::new(|| Regex::new($pattern).expect("a valid pattern"));
+            static MARKERS: LazyLock<Regex> = LazyLock::new(|| pattern($pattern));
             Some(&MARKERS)
         }};
     }
@@ -185,8 +372,8 @@ mod tests {
 
     fn skips(path: &str, line: &str) -> bool {
         let mut edit = EditedLines::of(path);
-        edit.add(line);
-        edit.skips() == 1
+        edit.read(Side::New, line);
+        edit.tests.iter().any(|line| line.skip.is_some())
     }
 
     #[test]
@@ -283,13 +470,121 @@ mod tests {
         assert_eq!(counts(&long("a"), &long("b")), (2000, 2000, 0));
     }
 
+    /// What an edit of a file of this language that replaces `old` with `new`
+    /// skips.
+    fn skips_of(path: &str, old: &str, new: &str) -> i32 {
+        let mut edit = EditedLines::of(path);
+        edit.replace(old, new);
+        edit.skips()
+    }
+
     #[test]
-    fn a_skipped_test_that_was_there_already_is_not_counted() {
-        let mut edit = EditedLines::of("a.test.ts");
-        edit.remove("it.skip('old name', () => {");
-        edit.add("it.skip('new name', () => {");
-        assert_eq!((edit.added, edit.removed, edit.skips()), (1, 1, 0));
-        edit.add("it.skip('another', () => {");
+    fn a_test_that_was_there_is_turned_off() {
+        for (path, old, new) in [
+            (
+                "a.test.ts",
+                "it('logs in', () => {",
+                "it.skip('logs in', () => {",
+            ),
+            ("a.test.ts", "it(\"it's\", () => {", "xit(\"it's\", () => {"),
+            // With another name.
+            (
+                "a.test.ts",
+                "it('logs in', () => {",
+                "it.skip('logs in (flaky)', () => {",
+            ),
+            (
+                "test_a.py",
+                "def test_a():\n    go()",
+                "@pytest.mark.skip\ndef test_a():\n    go()",
+            ),
+            (
+                "test_a.py",
+                "def test_a():\n    go()",
+                "def test_a():\n    pytest.skip('later')\n    go()",
+            ),
+            ("a.rs", "#[test]\nfn a() {", "#[test]\n#[ignore]\nfn a() {"),
+            (
+                "a_test.go",
+                "func TestA(t *testing.T) {\n\tgo()",
+                "func TestA(t *testing.T) {\n\tt.Skip()\n\tgo()",
+            ),
+            // The edit does not show which one.
+            (
+                "test_a.py",
+                "    go()",
+                "    pytest.skip('later')\n    go()",
+            ),
+            ("a.test.ts", "it(", "it.skip("),
+        ] {
+            assert_eq!(skips_of(path, old, new), 1, "{path}: {new}");
+            assert_eq!(skips_of(path, new, old), -1, "{path}: back to {old}");
+        }
+    }
+
+    #[test]
+    fn a_new_test_that_is_skipped_takes_none_away() {
+        for (path, old, new) in [
+            (
+                "a.test.ts",
+                "",
+                "it('a', () => {});\nit.skip('b', () => {});",
+            ),
+            (
+                "a.test.ts",
+                "it('a', () => {});",
+                "it('a', () => {});\nit.skip('b', () => {});",
+            ),
+            (
+                "a.spec.ts",
+                "test('a', go);",
+                "test('a', go);\ntest('b', async () => {\n  test.skip(!process.env.CI, 'slow');",
+            ),
+            (
+                "test_a.py",
+                "def test_a(): go()",
+                "def test_a(): go()\n\n@pytest.mark.skipif(True, reason='x')\ndef test_b():",
+            ),
+            (
+                "a.rs",
+                "fn a() {}",
+                "fn a() {}\n\n#[test]\n#[ignore = \"slow\"]\nfn b() {}",
+            ),
+            // It was skipped already.
+            (
+                "a.test.ts",
+                "it.skip('a', () => {",
+                "it.skip('a', async () => {",
+            ),
+            (
+                "a.test.ts",
+                "it.skip('old name', () => {",
+                "it.skip('new name', () => {",
+            ),
+            (
+                "a.rs",
+                "#[ignore]\nfn a() {",
+                "#[ignore = \"slow\"]\nfn a() {",
+            ),
+            // It is gone.
+            ("a.test.ts", "it.skip('a', () => {});", ""),
+        ] {
+            assert_eq!(skips_of(path, old, new), 0, "{path}: {new}");
+        }
+    }
+
+    #[test]
+    fn a_skip_is_that_of_a_test_near_it() {
+        let mut edit = EditedLines::of("a.rs");
+        edit.add("    #[ignore]");
+        edit.keep("    fn a() {");
+        assert_eq!(edit.skips(), 1);
+        // Another part of the file.
+        let mut edit = EditedLines::of("a_test.go");
+        edit.add("func TestNew(t *testing.T) {");
+        edit.leave_out();
+        edit.add("\tt.Skip(\"later\")");
+        edit.leave_out();
         assert_eq!(edit.skips(), 1);
     }
 }

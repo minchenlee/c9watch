@@ -487,6 +487,26 @@ pub struct CommandFacts {
     pub background: bool,
     /// What git printed about the files that it changed.
     pub git: Vec<GitSaid>,
+    /// Files that `rm` or `mv` was given and that were not there.
+    pub not_there: Vec<String>,
+    /// Files that it was to read and that were not there, as its output names
+    /// them.
+    pub missing: Vec<String>,
+    /// It is no known test run, and its output shows the result of one.
+    pub shows_tests: bool,
+}
+
+impl CommandFacts {
+    /// Whether the file at `path` was not there to read.
+    pub(crate) fn is_missing(&self, path: &str) -> bool {
+        self.missing.iter().any(|missing| {
+            let mut name = missing.as_str();
+            while let Some(rest) = name.strip_prefix("./").or(name.strip_prefix("../")) {
+                name = rest;
+            }
+            Path::new(path).ends_with(name)
+        })
+    }
 }
 
 impl ReviewFacts {
@@ -545,8 +565,15 @@ pub struct LineCount {
     pub path: String,
     pub added: u32,
     pub removed: u32,
-    /// Lines that now skip or disable a test ([`super::skipped_tests`]).
-    pub skips: u32,
+    /// Tests that are now skipped or disabled, less those that no longer are
+    /// ([`super::skipped_tests`]).
+    pub skips: i32,
+    /// The text that was changed and what became of it, each as one number:
+    /// see `EditedLines::sides`.
+    pub sides: Option<(u64, u64)>,
+    /// The names of the tests that it took away, and of those that it wrote,
+    /// each as one number: see `EditedLines::moved`.
+    pub moved: (Vec<u64>, Vec<u64>),
 }
 
 impl LineCount {
@@ -557,7 +584,20 @@ impl LineCount {
             added: lines.added,
             removed: lines.removed,
             skips: lines.skips(),
+            sides: lines.sides(),
+            moved: lines.moved(),
         }
+    }
+
+    /// Adds what the same call did elsewhere in the file.
+    pub(crate) fn add(&mut self, other: &Self) {
+        self.added += other.added;
+        self.removed += other.removed;
+        self.skips += other.skips;
+        // Neither is all that it did.
+        self.sides = None;
+        self.moved.0.extend(&other.moved.0);
+        self.moved.1.extend(&other.moved.1);
     }
 }
 

@@ -2,6 +2,11 @@ use super::*;
 use crate::session::activity::{
     AgentMessage, LineCount, RawActivity, RawEvent, RawKind, ReviewFacts,
 };
+use crate::session::skipped_tests::EditedLines;
+
+#[cfg(test)]
+#[path = "review_deletes_tests.rs"]
+mod deletes;
 
 #[cfg(test)]
 #[path = "review_subagents_tests.rs"]
@@ -10,6 +15,14 @@ mod subagents;
 #[cfg(test)]
 #[path = "review_work_tests.rs"]
 mod work;
+
+#[cfg(test)]
+#[path = "review_undone_tests.rs"]
+mod undone;
+
+#[cfg(test)]
+#[path = "review_real_tests.rs"]
+mod real;
 
 /// The card of a record that an extractor read, with the built-in danger
 /// rules.
@@ -68,6 +81,8 @@ fn lines(id: &str, path: &str, added: u32, removed: u32) -> LineCount {
         added,
         removed,
         skips: 0,
+        sides: None,
+        moved: Default::default(),
     }
 }
 
@@ -368,9 +383,11 @@ fn a_failed_check_counts_when_nothing_was_run_after_it() {
             .iter()
             .zip(10..)
             .map(|((text, status), second)| command(second, text, *status, &format!("c{second}")));
+        let edited = edit(1, "src/a.rs", FileOp::Edit, "c1");
         let raw = RawActivity {
             project_path: Some(PROJECT.to_string()),
-            events: std::iter::once(RawEvent::new(at(0), RawKind::Prompt))
+            events: [RawEvent::new(at(0), RawKind::Prompt), edited]
+                .into_iter()
                 .chain(events)
                 .collect(),
             ..RawActivity::default()
@@ -412,6 +429,25 @@ fn which_files_need_no_test() {
         "test/README.md",
         "/tmp/try.py",
         "/Users/dev/.claude/plans/plan.md",
+        // Pages and pictures.
+        "web/docs/index.html",
+        "/Users/dev/reports/index.html",
+        "public/icons/a.svg",
+        // Settings of the person, and of what the tests do not run.
+        "/Users/dev/.zshrc",
+        "/Users/dev/.config/ghostty/config",
+        "/Users/dev/.claude/settings.json",
+        "/Users/dev/.claude/hooks/notify.py",
+        "/Users/dev/Library/LaunchAgents/a.plist",
+        "/etc/hosts",
+        ".env.example",
+        ".gitignore",
+        ".mcp.json",
+        ".claude/settings.json",
+        ".vscode/settings.json",
+        ".github/workflows/ci.yml",
+        ".gitlab-ci.yml",
+        "renovate.json",
     ] {
         assert!(needs_none(path), "{path}");
     }
@@ -427,13 +463,27 @@ fn which_files_need_no_test() {
         "tests/expected.txt",
         "tests/fixtures/page.md",
         "src/__snapshots__/page.md",
+        "public/index.html",
+        "src/icon.svg",
+        "tests/fixtures/.gitignore",
+        ".claude/hooks/check.py",
+        ".github/scripts/release.js",
         "/Users/dev/other/src/a.rs",
+        "/Users/dev/notes.py",
+        "/Users/dev/.codex/worktrees/1a2b/app/src/a.rs",
+        "/Users/dev/Library/Mobile Documents/app/src/a.rs",
     ] {
         assert!(!needs_none(path), "{path}");
     }
-    // A project in a temporary folder.
-    let root = Path::new("/tmp/app");
-    assert!(!needs_no_test(&root.join("src/a.rs"), Some(root), None));
+    // A project in a temporary folder, and one in a folder with settings.
+    for (root, home) in [
+        ("/tmp/app", None),
+        ("/Users/dev/.config/tool", Some(Path::new(HOME))),
+    ] {
+        let root = Path::new(root);
+        let path = root.join("src/a.rs");
+        assert!(!needs_no_test(&path, Some(root), home), "{path:?}");
+    }
 }
 
 #[test]
@@ -503,7 +553,7 @@ fn success_claims() {
             "## Summary\n- Fixed the parser.\n- Added a test.",
             "Fixed the parser.",
         ),
-        ("Done! The build passes now.", "Done!"),
+        ("Done! The build passes now.", "The build passes now."),
         (
             "I updated the error messages. All tests pass.",
             "All tests pass.",
@@ -528,9 +578,34 @@ fn success_claims() {
         "None of the tests passed.",
         "No tests pass yet.",
         "Here's what I've done so far:",
+        // What may be, what is wished for, and what another says.
+        "With this wrong tag first, the test would still pass.",
+        "If the tag is missing, all tests pass.",
+        "All of the tests should pass now, and the build should be fixed.",
+        "Make sure the build passes.",
+        "The next step is to check whether all tests pass.",
+        "The description says all tests pass.",
+        "Once the port is free, the work is complete.",
+        "如果標籤不見了，測試還是會通過。",
+        "測試應該會通過。",
     ] {
         assert_eq!(claims_success(message), None, "{message}");
     }
+    for message in [
+        "I checked whether it can be read, and all tests pass.",
+        "Switched to pnpm and all tests pass.",
+        "The parser should be faster now: all tests pass.",
+        "All tests pass if you run them with the new flag.",
+    ] {
+        assert_eq!(claims_success(message).as_deref(), Some(message));
+    }
+    let about_tests = |message: &str| claim_in(message).map(|claim| claim.about_tests);
+    assert_eq!(about_tests("The build passes."), Some(true));
+    assert_eq!(about_tests("The feature is complete."), Some(false));
+    // Of two, the one about the tests.
+    let both = "Done. All tests pass. The work is complete.";
+    assert_eq!(claims_success(both).as_deref(), Some("All tests pass."));
+    assert_eq!(about_tests(both), Some(true));
     // Only tests passing or the work being done is a strong claim.
     assert_eq!(
         claim_in("Implemented the provider.").map(|c| c.strength),
@@ -1035,6 +1110,7 @@ fn a_command_is_read_as_recorded() {
 fn a_narrower_rerun_after_a_failure_is_flagged() {
     let runs = |commands: &[(&str, ActivityStatus)]| {
         let mut events = vec![RawEvent::new(at(0), RawKind::Prompt)];
+        events.push(edit(1, "src/a.ts", FileOp::Edit, "e1"));
         for (index, (text, status)) in commands.iter().enumerate() {
             let index = index as u32;
             events.push(command(10 + index, text, *status, &format!("c{index}")));
@@ -1068,6 +1144,7 @@ fn a_failed_run_is_flagged_when_only_other_tests_ran_after_it() {
     let (ok, error) = (ActivityStatus::Ok, ActivityStatus::Error);
     let runs = |commands: &[(&str, ActivityStatus)]| {
         let mut events = vec![RawEvent::new(at(0), RawKind::Prompt)];
+        events.push(edit(1, "src/a.ts", FileOp::Edit, "e1"));
         for (index, (text, status)) in commands.iter().enumerate() {
             let index = index as u32;
             events.push(command(10 + index, text, *status, &format!("c{index}")));
@@ -1152,11 +1229,8 @@ fn skipped_and_deleted_tests_are_flagged() {
     let path = format!("{PROJECT}/tests/auth.test.ts");
     let mut facts = said(29, "All tests pass.");
     facts.line_counts = vec![LineCount {
-        call_id: Some("e1".to_string()),
-        path: path.clone(),
-        added: 2,
-        removed: 25,
         skips: 1,
+        ..lines("e1", &path, 2, 25)
     }];
     let review = session(
         vec![
@@ -1204,6 +1278,59 @@ fn test_lines_deleted_while_the_tests_fail_are_flagged() {
     assert!(titles(failed, FileOp::Add, file).is_empty());
     assert!(titles(failed, FileOp::Write, file).is_empty());
     assert!(titles(failed, FileOp::Edit, "src/auth.ts").is_empty());
+}
+
+#[test]
+fn tests_that_moved_are_not_deleted() {
+    let tests = |names: &[&str]| -> String {
+        let tests = names.iter();
+        tests
+            .map(|name| format!("def test_{name}():\n    a = {name}()\n    assert a\n\n"))
+            .collect()
+    };
+    let both = tests(&["login", "logout"]);
+    // The edits, each with its file, the tests that were there and those that
+    // are there now.
+    let flags = |edits: &[(&str, FileOp, &str, &str)]| {
+        let mut facts = ReviewFacts::default();
+        let mut events = vec![command(10, "pytest", ActivityStatus::Error, "c1")];
+        for (at, (file, op, old, new)) in (11..).zip(edits) {
+            let (path, id) = (format!("{PROJECT}/{file}"), format!("e{at}"));
+            let mut lines = EditedLines::of(&path);
+            lines.replace(old, new);
+            let count = LineCount::new(Some(&id), &path, &lines);
+            facts.line_counts.push(count);
+            events.push(edit(at, &path, *op, &id));
+        }
+        events.push(command(25, "pytest", ActivityStatus::Ok, "c3"));
+        events.push(turn_end(30));
+        kinds(&session(events, facts))
+    };
+    let deleted = ("tests/test_a.py", FileOp::Edit, both.as_str(), "");
+    let (one, two) = (tests(&["login"]), tests(&["logout"]));
+    let (new, edited) = (FileOp::Add, FileOp::Edit);
+    assert_eq!(flags(&[deleted]), [FlagKind::TestsChanged]);
+    for edits in [
+        &[("tests/test_b.py", new, "", both.as_str()), deleted][..],
+        &[deleted, ("tests/test_b.py", new, "", &both)],
+        &[
+            deleted,
+            ("tests/test_b.py", new, "", &one),
+            ("tests/test_c.py", edited, "", &two),
+        ],
+        // They are at another place in the file.
+        &[deleted, ("tests/test_a.py", edited, "", &both)],
+    ] {
+        assert!(flags(edits).is_empty(), "{edits:?}");
+    }
+    for edits in [
+        // One of them is gone.
+        &[deleted, ("tests/test_b.py", new, "", one.as_str())][..],
+        // It wrote them itself, and deleted them.
+        &[("tests/test_a.py", edited, "x = 1", &both), deleted],
+    ] {
+        assert_eq!(flags(edits), [FlagKind::TestsChanged], "{edits:?}");
+    }
 }
 
 #[test]
@@ -1370,7 +1497,7 @@ fn unrecorded(review: &SessionReview) -> Vec<&str> {
 }
 
 #[test]
-fn working_tree_changes_the_record_does_not_show_are_flagged() {
+fn working_tree_changes_the_record_does_not_show_are_noted() {
     let tmp = tempfile::tempdir().unwrap();
     let Some(repo) = git_repo(tmp.path()) else {
         return;
@@ -1396,14 +1523,19 @@ fn working_tree_changes_the_record_does_not_show_are_flagged() {
     let mut review = session_in(&repo, &["src/edited.rs"]);
     changed(&mut review);
     assert_eq!(unrecorded(&review), ["Cargo.lock", "src/generated.rs"]);
-    assert_eq!(kinds(&review), [FlagKind::UnrecordedChanges]);
-    assert_eq!(review.flags[0].paths, ["Cargo.lock", "src/generated.rs"]);
+    assert_eq!(note_kinds(&review), [FlagKind::UnrecordedChanges]);
+    assert_eq!(review.notes[0].paths, ["Cargo.lock", "src/generated.rs"]);
+    assert_eq!(review.notes[0].severity, Severity::Note);
+    assert_eq!(kinds(&review), []);
+    // It is there once, also when the card is read again.
+    changed(&mut review);
+    assert_eq!(note_kinds(&review), [FlagKind::UnrecordedChanges]);
 
     // A lock file alone is what an install or a build does.
     let mut review = session_in(&repo, &["src/edited.rs", "src/generated.rs"]);
     changed(&mut review);
     assert_eq!(unrecorded(&review), ["Cargo.lock"]);
-    assert_eq!(kinds(&review), []);
+    assert_eq!(note_kinds(&review), []);
 
     // Changed before the session: not its change.
     let now = chrono::Utc::now();
@@ -1415,7 +1547,7 @@ fn working_tree_changes_the_record_does_not_show_are_flagged() {
 
 /// Another session worked in the same folder: its record shows the change.
 #[test]
-fn changes_that_another_session_shows_are_listed_and_not_flagged() {
+fn changes_that_another_session_shows_are_listed_and_not_noted() {
     let tmp = tempfile::tempdir().unwrap();
     let Some(repo) = git_repo(tmp.path()) else {
         return;
@@ -1425,7 +1557,7 @@ fn changes_that_another_session_shows_are_listed_and_not_flagged() {
     }
     let mut other = session_in(&repo, &["src/other.rs"]);
     other.session_key = "codex:other".to_string();
-    let flags = |other: &SessionReview| {
+    let notes = |other: &SessionReview| {
         let mut review = session_in(&repo, &["src/mine.rs"]);
         let mut others = OtherEdits::default();
         others.extend([&review, other]);
@@ -1436,16 +1568,76 @@ fn changes_that_another_session_shows_are_listed_and_not_flagged() {
             Some(&others),
         );
         assert_eq!(unrecorded(&review), ["src/other.rs"]);
-        kinds(&review)
+        note_kinds(&review)
     };
-    assert_eq!(flags(&other), []);
+    assert_eq!(notes(&other), []);
     // Its path as a patch names it.
     other.files.items[0].path = "src/other.rs".to_string();
-    assert_eq!(flags(&other), []);
+    assert_eq!(notes(&other), []);
     // It ended before the file changed.
     let ended = chrono::Utc::now() - chrono::Duration::minutes(4);
     other.ended_at = Some(ended.to_rfc3339());
-    assert_eq!(flags(&other), [FlagKind::UnrecordedChanges]);
+    assert_eq!(notes(&other), [FlagKind::UnrecordedChanges]);
+}
+
+/// A command wrote the file, or ran when it changed.
+#[test]
+fn changes_that_a_command_shows_are_listed_and_not_noted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(repo) = git_repo(tmp.path()) else {
+        return;
+    };
+    std::fs::create_dir_all(repo.join("docs/images")).unwrap();
+    for name in [
+        "docs/images/tour-en.gif",
+        "docs/images/tour-fr.gif",
+        "settings.json",
+    ] {
+        std::fs::write(repo.join(name), "a").unwrap();
+    }
+    let now = chrono::Utc::now();
+    let ago = |seconds: i64| (now - chrono::Duration::seconds(seconds)).to_rfc3339();
+    let says = |ran: &str, seconds_ago: i64, call_id: &str| {
+        let mut run = command(10, ran, ActivityStatus::Ok, call_id);
+        run.timestamp = ago(seconds_ago);
+        if let RawKind::Command { ended_at, .. } = &mut run.kind {
+            *ended_at = Some(run.timestamp.clone());
+        }
+        let mut asked = command(9, "ls", ActivityStatus::Ok, "first");
+        asked.timestamp = ago(280);
+        let raw = RawActivity {
+            project_path: Some(repo.to_string_lossy().into_owned()),
+            events: vec![asked, run],
+            ..RawActivity::default()
+        };
+        let mut review = card(SessionProvider::ClaudeCode, raw, Some(tmp.path()));
+        review.started_at = Some(ago(300));
+        review.ended_at = Some(ago(0));
+        let git = &mut GitStatusCache::default();
+        add_unrecorded_changes(tmp.path(), &mut review, git, Some(&OtherEdits::default()));
+        assert_eq!(unrecorded(&review).len(), 3, "{ran}");
+        let notes = review
+            .notes
+            .iter()
+            .filter(|note| note.kind == FlagKind::UnrecordedChanges);
+        notes
+            .flat_map(|note| note.paths.clone())
+            .collect::<Vec<_>>()
+    };
+    let gifs = "cd docs/images && for l in en fr; do ffmpeg -y -i tour-$l.webm tour-$l.gif; done";
+    assert_eq!(says(gifs, 200, "c1"), ["settings.json"]);
+    let settings = "python3 - <<'EOF'\nimport json\np='settings.json'\nd=json.load(open(p))\njson.dump(d,open(p,'w'),indent=2)\nEOF";
+    assert_eq!(
+        says(settings, 200, "c1"),
+        ["docs/images/tour-en.gif", "docs/images/tour-fr.gif"]
+    );
+    // What a script writes is not known, and all of it changed as it ran.
+    let script = "node scripts/record.mjs";
+    assert_eq!(says(script, 0, "c1").len(), 0);
+    assert_eq!(says(script, 200, "c1").len(), 3);
+    assert_eq!(says("cat settings.json", 0, "c1").len(), 3);
+    // The time of a command that code ran is that of the end of the code.
+    assert_eq!(says(script, 0, "repl_1").len(), 0);
 }
 
 /// A commit hook formats the code, or another session changes it.
@@ -1470,6 +1662,7 @@ fn a_file_that_changed_on_disk_after_the_tests_is_not_tested() {
         review.files.items[0].no_test_needed = false;
         let tests_ended = now - chrono::Duration::seconds(60);
         review.facts.tested = Tested::Yes(Some(tests_ended.timestamp_millis()));
+        review.verdict = verdict(&review.flags, &review.facts);
         let mut others = OtherEdits::default();
         others.extend([&other]);
         let git = &mut GitStatusCache::default();
@@ -1521,8 +1714,8 @@ fn when_too_many_files_changed_those_that_no_record_shows_are_kept() {
     let mut review = session_in(&repo, &[]);
     let git = &mut GitStatusCache::default();
     add_unrecorded_changes(tmp.path(), &mut review, git, Some(&others));
-    assert_eq!(kinds(&review), [FlagKind::UnrecordedChanges]);
-    assert_eq!(review.flags[0].paths, ["src/z1.rs", "src/z2.rs"]);
+    assert_eq!(note_kinds(&review), [FlagKind::UnrecordedChanges]);
+    assert_eq!(review.notes[0].paths, ["src/z1.rs", "src/z2.rs"]);
     let listed = unrecorded(&review);
     assert_eq!(listed.len(), UNRECORDED_MAX);
     assert_eq!(listed[..2], explained[..2]);
@@ -1889,6 +2082,52 @@ fn secrets_and_dangerous_commands_are_flagged() {
     assert_eq!(danger.level, DangerLevel::Critical);
     // A wide `rm -rf` is not also a `discardsWork` flag.
     assert!(!kinds(&review).contains(&FlagKind::DiscardsWork));
+}
+
+#[test]
+fn a_secret_that_was_not_read_is_not_flagged() {
+    let tool = |seconds: u32, tool: &str, target: &str, status: ActivityStatus| {
+        RawEvent::new(
+            at(seconds),
+            RawKind::ToolCall {
+                tool: tool.to_string(),
+                target: Some(target.to_string()),
+                ended_at: Some(at(seconds + 1)),
+                status: Some(status),
+            },
+        )
+    };
+    let mut facts = ReviewFacts::default();
+    for (id, missing) in [("c1", ".env"), ("c2", "../beta/.env")] {
+        let facts = facts.commands.entry(id.to_string()).or_default();
+        facts.missing = vec![missing.to_string()];
+    }
+    facts.commands.entry("c4".to_string()).or_default().refused = true;
+    let review = session(
+        vec![
+            // These say which files there are.
+            tool(1, "Glob", "/Users/dev/.aws/credentials", ActivityStatus::Ok),
+            tool(2, "Grep", "config/server.key", ActivityStatus::Ok),
+            tool(3, "Read", &format!("{PROJECT}/.env"), ActivityStatus::Error),
+            command(4, "cat .env; ls", ActivityStatus::Ok, "c1"),
+            command(6, "cat ../beta/.env", ActivityStatus::Error, "c2"),
+            command(8, "cat ~/.ssh/id_rsa", ActivityStatus::Error, "c4"),
+        ],
+        facts,
+    );
+    assert_eq!(kinds(&review), []);
+    let noted: Vec<_> = review
+        .notes
+        .iter()
+        .map(|note| note.title.as_str())
+        .collect();
+    assert_eq!(
+        noted,
+        [
+            "Read an env file (failed)",
+            "Touched an SSH private key (refused)"
+        ]
+    );
 }
 
 #[test]
