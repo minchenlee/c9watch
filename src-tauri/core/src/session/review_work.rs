@@ -613,8 +613,13 @@ impl Work {
         shown: &dyn Fn(usize) -> String,
         unread: Option<&str>,
     ) -> Tested {
-        if last.outcome.result != RunResult::Passed {
-            return Tested::No;
+        match last.outcome.result {
+            RunResult::Passed => {}
+            RunResult::Failed => return Tested::No,
+            RunResult::Unknown => {
+                let why = self.why_failed(last, shown);
+                return why.map_or(Tested::No, Tested::NotKnown);
+            }
         }
         let run = &self.runs[last.last];
         let is_known = run.place.is_some();
@@ -649,35 +654,52 @@ impl Work {
         (!self.put_away.is_empty()).then(|| why.to_string())
     }
 
+    /// The runs with this result that no later one shows to pass now: of
+    /// these the latest, and first those that a subagent did not run
+    /// elsewhere.
+    fn open_run(&self, is_test: bool, result: RunResult) -> Option<(usize, &Ran)> {
+        let runs = self.runs.iter().enumerate();
+        let open = runs.filter(|(at, run)| {
+            run.is_test() == is_test
+                && run.result == Some(result)
+                && !matches!(self.standings[*at], Some(Stands::Fixed(_)))
+        });
+        open.max_by_key(|(at, run)| (!run.is_apart, *at))
+    }
+
+    /// A test run that failed, and that no later one shows to pass now.
+    fn why_failed(&self, last: &Unit, shown: &dyn Fn(usize) -> String) -> Option<String> {
+        let (at, run) = self.open_run(true, RunResult::Failed)?;
+        let failed = shown(run.command);
+        let is_later = at > last.last;
+        Some(match (is_later, run.is_on_undone) {
+            (true, _) if run.is_apart => {
+                format!("a later one failed in another folder (`{failed}`)")
+            }
+            (true, true) => {
+                format!("a later one failed (`{failed}`) on code that was changed back since")
+            }
+            // Some of the changes were put away.
+            (true, false) => format!(
+                "one after it failed (`{failed}`), and the record does not show on which changes"
+            ),
+            (false, _) => {
+                let since = self.what_ran_since(at);
+                let place = if run.is_apart {
+                    " in another folder"
+                } else {
+                    ""
+                };
+                format!("an earlier one failed{place} (`{failed}`){since}")
+            }
+        })
+    }
+
     /// A run that failed, or whose result is not known, and that no later one
     /// shows to pass now.
     fn why_failing(&self, last: &Unit, shown: &dyn Fn(usize) -> String) -> Option<String> {
-        // The latest, and first those that a subagent did not run elsewhere.
-        let open = |is_test: bool, result: RunResult| {
-            let runs = self.runs.iter().enumerate();
-            let open = runs.filter(|(at, run)| {
-                run.is_test() == is_test
-                    && run.result == Some(result)
-                    && !matches!(self.standings[*at], Some(Stands::Fixed(_)))
-            });
-            open.max_by_key(|(at, run)| (!run.is_apart, *at))
-        };
-        if let Some((at, run)) = open(true, RunResult::Failed) {
-            let failed = shown(run.command);
-            let is_later = at > last.last;
-            return Some(match (is_later, run.is_on_undone) {
-                (true, _) if run.is_apart => {
-                    format!("a later one failed in another folder (`{failed}`)")
-                }
-                (true, true) => format!("a later one failed (`{failed}`) on code that was changed back since"),
-                // Some of the changes were put away.
-                (true, false) => format!("one after it failed (`{failed}`), and the record does not show on which changes"),
-                (false, _) => {
-                    let since = self.what_ran_since(at);
-                    let place = if run.is_apart { " in another folder" } else { "" };
-                    format!("an earlier one failed{place} (`{failed}`){since}")
-                }
-            });
+        if let Some(why) = self.why_failed(last, shown) {
+            return Some(why);
         }
         let last_when = self.runs[last.last].when;
         let elsewhere = self.failed_elsewhere;
@@ -686,13 +708,13 @@ impl Work {
             let failed = shown(command);
             return Some(format!("a later one failed in another folder (`{failed}`)"));
         }
-        if let Some((_, run)) = open(true, RunResult::Unknown) {
+        if let Some((_, run)) = self.open_run(true, RunResult::Unknown) {
             let unknown = shown(run.command);
             return Some(format!(
                 "the result of another one is not known (`{unknown}`)"
             ));
         }
-        if let Some((at, run)) = open(false, RunResult::Failed) {
+        if let Some((at, run)) = self.open_run(false, RunResult::Failed) {
             let (failed, since) = (shown(run.command), self.what_ran_since(at));
             return Some(format!("a check failed (`{failed}`){since}"));
         }
@@ -1311,6 +1333,17 @@ impl Reader<'_> {
                             words.iter().any(|word| options.contains(&word.as_str()))
                         };
                         let is_range = words.iter().any(|word| word.contains(".."));
+                        let to = checkout.as_deref().unwrap_or(Path::new(""));
+                        let patch = Patch::read_by(&segments, act.at);
+                        let files: Vec<PathBuf> = match &patch {
+                            Patch::Files(names) => names.iter().map(|name| to.join(name)).collect(),
+                            _ => Vec::new(),
+                        };
+                        let changes = match patch {
+                            Patch::Whole => Brought::Changes,
+                            Patch::LastCommit => Brought::LastCommit,
+                            Patch::Files(_) => Brought::ChangesOf(&files),
+                        };
                         let (from, brought, kept) = match is_of_git("cherry-pick") {
                             true => {
                                 let brought = match is_range {
@@ -1324,9 +1357,9 @@ impl Reader<'_> {
                                 (named(), brought, kept)
                             }
                             false if has(&["--index", "--3way", "-3"]) => {
-                                (text.to_string(), Brought::Changes, Kept::Staged)
+                                (text.to_string(), changes, Kept::Staged)
                             }
-                            false => (text.to_string(), Brought::Changes, Kept::No),
+                            false => (text.to_string(), changes, Kept::No),
                         };
                         let way = Way {
                             when,
@@ -2275,6 +2308,39 @@ fn result(run: &EachRun) -> Option<RunResult> {
         Went::Failed(_) => Some(RunResult::Failed),
         Went::Unknown(..) => Some(RunResult::Unknown),
         Went::NoTests(..) | Went::NotRun { .. } => None,
+    }
+}
+
+/// What is in a patch that comes through a pipe.
+enum Patch<'a> {
+    /// All that changed, as far as is known.
+    Whole,
+    /// `git show fix | git apply`
+    LastCommit,
+    /// `git diff -- src/a.ts | git apply`
+    Files(Vec<&'a str>),
+}
+
+impl<'a> Patch<'a> {
+    /// The one that the command at `at` gets.
+    fn read_by(segments: &'a [Segment], at: usize) -> Self {
+        let before = at.checked_sub(1).map(|before| &segments[before]);
+        let words = before.filter(|before| before.op == "|");
+        let words = words.map_or(&[][..], |before| before.words.as_slice());
+        let has = |options: &[&str]| words.iter().any(|word| options.contains(&word.as_str()));
+        let is_code = |word: &&String| is_code(Path::new(word.as_str()));
+        let files: Vec<&String> = match words.iter().position(|word| word == "--") {
+            Some(end) => words[end + 1..].iter().collect(),
+            None => words.iter().filter(is_code).collect(),
+        };
+        if !files.is_empty() {
+            let names = files.into_iter().map(|name| name.trim_start_matches("./"));
+            return Self::Files(names.collect());
+        }
+        match has(&["show"]) || (has(&["format-patch", "log"]) && has(&["-1", "-n1"])) {
+            true => Self::LastCommit,
+            false => Self::Whole,
+        }
     }
 }
 

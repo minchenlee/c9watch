@@ -74,6 +74,16 @@ export function missingAfter(flag: ReviewFlag): string {
 	return `no passing ${flag.title.endsWith('test run') ? 'test run' : 'check'} after`;
 }
 
+/** The card's sentence in pieces, `code` where it quotes a command or a file.
+ *  The label in front of it already says that there are no flags. */
+export function verdictParts(text: string): { text: string; code: boolean }[] {
+	return text
+		.replace(/^No flags\. (?=.)/, '')
+		.split('`')
+		.map((part, index) => ({ text: part, code: index % 2 === 1 }))
+		.filter((part) => part.text !== '');
+}
+
 /** What passed last on a `passed` card: its tests, or only a check. */
 export function passedWhat(review: SessionReview): 'tests' | 'check' {
 	return review.facts.lastTest ? 'tests' : 'check';

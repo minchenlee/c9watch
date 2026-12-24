@@ -430,6 +430,34 @@ fn a_run_with_fewer_tests_than_a_part_of_it() {
     assert_eq!(says(&steps), not_again);
 }
 
+/// `npm test && npm run test:e2e` with a summary of each: the one that did not
+/// run again is named, and not the other.
+#[test]
+fn two_suites_in_one_command() {
+    let units = "\u{2714} a Tests  48 passed (48)";
+    let units = units.replace("\u{2714} a", "     ");
+    let pages = "  3 passed (6.2s)";
+    let both = format!("ok npm test && npm run test:e2e => {units}\n{pages}");
+    let (unit, page) = (
+        format!("ok npm test => {units}"),
+        format!("ok npm run test:e2e => {pages}"),
+    );
+    let after = |steps: &[&str]| {
+        says(&[&["edit src/a.ts", both.as_str(), "edit src/a.ts"], steps].concat())
+    };
+    assert_eq!(after(&[&both]), PASSED);
+    assert_eq!(after(&[&unit, &page]), PASSED);
+    assert_eq!(after(&[&page, &unit]), PASSED);
+    assert_eq!(
+        after(&[&unit]),
+        "`npm run test:e2e` did not run again after `src/a.ts` was edited"
+    );
+    assert_eq!(
+        after(&[&page]),
+        "only `test:e2e` ran after `src/a.ts` was edited"
+    );
+}
+
 /// Runs that are for some of the tests by their own words say so.
 #[test]
 fn a_run_of_some_suites() {

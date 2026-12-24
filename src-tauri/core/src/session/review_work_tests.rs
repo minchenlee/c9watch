@@ -367,6 +367,62 @@ fn a_script_that_says_that_its_checks_failed() {
     }
 }
 
+/// How a command ends says nothing about what it left running.
+#[test]
+fn a_program_in_the_background_of_a_command() {
+    let checks = "scripts/gui-checks.sh";
+    let has_failed = format!("`{checks}`, which may have run tests, failed and was not run again");
+    for (step, expected) in [
+        (
+            format!("{checks} > a.log 2>&1 & sleep 9; cat a.txt"),
+            PASSED,
+        ),
+        (format!("(cd api && {checks}) & cat a.txt"), PASSED),
+        (format!("{{ {checks}; echo done; }} & cat a.txt"), PASSED),
+        (
+            format!("./gen.sh && {checks} | tee a.log & cat a.txt"),
+            PASSED,
+        ),
+        (format!("({checks} &); cat a.txt"), PASSED),
+        (format!("{checks} & wait; cat a.txt"), PASSED),
+        (format!("sleep 9 & {checks}"), &has_failed),
+        (format!("(sleep 9 &); {checks}"), &has_failed),
+        (format!("{{ sleep 9; }} & {checks}"), &has_failed),
+    ] {
+        let step = format!("failed {step}");
+        assert_eq!(
+            says(&["edit src/a.ts", &step, "ok npm test"]),
+            expected,
+            "{step}"
+        );
+    }
+}
+
+/// The result of the last run is not known, and it is known of another one
+/// that it failed.
+#[test]
+fn a_failure_before_a_run_whose_result_is_not_known() {
+    let last = "ok node --test test/x.test.mjs | grep -c ok => 3";
+    let text = "No flags. The result of the last test run (`node --test test/x.test.mjs | grep -c ok`) is not known";
+    let failed = format!(
+        "{text}; an earlier one failed (`npm test`), and no later run shows that it passes now"
+    );
+    check(&[
+        (&["edit src/a.ts", last], text),
+        (&["edit src/a.ts", "failed npm test", last], &failed),
+        (
+            &["edit src/a.ts", "failed npm test", "ok ./verify.sh", last],
+            &failed,
+        ),
+        // It passed since then, or is not about this work.
+        (
+            &["edit src/a.ts", "failed npm test", "ok npm test", last],
+            text,
+        ),
+        (&["edit src/a.ts", "failed [../base] npm test", last], text),
+    ]);
+}
+
 /// `act` runs the jobs of GitHub workflows on this machine.
 #[test]
 fn a_job_of_a_workflow() {
@@ -795,6 +851,8 @@ fn work_that_is_tested_after_it_was_merged() {
         "ok git restore --source fix src/a.ts",
         "ok git diff main...fix | git apply",
         "ok git -C ../app-fix diff HEAD~1 > /tmp/a.patch && git apply /tmp/a.patch",
+        "ok git -C ../app-fix diff HEAD~1 -- src/a.ts | git apply",
+        "ok git show fix | git apply",
         "ok cp ../app-fix/src/a.ts src/a.ts",
         "ok cp -r ../app-fix/src .",
     ] {
@@ -804,6 +862,8 @@ fn work_that_is_tested_after_it_was_merged() {
         "ok git merge other",
         "ok git merge fix-2",
         "ok git merge fix/other",
+        "ok git merge fix~1",
+        "ok git -C ../app-fix diff HEAD~1 -- src/b.ts | git apply",
         "ok git merge fix => Already up to date.",
         "failed git merge fix => fatal: refusing to merge unrelated histories",
         "ok git merge fix || true => merge: fix - not something we can merge",
@@ -848,6 +908,28 @@ fn work_that_is_tested_after_it_was_merged() {
                 "edit ../app-fix/src/b.ts",
                 committed,
                 "ok git cherry-pick fix",
+                "ok npm test",
+            ],
+            "not in the folder where `/repo/app-fix/src/b.ts` was edited",
+        ),
+        (
+            &[
+                made,
+                edited,
+                committed,
+                "edit ../app-fix/src/b.ts",
+                committed,
+                "ok git show fix | git apply",
+                "ok npm test",
+            ],
+            "not in the folder where `/repo/app-fix/src/b.ts` was edited",
+        ),
+        (
+            &[
+                made,
+                edited,
+                "edit ../app-fix/src/b.ts",
+                "ok git -C ../app-fix diff src/a.ts | git apply",
                 "ok npm test",
             ],
             "not in the folder where `/repo/app-fix/src/b.ts` was edited",

@@ -207,7 +207,30 @@ fn one_failed_test_tells_when_the_summary_is_not_there() {
     let line = "test parser::reads_a_list ... FAILED";
     assert_eq!(said(R::CargoTest, cut.clone(), line), failed(line));
     let line = "FAILED tests/test_a.py::test_login - AssertionError";
-    assert_eq!(said(R::Pytest, cut, line), failed(line));
+    assert_eq!(said(R::Pytest, cut.clone(), line), failed(line));
+    let lines = [
+        (R::Vitest, " FAIL  src/a.test.ts > menu > opens"),
+        (R::Vitest, " FAIL  |unit| src/a.spec.tsx [ src/a.spec.tsx ]"),
+        (R::Vitest, "⎯⎯⎯⎯⎯⎯⎯ Failed Tests 3 ⎯⎯⎯⎯⎯⎯⎯"),
+        (R::Jest, "FAIL src/a.test.js (5.123 s)"),
+        (R::Tap, "✖ opens the menu (8.1ms)"),
+        (
+            R::Swift,
+            "✘ Test \"opens the menu\" failed after 0.001 seconds with 1 issue.",
+        ),
+        (
+            R::Swift,
+            "Test Case '-[AppTests.MenuTests testOpens]' failed (0.012 seconds).",
+        ),
+    ];
+    for (tool, line) in lines {
+        assert_eq!(
+            said(tool, cut.clone(), line),
+            failed(&shown(line)),
+            "{line}"
+        );
+    }
+    assert_eq!(said(R::Tap, cut, "✖ closes it (0.1ms) # TODO"), None);
     // With it, the summary is the line to show.
     let text = "test a ... FAILED\n\ntest result: FAILED. 1 passed; 1 failed; 0 ignored;";
     assert_eq!(
@@ -883,6 +906,7 @@ fn the_last_words_of_a_script_can_say_that_it_failed() {
         "2 failures\n\nsee out.log",
         "all passed: menu\n3 checks failed",
         "FAILED",
+        "2 of 9 specs failed",
     ] {
         assert!(ends_with_failure(text), "{text}");
     }
@@ -893,6 +917,9 @@ fn the_last_words_of_a_script_can_say_that_it_failed() {
         "812 checks passed, 0 failed",
         // It tried again.
         "1 of 3 uploads failed\nretrying\nupload ok",
+        // Not tests.
+        "3 of 10 uploads failed, retrying\ndone",
+        "3 of 10 uploads failed",
         "FAIL menu\n\u{2714} menu, after a retry",
         "wrote docs/failed-tests.md",
         "The upload failed last week.",

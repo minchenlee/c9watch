@@ -1507,7 +1507,10 @@ impl<'a> Flow<'a> {
                 } else {
                     let mut parts = Vec::new();
                     for step in pipeline {
+                        // Each runs in a shell of its own.
+                        let saved = self.saved.clone();
                         self.part(&step.part);
+                        self.saved = saved;
                         parts.push(self.status);
                     }
                     if first.pipefail {
@@ -1551,6 +1554,17 @@ impl<'a> Flow<'a> {
                 };
                 self.returned = !part.any(&|at| self.word(at) == Some("exit"));
                 return self.can_exit(part) && self.bit(bit + 1);
+            }
+            Part::Group(Group::Subshell | Group::Shell, inner) => {
+                let saved = self.saved.clone();
+                if matches!(part, Part::Group(Group::Shell, _)) {
+                    self.status = Code::Ok;
+                    self.parts.clear();
+                    self.saved.clear();
+                }
+                self.list(inner);
+                self.saved = saved;
+                return false;
             }
             Part::Group(kind, inner) => {
                 return match (self.list(inner), kind) {

@@ -411,7 +411,7 @@ pub(crate) fn placed(
                 names.set(&segment.words, here.as_deref());
             }
             for _ in 0..segment.closes {
-                if let Some((Group::Subshell, before)) = groups.pop() {
+                if let Some((Group::Subshell | Group::Shell, before)) = groups.pop() {
                     shell = before;
                 }
             }

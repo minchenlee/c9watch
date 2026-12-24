@@ -100,8 +100,11 @@ pub(crate) struct Segment {
 pub(crate) enum Group {
     /// `{ … }`, and the text of `eval`.
     Brace,
-    /// `( … )` and the script of `bash -c`: `exit` ends only the group.
+    /// `( … )`: `exit` ends only the group.
     Subshell,
+    /// The script of `bash -c`: a shell of its own, which does not know how
+    /// what was before it ended.
+    Shell,
     /// What a function does, where it is called: `return` ends only the group.
     Function,
     /// `if`, `case`, a loop or the body of a function that is not called: what
@@ -1275,7 +1278,7 @@ impl<'a> Reader<'a> {
         } else if is_eval {
             Group::Brace
         } else {
-            Group::Subshell
+            Group::Shell
         };
         self.replace(index, kind, inner.out);
     }

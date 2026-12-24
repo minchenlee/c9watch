@@ -157,6 +157,14 @@ fn the_output_settles_what_the_status_does_not() {
         ("npm test | tail -1; echo ${PIPESTATUS[0]}", 0, "x\n2", RunResult::Failed),
         // `$?` is `tail`'s.
         ("npm test | tail -1; echo \"exit $?\"", 0, "x\nexit 0", RunResult::Unknown),
+        // Another shell does not know how the tests ended, and what a part of
+        // a pipe sets is gone after it.
+        ("npm test; sh -c 'echo EXIT:$?'", 0, "x\nEXIT:0", RunResult::Unknown),
+        ("sh -c 'npm test; echo EXIT:$?'", 0, "x\nEXIT:0", RunResult::Passed),
+        ("(npm test; echo EXIT:$?)", 0, "x\nEXIT:1", RunResult::Failed),
+        ("{ npm test; rc=$?; } | tail -1; exit $rc", 0, "x", RunResult::Unknown),
+        ("(npm test; rc=$?); exit $rc", 0, "x", RunResult::Unknown),
+        ("{ npm test; rc=$?; }; exit $rc", 0, "x", RunResult::Passed),
         // A file, printed later.
         ("cargo test > a.log 2>&1; tail -2 a.log", 0, FAILED, RunResult::Failed),
         ("cargo test 2>&1 | tee a.log | grep warning; tail -1 a.log", 0, OK, RunResult::Passed),

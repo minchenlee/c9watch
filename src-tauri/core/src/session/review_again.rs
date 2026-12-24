@@ -13,7 +13,7 @@ use super::super::review_runs::Went;
 use super::super::review_unseen::{can, starts_a_script, starts_others, tool_can, Can};
 use super::super::shell::Segment;
 use super::super::shell_edits::{shown_words, Act};
-use super::undone::{has_worked, is_skipped, works};
+use super::undone::{has_worked, is_in_background, is_skipped, works};
 use super::{result, Change, Command, Place, Ran, Reader, RunResult, Unit, When, Work};
 use std::collections::{BTreeMap, HashMap};
 
@@ -149,7 +149,7 @@ impl Reader<'_> {
                 .iter()
                 .all(|part| part.op == "&&")
                 && after.iter().all(works);
-            let is_error = is_ok == Some(false) && !is_explained;
+            let is_error = is_ok == Some(false) && !is_explained && !is_in_background(segments, at);
             let has_worked = match result {
                 Some(RunResult::Passed) => Some(true),
                 Some(RunResult::Failed) => Some(false),

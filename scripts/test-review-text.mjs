@@ -4,7 +4,7 @@ import { createModuleLoader } from './typescript-fixture.mjs';
 
 const { load } = createModuleLoader();
 await load('./types', '../src/lib/types.ts');
-const { bySubagent, commandFailed, commandNote, commandTone, failedHow, lastRunText, missingAfter, noteGroups, passedWhat, withResults } = await load('./review-text', '../src/lib/review-text.ts');
+const { bySubagent, commandFailed, commandNote, commandTone, failedHow, lastRunText, missingAfter, noteGroups, passedWhat, verdictParts, withResults } = await load('./review-text', '../src/lib/review-text.ts');
 
 const command = (more) => ({ seq: 1, timestamp: '2026-01-01T00:00:00Z', command: 'npm test', status: 'ok', ...more });
 const run = (more) => command({ check: 'test', ...more });
@@ -49,6 +49,16 @@ test('the timeline does not call a run a success that the card does not', () => 
   const events = [event(1), event(2), event(3), event(4), event(5, 'error'), { id: 'turn-1', status: 'neutral' }];
   assert.deepEqual(withResults(events, commands).map((e) => e.status), ['error', 'success', 'neutral', 'success', 'error', 'neutral']);
   assert.equal(events[0].status, 'success');
+});
+
+test('the sentence of the card quotes commands as code and does not repeat its label', () => {
+  const parts = (text) => verdictParts(text).map(({ text, code }) => (code ? { code: text } : text));
+  assert.deepEqual(parts('No flags. The last test run passed, but `git pull` changed files after it.'), [
+    'The last test run passed, but ', { code: 'git pull' }, ' changed files after it.'
+  ]);
+  assert.deepEqual(parts('No flags, and the last test run passed after the last edit.'), ['No flags, and the last test run passed after the last edit.']);
+  assert.deepEqual(parts('No flags.'), ['No flags.']);
+  assert.deepEqual(parts('`npm test` was not run again.'), [{ code: 'npm test' }, ' was not run again.']);
 });
 
 test('what a subagent ran does not decide how the timeline shows the subagent', () => {

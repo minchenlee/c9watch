@@ -267,6 +267,11 @@ const RULES: &[Rule] = &[
         Empty,
         r"^No test files found, exiting with code [01]",
     ),
+    rule(
+        R::Vitest,
+        OneFail,
+        r"^⎯+ Failed (?:Tests|Suites) [0-9]+ ⎯+$|^ FAIL  (?:.+ )?\S+\.[cm]?[jt]sx?(?: > | \[ )",
+    ),
     // Jest: the same two lines.
     rule(
         R::Jest,
@@ -286,6 +291,11 @@ const RULES: &[Rule] = &[
         r"^Tests: +(?:[0-9]+ (?:skipped|todo|pending), )*[0-9]+ total$",
     ),
     rule(R::Jest, Empty, r"^No tests found, exiting with code [01]"),
+    rule(
+        R::Jest,
+        OneFail,
+        r"^FAIL (?:\S+ )?\S+\.[cm]?[jt]sx?(?: \([0-9.]+ m?s\))?$",
+    ),
     rule(R::Mocha, PartPass, r"^ +([0-9]+) passing(?: \(.*\))?$"),
     rule(R::Mocha, Fail, r"^ +[0-9]+ failing$"),
     // node --test: a cancelled test is not in `fail`.
@@ -294,6 +304,12 @@ const RULES: &[Rule] = &[
     rule(R::Tap, Second, r"^(?:#|ℹ) cancelled +0$"),
     rule(R::Tap, Fail, r"^(?:#|ℹ) (?:fail|cancelled) +[1-9][0-9]*$"),
     rule(R::Tap, Fail, NOT_OK),
+    // One that is still to do says so after the time.
+    rule(
+        R::Tap,
+        OneFail,
+        r"^ *✖ (?:failing tests:|.+ \([0-9.]+ms\))$",
+    ),
     rule(R::Tap, Pass, r"^# ok$"),
     rule(
         R::Tap,
@@ -399,6 +415,11 @@ const RULES: &[Rule] = &[
     ),
     rule(R::Swift, Fail, r"^.{1,3} Test run with .* failed after"),
     rule(R::Swift, Start, r"^.{1,3} Test run started\."),
+    rule(
+        R::Swift,
+        OneFail,
+        r"^\S{1,3} (?:Test|Suite) .+ (?:failed after [0-9.]+ seconds|recorded an issue at )|^Test Case '.+' failed \(",
+    ),
     rule(
         R::Swift,
         Fail,
@@ -1085,7 +1106,15 @@ pub(crate) fn read_with_summaries(
 ) -> Vec<(Option<Said>, Summaries)> {
     let reports = reports(lines, runs);
     let said = said(lines, runs, &reports).into_iter();
-    let each = said.zip(runs).map(|(said, run)| {
+    // These print one for each test binary or package.
+    let prints_more = |run: &Run| matches!(run.runner, R::CargoTest | R::Go | R::Dotnet);
+    let is_one_each = are_one_each(runs, &reports) && !runs.iter().any(prints_more);
+    let each = said.zip(runs).enumerate().map(|(at, (said, run))| {
+        // `npm test && npm run e2e` with a summary of each.
+        let (runs, reports) = match is_one_each {
+            true => (&runs[at..=at], &reports[at..=at]),
+            false => (runs, reports.as_slice()),
+        };
         let is_of_tests = |report: &&Report| {
             let tool = report.runner;
             run.can_print(report) && !tool.is_check() && !tool.is_script() && tool != R::Coverage
@@ -1114,7 +1143,7 @@ pub(crate) fn read_with_summaries(
             _ => None,
         };
         let counts = of_all.map_or(Vec::new(), |report| counts_by(lines, report, run));
-        let tools = tools(run, runs, &reports);
+        let tools = tools(run, runs, reports);
         (said, Summaries { tools, ran, counts })
     });
     each.collect()
@@ -1145,6 +1174,26 @@ fn tools(run: &Run, runs: &[Run], reports: &[Report]) -> Vec<Runner> {
         }
     }
     tools
+}
+
+/// Whether `report`, which is not of the tool of `run`, is of that of another
+/// one of `runs`. A checker prints a line for each error, and those are its
+/// own.
+fn is_anothers(report: &Report, run: &Run, runs: &[Run]) -> bool {
+    run.runner != report.runner && runs.iter().any(|other| other.runner == report.runner)
+}
+
+/// Whether each of `runs`, which are several, printed one of `reports`, in
+/// that order.
+fn are_one_each(runs: &[Run], reports: &[Report]) -> bool {
+    let is_own = |(run, report): (&Run, &Report)| {
+        run.times == 1 && run.can_print(report) && !is_anothers(report, run, runs)
+    };
+    let is_whole = |report: &Report| report.runner != R::Coverage && report.after_failure.is_none();
+    runs.len() > 1
+        && reports.len() == runs.len()
+        && runs.iter().zip(reports).all(is_own)
+        && reports.iter().all(is_whole)
 }
 
 /// [`read`], from the summaries in the lines.
@@ -1211,19 +1260,7 @@ fn said(lines: &[String], runs: &[Run], reports: &[Report]) -> Vec<Option<Said>>
             Said::Passed(Some(line))
         }
     };
-    // A checker prints a line for each error, and those are its own.
-    let is_anothers = |run: &Run, report: &Report| {
-        run.runner != report.runner && runs.iter().any(|other| other.runner == report.runner)
-    };
-    let one_each = runs.len() > 1
-        && reports.len() == runs.len()
-        && runs.iter().zip(reports).all(|(run, report)| {
-            run.times == 1 && run.can_print(report) && !is_anothers(run, report)
-        })
-        && reports
-            .iter()
-            .all(|report| report.runner != R::Coverage && report.after_failure.is_none());
-    if one_each {
+    if are_one_each(runs, reports) {
         for (index, (out, report)) in out.iter_mut().zip(reports).enumerate() {
             *out = Some(said(report, index));
         }
@@ -1276,7 +1313,7 @@ fn said(lines: &[String], runs: &[Run], reports: &[Report]) -> Vec<Option<Said>>
             let can_be_its = |report: &Report| {
                 !runs[run].runner.is_script()
                     || report.after_failure.is_none()
-                    || (last_script == Some(run) && !is_anothers(&runs[run], report))
+                    || (last_script == Some(run) && !is_anothers(report, &runs[run], runs))
             };
             if let Some(report) = take_summaries(&mut left, &runs[run], can_be_its) {
                 given.push((run, report));
@@ -2104,10 +2141,16 @@ fn is_silent_pass(lines: &[String], run: &Run) -> bool {
 }
 
 /// A line of a script of the project about its own tests, which failed: `FAIL
-/// menu: 5 links, expected 4`, `1 of 812 checks FAILED`.
+/// menu: 5 links, expected 4`, `1 of 812 checks FAILED`. Not `3 of 10 uploads
+/// failed`.
 static FAILED: LazyLock<Regex> = LazyLock::new(|| {
     pattern(
-        r"^\W*(?:FAIL|FAILED|FAILURE)(?:[: ]|\W*$)|(?i)^\W*[1-9][0-9]*(?: of [0-9]+)? (?:[a-z-]+ ){0,2}(?:failed|failing|failures?)(?:,|\W*$)",
+        r"(?x) ^\W*(?:FAIL|FAILED|FAILURE)(?:[:\ ]|\W*$)
+        | (?i) ^\W*[1-9][0-9]*(?:\ of\ [0-9]+)?\ 
+            (?: (?:[a-z0-9-]+\ )?
+                (?:tests?|checks?|specs?|suites?|cases?|examples?|scenarios?|assertions?|steps?)\ 
+            )?
+            (?:failed|failing|failures?)(?:,|\W*$)",
     )
 });
 
@@ -2195,7 +2238,11 @@ fn reports_of(runner: Runner, own: &[&Found], lines: &[String], views: &[&View])
         .map(|f| report(f, false))
         .collect();
     if out.is_empty() {
-        let failed = own.iter().find(|f| f.mark == Mark::OneFail);
+        // A summary after it knows better: a test can print such a line.
+        let whole = |f: &&&Found| matches!(f.mark, Mark::First | Mark::Second);
+        let whole = own.iter().filter(whole).map(|f| f.line).max();
+        let is_last = |f: &&&Found| f.mark == Mark::OneFail && whole.is_none_or(|at| at < f.line);
+        let failed = own.iter().find(is_last);
         out.extend(failed.map(|f| report(f, false)));
     }
     if matches!(runner, R::Vitest | R::Jest) {

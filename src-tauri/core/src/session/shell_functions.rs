@@ -397,7 +397,7 @@ mod tests {
                     Part::Group(kind, inner) => {
                         let (open, close) = match kind {
                             Group::Brace => ('{', '}'),
-                            Group::Subshell => ('(', ')'),
+                            Group::Subshell | Group::Shell => ('(', ')'),
                             Group::Function => ('<', '>'),
                             Group::Branch => ('[', ']'),
                         };

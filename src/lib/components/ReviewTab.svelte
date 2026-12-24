@@ -33,7 +33,7 @@
 	import ToolCallRow from './ToolCallRow.svelte';
 	import ChangesView from './ChangesView.svelte';
 	import { treeListRows, type TreeListRow } from '$lib/history-tree';
-	import { aboutOf, bySubagent, commandNote, commandTone, failedHow, lastRunText, missingAfter, noteGroups, passedWhat, withResults } from '$lib/review-text';
+	import { aboutOf, bySubagent, commandNote, commandTone, failedHow, lastRunText, missingAfter, noteGroups, passedWhat, verdictParts, withResults } from '$lib/review-text';
 	import { worktreeLabel } from '$lib/project-group';
 
 	/** Rows a card section shows before "more". */
@@ -988,7 +988,7 @@
 				<div class="verdict-row">
 					<div class={`verdict ${r.verdict.level}`}>
 						<span class="k">{verdictLabel(r.verdict.level, passedWhat(r))}</span>
-						<span class="v">{r.verdict.text}</span>
+						<span class="v">{#each verdictParts(r.verdict.text) as part}{#if part.code}<code>{part.text}</code>{:else}{part.text}{/if}{/each}</span>
 					</div>
 					<div class={`lastrun ${last.tone}`} title={[last.run?.command, last.run?.resultLine, bySubagent(last.run)].filter(Boolean).join('\n') || undefined}>
 						<span class="k">{last.label}</span>
@@ -1371,6 +1371,7 @@
 	.verdict.passed .k { color: var(--accent-green); }
 	.verdict.clear .k { color: var(--text-secondary); }
 	.verdict .v { color: var(--text-primary); }
+	.verdict .v code { font-family: var(--font-mono); font-size: 0.92em; overflow-wrap: anywhere; }
 	.lastrun { display: flex; flex-direction: column; gap: 4px; min-width: 170px; }
 	.lastrun .k { color: var(--text-muted); }
 	.lastrun .v { font-family: var(--font-mono); font-size: 13px; white-space: nowrap; }

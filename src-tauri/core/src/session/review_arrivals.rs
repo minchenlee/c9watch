@@ -50,6 +50,9 @@ pub(super) enum Brought<'a> {
     /// What was committed of these files or folders, by where they are now:
     /// `git checkout fix -- src/a.ts`.
     Files(&'a [PathBuf]),
+    /// Also what was not committed of them: `git -C ../fix diff -- src/a.ts |
+    /// git apply`.
+    ChangesOf(&'a [PathBuf]),
 }
 
 /// How work comes to a checkout.
@@ -143,12 +146,13 @@ fn is_of_name(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '-' | '_')
 }
 
-/// `git merge fix`, `git diff main...fix`, `git merge origin/fix`
+/// `git merge fix`, `git diff main...fix`, `git merge origin/fix`. Not `git
+/// merge fix~1`, which leaves something out.
 fn names_branch(command: &str, branch: &str) -> bool {
     around(command, branch).any(|(before, after)| {
         let is_start = !before.ends_with(|c: char| is_of_name(c) || c == '/');
         (is_start || before.ends_with("origin/"))
-            && !after.starts_with(|c: char| is_of_name(c) || c == '/')
+            && !after.starts_with(|c: char| is_of_name(c) || matches!(c, '/' | '~' | '^'))
     })
 }
 
@@ -225,6 +229,7 @@ impl Reader<'_> {
                 Brought::Files(files) => {
                     is_in(change, files) && change.is_committed(&from, versions)
                 }
+                Brought::ChangesOf(files) => is_in(change, files),
             };
             let own = self.changes.iter_mut();
             let own = own.filter(|change| is_there(&change.place) && is_brought(change));
@@ -233,7 +238,7 @@ impl Reader<'_> {
                 Some(to.join(inner))
             });
             self.arrive(way, arriving);
-            if matches!(brought, Brought::Files(_)) {
+            if matches!(brought, Brought::Files(_) | Brought::ChangesOf(_)) {
                 continue;
             }
             for run in self.runs.iter_mut().filter(|run| is_there(&run.place)) {
@@ -490,9 +495,21 @@ impl Reader<'_> {
             let is_tried = self.places.is_for_trying(checkout);
             change.is_of_code() && self.places.is_repository(checkout) && !is_tried
         };
-        let mut found = written(&|change, checkout| {
+        let is_written = |change: &Change, checkout: &Path| {
             change.file.is_some() || checkout == here || is_work(change, checkout)
+        };
+        // What was only tried, in a worktree that is gone, when there is more.
+        let is_thrown_away = |change: &Change, checkout: &Path| {
+            let dropped = self.dropped.get(checkout);
+            let is_gone = dropped.is_some_and(|at| at.order() > change.when.order());
+            is_gone && change.came.is_empty()
+        };
+        let mut found = written(&|change, checkout| {
+            is_written(change, checkout) && !is_thrown_away(change, checkout)
         });
+        if found.is_empty() {
+            found = written(&is_written);
+        }
         if found.is_empty() {
             let is_tried = |checkout: &Path| self.places.is_for_trying(checkout);
             found = written(&|_, checkout| ran.contains(checkout) && !is_tried(checkout));
@@ -597,6 +614,8 @@ mod tests {
             "git merge feat/fix",
             "git merge main",
             "git merge worktree-agent-a12",
+            "git merge fix~1",
+            "git cherry-pick fix^",
             "cp src/fix/a.ts src/a.ts",
             "ls ../app-fix.bak",
         ] {

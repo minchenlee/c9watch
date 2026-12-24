@@ -608,6 +608,9 @@ pub enum Tested {
     /// It passed, and the record does not show that the tests pass on all of
     /// the work: why, to be read after "The last test run passed, but".
     Not(String),
+    /// Its result is not known, and this is known of another one, to be read
+    /// after "The result of the last test run is not known;".
+    NotKnown(String),
     /// None is known, or the last one failed, and this, which came after it,
     /// may have been one.
     Unseen(String),
@@ -1464,11 +1467,11 @@ fn no_flags(facts: &ReviewNumbers) -> (VerdictLevel, String) {
         Tested::Elsewhere(command) => format!(
             "No flags. Tests ran only in another folder, or on another version of the code (`{command}`)."
         ),
-        Tested::No if result == Some(RunResult::Unknown) => {
+        Tested::No | Tested::NotKnown(_) if result == Some(RunResult::Unknown) => {
             let line = run.and_then(|run| run.result_line.as_deref());
-            match line {
+            let text = match line {
                 Some(line) => format!(
-                    "No flags. The last {name} printed \"{line}\", but the record does not say how it ended."
+                    "The last {name} printed \"{line}\", but the record does not say how it ended"
                 ),
                 None => {
                     let command = run.and_then(|run| run.command.as_deref());
@@ -1477,8 +1480,12 @@ fn no_flags(facts: &ReviewNumbers) -> (VerdictLevel, String) {
                         format!(" (`{}`)", truncate_chars(&words.join(" "), SHOWN_COMMAND_CHARS))
                     });
                     let command = command.unwrap_or_default();
-                    format!("No flags. The result of the last {name}{command} is not known.")
+                    format!("The result of the last {name}{command} is not known")
                 }
+            };
+            match &facts.tested {
+                Tested::NotKnown(other) => format!("No flags. {text}; {other}."),
+                _ => format!("No flags. {text}."),
             }
         }
         Tested::No if result == Some(RunResult::Failed) && unchanged.is_some() => {
@@ -1489,7 +1496,7 @@ fn no_flags(facts: &ReviewNumbers) -> (VerdictLevel, String) {
             let unchanged = unchanged.unwrap_or_default();
             format!("No flags. The last {name} failed, {but} {unchanged}.")
         }
-        Tested::No => "No flags. The rules cover failing or missing test runs, test changes, sensitive paths and dangerous commands; no flag is not a pass.".to_string(),
+        Tested::No | Tested::NotKnown(_) => "No flags. The rules cover failing or missing test runs, test changes, sensitive paths and dangerous commands; no flag is not a pass.".to_string(),
     };
     (VerdictLevel::Clear, text)
 }
@@ -3081,7 +3088,7 @@ pub const CARDS_FILE_NAME: &str = "review-cards.json";
 /// Layout of [`StoredCards`] and of what a card is built from. Bump it when
 /// a rule, a card field or the activity read changes what a card says for
 /// the same record: every stored card is then built again.
-const STORED_CARDS_VERSION: u32 = 9;
+const STORED_CARDS_VERSION: u32 = 10;
 
 /// The cards the last queue read used, each with the [`record_fingerprint`]
 /// it was built from. A one-shot `c9watch review` starts from these instead

@@ -272,7 +272,7 @@ fn shape(command: &str) -> String {
                     Part::Group(kind, inner) => {
                         let (open, close) = match kind {
                             Group::Brace | Group::Function => ('{', '}'),
-                            Group::Subshell => ('(', ')'),
+                            Group::Subshell | Group::Shell => ('(', ')'),
                             Group::Branch => ('[', ']'),
                         };
                         format!("{open}{}{close}", write(segments, inner))

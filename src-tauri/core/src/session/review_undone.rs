@@ -574,11 +574,34 @@ impl Work {
     }
 }
 
+/// Whether the part `at` of a command runs in the background: `a && b &`. How
+/// the command ended says nothing about it.
+pub(super) fn is_in_background(segments: &[Segment], at: usize) -> bool {
+    // How deep in the groups each part ends, from where this one is, and the
+    // depth at which `&` is about it too.
+    let (mut depth, mut own) = (0, 0);
+    for (nth, part) in segments[at..].iter().enumerate() {
+        let opens = if nth > 0 { part.opens.len() } else { 0 };
+        depth += opens as i64 - part.closes as i64;
+        if depth > own {
+            continue;
+        }
+        match part.op {
+            _ if part.background => return true,
+            "&" => return true,
+            "&&" | "||" | "|" => {}
+            _ => own = depth - 1,
+        }
+    }
+    false
+}
+
 /// Whether the part `at` of a command worked, by how that ended (`is_ok`): it
 /// is the last one, or `&&` follows it and each one after it.
 pub(super) fn has_worked(segments: &[Segment], at: usize, is_ok: Option<bool>) -> Option<bool> {
     let after = &segments[at..segments.len() - 1];
     let is_known = match is_ok {
+        _ if is_in_background(segments, at) => false,
         Some(true) => after.iter().all(|part| part.op == "&&"),
         _ => after.is_empty(),
     };
