@@ -49,7 +49,7 @@ The app is signed with a Developer ID certificate and notarized by Apple (v0.10.
 
 ## CLI only (macOS & Linux)
 
-The CLI is a standalone Rust binary with no GUI dependencies. It lets coding agents (or you) query and manage Claude Code sessions from the command line with JSON output.
+The CLI is a standalone Rust binary with no GUI dependencies. It lets coding agents (or you) query your coding-agent sessions from the command line with JSON output.
 
 ### Quick install
 
@@ -63,7 +63,7 @@ Installs to `~/.local/bin` by default. Use `| bash -s -- --global` to install to
 
 Download the `c9watch-cli-*` tarball for your platform from [GitHub Releases](https://github.com/minchenlee/c9watch/releases), extract it, and place the `c9watch` binary on your `$PATH`.
 
-Available targets: `aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-gnu`.
+Available targets: `aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`.
 
 ## Build from source
 
@@ -121,4 +121,4 @@ c9watch checks for updates automatically using the Tauri updater plugin. When a 
 
 - **OS:** macOS 12 (Monterey) or later
 - **Architecture:** Apple Silicon (M1/M2/M3) and Intel
-- **Claude Code:** Must be installed and running separately — c9watch monitors it, doesn't include it
+- **A coding agent:** Installed separately. c9watch reads the sessions of the agents you already use; see [Compatibility](/compatibility/)

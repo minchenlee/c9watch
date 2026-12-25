@@ -1,6 +1,6 @@
 ---
 title: Features
-description: "Everything c9watch can do: real-time monitoring of Claude Code, Codex, Cursor Agent and Pi sessions, session history, cost tracking, and more."
+description: "Everything c9watch can do: live status of your coding agents, a review card for what they did, search through past sessions, cost, and a JSON CLI."
 head:
   - tag: script
     attrs:
@@ -9,57 +9,84 @@ head:
 ---
 
 :::note[TL;DR]
-c9watch monitors your Claude Code, Codex, Cursor Agent and Pi sessions in real time. A desktop dashboard is for you. A JSON CLI is for your agents. Both watch the same sessions. Auto-discovery, session history, cost tracking, conversation viewer, tray popover, and agent-to-agent coordination. No plugins or configuration needed.
+c9watch shows every coding-agent session on your machine: which one works, which one waits for you and for what. When a session says it is done, a review card shows what it changed and how its last test run ended. Past sessions are searchable, with what they cost. A desktop app is for you, a JSON CLI is for your agents, and both read the same sessions. No plugin and no setup.
 :::
 
-c9watch gives you and your agents a real-time view of every Claude Code, Codex, Cursor Agent and Pi session running on your machine. The desktop app is for you. The CLI is for your agents. Both share the same detection engine, so you always look at the same data. Here's what it can do.
+Claude Code and Codex get every feature on this page unless it says otherwise. The [Compatibility](/compatibility/) page lists what works for each of the other agents. The data in the pictures is made up.
 
-## Zero-integration setup
+## Works with what you already use
 
-Works with any terminal or IDE. No plugins or extensions required. Start an agent from VS Code, Zed, iTerm2, Ghostty, tmux, Terminal.app, Antigravity, or any of the 13 supported JetBrains IDEs, and c9watch picks it up automatically.
+Start an agent from any terminal or IDE: VS Code, Zed, Ghostty, iTerm2, tmux, Terminal.app, a JetBrains IDE. c9watch finds the session from the files and the process the agent leaves on your machine, so you change no workflow and install no extension. New sessions appear within seconds and ended ones leave.
 
-Other tools make you launch sessions from inside their app. c9watch finds them by scanning running processes at the OS level. You change no workflow, and nothing locks you in.
+## Monitor
 
-## Auto-discovery
+Every session has a status:
 
-A background thread polls every 2 seconds using the `sysinfo` crate and scans for running agent processes. Each Claude Code process is matched to its session file in `~/.claude/projects/` via path encoding and timestamp correlation. Codex, Cursor Agent and Pi sessions are read from their own session files.
-
-New sessions appear automatically in the dashboard within seconds of starting. Ended sessions are removed. No manual refresh needed.
-
-## Real-time status
-
-Every session shows its current status at a glance:
-
-- **Working**: the agent is generating a response or executing tools
+- **Working**: the agent is generating a response or running a tool
 - **Needs Attention**: a tool needs your approval, or the agent asked you a question
-- **Ready**: the session is waiting for your next prompt
+- **Idle**: the agent waits for your next prompt
+- **Unknown**: c9watch cannot tell, and says so instead of guessing
 
-Codex shows Working and Ready only. It has no approval or question state.
+Sessions that need you come first.
 
-Sessions are sorted by priority. Sessions that need attention surface to the top, so you never leave an agent stuck waiting. Each card also shows the model name, project path, git branch, current tool being executed, and elapsed time.
+![Monitor tab: sessions grouped by status, the ones that need you on top](/screenshots/monitor-tab.webp)
 
-![Monitor tab showing sessions grouped by status with attention requests at the top](/screenshots/monitor-tab.png)
+### What a session waits for
+
+The card shows the command, file or question the agent is stopped on. Open it for the whole request, with the options of a question, and a button that takes you to the terminal to answer. Claude Code cards also say what happened while you were away: files edited, commands run, subagents finished.
+
+### Views
+
+- **Cards**, grouped by project or by status
+- **Dense**: one tile per project, one row per session, with adjustable text size
+- **Tree**: who started whom, from the links the agents record
+
+Sort by attention, project or last activity. Settings → Monitor chooses what the cards show. Sessions in linked git worktrees group under their repository, with the worktree's name beside the branch.
+
+![Dense view with 17 sessions in six projects](/screenshots/monitor-dense.webp)
+
+### Find and keys
+
+`/` finds a session. `N` opens the next one that waits for you, also from inside a conversation. Arrow keys move between sessions, `O` goes to the terminal, `?` lists every key.
 
 ## Conversation viewer
 
-Expand any session, live or from history, to see the full conversation. Messages are rendered with full markdown formatting, syntax-highlighted code blocks, inline images (for screenshots pasted in user messages), and tool call details.
+Open any session, live or past, to read the full conversation with formatted markdown, code blocks and inline images. Tool calls can be shown or hidden. The side panel has the messages, the agent's todos, its subagents and a summary of the session: files changed, commands run, time spent waiting for you, cost. `⌘F` searches inside the conversation.
 
-A navigation sidebar on the right shows all messages for quick jumping. Tool call messages can be toggled on or off to focus on the conversation flow.
+The **Timeline** beside it lists every prompt, edit, command, subagent and wait in order, with durations and failures (Claude Code and Codex).
 
-![Conversation viewer showing formatted markdown, code blocks, and navigation sidebar](/screenshots/conversation-viewer.png)
+![Conversation viewer with a pending approval at the bottom](/screenshots/conversation-viewer.webp)
 
-## Session activity
+## Review
 
-The expanded card of a Claude Code or Codex session has an **Activity** panel that sums up the session: files changed, commands run, subagents, time spent waiting for you and the cost, and "Waiting since" when the record ends with the agent waiting for you. With tools shown, the conversation's tool rows gain their duration, a failure mark and the changed files the row does not already show. It is read from the session's records on your machine. `c9watch activity` prints the full timeline as JSON.
+An agent can say "all tests pass" after a run that failed. The Review tab has a card for each recent Claude Code and Codex session:
+
+- how the last test run ended, read from its exit status and its output, so `npm test | tail` counts too
+- the files the agent edited, with line counts, and files that changed without a record of it
+- the commands it ran
+- flags, for example success claimed after a failing test run, a test that was skipped, files edited after the last passing run, a secret that was touched, or a force push to `main`
+- notes: ordinary work that is good to know, such as an edit outside the project or a force push to another branch
+
+What subagents ran and edited counts too, and is marked as theirs.
+
+The flags are rules over the session's own records; no model is asked. Click one to open the timeline at that moment. No flag is not a pass, and the card never says that the work is right. It says what the record shows, for example "The last test run passed after the last code edit", or what is still open. You can edit the lists of sensitive paths and dangerous commands in Settings → Review.
+
+![Review tab: the agent said the work was done, but the last test run failed](/screenshots/review-tab.webp)
+
+### Changes
+
+The git diff of everything the session changed, or of each edit on its own. Flagged edits are marked. Open a file in your editor, or in the diff tool git is set up with.
+
+![Changes view: the diff of one file, with the edit made after the failing test run marked](/screenshots/review-changes.webp)
 
 ## Session control
 
-From the dashboard, you can:
+- **Open** the terminal tab, pane or IDE window where the session runs
+- **Stop** a session. c9watch asks first, and offers the resume command afterwards
+- **Rename** a session
+- **Resume** a past session: copy its command from History
 
-- **Stop** a running session
-- **Open** the terminal tab, pane or IDE window where the session is running
-- **Rename** sessions with custom titles for easier tracking
-- **Resume** a past session — click the RESUME chip to copy the command
+Open, stop and rename work for Claude Code sessions.
 
 ### Where Open takes you
 
@@ -76,96 +103,77 @@ Open works for Claude Code sessions. c9watch has no process to focus for the oth
 
 For tmux and Herdr, c9watch selects the pane and then brings the terminal that shows it to the front. A detached tmux session has no window to show.
 
-The tmux, Herdr, Ghostty, WezTerm and kitty rows are new in v0.13.0. In v0.12.0, Open reaches the exact tab in Terminal.app and iTerm2 only. Details, limits and how each row was checked: [the jump matrix](https://github.com/minchenlee/c9watch/blob/main/docs/jump-matrix.md).
-
-## Multi-project view
-
-Sessions are grouped by project directory, with git branch information shown for each group. When you're running agents across multiple projects, this lets you see at a glance which project each session belongs to.
+Details, limits and how each row was checked: [the jump matrix](https://github.com/minchenlee/c9watch/blob/main/docs/jump-matrix.md).
 
 ## Tray popover
 
-Click the c9watch icon in the macOS menu bar to see a quick-glance overlay showing all active sessions, their status indicators, and latest messages. Monitor without opening the full dashboard.
+Click the c9watch icon in the menu bar for the same sessions without opening the main window. It appears above full-screen apps.
 
-The popover uses a native macOS NSPanel, so it appears above full-screen apps and behaves like a system-level overlay.
+<img src="/screenshots/tray-popover.webp" width="360" alt="Tray popover with active sessions and plan limits" />
 
-![Tray popover showing active sessions from the menu bar](/screenshots/tray-popover.jpeg)
+## Notifications
 
-## Status notifications
+A native macOS notification when a session needs you. Settings → Notifications chooses which events count: a finished reply, a question, a permission prompt.
 
-Get a native macOS notification when a session changes status. It helps most when a session needs your approval. You won't miss a waiting agent, even when you work in another app.
+## Subscription usage
 
-## Mobile / Web client
+Meters in the toolbar and the popover show how much of your Claude Code, Codex and Cursor plan limits you have used, how far into the window you are, and when it resets. Claude Code needs an optional status-line bridge.
 
-c9watch includes a built-in WebSocket server that lets you connect from any browser or mobile device on the same network. Scan the QR code displayed in the app to open a real-time web dashboard on your phone. Useful for checking on sessions away from your desk.
+## Phone or another browser
 
-## Session history
+You can watch your sessions from a phone or another browser on the same network. This is off by default. Turn on LAN access in Settings → Remote access, then pair the device with a QR code or a one-time code from Connect Mobile. A paired device sees session cards only; conversations and opening a terminal are separate settings. The traffic is not encrypted, so use it only on a network you trust.
 
-Browse all past sessions with two search modes:
+## History
 
-- **Metadata filter**: instant search by project name, session title, or date
-- **Deep content search**: searches inside the actual conversation content across all session files
+Every past session of Claude Code, Codex, Cursor Agent, Pi and oh-my-pi in one list. Type to filter by title, prompt and project, and to search inside the conversations; a result opens at the matching message. Narrow it to a period, or group it by project or by tree.
 
-Click a deep search result to open the conversation viewer and automatically scroll to and highlight the matching message. Sessions can be viewed chronologically or grouped by project with collapsible groups.
+Agents delete old transcripts (Claude Code after 30 days by default). c9watch keeps a [local index](https://github.com/minchenlee/c9watch/blob/main/docs/local-index.md) with each session's metadata, cost and activity summary, and never what was said, so History and Cost still show the session. Retention and Clear are in Settings → Integration.
 
-![History tab with search, session list, and project grouping](/screenshots/history-tab.png)
+![History tab: results for "retry" across agents and projects](/screenshots/history-tab.webp)
 
-## Cost tracker
+## Cost
 
-Track your spending across Claude Code, Codex and Pi sessions with three views:
+What Claude Code, Codex, Pi and oh-my-pi sessions cost, per day, week or month. Click a bar to see that day by model and by project. Models are listed by version, and a subagent's cost counts toward the session that started it.
 
-- **Daily**: spending over time, bar chart with per-day breakdown. Sessions spanning midnight are split by date.
-- **By project**: total cost per project directory with session count, expandable session list showing session names (custom title or first user message), and DATE/COST sort toggles
-- **By model**: spending split by model (for example Sonnet, Opus, Haiku)
+Claude Code and Codex costs are estimates from the tokens in the session records and a price table. They are not your subscription bill. Pi records its own cost.
 
-Click any session row to open a conversation preview overlay. It is the same viewer as the history tab.
+![Cost tab: spending by model and by day](/screenshots/cost-tab.webp)
 
-Costs are computed from assistant message metadata in the session files, using per-model pricing tables. Pi reports its own cost data. Results are cached by file modification time so unchanged sessions aren't re-scanned.
+### Token distance
 
-![Cost tracker dashboard showing daily, per-project, and per-model spending](/screenshots/cost-tab.png)
+Your tokens as a stack of rice, one grain each, next to 22 landmarks from a two-story house to the Moon. **Share** makes a PNG.
 
-## Token distance visualizer
+![Token distance: a stack of rice past Angel Falls](/screenshots/token-distance-visualizer.webp)
 
-Ever wonder how much your token usage would look like in the physical world? The token distance visualizer converts your total tokens into a rice stack (one token equals one grain of rice, 5mm tall) and animates grains stacking up past 17 real-world landmarks.
+## Memory
 
-Milestones range from a two-story house to the Moon, and include the Eiffel Tower, Taipei 101, and Mount Everest. The animation uses a 3-phase easing with continuous camera zoom-out as the stack grows.
+The memory files of Claude Code and Codex, by project.
 
-Click **SHARE** to open the native macOS share sheet, or export an Instagram-ready PNG (1080×1350) with your stats and c9watch watermark.
-
-![Token distance visualizer showing a rice stack past Burj Khalifa with landmark milestones](/screenshots/token-distance-visualizer.png)
-
-## Memory viewer
-
-Browse all your memory files in a two-panel layout. The left panel lists all memory files organized by project, and the right panel shows the full content of the selected file.
-
-Quick access to Claude commands lets you jump into sessions directly from the memory view.
-
-![Memory tab with two-panel viewer showing project memory files](/screenshots/memory-tab.png)
+![Memory tab with the memory files of one project](/screenshots/memory-tab.webp)
 
 ## CLI for agents
 
-The same `c9watch` binary doubles as a command-line interface for scriptable session management. All output is JSON, designed for piping into `jq` or consumption by other coding agents.
+The same `c9watch` binary is a command-line tool that prints JSON, so another agent or a script can use it.
 
 ```bash
-c9watch list                          # List active sessions
-c9watch list --status Working         # Filter by status
-c9watch list --provider codex         # Read only these providers
-c9watch status                        # Aggregate status summary
-c9watch view <id> --last 5 --pretty   # View conversation
-c9watch history -n 20                 # Browse past sessions
-c9watch search "fix the auth bug"     # Deep search
-c9watch self                          # Identify calling agent's own session
-c9watch stop <pid>                    # Stop a session
+c9watch list --compact                # Active sessions
+c9watch list --provider codex         # Only these agents
+c9watch wait <key> --until needs-input # Block until a session needs you
 c9watch watch --compact               # Stream status changes (NDJSON)
-c9watch tasks <id>                    # View tasks/todos
-c9watch activity <key> --compact      # What a session did (Claude Code, Codex)
-c9watch activity <key> --since 30m    # Only what it did in the last 30 minutes
-c9watch view <key> --subagent <id>    # One Claude Code subagent's prompt and result
-c9watch open <key>                    # Jump to the session's terminal or pane
-c9watch rename <key> "Title"          # Title a Claude Code session
-c9watch usage                         # 5-hour and weekly plan limits
+c9watch tree --compact                # Who started whom
+c9watch view <key> --last 5           # Read a conversation
+c9watch search "fix the auth bug"     # Search past sessions
+c9watch activity <key> --since 30m    # What a session did (Claude Code, Codex)
+c9watch review <key>                  # Its review card (Claude Code, Codex)
+c9watch review <key> --changes        # What it changed in git
+c9watch cost --daily                  # Spending
+c9watch usage                         # Plan limits
+c9watch open <key>                    # Go to the session's terminal or pane
+c9watch self                          # The calling agent's own session
+c9watch doctor                        # Are your agents' versions checked and readable?
 ```
 
-The `self` command is designed for agent-to-agent workflows. A Claude Code session can identify itself by walking up the PID tree, then query its own status or tasks.
+The output is a [versioned contract](https://github.com/minchenlee/c9watch/blob/main/docs/cli-contract.md): `c9watch schema <command>` prints the JSON Schema. Every command is in [the CLI reference](https://github.com/minchenlee/c9watch/blob/main/docs/cli.md).
 
 Install the CLI standalone (no GUI dependencies) on macOS or Linux:
 
@@ -179,10 +187,8 @@ c9watch also ships with a **Claude Code skill**. Install it to let Claude Code a
 ln -s /path/to/c9watch/skills/c9watch-cli ~/.claude/skills/c9watch-cli
 ```
 
-## FDA permission banner
+## When something looks wrong
 
-On macOS, c9watch needs Full Disk Access to read the working directory of agent processes. If sessions are found but their paths can't be read, a dismissible banner appears with a direct link to System Settings > Privacy > Full Disk Access.
-
-## Debug console
-
-Press `Cmd+Shift+D` to open a hidden diagnostic panel that shows real-time detection logs: how many processes were found, which sessions matched, and which ones didn't. Useful when sessions aren't appearing in the dashboard.
+- **Your agent was updated.** Settings → About & updates, or `c9watch doctor`, says whether c9watch was checked with your version of each agent and can read its records.
+- **Paths cannot be read.** macOS needs Full Disk Access for c9watch to read the working folder of some processes. A banner links to the setting.
+- **A session is missing.** `Cmd+Shift+D` opens a panel with the detection log.

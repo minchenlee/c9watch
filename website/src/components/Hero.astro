@@ -14,13 +14,13 @@ import InstallRows from './InstallRows.astro';
     <h1 class="hero-title">
         Five agents running. One is stuck on a permission prompt. Which one?
     </h1>
-    <p class="hero-sub">c9watch finds every Claude Code, Codex, Cursor Agent and Pi session on your Mac. Ghostty, iTerm2, VS Code, tmux: it doesn't matter where you started them. The one waiting for you goes to the top.</p>
+    <p class="hero-sub">c9watch finds every Claude Code, Codex, Cursor Agent, OpenCode and Pi session on your Mac. Ghostty, iTerm2, VS Code, tmux: it doesn't matter where you started them. The one waiting for you goes to the top, with what it is waiting for.</p>
     <div class="hero-cta">
         <InstallRows />
     </div>
-    <p class="hero-meta">macOS app · CLI for macOS & Linux · MIT · <a href="/changelog/">v0.12.0</a></p>
+    <p class="hero-meta">macOS app · CLI for macOS & Linux · MIT · <a href="/changelog/">v0.13.0</a></p>
     <div class="hero-demo">
-        <video autoplay loop muted playsinline>
+        <video autoplay loop muted playsinline width="1920" height="1200" aria-label="Demo: an agent asks for permission, its review card, a search through past sessions, and the cost of one day">
             <source src="/screenshots/demo.mp4" type="video/mp4" />
         </video>
     </div>
@@ -35,7 +35,7 @@ import InstallRows from './InstallRows.astro';
         align-items: center;
         padding: 5rem 2rem 4rem;
         text-align: center;
-        max-width: 800px;
+        max-width: 1024px;
         margin: 0 auto;
     }
 
@@ -58,7 +58,7 @@ import InstallRows from './InstallRows.astro';
         color: var(--text-secondary);
         font-size: 16px;
         line-height: 1.5;
-        max-width: 560px;
+        max-width: 640px;
         margin: 0 0 2rem;
     }
 
@@ -79,12 +79,14 @@ import InstallRows from './InstallRows.astro';
 
     .hero-demo {
         width: 100%;
-        max-width: 720px;
+        max-width: 960px;
+        margin-top: 2.5rem;
         border: 1px solid var(--border-default);
     }
 
     .hero-demo video {
         width: 100%;
+        height: auto;
         display: block;
     }
 

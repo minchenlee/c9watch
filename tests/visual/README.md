@@ -21,6 +21,19 @@ This suite proves that Classic stays pixel-identical. It is the M-c0 gate of the
 - `classic/*.spec.ts`: one test per screen and state.
 - `classic/__screenshots__/`: the baselines. Only CI makes them.
 
+## Pictures for the README and the website
+
+`site/` is not part of the suite. It makes the pictures in `docs/screenshots`
+and `website/public/screenshots` from the same build and made-up data. Run it
+when the interface changes, before a release:
+
+```sh
+npm ci --prefix website            # sharp, once
+npx vite build
+node tests/visual/site/shots.mjs   # all pictures, or name some of them
+node tests/visual/site/demo.mjs    # demo.mp4 and demo.gif; needs ffmpeg
+```
+
 ## Run it
 
 ```sh
