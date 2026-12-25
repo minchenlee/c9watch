@@ -1033,15 +1033,16 @@ impl Work {
             Some(Stands::Unclear) if other_ways().any(is_put_right) => {
                 "the project still has the changes that it ran on"
             }
-            Some(Stands::Unclear) if other_ways().any(is_there) => match on_other().min() {
-                Some(true) => "it did not run again on the code as it is now",
-                Some(false) => &format!("no later run{on_work} shows that it passes now"),
-                None => &format!("it was not run again in the same way{on_work}"),
-            },
+            Some(Stands::Unclear)
+                if other_ways().any(is_there) && on_other().min() == Some(true) =>
+            {
+                "it did not run again on the code as it is now"
+            }
             Some(Stands::Unclear) if !has_run_there() && other_ways().next().is_some() => {
                 "it was not run again in the same folder"
             }
-            _ => &format!("no later run{on_work} shows that it passes now"),
+            // It can have run again in a way that is not known to be the same.
+            _ => &format!("it is not clear whether it passes now{on_work}"),
         };
         format!("{on}, and {what}")
     }

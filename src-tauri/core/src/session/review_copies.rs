@@ -1133,10 +1133,14 @@ impl Reader<'_> {
                     let came = there.back.iter().filter(|at| **at < ran).max();
                     has_given && !own.has_passed() && came.is_none_or(|came| without < *came)
                 };
+                // The version there is another one, but what was tested came to
+                // the work, and so do the runs.
+                let is_given = has_given && differs.is_only_version;
+                let has_more = differs.has_more && !is_given;
                 let lacks = differs.lacks.filter(|_| !own.has_passed());
                 let is_without = differs.without.max(lacks);
                 let is_without = is_without.is_some_and(|at| !is_for_work(at));
-                if differs.has_more || is_without || is_older(own, there) {
+                if has_more || is_without || is_older(own, there) {
                     others.push(run);
                     let can_be_same = differs.can_be_same || differs.is_only_version;
                     let can_be_same = can_be_same && own.has_passed();

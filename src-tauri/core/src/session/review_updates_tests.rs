@@ -493,3 +493,35 @@ fn a_submodule_that_is_updated() {
         ),
     ]);
 }
+
+/// What was changed in a checkout of another version came to the project, and
+/// so did the runs on it.
+#[test]
+fn a_worktree_of_another_version_that_gave_its_work() {
+    const EDIT_THERE: &str = "edit /tmp/x/src/a.ts";
+    const BACK: &str = "ok cp /tmp/x/src/a.ts src/a.ts";
+    for made in [
+        "ok git worktree add /tmp/x main",
+        "ok git worktree add --detach /tmp/x origin/main",
+        "ok git worktree add --detach /tmp/x HEAD~1",
+        "ok git clone -q https://git.test/me/app /tmp/x",
+    ] {
+        check(&[
+            (&[TESTED, made, EDIT_THERE, FAILS_THERE, BACK], FAILED),
+            (&[made, EDIT_THERE, FAILS_THERE, BACK], FAILED),
+            (
+                &[TESTED, made, EDIT_THERE, FAILS_THERE, BACK, TESTED],
+                "No flags. The last test run passed; it ran after `cp /tmp/x/src/a.ts src/a.ts`, which may have changed the project's code.",
+            ),
+            // Mended there, and tested there before it came or after that.
+            (
+                &[made, EDIT_THERE, FAILS_THERE, EDIT_THERE, PASSES_THERE, BACK],
+                "No flags. The last test run passed, but `cp /tmp/x/src/a.ts src/a.ts` ran after it and may have changed files.",
+            ),
+            (
+                &[made, EDIT_THERE, FAILS_THERE, EDIT_THERE, BACK, PASSES_THERE],
+                "No flags. The last test run passed, but not in the folder of `src/a.ts`, which `cp /tmp/x/src/a.ts src/a.ts` may have brought.",
+            ),
+        ]);
+    }
+}

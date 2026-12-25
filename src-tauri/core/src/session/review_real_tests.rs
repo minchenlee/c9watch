@@ -27,7 +27,7 @@ test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fin
     check(&[(
         &["edit crates/ledger/src/moves.rs", step],
         "an earlier one failed (`S=/tmp/scratch/s1 && cp crates/ledger/src/moves.rs $S/moves.…`) \
-         on code that was changed back since, and it was not run again in the same way",
+         on code that was changed back since, and it is not clear whether it passes now",
     )]);
 }
 
@@ -125,7 +125,7 @@ python3 -B -m unittest test_notice.PinTests 2>&1 | grep -A10 "^FAIL\|^OK\|Error"
         &["edit src/a.ts", failed, again],
         // It ran them three times, which is more than the first run did.
         "an earlier one failed (`queuectl run --who ui-lane --pool default -- node node_modul…`), \
-         and it was not run again in the same way",
+         and it is not clear whether it passes now",
     )]);
     assert_eq!(
         says(&["edit src/a.ts", all]),

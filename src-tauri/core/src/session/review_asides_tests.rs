@@ -471,7 +471,7 @@ fn a_fix_that_passed_in_a_copy_before_it_came() {
         (&[FIX, FIX_EDIT, FIX_PASSES, FAILS, FIX_BACK], WITHOUT_IT),
         (
             &[COPY, TRY_EDIT, TRY_PASSES, FAILS, BACK, "ok npm test src/a"],
-            "No flags. The last test run passed, but an earlier one failed (`npm test`) on code that was changed since, and no later run shows that it passes now.",
+            "No flags. The last test run passed, but an earlier one failed (`npm test`) on code that was changed since, and it is not clear whether it passes now.",
         ),
         // They fail with it too.
         (&[COPY, TRY_EDIT, TRY_PASSES, BACK, FAILS], FAILED),

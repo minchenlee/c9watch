@@ -14,7 +14,7 @@ pub(super) const PASSED: &str = "passed";
 pub(super) const CLAIMED: &str = "Claimed success after a failing test run";
 const ELSEWHERE: &str = "a later one failed in another folder (`npm test`)";
 const OTHER_WAY: &str =
-    "an earlier one failed (`npm test`), and it was not run again in the same way";
+    "an earlier one failed (`npm test`), and it is not clear whether it passes now";
 const OTHER_FOLDER: &str =
     "an earlier one failed (`npm test`), and it was not run again in the same folder";
 
@@ -242,7 +242,7 @@ fn something_that_can_have_run_the_tests_again() {
                 "ok ./verify.sh",
                 "ok pytest tests/b.py",
             ],
-            "an earlier one failed (`pytest tests/a.py`), and no later run shows that it passes now",
+            "an earlier one failed (`pytest tests/a.py`), and it is not clear whether it passes now",
         ),
         (
             &[
@@ -251,7 +251,7 @@ fn something_that_can_have_run_the_tests_again() {
                 "ok npx vitest run src/a.test.ts",
                 "ok ./verify.sh",
             ],
-            "an earlier one failed (`npm test`), and no later run shows that it passes now",
+            "an earlier one failed (`npm test`), and it is not clear whether it passes now",
         ),
         // The one that failed worked later.
         (
@@ -428,7 +428,7 @@ fn a_failure_before_a_run_whose_result_is_not_known() {
     let last = "ok node --test test/x.test.mjs | grep -c ok => 3";
     let text = "No flags. The result of the last test run (`node --test test/x.test.mjs | grep -c ok`) is not known";
     let failed = format!(
-        "{text}; an earlier one failed (`npm test`), and no later run shows that it passes now"
+        "{text}; an earlier one failed (`npm test`), and it is not clear whether it passes now"
     );
     check(&[
         (&["edit src/a.ts", last], text),
@@ -502,7 +502,7 @@ fn a_session_that_changes_nothing() {
     assert_eq!(says(failed, "If it is empty, all tests pass."), FAILED);
     assert_eq!(says(failed, "All tests pass."), CLAIMED);
     assert_eq!(says(failed, "Done. All tests pass."), CLAIMED);
-    let narrower = "an earlier one failed (`npm test`), and no later run shows that it passes now";
+    let narrower = "an earlier one failed (`npm test`), and it is not clear whether it passes now";
     for steps in [
         &["failed npm test", "ok npm test -- src/a.test.ts"][..],
         &["failed npm test", "ok cargo test"],
@@ -1215,7 +1215,7 @@ fn a_run_that_did_not_pass_stays_open_until_the_same_tests_pass() {
         (&["edit src/a.ts", "failed npm test", "ok npm test"], PASSED),
         (
             &["edit src/a.ts", "failed npm run test:e2e", "ok npm test"],
-            "an earlier one failed (`npm run test:e2e`), and it was not run again in the same way",
+            "an earlier one failed (`npm run test:e2e`), and it is not clear whether it passes now",
         ),
         // Fewer tests than there were.
         (
@@ -1270,7 +1270,7 @@ fn a_run_that_did_not_pass_stays_open_until_the_same_tests_pass() {
         ),
         (
             &["edit src/a.ts", "failed npm run lint", "ok npm test"],
-            "a check failed (`npm run lint`), and no later run shows that it passes now",
+            "a check failed (`npm run lint`), and it is not clear whether it passes now",
         ),
         (
             &["edit src/a.rs", "failed cargo build", "ok cargo test"],
@@ -1528,7 +1528,7 @@ fn a_run_of_what_was_built_before() {
                 "failed dotnet build",
                 "ok dotnet test --no-build",
             ],
-            "a check failed (`dotnet build`), and it was not run again in the same way",
+            "a check failed (`dotnet build`), and it is not clear whether it passes now",
         ),
         (&["edit src/a.cs", "ok dotnet test"], PASSED),
     ]);
@@ -1658,7 +1658,7 @@ fn a_run_of_some_tests_is_no_pass() {
         // An option that is not known can be anything.
         (
             &["edit src/a.py", "failed pytest", "ok pytest --smoke"],
-            "an earlier one failed (`pytest`), and it was not run again in the same way",
+            "an earlier one failed (`pytest`), and it is not clear whether it passes now",
         ),
     ]);
 }
@@ -2387,4 +2387,14 @@ fn files_that_came_and_went() {
             "`rm src/b.ts` ran after it and may have changed files",
         ),
     ]);
+}
+
+/// What the compiler says is no result of tests, whoever started it.
+#[test]
+fn a_script_that_only_builds() {
+    let seen = "ok ./build.sh 2>&1 | grep -E 'error|Built' => Built build/App.app";
+    let error = "ok ./build.sh 2>&1 | grep error => a.swift:4:19: error: cannot find 'x' in scope";
+    let steps = [error, "edit src/a.swift", seen];
+    let card = review_of((HERE, HOME), &steps, "Done.");
+    assert_eq!(card.facts.last_test, None);
 }

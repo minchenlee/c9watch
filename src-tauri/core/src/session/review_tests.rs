@@ -1159,7 +1159,7 @@ fn a_piped_run_has_the_result_its_output_shows() {
     assert_eq!(
         review.verdict.text,
         "No flags. The result of the last test run (`cargo test 2>&1 | tail -5`) is not known; \
-         an earlier one failed (`cargo test`), and no later run shows that it passes now."
+         an earlier one failed (`cargo test`), and it is not clear whether it passes now."
     );
     let last = &review.commands.items[1];
     assert_eq!(last.result, Some(RunResult::Unknown));

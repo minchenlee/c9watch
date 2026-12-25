@@ -729,7 +729,7 @@ fn a_copy_next_to_the_project() {
         (&[EDIT, TESTED, COPY, CHANGE, FAILS], FAILED_ELSEWHERE),
         (
             &[EDIT, COPY, CHANGE, FAILS, TESTED],
-            "No flags. The last test run passed, but an earlier one failed in another folder (`npm test`), and no later run shows that it passes now.",
+            "No flags. The last test run passed, but an earlier one failed in another folder (`npm test`), and it is not clear whether it passes now.",
         ),
         (
             &[EDIT, TESTED, COPY, CHANGE],
@@ -925,7 +925,7 @@ fn a_result_that_is_not_known() {
         ),
         (
             &[EDIT, "failed npx vitest run", CUT],
-            "No flags. The last test run printed \"Tests 5 passed (5)\", but the record does not say how it ended; an earlier one failed (`npx vitest run`), and no later run shows that it passes now.",
+            "No flags. The last test run printed \"Tests 5 passed (5)\", but the record does not say how it ended; an earlier one failed (`npx vitest run`), and it is not clear whether it passes now.",
         ),
     ]);
 }

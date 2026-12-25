@@ -259,7 +259,9 @@ fn done_by_program(program: &str, name: &str, args: Args, cx: &Context) -> Optio
         "convert" | "cwebp" | "ffmpeg" | "gifsicle" | "magick" | "optipng" | "pngquant"
         | "rsvg-convert" | "screencapture" | "sips" => {
             let to = args.value(&["-o", "--output", "--out"]);
-            cx.write(to.or(args.names().next_back()).into_iter())
+            // `txt:-`, `-`: it prints that.
+            let to = to.or(args.names().next_back());
+            cx.write(to.filter(|to| !to.ends_with('-')).into_iter())
         }
         "sort" => cx.write(args.value(&["-o", "--output"]).into_iter()),
         "curl" => {
@@ -860,8 +862,8 @@ static LEAVES_FILES: LazyLock<HashSet<&str>> = LazyLock::new(|| {
         journalctl jq json.tool kill killall last launchctl ld ldd less let lighthouse lipo ll lldb
         local look ls lscpu lsof mamba man mapfile md5 md5sum mdls micromamba mkdir mkfifo mktemp
         more nc netstat ninja nl nm nproc nslookup nvm objdump od open osascript osv-scanner otool
-        pa11y paste pbcopy pbpaste pgrep ping pip pip3 pipx pkill playwright plutil popd printenv
-        printf ps pstree pushd pwd py_compile pyenv rbenv read readarray readelf readlink readonly
+        pa11y paste pbcopy pbpaste pgrep ping pip pip3 pipx pkill playwright plutil popd print
+        printenv printf ps pstree pushd pwd py_compile pyenv rbenv read readarray readelf readlink readonly
         realpath reset return rev rg rmdir rustc rustup say scc sdiff security seq set setopt
         sha1sum sha256sum shasum shift shopt shuf simctl size sleep snap snyk ss stat strings
         stty subl sw_vers swiftc syft sysctl system_profiler systemctl tac tail tee test timeit
@@ -950,6 +952,8 @@ mod tests {
             "curl -sSo /dev/null -w '%{http_code}' https://a.test",
             "curl -Ho -A -o https://a.test; wget -qO- https://a.test",
             "export A=1; [ -f a ] && echo yes",
+            "print -r -- \"exit=$?\"",
+            "magick a.png -crop 200x60 +repage txt:- | grep -c x",
             "sed -n '1,20p' src/a.ts",
             "awk '{print $1}' a.txt",
             "awk '$3 > 5 { print ($1 > 2), \"a > b\" } { print > \"/dev/stderr\" }' a.txt",

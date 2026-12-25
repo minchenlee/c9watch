@@ -1545,7 +1545,9 @@ fn reports(lines: &[String], runs: &[Run]) -> Vec<Report> {
     // compile`) is that of the one that ran, or ran first.
     reports.sort_by_key(|report| {
         let first = runs.iter().position(|run| run.runner == report.runner);
-        (report.line, first.unwrap_or(runs.len()))
+        // A compiler error in `./build.sh` is not one of a test.
+        let is_tests = report.runner == R::Swift;
+        (report.line, first.unwrap_or(runs.len()), is_tests)
     });
     reports.dedup_by_key(|report| (report.line, report.passed));
 

@@ -354,8 +354,7 @@ fn work_in_a_worktree_of_its_own_is_tested_too() {
         ),
         (
             &[edited, own_edit, own_failure, "ok npm test"],
-            "an earlier one failed in another folder (`npm test`), and no later run shows that it \
-             passes now",
+            "an earlier one failed in another folder (`npm test`), and it is not clear whether it passes now",
         ),
         (
             &[
@@ -406,8 +405,7 @@ fn work_in_a_worktree_of_its_own_is_tested_too() {
                 merged,
                 "ok npx vitest run src/b.test.ts",
             ],
-            "an earlier one failed in another folder (`npm test`), and no later run shows that it \
-             passes now",
+            "an earlier one failed in another folder (`npm test`), and it is not clear whether it passes now",
         ),
         // It is gone, with all that was done there.
         (
